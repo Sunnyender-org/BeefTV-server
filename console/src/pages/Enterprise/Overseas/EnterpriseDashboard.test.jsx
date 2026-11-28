@@ -52,6 +52,32 @@ describe('enterprise dashboard', () => {
       else delete globalThis.window;
     }
   });
+
+  it('routes docs links to docs.beeftv.cn on the China host', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: { location: { hostname: 'beeftv.cn' } },
+    });
+    try {
+      const html = renderToStaticMarkup(
+        <MemoryRouter>
+          <UserContext.Provider value={[{ user: { quota: 0 } }, () => {}]}>
+            <GlobalConsole />
+          </UserContext.Provider>
+        </MemoryRouter>,
+      );
+      const sidebarDocs = renderToStaticMarkup(<GlobalDocsLink />);
+      expect(html).toContain('https://docs.beeftv.cn/docs/overview/user-guide');
+      expect(html).not.toContain('https://docs.beeftv.app');
+      expect(sidebarDocs).toContain('https://docs.beeftv.cn/docs/overview/user-guide');
+      expect(sidebarDocs).not.toContain('https://docs.beeftv.app');
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else delete globalThis.window;
+    }
+  });
   it('shows the BeefTV summary layout in local previews', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/console']}>

@@ -20,7 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react';
 import { BookOpen, CircleHelp } from 'lucide-react';
 import { enterpriseDocsOrigin } from './site-context';
-import { isBeefTVSite } from '../../../helpers/site-brand';
+import { beefTVDocsOrigin, isBeefTVSite } from '../../../helpers/site-brand';
 
 const COPY = { label: '开发文档' };
 
@@ -30,7 +30,7 @@ export default function GlobalDocsLink({ onNavigate, hostname }) {
       <>
         <a
           className='global-sidebar-docs'
-          href='https://docs.beeftv.app/docs/overview/user-guide'
+          href={`${beefTVDocsOrigin(hostname)}/docs/overview/user-guide`}
           target='_blank'
           rel='noopener noreferrer'
           onClick={onNavigate}

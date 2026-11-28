@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  beefTVDocsOrigin,
   beefTVRouteRedirect,
+  beefTVSiteOrigin,
   isBeefTVCNHost,
   isBeefTVSite,
   siteBrand,
@@ -14,6 +16,11 @@ describe('BeefTV site brand and navigation contract', () => {
     expect(isBeefTVCNHost('beeftv.cn')).toBe(true);
     expect(isBeefTVCNHost('www.beeftv.cn')).toBe(true);
     expect(isBeefTVCNHost('beeftv.app')).toBe(false);
+    expect(beefTVDocsOrigin('beeftv.cn')).toBe('https://docs.beeftv.cn');
+    expect(beefTVDocsOrigin('www.beeftv.cn')).toBe('https://docs.beeftv.cn');
+    expect(beefTVDocsOrigin('beeftv.app')).toBe('https://docs.beeftv.app');
+    expect(beefTVSiteOrigin('beeftv.cn')).toBe('https://beeftv.cn');
+    expect(beefTVSiteOrigin('beeftv.app')).toBe('https://beeftv.app');
     expect(siteBrand('beeftv.cn').name).toBe('BeefTV');
     expect(beefTVRouteRedirect('/console/token', 'beeftv.cn')).toBe(null);
     expect(beefTVRouteRedirect('/token', 'beeftv.cn')).toBe('/console/token');

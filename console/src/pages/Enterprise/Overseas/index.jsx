@@ -33,7 +33,7 @@ import {
 import GlobalFirstRequest from './GlobalFirstRequest.jsx';
 import { getLogOther } from '../../../helpers/log';
 import '../../GlobalConsole/global-console.css';
-import { isBeefTVSite } from '../../../helpers/site-brand';
+import { beefTVDocsOrigin, isBeefTVSite } from '../../../helpers/site-brand';
 
 const COPY = {
   title: '概览',
@@ -499,7 +499,7 @@ export function BeefTVGettingStarted() {
         </a>
         <a
           className='beeftv-connection-guide'
-          href='https://docs.beeftv.app/docs/overview/user-guide'
+          href={`${beefTVDocsOrigin()}/docs/overview/user-guide`}
           target='_blank'
           rel='noopener noreferrer'
         >

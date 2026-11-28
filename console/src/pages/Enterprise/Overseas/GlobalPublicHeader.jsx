@@ -24,7 +24,7 @@ import { Menu, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './enterprise-public-header.css';
 import GlobalBrandMark, { BrandHomeLink } from '../EnterpriseBrandMark.jsx';
-import { isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import { beefTVDocsOrigin, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
 import '../../../components/layout/GlobalPublicHeader.css';
 
 export const GLOBAL_PUBLIC_HEADER_COPY = {
@@ -115,7 +115,7 @@ export default function GlobalPublicHeader({ pathname = '' }) {
               { key: 'pricing', href: '/pricing', label: '模型与价格' },
               {
                 key: 'docs',
-                href: 'https://docs.beeftv.app/docs/overview/user-guide',
+                href: `${beefTVDocsOrigin()}/docs/overview/user-guide`,
                 label: '用户指南',
               },
               { key: 'help', href: '/help', label: '使用帮助' },

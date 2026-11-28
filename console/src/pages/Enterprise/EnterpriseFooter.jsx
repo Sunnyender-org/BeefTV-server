@@ -22,7 +22,7 @@ import EnterpriseContact from './EnterpriseContact';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import GlobalBrandMark, { BrandHomeLink } from './EnterpriseBrandMark';
-import { isBeefTVCNHost, isBeefTVSite, siteBrand } from '../../helpers/site-brand';
+import { beefTVDocsOrigin, isBeefTVCNHost, isBeefTVSite, siteBrand } from '../../helpers/site-brand';
 import './enterprise-footer.css';
 import { enterpriseDocsOrigin } from './Overseas/site-context';
 
@@ -52,7 +52,7 @@ export default function EnterpriseFooter() {
               ? [
                   { to: '/pricing', label: '模型与价格' },
                   {
-                    to: 'https://docs.beeftv.app/docs/overview/user-guide',
+                    to: `${beefTVDocsOrigin()}/docs/overview/user-guide`,
                     label: '用户指南',
                   },
                   { to: '/help', label: '使用帮助' },

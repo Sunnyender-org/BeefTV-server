@@ -10,6 +10,18 @@ export function isBeefTVCNHost(hostname = globalThis.window?.location?.hostname)
   return normalized === 'beeftv.cn' || normalized === 'www.beeftv.cn';
 }
 
+export function beefTVDocsOrigin(hostname = globalThis.window?.location?.hostname) {
+  return isBeefTVCNHost(hostname)
+    ? 'https://docs.beeftv.cn'
+    : 'https://docs.beeftv.app';
+}
+
+export function beefTVSiteOrigin(hostname = globalThis.window?.location?.hostname) {
+  return isBeefTVCNHost(hostname)
+    ? 'https://beeftv.cn'
+    : 'https://beeftv.app';
+}
+
 export function siteBrand(hostname) {
   return isBeefTVSite(hostname)
     ? {

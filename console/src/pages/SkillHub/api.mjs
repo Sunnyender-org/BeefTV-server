@@ -1,6 +1,12 @@
+import { beefTVSiteOrigin } from "../../helpers/site-brand.js";
+
 export const PREFIX = "/api/beeftv/skillhub/v1";
 export const PUBLISHING_SKILL_URL =
   "https://beeftv.app/publishing/beeftv-skill-publish/SKILL.md";
+
+export function publishingSkillURL(hostname) {
+  return `${beefTVSiteOrigin(hostname)}/publishing/beeftv-skill-publish/SKILL.md`;
+}
 
 export function createSkillHubAPI({
   fetcher = fetch,
@@ -161,8 +167,8 @@ export function archiveURL(release) {
   return `${PREFIX}/skills/${encodeURIComponent(release.skillId)}/releases/${encodeURIComponent(release.releaseId)}/archive`;
 }
 
-export function publishingInstruction() {
-  return `请读取官方发布 Skill：${PUBLISHING_SKILL_URL}\n帮我整理准备投稿的 Skill，先展示将上传的文件、说明和示例，得到我确认后再上传草稿。上传后检查并展示完整预览，再等我确认公开发布。`;
+export function publishingInstruction(hostname) {
+  return `请读取官方发布 Skill：${publishingSkillURL(hostname)}\n帮我整理准备投稿的 Skill，先展示将上传的文件、说明和示例，得到我确认后再上传草稿。上传后检查并展示完整预览，再等我确认公开发布。`;
 }
 
 export function statusLabel(status) {
