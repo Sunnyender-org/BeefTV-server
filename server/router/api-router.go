@@ -34,6 +34,12 @@ func SetApiRouter(router *gin.Engine) {
 
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	SetSkillHubRouter(apiRouter)
+
+	// Dedicated read-only admin analytics MCP (Streamable HTTP).
+	// Authenticated exclusively via ANALYTICS_MCP_TOKENS; fails closed when unset.
+	analyticsMCPRoute := apiRouter.Group("/admin/analytics")
+	analyticsMCPRoute.Use(middleware.AdminAnalyticsMCPAuth())
+	analyticsMCPRoute.Match([]string{"POST", "GET", "DELETE"}, "/mcp", gin.WrapH(controller.NewAdminAnalyticsMCPHandler()))
 	// Unauthenticated endpoints that read a request body (payment callbacks,
 	// register/login, the email/OAuth bind handshakes, setup) get a hard body
 	// cap so a single anonymous request cannot drive unbounded memory/disk use

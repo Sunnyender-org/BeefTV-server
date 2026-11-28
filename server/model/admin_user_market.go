@@ -69,11 +69,11 @@ func scopeAdminUsersByMarket(query *gorm.DB, market string) *gorm.DB {
 	marketTokenUsers := subquery.Model(&Token{}).Select("user_id").Where("site_scope = ?", market)
 	marketSignupUsers := subquery.Model(&AnalyticsUserAttribution{}).Select("user_id").Where("signup_market = ?", market)
 	if market == WalletMarketGlobal || market == WalletMarketEnterprise {
-		return query.Where("id IN (?) OR id IN (?) OR id IN (?)", globalWalletUsers, marketTokenUsers, marketSignupUsers)
+		return query.Where("users.id IN (?) OR users.id IN (?) OR users.id IN (?)", globalWalletUsers, marketTokenUsers, marketSignupUsers)
 	}
 	allAttributedUsers := subquery.Model(&AnalyticsUserAttribution{}).Select("user_id")
 	return query.Where(
-		"quota <> 0 OR used_quota <> 0 OR request_count <> 0 OR id IN (?) OR id IN (?) OR id NOT IN (?)",
+		"users.quota <> 0 OR users.used_quota <> 0 OR users.request_count <> 0 OR users.id IN (?) OR users.id IN (?) OR users.id NOT IN (?)",
 		marketTokenUsers,
 		marketSignupUsers,
 		allAttributedUsers,
