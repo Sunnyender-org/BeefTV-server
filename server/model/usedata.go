@@ -246,14 +246,17 @@ func LogTaskQuotaAdjustment(userID int, username, modelName string, quota int, s
 	logQuotaDataCacheWithCount(userID, username, modelName, quota, submittedAt-submittedAt%3600, 0, market, 0)
 }
 
-// exportVideoSubmissionQuotaData projects the video journal into quota_data.
-// Regular task settlement already calls LogTaskQuotaAdjustment; only the
-// video_submission ledger was writing usage logs without a dashboard bucket.
+// exportVideoSubmissionQuotaData projects durable task billing journals
+// (video_submission and sync-image) into quota_data.
+// Regular task settlement already calls LogTaskQuotaAdjustment; these two
+// ledgers write usage logs without going through RecordConsumeLog.
 func exportVideoSubmissionQuotaData(username string, params RecordTaskBillingLogParams, billingKey string) error {
 	if !common.DataExportEnabled || params.Quota == 0 {
 		return nil
 	}
-	if params.Other == nil || params.Other["video_submission"] != true {
+	isVideoSubmission := params.Other != nil && params.Other["video_submission"] == true
+	isSyncImage := strings.HasPrefix(billingKey, "sync-image:")
+	if !isVideoSubmission && !isSyncImage {
 		return nil
 	}
 	quota := params.Quota
@@ -268,7 +271,7 @@ func exportVideoSubmissionQuotaData(username string, params RecordTaskBillingLog
 	if createdAt == 0 {
 		createdAt = common.GetTimestamp()
 	}
-	reserve := params.LogType == LogTypeConsume && (billingKey == "" || strings.HasPrefix(billingKey, "video-reserve:"))
+	reserve := params.LogType == LogTypeConsume && (isSyncImage || billingKey == "" || strings.HasPrefix(billingKey, "video-reserve:"))
 	if billingKey == "" {
 		if reserve {
 			LogQuotaData(params.UserId, username, params.ModelName, quota, createdAt, 0, params.Market)
@@ -328,46 +331,55 @@ func increaseQuotaData(userId int, username string, modelName string, count int,
 	}
 }
 
-func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
+func applyQuotaDataMarketFilter(query *gorm.DB, markets ...string) *gorm.DB {
+	if len(markets) == 0 {
+		return query
+	}
+	market := strings.TrimSpace(markets[0])
+	if market == "" {
+		return query
+	}
+	if normalizeQuotaDataMarket(market) == QuotaDataMarketDomestic {
+		return query.Where("market = ? OR market = ? OR market IS NULL", QuotaDataMarketDomestic, "")
+	}
+	return query.Where("market = ?", market)
+}
+
+func GetQuotaDataByUsername(username string, startTime int64, endTime int64, markets ...string) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData
-	// 从quota_data表中查询数据
-	err = DB.Table("quota_data").Where("username = ? and created_at >= ? and created_at <= ?", username, startTime, endTime).Find(&quotaDatas).Error
+	query := DB.Table("quota_data").Where("username = ? and created_at >= ? and created_at <= ?", username, startTime, endTime)
+	query = applyQuotaDataMarketFilter(query, markets...)
+	err = query.Find(&quotaDatas).Error
 	return quotaDatas, err
 }
 
 func GetQuotaDataByUserId(userId int, startTime int64, endTime int64, markets ...string) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData
-	// 从quota_data表中查询数据
 	query := DB.Table("quota_data").Where("user_id = ? and created_at >= ? and created_at <= ?", userId, startTime, endTime)
-	if len(markets) > 0 {
-		if normalizeQuotaDataMarket(markets[0]) == QuotaDataMarketDomestic {
-			query = query.Where("market = ? OR market = ? OR market IS NULL", QuotaDataMarketDomestic, "")
-		} else {
-			query = query.Where("market = ?", markets[0])
-		}
-	}
+	query = applyQuotaDataMarketFilter(query, markets...)
 	err = query.Find(&quotaDatas).Error
 	return quotaDatas, err
 }
 
-func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
+func GetQuotaDataGroupByUser(startTime int64, endTime int64, markets ...string) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData
-	err = DB.Table("quota_data").
+	query := DB.Table("quota_data").
 		Select("username, created_at, market, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
-		Where("created_at >= ? and created_at <= ?", startTime, endTime).
-		Group("username, created_at, market").
-		Find(&quotaDatas).Error
+		Where("created_at >= ? and created_at <= ?", startTime, endTime)
+	query = applyQuotaDataMarketFilter(query, markets...)
+	err = query.Group("username, created_at, market").Find(&quotaDatas).Error
 	return quotaDatas, err
 }
 
-func GetAllQuotaDates(startTime int64, endTime int64, username string) (quotaData []*QuotaData, err error) {
+func GetAllQuotaDates(startTime int64, endTime int64, username string, markets ...string) (quotaData []*QuotaData, err error) {
 	if username != "" {
-		return GetQuotaDataByUsername(username, startTime, endTime)
+		return GetQuotaDataByUsername(username, startTime, endTime, markets...)
 	}
 	var quotaDatas []*QuotaData
-	// 从quota_data表中查询数据
-	// only select model_name, sum(count) as count, sum(quota) as quota, model_name, created_at from quota_data group by model_name, created_at;
-	//err = DB.Table("quota_data").Where("created_at >= ? and created_at <= ?", startTime, endTime).Find(&quotaDatas).Error
-	err = DB.Table("quota_data").Select("model_name, market, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, created_at").Where("created_at >= ? and created_at <= ?", startTime, endTime).Group("model_name, market, created_at").Find(&quotaDatas).Error
+	query := DB.Table("quota_data").
+		Select("model_name, market, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, created_at").
+		Where("created_at >= ? and created_at <= ?", startTime, endTime)
+	query = applyQuotaDataMarketFilter(query, markets...)
+	err = query.Group("model_name, market, created_at").Find(&quotaDatas).Error
 	return quotaDatas, err
 }

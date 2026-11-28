@@ -57,6 +57,7 @@ const routerMap = {
   user: '/console/user',
   subscription: '/console/subscription',
   business: '/console/business',
+  admin_data: '/console/admin/data',
   admin_log: '/console/admin/log',
   admin_task: '/console/admin/task',
   admin_topup: '/console/admin/topup',
@@ -84,6 +85,7 @@ const analyticsEntryMap = {
   invitation: 'invitation',
   subscription: 'subscription_admin',
   business: 'business_review',
+  admin_data: 'admin_data_overview',
   admin_log: 'admin_usage_logs',
   admin_task: 'admin_task_logs',
   admin_topup: 'admin_topup_orders',
@@ -261,6 +263,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
 
   const adminItems = useMemo(() => {
     const items = [
+      {
+        text: t('数据概览'),
+        itemKey: 'admin_data',
+        to: '/console/admin/data',
+        className: hasAdminRole ? '' : 'tableHiddle',
+      },
       {
         text: t('渠道管理'),
         itemKey: 'channel',

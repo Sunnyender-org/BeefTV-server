@@ -136,3 +136,39 @@ func TestRegularTaskBillingLogsDoNotExportQuotaData(t *testing.T) {
 	require.NoError(t, db.Model(&Log{}).Count(&n).Error)
 	require.EqualValues(t, 1, n)
 }
+
+func TestSyncImageBillingLogFillsQuotaDataOnce(t *testing.T) {
+	db := setupConsumeLogTestDB(t)
+	require.NoError(t, db.AutoMigrate(&QuotaData{}, &VideoQuotaProjection{}))
+	common.DataExportEnabled = true
+
+	submittedAt := int64(1788920331)
+	other := map[string]interface{}{"is_task": true, "task_id": "task_img_1", "billing_state": "settled"}
+	require.NoError(t, RecordTaskBillingLogOnce(RecordTaskBillingLogParams{
+		UserId: 1, LogType: LogTypeConsume, Content: "图片生成完成",
+		ChannelId: 460, ModelName: "gpt-image-2.6", Quota: 150000, Group: "企业",
+		Other: other, Market: WalletMarketEnterprise, RequestID: "req_img_1", SubmittedAt: submittedAt,
+	}, "sync-image:task_img_1"))
+	// Replay must be idempotent and never double-count quota_data.
+	require.NoError(t, RecordTaskBillingLogOnce(RecordTaskBillingLogParams{
+		UserId: 1, LogType: LogTypeConsume, Content: "图片生成完成",
+		ChannelId: 460, ModelName: "gpt-image-2.6", Quota: 150000, Group: "企业",
+		Other: other, Market: WalletMarketEnterprise, RequestID: "req_img_1", SubmittedAt: submittedAt,
+	}, "sync-image:task_img_1"))
+	// Refunded sync-image task (quota=0) must not create a quota_data row.
+	require.NoError(t, RecordTaskBillingLogOnce(RecordTaskBillingLogParams{
+		UserId: 1, LogType: LogTypeConsume, Content: "图片生成失败，原预扣已退回。",
+		ChannelId: 460, ModelName: "midjourney-v8.2", Quota: 0, Group: "企业",
+		Other: map[string]interface{}{"is_task": true, "task_id": "task_img_fail", "billing_state": "refunded"},
+		Market: WalletMarketEnterprise, RequestID: "req_img_fail", SubmittedAt: submittedAt,
+	}, "sync-image:task_img_fail"))
+
+	rows, err := GetAllQuotaDates(0, submittedAt+3600, "", WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "gpt-image-2.6", rows[0].ModelName)
+	require.Equal(t, WalletMarketEnterprise, rows[0].Market)
+	require.Equal(t, 150000, rows[0].Quota)
+	require.Equal(t, 1, rows[0].Count)
+	require.Equal(t, submittedAt-submittedAt%3600, rows[0].CreatedAt)
+}

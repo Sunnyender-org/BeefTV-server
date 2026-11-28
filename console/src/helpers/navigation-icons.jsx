@@ -43,6 +43,7 @@ import {
   ScrollText,
   ListChecks,
   Receipt,
+  PieChart,
 } from 'lucide-react';
 
 // 获取侧边栏Lucide图标组件
@@ -96,6 +97,8 @@ export function getLucideIcon(key, selected = false) {
       return <CalendarClock {...commonProps} color={iconColor} />;
     case 'business':
       return <BarChart3 {...commonProps} color={iconColor} />;
+    case 'admin_data':
+      return <PieChart {...commonProps} color={iconColor} />;
     case 'admin_log':
       return <ScrollText {...commonProps} color={iconColor} />;
     case 'admin_task':

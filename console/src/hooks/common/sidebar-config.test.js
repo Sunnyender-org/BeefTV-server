@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { DEFAULT_ADMIN_CONFIG, mergeAdminConfig } from './sidebar-config.js';
 
 describe('sidebar-config admin modules', () => {
-  test('enables admin_log, admin_task, and admin_topup by default even when merging older saved configs', () => {
+  test('enables admin_data, admin_log, admin_task, and admin_topup by default even when merging older saved configs', () => {
+    expect(DEFAULT_ADMIN_CONFIG.admin.admin_data).toBe(true);
     expect(DEFAULT_ADMIN_CONFIG.admin.admin_log).toBe(true);
     expect(DEFAULT_ADMIN_CONFIG.admin.admin_task).toBe(true);
     expect(DEFAULT_ADMIN_CONFIG.admin.admin_topup).toBe(true);
@@ -17,6 +18,7 @@ describe('sidebar-config admin modules', () => {
       },
     };
     const merged = mergeAdminConfig(legacySaved);
+    expect(merged.admin.admin_data).toBe(true);
     expect(merged.admin.admin_log).toBe(true);
     expect(merged.admin.admin_task).toBe(true);
     expect(merged.admin.admin_topup).toBe(true);

@@ -514,7 +514,7 @@ func PublishSyncImageBillingLog(ctx context.Context, task *model.Task) error {
 		content = "图片生成失败，原预扣已退回。"
 	}
 	return model.RecordTaskBillingLogOnce(model.RecordTaskBillingLogParams{
-		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: task.Quota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID,
+		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: task.Quota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID, SubmittedAt: task.SubmitTime,
 		Other: map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID},
 	}, "sync-image:"+task.TaskID)
 }

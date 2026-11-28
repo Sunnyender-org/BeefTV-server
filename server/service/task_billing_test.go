@@ -48,6 +48,8 @@ func TestMain(m *testing.M) {
 		&model.RiskUserState{},
 		&model.UsageBillingReceipt{},
 		&model.AnalyticsUserAttribution{},
+		&model.QuotaData{},
+		&model.VideoQuotaProjection{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -70,6 +72,8 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM analytics_user_attributions")
 		model.DB.Exec("DELETE FROM user_subscriptions")
 		model.DB.Exec("DELETE FROM usage_billing_receipts")
+		model.DB.Exec("DELETE FROM quota_data")
+		model.DB.Exec("DELETE FROM video_quota_projections")
 	})
 }
 

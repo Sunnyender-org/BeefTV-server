@@ -78,3 +78,40 @@ func TestBackfillQuotaDataMarketTagsBucketsFromLogs(t *testing.T) {
 		t.Fatalf("backfill must not run twice, got %s", again.Market)
 	}
 }
+
+func TestQuotaDataAdminQueriesFilterByMarket(t *testing.T) {
+	db := setupConsumeLogTestDB(t)
+	if err := db.AutoMigrate(&QuotaData{}); err != nil {
+		t.Fatalf("failed to migrate quota_data: %v", err)
+	}
+	CacheQuotaData = make(map[string]*QuotaData)
+
+	LogQuotaData(7, "alice", "gpt-5.5", 100, 3600*10+5, 30, "domestic")
+	LogQuotaData(8, "bob", "claude-opus-5", 200, 3600*10+9, 40, BusinessMarketGlobal)
+	LogQuotaData(9, "carol", "seedance-2.5", 300, 3600*10+12, 50, WalletMarketEnterprise)
+	SaveQuotaDataCache()
+
+	entModels, err := GetAllQuotaDates(0, 3600*11, "", WalletMarketEnterprise)
+	if err != nil {
+		t.Fatalf("GetAllQuotaDates enterprise failed: %v", err)
+	}
+	if len(entModels) != 1 || entModels[0].ModelName != "seedance-2.5" || entModels[0].Quota != 300 {
+		t.Fatalf("expected only enterprise model bucket, got %+v", entModels)
+	}
+
+	entUsers, err := GetQuotaDataGroupByUser(0, 3600*11, WalletMarketEnterprise)
+	if err != nil {
+		t.Fatalf("GetQuotaDataGroupByUser enterprise failed: %v", err)
+	}
+	if len(entUsers) != 1 || entUsers[0].Username != "carol" || entUsers[0].Quota != 300 {
+		t.Fatalf("expected only enterprise user bucket, got %+v", entUsers)
+	}
+
+	aliceInEnt, err := GetAllQuotaDates(0, 3600*11, "alice", WalletMarketEnterprise)
+	if err != nil {
+		t.Fatalf("GetAllQuotaDates by username enterprise failed: %v", err)
+	}
+	if len(aliceInEnt) != 0 {
+		t.Fatalf("expected domestic user excluded from enterprise filter, got %+v", aliceInEnt)
+	}
+}

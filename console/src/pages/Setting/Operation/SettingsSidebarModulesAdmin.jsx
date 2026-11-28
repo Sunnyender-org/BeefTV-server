@@ -203,6 +203,11 @@ export default function SettingsSidebarModulesAdmin(props) {
           description: t('收入、消耗、转化和成本复盘'),
         },
         {
+          key: 'admin_data',
+          title: t('数据概览'),
+          description: t('全站模型与用户净消耗分析'),
+        },
+        {
           key: 'admin_log',
           title: t('全站日志'),
           description: t('全平台使用与消费日志查询'),
