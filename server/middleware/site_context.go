@@ -20,7 +20,8 @@ func SiteContext() gin.HandlerFunc {
 		// A fixed secret authenticates the website Worker, never a caller-chosen host.
 		if supplied := c.GetHeader("X-BeefTV-Proxy-Token"); supplied != "" {
 			expected := os.Getenv("BEEFTV_PROXY_SECRET")
-			if len(expected) < 32 || subtle.ConstantTimeCompare([]byte(supplied), []byte(expected)) != 1 || !strings.EqualFold(c.Request.Host, constant.EnterpriseHost) {
+			allowedProxyHost := strings.EqualFold(c.Request.Host, constant.BeefTVCNHost) || strings.EqualFold(c.Request.Host, constant.EnterpriseHost)
+			if len(expected) < 32 || subtle.ConstantTimeCompare([]byte(supplied), []byte(expected)) != 1 || !allowedProxyHost {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "message": "入口验证失败"})
 				return
 			}

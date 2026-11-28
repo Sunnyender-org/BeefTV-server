@@ -21,6 +21,7 @@ func TestBeefTVProxyRequiresStrongSecretAndExactOrigin(t *testing.T) {
 		brand, market                  string
 	}{
 		{"trusted worker", secret, secret, "enterprise.beefapi.com", 204, "beeftv", service.SiteMarketEnterprise},
+		{"trusted worker via beeftv.cn", secret, secret, "beeftv.cn", 204, "beeftv", service.SiteMarketEnterprise},
 		{"wrong secret", secret, strings.Repeat("x", 32), "enterprise.beefapi.com", 403, "", ""},
 		{"unset secret", "", secret, "enterprise.beefapi.com", 403, "", ""},
 		{"short matching secret", "short", "short", "enterprise.beefapi.com", 403, "", ""},
