@@ -83,6 +83,9 @@ func collectBeefTVSchemaProperties(doc beeftvOpenAPIDocument, schemaName string)
 
 func TestBeefTVOpenAPIContract(t *testing.T) {
 	specPath := filepath.Join("..", "..", "docs-site", "public", "openapi.json")
+	if _, err := os.Stat(specPath); os.IsNotExist(err) {
+		specPath = filepath.Join("..", "openapi.json")
+	}
 	raw, err := os.ReadFile(specPath)
 	require.NoError(t, err, "BeefTV OpenAPI spec must exist at %s", specPath)
 
