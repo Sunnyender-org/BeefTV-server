@@ -3,12 +3,19 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -182,4 +189,100 @@ func TestBridgeOverseasReferenceJSONAndWarmCacheZeroIO(t *testing.T) {
 	// Untrusted S3/COS bucket host with spoofed path and signature is rejected.
 	_, err = BridgeOverseasReferenceMediaURL(ctx, "https://other-bucket-999.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/11111111111111111111111111111111?X-Amz-Signature=spoof")
 	require.Error(t, err)
+}
+
+func TestBridgeOverseasReferenceViaWorkerControlWithoutS3Client(t *testing.T) {
+	cosStore, _, _ := setupCOSObjectFixture(t)
+	keyBytes := testKeyMaterial(0x88)
+	keyring, err := NewDeliveryKeyringForTest(keyBytes, nil)
+	require.NoError(t, err)
+	t.Cleanup(SetManagedVideoObjectStoreForTest(nil))
+
+	ctx := context.Background()
+	var imgBuf bytes.Buffer
+	require.NoError(t, png.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 16, 16))))
+
+	putCOSRef := func(seed byte) string {
+		objID := bytes.Repeat([]byte{seed}, 16)
+		cosKey, keyErr := BuildCOSObjectKey(ObjectKindTransientImage, objID)
+		require.NoError(t, keyErr)
+		_, putErr := cosStore.Put(ctx, cosKey, bytes.NewReader(imgBuf.Bytes()), "image/png")
+		require.NoError(t, putErr)
+		signed, signErr := cosStore.SignedURL(ctx, cosKey, videoReferenceReadTTL)
+		require.NoError(t, signErr)
+		return signed
+	}
+
+	var calls atomic.Int32
+	var failWith503 atomic.Bool
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "/internal/r2-reference-bridge", r.URL.Path)
+		raw, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		mac := hmac.New(sha256.New, keyBytes)
+		mac.Write([]byte("r2-reference-bridge-v1\n"))
+		mac.Write(raw)
+		require.Equal(t, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), r.Header.Get("X-Transfer-Signature"))
+
+		require.Equal(t, int64(30<<20), gjson.GetBytes(raw, "max_bytes").Int(), "image bridge max_bytes must match Worker 30 MiB cap")
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if failWith503.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"storage_unavailable"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"size":%d,"content_type":"image/png","transfer_ms":12}`, imgBuf.Len()))
+	}))
+	defer worker.Close()
+
+	t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+		Mode:            ImageDeliveryModeCOSRedirect,
+		Keyring:         keyring,
+		DeliveryBaseURL: worker.URL,
+	})))
+
+	// 1. When Worker returns 503 storage_unavailable, bridge fails and does NOT poison cache.
+	failWith503.Store(true)
+	cosFailURL := putCOSRef(0x44)
+	_, err = BridgeOverseasReferenceMediaURL(ctx, cosFailURL)
+	require.Error(t, err)
+	_, hitAfter503 := LookupCachedOverseasReferenceMediaURL(ctx, cosFailURL)
+	require.False(t, hitAfter503)
+
+	// 2. When Worker returns 200, bridge succeeds with zero S3 client, caches, and signs /o/<token>/file.png.
+	failWith503.Store(false)
+	cosOKURL := putCOSRef(0x55)
+	bridgedURL, err := BridgeOverseasReferenceMediaURL(ctx, cosOKURL)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(bridgedURL, worker.URL+"/o/"))
+	require.True(t, strings.HasSuffix(bridgedURL, "/file.png"))
+	require.Equal(t, int32(2), calls.Load())
+
+	// Warm cache lookup succeeds without hitting worker again.
+	cachedURL, hit := LookupCachedOverseasReferenceMediaURL(ctx, cosOKURL)
+	require.True(t, hit)
+	require.True(t, strings.HasPrefix(cachedURL, worker.URL+"/o/"))
+	require.Equal(t, int32(2), calls.Load())
+
+	// 3. Bridged 502 error triggers invalidation and clears cache; unrelated URL does not.
+	reps := []OverseasReferenceReplacement{{OriginalURL: cosOKURL, BridgedURL: bridgedURL}}
+	unrelatedErr := types.NewOpenAIError(
+		errors.New("The parameter `image` specified in the request are not valid: Error while downloading: https://other.example/x.png, status code: 502"),
+		types.ErrorCode("InvalidParameter"),
+		http.StatusBadRequest,
+	)
+	require.False(t, ShouldInvalidateOverseasBridgeFailure(unrelatedErr, reps))
+
+	bridged502Err := types.NewOpenAIError(
+		errors.New("The parameter `image` specified in the request are not valid: Error while downloading: "+bridgedURL+", status code: 502"),
+		types.ErrorCode("InvalidParameter"),
+		http.StatusBadRequest,
+	)
+	require.True(t, ShouldInvalidateOverseasBridgeFailure(bridged502Err, reps))
+	InvalidateOverseasReferenceReplacements(reps)
+	_, hitAfterEvict := LookupCachedOverseasReferenceMediaURL(ctx, cosOKURL)
+	require.False(t, hitAfterEvict)
 }

@@ -229,6 +229,7 @@ func blamesImageReferenceInput(lower string) bool {
 		"input image",
 		"input_image",
 		"timeout while downloading",
+		"error while downloading",
 		"failed to download image",
 		"failed to download video",
 		"failed to download audio",
@@ -317,6 +318,7 @@ func ClassifyUpstreamReferenceDownload(code, raw string, slots []ReferenceMediaS
 		strings.Contains(lower, "download failed") ||
 		strings.Contains(lower, "downloadfailed") ||
 		strings.Contains(lowerCode, "downloadfailed") ||
+		strings.Contains(lower, "error while downloading") ||
 		strings.Contains(lower, "error downloading") ||
 		strings.Contains(lower, "unable to download") ||
 		strings.Contains(lower, "could not download")

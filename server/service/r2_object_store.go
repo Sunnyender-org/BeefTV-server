@@ -490,7 +490,7 @@ func (s *R2ObjectStore) Delete(ctx context.Context, key string) error {
 	return classifyObjectStoreError(err)
 }
 
-func (s *R2ObjectStore) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+func signWorkerDeliveryURL(ctx context.Context, keyring *DeliveryKeyring, baseURL, key string, ttl time.Duration, now time.Time) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -498,14 +498,11 @@ func (s *R2ObjectStore) SignedURL(ctx context.Context, key string, ttl time.Dura
 	if err != nil {
 		return "", err
 	}
-	if ttl <= 0 {
-		ttl = s.workerTTL
-	}
-	expiry := time.Now().UTC().Add(ttl)
+	expiry := now.UTC().Add(ttl)
 	if ttl >= time.Hour && (kind == ObjectKindTransientImage || kind == ObjectKindTransientVideo) {
 		expiry = expiry.Truncate(time.Hour).Add(time.Hour)
 	}
-	token, err := EncodeWorkerToken(s.keyring, WorkerClaims{
+	token, err := EncodeWorkerToken(keyring, WorkerClaims{
 		Kind:        kind,
 		ObjectID:    objectID,
 		Expiry:      expiry,
@@ -514,10 +511,18 @@ func (s *R2ObjectStore) SignedURL(ctx context.Context, key string, ttl time.Dura
 	if err != nil {
 		return "", err
 	}
-	if s.deliveryBaseURL == "" {
+	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmedBase == "" {
 		return "", fmt.Errorf("r2 delivery base url is not configured")
 	}
-	return s.deliveryBaseURL + "/o/" + token, nil
+	return trimmedBase + "/o/" + token, nil
+}
+
+func (s *R2ObjectStore) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = s.workerTTL
+	}
+	return signWorkerDeliveryURL(ctx, s.keyring, s.deliveryBaseURL, key, ttl, time.Now())
 }
 
 func classifyObjectStoreError(err error) error {

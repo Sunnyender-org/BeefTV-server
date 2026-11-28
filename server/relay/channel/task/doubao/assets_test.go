@@ -780,6 +780,75 @@ func TestArkAssetsBridgesCOSWhenErrorCodeIsInvalidParameterNotDownloadFailed(t *
 	require.Equal(t, 1, videoCount)
 }
 
+func TestArkAssetsCachedBridge502EvictsCacheAndFallsBackToCOS(t *testing.T) {
+	cosURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/a80912b95891b25c7b085d34b502bf6c?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig1"
+	r2URL := "https://media.beeftv.app/o/AQHtg8EdF4vIAaGkKzCyFlbhAAAAAGsO7wAB.k1.deadbeef/file.png"
+
+	oldLookup := arkAssetLookupCachedOverseasURL
+	oldInvalidate := arkAssetInvalidateOverseasCache
+	oldBridge := arkAssetOverseasBridgeURL
+	var evicted []string
+	arkAssetLookupCachedOverseasURL = func(_ context.Context, raw string) (string, bool) {
+		if raw == cosURL {
+			return r2URL, true
+		}
+		return "", false
+	}
+	arkAssetInvalidateOverseasCache = func(raw string) {
+		evicted = append(evicted, raw)
+	}
+	arkAssetOverseasBridgeURL = func(_ context.Context, _ string) (string, error) {
+		t.Fatal("cached 502 fallback should retry original COS URL, not re-bridge")
+		return "", nil
+	}
+	t.Cleanup(func() {
+		arkAssetLookupCachedOverseasURL = oldLookup
+		arkAssetInvalidateOverseasCache = oldInvalidate
+		arkAssetOverseasBridgeURL = oldBridge
+	})
+
+	var createURLs []string
+	var videoCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/contents/generations/tasks" {
+			videoCount++
+			_, _ = io.WriteString(w, `{"id":"cgt-cached-502-recovered-cos"}`)
+			return
+		}
+		action := r.URL.Query().Get("Action")
+		var body map[string]any
+		require.NoError(t, common.DecodeJson(r.Body, &body))
+		switch action {
+		case "ListAssetGroups":
+			_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-1","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+		case "CreateAsset":
+			u, _ := body["URL"].(string)
+			createURLs = append(createURLs, u)
+			if u == r2URL {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"InvalidParameter.DownloadFailed","Message":"[Failed to download media from the provided URL. Please check if the link is accessible.] tos: request error: Message=fetch object return status code: 502"}}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"Result":{"Id":"asset-cos-fallback"}}`)
+		case "GetAsset":
+			id, _ := body["Id"].(string)
+			_, _ = io.WriteString(w, `{"Result":{"Id":"`+id+`","Status":"Active"}}`)
+		default:
+			t.Fatalf("unexpected action %s", action)
+		}
+	}))
+	defer server.Close()
+
+	c, info, adaptor := newArkAssetTestContext(t, server.URL)
+	wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"` + cosURL + `"}}]}`
+	resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, []string{cosURL}, evicted)
+	require.Equal(t, []string{r2URL, cosURL}, createURLs)
+	require.Equal(t, 1, videoCount)
+}
+
 func TestArkAssetsAsyncGetAssetDownloadTimeoutBridgesCOSToR2AndRetries(t *testing.T) {
 	oldBridge := arkAssetOverseasBridgeURL
 	var bridgeCalls int

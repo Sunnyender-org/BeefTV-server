@@ -193,6 +193,10 @@ func sendMediaTransfer(req *http.Request, keyring *DeliveryKeyring, domain strin
 		timeout = 0 // Caller's staging context owns the domestic transfer budget.
 		maxReceiptBytes = MediaToolVideoMaxBytes
 	}
+	if domain == "r2-reference-bridge-v1" {
+		timeout = 0 // Caller's bridgeCtx owns the overseas reference mirror budget.
+		maxReceiptBytes = 200 << 20
+	}
 	resp, err := (&http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
 		return 0, &videoTransferError{Code: "worker_transport"}
@@ -219,7 +223,7 @@ func sendMediaTransfer(req *http.Request, keyring *DeliveryKeyring, domain strin
 		code := fmt.Sprintf("worker_http_%d", resp.StatusCode)
 		if receiptValid {
 			switch receipt.Error {
-			case "source_invalid", "source_fetch_failed", "cos_put_failed", "cos_stream_failed", "cos_object_exists", "transfer_busy", "transfer_in_progress", "image_stream_failed", "receipt_stream_failed", "invalid_transfer", "invalid_existing_object", "object_size_mismatch", "transfer_failed":
+			case "source_invalid", "source_fetch_failed", "cos_put_failed", "cos_stream_failed", "cos_object_exists", "transfer_busy", "transfer_in_progress", "image_stream_failed", "receipt_stream_failed", "invalid_transfer", "invalid_existing_object", "object_size_mismatch", "transfer_failed", "storage_unavailable":
 				code = receipt.Error
 			}
 			if code == "cos_object_exists" && receipt.Size > 0 && receipt.Size <= maxReceiptBytes {

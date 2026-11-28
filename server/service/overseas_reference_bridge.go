@@ -49,15 +49,21 @@ type overseasReferenceBridgeCache struct {
 	entries map[string]overseasCachedBridgeEntry
 }
 
-func (c *overseasReferenceBridgeCache) key(store *R2ObjectStore, cosKey string) string {
-	return fmt.Sprintf("%p\x00%s", store, cosKey)
+type overseasBridgeTarget struct {
+	r2Store         *R2ObjectStore
+	deliveryBaseURL string
+	keyring         *DeliveryKeyring
 }
 
-func (c *overseasReferenceBridgeCache) get(store *R2ObjectStore, cosKey string, now time.Time) (string, bool) {
-	if store == nil || cosKey == "" {
+func (c *overseasReferenceBridgeCache) key(target overseasBridgeTarget, cosKey string) string {
+	return fmt.Sprintf("%p\x00%s\x00%s", target.r2Store, target.deliveryBaseURL, cosKey)
+}
+
+func (c *overseasReferenceBridgeCache) get(target overseasBridgeTarget, cosKey string, now time.Time) (string, bool) {
+	if target.keyring == nil || target.deliveryBaseURL == "" || cosKey == "" {
 		return "", false
 	}
-	k := c.key(store, cosKey)
+	k := c.key(target, cosKey)
 	c.mu.RLock()
 	entry, ok := c.entries[k]
 	c.mu.RUnlock()
@@ -67,11 +73,11 @@ func (c *overseasReferenceBridgeCache) get(store *R2ObjectStore, cosKey string, 
 	return entry.contentType, true
 }
 
-func (c *overseasReferenceBridgeCache) put(store *R2ObjectStore, cosKey, contentType string, now time.Time) {
-	if store == nil || cosKey == "" || contentType == "" {
+func (c *overseasReferenceBridgeCache) put(target overseasBridgeTarget, cosKey, contentType string, now time.Time) {
+	if target.keyring == nil || target.deliveryBaseURL == "" || cosKey == "" || contentType == "" {
 		return
 	}
-	k := c.key(store, cosKey)
+	k := c.key(target, cosKey)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -96,6 +102,16 @@ func (c *overseasReferenceBridgeCache) put(store *R2ObjectStore, cosKey, content
 	}
 }
 
+func (c *overseasReferenceBridgeCache) delete(target overseasBridgeTarget, cosKey string) {
+	if target.keyring == nil || target.deliveryBaseURL == "" || cosKey == "" {
+		return
+	}
+	k := c.key(target, cosKey)
+	c.mu.Lock()
+	delete(c.entries, k)
+	c.mu.Unlock()
+}
+
 var (
 	overseasBridgeCache  overseasReferenceBridgeCache
 	overseasBridgeFlight singleflight.Group
@@ -107,6 +123,23 @@ func activeR2ReferenceStore() (*R2ObjectStore, bool) {
 		return nil, false
 	}
 	return r2Store, true
+}
+
+func activeOverseasBridgeTarget() (overseasBridgeTarget, bool) {
+	if r2Store, ok := activeR2ReferenceStore(); ok {
+		return overseasBridgeTarget{
+			r2Store:         r2Store,
+			deliveryBaseURL: strings.TrimRight(strings.TrimSpace(r2Store.deliveryBaseURL), "/"),
+			keyring:         r2Store.keyring,
+		}, true
+	}
+	if imageDelivery != nil && imageDelivery.keyring != nil && strings.TrimSpace(imageDelivery.deliveryBaseURL) != "" {
+		return overseasBridgeTarget{
+			deliveryBaseURL: strings.TrimRight(strings.TrimSpace(imageDelivery.deliveryBaseURL), "/"),
+			keyring:         imageDelivery.keyring,
+		}, true
+	}
+	return overseasBridgeTarget{}, false
 }
 
 func isTrustedCOSReferenceHost(host string) bool {
@@ -164,7 +197,7 @@ func LookupCachedOverseasReferenceMediaURL(ctx context.Context, sourceURL string
 	if cosObjectStore == nil {
 		return "", false
 	}
-	r2Store, ok := activeR2ReferenceStore()
+	target, ok := activeOverseasBridgeTarget()
 	if !ok {
 		return "", false
 	}
@@ -172,15 +205,76 @@ func LookupCachedOverseasReferenceMediaURL(ctx context.Context, sourceURL string
 	if err != nil {
 		return "", false
 	}
-	contentType, cached := overseasBridgeCache.get(r2Store, cosKey, videoReferenceNow())
+	contentType, cached := overseasBridgeCache.get(target, cosKey, videoReferenceNow())
 	if !cached {
 		return "", false
 	}
-	signed, signErr := signedReferenceMediaURL(ctx, r2Key, contentType, videoReferenceReadTTL)
+	signed, signErr := signedOverseasBridgedURL(ctx, target, r2Key, contentType, videoReferenceReadTTL)
 	if signErr != nil || strings.TrimSpace(signed) == "" {
 		return "", false
 	}
 	return signed, true
+}
+
+// InvalidateOverseasReferenceBridgeURL evicts a cached COS -> R2 bridge entry
+// when an upstream provider fails to fetch the bridged delivery URL (for
+// example after a Worker 502/404), preventing 6-hour cache poisoning.
+func InvalidateOverseasReferenceBridgeURL(sourceURL string) {
+	target, ok := activeOverseasBridgeTarget()
+	if !ok {
+		return
+	}
+	cosKey, _, err := parseSignedCOSTransientReference(sourceURL)
+	if err != nil {
+		return
+	}
+	overseasBridgeCache.delete(target, cosKey)
+}
+
+// InvalidateOverseasReferenceReplacements evicts all COS -> R2 bridge cache
+// entries referenced in replacements.
+func InvalidateOverseasReferenceReplacements(replacements []OverseasReferenceReplacement) {
+	for _, rep := range replacements {
+		overseasReferenceCacheInvalidator(rep.OriginalURL)
+	}
+}
+
+// ShouldInvalidateOverseasBridgeFailure reports whether an upstream error
+// indicates a failure to download one of the bridged R2 delivery URLs in
+// replacements, so callers can immediately evict the cache entry and (for warm
+// cache hits) fall back to the original COS URL.
+func ShouldInvalidateOverseasBridgeFailure(apiErr *types.NewAPIError, replacements []OverseasReferenceReplacement) bool {
+	if apiErr == nil || len(replacements) == 0 {
+		return false
+	}
+	slots := make([]relaycommon.ReferenceMediaSlot, 0, len(replacements))
+	bridgedNorms := make(map[string]struct{}, len(replacements))
+	for i, rep := range replacements {
+		if norm := relaycommon.NormalizeReferenceURLIdentity(rep.BridgedURL); norm != "" {
+			bridgedNorms[norm] = struct{}{}
+		}
+		slots = append(slots, relaycommon.ReferenceMediaSlot{
+			Kind:    "image",
+			Ordinal: i + 1,
+			URLs:    []string{rep.BridgedURL},
+		})
+	}
+	cls := relaycommon.ClassifyUpstreamReferenceDownload(string(apiErr.GetErrorCode()), apiErr.RawError(), slots)
+	if !cls.IsDownloadTimeout && !cls.IsDownloadFailure {
+		return false
+	}
+	if len(cls.EmbeddedURLs) > 0 {
+		if cls.MatchedSlot != nil {
+			return true
+		}
+		for _, embedded := range cls.EmbeddedURLs {
+			if _, ok := bridgedNorms[relaycommon.NormalizeReferenceURLIdentity(embedded)]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	return cls.BlamesInputMedia
 }
 
 // IsOverseasUpstreamEndpoint reports whether an upstream API URL targets a
@@ -285,7 +379,7 @@ func RewriteCachedOverseasReferenceJSON(ctx context.Context, body []byte) ([]byt
 // cache (zero network I/O).
 func RewriteCachedOverseasReferenceJSONFields(ctx context.Context, body []byte, fields []string) ([]byte, []OverseasReferenceReplacement) {
 	updated, replacements, _ := rewriteOverseasReferenceJSONFields(ctx, body, fields, func(c context.Context, rawURL string) (string, error) {
-		if bridged, ok := LookupCachedOverseasReferenceMediaURL(c, rawURL); ok {
+		if bridged, ok := overseasReferenceCacheLookup(c, rawURL); ok {
 			return bridged, nil
 		}
 		return "", nil
@@ -293,7 +387,11 @@ func RewriteCachedOverseasReferenceJSONFields(ctx context.Context, body []byte, 
 	return updated, replacements
 }
 
-var overseasReferenceBridgeResolver = BridgeOverseasReferenceMediaURL
+var (
+	overseasReferenceBridgeResolver   = BridgeOverseasReferenceMediaURL
+	overseasReferenceCacheLookup      = LookupCachedOverseasReferenceMediaURL
+	overseasReferenceCacheInvalidator = InvalidateOverseasReferenceBridgeURL
+)
 
 // SetOverseasReferenceBridgeForTest overrides the COS -> R2 reference bridge
 // function in cross-package relay tests and returns a restore callback.
@@ -306,6 +404,30 @@ func SetOverseasReferenceBridgeForTest(fn func(context.Context, string) (string,
 	}
 	return func() {
 		overseasReferenceBridgeResolver = prev
+	}
+}
+
+// SetOverseasReferenceCacheHooksForTest overrides the warm-cache lookup and
+// eviction hooks in cross-package relay tests and returns a restore callback.
+func SetOverseasReferenceCacheHooksForTest(
+	lookup func(context.Context, string) (string, bool),
+	invalidate func(string),
+) func() {
+	prevLookup := overseasReferenceCacheLookup
+	prevInvalidate := overseasReferenceCacheInvalidator
+	if lookup == nil {
+		overseasReferenceCacheLookup = LookupCachedOverseasReferenceMediaURL
+	} else {
+		overseasReferenceCacheLookup = lookup
+	}
+	if invalidate == nil {
+		overseasReferenceCacheInvalidator = InvalidateOverseasReferenceBridgeURL
+	} else {
+		overseasReferenceCacheInvalidator = invalidate
+	}
+	return func() {
+		overseasReferenceCacheLookup = prevLookup
+		overseasReferenceCacheInvalidator = prevInvalidate
 	}
 }
 

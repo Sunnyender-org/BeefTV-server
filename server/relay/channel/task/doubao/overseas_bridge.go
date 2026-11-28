@@ -124,6 +124,7 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 	}
 
 	wireBytes := rawBytes
+	var warmReplacements []service.OverseasReferenceReplacement
 	if arkAssetLookupCachedOverseasURL != nil {
 		if replacements := rewriteDoubaoSignedCOSRefsInPlace(refs, func(rawURL string) string {
 			if bridged, ok := arkAssetLookupCachedOverseasURL(reqCtx, rawURL); ok {
@@ -133,6 +134,7 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 		}); len(replacements) > 0 {
 			if updated, marshalErr := common.Marshal(body); marshalErr == nil {
 				wireBytes = updated
+				warmReplacements = replacements
 				for _, rep := range replacements {
 					relaycommon.AddReferenceSlotAlias(slots, rep.OriginalURL, rep.BridgedURL)
 				}
@@ -141,7 +143,7 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 	}
 
 	resp, err := channel.DoTaskApiRequest(a, c, info, bytes.NewReader(wireBytes))
-	if err != nil || resp == nil || !isDoubaoPreGenerationBridgeStatus(resp.StatusCode) || arkAssetOverseasBridgeURL == nil {
+	if err != nil || resp == nil || !isDoubaoPreGenerationBridgeStatus(resp.StatusCode) {
 		return resp, err
 	}
 
@@ -152,7 +154,14 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 	}
 
 	apiErr := types.NewErrorWithStatusCode(errors.New(string(peeked)), types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
-	if service.ShouldBridgeOverseasReferenceTimeout(apiErr, slots) {
+	if len(warmReplacements) > 0 && service.ShouldInvalidateOverseasBridgeFailure(apiErr, warmReplacements) {
+		service.InvalidateOverseasReferenceReplacements(warmReplacements)
+		_ = resp.Body.Close()
+		common.SysLog(fmt.Sprintf("doubao direct task download failed on cached r2 bridge, evicted cache and falling back to cos refs=%d", len(warmReplacements)))
+		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(rawBytes))
+	}
+
+	if arkAssetOverseasBridgeURL != nil && service.ShouldBridgeOverseasReferenceTimeout(apiErr, slots) {
 		if replacements := rewriteDoubaoSignedCOSRefsInPlace(refs, func(rawURL string) string {
 			bridged, bridgeErr := arkAssetOverseasBridgeURL(reqCtx, rawURL)
 			if bridgeErr != nil {
@@ -163,7 +172,25 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 			if bridgedBytes, marshalErr := common.Marshal(body); marshalErr == nil {
 				_ = resp.Body.Close()
 				common.SysLog(fmt.Sprintf("doubao direct task download timed out on cos, bridged %d reference(s) to r2 edge", len(replacements)))
-				return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(bridgedBytes))
+				retryResp, retryErr := channel.DoTaskApiRequest(a, c, info, bytes.NewReader(bridgedBytes))
+				if retryErr != nil || retryResp == nil || !isDoubaoPreGenerationBridgeStatus(retryResp.StatusCode) {
+					return retryResp, retryErr
+				}
+				retryPeeked, retryReadErr := io.ReadAll(io.LimitReader(retryResp.Body, doubaoOverseasInspectBodyLimit))
+				if retryReadErr != nil {
+					_ = retryResp.Body.Close()
+					return nil, retryReadErr
+				}
+				retryAPIErr := types.NewErrorWithStatusCode(errors.New(string(retryPeeked)), types.ErrorCodeBadResponseStatusCode, retryResp.StatusCode)
+				allBridged := append(append([]service.OverseasReferenceReplacement(nil), warmReplacements...), replacements...)
+				if service.ShouldInvalidateOverseasBridgeFailure(retryAPIErr, allBridged) {
+					service.InvalidateOverseasReferenceReplacements(allBridged)
+				}
+				retryResp.Body = restoredReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(retryPeeked), retryResp.Body),
+					Closer: retryResp.Body,
+				}
+				return retryResp, nil
 			}
 		}
 	}

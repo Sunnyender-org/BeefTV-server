@@ -217,6 +217,15 @@ func warmSignedReferenceMediaURL(store *R2ObjectStore, readURL string) {
 	}(parsed.String())
 }
 
+func filenameForReferenceContentType(contentType string) string {
+	return map[string]string{
+		"image/png": "file.png", "image/jpeg": "file.jpg", "image/webp": "file.webp",
+		"image/gif": "file.gif", "image/bmp": "file.bmp", "image/tiff": "file.tiff",
+		"video/mp4": "video.mp4", "video/quicktime": "video.mov",
+		"audio/mpeg": "audio.mp3", "audio/wav": "audio.wav",
+	}[contentType]
+}
+
 // R2's delivery Worker supports a MIME-checked filename after the signed token.
 // Keep other ObjectStore implementations on their own URL contract.
 func signedReferenceMediaURL(ctx context.Context, key, contentType string, ttl time.Duration) (string, error) {
@@ -232,12 +241,7 @@ func signedReferenceMediaURL(ctx context.Context, key, contentType string, ttl t
 	if !ok {
 		return value, nil
 	}
-	filename := map[string]string{
-		"image/png": "file.png", "image/jpeg": "file.jpg", "image/webp": "file.webp",
-		"image/gif": "file.gif", "image/bmp": "file.bmp", "image/tiff": "file.tiff",
-		"video/mp4": "video.mp4", "video/quicktime": "video.mov",
-		"audio/mpeg": "audio.mp3", "audio/wav": "audio.wav",
-	}[contentType]
+	filename := filenameForReferenceContentType(contentType)
 	if filename == "" {
 		return "", fmt.Errorf("unsupported reference media content type")
 	}
@@ -246,15 +250,44 @@ func signedReferenceMediaURL(ctx context.Context, key, contentType string, ttl t
 	return readURL, nil
 }
 
+const (
+	overseasReferenceBridgeImageMaxBytes int64 = 30 << 20
+	overseasReferenceBridgeVideoMaxBytes int64 = 200 << 20
+)
+
+func signedOverseasBridgedURL(ctx context.Context, target overseasBridgeTarget, key, contentType string, ttl time.Duration) (string, error) {
+	if target.keyring == nil || strings.TrimSpace(target.deliveryBaseURL) == "" {
+		return "", fmt.Errorf("R2 reference delivery is unavailable")
+	}
+	filename := filenameForReferenceContentType(contentType)
+	if filename == "" {
+		return "", fmt.Errorf("unsupported reference media content type")
+	}
+	if ttl <= 0 {
+		ttl = videoReferenceReadTTL
+	}
+	base, err := signWorkerDeliveryURL(ctx, target.keyring, target.deliveryBaseURL, key, ttl, videoReferenceNow())
+	if err != nil {
+		return "", err
+	}
+	readURL := base + "/" + filename
+	if target.r2Store != nil {
+		warmSignedReferenceMediaURL(target.r2Store, readURL)
+	}
+	return readURL, nil
+}
+
 // BridgeOverseasReferenceMediaURL mirrors a signed COS transient reference object
-// to the R2 edge store and returns a signed R2 delivery URL when both stores are
-// configured. It is used as a fallback when an overseas upstream provider times
-// out pulling directly from mainland COS.
+// to the R2 edge store and returns a signed R2 delivery URL when configured.
+// Production hosts prefer the Worker control endpoint (/internal/r2-reference-bridge)
+// so media bytes stay off the API host and write directly into the Worker's own
+// DELIVERY_BUCKET; legacy S3 mirroring remains as a fallback when an older or
+// unconfigured Worker returns HTTP 404/405 and in fake-S3 unit tests.
 func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (string, error) {
 	if cosObjectStore == nil {
 		return "", fmt.Errorf("COS object store is unavailable")
 	}
-	r2Store, ok := activeR2ReferenceStore()
+	target, ok := activeOverseasBridgeTarget()
 	if !ok {
 		return "", fmt.Errorf("R2 reference object store is unavailable")
 	}
@@ -266,9 +299,18 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 		return cachedURL, nil
 	}
 
-	flightKey := overseasBridgeCache.key(r2Store, cosKey)
+	kind, _, err := ParseObjectKey(r2Key)
+	if err != nil {
+		return "", err
+	}
+	maxBytes := overseasReferenceBridgeVideoMaxBytes
+	if kind == ObjectKindTransientImage {
+		maxBytes = overseasReferenceBridgeImageMaxBytes
+	}
+
+	flightKey := overseasBridgeCache.key(target, cosKey)
 	val, err, _ := overseasBridgeFlight.Do(flightKey, func() (any, error) {
-		if ct, hit := overseasBridgeCache.get(r2Store, cosKey, videoReferenceNow()); hit {
+		if ct, hit := overseasBridgeCache.get(target, cosKey, videoReferenceNow()); hit {
 			return ct, nil
 		}
 		bridgeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -278,29 +320,73 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 		if headErr != nil || cosMeta.SizeBytes <= 0 {
 			return "", fmt.Errorf("COS reference object is unavailable")
 		}
+		if cosMeta.SizeBytes > maxBytes {
+			return "", fmt.Errorf("COS reference object exceeds overseas bridge size limit")
+		}
 		contentType := strings.ToLower(strings.TrimSpace(strings.Split(cosMeta.ContentType, ";")[0]))
 		if contentType == "" {
 			return "", fmt.Errorf("COS reference object content type is missing")
 		}
+		if filenameForReferenceContentType(contentType) == "" {
+			return "", fmt.Errorf("unsupported reference media content type")
+		}
 
-		reused := false
-		if r2Meta, r2HeadErr := r2Store.Head(bridgeCtx, r2Key); r2HeadErr == nil &&
-			r2Meta.SizeBytes == cosMeta.SizeBytes &&
-			strings.EqualFold(strings.TrimSpace(strings.Split(r2Meta.ContentType, ";")[0]), contentType) {
-			reused = true
-		}
-		if !reused {
-			reader, _, getErr := cosObjectStore.Get(bridgeCtx, cosKey)
-			if getErr != nil {
-				return "", fmt.Errorf("COS reference object read failed")
+		// Prefer Worker-side edge mirroring whenever no fake S3 test store is active.
+		useWorkerControl := target.r2Store == nil || target.r2Store.hasLiveS3Client()
+		workerMirrored := false
+		if useWorkerControl {
+			mirroredSize, bridgeErr := transferVideoControl(
+				bridgeCtx,
+				target.deliveryBaseURL,
+				target.keyring,
+				"/internal/r2-reference-bridge",
+				"r2-reference-bridge-v1",
+				map[string]any{
+					"object_key": r2Key,
+					"source_url": sourceURL,
+					"expires_at": videoReferenceNow().Unix() + 90,
+					"max_bytes":  maxBytes,
+				},
+			)
+			if bridgeErr == nil {
+				if mirroredSize != cosMeta.SizeBytes {
+					return "", fmt.Errorf("R2 reference edge bridge size mismatch")
+				}
+				workerMirrored = true
+			} else {
+				var ctrlErr *videoTransferError
+				canFallbackToS3 := target.r2Store != nil && target.r2Store.hasLiveS3Client() &&
+					errors.As(bridgeErr, &ctrlErr) &&
+					(ctrlErr.WorkerStatus == http.StatusNotFound || ctrlErr.WorkerStatus == http.StatusMethodNotAllowed)
+				if !canFallbackToS3 {
+					return "", fmt.Errorf("R2 reference edge bridge failed: %w", bridgeErr)
+				}
 			}
-			_, putErr := r2Store.Put(bridgeCtx, r2Key, reader, contentType)
-			_ = reader.Close()
-			if putErr != nil {
-				return "", fmt.Errorf("R2 reference object write failed")
+		}
+
+		if !workerMirrored {
+			if target.r2Store == nil {
+				return "", fmt.Errorf("R2 reference object store is unavailable")
+			}
+			reused := false
+			if r2Meta, r2HeadErr := target.r2Store.Head(bridgeCtx, r2Key); r2HeadErr == nil &&
+				r2Meta.SizeBytes == cosMeta.SizeBytes &&
+				strings.EqualFold(strings.TrimSpace(strings.Split(r2Meta.ContentType, ";")[0]), contentType) {
+				reused = true
+			}
+			if !reused {
+				reader, _, getErr := cosObjectStore.Get(bridgeCtx, cosKey)
+				if getErr != nil {
+					return "", fmt.Errorf("COS reference object read failed")
+				}
+				_, putErr := target.r2Store.Put(bridgeCtx, r2Key, reader, contentType)
+				_ = reader.Close()
+				if putErr != nil {
+					return "", fmt.Errorf("R2 reference object write failed")
+				}
 			}
 		}
-		overseasBridgeCache.put(r2Store, cosKey, contentType, videoReferenceNow())
+		overseasBridgeCache.put(target, cosKey, contentType, videoReferenceNow())
 		return contentType, nil
 	})
 	if err != nil {
@@ -309,5 +395,5 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 	contentType, _ := val.(string)
 	signCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return signedReferenceMediaURL(signCtx, r2Key, contentType, videoReferenceReadTTL)
+	return signedOverseasBridgedURL(signCtx, target, r2Key, contentType, videoReferenceReadTTL)
 }

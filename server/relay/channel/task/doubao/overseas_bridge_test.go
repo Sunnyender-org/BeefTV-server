@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func newDirectOverseasDoubaoContext(t *testing.T, baseURL string) (*gin.Context, *relaycommon.RelayInfo, *TaskAdaptor) {
@@ -259,5 +260,50 @@ func TestDirectOverseasTaskUsesWarmR2CacheAndNeverBridgesExternalOrNonTimeoutErr
 		require.NoError(t, err)
 		require.Len(t, gotBody, len(largeBody))
 		require.True(t, strings.HasSuffix(string(gotBody), tailMarker+`"}}`))
+	})
+
+	t.Run("cached r2 bridge 502 evicts cache and falls back to original COS URL", func(t *testing.T) {
+		cosURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/f1234567890abcdef1234567890abcde?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig1"
+		r2URL := "https://media.beeftv.app/o/AQHtg8EdF4vIAaGkKzCyFlbhAAAAAGsO7wAB.k1.deadbeef/file.png"
+		oldLookup := arkAssetLookupCachedOverseasURL
+		oldBridge := arkAssetOverseasBridgeURL
+		arkAssetLookupCachedOverseasURL = func(_ context.Context, raw string) (string, bool) {
+			if raw == cosURL {
+				return r2URL, true
+			}
+			return "", false
+		}
+		arkAssetOverseasBridgeURL = func(_ context.Context, _ string) (string, error) {
+			t.Fatal("cached 502 fallback should retry original COS URL, not re-bridge")
+			return "", nil
+		}
+		t.Cleanup(func() {
+			arkAssetLookupCachedOverseasURL = oldLookup
+			arkAssetOverseasBridgeURL = oldBridge
+		})
+
+		var seenURLs []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			u := gjson.GetBytes(raw, "content.0.image_url.url").String()
+			seenURLs = append(seenURLs, u)
+			if len(seenURLs) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":"InvalidParameter.DownloadFailed","message":"[Failed to download media from the provided URL. Please check if the link is accessible.] url=`+r2URL+` status code: 502"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"cgt-recovered-cos"}`)
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newDirectOverseasDoubaoContext(t, server.URL)
+		wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"` + cosURL + `"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, []string{r2URL, cosURL}, seenURLs)
 	})
 }

@@ -45,6 +45,7 @@ var (
 	arkAssetPrepTimeout             = defaultArkAssetPollTimeout
 	arkAssetOverseasBridgeURL       = service.BridgeOverseasReferenceMediaURL
 	arkAssetLookupCachedOverseasURL = service.LookupCachedOverseasReferenceMediaURL
+	arkAssetInvalidateOverseasCache = service.InvalidateOverseasReferenceBridgeURL
 	arkAssetImageDimensionProbe     = relaycommon.ProbeReferenceImageDimensionsWithBounds
 	arkAssetLRUCapacity             = func() int {
 		capVal := common.GetEnvOrDefault("ARK_ASSET_LRU_CAPACITY", defaultArkAssetLRUCapacity)
@@ -417,17 +418,32 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 
 		currentURL := sourceURL
 		bridged := false
+		startedFromWarmCache := false
 		if cfg.region == "ap-southeast-1" && arkAssetLookupCachedOverseasURL != nil {
 			if cachedURL, ok := arkAssetLookupCachedOverseasURL(flightCtx, currentURL); ok && strings.TrimSpace(cachedURL) != "" {
 				currentURL = strings.TrimSpace(cachedURL)
 				bridged = true
+				startedFromWarmCache = true
 			}
 		}
 
 		for pollAttempt := 0; pollAttempt < 2; pollAttempt++ {
 			assetID, usedURL, usedBridge, err := createArkAssetWithFallback(flightCtx, cfg, groupID, assetType, currentURL, bridged, identityKey)
 			currentURL, bridged = usedURL, usedBridge
+			usedBridgedURL := currentURL != sourceURL
 			if err != nil {
+				if usedBridgedURL && isArkDownloadFailureError(err) {
+					if arkAssetInvalidateOverseasCache != nil {
+						arkAssetInvalidateOverseasCache(sourceURL)
+					}
+					if pollAttempt == 0 && startedFromWarmCache && flightCtx.Err() == nil {
+						currentURL = sourceURL
+						bridged = false
+						startedFromWarmCache = false
+						common.SysLog(fmt.Sprintf("doubao ark asset create failed on cached r2 bridge, evicted cache and falling back to cos asset_type=%s", assetType))
+						continue
+					}
+				}
 				return relaycommon.ProviderAssetEntry{}, err
 			}
 			pollErr := awaitArkAssetActive(flightCtx, cfg, assetID)
@@ -439,6 +455,25 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 				return relaycommon.ProviderAssetEntry{ScopeKey: scopeKey, IdentityKey: identityKey, AssetID: assetID}, nil
 			}
 			deleteArkAssetBestEffort(cfg, assetID)
+			if usedBridgedURL && isArkDownloadFailureError(pollErr) {
+				if arkAssetInvalidateOverseasCache != nil {
+					arkAssetInvalidateOverseasCache(sourceURL)
+				}
+				if pollAttempt == 0 && startedFromWarmCache && flightCtx.Err() == nil {
+					currentURL = sourceURL
+					bridged = false
+					startedFromWarmCache = false
+					common.SysLog(fmt.Sprintf("doubao ark asset async download failed on cached r2 bridge, evicted cache and falling back to cos asset_type=%s", assetType))
+					timer := time.NewTimer(arkAssetRetryInterval)
+					select {
+					case <-flightCtx.Done():
+						timer.Stop()
+						return relaycommon.ProviderAssetEntry{}, pollErr
+					case <-timer.C:
+					}
+					continue
+				}
+			}
 			if pollAttempt == 0 && flightCtx.Err() == nil && isArkTransientDownloadError(pollErr) {
 				if !bridged && cfg.region == "ap-southeast-1" && arkAssetOverseasBridgeURL != nil {
 					bridged = true

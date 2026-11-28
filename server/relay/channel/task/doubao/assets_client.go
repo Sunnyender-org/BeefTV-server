@@ -239,6 +239,22 @@ func isArkTransientDownloadError(err error) bool {
 	return relaycommon.ClassifyUpstreamReferenceDownload("", err.Error(), nil).IsDownloadTimeout
 }
 
+func isArkDownloadFailureError(err error) bool {
+	if err == nil || isArkModerationSkipError(err) || isArkQuotaExceededError(err) {
+		return false
+	}
+	if isArkTransientDownloadError(err) {
+		return true
+	}
+	var ctrlErr *arkControlError
+	if errors.As(err, &ctrlErr) {
+		cls := relaycommon.ClassifyUpstreamReferenceDownload(ctrlErr.Code, ctrlErr.Message, nil)
+		return cls.IsDownloadTimeout || cls.IsDownloadFailure
+	}
+	cls := relaycommon.ClassifyUpstreamReferenceDownload("", err.Error(), nil)
+	return cls.IsDownloadTimeout || cls.IsDownloadFailure
+}
+
 func isArkTransientCreateError(err error) bool {
 	if err == nil {
 		return false

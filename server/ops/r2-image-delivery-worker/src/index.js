@@ -8,6 +8,7 @@ import { handleVideoTransfer, handleVideoArchive } from "./video-transfer.js";
 import { handleCOSReceiptUpload } from "./cos-receipt-upload.js";
 import { handleCOSImageUpload } from "./cos-image-upload.js";
 import { handleCOSImageTransfer } from "./cos-image-transfer.js";
+import { handleR2ReferenceBridge } from "./r2-reference-bridge.js";
 
 function jsonError(status, message) {
   return new Response(JSON.stringify({ error: { message, type: "invalid_request_error" } }), {
@@ -50,6 +51,7 @@ function safeLog(event) {
 }
 
 export async function handleDeliveryRequest(request, env, ctx) {
+	if (new URL(request.url).pathname === '/internal/r2-reference-bridge') return handleR2ReferenceBridge(request, env);
 	if (new URL(request.url).pathname === '/internal/cos-image-transfer') return handleCOSImageTransfer(request, env);
 	if (new URL(request.url).pathname === '/internal/video-archive') return handleVideoArchive(request, env);
 	if (new URL(request.url).pathname === '/internal/cos-receipt-upload') return handleCOSReceiptUpload(request, env);

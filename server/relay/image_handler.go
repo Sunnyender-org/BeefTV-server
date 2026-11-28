@@ -188,10 +188,13 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return durableSyncImage(c, info, adaptor, requestBody)
 	}
 
+	rawPayloadBeforeWarm := jsonPayload
+	var warmReplacements []service.OverseasReferenceReplacement
 	if overseasTarget && len(jsonPayload) > 0 && c != nil && c.Request != nil {
 		if warmed, replacements := service.RewriteCachedOverseasReferenceJSON(c.Request.Context(), jsonPayload); len(replacements) > 0 {
 			jsonPayload = warmed
 			requestBody = bytes.NewReader(jsonPayload)
+			warmReplacements = replacements
 			recordImageSlotReplacements(c, info, replacements)
 		}
 	}
@@ -235,57 +238,87 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return newAPIError
 	}
 	var httpResp *http.Response
-	if resp != nil {
-		httpResp = resp.(*http.Response)
+	prepareSyncImageResponse := func(rawResp any) {
+		if rawResp == nil {
+			return
+		}
+		httpResp = rawResp.(*http.Response)
 		service.LimitDirectImageResponse(c, httpResp)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.Body != nil {
 			httpResp.Body, capture = tapSyncImageResponse(httpResp.Body)
 		}
+		if httpResp.StatusCode == http.StatusCreated && info.ApiType == constant.APITypeReplicate {
+			// replicate channel returns 201 Created when using Prefer: wait, treat it as success.
+			httpResp.StatusCode = http.StatusOK
+		}
+	}
+	if resp != nil {
+		prepareSyncImageResponse(resp)
 		if httpResp.StatusCode != http.StatusOK {
-			if httpResp.StatusCode == http.StatusCreated && info.ApiType == constant.APITypeReplicate {
-				// replicate channel returns 201 Created when using Prefer: wait, treat it as success.
-				httpResp.StatusCode = http.StatusOK
-			} else {
-				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-				if overseasTarget && len(jsonPayload) > 0 && (c.Writer == nil || !c.Writer.Written()) && service.ShouldBridgeOverseasReferenceTimeout(newAPIError, info.ImageReferenceSlots) {
-					if bridgedPayload, replacements, _ := service.BridgeOverseasReferenceJSON(c.Request.Context(), jsonPayload); len(replacements) > 0 {
-						common.SysLog(fmt.Sprintf("image upstream download timed out on cos, bridged %d reference(s) to r2 edge channel=%d model=%s", len(replacements), info.ChannelId, info.OriginModelName))
-						jsonPayload = bridgedPayload
-						recordImageSlotReplacements(c, info, replacements)
-						capture = &syncImageCapture{}
-						retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
-						if retryErr != nil {
-							newAPIError = types.NewErrorWithStatusCode(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-							service.ApplyImageRetryPolicy(c, newAPIError, 0)
-							return newAPIError
-						}
-						if retryResp != nil {
-							httpResp = retryResp.(*http.Response)
-							service.LimitDirectImageResponse(c, httpResp)
-							info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
-							if httpResp.Body != nil {
-								httpResp.Body, capture = tapSyncImageResponse(httpResp.Body)
-							}
-							if httpResp.StatusCode == http.StatusCreated && info.ApiType == constant.APITypeReplicate {
-								httpResp.StatusCode = http.StatusOK
-							}
-							if httpResp.StatusCode != http.StatusOK {
-								newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-							} else {
-								newAPIError = nil
-							}
+			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			warmFallbackAttempted := false
+			if overseasTarget && len(warmReplacements) > 0 && service.ShouldInvalidateOverseasBridgeFailure(newAPIError, warmReplacements) {
+				service.InvalidateOverseasReferenceReplacements(warmReplacements)
+				warmReplacements = nil
+				// Evicting the cached R2 URL is always safe, but re-sending
+				// DoRequest is only safe on deterministic pre-generation 4xx
+				// rejections (400 / 422); never replay on 5xx / 408.
+				isDeterministicPreGen := httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusUnprocessableEntity
+				if isDeterministicPreGen && len(rawPayloadBeforeWarm) > 0 && (c.Writer == nil || !c.Writer.Written()) {
+					warmFallbackAttempted = true
+					common.SysLog(fmt.Sprintf("image upstream download failed on cached r2 bridge, evicted cache and falling back to cos channel=%d model=%s", info.ChannelId, info.OriginModelName))
+					jsonPayload = rawPayloadBeforeWarm
+					capture = &syncImageCapture{}
+					retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
+					if retryErr != nil {
+						newAPIError = types.NewErrorWithStatusCode(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+						service.ApplyImageRetryPolicy(c, newAPIError, 0)
+						return newAPIError
+					}
+					if retryResp != nil {
+						prepareSyncImageResponse(retryResp)
+						if httpResp.StatusCode != http.StatusOK {
+							newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+						} else {
+							newAPIError = nil
 						}
 					}
 				}
-				if httpResp.StatusCode != http.StatusOK {
-					markImageAccountSidecarNoRetry(info, newAPIError)
-					responseStatus := service.NormalizeImageRejectionStatus(newAPIError, httpResp.StatusCode)
-					service.ApplyImageRetryPolicy(c, newAPIError, responseStatus)
-					// reset status code 重置状态码
-					service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-					return newAPIError
+			}
+			if httpResp.StatusCode != http.StatusOK && !warmFallbackAttempted && overseasTarget && len(jsonPayload) > 0 && (c.Writer == nil || !c.Writer.Written()) && service.ShouldBridgeOverseasReferenceTimeout(newAPIError, info.ImageReferenceSlots) {
+				if bridgedPayload, replacements, _ := service.BridgeOverseasReferenceJSON(c.Request.Context(), jsonPayload); len(replacements) > 0 {
+					common.SysLog(fmt.Sprintf("image upstream download timed out on cos, bridged %d reference(s) to r2 edge channel=%d model=%s", len(replacements), info.ChannelId, info.OriginModelName))
+					jsonPayload = bridgedPayload
+					recordImageSlotReplacements(c, info, replacements)
+					capture = &syncImageCapture{}
+					retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
+					if retryErr != nil {
+						newAPIError = types.NewErrorWithStatusCode(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+						service.ApplyImageRetryPolicy(c, newAPIError, 0)
+						return newAPIError
+					}
+					if retryResp != nil {
+						prepareSyncImageResponse(retryResp)
+						if httpResp.StatusCode != http.StatusOK {
+							newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+							allBridged := append(append([]service.OverseasReferenceReplacement(nil), warmReplacements...), replacements...)
+							if service.ShouldInvalidateOverseasBridgeFailure(newAPIError, allBridged) {
+								service.InvalidateOverseasReferenceReplacements(allBridged)
+							}
+						} else {
+							newAPIError = nil
+						}
+					}
 				}
+			}
+			if httpResp.StatusCode != http.StatusOK {
+				markImageAccountSidecarNoRetry(info, newAPIError)
+				responseStatus := service.NormalizeImageRejectionStatus(newAPIError, httpResp.StatusCode)
+				service.ApplyImageRetryPolicy(c, newAPIError, responseStatus)
+				// reset status code 重置状态码
+				service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+				return newAPIError
 			}
 		}
 	}

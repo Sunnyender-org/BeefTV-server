@@ -79,4 +79,19 @@ func TestFormatUpstreamImageReferenceErrorAttributesExactSlotAndRedactsURLs(t *t
 	normOutTimeout, normOutCode := NormalizeTaskPublicError("failed to download media result: timeout", "")
 	require.Equal(t, "failed to download media result: timeout", normOutTimeout)
 	require.Equal(t, "failed", normOutCode)
+
+	// 8. BytePlus Seedream "Error while downloading: <url>, status code: 502" classifies as download failure and redacts URL.
+	r2Alias1 := "https://media.beeftv.app/o/AQHtg8EdF4vIAaGkKzCyFlbhAAAAAGsO7wAB.k1.r5ERx34-4NxWelIP9kwQkjOE8x3vo-u1Fl337IGrLfE/file.png"
+	AddReferenceSlotAlias(slots, cos1, r2Alias1)
+	raw502 := "The parameter `image` specified in the request are not valid: Error while downloading: " + r2Alias1 + ", status code: 502. Request id: 021795874923107"
+	cls502 := ClassifyUpstreamReferenceDownload("InvalidParameter", raw502, slots)
+	require.True(t, cls502.IsDownloadFailure)
+	require.False(t, cls502.IsDownloadTimeout)
+	require.NotNil(t, cls502.MatchedSlot)
+	require.Equal(t, 1, cls502.MatchedSlot.Ordinal)
+	msg502, code502, ok := FormatUpstreamImageReferenceError("InvalidParameter", raw502, slots, true)
+	require.True(t, ok)
+	require.Equal(t, "media_download_failed", code502)
+	require.Equal(t, "第 1 张参考图（@图片1）无法被上游读取或链接已失效，本次未扣费，请重新上传该图片后重试", msg502)
+	require.NotContains(t, msg502, "media.beeftv.app")
 }
