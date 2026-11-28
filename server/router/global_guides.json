@@ -1,0 +1,674 @@
+{
+  "schema_version": "global-guides-v1",
+  "verified_on": "2026-09-26",
+  "index": {
+    "title": "Setup and cost guides | BeefAPI",
+    "description": "Task-by-task answers for BeefAPI: connect Claude Code and Codex CLI, reuse the OpenAI SDK, verify what a request cost, compare direct and aggregated access, and handle image or video failures.",
+    "h1": "Connect your tools.",
+    "h1_emphasis": "Understand your costs.",
+    "lede": "Short answers with the exact commands and units involved. Each page states where its answer stops being true, names its sources, and gives the date those sources were checked.",
+    "micro": "CLIENTS · COST · COMPARISON · FAILURES",
+    "receipt_label": "SETUP AND COST GUIDES",
+    "receipt_tag": "BEEFAPI<br>GUIDES",
+    "cta_label": "Create an API key",
+    "cta_href": "/console",
+    "cta_micro": "GLOBAL.BEEFAPI.COM · USD CREDIT"
+  },
+  "pages": [
+    {
+      "slug": "verify-api-cost",
+      "intent": "Cost verification",
+      "question": "How do I check what an API request actually cost?",
+      "title": "How to check AI API token, cache and media cost | BeefAPI",
+      "description": "Read what a BeefAPI request cost, which token and cache units apply, how to build an illustrative estimate, and how to read settled amounts back from the usage API.",
+      "h1": "Check the cost.",
+      "h1_emphasis": "Then read the record.",
+      "lede": "BeefAPI records what happened to each request and, once settlement is established, the USD amount it cost. This page shows which unit each model class uses, how cached tokens are counted, and how to read the amounts back.",
+      "micro": "USAGE RECORDS · TOKEN UNITS · CACHE",
+      "receipt_label": "VERIFY A REQUEST COST",
+      "receipt_tag": "BEEFAPI<br>COST CHECK",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Where the number comes from"
+        },
+        {
+          "type": "paragraph",
+          "text": "Each request is recorded in the [[Usage log|/console/log]] with its model, time, request ID and outcome, and with a USD amount once that amount is established. The readable [[price list|/pricing]] and the machine-readable [[pricing.usd.json|/pricing.usd.json]] read the same global USD pricebook, so the rate you compare is the rate the catalog publishes."
+        },
+        {
+          "type": "paragraph",
+          "text": "A record is not always complete at the moment you look. Settlement can arrive after the response, an amount can be pending, a measurement can be flagged as estimated, and a record can be missing from the window you queried. Treat a gap as \"not established yet\", then check the date range, the key, any filter, and the request ID before drawing a conclusion."
+        },
+        {
+          "type": "heading",
+          "text": "Match the unit before you multiply"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Text: `input_usd` and `output_usd` are USD per million tokens. `cache_read_usd` and `cache_write_usd` apply where the catalog publishes them.",
+            "Images: `per_request_usd` with unit `image` is USD per generated image.",
+            "Video: `per_second_usd` is keyed by output resolution, plus `reference_image_usd` for each reference image.",
+            "A missing `cache_read_usd` or `cache_write_usd` means the catalog does not publish that rate. It does not mean the rate is zero."
+          ]
+        },
+        {
+          "type": "code",
+          "caption": "Read the published units for every model",
+          "code": "curl --fail-with-body https://global.beefapi.com/pricing.usd.json"
+        },
+        {
+          "type": "heading",
+          "text": "Worked example: an illustrative text estimate"
+        },
+        {
+          "type": "example",
+          "caption": "Illustrative arithmetic only. It is not a quote for your account, and the three rates below are placeholders: replace them with the current values published for your model in pricing.usd.json.",
+          "rates_usd_per_million": {
+            "input": 0.6,
+            "cache_read": 0.12,
+            "output": 2.4
+          },
+          "tokens": {
+            "input_total": 12000,
+            "input_ordinary": 2000,
+            "input_cache_read": 10000,
+            "output": 800
+          },
+          "total_usd": 0.00432
+        },
+        {
+          "type": "paragraph",
+          "text": "The 12,000 prompt tokens split into 2,000 ordinary input tokens and 10,000 cache reads. The same tokens are not charged twice: the cached portion belongs to the cache category, not to ordinary input as well. One unit is one million tokens, so each line above is `tokens / 1,000,000 x rate`."
+        },
+        {
+          "type": "heading",
+          "text": "Read it back programmatically"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "`GET /v1/usage` uses the same Bearer API key as a model call and returns `settled_amount`, `pending_amount`, `refunded_amount`, `unknown_records`, `by_model` and daily UTC totals as decimal strings.",
+            "`settled_amount` is already net of recorded refunds. Do not subtract `refunded_amount` again.",
+            "`records` counts usage records, not unique HTTP requests: one request can produce both an error record and a charge record.",
+            "`GET /v1/usage/requests?request_id=...` looks up one request. A standalone refund adjustment appears as a negative amount."
+          ]
+        },
+        {
+          "type": "code",
+          "caption": "Usage summary for the last 30 days",
+          "code": "curl --fail-with-body 'https://global.beefapi.com/v1/usage' \\\n  --header \"Authorization: Bearer $BEEFAPI_KEY\""
+        },
+        {
+          "type": "note",
+          "title": "What a record does and does not establish",
+          "tag": "BOUNDARIES",
+          "text": "A charge record shows that an amount was accounted for; it does not by itself show that your client received a successful response. `result` describes the outcome and `billing_status` describes settlement, and the two can disagree. `usage_estimated: true` means the usage measurement was estimated, which is separate from settlement, so a settled charge can still rest on an estimated measurement. An error record without an amount does not prove the request was free, because settlement can arrive later. Long-context adjustments can raise the rates that apply to a specific text request. Raw `quota` fields are accounting units, not USD amounts."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "Can I know the exact cost before sending the request?",
+          "a": "You can estimate it from the published unit and your expected input and output size, as in the worked example above. The recorded charge is what settles, and BeefAPI may reserve credit before a request runs, so a request can be rejected for insufficient credit even when the displayed balance is above zero."
+        },
+        {
+          "q": "A call failed but there is a charge. Which one is right?",
+          "a": "Both can be recorded. `result` describes the outcome and `billing_status` describes settlement, and an error record and a charge record can refer to the same request. Read the fields on the request record rather than inferring from the HTTP status."
+        },
+        {
+          "q": "I cannot find a record at all. Does that mean it was free?",
+          "a": "No. A missing record means the amount is not established in the window you queried. Check the date range with the request's own timestamps, confirm you are using the key that sent the request, clear any model filter, and look the request up by its request ID before deciding anything."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · Billing and usage",
+          "url": "https://docs.global.beefapi.com/docs/billing",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI docs · API overview",
+          "url": "https://docs.global.beefapi.com/docs/api",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "Live global USD pricebook",
+          "url": "https://global.beefapi.com/pricing.usd.json",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["image-video-failures", "direct-vs-aggregator"],
+      "cta_label": "Open the usage log",
+      "cta_href": "/console/log",
+      "cta_micro": "REQUEST ID · STATUS · USD COST"
+    },
+    {
+      "slug": "openai-sdk-base-url",
+      "intent": "SDK migration",
+      "question": "Can I reuse the OpenAI SDK by changing only the Base URL?",
+      "title": "Point the OpenAI SDK at a different Base URL | BeefAPI",
+      "description": "Reuse existing OpenAI SDK code against BeefAPI: install the library, set the Base URL to https://global.beefapi.com/v1, pick an available model, and test the exact endpoints you depend on.",
+      "h1": "Keep the SDK.",
+      "h1_emphasis": "Move the three values.",
+      "lede": "BeefAPI exposes an OpenAI-compatible Base URL. Existing SDK code can point at it, with one Base URL, one key and a model ID that the key actually serves.",
+      "micro": "OPENAI SDK · BASE URL · FIRST REQUEST",
+      "receipt_label": "REUSE THE OPENAI SDK",
+      "receipt_tag": "BEEFAPI<br>SDK MIGRATION",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Before you start"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Install the official library: `python3 -m pip install openai`, or `npm install openai` for Node.js.",
+            "Create a global key in [[API keys|/console/token]] and export it as `BEEFAPI_KEY`. Keep it on your server.",
+            "List the models your key can use before choosing one; the example scripts below use a placeholder ID."
+          ]
+        },
+        {
+          "type": "code",
+          "caption": "List the models for your key",
+          "code": "curl --fail-with-body https://global.beefapi.com/v1/models \\\n  --header \"Authorization: Bearer $BEEFAPI_KEY\""
+        },
+        {
+          "type": "heading",
+          "text": "The three values you change"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Base URL: `https://global.beefapi.com/v1` for OpenAI-compatible clients, including SDKs and plain HTTP.",
+            "API key: the `sk-...` value from [[API keys|/console/token]] on the global site.",
+            "Model: an ID returned by `GET /v1/models` for that key. Model IDs may differ from the ones you used before, so treat that list as the source of truth."
+          ]
+        },
+        {
+          "type": "code",
+          "caption": "Python · official openai library",
+          "code": "import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    api_key=os.environ[\"BEEFAPI_KEY\"],\n    base_url=\"https://global.beefapi.com/v1\",\n)\n\ncompletion = client.chat.completions.create(\n    model=\"gpt-5.6-sol\",\n    messages=[{\"role\": \"user\", \"content\": \"Hello\"}],\n)\nprint(completion.choices[0].message.content)"
+        },
+        {
+          "type": "code",
+          "caption": "Node.js · official openai package",
+          "code": "import OpenAI from 'openai';\n\nconst client = new OpenAI({\n  apiKey: process.env.BEEFAPI_KEY,\n  baseURL: 'https://global.beefapi.com/v1',\n});\n\nconst completion = await client.chat.completions.create({\n  model: 'gpt-5.6-sol',\n  messages: [{ role: 'user', content: 'Hello' }],\n});\nconsole.log(completion.choices[0].message.content);"
+        },
+        {
+          "type": "heading",
+          "text": "Confirm the switch worked"
+        },
+        {
+          "type": "paragraph",
+          "text": "A successful response is the first half of the check; the matching entry in the [[Usage log|/console/log]] is the second. Use the request ID from that entry whenever you need to compare the two."
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Successful response plus a matching usage record: the Base URL, key and model are all correct for that call.",
+            "`404 model_not_found`: the Base URL is reachable and the model ID is not available to this key.",
+            "`401`: the credential was not read, so check the variable name, the shell that started the process, and whether the key is enabled.",
+            "No response at all: that is a transport problem, not a compatibility problem."
+          ]
+        },
+        {
+          "type": "note",
+          "title": "A Base URL alone does not prove compatibility",
+          "tag": "TEST BEFORE MIGRATING",
+          "text": "What the BeefAPI docs cover on this Base URL is Chat Completions, the Responses API, streaming on both, `GET /v1/models`, plus the separate image and video endpoints, each with its own request shape in [[the API overview|/docs/api]]. Change one endpoint at a time and test the exact fields you depend on. Do not assume that platform-specific features outside those endpoints behave the same way."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "Does streaming still work after only changing the Base URL?",
+          "a": "For the documented endpoints, yes. Use an SSE parser or the SDK rather than splitting network chunks yourself. A chunk can contain several events or part of one event, and the Chat Completions, Responses and Anthropic stream formats are not interchangeable."
+        },
+        {
+          "q": "Can I keep my existing model names?",
+          "a": "Only if `GET /v1/models` returns them for your key. An ID that is not in that list returns `404 model_not_found`, which is a model problem rather than a Base URL problem."
+        },
+        {
+          "q": "Should I keep my original provider as a fallback?",
+          "a": "That is an application decision. If you route between providers, decide which provider serves which model ID and record which one produced each request, because an ID that exists with one provider may not exist with the other."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · Client setup",
+          "url": "https://docs.global.beefapi.com/docs/clients",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI docs · API overview",
+          "url": "https://docs.global.beefapi.com/docs/api",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["claude-code-setup", "codex-cli-setup"],
+      "cta_label": "Create an API key",
+      "cta_href": "/console/token",
+      "cta_micro": "GLOBAL KEY · USD CREDIT"
+    },
+    {
+      "slug": "claude-code-setup",
+      "intent": "Client setup",
+      "question": "How do I point Claude Code at BeefAPI?",
+      "title": "Claude Code with a custom gateway: Base URL and token | BeefAPI",
+      "description": "Set ANTHROPIC_BASE_URL to the BeefAPI host root with no /v1 suffix and ANTHROPIC_AUTH_TOKEN to a BeefAPI key, then confirm a successful response and its usage record.",
+      "h1": "Claude Code.",
+      "h1_emphasis": "Two variables.",
+      "lede": "Claude Code reaches an Anthropic-compatible gateway through environment variables. BeefAPI is that gateway; the two values below are the whole change.",
+      "micro": "ANTHROPIC BASE URL · AUTH TOKEN · NO /V1",
+      "receipt_label": "CLAUDE CODE SETUP",
+      "receipt_tag": "BEEFAPI<br>CLIENT GUIDE",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Before you start"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Install Claude Code.",
+            "Create a global key in [[API keys|/console/token]] and add USD credit in [[Billing|/console/topup]], because a request needs enough prepaid credit to be accepted.",
+            "Keep the key on the machine that runs the client."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Set both variables"
+        },
+        {
+          "type": "code",
+          "caption": "Host root, no /v1 suffix",
+          "code": "export ANTHROPIC_BASE_URL=\"https://global.beefapi.com\"\nexport ANTHROPIC_AUTH_TOKEN=\"sk-...\""
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Use `ANTHROPIC_AUTH_TOKEN` for the BeefAPI key, not `ANTHROPIC_API_KEY`, and remove the other name so a stale value in your shell profile cannot win.",
+            "Do not append `/v1` to the Base URL. The client adds its own `/v1/messages` path, so a doubled suffix does not resolve.",
+            "The same names can be set under `env` in `~/.claude/settings.json`; on Windows that is `%USERPROFILE%\\.claude\\settings.json`.",
+            "Restart the client after changing these values so the running session picks them up."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Confirm the gateway path"
+        },
+        {
+          "type": "paragraph",
+          "text": "Send one message. The check has two halves: a successful response from Claude Code, and the matching entry in the [[Usage log|/console/log]] with its model, request ID and USD cost. A recorded entry on its own only shows that a request was accounted for; a response on its own does not show which account paid for it."
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "No record at all is not proof that nothing was sent. Re-check the time window and the key, then look the call up by its request ID, and read the error the client reported before changing configuration.",
+            "Rejected for insufficient credit: add credit in [[Billing|/console/topup]]; the reservation has to fit."
+          ]
+        },
+        {
+          "type": "note",
+          "title": "Credentials and scope",
+          "tag": "BOUNDARIES",
+          "text": "A global BeefAPI key spends prepaid USD credit on `global.beefapi.com`. Keys and credit from the Chinese site `beefapi.com` are separate and do not work here. This page covers the gateway connection only; the wider Claude Code feature set is documented by Anthropic."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "Why does ANTHROPIC_API_KEY not work?",
+          "a": "BeefAPI's documented Claude Code setup uses `ANTHROPIC_AUTH_TOKEN` as the Bearer credential. Set that name and remove the other one so the client is not reading a stale value from your shell profile."
+        },
+        {
+          "q": "Which model ID should I pass?",
+          "a": "Use a model ID available to that key. Current model IDs and their rates are on the [[price list|/pricing]], and the API contract is in [[the API overview|/docs/api]]. An ID that is not available to the key returns `404 model_not_found`."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · Client setup",
+          "url": "https://docs.global.beefapi.com/docs/clients",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "Claude Code · LLM gateway configuration",
+          "url": "https://code.claude.com/docs/en/llm-gateway",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["codex-cli-setup", "openai-sdk-base-url"],
+      "cta_label": "Create an API key",
+      "cta_href": "/console/token",
+      "cta_micro": "GLOBAL KEY · USD CREDIT"
+    },
+    {
+      "slug": "codex-cli-setup",
+      "intent": "Client setup",
+      "question": "How do I configure Codex CLI to use BeefAPI?",
+      "title": "Codex CLI with a custom provider: Base URL and wire API | BeefAPI",
+      "description": "Add a Codex CLI model provider for BeefAPI with a /v1 Base URL, wire_api responses, an env_key for the key, and websockets disabled.",
+      "h1": "Codex CLI.",
+      "h1_emphasis": "One provider block.",
+      "lede": "Codex CLI reads its provider from a configuration file. BeefAPI is added as a named provider that points at the OpenAI-compatible Base URL.",
+      "micro": "CONFIG.TOML · WIRE API · RESPONSES",
+      "receipt_label": "CODEX CLI SETUP",
+      "receipt_tag": "BEEFAPI<br>CLIENT GUIDE",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Before you start"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Install Codex CLI.",
+            "Create a global key in [[API keys|/console/token]] and add USD credit in [[Billing|/console/topup]].",
+            "Check which models your key serves before you write one into the file."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "The provider block"
+        },
+        {
+          "type": "code",
+          "caption": "~/.codex/config.toml (Windows: %USERPROFILE%\\.codex\\config.toml)",
+          "code": "model_provider = \"beefapi\"\nmodel = \"gpt-5.6-sol\"\n\n[model_providers.beefapi]\nname = \"BeefAPI\"\nbase_url = \"https://global.beefapi.com/v1\"\nwire_api = \"responses\"\nenv_key = \"BEEFAPI_KEY\"\nsupports_websockets = false"
+        },
+        {
+          "type": "code",
+          "caption": "Export the variable named by env_key, then restart the CLI",
+          "code": "export BEEFAPI_KEY=\"sk-...\""
+        },
+        {
+          "type": "heading",
+          "text": "Read the fields literally"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "`base_url` includes `/v1`. This is the OpenAI-compatible Base URL, not the host root.",
+            "`wire_api` is `responses`. Current Codex configuration supports the Responses API here, so an older example that sets a chat wire API is not a working configuration.",
+            "`env_key` names the environment variable that holds the key. The key itself is not written into the file.",
+            "`supports_websockets` is `false`, so the client uses plain HTTP instead of a websocket transport.",
+            "Restart the CLI after editing the file; a running session keeps the configuration it started with."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Confirm the gateway path"
+        },
+        {
+          "type": "paragraph",
+          "text": "Send one message. The check has two halves: a successful response in Codex, and the matching entry in the [[Usage log|/console/log]]. If Codex reports that the provider is unknown, the block was not read, so check the file location and the exact `model_providers` table name."
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Model rejected: the provider is reachable but the model ID is not available to this key. Replace `model` with an ID from `GET /v1/models`.",
+            "No record at all is not proof that nothing was sent. Re-check the time window and the key, then look the call up by its request ID and read the client error before changing configuration."
+          ]
+        },
+        {
+          "type": "note",
+          "title": "Provider fields are owned upstream",
+          "tag": "BOUNDARIES",
+          "text": "Codex CLI provider fields follow OpenAI's own configuration reference, and that reference can change. The block above gives the BeefAPI-side values for the fields Codex currently documents, so re-check the official reference when you upgrade Codex. BeefAPI does not control Codex CLI flags, defaults or release behaviour."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "Codex works but the model name is rejected. Why?",
+          "a": "The provider is reachable but the model ID is not available to that key. Replace `model` with an ID that `GET /v1/models` returns for the same key, and check the [[price list|/pricing]] for current IDs."
+        },
+        {
+          "q": "Should base_url include /v1?",
+          "a": "Yes for Codex CLI, because it is an OpenAI-compatible client. The Anthropic-compatible path is different: [[Claude Code|/guides/claude-code-setup]] uses the host root with no `/v1`."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · Client setup",
+          "url": "https://docs.global.beefapi.com/docs/clients",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "OpenAI · Codex configuration reference",
+          "url": "https://developers.openai.com/codex/config-reference",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["claude-code-setup", "openai-sdk-base-url"],
+      "cta_label": "Create an API key",
+      "cta_href": "/console/token",
+      "cta_micro": "GLOBAL KEY · USD CREDIT"
+    },
+    {
+      "slug": "direct-vs-aggregator",
+      "intent": "Service selection",
+      "question": "Should I connect to providers directly, or go through an aggregator?",
+      "title": "Direct provider access vs an aggregator | BeefAPI",
+      "description": "When a direct provider connection fits and when an aggregator does, with the request-level controls aggregators publish and the checks to run before you commit.",
+      "h1": "Connect direct.",
+      "h1_emphasis": "Or through an aggregator?",
+      "lede": "Both shapes buy different things. BeefAPI is an aggregator, and so is OpenRouter, so the useful comparison is what an aggregator lets you control per request and when a direct provider contract is simply the better answer.",
+      "micro": "DIRECT ACCESS · AGGREGATION · REQUEST CONTROLS",
+      "receipt_label": "DIRECT OR AGGREGATED",
+      "receipt_tag": "BEEFAPI<br>COMPARISON",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Direct access or aggregation"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Direct to a provider: one vendor contract, one key and one support path. Vendor-only features, committed spend and enterprise terms live here.",
+            "Through an aggregator: one credential and one balance across several vendors, plus a per-request record of what was used. BeefAPI serves an OpenAI-compatible Base URL and an Anthropic-compatible path; OpenRouter serves its own routing API in front of many providers."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Comparing aggregators means comparing request controls"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "OpenRouter publishes request-level routing controls such as `provider.order`, `allow_fallbacks` and `require_parameters` in its [[provider routing documentation|https://openrouter.ai/docs/guides/routing/provider-selection]].",
+            "BeefAPI publishes USD rates for text, image and video units through [[pricing.usd.json|/pricing.usd.json]] and records the settled USD amount of each request in the [[Usage log|/console/log]].",
+            "Whether a request can be pinned to one upstream provider, and which fallbacks are allowed, is a per-service question. Check it for the aggregator you are evaluating instead of assuming it."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Choose by these conditions"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Choose direct when the vendor's own contract, region, data terms, committed quota or vendor-only feature set is a requirement you cannot delegate.",
+            "Choose an aggregator when one credential, one balance and one usage record across several model families saves real integration work, and the endpoints you need are documented.",
+            "Prefer an aggregator with explicit request-level routing controls when provider selection or fallback order is a functional requirement of your application.",
+            "In every case, compare the same input, output, cache and media units, and confirm the exact endpoints, limits, failure behaviour and support path before you commit."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "How to test the decision"
+        },
+        {
+          "type": "paragraph",
+          "text": "Send one representative request to each candidate, then compare the response and its recorded cost. BeefAPI records a USD amount per request, so the comparison uses the same units as the [[price list|/pricing]] rather than a per-month estimate."
+        },
+        {
+          "type": "note",
+          "title": "Scope of these facts",
+          "tag": "VERIFY ON THE VENDOR'S OWN DOCS",
+          "text": "These are published, checkable facts, not a ranking. Other services' capabilities, prices and terms change, so verify them on the vendor's current documentation before you decide. BeefAPI availability is not guaranteed for every request, and recorded route behaviour is on the [[status page|/status]]."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "Is one key across many models the same as automatic failover?",
+          "a": "No. A single credential set is an access and billing convenience. Whether a specific request is retried on another route is a separate behaviour, and you should confirm it for the endpoints you depend on instead of assuming it."
+        },
+        {
+          "q": "Does going through an aggregator change which terms apply to a call?",
+          "a": "Read the applicable terms and data-handling documentation of both the aggregator you use and the upstream provider of the model you call, and keep the request ID that identifies the call. This page does not decide that question for you."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · API overview",
+          "url": "https://docs.global.beefapi.com/docs/api",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI · live USD pricebook",
+          "url": "https://global.beefapi.com/pricing.usd.json",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "OpenRouter · Provider routing",
+          "url": "https://openrouter.ai/docs/guides/routing/provider-selection",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "OpenRouter · Quickstart",
+          "url": "https://openrouter.ai/docs/quickstart",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["verify-api-cost", "openai-sdk-base-url"],
+      "cta_label": "Compare current prices",
+      "cta_href": "/pricing",
+      "cta_micro": "SAME UNITS ON EVERY MODEL"
+    },
+    {
+      "slug": "image-video-failures",
+      "intent": "Failure handling",
+      "question": "An image or video request timed out or failed. What should I do next?",
+      "title": "Image and video timeouts, failures and billing | BeefAPI",
+      "description": "What to do when a BeefAPI image or video request times out or fails: query the ID you actually have, avoid duplicate submissions, and check how the charge was recorded.",
+      "h1": "Timed out?",
+      "h1_emphasis": "Do not resubmit.",
+      "lede": "Video generation is asynchronous and image generation can be slow. A timeout describes your client, not the job, so the next step depends on which kind of request you sent and which ID you actually hold.",
+      "micro": "VIDEO TASKS · IMAGE JOBS · USAGE",
+      "receipt_label": "TIMEOUTS AND FAILED MEDIA",
+      "receipt_tag": "BEEFAPI<br>FAILURE GUIDE",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Video: the create call returns a task ID"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Submit the creation request once and save the returned task ID before doing anything else. An accepted task is not a finished asset.",
+            "Poll `GET /v1/videos/{id}` about every five seconds. Video generation can take several minutes.",
+            "Statuses are `queued`, `in_progress`, `completed` and `failed`. Stop polling on `completed` or `failed`.",
+            "A polling timeout does not mean the task failed. Query the same ID again instead of resubmitting the create request."
+          ]
+        },
+        {
+          "type": "code",
+          "caption": "Poll the saved task ID",
+          "code": "curl --fail-with-body \"https://global.beefapi.com/v1/videos/$VIDEO_ID\" \\\n  --header \"Authorization: Bearer $BEEFAPI_KEY\""
+        },
+        {
+          "type": "heading",
+          "text": "Images: there is often no job ID to poll"
+        },
+        {
+          "type": "paragraph",
+          "text": "`POST /v1/images/generations` is synchronous: the call waits and returns the image itself, so a timeout leaves you with no job ID and nothing to poll. Asynchronous image jobs exist, but they are limited to accounts with access and are not available on every route that serves the same model. When a job is available, submitting to `/v1/images/generations/jobs` returns HTTP `202` with a `job_id`, and `GET /v1/images/jobs/{job_id}` reports its status."
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "If you have a `job_id`, poll `GET /v1/images/jobs/{job_id}` every few seconds. Fetching a result before completion returns `409`, and a failed job includes an `error`.",
+            "If you submitted the synchronous endpoint and timed out, you have no ID to query. Do not invent one and do not poll a guessed path.",
+            "Instead, check [[Usage|/console/log]] for the request ID, and read the error body your client kept. An unsupported job submission returns an error rather than silently becoming a synchronous request.",
+            "Do not automatically submit the same image again after an ambiguous timeout: a second generation is a separate request and can be charged separately."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Download without leaking the key"
+        },
+        {
+          "type": "code",
+          "caption": "Follow the redirect, but never forward the credential",
+          "code": "curl --fail --location \\\n  --header \"Authorization: Bearer $BEEFAPI_KEY\" \\\n  \"https://global.beefapi.com/v1/videos/$VIDEO_ID/content\" -o video.mp4"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "`--location` is correct: it follows the redirect to the short-lived URL.",
+            "Do not use `--location-trusted`, which can forward your API key to another host.",
+            "If the download link expires, call the authenticated `/content` endpoint again rather than treating the asset as lost."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "What happens to the charge"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "Credit is reserved when a video task is accepted, and a task recorded as failed releases its reservation when the failure is recorded.",
+            "A disconnected client alone does not cancel the task, so a lost connection is not proof of a refund.",
+            "Keep the HTTP status, the error body, the request ID and any job ID you hold. Those are what a support request needs and what makes the usage record findable."
+          ]
+        },
+        {
+          "type": "note",
+          "title": "Check before you retry",
+          "tag": "BOUNDARIES",
+          "text": "An accepted task is not a finished asset, and an absent or pending usage record is not proof that a request was free. For an uncertain synchronous call, read the request record before sending it again. Payment refunds are a separate process from releasing a failed task's reservation; read the [[refund policy|/refund]] for payments."
+        }
+      ],
+      "faqs": [
+        {
+          "q": "The job shows failed. Do I get the reserved credit back automatically?",
+          "a": "A task recorded as failed releases its reservation through failure processing. Confirm the outcome on the request record rather than on the client error alone, and wait for settlement before treating the amount as final."
+        },
+        {
+          "q": "My client closed. Is the video task cancelled?",
+          "a": "No. A disconnected client alone does not cancel the task. Poll the saved task ID again after reconnecting, and only treat `failed` as a failure."
+        },
+        {
+          "q": "Can I always use asynchronous image jobs?",
+          "a": "No. Image jobs are available only to some accounts and not on every route that serves the same model. Use the synchronous endpoints unless your account has access, and treat an unsupported job submission error as final rather than retrying the job path."
+        }
+      ],
+      "sources": [
+        {
+          "label": "BeefAPI docs · Video generation",
+          "url": "https://docs.global.beefapi.com/docs/videos",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI docs · Image generation",
+          "url": "https://docs.global.beefapi.com/docs/images",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI docs · Billing and usage",
+          "url": "https://docs.global.beefapi.com/docs/billing",
+          "verified": "2026-09-26"
+        },
+        {
+          "label": "BeefAPI docs · Errors",
+          "url": "https://docs.global.beefapi.com/docs/errors",
+          "verified": "2026-09-26"
+        }
+      ],
+      "related": ["verify-api-cost", "direct-vs-aggregator"],
+      "cta_label": "Check your usage record",
+      "cta_href": "/console/log",
+      "cta_micro": "REQUEST ID · JOB ID · USD COST"
+    }
+  ]
+}

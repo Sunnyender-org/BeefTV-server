@@ -1,0 +1,44 @@
+.enterprise-public-header .enterprise-public-menu {
+  display: none;
+}
+@media (max-width: 820px) {
+  .enterprise-public-header {
+    gap: 12px;
+  }
+  .enterprise-public-header .global-public-header-brand {
+    margin-right: auto;
+  }
+  .enterprise-public-header .enterprise-public-menu {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--gph-ink);
+    cursor: pointer;
+  }
+  .enterprise-public-header .global-public-header-links.is-open {
+    display: flex;
+    position: absolute;
+    top: 72px;
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 12px 18px;
+    border: 1px solid var(--global-line, #d6d9df);
+    border-radius: 12px;
+    background: var(--global-paper, #f8f9fb);
+    box-shadow: 0 10px 30px #19223512;
+  }
+  .enterprise-public-header .global-public-header-links a {
+    font-size: var(--workspace-text-body, 15px);
+  }
+  .enterprise-public-header .global-public-header-cta {
+    padding-inline: 16px;
+  }
+}

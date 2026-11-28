@@ -1,0 +1,149 @@
+[
+  {
+    "name": "first_monthly_cycle_renews_before_due",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-10T23:59:59+08:00",
+    "cycle_index": 1,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": true,
+    "renewed_at": "2026-07-09T10:00:00+08:00",
+    "expected": {
+      "eligible": true,
+      "renewed_d7": true,
+      "first_renewal": true,
+      "on_time": true,
+      "win_back": false,
+      "reason_code": "renewed_on_time"
+    }
+  },
+  {
+    "name": "repeat_monthly_cycle_renews_during_grace",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-08T23:59:59+08:00",
+    "cycle_index": 3,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": true,
+    "renewed_at": "2026-07-11T08:30:00+08:00",
+    "expected": {
+      "eligible": true,
+      "renewed_d7": true,
+      "first_renewal": false,
+      "on_time": false,
+      "win_back": true,
+      "reason_code": "renewed_in_grace"
+    }
+  },
+  {
+    "name": "monthly_cycle_renews_after_d7",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-05T23:59:59+08:00",
+    "cycle_index": 1,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": true,
+    "renewed_at": "2026-07-14T09:00:00+08:00",
+    "expected": {
+      "eligible": true,
+      "renewed_d7": false,
+      "first_renewal": true,
+      "on_time": false,
+      "win_back": false,
+      "reason_code": "renewed_after_window"
+    }
+  },
+  {
+    "name": "open_monthly_cycle_has_incomplete_observation_window",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-15T23:59:59+08:00",
+    "cycle_index": 1,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": true,
+    "renewed_at": "",
+    "expected": {
+      "eligible": false,
+      "renewed_d7": false,
+      "first_renewal": true,
+      "on_time": false,
+      "win_back": false,
+      "reason_code": "observation_incomplete"
+    }
+  },
+  {
+    "name": "quarterly_card_is_not_a_monthly_opportunity",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-01T23:59:59+08:00",
+    "cycle_index": 1,
+    "billing_cycle": "quarterly",
+    "duration_multiplier": 3,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": true,
+    "renewed_at": "2026-07-01T12:00:00+08:00",
+    "expected": {
+      "eligible": false,
+      "renewed_d7": false,
+      "first_renewal": true,
+      "on_time": false,
+      "win_back": false,
+      "reason_code": "not_monthly_card"
+    }
+  },
+  {
+    "name": "admin_grant_is_not_a_paid_opportunity",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-01T23:59:59+08:00",
+    "cycle_index": 1,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "admin",
+    "customer_account": true,
+    "renewed_at": "",
+    "expected": {
+      "eligible": false,
+      "renewed_d7": false,
+      "first_renewal": true,
+      "on_time": false,
+      "win_back": false,
+      "reason_code": "not_paid_order"
+    }
+  },
+  {
+    "name": "internal_account_is_excluded",
+    "as_of_date": "2026-07-18",
+    "due_at": "2026-07-01T23:59:59+08:00",
+    "cycle_index": 2,
+    "billing_cycle": "monthly",
+    "duration_multiplier": 1,
+    "plan_duration_unit": "month",
+    "plan_duration_value": 1,
+    "source": "order",
+    "customer_account": false,
+    "renewed_at": "2026-07-02T09:00:00+08:00",
+    "expected": {
+      "eligible": false,
+      "renewed_d7": false,
+      "first_renewal": false,
+      "on_time": false,
+      "win_back": false,
+      "reason_code": "internal_account"
+    }
+  }
+]

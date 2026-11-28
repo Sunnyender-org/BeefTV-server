@@ -1,0 +1,11 @@
+{
+  "ok": false,
+  "stage": "plan",
+  "issues": [
+    {
+      "location": "review.content_status",
+      "message": "content review is not passed"
+    }
+  ],
+  "limit": "Structural checks only; source fidelity, completeness and image quality require actual review."
+}

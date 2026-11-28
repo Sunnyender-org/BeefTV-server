@@ -1,0 +1,424 @@
+{
+  "schema_version": "2026-07-15",
+  "pages": [
+    {
+      "slug": "what-is-beefapi",
+      "kind": "beginner",
+      "sidebar_title": "BeefAPI 是什么",
+      "docs_section": "高级模型入门",
+      "question": "BeefAPI 是什么？适合不懂 API 的人吗？",
+      "title": "BeefAPI 是什么：给高级模型新手的直接答案",
+      "description": "BeefAPI 把 Claude、GPT 等高级模型的在线体验、用量计费和可选工具接入放在一个账户里，新手可以先用再决定是否配置工具。",
+      "direct_answer": "BeefAPI 是一个多模型 AI 服务入口。想用高级模型但不想先研究 API 的用户，可以登录后直接进入在线体验；需要 Claude Code 或 Codex 时，再使用站内的一键配置流程。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8", "gpt-5.5"],
+      "keywords": ["BeefAPI 是什么", "高级模型", "Claude", "GPT", "不用配置 API"],
+      "takeaways": [
+        "先在线体验，不要求你先理解 Base URL、请求格式或 SDK。",
+        "一个账户可以查看多个模型和公开分组，实际可用范围以登录后的账户为准。",
+        "公开价格以人民币为主，同时提供按当前站点汇率换算的美元参考价。"
+      ],
+      "steps": [
+        {"title": "登录 BeefAPI", "description": "创建或登录账户，进入在线体验。"},
+        {"title": "选择高级模型", "description": "按速度、能力和预算选择 Claude 或 GPT 模型。"},
+        {"title": "需要时再接工具", "description": "使用站内引导配置 Claude Code、Codex 等客户端。"}
+      ],
+      "faqs": [
+        {"question": "完全不懂 API 能用吗？", "answer": "可以。先使用在线体验；只有接入外部工具时才需要令牌，站内会提供配置入口。"},
+        {"question": "价格会不会过期？", "answer": "本页价格来自同一时刻生成的公开价格快照，并标注生成时间和价格版本；最终以账户内结算记录为准。"}
+      ],
+      "sources": [
+        {"label": "公开价格快照", "path": "/pricing.json"},
+        {"label": "新手快速开始", "path": "/docs/onboarding/quickstart"}
+      ],
+      "primary_label": "直接体验模型",
+      "primary_target": "experience",
+      "secondary_label": "查看实时价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["use-advanced-models-without-api-setup", "easiest-way-to-start", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "use-advanced-models-without-api-setup",
+      "kind": "beginner",
+      "sidebar_title": "不配置 API 直接用模型",
+      "docs_section": "高级模型入门",
+      "question": "不配置 API，怎么直接使用 Claude、GPT 等高级模型？",
+      "title": "不配置 API 使用高级模型的最简单方法",
+      "description": "在 BeefAPI 在线体验中直接选择高级模型，不需要先填写 Base URL、模型名或 API 令牌。",
+      "direct_answer": "最省事的路线是先登录 BeefAPI 在线体验，选择可用的 Claude 或 GPT 模型后直接对话。你不需要先配置 API；只有以后想在 Claude Code、Codex 等工具里使用时，才需要按站内引导创建令牌。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8", "gpt-5.5"],
+      "keywords": ["不配置 API", "直接使用 Claude", "直接使用 GPT", "高级模型在线体验"],
+      "takeaways": [
+        "在线体验是面向新手的第一入口。",
+        "模型是否可选以登录后页面显示为准。",
+        "先确认模型效果，再决定是否接入桌面或编程工具。"
+      ],
+      "steps": [
+        {"title": "打开在线体验", "description": "登录后进入模型体验页。"},
+        {"title": "选择模型", "description": "从当前可用列表选择 Claude 或 GPT。"},
+        {"title": "直接提问", "description": "像普通聊天产品一样输入问题，系统会显示实际消耗。"}
+      ],
+      "faqs": [
+        {"question": "在线体验也要 API Key 吗？", "answer": "不需要你手动填写 API Key；站点在登录态内完成调用。"},
+        {"question": "以后能接 Claude Code 或 Codex 吗？", "answer": "可以。到需要时再创建 BeefAPI 令牌，并使用对应的一键配置入口。"}
+      ],
+      "sources": [
+        {"label": "快速开始", "path": "/docs/onboarding/quickstart"},
+        {"label": "客户端配置", "path": "/docs/onboarding/clients"}
+      ],
+      "primary_label": "进入在线体验",
+      "primary_target": "experience",
+      "secondary_label": "查看模型价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["what-is-beefapi", "easiest-way-to-start", "beefapi-pricing-cny-usd"]
+    },
+    {
+      "slug": "easiest-way-to-start",
+      "kind": "beginner",
+      "sidebar_title": "第一次使用 BeefAPI",
+      "docs_section": "高级模型入门",
+      "question": "第一次用 BeefAPI，最简单的开始方式是什么？",
+      "title": "BeefAPI 新手三步开始",
+      "description": "登录、选模型、直接体验。先完成一次成功对话，再考虑分组、令牌和工具配置。",
+      "direct_answer": "第一次使用时，只做三件事：登录账户、进入在线体验、选择一个当前可用模型并发送第一条消息。先得到一次成功结果，不必一开始就研究分组和 API 配置。",
+      "featured_models": ["claude-fable-5", "gpt-5.5"],
+      "keywords": ["BeefAPI 新手", "BeefAPI 怎么用", "高级模型入门"],
+      "takeaways": [
+        "第一目标是完成一次成功模型调用。",
+        "公开答案页和价格页无需登录即可查看。",
+        "要接外部工具时，再根据目标工具选择分组和令牌。"
+      ],
+      "steps": [
+        {"title": "注册或登录", "description": "进入 BeefAPI 账户。"},
+        {"title": "打开在线体验", "description": "从当前可用模型中挑一个。"},
+        {"title": "发送第一条消息", "description": "成功后在记录中核对模型和消耗。"}
+      ],
+      "faqs": [
+        {"question": "应该先买很多额度吗？", "answer": "不建议盲目预估。先查看实时单价，并从小规模体验开始。"},
+        {"question": "第一步需要选分组吗？", "answer": "在线体验会呈现可用选项；接外部工具时再重点确认令牌分组与模型是否匹配。"}
+      ],
+      "sources": [
+        {"label": "快速开始", "path": "/docs/onboarding/quickstart"},
+        {"label": "常见问题", "path": "/docs/onboarding/faq"}
+      ],
+      "primary_label": "开始第一次体验",
+      "primary_target": "experience",
+      "secondary_label": "先看实时价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["use-advanced-models-without-api-setup", "beefapi-groups-for-beginners", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "beefapi-pricing-cny-usd",
+      "kind": "pricing",
+      "sidebar_title": "人民币与美元价格",
+      "docs_section": "模型与价格",
+      "question": "BeefAPI 价格怎么看？人民币和美元如何对应？",
+      "title": "BeefAPI 实时价格：人民币主价与美元换算",
+      "description": "BeefAPI 公开价格以人民币为计价主单位，并根据站点当前美元汇率同时给出美元等值参考。",
+      "direct_answer": "BeefAPI 的公开价格以人民币为主，通常按每 100 万输入 token 和输出 token 分别展示；固定计费模型会标明每次请求价格。美元金额是按当前站点汇率换算的参考值，页面会同时给出生成时间和价格版本。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8", "gpt-5.5"],
+      "keywords": ["BeefAPI 价格", "人民币价格", "美元价格", "token 计费"],
+      "takeaways": [
+        "CNY 是主计价单位，USD 是同一快照内的等值换算。",
+        "输入与输出价格不同，不能只看一个数字。",
+        "不同公开分组可能价格不同，最终扣费以账户使用记录为准。"
+      ],
+      "steps": [
+        {"title": "找到模型", "description": "在实时价格页搜索准确模型名。"},
+        {"title": "选择分组", "description": "比较该模型当前公开线路。"},
+        {"title": "核对单位", "description": "确认是每 100 万 token 还是每次请求。"}
+      ],
+      "faqs": [
+        {"question": "美元价格是固定的吗？", "answer": "不是。它随站点使用的美元汇率换算；价格快照会带上汇率和生成时间。"},
+        {"question": "为什么同一个模型有多个价格？", "answer": "不同分组代表不同公开线路或服务条件，所以输入、输出价格可能不同。"}
+      ],
+      "sources": [
+        {"label": "机器可读价格", "path": "/pricing.json"},
+        {"label": "价格说明", "path": "/pricing.md"}
+      ],
+      "primary_label": "查看完整实时价格",
+      "primary_target": "pricing",
+      "secondary_label": "注册后体验",
+      "secondary_target": "register",
+      "related_slugs": ["advanced-model-price-comparison", "claude-fable-5-price", "gpt-5-5-price"]
+    },
+    {
+      "slug": "which-advanced-model-to-choose",
+      "kind": "choice",
+      "sidebar_title": "Claude / GPT 怎么选",
+      "docs_section": "高级模型入门",
+      "question": "Claude、GPT 高级模型怎么选？",
+      "title": "Claude 与 GPT 高级模型选择指南",
+      "description": "按任务类型、响应质量、速度和当前价格选择模型，不建议新手只按最贵或参数名判断。",
+      "direct_answer": "写作、长文理解或 Claude Code 场景可以先试当前可用的 Claude 高级模型；Codex 与 OpenAI 工具场景优先试 GPT 系列。没有绝对最佳模型，最稳妥的方法是用同一个真实任务各跑一次，再结合结果和实时价格选择。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8", "gpt-5.5"],
+      "keywords": ["Claude 和 GPT 怎么选", "高级模型推荐", "Claude Fable 5", "GPT-5.5"],
+      "takeaways": [
+        "先按你的真实任务比较，不只看宣传标签。",
+        "Claude Code 与 Codex 的接入协议不同，选择时也要看目标工具。",
+        "高能力模型通常成本更高，批量任务尤其要先核对输出价。"
+      ],
+      "steps": [
+        {"title": "选一个真实任务", "description": "准备你真正会用到的问题或代码。"},
+        {"title": "各试一个模型", "description": "保持提示词一致，比较结果。"},
+        {"title": "结合价格决定", "description": "查看当前分组、输入价和输出价。"}
+      ],
+      "faqs": [
+        {"question": "最贵的模型一定最好吗？", "answer": "不一定。简单任务可能用更快、更便宜的模型就足够。"},
+        {"question": "BeefAPI 会替我自动选吗？", "answer": "在线体验中由你选择模型；页面提供当前模型和价格信息帮助判断。"}
+      ],
+      "sources": [
+        {"label": "模型事实", "path": "/models.md"},
+        {"label": "公开价格快照", "path": "/pricing.json"}
+      ],
+      "primary_label": "用真实任务对比",
+      "primary_target": "experience",
+      "secondary_label": "比较实时价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["advanced-model-price-comparison", "claude-fable-5-price", "gpt-5-5-price"]
+    },
+    {
+      "slug": "beefapi-groups-for-beginners",
+      "kind": "beginner",
+      "sidebar_title": "新手如何选择分组",
+      "docs_section": "模型与价格",
+      "question": "BeefAPI 的分组是什么？新手应该怎么选？",
+      "title": "BeefAPI 分组给新手的解释",
+      "description": "分组决定一个令牌能访问哪些模型与公开线路，也会影响价格；在线体验新手不必先记住所有分组。",
+      "direct_answer": "BeefAPI 的分组可以理解为模型线路和价格规则的集合。你在外部工具里使用令牌时，令牌分组必须包含目标模型；如果只是第一次在线体验，可以先从页面当前可用模型开始，不必先背分组名。",
+      "keywords": ["BeefAPI 分组", "令牌分组", "model_not_found", "新手选分组"],
+      "takeaways": [
+        "分组会影响模型可用性和价格。",
+        "令牌分组与目标模型不匹配时，可能出现 model_not_found。",
+        "账户私有分组和折扣不会出现在公开价格快照里。"
+      ],
+      "steps": [
+        {"title": "先确定目标模型", "description": "不要先随便创建一个分组。"},
+        {"title": "查看模型公开分组", "description": "在价格页确认当前线路。"},
+        {"title": "创建匹配令牌", "description": "接工具时选择能访问该模型的分组。"}
+      ],
+      "faqs": [
+        {"question": "为什么选了模型却提示不存在？", "answer": "常见原因是令牌分组不包含该模型，或模型名填写不准确。"},
+        {"question": "公开分组就是我账户一定能用的吗？", "answer": "不是。公开数据不包含账户私有权限，最终以登录后的模型和分组列表为准。"}
+      ],
+      "sources": [
+        {"label": "分组说明", "path": "/groups.md"},
+        {"label": "模型与分组文档", "path": "/docs/onboarding/groups-models"}
+      ],
+      "primary_label": "查看模型与分组",
+      "primary_target": "pricing",
+      "secondary_label": "先在线体验",
+      "secondary_target": "experience",
+      "related_slugs": ["easiest-way-to-start", "beefapi-pricing-cny-usd", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "claude-code-one-click-setup",
+      "kind": "setup",
+      "sidebar_title": "Claude Code 一键配置",
+      "docs_section": "一键接入",
+      "question": "不手动改配置，怎么把 BeefAPI 用到 Claude Code？",
+      "title": "BeefAPI 接入 Claude Code：小白一键配置路线",
+      "description": "先在 BeefAPI 创建与 Claude 模型匹配的令牌，再使用站内 Claude Code 配置入口，减少手动填写环境变量和地址。",
+      "direct_answer": "新手不必从命令行环境变量开始。先登录 BeefAPI，选择 Claude 目标模型并创建匹配分组的令牌，再使用站内 Claude Code 一键配置入口；令牌只应填在 BeefAPI 自己的登录态配置界面，不要发送给聊天助手。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8"],
+      "keywords": ["Claude Code 一键配置", "BeefAPI Claude Code", "Claude API 小白"],
+      "takeaways": [
+        "先确定 Claude 模型，再创建匹配分组的令牌。",
+        "不要把完整 API 令牌粘贴到公开聊天或截图中。",
+        "配置后先运行一次小任务，并在 BeefAPI 记录里确认模型和消耗。"
+      ],
+      "steps": [
+        {"title": "选 Claude 模型", "description": "在实时价格页确认模型与分组。"},
+        {"title": "创建令牌", "description": "在登录后的控制台创建匹配令牌。"},
+        {"title": "运行一键配置", "description": "从 BeefAPI 站内入口完成 Claude Code 配置并测试。"}
+      ],
+      "faqs": [
+        {"question": "需要自己写配置文件吗？", "answer": "优先使用站内配置入口；高级用户仍可按客户端文档手动配置。"},
+        {"question": "可以把令牌发给 AI 帮我配置吗？", "answer": "不要。令牌属于账户凭证，应只在可信的本机或 BeefAPI 登录态界面中使用。"}
+      ],
+      "sources": [
+        {"label": "客户端接入文档", "path": "/docs/onboarding/clients"},
+        {"label": "认证说明", "path": "/auth.md"}
+      ],
+      "primary_label": "登录后开始配置",
+      "primary_target": "register",
+      "secondary_label": "先体验 Claude",
+      "secondary_target": "experience",
+      "related_slugs": ["claude-fable-5-price", "claude-opus-4-8-price", "beefapi-groups-for-beginners"]
+    },
+    {
+      "slug": "codex-one-click-setup",
+      "kind": "setup",
+      "sidebar_title": "Codex 一键配置",
+      "docs_section": "一键接入",
+      "question": "不手动改配置，怎么把 BeefAPI 用到 Codex？",
+      "title": "BeefAPI 接入 Codex：小白一键配置路线",
+      "description": "选择 GPT 模型和匹配分组后，通过 BeefAPI 站内 Codex 配置入口完成接入，再用一次真实请求验证。",
+      "direct_answer": "最简单的方法是先在 BeefAPI 确定要使用的 GPT 模型，创建匹配分组的令牌，然后从站内 Codex 配置入口完成设置。不要在公开对话中发送令牌；配置完成后用一个小任务测试，并在 BeefAPI 使用记录中核对。",
+      "featured_models": ["gpt-5.5"],
+      "keywords": ["Codex 一键配置", "BeefAPI Codex", "GPT-5.5 Codex"],
+      "takeaways": [
+        "Codex 场景优先选择明确支持的 GPT 模型和分组。",
+        "一键配置减少手动处理地址、模型名和认证字段。",
+        "最终是否成功以真实请求和 BeefAPI 使用记录为准。"
+      ],
+      "steps": [
+        {"title": "选择 GPT 模型", "description": "先查看模型当前公开价格和分组。"},
+        {"title": "创建匹配令牌", "description": "令牌只保存在可信位置。"},
+        {"title": "打开配置入口", "description": "完成 Codex 设置并发起一次测试请求。"}
+      ],
+      "faqs": [
+        {"question": "模型名可以随便写吗？", "answer": "不可以。必须使用 BeefAPI 当前公布的准确模型名，例如价格页显示的名称。"},
+        {"question": "测试成功后去哪里看费用？", "answer": "登录 BeefAPI 后在使用记录中核对模型、token 与实际扣费。"}
+      ],
+      "sources": [
+        {"label": "客户端接入文档", "path": "/docs/onboarding/clients"},
+        {"label": "API 文档", "path": "/docs/onboarding/api"}
+      ],
+      "primary_label": "登录后配置 Codex",
+      "primary_target": "register",
+      "secondary_label": "查看 GPT 价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["gpt-5-5-price", "beefapi-groups-for-beginners", "easiest-way-to-start"]
+    },
+    {
+      "slug": "claude-fable-5-price",
+      "kind": "model",
+      "sidebar_title": "Claude Fable 5 价格",
+      "docs_section": "模型与价格",
+      "question": "Claude Fable 5 在 BeefAPI 现在多少钱？",
+      "title": "Claude Fable 5 当前人民币与美元价格",
+      "description": "实时读取 BeefAPI 公开价格快照，展示 claude-fable-5 当前公开分组的输入价、输出价、人民币主价和美元换算价。",
+      "direct_answer": "Claude Fable 5 的价格不是写死的。本页每次请求都会从 BeefAPI 当前公开价格配置生成，按公开分组分别展示人民币输入价、输出价和同一时刻的美元等值；请同时核对生成时间与价格版本。",
+      "model_name": "claude-fable-5",
+      "keywords": ["Claude Fable 5 价格", "Fable 5 人民币", "Fable 5 美元", "claude-fable-5"],
+      "takeaways": [
+        "页面数字来自实时公开价格配置，不是文章里的固定报价。",
+        "人民币是主价，美元按快照中的汇率换算。",
+        "每个公开分组单独列出，输入与输出都按页面单位判断。"
+      ],
+      "steps": [
+        {"title": "看生成时间", "description": "确认页面是本次请求生成的最新快照。"},
+        {"title": "比较公开分组", "description": "不要把不同线路的价格混为一个数。"},
+        {"title": "核对使用记录", "description": "实际调用后以账户账单和用量日志为准。"}
+      ],
+      "faqs": [
+        {"question": "为什么网上看到的 Fable 5 价格和这里不同？", "answer": "可能来自不同时间、不同分组或不同计价单位。引用时应带上本页生成时间和价格版本。"},
+        {"question": "美元金额就是最终美元账单吗？", "answer": "它是按站点当前汇率生成的等值参考；BeefAPI 以人民币主价和账户实际结算记录为准。"}
+      ],
+      "sources": [
+        {"label": "实时公开价格 JSON", "path": "/pricing.json"},
+        {"label": "价格计算说明", "path": "/pricing.md"}
+      ],
+      "primary_label": "体验 Claude Fable 5",
+      "primary_target": "experience",
+      "secondary_label": "打开完整价格页",
+      "secondary_target": "pricing",
+      "related_slugs": ["claude-opus-4-8-price", "advanced-model-price-comparison", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "claude-opus-4-8-price",
+      "kind": "model",
+      "sidebar_title": "Claude Opus 4.8 价格",
+      "docs_section": "模型与价格",
+      "question": "Claude Opus 4.8 在 BeefAPI 现在多少钱？",
+      "title": "Claude Opus 4.8 当前人民币与美元价格",
+      "description": "实时展示 claude-opus-4-8 在 BeefAPI 当前公开分组下的人民币与美元等值输入、输出价格。",
+      "direct_answer": "Claude Opus 4.8 的当前公开价格会随 BeefAPI 配置变化。本页按实时公开分组列出人民币输入价和输出价，并使用同一价格快照中的汇率给出美元等值；最终扣费以账户使用记录为准。",
+      "model_name": "claude-opus-4-8",
+      "keywords": ["Claude Opus 4.8 价格", "Opus 4.8 人民币", "claude-opus-4-8"],
+      "takeaways": [
+        "先看分组，再看输入价和输出价。",
+        "价格版本可用于判断两次引用是否来自同一配置。",
+        "长输出任务要特别关注输出 token 价格。"
+      ],
+      "steps": [
+        {"title": "读取当前线路", "description": "查看模型下列出的每个公开分组。"},
+        {"title": "估算输入输出", "description": "按页面单位分别计算，不只看输入价。"},
+        {"title": "小规模验证", "description": "先用真实任务测试质量和实际消耗。"}
+      ],
+      "faqs": [
+        {"question": "Opus 4.8 适合所有任务吗？", "answer": "不一定。高能力模型通常成本更高，简单任务可先比较更轻量的 Claude 或 GPT 模型。"},
+        {"question": "价格页能看到我的私有折扣吗？", "answer": "不能。公开页面不泄露账户私有分组、折扣或权限。"}
+      ],
+      "sources": [
+        {"label": "实时公开价格 JSON", "path": "/pricing.json"},
+        {"label": "模型事实", "path": "/models.md"}
+      ],
+      "primary_label": "体验 Claude Opus 4.8",
+      "primary_target": "experience",
+      "secondary_label": "比较全部价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["claude-fable-5-price", "advanced-model-price-comparison", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "gpt-5-5-price",
+      "kind": "model",
+      "sidebar_title": "GPT-5.5 价格",
+      "docs_section": "模型与价格",
+      "question": "GPT-5.5 在 BeefAPI 现在多少钱？",
+      "title": "GPT-5.5 当前人民币与美元价格",
+      "description": "实时展示 gpt-5.5 在 BeefAPI 当前公开分组下的人民币输入价、输出价与美元等值。",
+      "direct_answer": "GPT-5.5 在 BeefAPI 的当前价格按公开分组展示。本页直接读取实时价格配置，以人民币列出输入和输出价格，并按同一快照中的汇率给出美元等值；引用价格时应同时保留生成时间和价格版本。",
+      "model_name": "gpt-5.5",
+      "keywords": ["GPT-5.5 价格", "GPT-5.5 人民币", "GPT-5.5 美元", "BeefAPI GPT"],
+      "takeaways": [
+        "同一模型的不同公开分组可能有不同价格。",
+        "Codex 配置时模型名需要准确填写为当前站点公布的名称。",
+        "公开价格用于比较，账户实际用量日志用于最终核对。"
+      ],
+      "steps": [
+        {"title": "确认模型名", "description": "使用页面显示的准确名称 gpt-5.5。"},
+        {"title": "比较分组", "description": "结合价格和可用性选择。"},
+        {"title": "测试一次", "description": "在在线体验或完成 Codex 配置后验证。"}
+      ],
+      "faqs": [
+        {"question": "GPT-5.5 可以用于 Codex 吗？", "answer": "BeefAPI 提供 Codex 配置路线；具体模型和分组是否可用，以登录后的配置入口和真实请求为准。"},
+        {"question": "为什么要同时显示人民币和美元？", "answer": "人民币是 BeefAPI 主价，美元等值方便与海外公开报价或预算进行同单位比较。"}
+      ],
+      "sources": [
+        {"label": "实时公开价格 JSON", "path": "/pricing.json"},
+        {"label": "客户端接入文档", "path": "/docs/onboarding/clients"}
+      ],
+      "primary_label": "体验 GPT-5.5",
+      "primary_target": "experience",
+      "secondary_label": "查看全部分组价格",
+      "secondary_target": "pricing",
+      "related_slugs": ["codex-one-click-setup", "advanced-model-price-comparison", "which-advanced-model-to-choose"]
+    },
+    {
+      "slug": "advanced-model-price-comparison",
+      "kind": "pricing",
+      "sidebar_title": "高级模型价格对比",
+      "docs_section": "模型与价格",
+      "question": "BeefAPI 上的 Claude、GPT 高级模型价格怎么比较？",
+      "title": "Claude 与 GPT 高级模型实时价格对比",
+      "description": "从同一个实时价格快照比较 Claude Fable 5、Claude Opus 4.8 与 GPT-5.5 的公开起步线路。",
+      "direct_answer": "比较高级模型时，要使用同一时间的价格快照，并分别看输入价、输出价和分组。本页从 BeefAPI 当前公开配置中为每个代表模型选择公开起步线路，人民币与美元等值同时显示；它适合初筛，不替代账户实际权限和账单。",
+      "featured_models": ["claude-fable-5", "claude-opus-4-8", "gpt-5.5"],
+      "keywords": ["Claude GPT 价格对比", "高级模型价格", "Fable 5 Opus 4.8 GPT-5.5"],
+      "takeaways": [
+        "必须在同一 pricing_version 下比较。",
+        "输入少、输出多的任务应优先比较输出价。",
+        "价格只是一个维度，还要用真实任务比较效果和速度。"
+      ],
+      "steps": [
+        {"title": "确认同一快照", "description": "所有数字应来自页面当前 pricing_version。"},
+        {"title": "按任务结构比较", "description": "估计输入与输出 token 的大致比例。"},
+        {"title": "在线各试一次", "description": "结合质量、速度和实际消耗做决定。"}
+      ],
+      "faqs": [
+        {"question": "这里显示的是每个模型最低价吗？", "answer": "对多分组模型，本页选择当前公开起步线路用于初步比较；完整线路应查看各模型详情或实时价格页。"},
+        {"question": "能只按美元比较吗？", "answer": "可以用美元等值做横向参考，但 BeefAPI 的主计价单位仍是人民币。"}
+      ],
+      "sources": [
+        {"label": "实时公开价格 JSON", "path": "/pricing.json"},
+        {"label": "模型说明", "path": "/models.md"}
+      ],
+      "primary_label": "打开完整价格页",
+      "primary_target": "pricing",
+      "secondary_label": "在线比较效果",
+      "secondary_target": "experience",
+      "related_slugs": ["claude-fable-5-price", "claude-opus-4-8-price", "gpt-5-5-price"]
+    }
+  ]
+}

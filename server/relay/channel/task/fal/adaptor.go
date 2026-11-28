@@ -1,0 +1,390 @@
+package fal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+)
+
+type TaskAdaptor struct {
+	taskcommon.BaseBilling
+	baseURL, apiKey string
+	plan            *submitPlan
+}
+
+func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
+	a.baseURL, a.apiKey = strings.TrimRight(info.ChannelBaseUrl, "/"), info.ApiKey
+}
+func (a *TaskAdaptor) GetModelList() []string {
+	return append([]string{Model, ratio_setting.FalH3MaxModel, ratio_setting.FalH3BaseModel, ratio_setting.FalH3BeefTVModel}, ratio_setting.FalH3StyleModels()...)
+}
+func (a *TaskAdaptor) GetChannelName() string { return "fal.ai" }
+func isOfficialFalHost(rawBase string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawBase))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return host == "fal.run" || strings.HasSuffix(host, ".fal.run") || host == "fal.ai" || strings.HasSuffix(host, ".fal.ai")
+}
+
+func validateFalH3ChannelBaseURL(originModel, upstreamModel, rawBase string) error {
+	if (originModel == ratio_setting.FalH3BeefTVModel || upstreamModel == ratio_setting.FalH3BeefTVModel) && isOfficialFalHost(rawBase) {
+		return fmt.Errorf("minimax-h3-beeftv cannot route to official fal.ai")
+	}
+	return nil
+}
+
+func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
+	baseURL := a.baseURL
+	if baseURL == "" && info != nil {
+		baseURL = info.ChannelBaseUrl
+	}
+	if err := validateFalH3ChannelBaseURL(info.OriginModelName, info.UpstreamModelName, baseURL); err != nil {
+		return service.TaskErrorWrapperLocal(err, "invalid_channel_route", http.StatusServiceUnavailable)
+	}
+	p, err := buildPlan(c, info)
+	if err != nil {
+		var refPrep *relaycommon.ReferenceAssetPrepError
+		if errors.As(err, &refPrep) {
+			msg := relaycommon.FormatReferenceAssetPrepError(c, info, refPrep)
+			return service.TaskErrorWrapperLocal(errors.New(msg), "invalid_reference_media", http.StatusBadRequest)
+		}
+		return service.TaskErrorWrapperLocal(err, "invalid_video_parameters", http.StatusBadRequest)
+	}
+	if p.InvoicePricing != nil {
+		client, err := service.GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+		if err != nil {
+			return service.TaskErrorWrapperLocal(err, "fal_billing_unavailable", http.StatusServiceUnavailable)
+		}
+		if err := service.CheckFalInvoiceAccess(c.Request.Context(), client, service.FalBillingKey(info.ChannelId), info.ApiKey); err != nil {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("fal reference invoice access is unavailable"), "fal_billing_unavailable", http.StatusServiceUnavailable)
+		}
+	}
+	a.plan = p
+	action := constant.TaskActionText2Video
+	if p.ReferenceMode {
+		action = constant.TaskActionReferenceGenerate
+	} else if p.imageMode() {
+		action = constant.TaskActionImage2Video
+	}
+	return relaycommon.ValidateDecodedTaskRequest(c, info, action, relaycommon.TaskSubmitReq{Model: info.OriginModelName, Prompt: p.Request.Prompt, Duration: int(math.Ceil(p.Duration))})
+}
+func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	mode := "text-to-video"
+	if a.plan != nil && a.plan.imageMode() || info.Action == constant.TaskActionImage2Video {
+		mode = "image-to-video"
+	}
+	if (a.plan != nil && a.plan.ReferenceMode) || info.Action == constant.TaskActionReferenceGenerate {
+		mode = "reference-to-video"
+	}
+	if err := validateFalH3ChannelBaseURL(info.OriginModelName, info.UpstreamModelName, a.baseURL); err != nil {
+		return "", err
+	}
+	endpoint, err := modelEndpoint(info.UpstreamModelName)
+	if a.plan != nil {
+		endpoint = a.plan.Endpoint
+	}
+	if err != nil {
+		return "", err
+	}
+	var target string
+	if a.plan != nil && a.plan.Style != nil {
+		target = a.baseURL + "/" + endpoint
+	} else {
+		target = a.baseURL + "/" + endpoint + "/" + mode
+	}
+	if info != nil && info.TaskRelayInfo != nil && info.PublicTaskID != "" {
+		if cb := service.VideoCallbackURL(info.PublicTaskID); cb != "" {
+			target += "?fal_webhook=" + url.QueryEscape(cb)
+		}
+	}
+	return target, nil
+}
+func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
+	setHeaders(req, a.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	return nil
+}
+func setHeaders(req *http.Request, key string) {
+	req.Header.Set("Authorization", "Key "+key)
+	req.Header.Set("Accept", "application/json")
+}
+func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
+	if a.plan == nil {
+		var err error
+		a.plan, err = buildPlan(c, info)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var request any = a.plan.Request
+	if a.plan.Style != nil {
+		request = a.plan.Style
+	}
+	data, err := common.Marshal(request)
+	return bytes.NewReader(data), err
+}
+func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
+	return channel.DoTaskApiRequest(a, c, info, body)
+}
+
+type queueResponse struct {
+	RequestID      string             `json:"request_id"`
+	Status         string             `json:"status"`
+	Error          string             `json:"error,omitempty"`
+	ExpandedPrompt *string            `json:"expanded_prompt,omitempty"`
+	Seed           *int               `json:"seed,omitempty"`
+	Timings        map[string]float64 `json:"timings,omitempty"`
+	InvoiceNanoUSD *int64             `json:"invoice_nano_usd,omitempty"`
+	Video          *struct {
+		URL         string `json:"url"`
+		ContentType string `json:"content_type,omitempty"`
+	} `json:"video,omitempty"`
+}
+
+func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (string, []byte, *dto.TaskError) {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var q queueResponse
+	if err != nil || common.Unmarshal(body, &q) != nil || !validID(q.RequestID) {
+		return "", nil, service.TaskErrorWrapperLocal(fmt.Errorf("fal did not return a valid request ID"), "invalid_response", http.StatusBadGateway)
+	}
+	if resp.StatusCode != http.StatusOK || q.Error != "" || q.Status != "" && q.Status != "IN_QUEUE" && q.Status != "IN_PROGRESS" && q.Status != "COMPLETED" {
+		return "", nil, service.TaskErrorWrapperLocal(fmt.Errorf("fal did not accept the video generation request"), "video_submit_failed", http.StatusBadGateway)
+	}
+	video := dto.NewOpenAIVideo()
+	video.ID, video.TaskID, video.Model, video.CreatedAt = info.PublicTaskID, info.PublicTaskID, info.OriginModelName, time.Now().Unix()
+	c.JSON(http.StatusOK, video)
+	return q.RequestID, body, nil
+}
+func validID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if r != '-' && r != '_' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
+	if a.plan == nil {
+		return nil
+	}
+	details := map[string]any{"billing_mode": "video_seconds", "resolution": a.plan.Resolution, "output_seconds": a.plan.Duration, "currency": "CNY", "per_second_cny": a.plan.Cost / a.plan.Duration}
+	if p := a.plan.InvoicePricing; p != nil {
+		details["billing_mode"] = "fal_invoice"
+		details["usd_cny"] = p.USDCNY
+		details["markup"] = 1.5
+		details["reserve_usd"] = p.ReserveUSD
+	}
+	c.Set("video_second_billing", details)
+	return map[string]float64{"billable_units": a.plan.Cost}
+}
+func (a *TaskAdaptor) FetchTask(base, key string, body map[string]any, proxy string) (*http.Response, error) {
+	return a.FetchTaskWithContext(context.Background(), base, key, body, proxy)
+}
+func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string, body map[string]any, proxy string) (*http.Response, error) {
+	id, _ := body["task_id"].(string)
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid fal request ID")
+	}
+	client, err := service.GetHttpClientWithProxy(proxy)
+	if err != nil {
+		return nil, err
+	}
+	// Queue requests belong to the application, not its text/image subroute.
+	modelName, _ := body["model"].(string)
+	originModelName, _ := body["origin_model"].(string)
+	if err := validateFalH3ChannelBaseURL(originModelName, modelName, base); err != nil {
+		return nil, err
+	}
+	endpoint, err := modelEndpoint(modelName)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := ratio_setting.FalH3StyleForModel(modelName); ok {
+		endpoint = "minimax/h3-max"
+	}
+	path := strings.TrimRight(base, "/") + "/" + endpoint + "/requests/" + url.PathEscape(id)
+	fetch := func(uri string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+		if err != nil {
+			return nil, err
+		}
+		setHeaders(req, key)
+		return client.Do(req)
+	}
+	resp, err := fetch(path + "/status")
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return resp, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if closeErr := resp.Body.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("fal queue status is too large")
+	}
+	var q queueResponse
+	if err := common.Unmarshal(data, &q); err != nil {
+		return nil, fmt.Errorf("invalid fal queue status")
+	}
+	if q.RequestID != id {
+		return nil, fmt.Errorf("fal queue request identity mismatch")
+	}
+	// Fal can return 202 while the original request is still queued or running.
+	// Normalize only a verified nonterminal receipt for the shared poller.
+	if resp.StatusCode == http.StatusAccepted && !pendingQueueResponse(q, id) {
+		return nil, fmt.Errorf("invalid fal accepted queue status")
+	}
+	if q.Status == "COMPLETED" && q.Error == "" {
+		result, err := fetch(path)
+		if err != nil {
+			return nil, err
+		}
+		if result.StatusCode >= 500 || result.StatusCode == 429 || result.StatusCode == 404 {
+			return result, nil
+		}
+		resultLimit := int64(service.MaxInlineVideoBytes)
+		if result.StatusCode == http.StatusAccepted {
+			resultLimit = 1 << 20
+		}
+		payload, err := io.ReadAll(io.LimitReader(result.Body, resultLimit+1))
+		if closeErr := result.Body.Close(); err == nil {
+			err = closeErr
+		}
+		if int64(len(payload)) > resultLimit {
+			return nil, fmt.Errorf("fal video result is too large")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if result.StatusCode == http.StatusAccepted {
+			var pending queueResponse
+			if common.Unmarshal(payload, &pending) != nil || !pendingQueueResponse(pending, id) {
+				return nil, fmt.Errorf("invalid fal accepted result status")
+			}
+			q = pending
+		} else if result.StatusCode == http.StatusUnprocessableEntity {
+			q.Error = "fal video generation failed"
+		} else if result.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("fal result query returned HTTP %d", result.StatusCode)
+		} else {
+			var output queueResponse
+			if err := common.Unmarshal(payload, &output); err != nil {
+				return nil, fmt.Errorf("invalid fal video result")
+			}
+			q.Video = output.Video
+			q.Error = output.Error
+			q.ExpandedPrompt, q.Seed, q.Timings = output.ExpandedPrompt, output.Seed, output.Timings
+			if billing, ok := body["fal_billing"].(map[string]any); ok && billing["billing_mode"] == "fal_invoice" && q.Error == "" {
+				channelID, _ := body["channel_id"].(int)
+				submittedAt, _ := body["submit_time"].(int64)
+				invoice, err := service.ReadFalInvoice(ctx, client, service.FalBillingKey(channelID), id, time.Unix(submittedAt, 0))
+				if err != nil {
+					return nil, err
+				}
+				q.InvoiceNanoUSD = &invoice.NanoUSD
+			}
+		}
+	}
+	data, err = common.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
+}
+
+func pendingQueueResponse(q queueResponse, id string) bool {
+	return q.RequestID == id && q.Error == "" && (q.Status == "IN_QUEUE" || q.Status == "IN_PROGRESS")
+}
+
+func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error) {
+	var q queueResponse
+	if err := common.Unmarshal(data, &q); err != nil {
+		return nil, err
+	}
+	info := &relaycommon.TaskInfo{TaskID: q.RequestID}
+	switch q.Status {
+	case "IN_QUEUE":
+		info.Status, info.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted
+	case "IN_PROGRESS":
+		info.Status, info.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
+	case "ERROR":
+		info.Status, info.Progress, info.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, q.Error
+		if info.Reason == "" {
+			info.Reason = "fal video generation failed"
+		}
+	case "COMPLETED":
+		if q.Error != "" {
+			info.Status, info.Progress, info.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, q.Error
+			return info, nil
+		}
+		if q.Video == nil {
+			return nil, fmt.Errorf("fal queue completed without a video result")
+		}
+		u, err := url.Parse(q.Video.URL)
+		inline := strings.HasPrefix(q.Video.URL, "data:video/mp4;base64,") && len(q.Video.URL) <= service.MaxInlineVideoBytes
+		if !inline && (err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil) || q.Video.ContentType != "" && q.Video.ContentType != "video/mp4" {
+			return nil, fmt.Errorf("fal result has no valid HTTPS video URL")
+		}
+		info.Status, info.Progress, info.Url = model.TaskStatusSuccess, taskcommon.ProgressComplete, q.Video.URL
+		info.SupplierInvoiceNanoUSD = q.InvoiceNanoUSD
+	default:
+		return nil, fmt.Errorf("unknown fal queue status")
+	}
+	return info, nil
+}
+func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
+	v := dto.NewOpenAIVideo()
+	v.ID, v.TaskID, v.Model = task.TaskID, task.TaskID, task.Properties.OriginModelName
+	v.Status, v.CreatedAt, v.CompletedAt = task.Status.ToVideoStatus(), task.CreatedAt, task.UpdatedAt
+	v.SetProgressStr(task.Progress)
+	if task.Status == model.TaskStatusSuccess {
+		v.SetMetadata("url", taskcommon.BuildProxyURL(task.TaskID))
+		var result queueResponse
+		if common.Unmarshal(task.Data, &result) == nil {
+			if result.ExpandedPrompt != nil {
+				v.SetMetadata("expanded_prompt", *result.ExpandedPrompt)
+			}
+			if result.Seed != nil {
+				v.SetMetadata("seed", *result.Seed)
+			}
+			if result.Timings != nil {
+				v.SetMetadata("timings", result.Timings)
+			}
+		}
+	}
+	if task.Status == model.TaskStatusFailure {
+		msg, code := relaycommon.NormalizeTaskPublicError(task.FailReason, "video_generation_failed")
+		v.Error = &dto.OpenAIVideoError{Code: code, Message: msg}
+	}
+	return common.Marshal(v)
+}

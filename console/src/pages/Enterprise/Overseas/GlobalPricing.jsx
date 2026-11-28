@@ -1,0 +1,712 @@
+import FeedbackState from '../../../components/workspace/FeedbackState';
+import { formatCNY } from './runtime';
+import { isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import {
+  seedanceDisplayName,
+  visibleSeedanceModels,
+} from '../../../helpers/seedance-presentation';
+export { formatCNY } from './runtime';
+import React, { useEffect, useMemo, useState } from 'react';
+import { API } from './runtime';
+import '../../GlobalConsole/global-console.css';
+import './enterprise-video-pricing.css';
+import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
+import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
+
+export const GLOBAL_PRICING_COPY = {
+  title: '模型与价格',
+  loading: '正在读取价格',
+  error: '无法读取价格',
+  retry: '重试',
+  empty: '当前尚未配置企业模型价格。',
+  sections: {
+    text: { title: '文本模型' },
+    image: { title: '图像模型' },
+    audio: { title: '音频模型' },
+    video: { title: '视频模型' },
+    mediaProcessing: { title: '媒体处理' },
+  },
+  columns: {
+    model: '模型',
+    input: '输入',
+    output: '输出',
+    cacheRead: '缓存读取',
+    cacheWrite: '缓存写入',
+    vsOfficial: '相对官方价格',
+    perImage: '每张图像',
+    inputImage: '参考输入',
+  },
+  perRequest: '/ 次',
+  perImage: '/ 张',
+  perSecond: '/ 秒',
+  noReference: '暂无同口径官方参考价',
+};
+
+const FAMILY_ORDER = [
+  'Claude',
+  'GPT',
+  'Grok',
+  'DeepSeek',
+  'GLM',
+  'Gemini',
+  'Kimi',
+  'Other',
+];
+
+const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '1080p', '2k', '4k'];
+
+export function videoPricingResolutions(rows = []) {
+  const resolutions = new Set();
+  for (const row of rows) {
+    for (const rate of row.video_token_rates || []) {
+      if (typeof rate.resolution === 'string' && rate.resolution.trim())
+        resolutions.add(rate.resolution);
+    }
+    for (const map of [row.per_second_cny, row.video_input_per_second_cny]) {
+      for (const [resolution, amount] of Object.entries(map || {})) {
+        if (Number(amount) > 0) resolutions.add(resolution);
+      }
+    }
+  }
+  const rank = (resolution) => {
+    const known = VIDEO_RESOLUTION_ORDER.indexOf(resolution.toLowerCase());
+    return known < 0 ? VIDEO_RESOLUTION_ORDER.length : known;
+  };
+  return [...resolutions].sort(
+    (a, b) =>
+      rank(a) - rank(b) || a.localeCompare(b, undefined, { numeric: true }),
+  );
+}
+
+export function pricingFamily(modelName = '') {
+  const name = String(modelName).trim().toLowerCase();
+  if (name.startsWith('claude')) return 'Claude';
+  if (name.startsWith('gpt') || name.startsWith('o1') || name.startsWith('o3'))
+    return 'GPT';
+  if (name.startsWith('grok')) return 'Grok';
+  if (name.startsWith('deepseek')) return 'DeepSeek';
+  if (name.startsWith('glm')) return 'GLM';
+  if (name.startsWith('gemini')) return 'Gemini';
+  if (name.startsWith('kimi')) return 'Kimi';
+  return 'Other';
+}
+
+export function hasOfficialComparison(rows = []) {
+  return rows.some((row) => {
+    const ratios = row?.official_price_ratios;
+    return (
+      (ratios != null &&
+        typeof ratios === 'object' &&
+        Object.keys(ratios).length > 0) ||
+      Boolean(row?.official_source)
+    );
+  });
+}
+
+export function videoOfficialRatios(row) {
+  const values = [];
+  for (const item of row?.video_official || []) {
+    for (const key of ['output_ratio', 'input_ratio']) {
+      const n = Number(item?.[key]);
+      if (Number.isFinite(n) && n > 0) values.push(n);
+    }
+  }
+  return values;
+}
+
+export function formatVideoModelDiscount(row) {
+  return formatOfficialDiscountRange(videoOfficialRatios(row));
+}
+
+export function formatOfficialComparison(row) {
+  const ratios = row?.official_price_ratios || {};
+  const values = Object.values(ratios).filter(
+    (v) => Number.isFinite(Number(v)) && Number(v) > 0,
+  );
+  if (values.length === 0) {
+    return { text: '—', title: GLOBAL_PRICING_COPY.noReference };
+  }
+  const text = formatOfficialDiscountRange(values);
+  if (!text) {
+    return { text: '—', title: GLOBAL_PRICING_COPY.noReference };
+  }
+  const parts = [
+    '输入',
+    '输出',
+    '缓存读取',
+    '缓存写入',
+    '每张图像',
+    'Per second',
+  ]
+    .filter((label) => label in ratios)
+    .map(
+      (label) => `${label}: ${formatOfficialDiscountRange([ratios[label]]) || '—'}`,
+    );
+  if (row.official_comparison_note) {
+    parts.push(row.official_comparison_note);
+  }
+  return {
+    text: row.official_comparison_note ? `${text}*` : text,
+    title: parts.join('; '),
+  };
+}
+
+const MEDIA_PROCESSING_FEATURES = {
+  'video-subtitle-erase': {
+    order: 1,
+    featureName: '视频去字幕（标准无痕）',
+    project: '字幕擦除',
+  },
+  'video-subtitle-erase-mega': {
+    order: 2,
+    featureName: '视频去字幕（大模型精擦）',
+    project: '字幕精擦',
+  },
+  'video-watermark-erase': {
+    order: 3,
+    featureName: '视频去水印',
+    project: '水印擦除',
+  },
+  'video-privacy-protect': {
+    order: 4,
+    featureName: '隐私打码',
+    project: '人脸与车牌打码',
+  },
+  'tencent-video-enhance-real': {
+    order: 5,
+    mergeGroup: 'video-enhance',
+    mergedFeatureName: '视频画质增强',
+    variantLabel: '通用实拍',
+    featureName: '通用实拍增强',
+    project: '画质增强',
+  },
+  'tencent-video-enhance-anime': {
+    order: 6,
+    mergeGroup: 'video-enhance',
+    mergedFeatureName: '视频画质增强',
+    variantLabel: '动漫短剧',
+    featureName: '动漫短剧增强',
+    project: '画质增强',
+  },
+  'tencent-video-enhance-seedance2': {
+    order: 7,
+    mergeGroup: 'video-enhance',
+    mergedFeatureName: '视频画质增强',
+    variantLabel: 'AI 生成视频',
+    featureName: 'AI 生成视频增强',
+    project: '画质增强',
+  },
+  'tencent-video-restore': {
+    order: 8,
+    featureName: '老片画质修复',
+    project: '画质去噪修复',
+  },
+};
+
+export function mediaProcessingSpec(row) {
+  const key = String(row?.model_name || '').trim().toLowerCase();
+  if (MEDIA_PROCESSING_FEATURES[key]) return MEDIA_PROCESSING_FEATURES[key];
+  if (row?.display_kind === 'media_processing') {
+    return {
+      order: 99,
+      featureName: row?.feature_name || '媒体处理',
+      project: row?.feature_project || '按时长处理',
+    };
+  }
+  return null;
+}
+
+export function pricingKind(row) {
+  if (mediaProcessingSpec(row)) return 'mediaProcessing';
+  if (
+    row?.display_kind === 'video' ||
+    row?.display_kind === 'image' ||
+    row?.display_kind === 'audio' ||
+    row?.display_kind === 'text'
+  ) {
+    return row.display_kind;
+  }
+  if (row?.video_token_rates?.length) return 'video';
+  const name = String(row?.model_name || '').toLowerCase();
+  if (/music|speech|asr|-tts/.test(name)) return 'audio';
+  if (row?.mode !== 'per_request') return 'text';
+  const perSecond = row.per_second_cny;
+  return perSecond && Object.keys(perSecond).length ? 'video' : 'image';
+}
+
+// Text rows keep the family grouping; image and video rows are flat lists
+// because each of those sections is short and has its own unit.
+export function groupPricingRows(rows = []) {
+  const sorted = [...rows.filter((row) => pricingKind(row) === 'text')].sort(
+    (a, b) => {
+      const fa = FAMILY_ORDER.indexOf(pricingFamily(a.model_name));
+      const fb = FAMILY_ORDER.indexOf(pricingFamily(b.model_name));
+      if (fa !== fb) return fa - fb;
+      return String(a.model_name).localeCompare(String(b.model_name));
+    },
+  );
+  const groups = [];
+  for (const row of sorted) {
+    const family = pricingFamily(row.model_name);
+    const last = groups[groups.length - 1];
+    if (last && last.family === family) last.rows.push(row);
+    else groups.push({ family, rows: [row] });
+  }
+  return groups;
+}
+
+const VIDEO_MODEL_PRIORITY = [
+  'seedance-2.0-fast',
+  'seedance-2.0-mini',
+  'seedance-2.0',
+  'seedance-2.0-portrait',
+  'seedance-2.5',
+  'seedance-2.5-portrait',
+];
+
+export function videoModelRank(modelName = '') {
+  const name = String(modelName).trim().toLowerCase();
+  const exact = VIDEO_MODEL_PRIORITY.indexOf(name);
+  if (exact >= 0) return exact;
+  if (name.startsWith('seedance')) return VIDEO_MODEL_PRIORITY.length;
+  if (name.startsWith('minimax-h3') || name.startsWith('minimax'))
+    return VIDEO_MODEL_PRIORITY.length + 1;
+  if (name.startsWith('kling')) return VIDEO_MODEL_PRIORITY.length + 2;
+  return VIDEO_MODEL_PRIORITY.length + 3;
+}
+
+function mediaProcessingRateKey(row) {
+  const resolutions = videoPricingResolutions([row]);
+  const rates = resolutions.map((res) => `${res}:${Number(row?.per_second_cny?.[res] ?? NaN)}`);
+  const comparison = (formatVideoModelDiscount(row) || formatOfficialComparison(row).text) + `::${row?.official_source || ''}`;
+  return `${rates.join('|')}||${row?.per_request_cny ?? ''}||${comparison}`;
+}
+
+export function buildMediaProcessingEntries(rows = []) {
+  const candidates = rows
+    .filter((row) => pricingKind(row) === 'mediaProcessing')
+    .map((row) => ({ row, spec: mediaProcessingSpec(row) }))
+    .sort((a, b) => a.spec.order - b.spec.order);
+
+  const grouped = [];
+  const mergeBuckets = new Map();
+  for (const item of candidates) {
+    if (item.spec.mergeGroup) {
+      const sig = `${item.spec.mergeGroup}::${mediaProcessingRateKey(item.row)}`;
+      let bucket = mergeBuckets.get(sig);
+      if (!bucket) {
+        bucket = { items: [] };
+        mergeBuckets.set(sig, bucket);
+        grouped.push(bucket);
+      }
+      bucket.items.push(item);
+    } else {
+      grouped.push({ items: [item] });
+    }
+  }
+
+  return grouped.map(({ items }) => {
+    const first = items[0];
+    const merged = items.length > 1;
+    const featureName = merged
+      ? first.spec.mergedFeatureName
+      : first.spec.featureName;
+    const projectLabel = merged
+      ? items.map((entry) => entry.spec.variantLabel).filter(Boolean).join(' / ')
+      : first.spec.project;
+    const resolutions = videoPricingResolutions([first.row]);
+    const priceItems = resolutions.length > 0
+      ? resolutions.map((resolution) => ({
+          spec: resolution,
+          project: projectLabel,
+          value: first.row.per_second_cny?.[resolution],
+          unit: '秒',
+        }))
+      : [{
+          spec: '—',
+          project: projectLabel,
+          value: first.row.per_request_cny,
+          unit: unitLabel(first.row.unit, first.row.mode === 'per_request' ? '次' : '—'),
+        }];
+    return {
+      key: items.map((entry) => entry.row.model_name).join('+'),
+      featureName,
+      row: first.row,
+      items: priceItems,
+    };
+  });
+}
+
+export function splitPricingRows(rows = []) {
+  rows = visibleSeedanceModels(rows);
+  const byName = (a, b) =>
+    String(a.model_name).localeCompare(String(b.model_name));
+  const imagePriority = ['dola-seedream-5-5-261028', 'dola-seedream-5-0-flash-260915', 'dola-seedream-5-0-pro-260628', 'seedream-5-0-260128'];
+  const imageRank = row => {
+    const rank = imagePriority.indexOf(row.model_name);
+    return rank < 0 ? imagePriority.length : rank;
+  };
+  const byImageOrder = (a, b) => imageRank(a) - imageRank(b) || byName(a, b);
+  const byVideoOrder = (a, b) => {
+    const ra = videoModelRank(a.model_name);
+    const rb = videoModelRank(b.model_name);
+    if (ra !== rb) return ra - rb;
+    return byName(a, b);
+  };
+  return {
+    text: groupPricingRows(rows),
+    image: rows.filter((row) => pricingKind(row) === 'image').sort(byImageOrder),
+    audio: rows.filter((row) => pricingKind(row) === 'audio').sort(byName),
+    video: rows.filter((row) => pricingKind(row) === 'video').sort(byVideoOrder),
+    mediaProcessing: buildMediaProcessingEntries(rows),
+  };
+}
+
+const isPrice = (value) => (typeof value === 'number' ||
+  (typeof value === 'string' && value.trim() !== '')) &&
+  Number.isFinite(Number(value)) && Number(value) >= 0;
+const isPositivePrice = (value) => isPrice(value) && Number(value) > 0;
+const priceText = (value) => {
+  if (!isPrice(value)) return '—';
+  const amount = Number(value);
+  if (amount === 0) return '¥0';
+  if (amount < 0.01) return '<¥0.01';
+  return `¥${amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
+};
+const isDemoNote = (note) => note === '虚拟演示价格';
+const TOKEN_UNIT = '百万 Token';
+const UNIT_LABELS = {
+  request: '次', image: '张', song: '首', second: '秒', minute: '分钟',
+  token: TOKEN_UNIT, tokens: TOKEN_UNIT, million_tokens: TOKEN_UNIT,
+  character: '字符', characters: '字符',
+};
+const unitLabel = (unit, fallback) => typeof unit === 'string' && unit.trim()
+  ? UNIT_LABELS[unit] || unit : fallback;
+
+function Price({ value, title }) {
+  return <span className='workspace-pricing-money' title={title}>{priceText(value)}</span>;
+}
+
+function OfficialComparison({ row, video = false }) {
+  const comparison = formatOfficialComparison(row);
+  const text = (video && formatVideoModelDiscount(row)) || comparison.text;
+  const title = text === '—' ? GLOBAL_PRICING_COPY.noReference :
+    video ? '按该模型已配置的同口径官方价格对比展示。' : comparison.title;
+  return <span className='workspace-pricing-comparison' title={title}>
+    {text !== '—' && row.official_source ? (
+      <a href={row.official_source} target='_blank' rel='noopener noreferrer'>{text}</a>
+    ) : text}
+  </span>;
+}
+
+function ModelName({ row, video = false }) {
+  const name = video ? seedanceDisplayName(row.model_name) : SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
+  return <div className='workspace-pricing-model'><strong title={row.model_name}>{name || '—'}</strong></div>;
+}
+
+function PriceTable({ label, columns, children, text = false, specs = false }) {
+  const allColumns = [...columns, GLOBAL_PRICING_COPY.columns.vsOfficial];
+  const middleCount = allColumns.length - 2;
+  return (
+    <div className='workspace-pricing-scroll' role='region' aria-label={label} tabIndex={0}>
+      <table className={`workspace-pricing-table${text ? ' workspace-pricing-table--text' : ''}${specs ? ' workspace-pricing-table--specs' : ''}`}
+        style={{ '--pricing-middle-width': `calc((100% - var(--pricing-model-width) - var(--pricing-comparison-width)) / ${middleCount})` }}>
+        <colgroup>{allColumns.map((column, index) => <col key={column} className={index === 0 ? 'workspace-pricing-col-model' : index === allColumns.length - 1 ? 'workspace-pricing-col-comparison' : 'workspace-pricing-col-middle'} />)}</colgroup>
+        <thead><tr>{allColumns.map(column => <th scope='col' key={column}>{column}</th>)}</tr></thead>
+        {children}
+      </table>
+    </div>
+  );
+}
+
+function tokenRateToSecondPrice(tokenCNY, resolution) {
+  if (!isPrice(tokenCNY)) return undefined;
+  const amount = Number(tokenCNY);
+  if (amount === 0) return 0;
+  return videoTokenSecondCNY(amount, resolution);
+}
+
+export function videoPriceItems(row) {
+  const tokenBased = Boolean(row.video_token_rates?.length);
+  const items = [];
+  for (const resolution of videoPricingResolutions([row])) {
+    if (tokenBased) {
+      const rate = row.video_token_rates.find(
+        item => String(item.resolution || '').toLowerCase() === resolution.toLowerCase(),
+      );
+      const outputSecond = tokenRateToSecondPrice(rate?.output_cny, resolution);
+      items.push({
+        spec: resolution,
+        project: '无参考视频',
+        value: outputSecond ?? undefined,
+        unit: '秒',
+        title: outputSecond != null && isPositivePrice(rate?.output_cny)
+          ? `按 16:9 24fps 折算（${priceText(rate.output_cny)} / ${TOKEN_UNIT}），实际按视频 Token 结算`
+          : undefined,
+      });
+      if (isPositivePrice(rate?.input_cny)) {
+        const inputSecond = tokenRateToSecondPrice(rate.input_cny, resolution);
+        items.push({
+          spec: resolution,
+          project: '有参考视频',
+          value: inputSecond ?? undefined,
+          unit: '秒',
+          title: inputSecond != null
+            ? `按 16:9 24fps 折算（${priceText(rate.input_cny)} / ${TOKEN_UNIT}），实际按视频 Token 结算`
+            : undefined,
+        });
+      }
+    } else {
+      items.push({ spec: resolution, project: '视频生成', value: row.per_second_cny?.[resolution], unit: '秒' });
+      if (isPositivePrice(row.video_input_per_second_cny?.[resolution])) items.push({
+        spec: resolution, project: '参考视频输入', value: row.video_input_per_second_cny[resolution], unit: '秒',
+      });
+    }
+  }
+  if (items.length === 0) items.push({ spec: '—', project: '视频生成', value: row.per_request_cny, unit: unitLabel(row.unit, row.mode === 'per_request' ? '次' : '—') });
+  if (isPositivePrice(row.reference_image_cny)) items.push({ spec: '—', project: '参考图片', value: row.reference_image_cny, unit: '张' });
+  return items;
+}
+
+function VideoTable({ rows }) {
+  return <PriceTable label='视频模型价格' columns={['模型', '分辨率', '计费项目', '单价', '单位']} specs>
+    {rows.map(row => {
+      const items = videoPriceItems(row);
+      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /></th>}
+        <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td>
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
+      </tr>)}</tbody>;
+    })}
+  </PriceTable>;
+}
+
+function MediaProcessingTable({ entries }) {
+  return <PriceTable label='媒体处理价格' columns={['功能', '分辨率', '计费项目', '单价', '单位']} specs>
+    {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
+      {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>}
+      <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} /></td><td>{item.unit}</td>
+      {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
+    </tr>)}</tbody>)}
+  </PriceTable>;
+}
+
+const TOKEN_PROJECTS = [
+  ['input_cny', '输入'], ['output_cny', '输出'],
+  ['cache_read_cny', '缓存读取'], ['cache_write_cny', '缓存写入'],
+];
+
+// Seedream's 1K/2K catalog keys are billing buckets, not its supported sizes.
+// 5.5 and Pro price those buckets by actual pixel count; the other models use 2K.
+const SEEDREAM_MODELS = {
+  'dola-seedream-5-5-261028': { name: 'Seedream 5.5', pixelTierLimit: '260.11万像素', layers: true },
+  'dola-seedream-5-0-pro-260628': { name: 'Seedream 5.0 Pro', pixelTierLimit: '261万像素', layers: true, freeFirstRef: true },
+  'dola-seedream-5-0-flash-260915': { name: 'Seedream 5.0 Flash', sizes: '1K / 1.5K / 2K', layers: true },
+  'seedream-5-0-260128': { name: 'Seedream 5.0 Lite', sizes: '2K / 3K / 4K' },
+  'seedream-4-5-251128': { name: 'Seedream 4.5', sizes: '2K / 4K' },
+  'seedream-4-0-250828': { name: 'Seedream 4.0', sizes: '1K / 2K / 4K' },
+};
+
+function formatSeedreamPixelTierLimit(pixels, fallback) {
+  if (Number.isFinite(pixels) && pixels > 0) {
+    return `${Number((pixels / 10000).toFixed(2))}万像素`;
+  }
+  return fallback;
+}
+
+function seedreamPriceItems(row) {
+  const model = SEEDREAM_MODELS[row.model_name];
+  if (!model) return null;
+  const table = row.image_price_table;
+  const pixelLimit = model.pixelTierLimit ? formatSeedreamPixelTierLimit(table?.low_tier_max_pixels, model.pixelTierLimit) : null;
+  const tiers = pixelLimit
+    ? [['1K', `≤${pixelLimit}`], ['2K', `超过${pixelLimit}`]]
+    : [['2K', model.sizes]];
+  const projects = [['standard', '图像生成'], ...(model.layers ? [['layers', '图层输出']] : [])];
+  const items = projects.flatMap(([quality, project]) => tiers.map(([size, spec]) => ({
+    spec, project, value: table?.output?.[quality]?.[size], unit: '张', tiered: true, freeLabel: true,
+    defaultNote: model.pixelTierLimit && quality === 'standard' && size === '2K' ? '默认 2K' : null,
+  })));
+  if (isPrice(table?.reference)) {
+    const freeRefs = Number(table?.free_reference_images ?? row.free_reference_images ?? (model.freeFirstRef ? 1 : 0));
+    items.push({
+      spec: freeRefs === 1 ? '首张免费，第2张起' : freeRefs > 1 ? `前${freeRefs}张免费，第${freeRefs + 1}张起` : '每张',
+      project: '参考图', value: table.reference, unit: '张', freeLabel: true,
+    });
+  }
+  return items;
+}
+
+function defaultImageTier(table) {
+  if (!table?.output || !Object.keys(table.output).length) return null;
+  const quality = table.default_quality;
+  const effectiveQuality = quality === 'auto' ? table.auto_quality : quality;
+  return {
+    spec: `默认 ${quality} · ${table.default_size}`,
+    value: table.output[effectiveQuality]?.[table.default_size],
+  };
+}
+
+function ImageBillingDetails({ row }) {
+  const table = row.image_price_table;
+  const tier = defaultImageTier(table);
+  const labels = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致' };
+  return <details className='workspace-pricing-details workspace-image-pricing-details'>
+    <summary aria-label={`${row.model_name} 质量与尺寸价格`}>质量与尺寸价格</summary>
+    <div>
+      <table className='workspace-image-tier-table'>
+        <caption>{tier.spec} · 每张输出图像</caption>
+        <thead><tr><th scope='col'>质量</th>{['1K', '2K', '4K'].map(size => <th scope='col' key={size}>{size}</th>)}</tr></thead>
+        <tbody>{['low', 'medium', 'high', 'xhigh', 'max'].filter(quality => table.output[quality]).map(quality => <tr key={quality}>
+          <th scope='row'>{labels[quality] || quality} <small>{quality}</small></th>
+          {['1K', '2K', '4K'].map(size => <td key={size}>{isPrice(table.output[quality]?.[size]) ? <Price value={table.output[quality][size]} /> : '未开放'}</td>)}
+        </tr>)}</tbody>
+      </table>
+      {table.default_quality === 'auto' && table.auto_quality && <p>auto 按 {table.auto_quality} 计费。</p>}
+      <p>按每张输出图像计费；参考图或蒙版另计。</p>
+      {[row.pricing_note, row.official_comparison_note].filter(note => note && !isDemoNote(note)).map((note, index) => <p key={index}>{note}</p>)}
+    </div>
+  </details>;
+}
+
+function itemPrices(row, kind) {
+  const seedreamItems = kind === 'image' && seedreamPriceItems(row);
+  if (seedreamItems) return seedreamItems;
+  // The catalog stores MJ's unrounded per-image price; each request returns four.
+  if (kind === 'image' && row.model_name === 'midjourney-v8.2') {
+    return [{ project: '图像生成（4 张）', unit: '次',
+      value: isPrice(row.per_request_cny) ? Number(row.per_request_cny) * 4 : undefined }];
+  }
+  const tier = kind === 'image' && defaultImageTier(row.image_price_table);
+  if (tier) {
+    const items = [{ project: '图像生成', spec: tier.spec, value: tier.value, unit: '张', tiered: true,
+      autoQuality: row.image_price_table.default_quality === 'auto' ? row.image_price_table.auto_quality : null }];
+    if (isPrice(row.image_price_table.reference)) items.push({
+      project: '参考图或蒙版', spec: '每张另计', value: row.image_price_table.reference, unit: '张',
+    });
+    return items;
+  }
+  if (row.mode !== 'per_request' && (TOKEN_PROJECTS.some(([key]) => key in row) || !('per_request_cny' in row))) {
+    const positive = TOKEN_PROJECTS.filter(([key]) => isPositivePrice(row[key]));
+    const selected = positive.length > 0
+      ? positive
+      : TOKEN_PROJECTS.filter(([key], index) => index < 2 || row[key] != null);
+    return selected.map(([key, project]) => ({
+      project, value: row[key], unit: TOKEN_UNIT,
+    }));
+  }
+  const fallbackUnit = kind === 'image' ? '张' : /music/i.test(row.model_name) ? '首' : '次';
+  return [{ project: kind === 'image' ? '图像生成' : row.unit === 'song' || /music/i.test(row.model_name) ? '音乐生成' : kind === 'audio' ? '音频处理' : '模型调用',
+    value: row.per_request_cny, unit: unitLabel(row.unit, fallbackUnit) }];
+}
+
+function ItemTable({ rows, kind }) {
+  const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
+  const columns = ['模型', ...(hasSpecs ? ['规格'] : []), '计费项目', '单价', '单位'];
+  return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
+    {rows.map(row => {
+      const items = itemPrices(row, kind);
+      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && Boolean(defaultImageTier(row.image_price_table));
+      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} />
+        </th>}
+        {hasSpecs && <td>{item.spec || [row.resolution, row.quality].filter(Boolean).join(' / ') || '—'}{item.autoQuality && <small className='workspace-image-auto-note'>按 {item.autoQuality} 计费</small>}{item.defaultNote && <small className='workspace-image-auto-note'>{item.defaultNote}</small>}</td>}
+        <td>{item.project}</td><td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} /></td>}
+      </tr>)}{hasTiers && <tr><td colSpan={columns.length + 1}><ImageBillingDetails row={row} /></td></tr>}</tbody>;
+    })}
+  </PriceTable>;
+}
+
+function TextTable({ groups }) {
+  const rows = groups.flatMap(group => group.rows);
+  const tokens = rows.filter(row => row.mode !== 'per_request');
+  const requests = rows.filter(row => row.mode === 'per_request');
+  return <>
+    {tokens.length > 0 && <PriceTable label='文本模型价格' columns={['模型', '输入', '输出', '缓存读取', '缓存写入', '单位']} text>
+      <tbody>{tokens.map(row => <tr key={row.model_name}>
+        <th scope='row'><ModelName row={row} /></th>
+        {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
+        <td>{TOKEN_UNIT}</td>
+        <td className='workspace-pricing-comparison-cell'><OfficialComparison row={row} /></td>
+      </tr>)}</tbody>
+    </PriceTable>}
+    {requests.length > 0 && <ItemTable rows={requests} kind='text' />}
+  </>;
+}
+
+export function GlobalPricingView({ loading, error, rows = [], onRetry }) {
+  const sections = useMemo(() => splitPricingRows(rows), [rows]);
+  const kinds = ['video', 'image', 'audio', 'text', 'mediaProcessing'];
+  const availableKinds = kinds.filter(kind => sections[kind].length > 0);
+  const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
+  return (
+    <main className='global-console-page workspace-pricing-page beeftv-workspace'>
+      <div className='global-console-shell global-console-shell--compact'>
+        <section className='global-workspace' aria-labelledby='pricing-title'>
+          <header className='global-workspace-header'>
+            <div className='global-workspace-title'><h1 id='pricing-title'>{GLOBAL_PRICING_COPY.title}</h1></div>
+          </header>
+          <div className='global-workspace-content'>
+            <section className='global-data-surface' aria-live='polite'>
+              {loading ? <FeedbackState kind='loading' title={GLOBAL_PRICING_COPY.loading} /> : error ? (
+                <FeedbackState kind='error' title={GLOBAL_PRICING_COPY.error} onRetry={onRetry} retryLabel={GLOBAL_PRICING_COPY.retry} />
+              ) : availableKinds.length === 0 ? (
+                <FeedbackState title={isBeefTVSite() ? '暂时没有可展示的模型价格，请稍后再试。' : GLOBAL_PRICING_COPY.empty} />
+              ) : <div className='workspace-pricing-sections'>
+                {hasDemoPrices && <p className='workspace-pricing-preview-note'>虚拟演示价格</p>}
+                {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
+                  <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
+                  {kind === 'video' ? <VideoTable rows={sections.video} /> : kind === 'mediaProcessing' ? (
+                    <MediaProcessingTable entries={sections.mediaProcessing} />
+                  ) : kind === 'text' ? (
+                    <TextTable groups={sections.text} />
+                  ) : <ItemTable rows={sections[kind]} kind={kind} />}
+                </section>)}
+              </div>}
+            </section>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+const GlobalPricing = () => {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [rows, setRows] = useState([]);
+
+  const load = () => {
+    setLoading(true);
+    setError(false);
+    API.get('/api/enterprise/prices', { skipErrorHandler: true })
+      .then((response) => {
+        const models = response?.data?.models;
+        if (!Array.isArray(models)) throw new Error('bad payload');
+        setRows(models);
+      })
+      .catch(() => {
+        setError(true);
+        setRows([]);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    document.title = `模型与价格 | ${siteBrand().title}`;
+    document.documentElement.lang = 'zh-CN';
+    load();
+  }, []);
+
+  return (
+    <GlobalPricingView
+      loading={loading}
+      error={error}
+      rows={rows}
+      onRetry={load}
+    />
+  );
+};
+
+export default GlobalPricing;

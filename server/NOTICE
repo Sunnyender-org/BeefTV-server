@@ -1,0 +1,13 @@
+BeefTV Server
+Copyright (C) 2026 BeefTV Contributors
+
+This project is a derivative work based on New API (https://github.com/QuantumNous/new-api),
+originally developed by QuantumNous and contributors, which itself builds on One API.
+
+This software is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+You should have received a copy of the GNU Affero General Public License along with
+this program in the LICENSE file. If not, see <https://www.gnu.org/licenses/>.
+
+Upstream attribution:
+- New API: https://github.com/QuantumNous/new-api (AGPL-3.0)
+- Go module path retained as github.com/QuantumNous/new-api for upstream provenance.

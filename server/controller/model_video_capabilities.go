@@ -1,0 +1,452 @@
+package controller
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
+	"github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+)
+
+// Project the same capability catalog used by submit validation, without prices
+// or channel credentials. Clients may cache the projection by its own hash.
+func applyVideoModelCapabilities(entry *dto.OpenAIModels, group string) {
+	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
+	entry.VideoPricing = nil
+	if projectWanVideoCapabilities(entry, group) {
+		return
+	}
+	spec, ok := ratio_setting.ResolveVideoCapability(entry.Id, group)
+	if !ok {
+		return
+	}
+	projectVideoModelCapabilitiesForGroup(entry, spec, group)
+}
+
+func applyEnterpriseVideoModelCapabilities(entry *dto.OpenAIModels) {
+	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
+	entry.VideoPricing = nil
+	if entry.Id == ratio_setting.Wan3VideoModel {
+		wanGroup := ratio_setting.EnterpriseBillingGroup
+		if !ratio_setting.EnterpriseCNYPricebookEnabled() {
+			wanGroup, _ = ratio_setting.EnterpriseModelSourceGroup(entry.Id)
+		}
+		projectWanVideoCapabilities(entry, wanGroup)
+		return
+	}
+	if !ratio_setting.EnterpriseCNYPricebookEnabled() {
+		group, _ := ratio_setting.EnterpriseModelSourceGroup(entry.Id)
+		applyVideoModelCapabilities(entry, group)
+		return
+	}
+	spec, ok := ratio_setting.ResolveEnterpriseVideoModel(entry.Id)
+	if ok {
+		group, _ := ratio_setting.EnterprisePricedModelSourceGroup(entry.Id)
+		projectVideoModelCapabilitiesForGroup(entry, spec, group)
+	}
+}
+
+// projectVideoModelCapabilities keeps the transport-neutral projection used
+// when the caller has no group to resolve a route from.
+func projectVideoModelCapabilities(entry *dto.OpenAIModels, spec ratio_setting.VideoModelSpec) {
+	projectVideoModelCapabilitiesForGroup(entry, spec, "")
+}
+
+func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_setting.VideoModelSpec, group string) {
+	if spec.Payload == ratio_setting.PayloadTokenHubKling && spec.Seconds != nil {
+		// An operator may narrow a route, but cannot expand the native protocol.
+		maxImages := min(spec.Images.Max, 1)
+		minSeconds, maxSeconds := max(spec.Seconds.Min, tokenhub.MinDurationSeconds), min(spec.Seconds.Max, tokenhub.MaxDurationSeconds)
+		resolutions := []string{}
+		for _, resolution := range spec.Resolutions {
+			if common.StringsContains(tokenhub.SupportedResolutions, resolution) {
+				resolutions = append(resolutions, resolution)
+			}
+		}
+		if minSeconds > maxSeconds || spec.Images.Min > maxImages || len(resolutions) == 0 {
+			return
+		}
+		operations := []string{}
+		if spec.Images.Min == 0 {
+			operations = append(operations, "text_to_video")
+		}
+		if maxImages > 0 {
+			operations = append(operations, "image_to_video")
+		}
+		defaultRatio := ""
+		if len(spec.Ratios) > 0 {
+			defaultRatio = spec.Ratios[0]
+		}
+		setVideoModelCapabilities(entry, map[string]any{
+			"references": map[string]any{"promptMaxChars": 0, "promptMaxUtf16Units": 0,
+				"minImages": spec.Images.Min, "maxImages": maxImages, "maxImageBytes": spec.Images.MaxBytes,
+				"maxVideos": 0, "maxVideoBytes": 0, "maxVideoDurationSeconds": 0,
+				"maxAudios": 0, "maxAudioBytes": 0, "maxAudioDurationSeconds": 0},
+			"duration": map[string]any{"selection": "range", "min": minSeconds, "max": maxSeconds, "step": 1, "default": min(max(spec.Seconds.Default, minSeconds), maxSeconds)},
+			"ratios":   spec.Ratios, "defaultRatio": defaultRatio,
+			"resolutions": resolutions, "defaultResolution": resolutions[0],
+			"generateAudio": map[string]any{"supported": spec.Audio, "default": spec.Audio},
+			"watermark":     map[string]any{"supported": false, "default": false},
+			"operations":    operations, "defaultOperation": operations[0], "taskTypeConstraints": false,
+		})
+		return
+	}
+	if spec.Payload == ratio_setting.PayloadFalH3 && spec.Seconds != nil {
+		entry.DisplayName = spec.Label
+		h3Pricing := spec.Pricing
+		if h3Pricing.Mode == "" {
+			h3Pricing.Mode = "seconds"
+		}
+		entry.VideoPricing = map[string]any{
+			"currency":      "CNY",
+			"mode":          "seconds",
+			"rates":         spec.Pricing.Rates,
+			"display_lines": formatVideoPricingDisplayLines(h3Pricing),
+		}
+		if spec.Pricing.FalReference != nil {
+			entry.VideoPricing["reference_invoice"] = spec.Pricing.FalReference
+		}
+		if spec.Pricing.ReferenceImage > 0 {
+			entry.VideoPricing["reference_image"] = spec.Pricing.ReferenceImage
+			entry.VideoPricing["free_reference_images"] = spec.Pricing.FreeReferenceImages
+		}
+		h3Style, isStyle := ratio_setting.FalH3StyleForModel(spec.ID)
+		hasReferenceOp := !isStyle && (ratio_setting.IsFalH3BaseModel(spec.ID) || spec.Pricing.FalReference != nil)
+		operations := []string{"text_to_video", "image_to_video", "audio_to_video"}
+		if hasReferenceOp {
+			operations = append(operations, "reference_to_video")
+		}
+		operationReferences := map[string]any{
+			"image_to_video": map[string]any{"maxImages": 2, "maxVideos": 0, "maxAudios": 1},
+		}
+		controls := map[string]any{"seed": true}
+		if isStyle {
+			operations = []string{"text_to_video", "image_to_video"}
+			operationReferences = map[string]any{
+				"image_to_video": map[string]any{"maxImages": 1, "maxVideos": 0, "maxAudios": 0},
+			}
+			if h3Style.Slug == "vhs" {
+				controls["damageLevels"] = []string{"light", "medium", "heavy"}
+			}
+		} else if ratio_setting.IsFalH3BaseModel(spec.ID) {
+			controls["promptExpansionModes"] = []string{"disabled", "fast", "balanced", "quality"}
+		} else {
+			controls["promptExpansionModes"] = []string{"disabled", "balanced", "quality"}
+		}
+		minSeconds := spec.Seconds.Min
+		defaultSeconds := spec.Seconds.Default
+		if ratio_setting.IsFalH3BaseModel(spec.ID) {
+			minSeconds = max(minSeconds, 5)
+			defaultSeconds = max(defaultSeconds, minSeconds)
+		}
+		var minimum any = minSeconds
+		var step any = 1
+		// Keep legacy min/step integer-compatible for already installed clients.
+		if spec.Seconds.Step > 0 && spec.Seconds.FractionalMin == 0 {
+			step = spec.Seconds.Step
+		}
+		h3Refs := map[string]any{"promptMaxChars": 0, "minImages": 0, "maxImages": spec.Images.Max, "maxImageBytes": spec.Images.MaxBytes,
+			"maxVideos": spec.Videos.Max, "maxVideoBytes": spec.Videos.MaxBytes, "minVideoDurationSeconds": 2, "maxVideoDurationSeconds": spec.Videos.MaxTotalSeconds, "maxVideoTotalDurationSeconds": spec.Videos.MaxTotalSeconds,
+			"maxAudios": spec.Audios.Max, "maxAudioBytes": spec.Audios.MaxBytes, "minAudioDurationSeconds": 2, "maxAudioDurationSeconds": spec.Audios.MaxTotalSeconds, "maxAudioTotalDurationSeconds": spec.Audios.MaxTotalSeconds}
+		applyVideoImageDimensionCapabilities(h3Refs, spec)
+		capability := map[string]any{
+			"references": h3Refs,
+			"duration":   map[string]any{"selection": "range", "min": minimum, "max": spec.Seconds.Max, "step": step, "default": defaultSeconds, "continuous": spec.Seconds.FractionalMin > 0},
+			"ratios":     spec.Ratios, "defaultRatio": spec.Ratios[0], "resolutions": spec.Resolutions, "defaultResolution": spec.DefaultResolution(),
+			"generateAudio": map[string]any{"supported": h3MuteSupported(spec.ID, group), "default": true}, "watermark": map[string]any{"supported": false, "default": false},
+			"operations": operations, "defaultOperation": "text_to_video",
+			"middleFrame":         spec.ID == ratio_setting.FalH3MaxModel && hasReferenceOp,
+			"referenceOrder":      (spec.ID == ratio_setting.FalH3MaxModel || spec.ID == ratio_setting.FalH3Model) && hasReferenceOp,
+			"operationReferences": operationReferences,
+			"preferReferenceMode": ratio_setting.IsFalH3BaseModel(spec.ID),
+			"controls":            controls,
+		}
+		if spec.Seconds.FractionalMin > 0 {
+			capability["duration"].(map[string]any)["fractionalMin"] = spec.Seconds.FractionalMin
+		}
+		setVideoModelCapabilities(entry, capability)
+		return
+	}
+	if spec.Payload == ratio_setting.PayloadHiggsfieldMagi2 && spec.Seconds != nil {
+		entry.DisplayName = spec.Label
+		magiPricing := spec.Pricing
+		if magiPricing.Mode == "" {
+			magiPricing.Mode = "seconds"
+		}
+		if len(magiPricing.Rates) > 0 {
+			entry.VideoPricing = map[string]any{
+				"currency":      "CNY",
+				"mode":          "seconds",
+				"rates":         magiPricing.Rates,
+				"display_lines": formatVideoPricingDisplayLines(magiPricing),
+			}
+		}
+		operations := []string{"text_to_video"}
+		operationReferences := map[string]any{}
+		if spec.Images.Max > 0 {
+			operations = append(operations, "image_to_video")
+			operationReferences["image_to_video"] = map[string]any{
+				"maxImages": min(spec.Images.Max, 2),
+				"maxVideos": 0,
+				"maxAudios": 0,
+			}
+		}
+		if spec.Images.Max > 0 || spec.Videos.Max > 0 || spec.Audios.Max > 0 {
+			operations = append(operations, "reference_to_video")
+			operationReferences["reference_to_video"] = map[string]any{
+				"maxImages": spec.Images.Max,
+				"maxVideos": spec.Videos.Max,
+				"maxAudios": spec.Audios.Max,
+			}
+		}
+		if spec.AudioOnly && spec.Audios.Max > 0 {
+			operations = append(operations, "audio_to_video")
+			operationReferences["audio_to_video"] = map[string]any{
+				"maxImages": 0,
+				"maxVideos": 0,
+				"maxAudios": spec.Audios.Max,
+			}
+		}
+		defaultRatio := "16:9"
+		if len(spec.Ratios) > 0 {
+			defaultRatio = spec.Ratios[0]
+		}
+		videoTotalMax := int(spec.Videos.MaxTotalSeconds)
+		if videoTotalMax <= 0 {
+			videoTotalMax = int(taskhiggsfield.MaxMediaTotalDurationSeconds)
+		}
+		audioTotalMax := int(spec.Audios.MaxTotalSeconds)
+		if audioTotalMax <= 0 {
+			audioTotalMax = int(taskhiggsfield.MaxMediaTotalDurationSeconds)
+		}
+		refs := map[string]any{
+			"promptMaxChars":               taskhiggsfield.MaxPromptChars,
+			"minImages":                    spec.Images.Min,
+			"maxImages":                    spec.Images.Max,
+			"maxImageBytes":                spec.Images.MaxBytes,
+			"maxVideos":                    spec.Videos.Max,
+			"maxVideoBytes":                spec.Videos.MaxBytes,
+			"minVideoDurationSeconds":      int(taskhiggsfield.MinMediaDurationSeconds),
+			"maxVideoDurationSeconds":      min(int(taskhiggsfield.MaxMediaDurationSeconds), videoTotalMax),
+			"maxVideoTotalDurationSeconds": videoTotalMax,
+			"maxAudios":                    spec.Audios.Max,
+			"maxAudioBytes":                spec.Audios.MaxBytes,
+			"minAudioDurationSeconds":      int(taskhiggsfield.MinMediaDurationSeconds),
+			"maxAudioDurationSeconds":      min(int(taskhiggsfield.MaxMediaDurationSeconds), audioTotalMax),
+			"maxAudioTotalDurationSeconds": audioTotalMax,
+		}
+		applyVideoImageDimensionCapabilities(refs, spec)
+		capability := map[string]any{
+			"references":          refs,
+			"duration":            map[string]any{"selection": "range", "min": spec.Seconds.Min, "max": spec.Seconds.Max, "step": 1, "default": spec.Seconds.Default},
+			"ratios":              spec.Ratios,
+			"defaultRatio":        defaultRatio,
+			"resolutions":         spec.Resolutions,
+			"defaultResolution":   spec.DefaultResolution(),
+			"generateAudio":       map[string]any{"supported": spec.Audio, "default": spec.Audio},
+			"watermark":           map[string]any{"supported": false, "default": false},
+			"operations":          operations,
+			"defaultOperation":    "text_to_video",
+			"operationReferences": operationReferences,
+			"controls":            map[string]any{"seed": true},
+		}
+		setVideoModelCapabilities(entry, capability)
+		return
+	}
+	if spec.Payload != "seedance" || spec.Seconds == nil {
+		return
+	}
+	if ratio_setting.SeedancePortraitBase(entry.Id) != "" || entry.Id == "seedance-2.0" || entry.Id == "seedance-2.5" {
+		entry.DisplayName = spec.Label
+		entry.VideoPricing = map[string]any{
+			"currency":      "CNY",
+			"mode":          spec.Pricing.Mode,
+			"rates":         spec.Pricing.Rates,
+			"display_lines": formatVideoPricingDisplayLines(spec.Pricing),
+		}
+	}
+	refs := map[string]any{
+		// The Seedance catalog and submit validator do not impose a character
+		// ceiling. Do not advertise an invented client-side rejection threshold.
+		"promptMaxChars": 0,
+		"minImages":      spec.Images.Min, "maxImages": spec.Images.Max, "maxImageBytes": spec.Images.MaxBytes,
+		"maxVideos": spec.Videos.Max, "maxVideoBytes": spec.Videos.MaxBytes,
+		"maxAudios": spec.Audios.Max, "maxAudioBytes": spec.Audios.MaxBytes,
+		"minVideoDurationSeconds": 2, "maxVideoDurationSeconds": spec.Videos.MaxTotalSeconds,
+		"maxVideoTotalDurationSeconds": spec.Videos.MaxTotalSeconds,
+		"minAudioDurationSeconds":      2, "maxAudioDurationSeconds": spec.Audios.MaxTotalSeconds,
+		"maxAudioTotalDurationSeconds": spec.Audios.MaxTotalSeconds,
+		"minVideoWidth":                300, "maxVideoWidth": 6000, "minVideoHeight": 300, "maxVideoHeight": 6000,
+		"minVideoAspect": 0.4, "maxVideoAspect": 2.5,
+		"minVideoPixels": 407696, "maxVideoPixels": 8295044,
+	}
+	applyVideoImageDimensionCapabilities(refs, spec)
+	operations := []string{"text_to_video"}
+	if spec.Images.Max > 0 {
+		operations = append(operations, "image_to_video", "reference_to_video")
+	}
+	if spec.AudioOnly {
+		operations = append(operations, "audio_to_video")
+	}
+	for _, task := range spec.TaskTypes {
+		if task == "extend" {
+			operations = append(operations, "extend")
+		}
+		if task == "edit" {
+			operations = append(operations, "inpaint", "replace_element", "style_transfer")
+		}
+	}
+	if spec.SupportsDraft480p() {
+		operations = append(operations, "draft_to_final")
+	}
+	watermark := true
+	for _, field := range spec.Unsupported {
+		if field == "watermark" {
+			watermark = false
+		}
+	}
+	defaultRatio := "16:9"
+	if len(spec.Ratios) > 0 {
+		defaultRatio = spec.Ratios[0]
+	}
+	duration := map[string]any{"selection": "range", "min": spec.Seconds.Min, "max": spec.Seconds.Max, "step": 1, "default": spec.Seconds.Default}
+	if spec.Seconds.Auto {
+		values := []int{-1}
+		for seconds := spec.Seconds.Min; seconds <= spec.Seconds.Max; seconds++ {
+			values = append(values, seconds)
+		}
+		duration = map[string]any{"selection": "enum", "values": values, "default": spec.Seconds.Default}
+	}
+	returnLastFrame := !common.StringsContains(spec.Unsupported, "return_last_frame")
+	capability := map[string]any{
+		"references": refs,
+		"duration":   duration,
+		"ratios":     spec.Ratios, "defaultRatio": defaultRatio,
+		"resolutions": spec.Resolutions, "defaultResolution": spec.DefaultResolution(),
+		"generateAudio":   map[string]any{"supported": spec.Audio, "default": false},
+		"watermark":       map[string]any{"supported": watermark, "default": false},
+		"draft":           map[string]any{"supported": spec.SupportsDraft480p(), "default": false},
+		"returnLastFrame": map[string]any{"supported": returnLastFrame, "default": false},
+		"operations":      operations, "defaultOperation": "text_to_video",
+		"taskTypeConstraints": common.StringsContains(spec.TaskTypes, "edit") || common.StringsContains(spec.TaskTypes, "extend"),
+	}
+	setVideoModelCapabilities(entry, capability)
+}
+
+func applyVideoImageDimensionCapabilities(refs map[string]any, spec ratio_setting.VideoModelSpec) {
+	minW, maxW, minH, maxH, minAspect, maxAspect, ok := spec.EffectiveImageDimensionBounds()
+	if !ok {
+		return
+	}
+	if minW > 0 {
+		refs["minImageWidth"] = minW
+	}
+	if maxW > 0 {
+		refs["maxImageWidth"] = maxW
+	}
+	if minH > 0 {
+		refs["minImageHeight"] = minH
+	}
+	if maxH > 0 {
+		refs["maxImageHeight"] = maxH
+	}
+	if minAspect > 0 {
+		refs["minImageAspect"] = minAspect
+	}
+	if maxAspect > 0 {
+		refs["maxImageAspect"] = maxAspect
+	}
+}
+
+// h3MuteSupported reports the mute capability of the route that actually
+// serves the model. fal always generates audio; the Tencent VOD route turns it
+// off on request. A mixed or unknown pool stays conservative.
+func h3MuteSupported(modelName, group string) bool {
+	if group == "" {
+		return false
+	}
+	channelType, ok := service.ExclusiveTopRouteChannelType(group, modelName)
+	return ok && channelType == constant.ChannelTypeTencent
+}
+
+func setVideoModelCapabilities(entry *dto.OpenAIModels, capability map[string]any) {
+	raw, err := common.Marshal(capability)
+	if err != nil {
+		return
+	}
+	entry.VideoCapabilities = capability
+	entry.VideoCapabilitiesVersion = fmt.Sprintf("%x", sha256.Sum256(raw))
+	entry.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+}
+
+var videoResolutionDisplayOrder = map[string]int{
+	"480p":  1,
+	"720p":  2,
+	"768p":  3,
+	"1080p": 4,
+	"2k":    5,
+	"4k":    6,
+}
+
+func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string {
+	lines := make([]string, 0, len(pricing.Rates)+2)
+	resolutions := sortedVideoPricingResolutions(pricing.Rates)
+	switch pricing.Mode {
+	case "seconds":
+		for _, res := range resolutions {
+			rate := pricing.Rates[res]
+			if pricing.FalReference != nil {
+				lines = append(lines, fmt.Sprintf("%s：普通生成 ¥%s / 秒", res, trimFloat4(rate.Output)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+			}
+		}
+		if pricing.ReferenceImage > 0 {
+			lines = append(lines, fmt.Sprintf("前 %d 张参考图免费，之后 ¥%s / 张", pricing.FreeReferenceImages, trimFloat4(pricing.ReferenceImage)))
+		}
+		if inv := pricing.FalReference; inv != nil {
+			lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
+		}
+	case "tokens":
+		for _, res := range resolutions {
+			rate := pricing.Rates[res]
+			lines = append(lines, fmt.Sprintf("%s：无视频输入 ¥%s，含视频输入 ¥%s / 百万视频 Token", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+		}
+	}
+	return lines
+}
+
+func sortedVideoPricingResolutions(rates map[string]ratio_setting.VideoRate) []string {
+	keys := make([]string, 0, len(rates))
+	for res := range rates {
+		keys = append(keys, res)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, oki := videoResolutionDisplayOrder[strings.ToLower(strings.TrimSpace(keys[i]))]
+		rj, okj := videoResolutionDisplayOrder[strings.ToLower(strings.TrimSpace(keys[j]))]
+		if oki && okj && ri != rj {
+			return ri < rj
+		}
+		if oki != okj {
+			return oki
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
+}
+
+func trimFloat4(v float64) string {
+	rounded := math.Round(v*10000) / 10000
+	if rounded == 0 {
+		rounded = 0
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.4f", rounded), "0"), ".")
+}

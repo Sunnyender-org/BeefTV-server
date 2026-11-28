@@ -1,0 +1,712 @@
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Modal } from '@douyinfe/semi-ui';
+import { Plus, RefreshCw, Copy, Eye, EyeOff } from 'lucide-react';
+import { StatusContext } from '../../../context/Status';
+import { API, getQuotaPerUnit, renderQuota } from './runtime';
+import { showSuccess } from '../../../helpers/utils.jsx';
+import { formatRevealedApiKey } from './global-console-state';
+import FeedbackState from '../../../components/workspace/FeedbackState';
+import {
+  applyExpiryPreset,
+  buildApiKeyPayload,
+  canToggleApiKeyStatus,
+  createInitialApiKeyForm,
+  effectiveApiKeyStatus,
+  getApiKeyAllowIps,
+  hasApiKeyQuotaChanged,
+  loadAllApiKeys,
+  parseApiKeyAllowIps,
+  resolveApiKeyEndpoints,
+  validateApiKeyAllowIps,
+  validateApiKeyName,
+  validateApiKeyQuotaCNY,
+} from './api-key-list.mjs';
+import './enterprise-api-keys.css';
+
+const maskKey = raw => {
+  const key = formatRevealedApiKey(raw);
+  if (!key) return '—';
+  if (key.includes('*')) return key;
+  return key.length > 12 ? `${key.slice(0, 7)}**********${key.slice(-4)}` : '**********';
+};
+
+const statusLabel = value => ({
+  1: '已启用',
+  2: '已停用',
+  3: '已过期',
+  4: '额度已用尽',
+})[value] || '不可用';
+
+const EXPIRY_OPTIONS = [
+  ['never', '永不过期'],
+  ['7d', '7 天'],
+  ['30d', '30 天'],
+  ['90d', '90 天'],
+  ['custom', '自定义'],
+];
+
+async function writeClipboardText(text) {
+  if (globalThis.navigator?.clipboard?.writeText) {
+    try {
+      await globalThis.navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand copy when async network calls consume transient activation.
+    }
+  }
+  const doc = globalThis.document;
+  if (!doc?.createElement || !doc?.body) return false;
+  let textarea;
+  try {
+    textarea = doc.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '-9999px';
+    doc.body.appendChild(textarea);
+    textarea.select();
+    return doc.execCommand?.('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    if (textarea?.parentNode) textarea.parentNode.removeChild(textarea);
+  }
+}
+
+export function formatDeleteApiKeyWarning(item) {
+  const label = item?.name || '未命名';
+  return item?.managed
+    ? `删除“${label}”后，该 BeefTV 桌面端将断开连接，后续需在客户端重新连接。此操作无法撤销。`
+    : `删除“${label}”后，使用此密钥的工具将无法继续调用。此操作无法撤销。`;
+}
+
+export default function GlobalApiKeys({ initialItems } = {}) {
+  const statusContext = useContext(StatusContext);
+  const statusState = Array.isArray(statusContext) ? statusContext[0] : statusContext?.state;
+  const { apiBase, originUrl } = resolveApiKeyEndpoints(statusState?.status?.site_context);
+  const quotaPerUnit =
+    Number(statusState?.status?.quota_per_unit) > 0
+      ? Number(statusState.status.quota_per_unit)
+      : getQuotaPerUnit();
+
+  const [items, setItems] = useState(() => initialItems ?? []);
+  const [loading, setLoading] = useState(() => initialItems === undefined);
+  const [loadError, setLoadError] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [dialogMode, setDialogMode] = useState(null); // 'create' | 'edit' | null
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(() => createInitialApiKeyForm());
+  const [submitted, setSubmitted] = useState(false);
+  const [deleting, setDeleting] = useState(null);
+  const [revealed, setRevealed] = useState(null);
+  const deletingSnapshot = useRef(null);
+  const generation = useRef(0);
+  const operation = useRef(false);
+
+  if (deleting) deletingSnapshot.current = deleting;
+  const activeDeleting = deleting || deletingSnapshot.current;
+  const quotaChanged = hasApiKeyQuotaChanged(
+    form,
+    dialogMode === 'edit' ? editing : null,
+    quotaPerUnit,
+  );
+  const nameError = form.name || submitted ? validateApiKeyName(form.name) : '';
+  const quotaError =
+    !form.unlimitedQuota && quotaChanged && (form.quotaCNY || submitted)
+      ? validateApiKeyQuotaCNY(form.quotaCNY, false)
+      : '';
+  const allowIpsError = form.allowIps || submitted ? validateApiKeyAllowIps(form.allowIps) : '';
+  const parsedFormAllowIps = parseApiKeyAllowIps(form.allowIps);
+
+  const load = useCallback(async () => {
+    const request = ++generation.current;
+    setLoading(true);
+    setLoadError('');
+    setError('');
+    setRevealed(null);
+    try {
+      const keys = await loadAllApiKeys(
+        path => API.get(path, { forceRefresh: true }),
+        () => request === generation.current,
+      );
+      if (keys) setItems(keys);
+    } catch (e) {
+      if (request === generation.current) setLoadError(e.message);
+    } finally {
+      if (request === generation.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialItems !== undefined) return undefined;
+    load();
+    return () => {
+      generation.current++;
+    };
+  }, [initialItems, load]);
+
+  useEffect(() => {
+    const hide = () => {
+      if (document.hidden) setRevealed(null);
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, []);
+
+  async function action(fn) {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch (e) {
+      setError(e.message || '操作失败，请重试。');
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function readKey(item) {
+    const response = await API.post(`/api/token/${item.id}/key`);
+    const key = formatRevealedApiKey(response.data.data?.key);
+    if (!key || key.includes('*')) throw new Error('未能读取完整密钥，请重试。');
+    return key;
+  }
+
+  async function copyEndpoint(text) {
+    if (!(await writeClipboardText(text))) {
+      throw new Error('无法访问剪贴板，请直接选中地址复制。');
+    }
+    showSuccess('已复制');
+  }
+
+  async function copyItemKey(item) {
+    const key = revealed?.id === item.id && revealed.key ? revealed.key : await readKey(item);
+    if (await writeClipboardText(key)) {
+      showSuccess('已复制');
+      return;
+    }
+    if (!document.hidden) setRevealed({ id: item.id, key });
+    throw new Error('无法自动写入剪贴板，已为你展开密钥，请直接选中复制。');
+  }
+
+  const openCreateModal = () => {
+    setError('');
+    setSubmitted(false);
+    setEditing(null);
+    setForm(createInitialApiKeyForm(null, quotaPerUnit));
+    setDialogMode('create');
+  };
+
+  const openEditModal = item => {
+    setError('');
+    setSubmitted(false);
+    action(async () => {
+      let latest = item;
+      try {
+        const response = await API.get(`/api/token/${item.id}`, { forceRefresh: true });
+        if (response?.data?.data?.id) {
+          latest = response.data.data;
+        }
+      } catch (err) {
+        if (initialItems === undefined) throw err;
+      }
+      setEditing(latest);
+      setForm(createInitialApiKeyForm(latest, quotaPerUnit));
+      setDialogMode('edit');
+    });
+  };
+
+  const closeDialog = () => {
+    if (busy) return;
+    setDialogMode(null);
+    setEditing(null);
+    setSubmitted(false);
+    setError('');
+  };
+
+  const submitDialog = event => {
+    event.preventDefault();
+    setSubmitted(true);
+    const { payload, firstError } = buildApiKeyPayload(form, {
+      quotaPerUnit,
+      existing: dialogMode === 'edit' ? editing : null,
+    });
+    if (firstError || !payload) {
+      setError(firstError);
+      return;
+    }
+    action(async () => {
+      if (dialogMode === 'edit') {
+        await API.put('/api/token/', payload);
+        showSuccess('API Key 设置已更新');
+      } else {
+        await API.post('/api/token/', payload);
+        showSuccess('API Key 已创建');
+      }
+      setDialogMode(null);
+      setEditing(null);
+      setSubmitted(false);
+      await load();
+    });
+  };
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+
+  return (
+    <main className='global-console-page enterprise-api-keys'>
+      <div className='global-console-shell global-console-shell--compact'>
+        <section className='global-workspace' aria-labelledby='api-keys-title'>
+          <header className='global-workspace-header'>
+            <div className='global-workspace-title'>
+              <h1 id='api-keys-title'>API Key</h1>
+            </div>
+            <div className='api-key-actions'>
+              <Link className='global-button secondary' to='/console'>
+                返回概览
+              </Link>
+              <button
+                className='global-button'
+                disabled={busy}
+                onClick={openCreateModal}
+              >
+                <Plus aria-hidden='true' />
+                创建 API Key
+              </button>
+            </div>
+          </header>
+          <div className='global-workspace-content'>
+            <div className='api-key-endpoint'>
+              <span>Base URL</span>
+              <code>{apiBase}</code>
+              <button
+                className='global-row-action'
+                aria-label='复制 Base URL'
+                disabled={busy}
+                onClick={() => action(() => copyEndpoint(apiBase))}
+              >
+                <Copy aria-hidden='true' />
+              </button>
+            </div>
+            <p className='api-key-help'>
+              使用账户余额计费。若客户端会自动补全 <code>/v1</code>（或使用 Anthropic 协议），请填写{' '}
+              <code>{originUrl}</code>。
+            </p>
+            {error && !dialogMode && !deleting && <FeedbackState kind='error' inline title={error} />}
+            <section className='global-dashboard-panel'>
+              <div className='global-dashboard-panel-head'>
+                <h2>密钥列表</h2>
+                <button className='global-row-action' disabled={loading || busy} onClick={load}>
+                  <RefreshCw aria-hidden='true' />
+                  刷新
+                </button>
+              </div>
+              {loading ? (
+                <FeedbackState kind='loading' title='正在读取密钥…' />
+              ) : loadError ? (
+                <FeedbackState kind='error' title={loadError} onRetry={load} />
+              ) : !items.length ? (
+                <FeedbackState title='暂无 API Key'>创建密钥后，即可在其他工具中使用 BeefTV 模型。</FeedbackState>
+              ) : (
+                <div className='api-key-table-scroll' tabIndex={0} role='region' aria-label='API Key 列表'>
+                  <table className='api-key-table'>
+                    <colgroup>
+                      <col className='api-key-col-name' />
+                      <col className='api-key-col-date' />
+                      <col className='api-key-col-secret' />
+                      <col className='api-key-col-cost' />
+                      <col className='api-key-col-status' />
+                      <col className='api-key-col-actions' />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th scope='col'>名称</th>
+                        <th scope='col'>创建日期</th>
+                        <th scope='col'>密钥</th>
+                        <th scope='col'>累计消耗</th>
+                        <th scope='col'>状态</th>
+                        <th scope='col'>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map(item => {
+                        const status = effectiveApiKeyStatus(item, nowSeconds);
+                        const toggleable = canToggleApiKeyStatus(item, nowSeconds);
+                        const isRevealed = revealed?.id === item.id;
+                        const displayName = item.name || '未命名';
+                        const allowIps = getApiKeyAllowIps(item);
+                        const expiredTime = Number(item.expired_time ?? -1);
+                        const hasExpiry = Number.isFinite(expiredTime) && expiredTime !== -1 && expiredTime > 0;
+                        return (
+                          <tr key={item.id}>
+                            <td className='api-key-name'>
+                              <div className='api-key-name-cell'>
+                                <span>{displayName}</span>
+                                {item.managed && <span className='api-key-tag'>桌面端连接</span>}
+                                {allowIps.length > 0 && (
+                                  <span
+                                    className='api-key-tag api-key-tag--ip'
+                                    title={`允许访问 IP：${allowIps.join(', ')}`}
+                                  >
+                                    IP 白名单已启用
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              {item.created_time
+                                ? new Date(item.created_time * 1000).toLocaleString('zh-CN', {
+                                    hour12: false,
+                                  })
+                                : '—'}
+                            </td>
+                            <td>
+                              {item.managed ? (
+                                <div className='api-key-secret'>
+                                  <code className='is-masked'>{maskKey(item.key)}</code>
+                                  <span className='api-key-managed-note'>桌面应用管理</span>
+                                </div>
+                              ) : (
+                                <div className='api-key-secret'>
+                                  <code className={isRevealed ? 'is-revealed' : 'is-masked'}>
+                                    {isRevealed ? revealed.key : maskKey(item.key)}
+                                  </code>
+                                  <button
+                                    className='global-row-action'
+                                    aria-label={`${isRevealed ? '隐藏' : '显示'} ${displayName} 密钥`}
+                                    disabled={busy}
+                                    onClick={() =>
+                                      action(async () => {
+                                        if (isRevealed) {
+                                          setRevealed(null);
+                                          return;
+                                        }
+                                        const key = await readKey(item);
+                                        if (!document.hidden) setRevealed({ id: item.id, key });
+                                      })
+                                    }
+                                  >
+                                    {isRevealed ? <EyeOff /> : <Eye />}
+                                  </button>
+                                  <button
+                                    className='global-row-action'
+                                    aria-label={`复制 ${displayName} 密钥`}
+                                    disabled={busy}
+                                    onClick={() => action(() => copyItemKey(item))}
+                                  >
+                                    <Copy />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <div>{item.used_quota == null ? '—' : renderQuota(item.used_quota)}</div>
+                              {item.unlimited_quota === false && (
+                                <div className='api-key-meta'>剩余额度 {renderQuota(item.remain_quota)}</div>
+                              )}
+                            </td>
+                            <td>
+                              <span className={status === 1 ? 'api-key-enabled' : ''}>{statusLabel(status)}</span>
+                              {hasExpiry && (
+                                <div className='api-key-meta'>
+                                  {expiredTime <= nowSeconds
+                                    ? '已到期'
+                                    : `${new Date(expiredTime * 1000).toLocaleDateString('zh-CN')} 到期`}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <div className='api-key-actions api-key-row-actions'>
+                                {!item.managed && (
+                                  <button
+                                    className='global-row-action'
+                                    aria-label={`编辑 ${displayName} 设置`}
+                                    disabled={busy}
+                                    onClick={() => openEditModal(item)}
+                                  >
+                                    编辑
+                                  </button>
+                                )}
+                                {toggleable && (
+                                  <button
+                                    className='global-row-action'
+                                    disabled={busy}
+                                    onClick={() =>
+                                      action(async () => {
+                                        await API.put('/api/token/?status_only=true', {
+                                          id: item.id,
+                                          status: status === 1 ? 2 : 1,
+                                        });
+                                        await load();
+                                      })
+                                    }
+                                  >
+                                    {status === 1 ? '停用' : '启用'}
+                                  </button>
+                                )}
+                                <button
+                                  className='global-row-action api-key-danger'
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setError('');
+                                    setDeleting(item);
+                                  }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        </section>
+      </div>
+      <Modal
+        centered
+        className='api-key-dialog'
+        title={dialogMode === 'edit' ? '编辑 API Key 设置' : '创建 API Key'}
+        visible={!!dialogMode}
+        onCancel={closeDialog}
+        footer={null}
+        width={480}
+        style={{
+          maxWidth: 'calc(100vw - 32px)',
+        }}
+      >
+        <form className='api-key-form' onSubmit={submitDialog}>
+          <div className='api-key-field'>
+            <label htmlFor='api-key-name'>名称</label>
+            <input
+              id='api-key-name'
+              autoFocus
+              maxLength={50}
+              required
+              aria-invalid={!!nameError}
+              aria-describedby={nameError ? 'api-key-name-error' : undefined}
+              value={form.name}
+              onChange={e => {
+                setForm(prev => ({ ...prev, name: e.target.value }));
+                setError('');
+              }}
+              placeholder='例如：工作室工具'
+              disabled={busy}
+            />
+            {nameError && (
+              <p id='api-key-name-error' role='alert'>
+                {nameError}
+              </p>
+            )}
+          </div>
+
+          <div className='api-key-field'>
+            <span className='api-key-field-label'>额度限制</span>
+            <div className='api-key-segmented' role='group' aria-label='额度限制'>
+              <button
+                type='button'
+                className={form.unlimitedQuota ? 'is-selected' : ''}
+                aria-pressed={form.unlimitedQuota}
+                disabled={busy}
+                onClick={() => {
+                  setForm(prev => ({ ...prev, unlimitedQuota: true }));
+                  setError('');
+                }}
+              >
+                不限额度
+              </button>
+              <button
+                type='button'
+                className={!form.unlimitedQuota ? 'is-selected' : ''}
+                aria-pressed={!form.unlimitedQuota}
+                disabled={busy}
+                onClick={() => {
+                  setForm(prev => ({
+                    ...prev,
+                    unlimitedQuota: false,
+                    quotaCNY: prev.quotaCNY === '0' ? '' : prev.quotaCNY,
+                  }));
+                  setError('');
+                }}
+              >
+                指定额度上限
+              </button>
+            </div>
+            {!form.unlimitedQuota ? (
+              <div className='api-key-subcontrol'>
+                <label htmlFor='api-key-quota' className='api-key-subcontrol-label'>
+                  {dialogMode === 'edit' ? '剩余可用额度（人民币）' : '额度上限（人民币）'}
+                </label>
+                <div className='api-key-quota-input-wrap'>
+                  <span className='api-key-currency-prefix' aria-hidden='true'>
+                    ¥
+                  </span>
+                  <input
+                    id='api-key-quota'
+                    aria-label={dialogMode === 'edit' ? '剩余可用额度（人民币）' : '额度上限（人民币）'}
+                    inputMode='decimal'
+                    aria-invalid={!!quotaError}
+                    value={form.quotaCNY}
+                    onChange={e => {
+                      setForm(prev => ({ ...prev, quotaCNY: e.target.value }));
+                      setError('');
+                    }}
+                    placeholder='例如：100'
+                    disabled={busy}
+                  />
+                </div>
+                {quotaError ? (
+                  <p role='alert'>{quotaError}</p>
+                ) : (
+                  <p className='api-key-hint'>
+                    {dialogMode === 'edit' && Number(editing?.used_quota) > 0
+                      ? `已累计消耗 ${renderQuota(editing.used_quota)}；未修改此数值时，保存其他设置不会覆盖实时剩余额度。`
+                      : '达到额度上限后此密钥自动停用，调用费用仍从账户余额扣除。'}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className='api-key-hint'>密钥不设单独额度上限，调用将从账户余额扣费。</p>
+            )}
+          </div>
+
+          <div className='api-key-field'>
+            <span className='api-key-field-label'>有效期</span>
+            <div className='api-key-pill-group' role='group' aria-label='有效期'>
+              {EXPIRY_OPTIONS.map(([key, label]) => (
+                <button
+                  key={key}
+                  type='button'
+                  className={form.expiryMode === key ? 'is-selected' : ''}
+                  aria-pressed={form.expiryMode === key}
+                  disabled={busy}
+                  onClick={() => {
+                    const next = applyExpiryPreset(key, Math.floor(Date.now() / 1000), form.customExpiry);
+                    setForm(prev => ({ ...prev, ...next }));
+                    setError('');
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {form.expiryMode !== 'never' && (
+              <div className='api-key-subcontrol'>
+                <input
+                  id='api-key-expiry'
+                  aria-label='到期时间'
+                  type='datetime-local'
+                  value={form.customExpiry}
+                  onChange={e => {
+                    setForm(prev => ({
+                      ...prev,
+                      expiryMode: 'custom',
+                      customExpiry: e.target.value,
+                    }));
+                    setError('');
+                  }}
+                  disabled={busy}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className='api-key-field'>
+            <label htmlFor='api-key-allow-ips'>IP 白名单（可选）</label>
+            <textarea
+              id='api-key-allow-ips'
+              rows={3}
+              aria-invalid={!!allowIpsError}
+              value={form.allowIps}
+              onChange={e => {
+                setForm(prev => ({ ...prev, allowIps: e.target.value }));
+                setError('');
+              }}
+              placeholder='每行或逗号分隔，支持单 IP 或 CIDR（如 203.0.113.5、10.0.0.0/24），留空不限制'
+              disabled={busy}
+            />
+            {allowIpsError ? (
+              <p role='alert'>{allowIpsError}</p>
+            ) : parsedFormAllowIps.length > 0 ? (
+              <p className='api-key-hint'>已填写 {parsedFormAllowIps.length} 条允许规则，仅白名单内 IP 可调用。</p>
+            ) : (
+              <p className='api-key-hint'>留空表示不限制请求来源 IP。</p>
+            )}
+          </div>
+
+          {error && <p role='alert'>{error}</p>}
+          <div className='api-key-actions'>
+            <button
+              className='global-button secondary'
+              type='button'
+              disabled={busy}
+              onClick={closeDialog}
+            >
+              取消
+            </button>
+            <button
+              className='global-button'
+              disabled={busy || !form.name.trim() || !!nameError || !!quotaError || !!allowIpsError}
+            >
+              {dialogMode === 'edit'
+                ? busy
+                  ? '正在保存…'
+                  : '保存设置'
+                : busy
+                  ? '正在创建…'
+                  : '创建'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+      <Modal
+        centered
+        className='api-key-dialog'
+        title='删除 API Key'
+        visible={!!deleting}
+        onCancel={() => {
+          if (!busy) setDeleting(null);
+        }}
+        footer={null}
+        width={440}
+        style={{
+          maxWidth: 'calc(100vw - 32px)',
+        }}
+      >
+        <div className='api-key-form'>
+          <p>{formatDeleteApiKeyWarning(activeDeleting)}</p>
+          {error && <p role='alert'>{error}</p>}
+          <div className='api-key-actions'>
+            <button className='global-button secondary' disabled={busy} onClick={() => setDeleting(null)}>
+              取消
+            </button>
+            <button
+              className='global-button danger'
+              disabled={busy || !deleting}
+              onClick={() =>
+                action(async () => {
+                  await API.delete(`/api/token/${deleting.id}`);
+                  setDeleting(null);
+                  setRevealed(null);
+                  showSuccess('API Key 已删除');
+                  await load();
+                })
+              }
+            >
+              {busy ? '正在删除…' : '确认删除'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </main>
+  );
+}

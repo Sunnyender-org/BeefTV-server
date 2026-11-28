@@ -1,0 +1,174 @@
+/* Internal workspace only. Public/auth pages retain their existing typography. */
+.beeftv-workspace,
+body.beeftv-workspace-active {
+  --workspace-font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --workspace-font-code: ui-monospace, "SFMono-Regular", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --workspace-text-body: .875rem;
+  --workspace-text-section: 1.125rem;
+  --workspace-text-group: 1.5rem;
+  --workspace-text-page: 2rem;
+  --workspace-leading-body: 1.375rem;
+  --workspace-leading-section: 1.625rem;
+  --workspace-leading-group: 2rem;
+  --workspace-leading-page: 2.5rem;
+  --workspace-weight-regular: 400;
+  --workspace-weight-medium: 500;
+  --workspace-weight-heading: 600;
+  --global-display: var(--workspace-font-ui);
+  --global-sans: var(--workspace-font-ui);
+  --global-mono: var(--workspace-font-ui);
+  --global-text-2xs: var(--workspace-text-body);
+  --global-text-xs: var(--workspace-text-body);
+  --global-text-sm: var(--workspace-text-body);
+  --global-text-base: var(--workspace-text-body);
+  --global-text-md: var(--workspace-text-body);
+  --global-text-lg: var(--workspace-text-section);
+  font-family: var(--workspace-font-ui);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  font-weight: var(--workspace-weight-regular);
+  letter-spacing: normal;
+}
+.beeftv-workspace :is(h1, .global-workspace-title h1) {
+  font-size: var(--workspace-text-page);
+  line-height: var(--workspace-leading-page);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.beeftv-workspace :is(h2, h3, .global-dashboard-panel-head h2) {
+  font-size: var(--workspace-text-section);
+  line-height: var(--workspace-leading-section);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.beeftv-workspace :is(.global-dashboard-panel-head, .global-section-head) {
+  min-height: 54px;
+  align-items: center;
+}
+.beeftv-workspace :is(.global-dashboard-metric > span, .global-dashboard-request-head,
+  .global-usage-head, .global-task-head, .global-fact-row b, .global-order-meta) {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.beeftv-workspace .global-dashboard-metric > strong {
+  font-size: var(--workspace-text-page);
+  line-height: var(--workspace-leading-page);
+  font-weight: 600;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace :is(.global-dashboard-request, .global-usage-row, .global-order-row) {
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace :is(.global-dashboard-request strong, .global-dashboard-request b) {
+  font-weight: 500;
+}
+.beeftv-workspace :is(.global-dashboard-request-head, .global-dashboard-request) {
+  grid-template-columns: var(--workspace-dashboard-columns, minmax(100px, 1fr) minmax(0, 1.5fr) repeat(3, minmax(66px, .75fr)));
+  gap: 10px;
+}
+.beeftv-workspace :is(.global-dashboard-request b) { padding: 3px 8px; }
+.beeftv-workspace :is(button, input, select, textarea) { font-family: var(--workspace-font-ui); }
+.beeftv-workspace :is(code, pre, kbd, samp, .global-code) {
+  font-family: var(--workspace-font-code);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+}
+/* Bridge third-party components and Tailwind utilities into the same four sizes. */
+body.beeftv-workspace-active :is(.semi-typography, .semi-input, .semi-select,
+  .semi-button, .semi-form-field-label-text, .semi-table, .semi-dropdown-item,
+  .semi-modal-body, .semi-toast-content, .Toastify__toast-body) {
+  font-family: var(--workspace-font-ui);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+}
+body.beeftv-workspace-active :is(.semi-modal-title, .semi-sideSheet-title) {
+  font-family: var(--workspace-font-ui);
+  font-size: var(--workspace-text-group);
+  line-height: var(--workspace-leading-group);
+  font-weight: 600;
+}
+.beeftv-workspace :is(.text-xs, .text-sm, .text-base, .sidebar-nav-item span) {
+  font-size: var(--workspace-text-body) !important;
+  line-height: var(--workspace-leading-body);
+}
+.beeftv-workspace .text-lg { font-size: var(--workspace-text-section); }
+.beeftv-workspace :is(.text-xl, .text-2xl) { font-size: var(--workspace-text-group); }
+.beeftv-workspace :is(.text-3xl, .text-4xl) { font-size: var(--workspace-text-page); }
+@media (max-width: 767px) {
+  .beeftv-workspace :is(.global-dashboard-request-head, .global-dashboard-request) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+  }
+  .beeftv-workspace :is(input, textarea, select, .semi-input) {
+    font-size: var(--workspace-text-section);
+    line-height: var(--workspace-leading-section);
+  }
+  .beeftv-workspace .global-dashboard-metric { padding-inline: 10px; }
+  .beeftv-workspace .global-dashboard-metric > strong {
+    font-size: var(--workspace-text-group);
+    line-height: var(--workspace-leading-group);
+  }
+}
+@media (max-width: 767px) and (max-height: 820px) {
+  .beeftv-workspace .global-dashboard-request {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding-block: 4px;
+  }
+  .beeftv-workspace .global-dashboard-request time { display: none; }
+  .beeftv-workspace .global-dashboard-request .global-dashboard-request-cost {
+    grid-column: 2; grid-row: 1;
+  }
+  .beeftv-workspace .global-dashboard-request b { grid-column: 3; grid-row: 1; }
+
+}
+body.beeftv-workspace-active :is(button, .global-button, .semi-button, .semi-dropdown-item) {
+  font-weight: var(--workspace-weight-medium);
+}
+body.beeftv-workspace-active .beeftv-workspace :is(p, span, a, button, label,
+  th, td, dt, dd, small, strong, b, input, select, textarea) {
+  letter-spacing: normal;
+  text-transform: none;
+}
+.beeftv-workspace .global-dashboard-request > span,
+.beeftv-workspace .global-dashboard-request-head > span:nth-child(3),
+.beeftv-workspace .global-dashboard-request-head > span:nth-child(4) {
+  text-align: right;
+}
+
+/* Dense records are a deliberate variant of body typography, not a new heading tier.
+   Scope to data regions: page titles, charts and filter controls keep their hierarchy. */
+.beeftv-workspace .global-usage-page {
+  --workspace-text-data: .75rem;
+  --workspace-leading-data: 1.125rem;
+  --workspace-text-data-emphasis: .8125rem;
+}
+.beeftv-workspace .global-usage-page :is(.global-usage-head, .global-usage-list,
+  .global-usage-receipt, .enterprise-pagination) {
+  --workspace-text-body: var(--workspace-text-data);
+  --workspace-leading-body: var(--workspace-leading-data);
+  font-size: var(--workspace-text-data);
+  line-height: var(--workspace-leading-data);
+}
+.beeftv-workspace .global-usage-page :is(.global-usage-row, .global-usage-row code,
+  .global-usage-receipt code, .global-task-kind, .enterprise-pagination .global-button,
+  .global-usage-row .global-row-action) {
+  font-size: var(--workspace-text-data);
+  line-height: var(--workspace-leading-data);
+}
+.beeftv-workspace .global-usage-page :is(.global-task-model,
+  .global-usage-row > strong, .global-usage-row > b) {
+  font-size: var(--workspace-text-data-emphasis);
+  line-height: 1.25rem;
+  font-weight: var(--workspace-weight-medium);
+}
+.beeftv-workspace .global-usage-page :is(.enterprise-request-id code,
+  .global-usage-row > code) {
+  font-family: var(--workspace-font-code);
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace .global-usage-page .global-task-kind { font-weight: 400; }

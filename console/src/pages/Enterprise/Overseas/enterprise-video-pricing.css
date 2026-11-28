@@ -1,0 +1,154 @@
+/* One table system for all pricing categories; units stay with their prices. */
+.beeftv-workspace .workspace-pricing-sections {
+  display: grid;
+  gap: 28px;
+  min-width: 0;
+}
+.beeftv-workspace .workspace-pricing-sections > section { min-width: 0; }
+.beeftv-workspace .workspace-pricing-heading {
+  margin: 0 0 12px;
+  color: var(--global-ink);
+  font-size: var(--workspace-text-section);
+  line-height: var(--workspace-leading-section);
+  font-weight: 600;
+}
+.beeftv-workspace .workspace-pricing-preview-note {
+  margin: 0 0 -12px;
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
+.beeftv-workspace .workspace-pricing-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: var(--workspace-radius-control, 8px);
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+}
+.beeftv-workspace .workspace-pricing-scroll + .workspace-pricing-scroll { margin-top: 16px; }
+.beeftv-workspace .workspace-pricing-scroll:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 3px;
+}
+.beeftv-workspace .workspace-pricing-table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--workspace-font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--global-soft);
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace .workspace-pricing-table {
+  --pricing-model-width: 26%;
+  --pricing-comparison-width: 18%;
+}
+.beeftv-workspace .workspace-pricing-col-model { width: var(--pricing-model-width); }
+.beeftv-workspace .workspace-pricing-col-middle { width: var(--pricing-middle-width); }
+.beeftv-workspace .workspace-pricing-col-comparison { width: var(--pricing-comparison-width); }
+.beeftv-workspace .workspace-pricing-table :is(th, td) {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--global-line);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+.beeftv-workspace .workspace-pricing-table thead th {
+  padding-block: 10px;
+  color: var(--global-dim);
+  background: var(--workspace-hover);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.beeftv-workspace .workspace-pricing-table td { vertical-align: middle; }
+.beeftv-workspace .workspace-pricing-table tbody th { color: var(--global-ink); }
+.beeftv-workspace .workspace-pricing-money {
+  color: var(--global-ink);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.beeftv-workspace .workspace-pricing-table .workspace-pricing-comparison-cell { vertical-align: middle; }
+.beeftv-workspace .workspace-pricing-comparison { color: var(--global-soft); }
+.beeftv-workspace .workspace-pricing-comparison a {
+  color: inherit;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--global-line);
+}
+.beeftv-workspace .workspace-pricing-comparison a:hover { color: var(--global-ink); }
+.beeftv-workspace .workspace-pricing-model { min-width: 0; }
+.beeftv-workspace .workspace-pricing-model strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.beeftv-workspace .workspace-pricing-details { margin-top: 8px; }
+.beeftv-workspace .workspace-pricing-details summary {
+  width: fit-content;
+  color: var(--global-soft);
+  cursor: pointer;
+  font-weight: 400;
+  text-decoration: underline;
+  text-decoration-color: var(--global-line);
+  text-underline-offset: 3px;
+}
+.beeftv-workspace .workspace-pricing-details summary:hover { color: var(--global-ink); }
+.beeftv-workspace .workspace-pricing-details summary:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.beeftv-workspace .workspace-pricing-details > div { padding-top: 8px; }
+.beeftv-workspace .workspace-pricing-details p {
+  margin: 0;
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+.beeftv-workspace .workspace-pricing-details p + p { margin-top: 6px; }
+.beeftv-workspace .workspace-pricing-details a { color: var(--global-accent); }
+.beeftv-workspace .workspace-image-pricing-details { margin-top: 0; }
+.beeftv-workspace .workspace-image-auto-note {
+  display: block;
+  color: var(--global-soft);
+  font-size: inherit;
+}
+.beeftv-workspace .workspace-image-tier-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.beeftv-workspace .workspace-image-tier-table caption {
+  text-align: left;
+  padding-bottom: 8px;
+  color: var(--global-soft);
+}
+.beeftv-workspace .workspace-image-tier-table small { color: var(--global-soft); }
+.beeftv-workspace .workspace-image-tier-table > thead > tr > th { color: var(--global-dim); }
+.beeftv-workspace .workspace-image-pricing-details p { margin-top: 8px; }
+@media (max-width: 767px) {
+  .beeftv-workspace .workspace-pricing-sections { gap: 24px; }
+  .beeftv-workspace .workspace-pricing-table :is(th, td) { padding-inline: 12px; }
+  .beeftv-workspace .workspace-pricing-table {
+    --pricing-model-width: 140px;
+    --pricing-comparison-width: 140px;
+  }
+  .beeftv-workspace .workspace-pricing-table > thead > tr > th:first-child,
+  .beeftv-workspace .workspace-pricing-table > tbody > tr > th {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--global-paper);
+  }
+  .beeftv-workspace .workspace-pricing-table > thead > tr > th:first-child {
+    background: color-mix(in srgb, var(--global-ink) 4%, var(--global-paper));
+  }
+}

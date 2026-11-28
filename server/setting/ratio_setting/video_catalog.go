@@ -1,0 +1,728 @@
+package ratio_setting
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/types"
+)
+
+const VideoCatalogOptionKey = "VideoModelCatalog"
+
+// PayloadTokenHubKling is the Tencent Cloud TokenHub Kling video protocol. It is
+// served by channel type 23 with a single-token TokenHub key, so its capability
+// and channel gates are deliberately separate from the TC3 chat path.
+const PayloadTokenHubKling = "tokenhub-kling"
+
+const PayloadFalH3 = "fal-h3"
+const FalH3Model = "minimax-h3-max-turbo"
+const FalH3MaxModel = "minimax-h3-max"
+const FalH3BaseModel = "minimax-h3"
+const FalH3BeefTVModel = "minimax-h3-beeftv"
+
+const PayloadHiggsfieldMagi2 = "higgsfield-magi2"
+const HiggsfieldMagi2Model = "magi-2"
+
+// IsFalH3BaseModel reports whether id follows the base MiniMax H3 FAL contract
+// (integer 5–15s output seconds, full omni-reference without fal invoice
+// settlement, and /minimax/h3/* queue endpoints).
+func IsFalH3BaseModel(id string) bool {
+	return id == FalH3BaseModel || id == FalH3BeefTVModel
+}
+
+// FalH3AllowedResolutions returns the protocol-supported output resolution tiers
+// for a fal-h3 family model.
+func FalH3AllowedResolutions(id string) []string {
+	switch id {
+	case FalH3BaseModel:
+		return []string{"480p", "768p", "2k", "4k"}
+	case FalH3BeefTVModel:
+		return []string{"480p", "768p"}
+	default:
+		return []string{"480p", "768p", "1080p"}
+	}
+}
+
+// TokenHubKlingSourceGroup is the domestic group the Kling template seeds; an
+// operator may still move the model to another CNY pricebook group.
+const TokenHubKlingSourceGroup = "企业"
+
+type VideoReferenceLimits struct {
+	Max             int     `json:"max"`
+	Min             int     `json:"min"`
+	MaxBytes        int     `json:"maxBytes"`
+	MaxTotalSeconds float64 `json:"maxTotalSeconds,omitempty"`
+	MinWidth        int     `json:"minWidth,omitempty"`
+	MaxWidth        int     `json:"maxWidth,omitempty"`
+	MinHeight       int     `json:"minHeight,omitempty"`
+	MaxHeight       int     `json:"maxHeight,omitempty"`
+	MinAspect       float64 `json:"minAspect,omitempty"`
+	MaxAspect       float64 `json:"maxAspect,omitempty"`
+}
+type VideoSeconds struct {
+	Min           int     `json:"min"`
+	Max           int     `json:"max"`
+	Default       int     `json:"fallback"`
+	MaxWithImages int     `json:"maxWithImages,omitempty"`
+	Auto          bool    `json:"auto,omitempty"` // duration=-1 lets the model pick a length in [min,max]
+	FractionalMin float64 `json:"fractional_min,omitempty"`
+	Step          float64 `json:"step,omitempty"`
+}
+type VideoRate struct {
+	Output float64 `json:"output"`
+	Input  float64 `json:"reference_video"`
+}
+
+// Prices are exact customer CNY. Tokens means CNY per million billable video
+// tokens; seconds means additive output/input charges; combined_seconds applies
+// the with-video rate to both output and measured input duration.
+type VideoPricing struct {
+	Mode                string               `json:"mode"`
+	Rates               map[string]VideoRate `json:"rates"`
+	ReferenceImage      float64              `json:"reference_image"`
+	FreeReferenceImages int                  `json:"free_reference_images,omitempty"`
+	MinReferenceSeconds int                  `json:"min_reference_seconds"`
+	FalReference        *FalReferencePricing `json:"fal_reference,omitempty"`
+}
+
+// Reference inference is settled from the supplier's monetary invoice. The
+// reservation and exchange rate are administrator configuration, not client input.
+type FalReferencePricing struct {
+	USDCNY     float64 `json:"usd_cny"`
+	ReserveUSD float64 `json:"reserve_usd"`
+}
+type VideoModelSpec struct {
+	ID                       string               `json:"id"`
+	Label                    string               `json:"label"`
+	Family                   string               `json:"family"`
+	Payload                  string               `json:"payload"`
+	SourceGroup              string               `json:"source_group"`
+	Images                   VideoReferenceLimits `json:"images"`
+	Videos                   VideoReferenceLimits `json:"videos"`
+	Audios                   VideoReferenceLimits `json:"audios"` // reference_audio items; zero means the channel rejects audio_url
+	Seconds                  *VideoSeconds        `json:"seconds"`
+	Resolutions              []string             `json:"resolutions"`
+	Ratios                   []string             `json:"ratios"`
+	Sizes                    []string             `json:"sizes"`
+	ResolutionWithReferences string               `json:"resolutionWithReferences,omitempty"`
+	Audio                    bool                 `json:"audio"`
+	AudioOnly                bool                 `json:"audioOnly,omitempty"` // 2.5 may send audio_url without image/video
+	TaskTypes                []string             `json:"taskTypes,omitempty"` // omni_reference_task_type: auto/reference/edit/extend
+	OutputFormats            []string             `json:"outputFormats,omitempty"`
+	FrameRatioAdaptive       bool                 `json:"frameRatioAdaptive,omitempty"` // 2.5 first/last-frame ratio must be adaptive
+	Unsupported              []string             `json:"unsupported,omitempty"`        // reject these request fields when present
+	WebSearch                bool                 `json:"webSearch,omitempty"`          // tools=[{type:web_search}] on text-only Seedance; no add-on price
+	OutputUpload             bool                 `json:"outputUpload"`
+	InheritsSource           bool                 `json:"inheritsSource"`
+	Pricing                  VideoPricing         `json:"pricing"`
+}
+
+var videoCatalog = types.NewRWMap[string, VideoModelSpec]()
+
+func VideoCatalogJSON() string { return videoCatalog.MarshalJSONString() }
+func UpdateVideoCatalog(raw string) error {
+	if _, err := ParseVideoCatalog(raw); err != nil {
+		return err
+	}
+	return videoCatalog.UnmarshalJSON([]byte(raw))
+}
+
+// ParseVideoCatalogResilient validates each catalog entry independently,
+// returning valid specs alongside per-entry errors for unsupported or invalid
+// entries instead of discarding the whole catalog on a single unknown model.
+func ParseVideoCatalogResilient(raw string) (map[string]VideoModelSpec, map[string]error, error) {
+	var rows map[string]VideoModelSpec
+	if err := common.UnmarshalJsonStr(raw, &rows); err != nil {
+		return nil, nil, err
+	}
+	if rows == nil {
+		return nil, nil, fmt.Errorf("video catalog must be an object")
+	}
+	valid := make(map[string]VideoModelSpec, len(rows))
+	var skipped map[string]error
+	for id, spec := range rows {
+		if err := validateVideoModelSpec(id, spec); err != nil {
+			if skipped == nil {
+				skipped = make(map[string]error)
+			}
+			skipped[id] = err
+			continue
+		}
+		valid[id] = spec
+	}
+	return valid, skipped, nil
+}
+
+// UpdateVideoCatalogResilient loads all valid entries from a persisted catalog
+// JSON while skipping individual unsupported or unrecognized models (for
+// example, a newer upstream model ID synced from a shared database) instead of
+// dropping the entire in-memory catalog. If the input is non-empty and contains
+// zero valid entries, the previous in-memory catalog is preserved. Admin writes
+// still use strict ParseVideoCatalog validation.
+func UpdateVideoCatalogResilient(raw string) (map[string]error, error) {
+	valid, skipped, err := ParseVideoCatalogResilient(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(valid) == 0 && len(skipped) > 0 {
+		return skipped, fmt.Errorf("video catalog contains no valid entries (%d skipped)", len(skipped))
+	}
+	encoded, err := common.Marshal(valid)
+	if err != nil {
+		return skipped, err
+	}
+	return skipped, videoCatalog.UnmarshalJSON(encoded)
+}
+
+func ParseVideoCatalog(raw string) (map[string]VideoModelSpec, error) {
+	var rows map[string]VideoModelSpec
+	if err := common.UnmarshalJsonStr(raw, &rows); err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, fmt.Errorf("video catalog must be an object")
+	}
+	for id, s := range rows {
+		if err := validateVideoModelSpec(id, s); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+func validateVideoModelSpec(id string, s VideoModelSpec) error {
+	if id == "" || id != strings.TrimSpace(id) || len(id) > 200 || s.ID != id || strings.TrimSpace(s.Label) == "" {
+		return fmt.Errorf("invalid video model identity: %s", id)
+	}
+	if s.SourceGroup == "global" || s.SourceGroup == "auto" {
+		return fmt.Errorf("video CNY catalog requires a domestic source group")
+	}
+	switch s.Payload {
+	case "grok", "grok-edit":
+		if s.Pricing.Mode != "seconds" {
+			return fmt.Errorf("Grok requires additive second pricing")
+		}
+	case "seedance":
+		if s.Pricing.Mode != "combined_seconds" && s.Pricing.Mode != "tokens" {
+			return fmt.Errorf("Seedance requires combined seconds or token pricing")
+		}
+	case PayloadFalH3:
+		_, style := FalH3StyleForModel(s.ID)
+		if s.Seconds == nil || math.IsNaN(s.Seconds.FractionalMin) || math.IsInf(s.Seconds.FractionalMin, 0) || math.IsNaN(s.Seconds.Step) || math.IsInf(s.Seconds.Step, 0) || s.Seconds.Step < 0 {
+			return fmt.Errorf("invalid fal H3 duration configuration")
+		}
+		if s.Seconds.FractionalMin != 0 && (IsFalH3BaseModel(s.ID) || s.Seconds.FractionalMin != .92) {
+			return fmt.Errorf("invalid fal H3 fractional duration")
+		}
+		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 {
+			return fmt.Errorf("fal H3 requires output-second pricing")
+		}
+		base := IsFalH3BaseModel(s.ID)
+		if !base && !style && s.ID != FalH3Model && s.ID != FalH3MaxModel {
+			return fmt.Errorf("unsupported fal H3 model")
+		}
+		if s.ID == FalH3BeefTVModel && (s.Seconds.Min < 5 || s.Seconds.Default < 5) {
+			return fmt.Errorf("invalid fal H3 duration configuration")
+		}
+		fullReferences := !base && s.Pricing.FalReference != nil
+		if fullReferences {
+			p := s.Pricing.FalReference
+			if !validVideoPrice(p.USDCNY, true) || p.USDCNY < 5 || p.USDCNY > 10 || !validVideoPrice(p.ReserveUSD, true) || p.ReserveUSD > 100 {
+				return fmt.Errorf("invalid fal reference invoice reservation")
+			}
+		}
+		baseAllowanceInvalid := (s.ID == FalH3BaseModel && s.Pricing.FreeReferenceImages != 5) || (base && s.Pricing.FalReference != nil)
+		if !base && !fullReferences && (s.Images.Max > 2 || s.Videos.Max != 0 || s.Audios.Max > 1) || !base && (s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0) || (base || fullReferences) && (s.Images.Max > 9 || s.Videos.Max > 3 || s.Audios.Max > 3) || baseAllowanceInvalid || len(s.Ratios) == 0 {
+			return fmt.Errorf("invalid fal H3 reference capabilities")
+		}
+		resolutions := FalH3AllowedResolutions(s.ID)
+		for resolution, rate := range s.Pricing.Rates {
+			if !common.StringsContains(resolutions, resolution) || rate.Input != 0 {
+				return fmt.Errorf("invalid fal H3 price tier")
+			}
+		}
+		if style && (s.Images.Max != 1 || s.Videos.Max != 0 || s.Audios.Max != 0 || s.Seconds.Min != 5 || s.Seconds.FractionalMin != 0 || len(s.Resolutions) != 1 || s.Resolutions[0] != "768p" || s.Pricing.FalReference != nil) {
+			return fmt.Errorf("invalid H3 Styles capabilities")
+		}
+	case PayloadTokenHubKling:
+		// A TokenHub Kling generation is priced as generated seconds times the
+		// resolution rate; any other mode would misprice it silently.
+		if s.Pricing.Mode != "seconds" {
+			return fmt.Errorf("TokenHub Kling requires additive second pricing")
+		}
+	case PayloadHiggsfieldMagi2:
+		if s.Seconds == nil || s.Seconds.Min < 4 || s.Seconds.Max > 30 || s.Seconds.Auto || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
+			return fmt.Errorf("invalid Higgsfield MAGI-2 duration configuration")
+		}
+		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
+			return fmt.Errorf("Higgsfield MAGI-2 requires output-second pricing")
+		}
+		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max > 5 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+			return fmt.Errorf("invalid Higgsfield MAGI-2 reference capabilities")
+		}
+		for _, ratio := range s.Ratios {
+			if !common.StringsContains([]string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, ratio) {
+				return fmt.Errorf("unsupported Higgsfield MAGI-2 ratio")
+			}
+		}
+		for _, resolution := range s.Resolutions {
+			if resolution != "1080p" {
+				return fmt.Errorf("unsupported Higgsfield MAGI-2 resolution")
+			}
+		}
+		for resolution, rate := range s.Pricing.Rates {
+			if resolution != "1080p" || rate.Input != 0 {
+				return fmt.Errorf("invalid Higgsfield MAGI-2 price tier")
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported video protocol: %s", s.Payload)
+	}
+	if s.InheritsSource != (s.Payload == "grok-edit") || (s.InheritsSource && (s.Videos.Min != 1 || s.Videos.Max != 1)) {
+		return fmt.Errorf("invalid editing capability")
+	}
+	tokenSeedance := s.Payload == "seedance" && s.Pricing.Mode == "tokens"
+	higgsfieldMagi2 := s.Payload == PayloadHiggsfieldMagi2
+	maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia := 15, 12, 100*1024*1024, 15.0, 12
+	if tokenSeedance {
+		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 30, 200*1024*1024, 30.0, 50
+	} else if higgsfieldMagi2 {
+		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 200*1024*1024, 30.0, 20
+	}
+	if !s.InheritsSource {
+		if s.Seconds == nil || s.Seconds.Min < 1 || s.Seconds.Max > maxSeconds {
+			return fmt.Errorf("invalid video duration limits")
+		}
+		if s.Seconds.Min > s.Seconds.Max {
+			return fmt.Errorf("invalid video duration limits")
+		}
+		if s.Seconds.Auto {
+			if s.Seconds.Default != -1 && (s.Seconds.Default < s.Seconds.Min || s.Seconds.Default > s.Seconds.Max) {
+				return fmt.Errorf("invalid video duration limits")
+			}
+		} else if s.Seconds.Default < s.Seconds.Min || s.Seconds.Default > s.Seconds.Max {
+			return fmt.Errorf("invalid video duration limits")
+		}
+	}
+	for _, limits := range []VideoReferenceLimits{s.Images, s.Videos, s.Audios} {
+		if limits.Min < 0 || limits.Max < limits.Min || limits.Max > maxEach || limits.MaxBytes < 0 || limits.MaxBytes > maxBytes || (limits.Max > 0 && limits.MaxBytes == 0) || limits.MaxTotalSeconds < 0 || limits.MaxTotalSeconds > maxTotalSeconds {
+			return fmt.Errorf("invalid reference limits")
+		}
+		if limits.MinWidth < 0 || limits.MaxWidth < 0 || limits.MinHeight < 0 || limits.MaxHeight < 0 ||
+			(limits.MinWidth > 0 && limits.MaxWidth > 0 && limits.MinWidth > limits.MaxWidth) ||
+			(limits.MinHeight > 0 && limits.MaxHeight > 0 && limits.MinHeight > limits.MaxHeight) ||
+			math.IsNaN(limits.MinAspect) || math.IsInf(limits.MinAspect, 0) || math.IsNaN(limits.MaxAspect) || math.IsInf(limits.MaxAspect, 0) ||
+			limits.MinAspect < 0 || limits.MaxAspect < 0 ||
+			(limits.MinAspect > 0 && limits.MaxAspect > 0 && limits.MinAspect > limits.MaxAspect) {
+			return fmt.Errorf("invalid reference image dimension limits")
+		}
+	}
+	if s.Pricing.MinReferenceSeconds < 0 || s.Pricing.MinReferenceSeconds > 15 || s.Pricing.FreeReferenceImages < 0 || s.Pricing.FreeReferenceImages > s.Images.Max || !validVideoPrice(s.Pricing.ReferenceImage, false) {
+		return fmt.Errorf("invalid video reference price")
+	}
+	if s.Pricing.Mode == "tokens" && s.Pricing.ReferenceImage != 0 {
+		return fmt.Errorf("token billing does not add a per-image charge")
+	}
+	if len(s.Pricing.Rates) == 0 {
+		return fmt.Errorf("video prices are required")
+	}
+	for resolution, rate := range s.Pricing.Rates {
+		if !common.StringsContains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) {
+			return fmt.Errorf("invalid video price for %s/%s", id, resolution)
+		}
+		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && s.Payload != PayloadHiggsfieldMagi2 {
+			return fmt.Errorf("reference video price is required")
+		}
+	}
+	for _, r := range s.Resolutions {
+		if _, ok := s.Pricing.Rates[r]; !ok {
+			return fmt.Errorf("resolution %s has no price", r)
+		}
+	}
+	media := s.Images.Max + s.Videos.Max
+	if tokenSeedance || higgsfieldMagi2 {
+		media += s.Audios.Max
+	}
+	if media > maxMedia {
+		return fmt.Errorf("at most %d media references are supported", maxMedia)
+	}
+	if err := validateSeedanceCapabilityFields(s, tokenSeedance); err != nil {
+		return err
+	}
+	if s.Seconds != nil && (s.Seconds.MaxWithImages < 0 || (s.Seconds.MaxWithImages > 0 && (s.Seconds.MaxWithImages < s.Seconds.Min || s.Seconds.MaxWithImages > s.Seconds.Max))) {
+		return fmt.Errorf("invalid image-reference duration limit")
+	}
+	if s.Payload == "grok" && (s.Images.Max > 7 || s.Videos.Max > 0) {
+		return fmt.Errorf("Grok generation supports up to seven images and no reference video")
+	}
+	if s.Pricing.Mode == "combined_seconds" {
+		for r := range s.Pricing.Rates {
+			if r != "720p" && r != "1080p" {
+				return fmt.Errorf("this second-based protocol supports 720p and 1080p")
+			}
+		}
+	}
+	if !s.InheritsSource && len(s.Resolutions) == 0 {
+		return fmt.Errorf("resolutions are required")
+	}
+	if s.ResolutionWithReferences != "" && !common.StringsContains(s.Resolutions, s.ResolutionWithReferences) {
+		return fmt.Errorf("invalid reference resolution")
+	}
+	return nil
+}
+
+func validateSeedanceCapabilityFields(s VideoModelSpec, tokenSeedance bool) error {
+	if !tokenSeedance {
+		audioOnlyAllowed := s.Payload == PayloadHiggsfieldMagi2
+		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || s.FrameRatioAdaptive || s.Seconds != nil && s.Seconds.Auto || len(s.TaskTypes) > 0 || len(s.OutputFormats) > 0 || len(s.Unsupported) > 0 {
+			return fmt.Errorf("extended Seedance token capabilities are not valid for this protocol")
+		}
+		if s.AudioOnly && s.Audios.Max <= 0 {
+			return fmt.Errorf("audio-only generation requires reference audio")
+		}
+		return nil
+	}
+	if s.WebSearch && common.StringsContains(s.Unsupported, "tools") {
+		return fmt.Errorf("webSearch conflicts with unsupported tools")
+	}
+	if s.AudioOnly && s.Audios.Max <= 0 {
+		return fmt.Errorf("audio-only generation requires reference audio")
+	}
+	for _, taskType := range s.TaskTypes {
+		if !common.StringsContains([]string{"auto", "reference", "edit", "extend"}, taskType) {
+			return fmt.Errorf("unsupported video task type")
+		}
+	}
+	for _, format := range s.OutputFormats {
+		if !common.StringsContains([]string{"mp4", "mov"}, format) {
+			return fmt.Errorf("unsupported video output format")
+		}
+	}
+	for _, field := range s.Unsupported {
+		if !common.StringsContains([]string{"seed", "camera_fixed", "frames", "draft", "service_tier", "tools"}, field) {
+			return fmt.Errorf("unsupported video capability flag")
+		}
+	}
+	for _, ratio := range s.Ratios {
+		if !common.StringsContains([]string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}, ratio) {
+			return fmt.Errorf("unsupported video ratio")
+		}
+	}
+	return nil
+}
+
+func validVideoPrice(v float64, positive bool) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 10000 && (!positive || v > 0)
+}
+func ConfiguredVideoModel(id string) (VideoModelSpec, bool) { return videoCatalog.Get(id) }
+func VideoCatalogApplies(group string, s VideoModelSpec) bool {
+	return group != "global" && ((s.Family == "grok" && UsesDomesticVideoPriceLadder(group)) || IsCNYPricebookGroup(group) || (s.SourceGroup != "" && group == s.SourceGroup))
+}
+func ResolveVideoModel(id, group string) (VideoModelSpec, bool) {
+	s, ok := ConfiguredVideoModel(id)
+	return s, ok && VideoCatalogApplies(group, s)
+}
+
+// ResolveVideoCapability includes legacy Mini limits without promoting its
+// synthesized display price into the relay's authoritative billing catalog.
+func ResolveVideoCapability(id, group string) (VideoModelSpec, bool) {
+	if spec, stored := ConfiguredVideoModel(id); stored {
+		return spec, VideoCatalogApplies(group, spec)
+	}
+	if id != WhatsTokenSeedanceMiniModel {
+		return VideoModelSpec{}, false
+	}
+	spec := seedanceMiniVideoSpec()
+	return spec, VideoCatalogApplies(group, spec)
+}
+
+// VideoTokenRate is an exact CNY price per million tokens, not a group multiplier.
+type VideoTokenRate struct {
+	Resolution string  `json:"resolution"`
+	OutputCNY  float64 `json:"output_cny"`
+	InputCNY   float64 `json:"input_cny"`
+}
+
+// Public pricing projects the same configured price that submission freezes.
+// Legacy models deliberately keep their existing ratio/group price path.
+func ConfiguredVideoTokenPrices(id, group string) []VideoTokenRate {
+	s, ok := ResolveVideoModel(id, group)
+	if !ok || s.Pricing.Mode != "tokens" {
+		return nil
+	}
+	rows := make([]VideoTokenRate, 0, len(s.Resolutions))
+	for _, resolution := range s.Resolutions {
+		rate := s.Pricing.Rates[resolution]
+		rows = append(rows, VideoTokenRate{resolution, rate.Output, rate.Input})
+	}
+	return rows
+}
+
+func VideoCatalogVersion() string {
+	raw, _ := common.Marshal(EffectiveVideoCatalog())
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+// Legacy tables are read only until the operator saves a model in the catalog.
+// Each configured model then has exactly one authoritative price/spec object.
+func EffectiveVideoCatalog() map[string]VideoModelSpec {
+	rows := map[string]VideoModelSpec{}
+	for _, id := range []string{GrokVideo15Model, GrokVideoModel, TokenBoxVideoModel, WhatsTokenSeedanceMiniModel} {
+		s := VideoTemplate("seedance")
+		s.ID = id
+		s.Label = id
+		if id == GrokVideo15Model || id == GrokVideoModel {
+			s = VideoTemplate("grok")
+			if id == GrokVideoModel {
+				s = VideoTemplate("grok-edit")
+			}
+			s.ID = id
+			s.Label = id
+			if p, ok := videoPriceLadder.Get(id); ok {
+				s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{"480p": {p.Price480pCNY, p.ReferenceVideoCNY}, "720p": {p.Price720pCNY, p.ReferenceVideoCNY}, "1080p": {p.Price1080pCNY, p.ReferenceVideoCNY}}, ReferenceImage: p.ReferenceImageCNY}
+			} else {
+				continue
+			}
+		} else if id == TokenBoxVideoModel {
+			p, ok := tokenBoxVideoPrices.Get(id)
+			if !ok {
+				continue
+			}
+			s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {p.Output720p, p.Input720p}, "1080p": {p.Output1080p, p.Input1080p}}, MinReferenceSeconds: 4}
+		} else {
+			s = seedanceMiniVideoSpec()
+			p, ok := ResolveWorkBuddyCNYModelPrice(id)
+			if !ok || p.ModelRatio <= 0 {
+				continue
+			}
+			for _, t := range SeedancePriceTiers(id) {
+				s.Pricing.Rates[t.Resolution] = VideoRate{p.ModelRatio * 2 * t.TextRatio, p.ModelRatio * 2 * t.VideoRatio}
+			}
+		}
+		switch id {
+		case GrokVideo15Model:
+			s.Label = "Grok 视频"
+		case GrokVideoModel:
+			s.Label = "Grok 视频编辑"
+		case TokenBoxVideoModel:
+			s.Label = "Seedance 2.0"
+		case WhatsTokenSeedanceMiniModel:
+			s.Label = "Seedance 2.0 Mini"
+		}
+		rows[id] = s
+	}
+	for id, s := range videoCatalog.ReadAll() {
+		rows[id] = s
+	}
+	return rows
+}
+func VideoTemplate(kind string) VideoModelSpec {
+	s := VideoModelSpec{Family: "seedance", Payload: "seedance", SourceGroup: TokenBoxVideoGroup, Images: VideoReferenceLimits{Max: 9, MaxBytes: 40 * 1024 * 1024, MinWidth: 300, MaxWidth: 6000, MinHeight: 300, MaxHeight: 6000, MinAspect: 0.4, MaxAspect: 2.5}, Videos: VideoReferenceLimits{Max: 3, MaxBytes: 50 * 1024 * 1024, MaxTotalSeconds: 15}, Seconds: &VideoSeconds{Min: 4, Max: 15, Default: 4}, Resolutions: []string{"720p", "1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4"}, Sizes: []string{}, Audio: true, Pricing: VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{}, MinReferenceSeconds: 4}}
+	if kind == "grok" || kind == "grok-edit" {
+		s.Sizes = []string{"720x1280", "1280x720", "1024x1792", "1792x1024"}
+		s.Family = "grok"
+		s.Payload = kind
+		s.SourceGroup = ""
+		s.Images = VideoReferenceLimits{Max: 7, MaxBytes: 40 * 1024 * 1024}
+		s.Videos = VideoReferenceLimits{}
+		s.Seconds = &VideoSeconds{Min: 1, Max: 15, Default: 6, MaxWithImages: 10}
+		s.Resolutions = []string{"480p", "720p", "1080p"}
+		s.ResolutionWithReferences = "720p"
+		s.Audio = true
+		s.OutputUpload = true
+		s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}
+		if kind == "grok-edit" {
+			s.Images = VideoReferenceLimits{}
+			s.Videos = VideoReferenceLimits{Min: 1, Max: 1, MaxBytes: 50 * 1024 * 1024, MaxTotalSeconds: 8.7}
+			s.Seconds = nil
+			s.Resolutions = []string{}
+			s.ResolutionWithReferences = ""
+			s.Audio = false
+			s.InheritsSource = true
+		}
+	}
+	if kind == PayloadTokenHubKling {
+		// Kling image-to-video takes exactly one first frame and no reference
+		// video, and the released TokenHub tier only publishes a 720p rate.
+		s.Family = "kling"
+		s.Payload = PayloadTokenHubKling
+		s.SourceGroup = TokenHubKlingSourceGroup
+		s.Images = VideoReferenceLimits{Max: 1, MaxBytes: 30 * 1024 * 1024}
+		s.Videos = VideoReferenceLimits{}
+		s.Audios = VideoReferenceLimits{}
+		s.Seconds = &VideoSeconds{Min: 3, Max: 15, Default: 5}
+		s.Resolutions = []string{"720p"}
+		s.Ratios = []string{"16:9", "9:16", "1:1"}
+		s.Sizes = []string{}
+		s.Audio = true
+		s.OutputUpload = false
+		s.InheritsSource = false
+		s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}
+	}
+	if kind == PayloadFalH3 {
+		s = VideoModelSpec{ID: FalH3Model, Label: "MiniMax H3 Max Turbo", Family: "minimax", Payload: PayloadFalH3, SourceGroup: "企业",
+			Images:      VideoReferenceLimits{Max: 2, MaxBytes: 30 * 1024 * 1024, MaxWidth: 8000, MaxHeight: 8000},
+			Audios:      VideoReferenceLimits{Max: 1, MaxBytes: 15 * 1024 * 1024},
+			Seconds:     &VideoSeconds{Min: 1, Max: 15, Default: 5},
+			Resolutions: []string{"768p", "480p", "1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "21:9", "4:3", "3:4"},
+			Audio: true, Pricing: VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}}
+	}
+	if kind == PayloadHiggsfieldMagi2 {
+		s = VideoModelSpec{ID: HiggsfieldMagi2Model, Label: "MAGI-2", Family: "sand", Payload: PayloadHiggsfieldMagi2, SourceGroup: "企业",
+			Images:      VideoReferenceLimits{Max: 10, MaxBytes: 30 * 1024 * 1024},
+			Videos:      VideoReferenceLimits{Max: 5, MaxBytes: 200 * 1024 * 1024, MaxTotalSeconds: 30},
+			Audios:      VideoReferenceLimits{Max: 5, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 30},
+			Seconds:     &VideoSeconds{Min: 4, Max: 30, Default: 5},
+			Resolutions: []string{"1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+			Audio: true, AudioOnly: true, Pricing: VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}}
+	}
+	return s
+}
+
+// EffectiveImageDimensionBounds returns the canonical image dimension/aspect
+// limits for a video model spec, deriving payload defaults directly from
+// VideoTemplate(s.Payload).Images when the stored spec omits explicit bounds.
+func (s VideoModelSpec) EffectiveImageDimensionBounds() (minW, maxW, minH, maxH int, minAspect, maxAspect float64, ok bool) {
+	lim := s.Images
+	if lim.MinWidth == 0 && lim.MaxWidth == 0 && lim.MinHeight == 0 && lim.MaxHeight == 0 && lim.MinAspect == 0 && lim.MaxAspect == 0 {
+		switch s.Payload {
+		case "seedance", PayloadFalH3:
+			lim = VideoTemplate(s.Payload).Images
+		default:
+			return 0, 0, 0, 0, 0, 0, false
+		}
+	}
+	if lim.MinWidth == 0 && lim.MaxWidth == 0 && lim.MinHeight == 0 && lim.MaxHeight == 0 && lim.MinAspect == 0 && lim.MaxAspect == 0 {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	return lim.MinWidth, lim.MaxWidth, lim.MinHeight, lim.MaxHeight, lim.MinAspect, lim.MaxAspect, true
+}
+func (p VideoPricing) Cost(resolution string, output, input, images int) (float64, error) {
+	return p.CostSeconds(resolution, float64(output), float64(input), images)
+}
+
+func (p VideoPricing) CostSeconds(resolution string, output, input float64, images int) (float64, error) {
+	r, ok := p.Rates[resolution]
+	if !ok || output < 0 || input < 0 || images < 0 || math.IsNaN(output) || math.IsNaN(input) || math.IsInf(output, 0) || math.IsInf(input, 0) {
+		return 0, fmt.Errorf("unpriced video parameters")
+	}
+	if p.Mode == "tokens" {
+		return 0, fmt.Errorf("token video requires actual usage")
+	}
+	cost := output * r.Output
+	if input > 0 {
+		if p.Mode == "combined_seconds" {
+			cost = (output + max(input, float64(p.MinReferenceSeconds))) * r.Input
+		} else {
+			cost += input * r.Input
+		}
+	}
+	return cost + float64(max(0, images-p.FreeReferenceImages))*p.ReferenceImage, nil
+}
+
+// DefaultResolution is the billed and upstream resolution when the client omits one.
+// Catalog order is the contract: Mini/Fast keep 480p first, 2.0/2.5 keep 720p first.
+func (s VideoModelSpec) DefaultResolution() string {
+	if len(s.Resolutions) > 0 {
+		return s.Resolutions[0]
+	}
+	if s.Pricing.Mode == "combined_seconds" {
+		return "720p"
+	}
+	return "480p"
+}
+
+// SupportsDraft480p reports whether the model accepts Seedance 2.5 draft mode
+// at the configured 480p token tier.
+func (s VideoModelSpec) SupportsDraft480p() bool {
+	if s.Payload != "seedance" || s.Pricing.Mode != "tokens" || common.StringsContains(s.Unsupported, "draft") {
+		return false
+	}
+	if !strings.Contains(s.ID, "2.5") && !strings.Contains(s.ID, "2-5") {
+		return false
+	}
+	if !common.StringsContains(s.Resolutions, "480p") {
+		return false
+	}
+	if len(s.Pricing.Rates) > 0 {
+		_, ok := s.Pricing.Rates["480p"]
+		return ok
+	}
+	return true
+}
+
+// EffectiveDefaultResolution returns 480p for valid Seedance 2.5 draft requests
+// when the caller omits resolution, and DefaultResolution() otherwise.
+func (s VideoModelSpec) EffectiveDefaultResolution(draft *bool) string {
+	if draft != nil && *draft && s.SupportsDraft480p() {
+		return "480p"
+	}
+	return s.DefaultResolution()
+}
+
+func (p VideoPricing) BaseTokenPrice() float64 {
+	keys := make([]string, 0, len(p.Rates))
+	for k := range p.Rates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return 0
+	}
+	return p.Rates[keys[0]].Output
+}
+
+// Discovery and distributor share the protocol gate. A group may contain both
+// OpenAI-compatible per-second suppliers and Doubao token suppliers.
+func VideoCatalogAllowsChannel(group, id string, channelType int) bool {
+	s, ok := ResolveVideoCapability(id, group)
+	if !ok {
+		return true
+	}
+	return VideoSpecAllowsChannel(s, channelType)
+}
+
+func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
+	switch s.Payload {
+	case "grok", "grok-edit":
+		return channelType == constant.ChannelTypeGrokBuild
+	case "seedance":
+		if s.Pricing.Mode == "tokens" {
+			return channelType == constant.ChannelTypeDoubaoVideo
+		}
+		return channelType == constant.ChannelTypeOpenAI
+	case PayloadTokenHubKling:
+		// Without this gate the model cannot be selected on any channel, because
+		// discovery and the distributor both enforce the protocol/channel pair.
+		return channelType == constant.ChannelTypeTencent
+	case PayloadFalH3:
+		return channelType == constant.ChannelTypeFal
+	case PayloadHiggsfieldMagi2:
+		return channelType == constant.ChannelTypeHiggsfield
+	}
+	return false
+}
+
+// Capability defaults are shared by the legacy catalog and enterprise pricing.
+// They must not disappear when the independent WorkBuddy pricebook is empty.
+func seedanceMiniVideoSpec() VideoModelSpec {
+	s := VideoTemplate("seedance")
+	s.ID = WhatsTokenSeedanceMiniModel
+	s.Label = "Seedance 2.0 Mini"
+	s.Resolutions = []string{"480p", "720p"}
+	s.Ratios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
+	s.Seconds = &VideoSeconds{Min: 4, Max: 15, Default: 4, Auto: true}
+	s.Images = VideoReferenceLimits{Max: 9, MaxBytes: 30 * 1024 * 1024}
+	s.Videos = VideoReferenceLimits{Max: 3, MaxBytes: 200 * 1024 * 1024, MaxTotalSeconds: 15}
+	// WhatsToken Mini accepts reference_audio items; TokenBox only forwards image_url/video_url.
+	s.Audios = VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
+	s.Unsupported = []string{"seed", "camera_fixed", "frames"}
+	s.WebSearch = true
+	s.Pricing = VideoPricing{Mode: "tokens", Rates: map[string]VideoRate{}}
+	return s
+}

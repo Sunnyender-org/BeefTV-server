@@ -1,0 +1,492 @@
+package controller
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
+)
+
+type enterpriseVideoOfficial struct {
+	Resolution         string   `json:"resolution"`
+	OutputRatio        *float64 `json:"output_ratio,omitempty"`
+	InputRatio         *float64 `json:"input_ratio,omitempty"`
+	OutputPerSecondCNY *float64 `json:"output_per_second_cny,omitempty"`
+	InputPerSecondCNY  *float64 `json:"input_per_second_cny,omitempty"`
+}
+
+type enterpriseModelPrice struct {
+	ImagePriceTable     *types.ImagePriceTable             `json:"image_price_table,omitempty"`
+	ReferenceImageCNY   *float64                           `json:"reference_image_cny,omitempty"`
+	FreeReferenceImages int                                `json:"free_reference_images,omitempty"`
+	ReferenceInvoice    *ratio_setting.FalReferencePricing `json:"reference_invoice,omitempty"`
+	InvoiceBilling      *enterpriseInvoiceBilling          `json:"invoice_billing,omitempty"`
+	Note                string                             `json:"pricing_note,omitempty"`
+	VideoTokenRates     []ratio_setting.VideoTokenRate     `json:"video_token_rates,omitempty"`
+	ModelName           string                             `json:"model_name"`
+	Mode                string                             `json:"mode"`
+	Input               *float64                           `json:"input_cny,omitempty"`
+	Output              *float64                           `json:"output_cny,omitempty"`
+	CacheRead           *float64                           `json:"cache_read_cny,omitempty"`
+	CacheWrite          *float64                           `json:"cache_write_cny,omitempty"`
+	PerRequest          *float64                           `json:"per_request_cny,omitempty"`
+	PerSecond           map[string]float64                 `json:"per_second_cny,omitempty"`
+	VideoInputPerSecond map[string]float64                 `json:"video_input_per_second_cny,omitempty"`
+	OfficialPriceRatios map[string]float64                 `json:"official_price_ratios,omitempty"`
+	OfficialSource      string                             `json:"official_source,omitempty"`
+	VideoOfficial       []enterpriseVideoOfficial          `json:"video_official,omitempty"`
+	DisplayKind         string                             `json:"display_kind,omitempty"`
+}
+
+// Supplier-invoiced media models have no fixed sell price: each task is charged
+// from the supplier's own invoice. The pricebook entry only carries the
+// reservation ceiling that is withheld when the task is submitted.
+type enterpriseInvoiceBilling struct {
+	MediaType      string   `json:"media_type"`
+	ReservationCNY *float64 `json:"reservation_cny,omitempty"`
+}
+
+func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
+	rows := make([]enterpriseModelPrice, 0, len(catalog))
+	ptr := func(v float64) *float64 { return &v }
+	officialPrices := model.OfficialPricesForDisplay()
+	enterprisePrices := ratio_setting.EnterpriseCNYPricebookCopy()
+	for _, p := range catalog {
+		if len(enterprisePrices) > 0 {
+			price, ok := ratio_setting.EnterpriseCNYModelPriceFor(p.ModelName)
+			if !ok {
+				continue
+			}
+			row := enterpriseModelPrice{ModelName: p.ModelName, Mode: "tokens"}
+			if table := ratio_setting.ImagePrices(p.ModelName, ratio_setting.EnterpriseCNYPricebookID); table != nil {
+				row.ImagePriceTable = table
+				row.Note = "按质量和分辨率计费，参考图费用另列。"
+				if family := constant.SeedreamFamily(p.ModelName); family != "" {
+					row.Note = "按实际成功输出的图片张数计费，参考图免费。"
+					if family == "5.5" {
+						row.Note = "按每张输出的实际像素计费：不超过 260.11 万像素与更高像素分档，普通出图与图层拆分同价；默认 2K 为高像素档。图层拆分按每张基底和图层计费；输入参考图自第一张起按张另计，参考图费用不随输出图片数重复收取。"
+					} else if family == "pro" {
+						row.FreeReferenceImages = 1
+						row.Note = "按每张输出的实际像素计费：不超过 261 万像素与更高像素分档；默认 2K 为高像素档。图层拆分按每张基底和图层计费；第一张参考图免费，第二张起按张另计，参考图费用不随输出图片数重复收取。"
+					} else if family == "flash" {
+						row.Note = "支持 1K、1.5K、2K 和自定义尺寸，普通出图、图层拆分同价；图层拆分按每张基底和图层计费，参考图免费。"
+					}
+				}
+			}
+			if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
+				// Topaz upscaling is billed from the supplier invoice, so the
+				// pricebook amount is a reservation ceiling, never a unit price.
+				row.Mode = "per_request"
+				row.InvoiceBilling = &enterpriseInvoiceBilling{MediaType: spec.MediaType}
+				if price.FixedCNY != nil && *price.FixedCNY > 0 {
+					row.InvoiceBilling.ReservationCNY = price.FixedCNY
+				}
+			} else if spec, ok := ratio_setting.MPSUpscaleForModel(p.ModelName); ok {
+				row.Mode = "per_request"
+				row.PerSecond = mpsUpscalePerSecondCNY(spec.ID)
+				row.Note = "按实际输出分辨率档位、帧率（≤30fps / 30~60fps）与视频时长精确结算人民币；表格展示 ≤30fps 每秒标准单价。"
+			} else if ratio_setting.IsMPSSubtitleEraseModel(p.ModelName) {
+				eraseType, subModel := ratio_setting.DefaultMPSSmartEraseDefaults(p.ModelName)
+				spec := ratio_setting.MPSSmartErasePricingSpec{
+					EraseType:     eraseType,
+					SubtitleModel: subModel,
+				}
+				r720, _, _, _ := ratio_setting.MPSSmartEraseRate(1280, 720, spec)
+				r1080, _, _, _ := ratio_setting.MPSSmartEraseRate(1920, 1080, spec)
+				r2k, _, _, _ := ratio_setting.MPSSmartEraseRate(2560, 1440, spec)
+				r4k, _, _, _ := ratio_setting.MPSSmartEraseRate(3840, 2160, spec)
+				row.Mode = "per_request"
+				row.PerSecond = map[string]float64{
+					"720p":  r720 / 60.0,
+					"1080p": r1080 / 60.0,
+					"2k":    r2k / 60.0,
+					"4k":    r4k / 60.0,
+				}
+				if eraseType == "watermark" {
+					row.Note = fmt.Sprintf("默认按去水印高级版与源视频短边分辨率档位（720P ¥%.2f/分钟、1080P ¥%.2f/分钟、2K/4K ¥%.2f/分钟）与实际时长精确结算；显式指定 basic 基础版按 ¥0.13~¥1.34/分钟结算。", r720, r1080, r4k)
+				} else {
+					row.Note = fmt.Sprintf("按源视频短边分辨率档位（720P ¥%.2f/分钟、1080P ¥%.2f/分钟、2K/4K ¥%.2f/分钟）与实际时长精确结算。", r720, r1080, r4k)
+				}
+			} else if price.VideoPricing != nil {
+				video, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(p.ModelName, price)
+				if !ok {
+					continue
+				}
+				if video.Pricing.Mode == "tokens" {
+					row.Mode = "video_tokens"
+					for _, resolution := range video.Resolutions {
+						rate := video.Pricing.Rates[resolution]
+						row.VideoTokenRates = append(row.VideoTokenRates, ratio_setting.VideoTokenRate{Resolution: resolution, OutputCNY: rate.Output, InputCNY: rate.Input})
+					}
+				} else {
+					row.Mode = "per_request"
+					row.ReferenceImageCNY = ptr(video.Pricing.ReferenceImage)
+					row.FreeReferenceImages = video.Pricing.FreeReferenceImages
+					row.ReferenceInvoice = video.Pricing.FalReference
+					if video.Pricing.FalReference != nil {
+						row.Note = "参考生成按上游实际美元账单换算人民币并加价 50%；提交时冻结预留金额，出账后按实际费用结算"
+					}
+					row.PerSecond = map[string]float64{}
+					row.VideoInputPerSecond = map[string]float64{}
+					for resolution, rate := range video.Pricing.Rates {
+						row.PerSecond[resolution] = rate.Output
+						row.VideoInputPerSecond[resolution] = rate.Input
+					}
+					if video.Pricing.Mode == "combined_seconds" {
+						row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
+					}
+				}
+			} else if price.FixedCNY != nil {
+				row.Mode = "per_request"
+				row.PerRequest = price.FixedCNY
+				if table := row.ImagePriceTable; table != nil {
+					quality := table.DefaultQuality
+					if quality == "auto" {
+						quality = table.AutoQuality
+					}
+					if amount, ok := table.Output[quality][table.DefaultSize]; ok {
+						row.PerRequest = ptr(amount)
+					}
+				}
+				if p.ModelName == ratio_setting.Wan3VideoModel {
+					shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
+					row.PerRequest = nil
+					row.PerSecond = map[string]float64{}
+					for res, mul := range shape.ResolutionMultipliers {
+						row.PerSecond[res] = *price.FixedCNY * mul
+					}
+					row.Note = "按生成与参考视频合计秒数计费"
+				}
+			} else {
+				row.Input = ptr(price.InputCNY)
+				row.Output = ptr(price.OutputCNY)
+				row.CacheRead = price.CacheReadCNY
+				row.CacheWrite = price.CacheWriteCNY
+				if tier := price.LongContextTier; tier != nil {
+					row.Note = fmt.Sprintf("输入超过 %d Tokens：输入 ×%g，输出 ×%g，缓存 ×%g", tier.ThresholdTokens, tier.InputRatio, tier.OutputRatio, tier.CacheRatio)
+				}
+			}
+			attachOfficialComparison(&row, officialPrices)
+			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+			rows = append(rows, row)
+			continue
+		}
+		group := service.EnterpriseUserGroup
+		if source, ok := ratio_setting.EnterpriseModelSourceGroup(p.ModelName); ok {
+			group = source
+		}
+		if row, ok := buildGroupPriceRow(p, group, officialPrices, true); ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string]model.OfficialModelPrice, includeEnterpriseNotes bool) (enterpriseModelPrice, bool) {
+	ptr := func(v float64) *float64 { return &v }
+	row := enterpriseModelPrice{ModelName: p.ModelName, Mode: "tokens"}
+
+	if spec, ok := ratio_setting.ResolveVideoModel(p.ModelName, group); ok {
+		if spec.Pricing.Mode == "tokens" {
+			row.Mode = "video_tokens"
+			for _, resolution := range spec.Resolutions {
+				rate := spec.Pricing.Rates[resolution]
+				row.VideoTokenRates = append(row.VideoTokenRates, ratio_setting.VideoTokenRate{
+					Resolution: resolution,
+					OutputCNY:  rate.Output,
+					InputCNY:   rate.Input,
+				})
+			}
+		} else {
+			row.Mode = "per_request"
+			row.ReferenceImageCNY = ptr(spec.Pricing.ReferenceImage)
+			row.FreeReferenceImages = spec.Pricing.FreeReferenceImages
+			row.ReferenceInvoice = spec.Pricing.FalReference
+			if includeEnterpriseNotes && spec.Pricing.FalReference != nil {
+				row.Note = "参考生成按上游实际美元账单换算人民币并加价 50%；提交时冻结预留金额，出账后按实际费用结算"
+			}
+			row.PerSecond = map[string]float64{}
+			row.VideoInputPerSecond = map[string]float64{}
+			for resolution, rate := range spec.Pricing.Rates {
+				row.PerSecond[resolution] = rate.Output
+				row.VideoInputPerSecond[resolution] = rate.Input
+			}
+			if includeEnterpriseNotes && spec.Pricing.Mode == "combined_seconds" {
+				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
+			}
+		}
+		attachOfficialComparison(&row, officialPrices)
+		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+		return row, true
+	}
+
+	if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
+		if ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
+			if price, ok := ratio_setting.GetWorkBuddyCNYPricebookCopy()[p.ModelName]; ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
+				row.Mode = "per_request"
+				row.InvoiceBilling = &enterpriseInvoiceBilling{MediaType: spec.MediaType, ReservationCNY: price.FixedCNY}
+				row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+				return row, true
+			}
+		}
+		return enterpriseModelPrice{}, false
+	}
+
+	multiplier := ratio_setting.GetGroupRatio(group)
+	if rates := p.GroupVideoTokenPrices[group]; len(rates) > 0 {
+		row.Mode = "video_tokens"
+		row.VideoTokenRates = rates
+	} else if video, ok := p.GroupVideoSecondPrices[group]; ok {
+		row.Mode = "per_request"
+		row.PerSecond = map[string]float64{"720p": video.Output720p, "1080p": video.Output1080p}
+		row.VideoInputPerSecond = map[string]float64{"720p": video.Input720p, "1080p": video.Input1080p}
+	} else if ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
+		if table := ratio_setting.ImagePrices(p.ModelName, ratio_setting.WorkBuddyCNYPricebookID); table != nil {
+			row.ImagePriceTable = table
+		}
+		price, ok := ratio_setting.GetWorkBuddyCNYPricebookCopy()[constant.ImageDefaultPriceKey(p.ModelName)]
+		if !ok {
+			if row.ImagePriceTable != nil {
+				row.Mode = "per_request"
+				row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+				return row, true
+			}
+			return enterpriseModelPrice{}, false
+		}
+		if price.FixedCNY != nil {
+			row.Mode = "per_request"
+			row.PerRequest = price.FixedCNY
+			if table := row.ImagePriceTable; table != nil {
+				quality := table.DefaultQuality
+				if quality == "auto" {
+					quality = table.AutoQuality
+				}
+				if amount, exists := table.Output[quality][table.DefaultSize]; exists {
+					row.PerRequest = ptr(amount)
+				}
+			}
+			if p.ModelName == ratio_setting.Wan3VideoModel {
+				shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
+				row.PerRequest = nil
+				row.PerSecond = map[string]float64{}
+				for res, mul := range shape.ResolutionMultipliers {
+					row.PerSecond[res] = *price.FixedCNY * mul
+				}
+				if includeEnterpriseNotes {
+					row.Note = "按生成与参考视频合计秒数计费"
+				}
+			}
+		} else {
+			row.Input = ptr(price.InputCNY)
+			row.Output = ptr(price.OutputCNY)
+			row.CacheRead = price.CacheReadCNY
+			row.CacheWrite = price.CacheWriteCNY
+		}
+	} else if len(p.VideoTokenPriceTiers) > 0 {
+		row.Mode = "video_tokens"
+		base := p.ModelRatio * 2 * multiplier
+		for _, tier := range p.VideoTokenPriceTiers {
+			row.VideoTokenRates = append(row.VideoTokenRates, ratio_setting.VideoTokenRate{Resolution: tier.Resolution, OutputCNY: base * tier.TextRatio, InputCNY: base * tier.VideoRatio})
+		}
+	} else if p.QuotaType == 1 {
+		row.Mode = "per_request"
+		perReq := p.ModelPrice * multiplier
+		row.PerRequest = ptr(perReq)
+		if p.ModelName == ratio_setting.Wan3VideoModel {
+			shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
+			row.PerRequest = nil
+			row.PerSecond = map[string]float64{}
+			for res, mul := range shape.ResolutionMultipliers {
+				row.PerSecond[res] = perReq * mul
+			}
+			if includeEnterpriseNotes {
+				row.Note = "按生成与参考视频合计秒数计费"
+			}
+		}
+	} else if p.ModelRatio > 0 || includeEnterpriseNotes {
+		base := p.ModelRatio * 2 * multiplier
+		row.Input = ptr(base)
+		row.Output = ptr(base * p.CompletionRatio)
+		if p.CacheRatio != nil {
+			row.CacheRead = ptr(base * *p.CacheRatio)
+		}
+		if p.CreateCacheRatio != nil {
+			row.CacheWrite = ptr(base * *p.CreateCacheRatio)
+		}
+	} else {
+		return enterpriseModelPrice{}, false
+	}
+
+	if includeEnterpriseNotes && p.LongContextTier != nil {
+		row.Note = "基础价格；长上下文按分档计费"
+	}
+	attachOfficialComparison(&row, officialPrices)
+	row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+	return row, true
+}
+
+func mpsUpscalePerSecondCNY(modelID string) map[string]float64 {
+	out := map[string]float64{}
+	for _, tier := range []struct {
+		key       string
+		shortEdge int
+	}{
+		{"720p", 720},
+		{"1080p", 1080},
+		{"2k", 1440},
+		{"4k", 2160},
+	} {
+		if ratePerMin, err := ratio_setting.MPSUpscaleRate(modelID, tier.shortEdge, 30); err == nil && ratePerMin > 0 {
+			out[tier.key] = ratePerMin / 60.0
+		}
+	}
+	return out
+}
+
+func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
+	if row.InvoiceBilling != nil {
+		return "upscale"
+	}
+	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
+		return "video"
+	}
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "music") || strings.Contains(lower, "speech") || strings.Contains(lower, "asr") || strings.Contains(lower, "-tts") || strings.HasPrefix(lower, "seed-audio-") {
+		return "audio"
+	}
+	if common.IsImageGenerationModel(name) || strings.Contains(lower, "image") {
+		return "image"
+	}
+	if row.Mode == "per_request" {
+		return "image"
+	}
+	return "text"
+}
+
+func officialRatio(sell, official float64) *float64 {
+	if sell <= 0 || official <= 0 {
+		return nil
+	}
+	value := sell / official
+	return &value
+}
+
+func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[string]model.OfficialModelPrice) {
+	if row == nil {
+		return
+	}
+	if constant.SeedreamFamily(row.ModelName) != "" && row.PerRequest != nil {
+		if amount, source, ok := model.OfficialImagePriceCNY(row.ModelName); ok {
+			if ratio := officialRatio(*row.PerRequest, amount); ratio != nil {
+				row.OfficialPriceRatios = map[string]float64{"每张图像": *ratio}
+				row.OfficialSource = source
+			}
+		}
+		return
+	}
+	official, ok := model.OfficialPriceForModel(row.ModelName, officialPrices)
+	if !ok {
+		return
+	}
+
+	ratios := map[string]float64{}
+	if row.Input != nil {
+		if ratio := officialRatio(*row.Input, official.Input); ratio != nil {
+			ratios["输入"] = *ratio
+		}
+	}
+	if row.Output != nil {
+		if ratio := officialRatio(*row.Output, official.Output); ratio != nil {
+			ratios["输出"] = *ratio
+		}
+	}
+
+	officialByResolution := map[string]model.OfficialVideoTokenRate{}
+	for _, rate := range official.VideoTokenRates {
+		officialByResolution[rate.Resolution] = rate
+	}
+
+	seen := map[string]struct{}{}
+	appendVideoOfficial := func(resolution string, sellOutput, sellInput *float64, tokenPriced bool) {
+		if resolution == "" {
+			return
+		}
+		if _, exists := seen[resolution]; exists {
+			return
+		}
+		off, hasOfficial := officialByResolution[resolution]
+		fact := enterpriseVideoOfficial{Resolution: resolution}
+		if tokenPriced {
+			if sellOutput != nil {
+				fact.OutputPerSecondCNY = model.OfficialVideoSecondCNY(*sellOutput, resolution)
+				if hasOfficial {
+					fact.OutputRatio = officialRatio(*sellOutput, off.Output)
+				}
+			}
+			if sellInput != nil {
+				fact.InputPerSecondCNY = model.OfficialVideoSecondCNY(*sellInput, resolution)
+				if hasOfficial {
+					fact.InputRatio = officialRatio(*sellInput, off.Input)
+				}
+			}
+		} else {
+			if sellOutput != nil {
+				output := *sellOutput
+				fact.OutputPerSecondCNY = &output
+				if hasOfficial {
+					if officialSecond := model.OfficialVideoSecondCNY(off.Output, resolution); officialSecond != nil {
+						fact.OutputRatio = officialRatio(*sellOutput, *officialSecond)
+					}
+				}
+			}
+			if sellInput != nil {
+				input := *sellInput
+				fact.InputPerSecondCNY = &input
+				if hasOfficial {
+					if officialSecond := model.OfficialVideoSecondCNY(off.Input, resolution); officialSecond != nil {
+						fact.InputRatio = officialRatio(*sellInput, *officialSecond)
+					}
+				}
+			}
+		}
+		if fact.OutputRatio == nil && fact.InputRatio == nil && fact.OutputPerSecondCNY == nil && fact.InputPerSecondCNY == nil {
+			return
+		}
+		seen[resolution] = struct{}{}
+		row.VideoOfficial = append(row.VideoOfficial, fact)
+	}
+
+	for _, rate := range row.VideoTokenRates {
+		output, input := rate.OutputCNY, rate.InputCNY
+		appendVideoOfficial(rate.Resolution, &output, &input, true)
+	}
+	perSecondResolutions := make([]string, 0, len(row.PerSecond))
+	for resolution := range row.PerSecond {
+		perSecondResolutions = append(perSecondResolutions, resolution)
+	}
+	sort.Strings(perSecondResolutions)
+	for _, resolution := range perSecondResolutions {
+		output := row.PerSecond[resolution]
+		var inputPtr *float64
+		if row.VideoInputPerSecond != nil {
+			if input, ok := row.VideoInputPerSecond[resolution]; ok {
+				value := input
+				inputPtr = &value
+			}
+		}
+		appendVideoOfficial(resolution, &output, inputPtr, false)
+	}
+
+	if len(ratios) > 0 {
+		row.OfficialPriceRatios = ratios
+	}
+	if official.Source != "" && (len(ratios) > 0 || len(row.VideoOfficial) > 0) {
+		row.OfficialSource = official.Source
+	}
+}

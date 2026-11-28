@@ -1,0 +1,307 @@
+{
+  "format_version": 1,
+  "skill": "novel-to-manju-agent",
+  "generated_on": "2026-10-31",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "bytes": 12602,
+      "sha256": "476f5d239aa0c191e2d531856c1df5f45cfda0de1574c1527d8e7380adb0d2f7"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "bytes": 2705,
+      "sha256": "314c11c90eeb13d20e8e4eba32113a0cbca0ea0c7c2e85e6408a4fc83cb5bf85"
+    },
+    {
+      "path": "agents/adaptation-writer.md",
+      "bytes": 2421,
+      "sha256": "d36349739424e9d61d813590a805a17a956a3404ad10aef3879f6c370811b3e0"
+    },
+    {
+      "path": "agents/asset-supervisor.md",
+      "bytes": 995,
+      "sha256": "63d8d30ab92c4f3d015eb83e6647671a902e054e27cd70bbd211188f2f686a8c"
+    },
+    {
+      "path": "agents/director.md",
+      "bytes": 1436,
+      "sha256": "58c853b5121197aabb2ed0b86c81e313a3491360bf463accc2da90f57cbbae56"
+    },
+    {
+      "path": "agents/openai.yaml",
+      "bytes": 493,
+      "sha256": "13e4860869a5bf8c8a2576d8f25cb16d5b38b63e091db31d453f33e76cf11ef5"
+    },
+    {
+      "path": "agents/quality-reviewer.md",
+      "bytes": 2856,
+      "sha256": "9c025c038dde9f7cd729f76cc13156df5d372a38d895b5ad66c64e4f33a4f60f"
+    },
+    {
+      "path": "agents/source-analyst.md",
+      "bytes": 2095,
+      "sha256": "d2f04c356fd02100adc79553fb61f59b92c383aa0cfaa2d4cecf98de50ea8a74"
+    },
+    {
+      "path": "agents/storyboard-director.md",
+      "bytes": 2223,
+      "sha256": "cbeaec3afa03c4bf54e963526269a4359557ea642e5f15bf3e600d60619d5dab"
+    },
+    {
+      "path": "assets/complete-example/delivery.json",
+      "bytes": 250165,
+      "sha256": "4a6651c50101f7e919a41c5107b0b99aa8307a483c418b024c88499439b234ed"
+    },
+    {
+      "path": "assets/complete-example/validation-media.json",
+      "bytes": 6699,
+      "sha256": "e55c080d0228d3db4d65c3616770296c3e9d943c062e6c826a3c0c20f9c46be2"
+    },
+    {
+      "path": "assets/complete-example/validation-plan.json",
+      "bytes": 161,
+      "sha256": "ae2ab18192df06b2249d1342fd1e08693da4a1a56800e5dc653aec342e55d300"
+    },
+    {
+      "path": "assets/complete-example/validation-record.json",
+      "bytes": 247,
+      "sha256": "28e8adbb87daa60e874d58551cee856214549b1829aa429538498fbbbf2ca1b2"
+    },
+    {
+      "path": "assets/complete-example/work/QA-001修复记录.json",
+      "bytes": 761,
+      "sha256": "70004270046d00d7da26aa99ca8d3bba3ad8e65c1b051499a6ea16218a17150f"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/exit-codes.json",
+      "bytes": 50,
+      "sha256": "3b78728c7b6d404a31f89f0c7d31fbae495c450b8202957a221a6f6127e67661"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/media-initial.json",
+      "bytes": 6802,
+      "sha256": "2f68a8cb9de04267c5a6b1572d01d7940d13071028b9910778b655c4a23643fa"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/plan-initial.json",
+      "bytes": 267,
+      "sha256": "94630728160bf87a72c9026e4e53b9f5e1b6efa6dd46a94f10315a983fbea3af"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/review.json",
+      "bytes": 2188,
+      "sha256": "9227297ea856289214496201c177cb1854486ed1730e1c7c8d2729ad5f3251f8"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/text-audit.json",
+      "bytes": 15019,
+      "sha256": "211b19e6fa28815df30206455baf00189da23552ffad69010d0cf5795b659211"
+    },
+    {
+      "path": "assets/complete-example/work/agents/quality-review/v1/审查报告.md",
+      "bytes": 10401,
+      "sha256": "7ecbd4f5bbfcf89e7c0835508f394f3ea8ba14a757fca2d8f1f2fbc730c5038b"
+    },
+    {
+      "path": "assets/complete-example/work/agents/source-analysis/v1/source-analysis.json",
+      "bytes": 37946,
+      "sha256": "99e3b563daed8710129423a9777bf54bd2dabe03ddf082cfabd1eaf5a6ea7214"
+    },
+    {
+      "path": "assets/complete-example/work/agents/source-analysis/v1/原著覆盖与事件台账.md",
+      "bytes": 16288,
+      "sha256": "12ceef1b3fdf63556210d3ac63b30afb7de2d1af2c9750b07057cf27b37495ba"
+    },
+    {
+      "path": "assets/complete-example/分镜.md",
+      "bytes": 93175,
+      "sha256": "37f3cab969e14c0bc07168b104b75d63534faf495cee6cd8724e9b488b70e69e"
+    },
+    {
+      "path": "assets/complete-example/分集大纲.md",
+      "bytes": 1594,
+      "sha256": "fd4219e39e741de22d01106e85843f3238e49732bcc3dde35ce3f4aad4e77204"
+    },
+    {
+      "path": "assets/complete-example/前向验证报告.md",
+      "bytes": 3495,
+      "sha256": "d6c589a90b154b7881b15f9020d8419eb84fd16f456fef535478cfc0a5347f5e"
+    },
+    {
+      "path": "assets/complete-example/剧本.md",
+      "bytes": 5340,
+      "sha256": "4c2eae753248e2d7f028c25e527de8a8ff2fdfe22daf647cdd4a618f03c580ee"
+    },
+    {
+      "path": "assets/complete-example/原著覆盖与事件台账.md",
+      "bytes": 17055,
+      "sha256": "cff07ddd3ebb52518c4f675234eec2bf27b395e8c28e93312327e3b33d243b7a"
+    },
+    {
+      "path": "assets/complete-example/审查报告.md",
+      "bytes": 10401,
+      "sha256": "7ecbd4f5bbfcf89e7c0835508f394f3ea8ba14a757fca2d8f1f2fbc730c5038b"
+    },
+    {
+      "path": "assets/complete-example/技能输入指纹.json",
+      "bytes": 602,
+      "sha256": "4eff8862ab3ffe16857147a1f6132f4116146025dd50bf16beb0e651f9fa894c"
+    },
+    {
+      "path": "assets/complete-example/改编说明.md",
+      "bytes": 5059,
+      "sha256": "36ab6e106c4aed89bf7d3c4d57d3196c81704a86d072422774c294fe7de9fedc"
+    },
+    {
+      "path": "assets/complete-example/移植导出说明.md",
+      "bytes": 814,
+      "sha256": "b0ec65c5a0780192ecd986a6031d8f4739125873943f0609b9b1216b53a68e12"
+    },
+    {
+      "path": "assets/complete-example/资产提示词.md",
+      "bytes": 90408,
+      "sha256": "f9ec02e7a6019e229f39e5d0ec1176b661a3ca560dce16000cf9510ecfe4f7b4"
+    },
+    {
+      "path": "assets/complete-example/资产设定.md",
+      "bytes": 17590,
+      "sha256": "95e7f2ea4c9ae71e089d120b579cf179af8442eea882800aa2630a259c199053"
+    },
+    {
+      "path": "assets/complete-example/输入/原著.txt",
+      "bytes": 611,
+      "sha256": "9b595fc2f0924883878454f0c42eae4d36b20397ef2549dfe464ae28c8560715"
+    },
+    {
+      "path": "assets/example-project/delivery.json",
+      "bytes": 31469,
+      "sha256": "aee29e97d3fb8016636ac2c9d201657f7631b4af6c5b6dcffe76af21c5f79a25"
+    },
+    {
+      "path": "assets/example-project/原著.txt",
+      "bytes": 611,
+      "sha256": "9b595fc2f0924883878454f0c42eae4d36b20397ef2549dfe464ae28c8560715"
+    },
+    {
+      "path": "assets/example-project/审查报告.md",
+      "bytes": 412,
+      "sha256": "114f2fdca1c62eb223730aa61a4deab2239a49eebfe84693d804232ea34dc84f"
+    },
+    {
+      "path": "assets/project-brief.md",
+      "bytes": 1217,
+      "sha256": "b8d8aa40e0b346976b4d0e4dba3e5935e936dbef984f56ab600b7eb38d66db44"
+    },
+    {
+      "path": "licenses/drama-skills-MIT.txt",
+      "bytes": 1083,
+      "sha256": "f44fdc34b6c8a179f9f4c5e441b62ed6c5a9590137ecc0e301b923c1a65a4da5"
+    },
+    {
+      "path": "licenses/shuohao-Apache-2.0.txt",
+      "bytes": 11360,
+      "sha256": "c1d1a38c99c48ccad170890ade6066e2e240bb6ce59861d4eb7f672eddd2a4c6"
+    },
+    {
+      "path": "licenses/shuohao-NOTICE.txt",
+      "bytes": 715,
+      "sha256": "99cdfab086eb32c1c4e3ecac6cc12444cbbd0a136c4b25e650975a08fa77a234"
+    },
+    {
+      "path": "references/agent-workflow.md",
+      "bytes": 3114,
+      "sha256": "c7aac9067b5ae26496322ddd9c07bd4b086b83ba6dabbec0943741e06aa019be"
+    },
+    {
+      "path": "references/assets.md",
+      "bytes": 5797,
+      "sha256": "8d08c7a0ec6f163a4bbe1f7ffe4e3182fe5648ed5b6a6c9f752ebea05a8f2819"
+    },
+    {
+      "path": "references/data-contract.md",
+      "bytes": 5988,
+      "sha256": "daa2eed99fc3ffaf05c28b15b234c72ff7705ef035137f39d70a7941c0cdaaf8"
+    },
+    {
+      "path": "references/dialogue.md",
+      "bytes": 12164,
+      "sha256": "d984c0433405ff51047e3c927f846d13d8851e0436a988c37b25d5d221d42388"
+    },
+    {
+      "path": "references/narrative.md",
+      "bytes": 7521,
+      "sha256": "9082570c8d88c65c434af8625ccd655dc2517b24df2e06b4100e14068cc4f2a8"
+    },
+    {
+      "path": "references/portability.md",
+      "bytes": 4236,
+      "sha256": "f1a1db17c52146a9e37930ac6266c7bc9c49d1e51193d46ead512f55998d3b82"
+    },
+    {
+      "path": "references/requirements.md",
+      "bytes": 5282,
+      "sha256": "551134b82a32e7a8247df0c13b152de4eaa820ab2171b129fba6da4bc7592deb"
+    },
+    {
+      "path": "references/source-lock.json",
+      "bytes": 3090,
+      "sha256": "b1e9e730ec8077b1b1db7adf5d4dedd425704055e15ab249fb193918554aaf63"
+    },
+    {
+      "path": "references/sources.md",
+      "bytes": 4658,
+      "sha256": "03e2b67b1fdd65446c9fd8d144189b5aa65e10afa26e8ae9ed12132947dfbef7"
+    },
+    {
+      "path": "references/user-standard.txt",
+      "bytes": 14188,
+      "sha256": "08c2fcf2e6b88c331a473dbd84181cdf4788ed618f9297690a1a445c5512537a"
+    },
+    {
+      "path": "scripts/check_bundle.py",
+      "bytes": 2950,
+      "sha256": "6f4743db675c0a38bb265ddac77752bc9dfbda28cb34a096b2b16e914f776ba1"
+    },
+    {
+      "path": "scripts/check_dialogue.py",
+      "bytes": 9318,
+      "sha256": "4285d2d013577f1ed99b26472aec1bad4e84c4f1499767601b6380809d21cb1f"
+    },
+    {
+      "path": "scripts/selftest.py",
+      "bytes": 9189,
+      "sha256": "cd3bdb558c9efc49e22c1404198d5b16ac68caab1e54e135d4aa7998cb02c671"
+    },
+    {
+      "path": "scripts/validate_delivery.py",
+      "bytes": 18311,
+      "sha256": "f6e49dc160b74a68f581c73550dd39ed89e6e23bcc4a7db41f3e63fad6996075"
+    },
+    {
+      "path": "使用说明.md",
+      "bytes": 6655,
+      "sha256": "47ecd330d3e1469440422c282517201a596135ec97f7f52102fe8a5b8b0068f7"
+    },
+    {
+      "path": "验证/可移植检查.json",
+      "bytes": 848,
+      "sha256": "c513056d4bd053952dfbac92b34254b372678d8c634402dcade5a5dc8bf93f96"
+    },
+    {
+      "path": "验证/技能格式输出.txt",
+      "bytes": 16,
+      "sha256": "db349825903d66adffea3ecf1bd8e1803043e8a71cf1a051235dabc5371f5bb0"
+    },
+    {
+      "path": "验证/机械测试输出.txt",
+      "bytes": 2721,
+      "sha256": "80b81e016683a71dd6f95b2a750902f5833f3202b4650ef7615553f11c518dec"
+    },
+    {
+      "path": "验证报告.md",
+      "bytes": 5051,
+      "sha256": "0f8bd127f23eed4221de849dadb2eb68905a0bd23d6294745ef156b816396acf"
+    }
+  ]
+}

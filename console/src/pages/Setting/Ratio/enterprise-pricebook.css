@@ -1,0 +1,171 @@
+.enterprise-pricebook .epb-toolbar {
+  flex-wrap: wrap;
+}
+.epb-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.epb-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.epb-model {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 3fr);
+  gap: 24px;
+  padding: 22px;
+  align-items: start;
+}
+.epb-matrix-card {
+  display: flex;
+  flex-direction: column;
+}
+.epb-matrix-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 18px 22px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.epb-matrix-header:hover {
+  background: var(--semi-color-fill-0);
+}
+.epb-matrix-header:focus-visible {
+  outline: 2px solid var(--semi-color-primary);
+  outline-offset: -2px;
+}
+.epb-matrix-title {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.epb-matrix-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.epb-matrix-name-row strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.epb-matrix-summary {
+  font-size: 12px;
+  color: var(--gpb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.epb-matrix-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--semi-color-primary);
+}
+.epb-matrix-body {
+  padding: 0 22px 22px;
+}
+.epb-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 16px;
+}
+.epb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+.epb-field > span {
+  color: var(--semi-color-text-1);
+  overflow-wrap: anywhere;
+}
+.epb-field > small {
+  color: var(--gpb-muted);
+  font-size: 11px;
+}
+.epb-field .semi-input-number {
+  width: 100%;
+}
+.epb-empty {
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--gpb-muted);
+}
+@media (max-width: 700px) {
+  .enterprise-pricebook .gpb-header {
+    gap: 12px;
+  }
+  .epb-model {
+    grid-template-columns: 1fr;
+    gap: 16px;
+    padding: 16px;
+  }
+  .epb-matrix-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 16px;
+  }
+  .epb-matrix-body {
+    padding: 0 16px 16px;
+  }
+  .epb-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .epb-actions {
+    margin-left: 0;
+  }
+}
+
+.enterprise-pricebook .epb-actions {
+  flex-wrap: wrap;
+}
+.epb-notice {
+  color: var(--semi-color-primary);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 12px 0;
+}
+
+.epb-invalid-models {
+  overflow-wrap: anywhere;
+}
+.epb-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.epb-pill-blue {
+  background: var(--semi-color-info-light-default, rgba(0, 119, 250, 0.12));
+  color: var(--semi-color-info, #0077fa);
+}
+.epb-pill-amber {
+  background: var(--semi-color-warning-light-default, rgba(252, 136, 0, 0.14));
+  color: var(--semi-color-warning, #d97706);
+}
+.epb-pill-red {
+  background: var(--semi-color-danger-light-default, rgba(249, 57, 32, 0.12));
+  color: var(--semi-color-danger, #f93920);
+}

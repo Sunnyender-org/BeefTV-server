@@ -1,0 +1,658 @@
+{
+  "schema_version": 1,
+  "project": {
+    "title": "灯底的记号 原创结构演示",
+    "target_episode_seconds": 50,
+    "duration_tolerance_seconds": 0
+  },
+  "source_files": [
+    {
+      "id": "SRC-BOOK",
+      "path": "原著.txt",
+      "sha256": "9b595fc2f0924883878454f0c42eae4d36b20397ef2549dfe464ae28c8560715",
+      "chapter_ids": [
+        "CH-001"
+      ]
+    }
+  ],
+  "analyzed_chapters": [
+    "CH-001"
+  ],
+  "events": [
+    {
+      "id": "EVT-001",
+      "summary": "宁禾持灯要求开仓，陆伯因领药人未归拒绝。",
+      "required": true,
+      "depends_on": [],
+      "source_refs": [
+        {
+          "source_id": "SRC-BOOK",
+          "chapter_id": "CH-001",
+          "locator": "第一章正文第1段"
+        }
+      ],
+      "scene_ids": [
+        "SC-001"
+      ],
+      "shot_ids": [
+        "SH-001"
+      ]
+    },
+    {
+      "id": "EVT-002",
+      "summary": "许舟负伤返仓，外衣保护药箱；宁禾由质问转为关照。",
+      "required": true,
+      "depends_on": [
+        "EVT-001"
+      ],
+      "source_refs": [
+        {
+          "source_id": "SRC-BOOK",
+          "chapter_id": "CH-001",
+          "locator": "第一章正文第2段"
+        }
+      ],
+      "scene_ids": [
+        "SC-002"
+      ],
+      "shot_ids": [
+        "SH-002"
+      ]
+    },
+    {
+      "id": "EVT-003",
+      "summary": "许舟展示灯底记号，陆伯验证后开仓，宁禾先照顾许舟再请求带路。",
+      "required": true,
+      "depends_on": [
+        "EVT-002"
+      ],
+      "source_refs": [
+        {
+          "source_id": "SRC-BOOK",
+          "chapter_id": "CH-001",
+          "locator": "第一章正文第3段"
+        }
+      ],
+      "scene_ids": [
+        "SC-003"
+      ],
+      "shot_ids": [
+        "SH-003"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "CHAR-NING",
+      "kind": "character",
+      "name": "宁禾",
+      "definition": "二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。",
+      "anchors": [
+        "黑发盘髻",
+        "靛蓝交领短衣"
+      ],
+      "variants": [
+        {
+          "id": "LOOK-NING",
+          "description": "本章实际使用状态：二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。",
+          "required_views": [
+            "front",
+            "side",
+            "back",
+            "face"
+          ],
+          "prompts": {
+            "front": "宁禾独立完整参考，视图 front。二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 识别锚点：黑发盘髻、靛蓝交领短衣。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "side": "宁禾独立完整参考，视图 side。二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 识别锚点：黑发盘髻、靛蓝交领短衣。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "宁禾独立完整参考，视图 back。二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 识别锚点：黑发盘髻、靛蓝交领短衣。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "face": "宁禾独立完整参考，视图 face。二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 识别锚点：黑发盘髻、靛蓝交领短衣。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "CHAR-LU",
+      "kind": "character",
+      "name": "陆伯",
+      "definition": "六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。",
+      "anchors": [
+        "灰白短须",
+        "棕色短褂"
+      ],
+      "variants": [
+        {
+          "id": "LOOK-LU",
+          "description": "本章实际使用状态：六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。",
+          "required_views": [
+            "front",
+            "side",
+            "back",
+            "face"
+          ],
+          "prompts": {
+            "front": "陆伯独立完整参考，视图 front。六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 识别锚点：灰白短须、棕色短褂。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "side": "陆伯独立完整参考，视图 side。六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 识别锚点：灰白短须、棕色短褂。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "陆伯独立完整参考，视图 back。六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 识别锚点：灰白短须、棕色短褂。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "face": "陆伯独立完整参考，视图 face。六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 识别锚点：灰白短须、棕色短褂。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "CHAR-XU",
+      "kind": "character",
+      "name": "许舟",
+      "definition": "三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。",
+      "anchors": [
+        "米色内衫",
+        "右踝肿胀"
+      ],
+      "variants": [
+        {
+          "id": "LOOK-XU",
+          "description": "本章实际使用状态：三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。",
+          "required_views": [
+            "front",
+            "side",
+            "back",
+            "ankle"
+          ],
+          "prompts": {
+            "front": "许舟独立完整参考，视图 front。三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 识别锚点：米色内衫、右踝肿胀。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "side": "许舟独立完整参考，视图 side。三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 识别锚点：米色内衫、右踝肿胀。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "许舟独立完整参考，视图 back。三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 识别锚点：米色内衫、右踝肿胀。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "ankle": "许舟独立完整参考，视图 ankle。三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 识别锚点：米色内衫、右踝肿胀。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "LOC-WARE",
+      "kind": "scene",
+      "name": "仓房门内桌边",
+      "definition": "长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。",
+      "anchors": [
+        "南侧双扇仓门",
+        "西墙木药架"
+      ],
+      "variants": [
+        {
+          "id": "DAY",
+          "description": "本章实际使用状态：长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。",
+          "required_views": [
+            "overview",
+            "reverse",
+            "floorplan"
+          ],
+          "prompts": {
+            "overview": "仓房门内桌边独立完整参考，视图 overview。长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 识别锚点：南侧双扇仓门、西墙木药架。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "reverse": "仓房门内桌边独立完整参考，视图 reverse。长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 识别锚点：南侧双扇仓门、西墙木药架。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "floorplan": "仓房门内桌边独立完整参考，视图 floorplan。长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 识别锚点：南侧双扇仓门、西墙木药架。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "PROP-LAMP",
+      "kind": "prop",
+      "name": "裂口铜灯",
+      "definition": "掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。",
+      "anchors": [
+        "右缘缺口",
+        "底面缺角三瓣印记"
+      ],
+      "variants": [
+        {
+          "id": "LAMP-INTACT",
+          "description": "本章实际使用状态：掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。",
+          "required_views": [
+            "front",
+            "back",
+            "bottom"
+          ],
+          "prompts": {
+            "front": "裂口铜灯独立完整参考，视图 front。掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。 识别锚点：右缘缺口、底面缺角三瓣印记。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "裂口铜灯独立完整参考，视图 back。掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。 识别锚点：右缘缺口、底面缺角三瓣印记。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "bottom": "裂口铜灯独立完整参考，视图 bottom。掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。 识别锚点：右缘缺口、底面缺角三瓣印记。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "PROP-REGISTER",
+      "kind": "prop",
+      "name": "领药名册",
+      "definition": "灰色纸封面线装名册，内页按行记载领药记录，当前页以红线标出未归的一行；纸张黄白，黑墨字迹清楚。",
+      "anchors": [
+        "灰纸封面",
+        "未归行红线"
+      ],
+      "variants": [
+        {
+          "id": "REGISTER-OPEN",
+          "description": "本章实际使用状态：灰色纸封面线装名册，内页按行记载领药记录，当前页以红线标出未归的一行；纸张黄白，黑墨字迹清楚。",
+          "required_views": [
+            "open",
+            "cover"
+          ],
+          "prompts": {
+            "open": "领药名册独立完整参考，视图 open。灰色纸封面线装名册，内页按行记载领药记录，当前页以红线标出未归的一行；纸张黄白，黑墨字迹清楚。 识别锚点：灰纸封面、未归行红线。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "cover": "领药名册独立完整参考，视图 cover。灰色纸封面线装名册，内页按行记载领药记录，当前页以红线标出未归的一行；纸张黄白，黑墨字迹清楚。 识别锚点：灰纸封面、未归行红线。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "PROP-KEY",
+      "kind": "prop",
+      "name": "仓门钥匙",
+      "definition": "手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。",
+      "anchors": [
+        "椭圆柄",
+        "两齿钥匙头"
+      ],
+      "variants": [
+        {
+          "id": "KEY-WHOLE",
+          "description": "本章实际使用状态：手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。",
+          "required_views": [
+            "front",
+            "back"
+          ],
+          "prompts": {
+            "front": "仓门钥匙独立完整参考，视图 front。手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。 识别锚点：椭圆柄、两齿钥匙头。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "仓门钥匙独立完整参考，视图 back。手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。 识别锚点：椭圆柄、两齿钥匙头。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    },
+    {
+      "id": "PROP-BOX",
+      "kind": "prop",
+      "name": "药箱",
+      "definition": "膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。",
+      "anchors": [
+        "双侧绳把",
+        "褐色外衣扎紧箱体"
+      ],
+      "variants": [
+        {
+          "id": "BOX-WRAPPED",
+          "description": "本章实际使用状态：膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。",
+          "required_views": [
+            "front",
+            "back",
+            "side"
+          ],
+          "prompts": {
+            "front": "药箱独立完整参考，视图 front。膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。 识别锚点：双侧绳把、褐色外衣扎紧箱体。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "back": "药箱独立完整参考，视图 back。膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。 识别锚点：双侧绳把、褐色外衣扎紧箱体。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。",
+            "side": "药箱独立完整参考，视图 side。膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。 识别锚点：双侧绳把、褐色外衣扎紧箱体。保持比例、材质和颜色，主体全部入图，边缘留白，结构清楚，细节可辨，无模糊、无遮挡、无裁切；场景按空间方位构图，其他独立物件纯净背景。"
+          },
+          "media": []
+        }
+      ]
+    }
+  ],
+  "occurrences": [
+    {
+      "id": "OCC-001-001",
+      "scene_id": "SC-001",
+      "asset_id": "CHAR-NING",
+      "variant_id": "LOOK-NING"
+    },
+    {
+      "id": "OCC-001-002",
+      "scene_id": "SC-001",
+      "asset_id": "CHAR-LU",
+      "variant_id": "LOOK-LU"
+    },
+    {
+      "id": "OCC-001-003",
+      "scene_id": "SC-001",
+      "asset_id": "LOC-WARE",
+      "variant_id": "DAY"
+    },
+    {
+      "id": "OCC-001-004",
+      "scene_id": "SC-001",
+      "asset_id": "PROP-LAMP",
+      "variant_id": "LAMP-INTACT"
+    },
+    {
+      "id": "OCC-001-005",
+      "scene_id": "SC-001",
+      "asset_id": "PROP-REGISTER",
+      "variant_id": "REGISTER-OPEN"
+    },
+    {
+      "id": "OCC-001-006",
+      "scene_id": "SC-001",
+      "asset_id": "PROP-KEY",
+      "variant_id": "KEY-WHOLE"
+    },
+    {
+      "id": "OCC-002-001",
+      "scene_id": "SC-002",
+      "asset_id": "CHAR-NING",
+      "variant_id": "LOOK-NING"
+    },
+    {
+      "id": "OCC-002-002",
+      "scene_id": "SC-002",
+      "asset_id": "CHAR-XU",
+      "variant_id": "LOOK-XU"
+    },
+    {
+      "id": "OCC-002-003",
+      "scene_id": "SC-002",
+      "asset_id": "LOC-WARE",
+      "variant_id": "DAY"
+    },
+    {
+      "id": "OCC-002-004",
+      "scene_id": "SC-002",
+      "asset_id": "PROP-BOX",
+      "variant_id": "BOX-WRAPPED"
+    },
+    {
+      "id": "OCC-003-001",
+      "scene_id": "SC-003",
+      "asset_id": "CHAR-NING",
+      "variant_id": "LOOK-NING"
+    },
+    {
+      "id": "OCC-003-002",
+      "scene_id": "SC-003",
+      "asset_id": "CHAR-LU",
+      "variant_id": "LOOK-LU"
+    },
+    {
+      "id": "OCC-003-003",
+      "scene_id": "SC-003",
+      "asset_id": "CHAR-XU",
+      "variant_id": "LOOK-XU"
+    },
+    {
+      "id": "OCC-003-004",
+      "scene_id": "SC-003",
+      "asset_id": "LOC-WARE",
+      "variant_id": "DAY"
+    },
+    {
+      "id": "OCC-003-005",
+      "scene_id": "SC-003",
+      "asset_id": "PROP-LAMP",
+      "variant_id": "LAMP-INTACT"
+    },
+    {
+      "id": "OCC-003-006",
+      "scene_id": "SC-003",
+      "asset_id": "PROP-KEY",
+      "variant_id": "KEY-WHOLE"
+    },
+    {
+      "id": "OCC-003-007",
+      "scene_id": "SC-003",
+      "asset_id": "PROP-BOX",
+      "variant_id": "BOX-WRAPPED"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "EP-001"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "SC-001",
+      "episode_id": "EP-001",
+      "event_ids": [
+        "EVT-001"
+      ],
+      "asset_refs": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "CHAR-LU",
+          "variant_id": "LOOK-LU",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-LAMP",
+          "variant_id": "LAMP-INTACT",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-REGISTER",
+          "variant_id": "REGISTER-OPEN",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-KEY",
+          "variant_id": "KEY-WHOLE",
+          "visibility": "visible"
+        }
+      ],
+      "purpose": "建立开仓目标与阻力，灯和名册形成具体冲突。",
+      "start_state": "陆伯挡住宁禾，灯在宁禾手中。",
+      "end_state": "宁禾把灯放桌上，陆伯指名册拒绝。"
+    },
+    {
+      "id": "SC-002",
+      "episode_id": "EP-001",
+      "event_ids": [
+        "EVT-002"
+      ],
+      "asset_refs": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "CHAR-XU",
+          "variant_id": "LOOK-XU",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-BOX",
+          "variant_id": "BOX-WRAPPED",
+          "visibility": "visible"
+        }
+      ],
+      "purpose": "澄清送药支线并改变宁禾判断；伤脚和外衣裹箱给出可见依据。",
+      "start_state": "许舟到门口，宁禾准备质问。",
+      "end_state": "宁禾看见伤脚与被外衣保护的药箱，停住质问。"
+    },
+    {
+      "id": "SC-003",
+      "episode_id": "EP-001",
+      "event_ids": [
+        "EVT-003"
+      ],
+      "asset_refs": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "CHAR-LU",
+          "variant_id": "LOOK-LU",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "CHAR-XU",
+          "variant_id": "LOOK-XU",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-LAMP",
+          "variant_id": "LAMP-INTACT",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-KEY",
+          "variant_id": "KEY-WHOLE",
+          "visibility": "visible"
+        },
+        {
+          "asset_id": "PROP-BOX",
+          "variant_id": "BOX-WRAPPED",
+          "visibility": "visible"
+        }
+      ],
+      "purpose": "回收灯底伏笔，改变陆伯立场；宁禾扶人再还钥匙，人物转变落实为动作。",
+      "start_state": "许舟扶门，灯在桌面，陆伯仍握钥匙。",
+      "end_state": "许舟坐稳，陆伯持钥匙带路并打开仓门。"
+    }
+  ],
+  "shots": [
+    {
+      "id": "SH-001",
+      "scene_id": "SC-001",
+      "event_ids": [
+        "EVT-001"
+      ],
+      "duration_seconds": 12,
+      "visible_assets": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING"
+        },
+        {
+          "asset_id": "CHAR-LU",
+          "variant_id": "LOOK-LU"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY"
+        },
+        {
+          "asset_id": "PROP-LAMP",
+          "variant_id": "LAMP-INTACT"
+        },
+        {
+          "asset_id": "PROP-REGISTER",
+          "variant_id": "REGISTER-OPEN"
+        },
+        {
+          "asset_id": "PROP-KEY",
+          "variant_id": "KEY-WHOLE"
+        }
+      ],
+      "purpose": "建立开仓目标与阻力，灯和名册形成具体冲突。",
+      "start_state": "陆伯挡住宁禾，灯在宁禾手中。",
+      "end_state": "宁禾把灯放桌上，陆伯指名册拒绝。",
+      "frame_prompt": "仓房内日景，固定空间轴线，镜头起点：陆伯挡住宁禾，灯在宁禾手中。 出现资产完整依据：二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。 灰色纸封面线装名册，内页按行记载领药记录，当前页以红线标出未归的一行；纸张黄白，黑墨字迹清楚。 手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。 所需细节清晰，画面无多余人物，构图服务于当前人物行动。",
+      "motion_prompt": "从陆伯挡住宁禾，灯在宁禾手中。开始，依次呈现：宁禾持灯要求开仓，陆伯因领药人未归拒绝。 结束于宁禾把灯放桌上，陆伯指名册拒绝。 需要看的动作与灯底印记给足时间，运镜随人物行动选择，不重复解释。"
+    },
+    {
+      "id": "SH-002",
+      "scene_id": "SC-002",
+      "event_ids": [
+        "EVT-002"
+      ],
+      "duration_seconds": 14,
+      "visible_assets": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING"
+        },
+        {
+          "asset_id": "CHAR-XU",
+          "variant_id": "LOOK-XU"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY"
+        },
+        {
+          "asset_id": "PROP-BOX",
+          "variant_id": "BOX-WRAPPED"
+        }
+      ],
+      "purpose": "澄清送药支线并改变宁禾判断；伤脚和外衣裹箱给出可见依据。",
+      "start_state": "许舟到门口，宁禾准备质问。",
+      "end_state": "宁禾看见伤脚与被外衣保护的药箱，停住质问。",
+      "frame_prompt": "仓房内日景，固定空间轴线，镜头起点：许舟到门口，宁禾准备质问。 出现资产完整依据：二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。 所需细节清晰，画面无多余人物，构图服务于当前人物行动。",
+      "motion_prompt": "从许舟到门口，宁禾准备质问。开始，依次呈现：许舟负伤返仓，外衣保护药箱；宁禾由质问转为关照。 结束于宁禾看见伤脚与被外衣保护的药箱，停住质问。 需要看的动作与灯底印记给足时间，运镜随人物行动选择，不重复解释。"
+    },
+    {
+      "id": "SH-003",
+      "scene_id": "SC-003",
+      "event_ids": [
+        "EVT-003"
+      ],
+      "duration_seconds": 24,
+      "visible_assets": [
+        {
+          "asset_id": "CHAR-NING",
+          "variant_id": "LOOK-NING"
+        },
+        {
+          "asset_id": "CHAR-LU",
+          "variant_id": "LOOK-LU"
+        },
+        {
+          "asset_id": "CHAR-XU",
+          "variant_id": "LOOK-XU"
+        },
+        {
+          "asset_id": "LOC-WARE",
+          "variant_id": "DAY"
+        },
+        {
+          "asset_id": "PROP-LAMP",
+          "variant_id": "LAMP-INTACT"
+        },
+        {
+          "asset_id": "PROP-KEY",
+          "variant_id": "KEY-WHOLE"
+        },
+        {
+          "asset_id": "PROP-BOX",
+          "variant_id": "BOX-WRAPPED"
+        }
+      ],
+      "purpose": "回收灯底伏笔，改变陆伯立场；宁禾扶人再还钥匙，人物转变落实为动作。",
+      "start_state": "许舟扶门，灯在桌面，陆伯仍握钥匙。",
+      "end_state": "许舟坐稳，陆伯持钥匙带路并打开仓门。",
+      "frame_prompt": "仓房内日景，固定空间轴线，镜头起点：许舟扶门，灯在桌面，陆伯仍握钥匙。 出现资产完整依据：二十余岁的女子，黑发盘髻，靛蓝交领短衣、灰色长裙、黑布鞋，腰系素布带。 六十余岁的男子，灰白短发与短须，棕色短褂、深灰长裤、黑鞋，黄铜钥匙挂于右腰。 三十余岁的男子，黑色短发，米色内衫、黑裤、褐色布鞋，右踝肿胀，褐色外衣已脱下裹在药箱外。 长方形木仓房，南侧双扇仓门，门内向北两米处方木桌和两张木凳，西墙靠木药架；土灰地面，北侧高窗透入日光。 掌高黄铜油灯，圆底座、短立柱与浅碟灯盘，灯盘右缘缺口；底面压有缺一角的三瓣印记，暗铜色氧化纹理。 手掌长黄铜钥匙，椭圆柄、长直钥匙杆和两齿钥匙头，深铜色磨损边，系一条深褐细绳。 膝高矩形木药箱，深棕木纹，双侧绳把；褐色外衣完整裹住箱体中部并扎紧，盖与下沿可见。 所需细节清晰，画面无多余人物，构图服务于当前人物行动。",
+      "motion_prompt": "从许舟扶门，灯在桌面，陆伯仍握钥匙。开始，依次呈现：许舟展示灯底记号，陆伯验证后开仓，宁禾先照顾许舟再请求带路。 结束于许舟坐稳，陆伯持钥匙带路并打开仓门。 需要看的动作与灯底印记给足时间，运镜随人物行动选择，不重复解释。"
+    }
+  ],
+  "review": {
+    "mode": "self_review",
+    "content_status": "passed",
+    "visual_status": "provisional",
+    "report_path": "审查报告.md",
+    "findings": []
+  }
+}

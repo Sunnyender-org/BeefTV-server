@@ -1,0 +1,215 @@
+{
+  "ok": false,
+  "stage": "media",
+  "issues": [
+    {
+      "location": "assets.CHAR-001.variants.CHAR-001-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.CHAR-001.variants.CHAR-001-V01.media",
+      "message": "required view missing: side"
+    },
+    {
+      "location": "assets.CHAR-001.variants.CHAR-001-V01.media",
+      "message": "required view missing: back"
+    },
+    {
+      "location": "assets.CHAR-001.variants.CHAR-001-V01.media",
+      "message": "required view missing: face"
+    },
+    {
+      "location": "assets.CHAR-001.variants.CHAR-001-V01.media",
+      "message": "required view missing: hands_shoes"
+    },
+    {
+      "location": "assets.CHAR-002.variants.CHAR-002-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.CHAR-002.variants.CHAR-002-V01.media",
+      "message": "required view missing: side"
+    },
+    {
+      "location": "assets.CHAR-002.variants.CHAR-002-V01.media",
+      "message": "required view missing: back"
+    },
+    {
+      "location": "assets.CHAR-002.variants.CHAR-002-V01.media",
+      "message": "required view missing: face"
+    },
+    {
+      "location": "assets.CHAR-002.variants.CHAR-002-V01.media",
+      "message": "required view missing: hands_shoes"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: side"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: back"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: face"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: hands_shoes"
+    },
+    {
+      "location": "assets.CHAR-003.variants.CHAR-003-V01.media",
+      "message": "required view missing: ankle_detail"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V01.media",
+      "message": "required view missing: main"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V01.media",
+      "message": "required view missing: reverse"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V01.media",
+      "message": "required view missing: plan"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V01.media",
+      "message": "required view missing: door_structure"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V02.media",
+      "message": "required view missing: main"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V02.media",
+      "message": "required view missing: reverse"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V02.media",
+      "message": "required view missing: plan"
+    },
+    {
+      "location": "assets.SCN-001.variants.SCN-001-V02.media",
+      "message": "required view missing: door_structure"
+    },
+    {
+      "location": "assets.PROP-001.variants.PROP-001-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.PROP-001.variants.PROP-001-V01.media",
+      "message": "required view missing: back"
+    },
+    {
+      "location": "assets.PROP-001.variants.PROP-001-V01.media",
+      "message": "required view missing: bottom"
+    },
+    {
+      "location": "assets.PROP-001.variants.PROP-001-V01.media",
+      "message": "required view missing: mark_detail"
+    },
+    {
+      "location": "assets.PROP-001.variants.PROP-001-V01.media",
+      "message": "required view missing: bowl_top"
+    },
+    {
+      "location": "assets.PROP-002.variants.PROP-002-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.PROP-002.variants.PROP-002-V01.media",
+      "message": "required view missing: back_side"
+    },
+    {
+      "location": "assets.PROP-002.variants.PROP-002-V01.media",
+      "message": "required view missing: top_under"
+    },
+    {
+      "location": "assets.PROP-003.variants.PROP-003-V01.media",
+      "message": "required view missing: open_top"
+    },
+    {
+      "location": "assets.PROP-003.variants.PROP-003-V01.media",
+      "message": "required view missing: open_side"
+    },
+    {
+      "location": "assets.PROP-003.variants.PROP-003-V01.media",
+      "message": "required view missing: cover_structure"
+    },
+    {
+      "location": "assets.PROP-003.variants.PROP-003-V01.media",
+      "message": "required view missing: page_text_detail"
+    },
+    {
+      "location": "assets.PROP-004.variants.PROP-004-V01.media",
+      "message": "required view missing: bare_front"
+    },
+    {
+      "location": "assets.PROP-004.variants.PROP-004-V01.media",
+      "message": "required view missing: bare_back"
+    },
+    {
+      "location": "assets.PROP-004.variants.PROP-004-V01.media",
+      "message": "required view missing: wrapped_front"
+    },
+    {
+      "location": "assets.PROP-004.variants.PROP-004-V01.media",
+      "message": "required view missing: wrapped_back_bottom"
+    },
+    {
+      "location": "assets.PROP-005.variants.PROP-005-V01.media",
+      "message": "required view missing: flat_front"
+    },
+    {
+      "location": "assets.PROP-005.variants.PROP-005-V01.media",
+      "message": "required view missing: flat_back"
+    },
+    {
+      "location": "assets.PROP-005.variants.PROP-005-V01.media",
+      "message": "required view missing: wrap_structure"
+    },
+    {
+      "location": "assets.PROP-005.variants.PROP-005-V01.media",
+      "message": "required view missing: wrap_back"
+    },
+    {
+      "location": "assets.PROP-006.variants.PROP-006-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.PROP-006.variants.PROP-006-V01.media",
+      "message": "required view missing: back_side"
+    },
+    {
+      "location": "assets.PROP-006.variants.PROP-006-V01.media",
+      "message": "required view missing: lock_fit"
+    },
+    {
+      "location": "assets.PROP-007.variants.PROP-007-V01.media",
+      "message": "required view missing: front"
+    },
+    {
+      "location": "assets.PROP-007.variants.PROP-007-V01.media",
+      "message": "required view missing: back_side"
+    },
+    {
+      "location": "assets.PROP-007.variants.PROP-007-V01.media",
+      "message": "required view missing: top_bottom"
+    },
+    {
+      "location": "review.content_status",
+      "message": "content review is not passed"
+    },
+    {
+      "location": "review.visual_status",
+      "message": "visual review is not passed"
+    }
+  ],
+  "limit": "Structural checks only; source fidelity, completeness and image quality require actual review."
+}

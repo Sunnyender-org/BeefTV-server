@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run license and repository compliance check
+        run: ./scripts/check-compliance.sh
+
+  console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+      - name: Install console dependencies
+        working-directory: console
+        run: bun install --frozen-lockfile
+      - name: Test and build console
+        working-directory: console
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          bun test src
+          bun run build
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build and test Go server
+        working-directory: server
+        run: |
+          go build -o "$RUNNER_TEMP/beeftv-server" .
+          go build -o "$RUNNER_TEMP/reference-validator" ./cmd/reference-validator
+          go test . ./common ./pkg/imagefetch ./model ./router ./middleware ./relay/helper ./relay/common
+          go test ./relay -run 'TestDecodeReferenceImageConfig|TestValidateVideoReferenceImageDimensions'
+          go test ./service -run 'TestProtectedDownload|TestDownload|TestVideoContentProtectedDownloadAndProxyCannotBeBypassed|TestXAdsRegistration'
+          go test ./controller -run 'TestBeefTV|TestDesktopAuth|TestGetUserSession|TestOAuthLoginIntent|TestGetAllTokens|TestSearchTokens|TestGetToken|TestUpdateToken|TestAddAndUpdateToken|TestKeyUsage'

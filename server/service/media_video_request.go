@@ -1,0 +1,109 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
+)
+
+// Convert only transport. The existing selected video adapter owns model
+// capabilities, provider fields, pricing and the original durable submission.
+func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.RawMessage) (dto.MediaTaskRequest, []byte, string, error) {
+	fail := func(message string) (dto.MediaTaskRequest, []byte, string, error) {
+		return req, nil, "", errors.New(message)
+	}
+	switch req.Operation {
+	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase":
+	default:
+		return fail("unsupported video operation")
+	}
+	out := map[string]json.RawMessage{}
+	for key, value := range req.Options {
+		switch key {
+		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "damage_level", "enable_safety_checker", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		default:
+			return fail(fmt.Sprintf("unsupported video option %s", key))
+		}
+		out[key] = value
+	}
+	if raw, exists := input["references"]; exists && string(raw) != "null" {
+		var items []map[string]json.RawMessage
+		if common.Unmarshal(raw, &items) != nil {
+			return fail("invalid media references")
+		}
+		for _, item := range items {
+			for key := range item {
+				if key != "kind" && key != "role" && key != "url" {
+					return fail("unsupported media reference field")
+				}
+			}
+		}
+	}
+	if req.Operation == "subtitle_erase" || req.Operation == "watermark_erase" || req.Operation == "privacy_protect" || req.Operation == "smart_erase" {
+		if req.Input.Prompt != "" || len(req.Input.References) != 1 {
+			return fail(req.Operation + " requires one source video reference and no prompt")
+		}
+		ref := req.Input.References[0]
+		if ref.Kind != "video" || (ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectImageHTTPS(ref.URL) {
+			return fail(req.Operation + " requires a public HTTPS video source")
+		}
+		out["model"], _ = common.Marshal(req.Model)
+		out["operation"], _ = common.Marshal(req.Operation)
+		out["video_url"], _ = common.Marshal(ref.URL)
+		body, err := common.Marshal(out)
+		return req, body, "/v1/video-subtitle-erase/tasks", err
+	}
+	content := []map[string]any{}
+	frames := map[string]bool{}
+	for _, ref := range req.Input.References {
+		if !IsDirectImageHTTPS(ref.URL) {
+			return fail("video references require public HTTPS URLs")
+		}
+		role := ref.Role
+		switch ref.Kind {
+		case "image", "video", "audio":
+		default:
+			return fail("unsupported video reference kind")
+		}
+		if role == "reference" {
+			role = "reference_" + ref.Kind
+		}
+		if role != "reference_"+ref.Kind {
+			if ref.Kind != "image" || (role != "first_frame" && role != "last_frame" && role != "middle_frame") {
+				return fail("video reference kind and role disagree")
+			}
+			if frames[role] {
+				return fail("duplicate video frame role")
+			}
+			frames[role] = true
+		}
+		kind := ref.Kind + "_url"
+		content = append(content, map[string]any{"type": kind, "role": role, kind: map[string]string{"url": ref.URL}})
+	}
+	if (req.Operation == "text_to_video" || req.Operation == "draft_to_final") && len(content) != 0 {
+		return fail(req.Operation + " does not accept references")
+	}
+	if req.Operation != "text_to_video" && req.Operation != "draft_to_final" && len(content) == 0 {
+		return fail("selected video operation requires references")
+	}
+	if req.Operation == "draft_to_final" {
+		rawDraftID, exists := out["draft_task_id"]
+		var draftID string
+		if !exists || common.Unmarshal(rawDraftID, &draftID) != nil || draftID == "" {
+			return fail("draft_to_final requires options.draft_task_id")
+		}
+	}
+	out["model"], _ = common.Marshal(req.Model)
+	if req.Operation != "draft_to_final" || req.Input.Prompt != "" {
+		out["prompt"], _ = common.Marshal(req.Input.Prompt)
+	}
+	out["operation"], _ = common.Marshal(req.Operation)
+	if len(content) > 0 {
+		out["content"], _ = common.Marshal(content)
+	}
+	body, err := common.Marshal(out)
+	return req, body, "/v1/videos", err
+}

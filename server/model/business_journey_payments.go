@@ -1,0 +1,94 @@
+package model
+
+import (
+	"github.com/QuantumNous/new-api/common"
+	"sort"
+)
+
+type journeyPayment struct {
+	order                          string
+	at                             int64
+	usd, cny, refundUSD, refundCNY float64
+}
+
+// TopUp is the order projection, PaymentTransaction supplies authoritative market,
+// currency and refund facts where present. Never count both as separate payments.
+func loadJourneyPayments(ids []int, market string, now int64) (map[int][]journeyPayment, error) {
+	out := map[int][]journeyPayment{}
+	seen := map[int]bool{}
+	unique := []int{}
+	for _, id := range ids {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	for start := 0; start < len(unique); start += 500 {
+		batch := unique[start:min(start+500, len(unique))]
+		var tops []TopUp
+		if err := DB.Where("user_id IN ? AND status = ?", batch, common.TopUpStatusSuccess).Find(&tops).Error; err != nil {
+			return nil, err
+		}
+		var transactions []PaymentTransaction
+		if err := DB.Where("user_id IN ?", batch).Find(&transactions).Error; err != nil {
+			return nil, err
+		}
+		txByTop := map[int]PaymentTransaction{}
+		for _, tx := range transactions {
+			txByTop[tx.TopUpID] = tx
+		}
+		for _, top := range tops {
+			m := top.WalletMarket()
+			p := journeyPayment{at: top.CompleteTime, order: top.TradeNo}
+			if tx, ok := txByTop[top.Id]; ok {
+				if tx.UserID != top.UserId {
+					continue
+				}
+				m = tx.Market
+				if tx.Status != PaymentStatusPaid && tx.Status != PaymentStatusRefunded && tx.Status != PaymentStatusPartiallyRefunded {
+					continue
+				}
+				p.at = tx.PaidAt
+				switch tx.PaymentCurrency {
+				case "USD":
+					p.usd = float64(tx.PaymentAmountMinor) / 100
+				case "CNY":
+					p.cny = float64(tx.PaymentAmountMinor) / 100
+				}
+				switch tx.RefundCurrency {
+				case "USD":
+					p.refundUSD = float64(tx.RefundAmountMinor) / 100
+				case "CNY":
+					p.refundCNY = float64(tx.RefundAmountMinor) / 100
+				}
+			} else {
+				p.cny, p.usd = splitTopUpAnalyticsAmount(top.PaymentMethod, top.Money)
+			}
+			if market != BusinessMarketConsolidated && m != market {
+				continue
+			}
+			// Missing completion time cannot establish when conversion happened.
+			if p.at <= 0 || p.at > now {
+				continue
+			}
+			out[top.UserId] = append(out[top.UserId], p)
+		}
+		// Legacy subscription orders do not carry a trustworthy market. Retain their
+		// monetary facts only in the explicitly consolidated view rather than infer
+		// market from today's user group or from provider currency.
+		if market == BusinessMarketConsolidated {
+			var subs []SubscriptionOrder
+			if err := DB.Where("user_id IN ? AND status = ? AND complete_time > 0 AND complete_time <= ?", batch, common.TopUpStatusSuccess, now).Find(&subs).Error; err != nil {
+				return nil, err
+			}
+			for _, s := range subs {
+				cny, usd := splitSubscriptionAnalyticsAmount(s.PaymentMethod, s.Money)
+				out[s.UserId] = append(out[s.UserId], journeyPayment{at: s.CompleteTime, usd: usd, cny: cny})
+			}
+		}
+	}
+	for id := range out {
+		sort.Slice(out[id], func(i, j int) bool { return out[id][i].at < out[id][j].at })
+	}
+	return out, nil
+}

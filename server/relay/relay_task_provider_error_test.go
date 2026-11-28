@@ -1,0 +1,109 @@
+package relay
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type seedanceRejectBilling struct{}
+
+func (*seedanceRejectBilling) Settle(int) error         { return nil }
+func (*seedanceRejectBilling) Refund(*gin.Context)      {}
+func (*seedanceRejectBilling) NeedsRefund() bool        { return false }
+func (*seedanceRejectBilling) IsSettled() bool          { return false }
+func (*seedanceRejectBilling) GetPreConsumedQuota() int { return 0 }
+
+// A provider constraint the gateway cannot measure locally (remote reference
+// media) must reach the client as one actionable sentence, not as the provider's
+// raw JSON envelope.
+func TestSeedanceProviderConstraintReachesTheClientAsOneSentence(t *testing.T) {
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID = "seedance-2.0-mini"
+	spec.Label = "Seedance 2.0 Mini"
+	spec.Resolutions = []string{"480p", "720p"}
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
+		"480p": {23.7349, 14.24094}, "720p": {23.7349, 14.24094},
+	}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	service.InitHttpClient()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"InvalidParameter","message":"The parameter content specified in the request is not valid: the parameter video total duration (seconds) specified in the request must be less than or equal to 15","type":"BadRequest"}}`))
+	}))
+	defer upstream.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(
+		`{"model":"seedance-2.0-mini","prompt":"keep the motion","duration":4,"resolution":"480p","content":[{"type":"video_url","video_url":{"url":"asset://provider_owned_clip"},"role":"reference_video"}]}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "seedance")
+	ch := &model.Channel{Id: 343, Type: constant.ChannelTypeDoubaoVideo, Key: "synthetic-key", BaseURL: &upstream.URL, Models: spec.ID, Group: "seedance", Status: 1}
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, ch, spec.ID))
+	info := &relaycommon.RelayInfo{UsingGroup: "seedance", OriginModelName: spec.ID, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, Billing: &seedanceRejectBilling{}}
+
+	_, taskErr := RelayTaskSubmit(c, info)
+	require.NotNil(t, taskErr)
+	require.Equal(t, "video_provider_constraint", taskErr.Code)
+	// The localized sentence is for the caller; the provider's own body must stay
+	// on the context so the operator-visible task record keeps the original.
+	require.Contains(t, c.GetString(service.VideoProviderDiagnosticKey), "video total duration")
+	require.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+	require.Equal(t, "The reference assets are too long in total: reference video and audio must stay within 15 seconds combined. Shorten or remove some assets and try again", taskErr.Message)
+	require.NotContains(t, taskErr.Message, "InvalidParameter")
+}
+
+// An unrecognised rejection stays verbatim, so a provider reason the gateway does
+// not model is never replaced by an invented one.
+func TestSeedanceUnrecognizedProviderRejectionStaysVerbatim(t *testing.T) {
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID = "seedance-2.0-mini"
+	spec.Label = "Seedance 2.0 Mini"
+	spec.Resolutions = []string{"480p"}
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {23.7349, 14.24094}}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	service.InitHttpClient()
+	body := `{"error":{"code":"ContentPolicyViolation","message":"the request was flagged by the provider"}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(
+		`{"model":"seedance-2.0-mini","prompt":"x","duration":4,"resolution":"480p"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "seedance")
+	ch := &model.Channel{Id: 343, Type: constant.ChannelTypeDoubaoVideo, Key: "synthetic-key", BaseURL: &upstream.URL, Models: spec.ID, Group: "seedance", Status: 1}
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, ch, spec.ID))
+	info := &relaycommon.RelayInfo{UsingGroup: "seedance", OriginModelName: spec.ID, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, Billing: &seedanceRejectBilling{}}
+
+	_, taskErr := RelayTaskSubmit(c, info)
+	require.NotNil(t, taskErr)
+	require.Equal(t, "fail_to_fetch_task", taskErr.Code)
+	require.Equal(t, body, taskErr.Message)
+}

@@ -1,0 +1,309 @@
+package service
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/require"
+)
+
+func configureCOSControlTest(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	ring, err := NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring, imageDelivery.deliveryBaseURL = ring, server.URL
+	t.Cleanup(func() { imageDelivery = previous })
+}
+
+func TestCOSControlVerifiesIndependentObjectAndReusesCompletedUpload(t *testing.T) {
+	store := primaryCOSFixture(t)
+	fake := store.api.(*fakeS3)
+	key := common.COSPrimaryVideoPrefix + strings.Repeat("a", 32)
+	calls := 0
+	configureCOSControlTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		require.Equal(t, "/internal/cos-video-transfer", r.URL.Path)
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Less(t, len(body), 4096)
+		mac := hmac.New(sha256.New, []byte(strings.Repeat("K", 32)))
+		mac.Write([]byte("cos-video-transfer-v1\n"))
+		mac.Write(body)
+		require.Equal(t, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), r.Header.Get("X-Transfer-Signature"))
+		var job struct {
+			SourceURL string `json:"source_url"`
+			TargetURL string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		require.Equal(t, "https://source.example/video.mp4", job.SourceURL)
+		u, err := url.Parse(job.TargetURL)
+		require.NoError(t, err)
+		require.Equal(t, "/"+key, u.Path)
+		require.Equal(t, "900", u.Query().Get("X-Amz-Expires"))
+		require.Contains(t, u.Query().Get("X-Amz-SignedHeaders"), "x-cos-forbid-overwrite")
+		if calls > 1 {
+			fake.mu.Lock()
+			fake.objects[key] = memoryStoredObject{Body: []byte("original-video"), ContentType: "video/mp4"}
+			fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+			fake.mu.Unlock()
+		}
+		_, _ = io.WriteString(w, `{"size":14}`)
+	})
+	job := &model.VideoDelivery{ObjectKey: key, SourceURL: "https://source.example/video.mp4"}
+	_, err := store.TransferVideo(context.Background(), job)
+	require.Error(t, err, "a receipt without a real COS object cannot publish")
+	size, err := store.TransferVideo(context.Background(), job)
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	_, err = store.TransferVideo(context.Background(), job)
+	require.NoError(t, err)
+	require.Equal(t, 2, calls, "retries must reuse a completed object without fetching the original again")
+}
+
+func TestCOSRemoteFailureDoesNotDownloadOnAPIOrQueryProvider(t *testing.T) {
+	setupVideoContentDB(t)
+	t.Cleanup(SetManagedVideoObjectStoreForTest(nil))
+	primaryCOSFixture(t)
+	configureCOSControlTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(502)
+		_, _ = io.WriteString(w, `{"error":"cos_put_failed"}`)
+	})
+	task := seedVideoContentTask(t, constant.ChannelTypeVertexAi, "https://provider.example")
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		t.Fatal("failed off-origin transfer must not query or download through API server")
+		return nil
+	}
+	before := *task
+	_, err := transferVideoJob(context.Background(), &model.VideoDelivery{TaskID: task.ID, ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("a", 32), SourceURL: "https://source.example/video.mp4", Deadline: time.Now().Unix() + 60})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cos_put_failed")
+	require.NoError(t, model.DB.First(task, task.ID).Error)
+	require.Equal(t, before.Quota, task.Quota)
+	require.Equal(t, before.PrivateData, task.PrivateData)
+}
+
+func TestCOSControlRejectsMismatchedReceiptAndSanitizesErrors(t *testing.T) {
+	store := primaryCOSFixture(t)
+	key := common.COSPrimaryVideoPrefix + strings.Repeat("b", 32)
+	configureCOSControlTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(502)
+		_, _ = io.WriteString(w, `{"error":"https://secret.example/?provider_key=secret"}`)
+	})
+	_, err := store.TransferVideo(context.Background(), &model.VideoDelivery{ObjectKey: key, SourceURL: "https://source.example/video"})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
+	require.Contains(t, err.Error(), "worker_http_502")
+}
+
+func TestCOSControlMismatchIsDeletedAndCannotBePublishedOnRetry(t *testing.T) {
+	for _, scenario := range []string{"wrong-marker", "legacy-conflict-mismatch"} {
+		t.Run(scenario, func(t *testing.T) {
+			store := primaryCOSFixture(t)
+			fake := store.api.(*fakeS3)
+			key := common.COSPrimaryVideoPrefix + strings.Repeat("c", 32)
+			fake.objects[key] = memoryStoredObject{Body: []byte("short"), ContentType: "video/mp4"}
+			if scenario == "wrong-marker" {
+				fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+			}
+			configureCOSControlTest(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(409)
+				_, _ = io.WriteString(w, `{"size":14,"error":"cos_object_exists"}`)
+			})
+			_, err := store.TransferVideo(context.Background(), &model.VideoDelivery{ObjectKey: key, SourceURL: "https://source.example/video"})
+			require.Error(t, err)
+			_, err = store.Head(context.Background(), key)
+			require.ErrorIs(t, err, errCOSVideoObjectMissing)
+		})
+	}
+}
+
+func TestManagedVideoRestartWithCloudFailureNeverFallsBackToHostMedia(t *testing.T) {
+	setupVideoContentDB(t)
+	ring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x21), nil)
+	require.NoError(t, err)
+	store := NewR2ObjectStoreWithClients(newFakeS3(), &fakeS3Presigner{}, ObjectStorageSettings{Bucket: "owned", Keyring: ring, DeliveryBaseURL: "https://delivery.example.invalid"})
+	t.Cleanup(SetManagedVideoObjectStoreForTest(store))
+	configureCOSControlTest(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) })
+	task := seedVideoContentTask(t, constant.ChannelTypeDoubaoVideo, "https://ark.example")
+	task.PrivateData.MediaProtocol = ManagedMediaProtocolV1
+	task.PrivateData.ResultURL = "https://media.example/original.mp4"
+	require.NoError(t, task.Update())
+	old := GetTaskAdaptorFunc
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		t.Fatal("cloud outage must not query inline/authenticated content on API")
+		return nil
+	}
+	t.Cleanup(func() { GetTaskAdaptorFunc = old })
+	_, err = transferVideoJob(context.Background(), &model.VideoDelivery{TaskID: task.ID, ObjectKey: "transient/video/v1/" + strings.Repeat("b", 32), SourceURL: task.PrivateData.ResultURL, Deadline: time.Now().Add(time.Minute).Unix()})
+	require.Error(t, err)
+}
+
+func TestCOSVideoTransferDualRouteAndFallback(t *testing.T) {
+	store := primaryCOSFixture(t)
+	fake := store.api.(*fakeS3)
+	ring, err := NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+
+	var domesticCalls, overseasCalls int
+	var failDomestic, failOverseas, invalidDomestic bool
+	writeCOSObject := func(key string) {
+		fake.mu.Lock()
+		fake.objects[key] = memoryStoredObject{Body: []byte("original-video"), ContentType: "video/mp4"}
+		fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+		fake.mu.Unlock()
+	}
+	domesticServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		domesticCalls++
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		if invalidDomestic {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"error":"source_invalid"}`)
+			return
+		}
+		if failDomestic {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"source_fetch_failed"}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(domesticServer.Close)
+
+	overseasServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		overseasCalls++
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		if failOverseas {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"source_fetch_failed"}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(overseasServer.Close)
+
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	imageDelivery.deliveryBaseURL = overseasServer.URL
+	imageDelivery.domesticTransferURL = domesticServer.URL
+	t.Cleanup(func() { imageDelivery = previous })
+
+	// 1. Domestic Tencent VOD source routes to domestic SCF first.
+	key1 := common.COSPrimaryVideoPrefix + strings.Repeat("1", 32)
+	size, err := store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: key1,
+		SourceURL: "https://1250000003.vod2.myqcloud.com/vod-result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 1, domesticCalls)
+	require.Equal(t, 0, overseasCalls)
+
+	// 2. Overseas BytePlus Johor source routes to overseas CF Worker first.
+	key2 := common.COSPrimaryVideoPrefix + strings.Repeat("2", 32)
+	size, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: key2,
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 1, domesticCalls)
+	require.Equal(t, 1, overseasCalls)
+
+	// 3. Domestic source falls back to overseas CF Worker on transient failure.
+	failDomestic = true
+	key3 := common.COSPrimaryVideoPrefix + strings.Repeat("3", 32)
+	size, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: key3,
+		SourceURL: "https://bucket.tos-cn-beijing.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 2, domesticCalls)
+	require.Equal(t, 2, overseasCalls)
+	failDomestic = false
+
+	// 4. Overseas source falls back to domestic SCF on transient failure.
+	failOverseas = true
+	key4 := common.COSPrimaryVideoPrefix + strings.Repeat("4", 32)
+	size, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: key4,
+		SourceURL: "https://v3.fal.media/files/output.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 3, domesticCalls)
+	require.Equal(t, 3, overseasCalls)
+	failOverseas = false
+
+	// 5. Deterministic source_invalid does NOT fall back to secondary worker.
+	invalidDomestic = true
+	key5 := common.COSPrimaryVideoPrefix + strings.Repeat("5", 32)
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: key5,
+		SourceURL: "https://1250000003.vod2.myqcloud.com/vod-result/bad.mp4",
+	})
+	require.ErrorContains(t, err, "source_invalid")
+	require.Equal(t, 4, domesticCalls)
+	require.Equal(t, 3, overseasCalls)
+	invalidDomestic = false
+
+	// 6. Tencent COS accelerate (e.g. speech-1250000005.cos.accelerate.myqcloud.com) and
+	// Volcengine VOD cn-north-1 (e.g. *.vod.cn-north-1.volcvideo.com) route to domestic first.
+	for i, src := range []string{
+		"https://speech-1250000005.cos.accelerate.myqcloud.com/speech/sample.mp3",
+		"https://example-bucket-prod-assets-1250000004.cos.accelerate.myqcloud.com/assets/video.mp4",
+		"https://2129163741-amk-2123777871-default-963137.vod.cn-north-1.volcvideo.com/v.mp4",
+		"https://dashscope-a717.oss-accelerate.aliyuncs.com/result/video.mp4",
+		"https://video.example-cdn.cn/videos/result.mp4",
+	} {
+		require.True(t, isDomesticMediaSourceURL(src), src)
+		prevDomestic, prevOverseas := domesticCalls, overseasCalls
+		key := common.COSPrimaryVideoPrefix + fmt.Sprintf("%032d", 60+i)
+		size, err := store.TransferVideo(context.Background(), &model.VideoDelivery{
+			ObjectKey: key,
+			SourceURL: src,
+		})
+		require.NoError(t, err, src)
+		require.EqualValues(t, 14, size)
+		require.Equal(t, prevDomestic+1, domesticCalls)
+		require.Equal(t, prevOverseas, overseasCalls)
+	}
+	for _, overseasSrc := range []string{
+		"https://bucket-1250000000.cos.ap-singapore.myqcloud.com/video.mp4",
+		"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/video.mp4",
+		"https://bucket.oss-ap-southeast-1.aliyuncs.com/video.mp4",
+		"https://v3b.fal.media/files/output.mp4",
+	} {
+		require.False(t, isDomesticMediaSourceURL(overseasSrc), overseasSrc)
+	}
+}

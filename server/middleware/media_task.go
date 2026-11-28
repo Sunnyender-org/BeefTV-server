@@ -1,0 +1,179 @@
+package middleware
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+)
+
+// Runs before auth only to validate bounded metadata and make the persisted
+// attempt reference visible to the existing quota-replay admission exception.
+func MediaTaskEnvelope() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if service.ValidateImageMediaProtocol(c) != nil {
+			mediaTaskIngressError(c, 400, "unsupported_media_protocol", "Unsupported media protocol.")
+			return
+		}
+		// Normalize an omitted protocol header so downstream routing, delivery,
+		// and idempotency fingerprints all observe managed-media-v1 uniformly.
+		c.Request.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+		kind, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+		if err != nil || kind != "application/json" {
+			mediaTaskIngressError(c, 400, "invalid_media_request", "Media tasks require application/json.")
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, service.MaxDirectImageResponseBytes+1))
+		if err != nil || int64(len(body)) > service.MaxDirectImageResponseBytes {
+			mediaTaskIngressError(c, 400, "invalid_media_request", "Media task control JSON is too large.")
+			return
+		}
+		req, normalized, path, err := service.DecodeMediaTaskRequest(body)
+		if err != nil {
+			mediaTaskIngressError(c, 400, "invalid_media_request", err.Error())
+			return
+		}
+		if service.IsManagedAsyncMedia(req.MediaType) && !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {
+			mediaTaskIngressError(c, 503, "media_type_unavailable", "Video tasks require durable task submission.")
+			return
+		}
+		key, err := videoIdempotencyKey(c)
+		if err != nil {
+			mediaTaskIngressError(c, 400, "invalid_idempotency_key", "Idempotency-Key must agree with task_ref.")
+			return
+		}
+		if req.TaskRef == "" {
+			if key != "" {
+				if !service.ValidMediaTaskRef(key) {
+					mediaTaskIngressError(c, 400, "invalid_idempotency_key", "Idempotency-Key must contain 1–255 printable ASCII characters.")
+					return
+				}
+				req.TaskRef = key
+			} else {
+				req.TaskRef = "mtask_" + common.GetUUID()
+			}
+			// Inject the resolved task_ref into the JSON body before guards hash it so
+			// omitted-task_ref retries with Idempotency-Key match explicit-task_ref hashes.
+			var fields map[string]json.RawMessage
+			if common.Unmarshal(body, &fields) != nil || fields == nil {
+				mediaTaskIngressError(c, 400, "invalid_media_request", "Invalid media task JSON.")
+				return
+			}
+			encodedRef, err := common.Marshal(req.TaskRef)
+			if err != nil {
+				mediaTaskIngressError(c, 400, "invalid_media_request", "Invalid media task JSON.")
+				return
+			}
+			fields["task_ref"] = encodedRef
+			patched, err := common.Marshal(fields)
+			if err != nil {
+				mediaTaskIngressError(c, 400, "invalid_media_request", "Invalid media task JSON.")
+				return
+			}
+			if int64(len(patched)) > service.MaxDirectImageResponseBytes {
+				mediaTaskIngressError(c, 400, "invalid_media_request", "Media task control JSON is too large.")
+				return
+			}
+			body = patched
+		} else if key != "" && key != req.TaskRef {
+			mediaTaskIngressError(c, 400, "invalid_idempotency_key", "Idempotency-Key must agree with task_ref.")
+			return
+		}
+		c.Request.Header.Set("Idempotency-Key", req.TaskRef)
+		c.Set(service.MediaTaskRefContextKey, req.TaskRef)
+		c.Set(service.MediaTaskTypeContextKey, req.MediaType)
+		c.Set("managed_media_operation", req.Operation)
+		if req.Async {
+			c.Set(service.MediaTaskAsyncContextKey, true)
+		}
+		if req.Webhook != nil {
+			c.Set(service.MediaTaskWebhookContextKey, req.Webhook)
+		}
+		c.Set(service.MediaTaskRequestContextKey, normalized)
+		c.Set(service.MediaTaskRelayPathContextKey, path)
+		common.CleanupBodyStorage(c)
+		c.Set(common.KeyRequestBody, nil)
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Request.ContentLength = int64(len(body))
+		c.Next()
+	}
+}
+
+// Both media kinds retain their existing durable claim and recovery owner.
+// When an optional ManagedImageAsyncDispatcher is supplied (production media
+// router), managed image tasks execute inside the bounded detached worker pool
+// instead of holding the caller's HTTP goroutine past the short-wait window.
+func MediaTaskSubmissionGuard(imageDispatcher ...*service.ManagedImageAsyncDispatcher) gin.HandlerFunc {
+	var dispatcher *service.ManagedImageAsyncDispatcher
+	if len(imageDispatcher) > 0 {
+		dispatcher = imageDispatcher[0]
+	}
+	imageGuard, videoGuard := imageSubmissionGuard(dispatcher), VideoSubmissionGuard()
+	return func(c *gin.Context) {
+		if kind := c.GetString(service.MediaTaskTypeContextKey); service.IsManagedAsyncMedia(kind) {
+			if kind == "audio" {
+				c.Set("platform", string(constant.TaskPlatformManagedAudio))
+				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+				c.Set(falUpscaleStorageUnavailableKey, !service.ManagedAudioTasksEnabled() || !service.ManagedAudioStorageReady())
+			}
+			op := c.GetString("managed_media_operation")
+			if kind == "video" && (op == "subtitle_erase" || op == "watermark_erase" || op == "privacy_protect" || op == "smart_erase") {
+				c.Set("platform", string(constant.TaskPlatformMPSSubtitleErase))
+				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+			}
+			if kind == "upscale" {
+				platform := constant.TaskPlatformFalUpscale
+				var raw struct {
+					Model string `json:"model"`
+				}
+				body, _ := c.Get(service.MediaTaskRequestContextKey)
+				if data, ok := body.([]byte); ok && common.Unmarshal(data, &raw) == nil {
+					c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled())
+					if spec, known := ratio_setting.FalUpscaleForModel(raw.Model); known {
+						c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled() || !service.FalUpscaleStorageReady(spec.MediaType))
+					} else if _, isMPS := ratio_setting.MPSUpscaleForModel(raw.Model); isMPS {
+						platform = constant.TaskPlatformMPSUpscale
+						c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled() || !service.ManagedMediaStorageReady())
+					}
+				}
+				c.Set("platform", string(platform))
+				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+			}
+			videoGuard(c)
+			return
+		}
+		imageGuard(c)
+	}
+}
+
+// Reuse the existing relay after claiming the original envelope. Fingerprints
+// see the public request, while the supplier sees only the validated media DTO.
+func MediaTaskRelayInput() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw, _ := c.Get(service.MediaTaskRequestContextKey)
+		body, ok := raw.([]byte)
+		if !ok {
+			mediaTaskIngressError(c, 400, "invalid_media_request", "Invalid media task request.")
+			return
+		}
+		path := c.GetString(service.MediaTaskRelayPathContextKey)
+		common.CleanupBodyStorage(c)
+		c.Set(common.KeyRequestBody, nil)
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Request.ContentLength = int64(len(body))
+		c.Request.URL.Path = path
+		c.Next()
+	}
+}
+func mediaTaskIngressError(c *gin.Context, status int, code, message string) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("x-should-retry", "false")
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "category": "input", "message": message}})
+}

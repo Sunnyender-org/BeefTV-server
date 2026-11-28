@@ -1,0 +1,21 @@
+{
+  "path_base": "skill root; initial test version",
+  "files": [
+    {
+      "Path": "SKILL.md",
+      "Hash": "5FBE4256036B4015D2CB3C61B9185E63BCCBDAFBC3FF3BCD50543AE2ED12F88E"
+    },
+    {
+      "Path": "references/assets.md",
+      "Hash": "F27D58E2AD578F2CDA221A28A6A077B135E4116070A82FFDC0A867C277BA8B3B"
+    },
+    {
+      "Path": "references/data-contract.md",
+      "Hash": "35E475AF7D09D338CAB96FA6D15D565972F5C544816774D8F5B42C7508029487"
+    },
+    {
+      "Path": "scripts/validate_delivery.py",
+      "Hash": "F6E49DC160B74A68F581C73550DD39ED89E6E23BCC4A7DB41F3E63FAD6996075"
+    }
+  ]
+}

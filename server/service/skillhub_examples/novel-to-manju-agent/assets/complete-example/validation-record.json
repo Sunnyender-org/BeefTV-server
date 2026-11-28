@@ -1,0 +1,16 @@
+[
+  {
+    "stage": "plan",
+    "exit_code": 0,
+    "ok": true,
+    "issues": 0,
+    "stdout": "validation-plan.json"
+  },
+  {
+    "stage": "media",
+    "exit_code": 1,
+    "ok": false,
+    "issues": 51,
+    "stdout": "validation-media.json"
+  }
+]

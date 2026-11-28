@@ -1,0 +1,349 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
+
+	"github.com/gin-gonic/gin"
+)
+
+func init() {
+	service.RegisterVideoSubmitDispatcher(EnqueueReservedVideoSubmit)
+}
+
+var (
+	videoSubmitDispatchMu              sync.Mutex
+	videoSubmitDispatchActive          int
+	videoSubmitDispatchObserverForTest func() func()
+)
+
+// SetVideoSubmitDispatchObserverForTest observes the full worker lifetime,
+// including the queue pump. The start callback runs under the dispatch mutex.
+func SetVideoSubmitDispatchObserverForTest(start func() func()) func() {
+	videoSubmitDispatchMu.Lock()
+	previous := videoSubmitDispatchObserverForTest
+	videoSubmitDispatchObserverForTest = start
+	videoSubmitDispatchMu.Unlock()
+	return func() {
+		videoSubmitDispatchMu.Lock()
+		videoSubmitDispatchObserverForTest = previous
+		videoSubmitDispatchMu.Unlock()
+	}
+}
+
+// VideoSubmitDispatchConcurrency bounds how many provider creates one process
+// makes at a time. Plans stay durable when every slot is busy.
+func VideoSubmitDispatchConcurrency() int {
+	configured := common.GetEnvOrDefault("VIDEO_SUBMIT_DISPATCH_CONCURRENCY", 32)
+	if configured < 1 {
+		configured = 1
+	}
+	if configured > 300 {
+		configured = 300
+	}
+	if common.UsingSQLite && configured > 1 {
+		return 1
+	}
+	return configured
+}
+
+// EnqueueReservedVideoSubmit starts a send if a slot is free. Otherwise the
+// durable plan stays queued for the recovery pump; the caller already has a receipt.
+func EnqueueReservedVideoSubmit(taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	if tryStartVideoSubmitDispatch(taskID) {
+		return
+	}
+}
+
+func tryStartVideoSubmitDispatch(taskID int64) bool {
+	limit := VideoSubmitDispatchConcurrency()
+	videoSubmitDispatchMu.Lock()
+	if videoSubmitDispatchActive >= limit {
+		videoSubmitDispatchMu.Unlock()
+		return false
+	}
+	videoSubmitDispatchActive++
+	var done func()
+	if videoSubmitDispatchObserverForTest != nil {
+		done = videoSubmitDispatchObserverForTest()
+	}
+	videoSubmitDispatchMu.Unlock()
+	go func() {
+		if done != nil {
+			defer done()
+		}
+		defer func() {
+			videoSubmitDispatchMu.Lock()
+			videoSubmitDispatchActive--
+			videoSubmitDispatchMu.Unlock()
+			pumpVideoSubmitDispatch()
+		}()
+		DispatchReservedVideoSubmit(context.Background(), taskID)
+	}()
+	return true
+}
+
+func pumpVideoSubmitDispatch() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if model.DB == nil || !model.DB.WithContext(ctx).Migrator().HasTable(&model.VideoSubmitPlan{}) {
+		return
+	}
+	ids, err := model.UndispatchedVideoSubmitTaskIDs(ctx, VideoSubmitDispatchConcurrency())
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		if !tryStartVideoSubmitDispatch(id) {
+			return
+		}
+	}
+}
+
+// DispatchReservedVideoSubmit sends one reserved video whose caller already has
+// a local task id. The plan claim is the only send fence: a restart that finds
+// a claimed plan never creates a second generation.
+func DispatchReservedVideoSubmit(ctx context.Context, taskID int64) {
+	defer func() {
+		if r := recover(); r != nil {
+			common.SysError(fmt.Sprintf("video submit dispatch panic: %v\n%s", r, debug.Stack()))
+		}
+	}()
+	if taskID <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
+	defer cancel()
+	won, plan, task, err := model.ClaimVideoSubmitPlan(ctx, taskID)
+	if err != nil || !won || plan == nil || task == nil {
+		return
+	}
+	if task.Status != model.TaskStatusSubmitting || task.PrivateData.VideoDispatchStarted {
+		return
+	}
+	dispatchReservedVideoSubmit(ctx, plan, task)
+}
+
+func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPlan, task *model.Task) {
+	platform := constant.TaskPlatform(plan.Platform)
+	channel := &model.Channel{}
+	err := model.DB.WithContext(ctx).First(channel, plan.ChannelID).Error
+	var submission model.VideoSubmission
+	if err == nil {
+		err = model.DB.WithContext(ctx).First(&submission, "id = ?", plan.SubmissionID).Error
+	}
+	key, keyIndex, keyOK := resolveVideoSubmitCredential(channel, task, plan)
+	relayCtx, cancel := newVideoSubmitRelayContext(ctx, plan, &submission, channel, task, key, keyIndex, keyOK)
+	defer cancel()
+	if err != nil || channel == nil || !keyOK {
+		service.FinishFailedVideoSubmit(relayCtx, "video dispatch unavailable")
+		return
+	}
+	adaptor := GetTaskAdaptor(platform)
+	if adaptor == nil || common.GetContextKeyString(relayCtx, constant.ContextKeyChannelKey) == "" {
+		service.FinishFailedVideoSubmit(relayCtx, "video dispatch unavailable")
+		return
+	}
+	info, err := relaycommon.GenRelayInfo(relayCtx, types.RelayFormatTask, nil, nil)
+	if err != nil {
+		service.FinishFailedVideoSubmit(relayCtx, "video dispatch unavailable")
+		return
+	}
+	info.InitChannelMeta(relayCtx)
+	applyVideoSubmitPlanToRelayInfo(info, plan, task)
+	adaptor.Init(info)
+	result, taskErr := SendReservedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
+	if taskErr != nil {
+		common.SysLog(fmt.Sprintf("video submit dispatch failed task=%s request_id=%s code=%s", task.TaskID, plan.RequestID, taskErr.Code))
+		if handled, err := service.TryVideoFaceFallback(ctx, service.ReservedVideoTask(relayCtx), taskErr.Code); err != nil || handled {
+			if err != nil {
+				common.SysLog("seedance face fallback recovery pending task=" + task.TaskID)
+			}
+			return
+		}
+		service.FinishFailedVideoSubmit(relayCtx, taskErr.Message)
+		return
+	}
+	if err := service.AcceptVideoTask(relayCtx, info, result.UpstreamTaskID, result.TaskData, result.Quota); err != nil {
+		common.SysLog(fmt.Sprintf("video submit acceptance failed task=%s request_id=%s", task.TaskID, plan.RequestID))
+		service.FinishFailedVideoSubmit(relayCtx, "video_acceptance_unknown")
+	}
+}
+
+func resolveVideoSubmitCredential(channel *model.Channel, task *model.Task, plan *model.VideoSubmitPlan) (string, int, bool) {
+	if plan == nil {
+		return "", 0, false
+	}
+	if task != nil {
+		if key := strings.TrimSpace(task.PrivateData.Key); key != "" {
+			return key, plan.ChannelKeyIndex, true
+		}
+	}
+	if channel == nil || plan == nil {
+		return "", 0, false
+	}
+	key, ok := channel.KeyAt(plan.ChannelKeyIndex)
+	if plan.CredentialFingerprint != "" && (!ok || videoSubmitCredentialFingerprint(key) != plan.CredentialFingerprint) {
+		// Administrators can reorder multi-key lists while a plan waits. An
+		// index identifies a slot, not an account: find the original credential.
+		for index, candidate := range channel.GetKeys() {
+			if videoSubmitCredentialFingerprint(candidate) == plan.CredentialFingerprint {
+				return candidate, index, true
+			}
+		}
+		return "", 0, false
+	}
+	return key, plan.ChannelKeyIndex, ok
+}
+
+func videoSubmitCredentialFingerprint(key string) string {
+	return model.ChannelCredentialFingerprint(key)
+}
+
+func applyVideoSubmitPlanToRelayInfo(info *relaycommon.RelayInfo, plan *model.VideoSubmitPlan, task *model.Task) {
+	if info == nil || plan == nil {
+		return
+	}
+	if info.TaskRelayInfo == nil {
+		info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	}
+	info.OriginModelName = plan.ModelName
+	info.UpstreamModelName = plan.UpstreamModelName
+	if strings.TrimSpace(info.UpstreamModelName) == "" {
+		info.UpstreamModelName = plan.ModelName
+	}
+	if info.ChannelMeta != nil {
+		info.ChannelMeta.UpstreamModelName = info.UpstreamModelName
+		info.ChannelMeta.IsModelMapped = plan.IsModelMapped
+	}
+	info.IsModelMapped = plan.IsModelMapped
+	info.OriginTaskID = plan.OriginTaskID
+	info.PublicTaskID = ""
+	if task != nil {
+		info.PublicTaskID = task.TaskID
+		if task.Properties.VideoProvider == "laoli" {
+			info.ChannelSetting.LaoliVideo = &dto.LaoliVideoSettings{}
+			if task.PrivateData.VideoProviderBaseURL != "" {
+				info.ChannelBaseUrl = task.PrivateData.VideoProviderBaseURL
+			}
+		}
+		info.Action = task.Action
+		info.ReferenceVideoObjectKeys = append([]string(nil), task.PrivateData.ReferenceVideoObjectKeys...)
+		info.ManagedVideoObjectKey = task.PrivateData.ResultObjectKey
+		info.ExternalVideoOutput = task.PrivateData.ExternalVideoOutput
+		if data := priceDataFromTask(task); data != nil {
+			info.PriceData = *data
+		}
+	}
+	info.TokenId = plan.TokenID
+	info.UsingGroup = plan.RoutingGroup
+	info.ForcePreConsume = false
+}
+
+func videoSubmitRequestPath(plan *model.VideoSubmitPlan) (method, path string) {
+	method = http.MethodPost
+	path = "/v1/videos"
+	if plan == nil {
+		return method, path
+	}
+	if strings.TrimSpace(plan.RequestMethod) != "" {
+		method = plan.RequestMethod
+	}
+	if strings.TrimSpace(plan.RequestPath) != "" {
+		path = plan.RequestPath
+	}
+	return method, path
+}
+
+// applyVideoSiteLanguage restores the site locale that decided the caller's
+// copy. A rebuilt dispatch context carries only a path, so the request Host that
+// normally picks the locale is gone; the market recorded with the reservation is
+// what remains, and our Chinese sites serve the domestic and enterprise markets
+// while global.beefapi.com serves the global one.
+//
+// It pins the locale instead of only setting the middleware key: the key ranks
+// below the user's own language, so an enterprise customer whose profile says
+// English would still get English failure copy. The pin ranks where the Host
+// would, because the site — not the profile — already decided the language of the
+// request that produced this task.
+func applyVideoSiteLanguage(c *gin.Context, market string) {
+	lang := i18n.LangZhCN
+	if market == model.WalletMarketGlobal {
+		lang = i18n.LangEn
+	}
+	i18n.PinLang(c, lang)
+	common.SetContextKey(c, constant.ContextKeyLanguage, lang)
+}
+
+// newVideoSubmitRelayContext gives the deferred sender its own request: frozen
+// payload, the channel is the one acceptance fixed, and a timeout that is
+// independent of the original caller connection. It does not keep the original gin.Context.
+func newVideoSubmitRelayContext(ctx context.Context, plan *model.VideoSubmitPlan, submission *model.VideoSubmission, channel *model.Channel, task *model.Task, key string, keyIndex int, keyOK bool) (*gin.Context, context.CancelFunc) {
+	dispatchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
+	method, path := videoSubmitRequestPath(plan)
+	recorder := httptest.NewRecorder()
+	req, err := http.NewRequestWithContext(dispatchCtx, method, path, bytes.NewReader(plan.Payload))
+	if err != nil {
+		req, _ = http.NewRequest(method, path, bytes.NewReader(plan.Payload))
+		req = req.WithContext(dispatchCtx)
+	}
+	contentType := plan.ContentType
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	req.Header.Set("Content-Type", contentType)
+	relayCtx, _ := gin.CreateTestContext(recorder)
+	relayCtx.Request = req
+	if channel != nil && keyOK {
+		if err := middleware.SetupContextForPinnedChannelCredential(relayCtx, channel, plan.ModelName, key, keyIndex); err != nil {
+			common.SysLog(fmt.Sprintf("video submit channel setup failed task=%s request_id=%s", task.TaskID, plan.RequestID))
+		}
+	}
+	common.SetContextKey(relayCtx, constant.ContextKeyOriginalModel, plan.ModelName)
+	common.SetContextKey(relayCtx, constant.ContextKeyUsingGroup, plan.RoutingGroup)
+	common.SetContextKey(relayCtx, constant.ContextKeyUserId, plan.UserID)
+	common.SetContextKey(relayCtx, constant.ContextKeyTokenId, plan.TokenID)
+	common.SetContextKey(relayCtx, common.RequestIdKey, plan.RequestID)
+	relayCtx.Set("id", plan.UserID)
+	relayCtx.Set("token_id", plan.TokenID)
+	relayCtx.Set(common.RequestIdKey, plan.RequestID)
+	relayCtx.Set("token_site_scope", plan.Market)
+	relayCtx.Set("market", plan.Market)
+	relayCtx.Set(videoSubmitDeferredDispatchKey, true)
+	applyVideoSiteLanguage(relayCtx, plan.Market)
+	if billing := task.PrivateData.BillingContext; billing != nil {
+		if billing.WandVideoBilling != nil {
+			relayCtx.Set("wand_video_billing", billing.WandVideoBilling)
+		}
+		relayCtx.Set("pricebook_id", billing.PricebookID)
+		relayCtx.Set("pricing_version", billing.PricingVersion)
+		relayCtx.Set("billing_currency", billing.BillingCurrency)
+		if billing.VideoSecondBilling != nil {
+			relayCtx.Set("video_second_billing", billing.VideoSecondBilling)
+		}
+	}
+	relayCtx.Set(service.VideoSubmissionContextKey, submission)
+	owned := *task
+	service.SetReservedVideoTask(relayCtx, &owned)
+	return relayCtx, cancel
+}

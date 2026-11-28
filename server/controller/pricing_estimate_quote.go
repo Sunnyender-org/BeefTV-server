@@ -1,0 +1,560 @@
+package controller
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
+)
+
+type pricingQuoteTable struct {
+	Mode                string
+	Kind                string
+	PerRequest          *float64
+	PerSecond           map[string]float64
+	VideoInputPerSecond map[string]float64
+	ReferenceImage      *float64
+	FreeReferenceImages int
+	Image               *pricingImageTable
+	VideoSeconds        []pricingVideoSecondRate
+	VideoTokens         []pricingVideoTokenRate
+	InputPerMillion     *float64
+	Invoice             *pricingInvoice
+	ReferenceInvoice    *ratio_setting.FalReferencePricing
+}
+
+type pricingImageTable struct {
+	Output              map[string]map[string]float64
+	Reference           *float64
+	FreeReferenceImages *int
+	LowTierMaxPixels    int64
+	DefaultQuality      string
+	DefaultSize         string
+	AutoQuality         string
+}
+
+type pricingVideoSecondRate struct {
+	Resolution string
+	Output     float64
+	Input      float64
+}
+
+type pricingVideoTokenRate struct {
+	Resolution string
+	Output     float64
+	Input      float64
+}
+
+type pricingInvoice struct {
+	Reservation float64
+}
+
+func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable, bool) {
+	mode := strings.TrimSpace(row.Mode)
+	if mode != "per_request" && mode != "video_tokens" && mode != "tokens" {
+		return nil, false
+	}
+	if !pricingValidPrice(row.PerRequest) || !pricingValidPrice(row.ReferenceImageCNY) || !pricingValidPrice(row.Input) || row.FreeReferenceImages < 0 {
+		return nil, false
+	}
+	perSecond, ok := normalizeResolutionPrices(row.PerSecond)
+	if !ok {
+		return nil, false
+	}
+	videoInputPerSecond, ok := normalizeResolutionPrices(row.VideoInputPerSecond)
+	if !ok {
+		return nil, false
+	}
+
+	videoSeconds := make([]pricingVideoSecondRate, 0, len(row.VideoOfficial))
+	for _, fact := range row.VideoOfficial {
+		res := normalizeVideoResolution(fact.Resolution)
+		if res == "" || fact.OutputPerSecondCNY == nil || !pricingPositive(*fact.OutputPerSecondCNY) {
+			continue
+		}
+		inputRate := 0.0
+		if fact.InputPerSecondCNY != nil {
+			if !pricingFinite(*fact.InputPerSecondCNY) || *fact.InputPerSecondCNY < 0 {
+				return nil, false
+			}
+			inputRate = *fact.InputPerSecondCNY
+		}
+		videoSeconds = append(videoSeconds, pricingVideoSecondRate{
+			Resolution: res,
+			Output:     *fact.OutputPerSecondCNY,
+			Input:      inputRate,
+		})
+	}
+
+	videoTokens := make([]pricingVideoTokenRate, 0, len(row.VideoTokenRates))
+	for _, rate := range row.VideoTokenRates {
+		res := normalizeVideoResolution(rate.Resolution)
+		if res == "" || !pricingPositive(rate.OutputCNY) || !pricingFinite(rate.InputCNY) || rate.InputCNY < 0 {
+			return nil, false
+		}
+		videoTokens = append(videoTokens, pricingVideoTokenRate{
+			Resolution: res,
+			Output:     rate.OutputCNY,
+			Input:      rate.InputCNY,
+		})
+	}
+
+	var image *pricingImageTable
+	if row.ImagePriceTable != nil {
+		normalized, valid := normalizePricingImageTable(row.ImagePriceTable)
+		if !valid {
+			return nil, false
+		}
+		image = normalized
+	}
+
+	var invoice *pricingInvoice
+	if row.InvoiceBilling != nil {
+		if row.InvoiceBilling.ReservationCNY == nil || !pricingPositive(*row.InvoiceBilling.ReservationCNY) {
+			return nil, false
+		}
+		invoice = &pricingInvoice{Reservation: *row.InvoiceBilling.ReservationCNY}
+	}
+
+	var refInvoice *ratio_setting.FalReferencePricing
+	if row.ReferenceInvoice != nil {
+		if !pricingPositive(row.ReferenceInvoice.USDCNY) || !pricingPositive(row.ReferenceInvoice.ReserveUSD) {
+			return nil, false
+		}
+		copied := *row.ReferenceInvoice
+		refInvoice = &copied
+	}
+
+	if row.PerRequest == nil && len(perSecond) == 0 && len(videoSeconds) == 0 && len(videoTokens) == 0 &&
+		image == nil && row.Input == nil && invoice == nil {
+		return nil, false
+	}
+
+	return &pricingQuoteTable{
+		Mode:                mode,
+		Kind:                strings.TrimSpace(row.DisplayKind),
+		PerRequest:          row.PerRequest,
+		PerSecond:           perSecond,
+		VideoInputPerSecond: videoInputPerSecond,
+		ReferenceImage:      row.ReferenceImageCNY,
+		FreeReferenceImages: row.FreeReferenceImages,
+		Image:               image,
+		VideoSeconds:        videoSeconds,
+		VideoTokens:         videoTokens,
+		InputPerMillion:     row.Input,
+		Invoice:             invoice,
+		ReferenceInvoice:    refInvoice,
+	}, true
+}
+
+func normalizePricingImageTable(src *types.ImagePriceTable) (*pricingImageTable, bool) {
+	if !pricingValidPrice(src.Reference) || (src.FreeReferenceImages != nil && *src.FreeReferenceImages < 0) || src.LowTierMaxPixels < 0 {
+		return nil, false
+	}
+	output := map[string]map[string]float64{}
+	for quality, tiers := range src.Output {
+		quality = strings.ToLower(strings.TrimSpace(quality))
+		if quality == "" {
+			return nil, false
+		}
+		prices := map[string]float64{}
+		for tier, price := range tiers {
+			tier = strings.ToUpper(strings.TrimSpace(tier))
+			if tier == "" || !pricingPositive(price) {
+				return nil, false
+			}
+			prices[tier] = price
+		}
+		if len(prices) > 0 {
+			output[quality] = prices
+		}
+	}
+	if len(output) == 0 {
+		return nil, false
+	}
+	return &pricingImageTable{
+		Output:              output,
+		Reference:           src.Reference,
+		FreeReferenceImages: src.FreeReferenceImages,
+		LowTierMaxPixels:    src.LowTierMaxPixels,
+		DefaultQuality:      strings.ToLower(strings.TrimSpace(src.DefaultQuality)),
+		DefaultSize:         strings.TrimSpace(src.DefaultSize),
+		AutoQuality:         strings.ToLower(strings.TrimSpace(src.AutoQuality)),
+	}, true
+}
+
+func normalizeResolutionPrices(values map[string]float64) (map[string]float64, bool) {
+	if len(values) == 0 {
+		return nil, true
+	}
+	result := make(map[string]float64, len(values))
+	for resolution, price := range values {
+		key := normalizeVideoResolution(resolution)
+		if key == "" || !pricingFinite(price) || price < 0 {
+			return nil, false
+		}
+		result[key] = price
+	}
+	return result, true
+}
+
+func quotePricingTarget(table *pricingQuoteTable, target PricingEstimateTarget) PricingEstimateItem {
+	if table == nil {
+		return pricingUnknown("暂无价格")
+	}
+	count := max(target.Count, 1)
+	if table.Invoice != nil {
+		reserve := pricingRound(table.Invoice.Reservation * float64(count))
+		if !pricingFinite(reserve) {
+			return pricingUnknown("参数超出范围，暂无价格")
+		}
+		return pricingReserved(reserve, fmt.Sprintf("先扣 %s，账单核对后按实际结算", pricingTotal(reserve)))
+	}
+	switch target.Kind {
+	case "image":
+		return quotePricingImage(table, target, count)
+	case "video":
+		return quotePricingVideo(table, target, count)
+	case "audio":
+		return quotePricingAudio(table, target, count)
+	}
+	return pricingUnknown("暂无价格")
+}
+
+func summarizePricingEstimates(items []PricingEstimateItem) PricingEstimateSummary {
+	var summary PricingEstimateSummary
+	for _, item := range items {
+		if item.Amount == nil {
+			summary.Unknown++
+			continue
+		}
+		summary.Priced++
+		summary.Amount += *item.Amount
+		summary.Approx = summary.Approx || item.Approx
+	}
+	summary.Amount = pricingRound(summary.Amount)
+	label := ""
+	if summary.Approx {
+		label = "约 "
+	}
+	switch {
+	case summary.Priced == 0:
+		summary.Text = "预计费用：暂无价格，按所选渠道实际计费"
+	case summary.Unknown == 0:
+		summary.Text = "预计费用：" + label + pricingTotal(summary.Amount)
+	default:
+		summary.Text = fmt.Sprintf("预计费用：已知部分%s%s，另有 %d 项暂无价格", label, pricingTotal(summary.Amount), summary.Unknown)
+	}
+	return summary
+}
+
+func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	if image := table.Image; image != nil {
+		seedream := image.Output["standard"] != nil
+		tier := pricingImageTier(image, target.Size, seedream)
+		freeRefs := 0
+		if image.FreeReferenceImages != nil {
+			freeRefs = *image.FreeReferenceImages
+		} else if seedream {
+			freeRefs = 1
+		}
+		refs := max(target.ReferenceImages-freeRefs, 0)
+		refPrice := 0.0
+		if image.Reference != nil {
+			refPrice = *image.Reference
+		}
+		if target.Layers {
+			if price, ok := image.Output["layers"][tier]; ok {
+				basis := fmt.Sprintf("图层拆分按实际拆出的图层数计费，每层 %s", pricingYuan(price))
+				if refs > 0 && refPrice > 0 {
+					basis += fmt.Sprintf(" + 参考图 %d 张 × %s", refs, pricingYuan(refPrice))
+				}
+				return pricingVariableUnknown("每层 "+pricingYuan(price), basis)
+			}
+			return pricingUnknown("图层拆分暂无价格")
+		}
+		quality := pricingImageQuality(image, target.Quality)
+		price, ok := image.Output[quality][tier]
+		if !ok {
+			return pricingUnknown(strings.TrimSpace(tier+" "+pricingQualityLabel(quality)) + " 暂无价格")
+		}
+		basis := fmt.Sprintf("%s %s/张 × %d 张", strings.TrimSpace(tier+" "+pricingQualityLabel(quality)), pricingYuan(price), count)
+		if refs > 0 && refPrice > 0 {
+			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", refs, pricingYuan(refPrice))
+		}
+		return pricingKnown(price*float64(count)+refPrice*float64(refs), false, basis)
+	}
+	if table.PerRequest != nil && *table.PerRequest > 0 {
+		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/张 × %d 张", pricingYuan(*table.PerRequest), count))
+	}
+	return pricingUnknown("暂无价格")
+}
+
+func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	resolution := normalizeVideoResolution(target.Resolution)
+	if resolution == "" {
+		return pricingUnknown("分辨率未定，暂无价格")
+	}
+	if !(target.Seconds > 0) {
+		return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
+	}
+	seconds := target.Seconds
+	if rate, ok := table.PerSecond[resolution]; ok {
+		if target.ReferenceVideos > 0 {
+			if input, declared := table.VideoInputPerSecond[resolution]; !declared || input > 0 {
+				return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resolution, pricingYuan(rate)))
+			}
+		}
+		if invoice := table.ReferenceInvoice; invoice != nil && (target.ReferenceImages > 0 || target.ReferenceVideos > 0) {
+			reserve := pricingRound(invoice.ReserveUSD * invoice.USDCNY * 1.5 * float64(count))
+			if !pricingFinite(reserve) {
+				return pricingUnknown("参数超出范围，暂无价格")
+			}
+			return pricingReserved(reserve, fmt.Sprintf("参考生成先扣 %s，出账后按实际美元账单 × %s × 1.5 结算", pricingTotal(reserve), pricingNumber(invoice.USDCNY)))
+		}
+		paid, refPrice := 0, 0.0
+		if table.ReferenceImage != nil && *table.ReferenceImage > 0 {
+			paid, refPrice = max(target.ReferenceImages-table.FreeReferenceImages, 0), *table.ReferenceImage
+		}
+		basis := fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate), pricingNumber(seconds))
+		if paid > 0 {
+			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", paid, pricingYuan(refPrice))
+		}
+		return pricingKnown((rate*seconds+refPrice*float64(paid))*float64(count), false, pricingWithCount(basis, count))
+	}
+	tokens := pricingTokenRate(table, resolution)
+	if target.ReferenceVideos > 0 {
+		if tokens != nil {
+			return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按实际视频 Token 结算（%s %s/百万 Token）", resolution, pricingYuan(tokens.Input)))
+		}
+		return pricingVariableUnknown("按量结算", "含参考视频，按实际视频 Token 结算")
+	}
+	if rate := pricingSecondRate(table, resolution); rate != nil {
+		basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate.Output), pricingNumber(seconds)), count) + "，按 Token 折算"
+		return pricingKnown(rate.Output*seconds*float64(count), true, basis)
+	}
+	if tokens != nil {
+		return pricingVariableUnknown("按量结算", fmt.Sprintf("%s 按实际视频 Token 结算（%s/百万 Token）", resolution, pricingYuan(tokens.Output)))
+	}
+	return pricingUnknown(resolution + " 暂无价格")
+}
+
+func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	if table.Mode == "tokens" && table.InputPerMillion != nil && *table.InputPerMillion > 0 {
+		if target.Characters <= 0 {
+			return pricingUnknown("台词为空，暂无价格")
+		}
+		per := *table.InputPerMillion
+		basis := pricingWithCount(fmt.Sprintf("%d 字 × %s/百万字", target.Characters, pricingYuan(per)), count)
+		return pricingKnown(per/1e6*float64(target.Characters)*float64(count), true, basis)
+	}
+	if table.PerRequest != nil && *table.PerRequest > 0 {
+		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/次 × %d 次", pricingYuan(*table.PerRequest), count))
+	}
+	return pricingUnknown("暂无价格")
+}
+
+func pricingImageQuality(image *pricingImageTable, quality string) string {
+	quality = strings.ToLower(strings.TrimSpace(quality))
+	if quality == "" || quality == "auto" || quality == "any" {
+		if image.AutoQuality != "" {
+			return image.AutoQuality
+		}
+		quality = image.DefaultQuality
+	}
+	if image.Output[quality] == nil && len(image.Output) == 1 {
+		for only := range image.Output {
+			return only
+		}
+	}
+	return quality
+}
+
+func pricingImageTier(image *pricingImageTable, size string, seedream bool) string {
+	size = strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(size, "×", "x")))
+	if size == "" || size == "AUTO" {
+		size = strings.ToUpper(image.DefaultSize)
+	}
+	width, height, pixels := pricingImagePixels(size)
+	if seedream {
+		lowTierMaxPixels := image.LowTierMaxPixels
+		if lowTierMaxPixels <= 0 {
+			lowTierMaxPixels = 2610000
+		}
+		switch {
+		case size == "1K" || size == "1.5K":
+			return "1K"
+		case size == "2K" || size == "3K" || size == "4K":
+			return "2K"
+		case pixels && int64(width)*int64(height) <= lowTierMaxPixels:
+			return "1K"
+		case pixels:
+			return "2K"
+		}
+		return ""
+	}
+	switch {
+	case size == "1K" || size == "2K" || size == "4K":
+		return size
+	case pixels && min(width, height) <= 1024:
+		return "1K"
+	case pixels && min(width, height) <= 2048:
+		return "2K"
+	case pixels:
+		return "4K"
+	}
+	return ""
+}
+
+const maxPricingImageDimension = 1_000_000
+
+func pricingImagePixels(size string) (int, int, bool) {
+	parts := strings.Split(size, "X")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	width, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	height, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || width <= 0 || height <= 0 || width > maxPricingImageDimension || height > maxPricingImageDimension {
+		return 0, 0, false
+	}
+	return width, height, true
+}
+
+func pricingQualityLabel(quality string) string {
+	switch quality {
+	case "low":
+		return "低质量"
+	case "medium":
+		return "中质量"
+	case "high":
+		return "高质量"
+	case "xhigh":
+		return "超高质量"
+	case "max":
+		return "最高质量"
+	case "standard", "":
+		return ""
+	}
+	return quality
+}
+
+func normalizeVideoResolution(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	if strings.Trim(value, "0123456789") == "" {
+		return value + "p"
+	}
+	return value
+}
+
+func pricingSecondRate(table *pricingQuoteTable, resolution string) *pricingVideoSecondRate {
+	for i := range table.VideoSeconds {
+		if table.VideoSeconds[i].Resolution == resolution {
+			return &table.VideoSeconds[i]
+		}
+	}
+	return nil
+}
+
+func pricingTokenRate(table *pricingQuoteTable, resolution string) *pricingVideoTokenRate {
+	for i := range table.VideoTokens {
+		if table.VideoTokens[i].Resolution == resolution {
+			return &table.VideoTokens[i]
+		}
+	}
+	return nil
+}
+
+func pricingUnknown(reason string) PricingEstimateItem {
+	return PricingEstimateItem{Basis: reason, Text: reason}
+}
+
+func pricingVariableUnknown(label, reason string) PricingEstimateItem {
+	return PricingEstimateItem{Label: label, Variable: true, Basis: reason, Text: reason}
+}
+
+func pricingKnown(amount float64, approx bool, basis string) PricingEstimateItem {
+	if !pricingFinite(amount) {
+		return pricingUnknown("参数超出范围，暂无价格")
+	}
+	amount = pricingRound(amount)
+	if !pricingFinite(amount) {
+		return pricingUnknown("参数超出范围，暂无价格")
+	}
+	prefix := "预计 "
+	if approx {
+		prefix = "约 "
+	}
+	label := prefix + pricingTotal(amount)
+	return PricingEstimateItem{
+		Amount: &amount,
+		Approx: approx,
+		Label:  label,
+		Basis:  basis,
+		Text:   fmt.Sprintf("%s（%s）", label, basis),
+	}
+}
+
+func pricingReserved(reserve float64, basis string) PricingEstimateItem {
+	if !pricingFinite(reserve) {
+		return pricingUnknown("参数超出范围，暂无价格")
+	}
+	return PricingEstimateItem{
+		Reserve: &reserve,
+		Label:   "先扣 " + pricingTotal(reserve),
+		Basis:   basis,
+		Text:    basis,
+	}
+}
+
+func pricingWithCount(basis string, count int) string {
+	if count <= 1 {
+		return basis
+	}
+	return fmt.Sprintf("每个 %s，共 %d 个", basis, count)
+}
+
+func pricingRound(value float64) float64 {
+	rounded := math.Round(value*10000) / 10000
+	if rounded == 0 {
+		return 0
+	}
+	return rounded
+}
+
+func pricingYuan(value float64) string {
+	return "¥" + pricingNumber(pricingRound(value))
+}
+
+func pricingTotal(value float64) string {
+	if value < 1 {
+		return pricingYuan(value)
+	}
+	rounded := math.Round(value*100) / 100
+	if rounded == 0 {
+		rounded = 0
+	}
+	return "¥" + pricingNumber(rounded)
+}
+
+func pricingNumber(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+func pricingValidPrice(value *float64) bool {
+	return value == nil || (pricingFinite(*value) && *value >= 0)
+}
+
+func pricingPositive(value float64) bool {
+	return pricingFinite(value) && value > 0
+}
+
+func pricingFinite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}

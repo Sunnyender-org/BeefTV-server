@@ -1,0 +1,64 @@
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+import React from 'react';
+import { BookOpen, CircleHelp } from 'lucide-react';
+import { enterpriseDocsOrigin } from './site-context';
+import { isBeefTVSite } from '../../../helpers/site-brand';
+
+const COPY = { label: '开发文档' };
+
+export default function GlobalDocsLink({ onNavigate, hostname }) {
+  if (isBeefTVSite(hostname)) {
+    return (
+      <>
+        <a
+          className='global-sidebar-docs'
+          href='https://docs.beeftv.app/docs/overview/user-guide'
+          target='_blank'
+          rel='noopener noreferrer'
+          onClick={onNavigate}
+        >
+          <BookOpen size={22} aria-hidden='true' />
+          <span>使用指南</span>
+        </a>
+        <a
+          className='global-sidebar-docs'
+          href='/help'
+          onClick={onNavigate}
+        >
+          <CircleHelp size={22} aria-hidden='true' />
+          <span>使用帮助</span>
+        </a>
+      </>
+    );
+  }
+  return (
+    <a
+      className='global-sidebar-docs'
+      href={`${enterpriseDocsOrigin(hostname)}/docs/quickstart`}
+      target='_blank'
+      rel='noopener noreferrer'
+      onClick={onNavigate}
+    >
+      <BookOpen size={22} aria-hidden='true' />
+      <span>{COPY.label}</span>
+    </a>
+  );
+}

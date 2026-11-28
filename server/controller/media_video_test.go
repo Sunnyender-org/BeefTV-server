@@ -1,0 +1,269 @@
+package controller
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+const managedVideoBody = `{"task_ref":"video/attempt%2F+?#","media_type":"video","model":"doubao-seedance-2-0-260128","operation":"text_to_video","input":{"prompt":"cup"},"options":{"seconds":4}}`
+
+func (env *videoHTTPSubmitEnv) managedCall(method, path, body string) (int, http.Header, []byte) {
+	env.t.Helper()
+	req, err := http.NewRequest(method, env.server.URL+path, bytes.NewBufferString(body))
+	require.NoError(env.t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(env.t, err)
+	defer resp.Body.Close()
+	result, err := io.ReadAll(resp.Body)
+	require.NoError(env.t, err)
+	return resp.StatusCode, resp.Header, result
+}
+
+func TestManagedVideoHTTPSubmitQueryAndReplayPreserveOnePaidAttempt(t *testing.T) {
+	env := setupVideoHTTPSubmit(t)
+	configureManagedVideoHTTPStorage(t)
+	env.delay.Store(int64(150 * time.Millisecond))
+	code, header, body := env.managedCall("POST", "/v1/media/tasks", managedVideoBody)
+	require.Equal(t, http.StatusAccepted, code, string(body))
+	var first dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(body, &first))
+	require.Equal(t, "video", first.MediaType)
+	require.Equal(t, "video/attempt%2F+?#", first.TaskRef)
+	require.NotEmpty(t, first.TaskID)
+	require.Equal(t, "queued", first.Status)
+	require.Empty(t, first.Outputs)
+	require.Equal(t, service.ManagedMediaProtocolV1, header.Get(service.MediaProtocolHeader))
+	query := header.Get("Location")
+	require.Contains(t, query, "?media_type=video")
+	env.waitAccepted(first.TaskID)
+	// Only the persisted reference is needed after a lost create response.
+	for range 3 {
+		code, _, body = env.managedCall("GET", query, "")
+		require.Equal(t, http.StatusOK, code, string(body))
+		var current dto.MediaTaskProjection
+		require.NoError(t, common.Unmarshal(body, &current))
+		require.Equal(t, first.TaskID, current.TaskID)
+		require.Equal(t, first.TaskRef, current.TaskRef)
+		require.Equal(t, first.ReservedQuota, current.ReservedQuota)
+	}
+	code, header, body = env.managedCall("POST", "/v1/media/tasks", managedVideoBody)
+	require.Equal(t, http.StatusAccepted, code, string(body))
+	require.Equal(t, "true", header.Get("Idempotency-Replayed"))
+	code, _, body = env.managedCall("POST", "/v1/media/tasks", strings.Replace(managedVideoBody, "cup", "bowl", 1))
+	require.Equal(t, http.StatusConflict, code, string(body))
+	require.EqualValues(t, 1, env.calls.Load())
+	var user model.User
+	require.NoError(t, env.db.First(&user, 1).Error)
+	require.Equal(t, 20000000-2376000, user.Quota)
+	var claims, reservations int64
+	require.NoError(t, env.db.Model(&model.VideoSubmission{}).Count(&claims).Error)
+	require.EqualValues(t, 1, claims)
+	require.NoError(t, env.db.Model(&model.Log{}).Where("billing_key = ?", "video-reserve:"+first.TaskID).Count(&reservations).Error)
+	require.EqualValues(t, 1, reservations)
+}
+
+func TestManagedVideoHTTPProviderRejectionKeepsOriginalRefund(t *testing.T) {
+	env := setupVideoHTTPSubmit(t)
+	configureManagedVideoHTTPStorage(t)
+	env.status.Store(400)
+	code, header, body := env.managedCall("POST", "/v1/media/tasks", managedVideoBody)
+	require.Equal(t, http.StatusAccepted, code, string(body))
+	var projected dto.MediaTaskProjection
+	require.Eventually(t, func() bool {
+		code, _, body = env.managedCall("GET", header.Get("Location"), "")
+		return code == 200 && common.Unmarshal(body, &projected) == nil && projected.Status == "failed"
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, model.TaskBillingRefunded, projected.BillingState)
+	require.Equal(t, 0, *projected.ChargedQuota)
+	code, _, body = env.managedCall("POST", "/v1/media/tasks", managedVideoBody)
+	require.Equal(t, http.StatusAccepted, code, string(body))
+	require.EqualValues(t, 1, env.calls.Load())
+	var user model.User
+	require.NoError(t, env.db.First(&user, 1).Error)
+	require.Equal(t, 20000000, user.Quota)
+}
+
+func configureManagedVideoHTTPStorage(t *testing.T) {
+	t.Helper()
+	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "true")
+	t.Setenv("COS_VIDEO_PRIMARY_ENABLED", "true")
+	t.Setenv("SEEDANCE_MANAGED_DELIVERY", "true")
+	ring, err := service.NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+	delivery := service.NewImageDeliveryForTest(service.ImageDeliveryTestConfig{Keyring: ring, DeliveryBaseURL: "https://delivery.example.invalid"})
+	t.Cleanup(service.SetImageDeliveryForTest(delivery))
+	store := &cosControllerAPI{}
+	t.Cleanup(service.SetCOSVideoStoreForTest(service.NewCOSVideoStoreWithClients(store, store, "beeftv-video-1234567890")))
+}
+
+func TestManagedMediaHiggsfieldMagi2EndToEndWithoutHeaderOrTaskRef(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	t.Setenv("VIDEO_SUBMIT_TIMEOUT_SECONDS", "15")
+
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog)) })
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadHiggsfieldMagi2)
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{
+		"1080p": {Output: 0.6, Input: 0},
+	}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{ratio_setting.HiggsfieldMagi2Model: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+
+	db := setupArtifactControllerTestDB(t)
+	oldLog, oldBatch, oldRedis := model.LOG_DB, common.BatchUpdateEnabled, common.RedisEnabled
+	model.LOG_DB = db
+	common.BatchUpdateEnabled = false
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		model.LOG_DB = oldLog
+		common.BatchUpdateEnabled = oldBatch
+		common.RedisEnabled = oldRedis
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.VideoReconciliation{}, &model.VideoPoll{}, &model.VideoSubmitPlan{}, &model.Token{}, &model.Channel{}, &model.UserWallet{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 20000000).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "synthetic-magi2-token", SiteScope: model.WalletMarketDomestic, RemainQuota: 20000000, Status: 1}).Error)
+	configureManagedVideoHTTPStorage(t)
+
+	var (
+		mu       sync.Mutex
+		calls    int
+		gotPath  string
+		gotAuth  string
+		gotIdem  string
+		gotBody  []byte
+		dispatch sync.WaitGroup
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotIdem = r.Header.Get("Idempotency-Key")
+		gotBody = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"request_id":"01a2119c-8766-7b18-b686-e4e0db5e08ba","status":"queued"}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	ch := model.Channel{
+		Id:      304,
+		Type:    constant.ChannelTypeHiggsfield,
+		Name:    "synthetic-higgsfield",
+		Key:     "synthetic-key-id:synthetic-key-secret",
+		BaseURL: &upstream.URL,
+		Models:  ratio_setting.HiggsfieldMagi2Model,
+		Group:   "企业",
+		Status:  1,
+	}
+	require.NoError(t, db.Create(&ch).Error)
+	service.InitHttpClient()
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		c.Set("token_id", 1)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(common.RequestIdKey, common.GetUUID())
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.HiggsfieldMagi2Model)
+	})
+	handler := func(c *gin.Context) {
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &ch, ratio_setting.HiggsfieldMagi2Model))
+		RelayTask(c)
+	}
+	router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), handler)
+	router.GET("/v1/media/tasks/*task_ref", GetMediaTask)
+	srv := httptest.NewServer(router)
+	restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+		dispatch.Add(1)
+		return dispatch.Done
+	})
+	t.Cleanup(func() {
+		srv.Close()
+		dispatch.Wait()
+		restoreDispatch()
+	})
+
+	payload := `{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"misty mountain sunrise"},"options":{"seconds":4,"resolution":"1080p","aspect_ratio":"16:9","generate_audio":true,"seed":42}}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	require.Equal(t, service.ManagedMediaProtocolV1, resp.Header.Get(service.MediaProtocolHeader))
+
+	var first dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(body, &first))
+	require.Equal(t, "video", first.MediaType)
+	require.True(t, strings.HasPrefix(first.TaskRef, "mtask_"), first.TaskRef)
+	require.True(t, strings.HasPrefix(first.TaskID, "task_"), string(body))
+	require.Equal(t, "queued", first.Status)
+	require.NotNil(t, first.ReservedQuota)
+	require.Greater(t, *first.ReservedQuota, 0)
+
+	var task model.Task
+	require.Eventually(t, func() bool {
+		return db.Where("task_id = ?", first.TaskID).First(&task).Error == nil &&
+			task.PrivateData.UpstreamTaskID == "01a2119c-8766-7b18-b686-e4e0db5e08ba"
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeHiggsfield)), task.Platform)
+
+	mu.Lock()
+	require.Equal(t, 1, calls)
+	require.Equal(t, "/sand/magi-2/text-to-video", gotPath)
+	require.Equal(t, "Key synthetic-key-id:synthetic-key-secret", gotAuth)
+	require.Equal(t, first.TaskID, gotIdem)
+	var sent map[string]any
+	require.NoError(t, common.Unmarshal(gotBody, &sent))
+	mu.Unlock()
+	require.Equal(t, "misty mountain sunrise", sent["prompt"])
+	require.Equal(t, float64(4), sent["duration"])
+	require.Equal(t, "1080p", sent["resolution"])
+	require.Equal(t, "16:9", sent["aspect_ratio"])
+	require.Equal(t, true, sent["generate_audio"])
+	require.Equal(t, float64(42), sent["seed"])
+	require.NotContains(t, sent, "model")
+
+	// Query without ?media_type= and without X-BeefAPI-Media-Protocol header.
+	getResp, err := http.Get(srv.URL + "/v1/media/tasks/" + first.TaskRef)
+	require.NoError(t, err)
+	getBody, err := io.ReadAll(getResp.Body)
+	require.NoError(t, getResp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, getResp.StatusCode, string(getBody))
+	var queried dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(getBody, &queried))
+	require.Equal(t, first.TaskRef, queried.TaskRef)
+	require.Equal(t, first.TaskID, queried.TaskID)
+	require.Equal(t, "video", queried.MediaType)
+	require.Equal(t, "queued", queried.Status)
+}

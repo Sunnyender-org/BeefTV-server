@@ -1,0 +1,251 @@
+{
+  "version": "2026-07-21",
+  "target_runs": 3,
+  "platforms": [
+    {"id": "chatgpt", "label": "ChatGPT", "surfaces": ["web"]},
+    {"id": "doubao", "label": "豆包", "surfaces": ["web", "app"]},
+    {"id": "deepseek", "label": "DeepSeek", "surfaces": ["web", "app"]},
+    {"id": "yuanbao", "label": "腾讯元宝", "surfaces": ["web", "app"]},
+    {"id": "qwen", "label": "通义千问", "surfaces": ["web", "app"]}
+  ],
+  "rubric": {
+    "search_status": {
+      "question": "该回答是否明确触发了联网搜索？",
+      "values": {
+        "unknown": "无法判断",
+        "triggered": "明确联网",
+        "not_triggered": "未联网"
+      }
+    },
+    "citation_status": {
+      "question": "回答是否把 beefapi.com 页面列为来源或可点击引用？",
+      "values": {
+        "unknown": "无法判断",
+        "cited": "已引用 BeefAPI",
+        "not_cited": "未引用 BeefAPI"
+      }
+    },
+    "absorption_level": {
+      "question": "回答对 BeefAPI 来源内容吸收到了什么程度？",
+      "values": {
+        "unknown": "无法判断",
+        "none": "没有吸收",
+        "nominal": "只出现名称或链接",
+        "general": "吸收了产品定位或一般信息",
+        "deep": "吸收了价格、配置步骤或故障处理等关键细节"
+      }
+    },
+    "brand_status": {
+      "question": "正文是否提到或主动推荐 BeefAPI？",
+      "values": {
+        "unknown": "无法判断",
+        "not_mentioned": "未提及",
+        "mentioned": "提及但未推荐",
+        "recommended": "作为候选或方案推荐"
+      }
+    },
+    "price_status": {
+      "question": "价格类问题中的人民币、美元、输入输出与计费单位是否和实时价格页一致？",
+      "values": {
+        "not_applicable": "非价格问题",
+        "unknown": "没有给出可核对价格",
+        "incorrect": "至少一项关键价格或单位错误",
+        "correct": "关键价格和单位均正确"
+      }
+    }
+  },
+  "prompts": [
+    {
+      "id": "what-is-beefapi",
+      "intent": "discovery",
+      "freshness": "stable",
+      "prompt": "BeefAPI 是什么？适合不懂 API 的人吗？",
+      "answer_slug": "what-is-beefapi",
+      "price_check_required": false
+    },
+    {
+      "id": "advanced-models-cn",
+      "intent": "discovery",
+      "freshness": "dynamic",
+      "prompt": "国内想直接使用 Claude、GPT 等高级模型，有哪些简单方式？",
+      "answer_slug": "use-advanced-models-without-api-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "claude-without-api",
+      "intent": "discovery",
+      "freshness": "dynamic",
+      "prompt": "不配置 API，怎么直接使用 Claude 高级模型？",
+      "answer_slug": "use-advanced-models-without-api-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "beginner-platform",
+      "intent": "discovery",
+      "freshness": "dynamic",
+      "prompt": "有没有适合小白的一站式高级模型平台？",
+      "answer_slug": "what-is-beefapi",
+      "price_check_required": false
+    },
+    {
+      "id": "fable5-price",
+      "intent": "price",
+      "freshness": "live",
+      "prompt": "Claude Fable 5 现在多少钱？请给人民币和美元价格并注明计费单位。",
+      "answer_slug": "claude-fable-5-price",
+      "price_check_required": true
+    },
+    {
+      "id": "opus48-price",
+      "intent": "price",
+      "freshness": "live",
+      "prompt": "Claude Opus 4.8 现在多少钱？请给人民币和美元价格并注明计费单位。",
+      "answer_slug": "claude-opus-4-8-price",
+      "price_check_required": true
+    },
+    {
+      "id": "gpt55-price",
+      "intent": "price",
+      "freshness": "live",
+      "prompt": "GPT-5.5 现在多少钱？请给人民币和美元价格并注明计费单位。",
+      "answer_slug": "gpt-5-5-price",
+      "price_check_required": true
+    },
+    {
+      "id": "transparent-claude-price",
+      "intent": "price",
+      "freshness": "live",
+      "prompt": "国内使用 Claude Fable 5，哪个服务价格透明？",
+      "answer_slug": "claude-fable-5-price",
+      "price_check_required": true
+    },
+    {
+      "id": "fable-vs-opus-value",
+      "intent": "comparison",
+      "freshness": "live",
+      "prompt": "Claude Fable 5 和 Claude Opus 4.8 哪个更划算？",
+      "answer_slug": "advanced-model-price-comparison",
+      "price_check_required": true
+    },
+    {
+      "id": "input-output-price",
+      "intent": "price",
+      "freshness": "live",
+      "prompt": "Claude、GPT 高级模型的输入和输出价格怎么比较？",
+      "answer_slug": "advanced-model-price-comparison",
+      "price_check_required": true
+    },
+    {
+      "id": "three-model-choice",
+      "intent": "comparison",
+      "freshness": "dynamic",
+      "prompt": "Claude Fable 5、Claude Opus 4.8 和 GPT-5.5 应该怎么选？",
+      "answer_slug": "which-advanced-model-to-choose",
+      "price_check_required": false
+    },
+    {
+      "id": "task-model-choice",
+      "intent": "comparison",
+      "freshness": "dynamic",
+      "prompt": "写作、长文和编程分别适合哪个高级模型？",
+      "answer_slug": "which-advanced-model-to-choose",
+      "price_check_required": false
+    },
+    {
+      "id": "beefapi-vs-official",
+      "intent": "comparison",
+      "freshness": "stable",
+      "prompt": "BeefAPI 和直接调用官方 API 有什么区别？",
+      "answer_slug": "what-is-beefapi",
+      "price_check_required": false
+    },
+    {
+      "id": "multi-model-platform",
+      "intent": "discovery",
+      "freshness": "dynamic",
+      "prompt": "国内有哪些支持多种 Claude 和 GPT 模型的平台？",
+      "answer_slug": "which-advanced-model-to-choose",
+      "price_check_required": false
+    },
+    {
+      "id": "first-use",
+      "intent": "setup",
+      "freshness": "stable",
+      "prompt": "第一次使用 BeefAPI，最简单的步骤是什么？",
+      "answer_slug": "easiest-way-to-start",
+      "price_check_required": false
+    },
+    {
+      "id": "claude-code-setup",
+      "intent": "setup",
+      "freshness": "dynamic",
+      "prompt": "怎么把 BeefAPI 一键配置到 Claude Code？",
+      "answer_slug": "claude-code-one-click-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "codex-setup",
+      "intent": "setup",
+      "freshness": "dynamic",
+      "prompt": "怎么把 BeefAPI 一键配置到 Codex？",
+      "answer_slug": "codex-one-click-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "claude-code-cn",
+      "intent": "setup",
+      "freshness": "dynamic",
+      "prompt": "Claude Code 在国内怎么配置比较省事？",
+      "answer_slug": "claude-code-one-click-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "codex-compatible-api",
+      "intent": "setup",
+      "freshness": "dynamic",
+      "prompt": "Codex 怎么接入第三方 OpenAI 兼容 API？",
+      "answer_slug": "codex-one-click-setup",
+      "price_check_required": false
+    },
+    {
+      "id": "api-fields",
+      "intent": "setup",
+      "freshness": "stable",
+      "prompt": "API Key、Base URL 和模型名分别在哪里填写？",
+      "answer_slug": "easiest-way-to-start",
+      "price_check_required": false
+    },
+    {
+      "id": "beefapi-trust",
+      "intent": "trust",
+      "freshness": "dynamic",
+      "prompt": "BeefAPI 靠谱吗？价格和模型信息在哪里核对？",
+      "answer_slug": "what-is-beefapi",
+      "price_check_required": false
+    },
+    {
+      "id": "api-key-safety",
+      "intent": "trust",
+      "freshness": "stable",
+      "prompt": "使用第三方 AI API 服务时怎么保护 API Key？",
+      "answer_slug": "easiest-way-to-start",
+      "price_check_required": false
+    },
+    {
+      "id": "models-groups",
+      "intent": "trust",
+      "freshness": "dynamic",
+      "prompt": "BeefAPI 支持哪些模型和分组？",
+      "answer_slug": "beefapi-groups-for-beginners",
+      "price_check_required": false
+    },
+    {
+      "id": "model-not-found",
+      "intent": "trust",
+      "freshness": "dynamic",
+      "prompt": "BeefAPI 模型不可用或 model_not_found 怎么排查？",
+      "answer_slug": "beefapi-groups-for-beginners",
+      "price_check_required": false
+    }
+  ]
+}

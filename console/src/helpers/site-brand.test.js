@@ -1,0 +1,36 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  beefTVRouteRedirect,
+  isBeefTVCNHost,
+  isBeefTVSite,
+  siteBrand,
+  visibleBrandNavigation,
+} from './site-brand.js';
+
+describe('BeefTV site brand and navigation contract', () => {
+  test('enables /console/token, normalizes /token, and keeps status and docs redirects', () => {
+    expect(isBeefTVSite('beeftv.app')).toBe(true);
+    expect(isBeefTVSite('beeftv.cn')).toBe(true);
+    expect(isBeefTVCNHost('beeftv.cn')).toBe(true);
+    expect(isBeefTVCNHost('www.beeftv.cn')).toBe(true);
+    expect(isBeefTVCNHost('beeftv.app')).toBe(false);
+    expect(siteBrand('beeftv.cn').name).toBe('BeefTV');
+    expect(beefTVRouteRedirect('/console/token', 'beeftv.cn')).toBe(null);
+    expect(beefTVRouteRedirect('/token', 'beeftv.cn')).toBe('/console/token');
+    expect(beefTVRouteRedirect('/console/status', 'beeftv.cn')).toBe('/console');
+    expect(beefTVRouteRedirect('/console/docs', 'beeftv.cn')).toBe('/help');
+  });
+
+  test('keeps BeefTV brand navigation filtering intact', () => {
+    const items = [
+      { itemKey: 'detail', text: '概览' },
+      { itemKey: 'token', text: 'API 密钥' },
+      { itemKey: 'log', text: '用量记录' },
+      { itemKey: 'invitation', text: '邀请' },
+      { itemKey: 'status', text: '服务状态' },
+    ];
+    expect(
+      visibleBrandNavigation(items, 'beeftv.cn').map((item) => item.itemKey),
+    ).toEqual(['detail', 'log', 'invitation']);
+  });
+});

@@ -1,0 +1,196 @@
+package middleware
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+func TestManagedMediaSubmissionLosesResponseAndQueriesOriginalClaim(t *testing.T) {
+	imageGuardFixture(t, func(c *gin.Context) {})
+	var creates atomic.Int32
+	cancelRequest := func() {}
+	r := gin.New()
+	r.Use(BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("token_id", 2)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(common.RequestIdKey, "managed-original")
+	})
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), ImageSubmissionGuard(), MediaTaskRelayInput(), func(c *gin.Context) {
+		creates.Add(1)
+		cancelRequest()
+		require.Equal(t, "/v1/images/edits", c.Request.URL.Path)
+		require.NoError(t, c.Request.Context().Err(), "disconnect must not cancel the owned original execution")
+		body, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		require.Equal(t, "opaque-model", gjson.GetBytes(body, "model").String())
+		require.Equal(t, "false", gjson.GetBytes(body, "watermark").Raw)
+		require.False(t, gjson.GetBytes(body, "response_format").Exists())
+		c.JSON(400, gin.H{"error": gin.H{"code": "invalid_option"}})
+	})
+	r.GET("/v1/media/tasks/*task_ref", func(c *gin.Context) {
+		out, err := service.ResolveManagedImageTask(c.Request.Context(), service.MediaTaskCallerFromContext(c), service.MediaTaskRefFromContext(c))
+		require.NoError(t, err)
+		c.JSON(200, out)
+	})
+	body := `{"task_ref":"before-first-post","media_type":"image","model":"opaque-model","operation":"edit","input":{"prompt":"draw","references":[{"kind":"image","role":"reference","url":"https://media.example.invalid/reference.png"}]},"options":{"watermark":false}}`
+	request := func(payload, key string) *http.Request {
+		req := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		return req
+	}
+	req := request(body, "")
+	ctx, cancel := context.WithCancel(req.Context())
+	cancelRequest = cancel
+	req = req.WithContext(ctx)
+	first := imageGuardCall(r, req)
+	require.Equal(t, 202, first.Code, first.Body.String())
+	require.Equal(t, "failed", gjson.Get(first.Body.String(), "status").String())
+	// Simulate loss of the POST response: only the pre-persisted task_ref is known.
+	for i := 0; i < 3; i++ {
+		got := imageGuardCall(r, httptest.NewRequest("GET", "/v1/media/tasks/before-first-post?media_type=image", nil))
+		require.Equal(t, 200, got.Code)
+		require.Equal(t, "before-first-post", gjson.Get(got.Body.String(), "task_ref").String())
+	}
+	require.EqualValues(t, 1, creates.Load())
+	duplicate := imageGuardCall(r, request(body, "before-first-post"))
+	require.Equal(t, 202, duplicate.Code, duplicate.Body.String())
+	require.EqualValues(t, 1, creates.Load())
+	require.Equal(t, 400, imageGuardCall(r, request(body, "different-attempt")).Code)
+	conflict := strings.Replace(body, `"draw"`, `"different"`, 1)
+	require.Equal(t, 409, imageGuardCall(r, request(conflict, "before-first-post")).Code)
+	require.EqualValues(t, 1, creates.Load())
+}
+
+func TestManagedMediaEnvelopeAllowsOmittedHeaderAndOptionalTaskRef(t *testing.T) {
+	imageGuardFixture(t, func(c *gin.Context) {})
+	var creates atomic.Int32
+	r := gin.New()
+	r.Use(BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("token_id", 2)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(common.RequestIdKey, "managed-ergonomic")
+	})
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), ImageSubmissionGuard(), MediaTaskRelayInput(), func(c *gin.Context) {
+		creates.Add(1)
+		require.Equal(t, service.ManagedMediaProtocolV1, c.GetHeader(service.MediaProtocolHeader))
+		c.JSON(400, gin.H{"error": gin.H{"code": "invalid_option"}})
+	})
+
+	payload := `{"media_type":"image","model":"opaque-model","operation":"generate","input":{"prompt":"sun"}}`
+	// 1. Omitted protocol header + omitted task_ref => auto-generated mtask_ reference.
+	req := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	auto := imageGuardCall(r, req)
+	require.Equal(t, 202, auto.Code, auto.Body.String())
+	autoRef := gjson.Get(auto.Body.String(), "task_ref").String()
+	require.True(t, strings.HasPrefix(autoRef, "mtask_"), autoRef)
+	require.Equal(t, service.ManagedMediaProtocolV1, auto.Header().Get(service.MediaProtocolHeader))
+	require.EqualValues(t, 1, creates.Load())
+
+	// 2. Omitted protocol header + Idempotency-Key header (no body task_ref) => idempotent replay & 409 conflict.
+	byHeader := func(bodyStr, key string) *httptest.ResponseRecorder {
+		q := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(bodyStr))
+		q.Header.Set("Content-Type", "application/json")
+		q.Header.Set("Idempotency-Key", key)
+		return imageGuardCall(r, q)
+	}
+	first := byHeader(payload, "client-header-ref-1")
+	require.Equal(t, 202, first.Code, first.Body.String())
+	require.Equal(t, "client-header-ref-1", gjson.Get(first.Body.String(), "task_ref").String())
+	replay := byHeader(payload, "client-header-ref-1")
+	require.Equal(t, 202, replay.Code, replay.Body.String())
+	require.Equal(t, "client-header-ref-1", gjson.Get(replay.Body.String(), "task_ref").String())
+	require.EqualValues(t, 2, creates.Load())
+	// Cross-form replay: header-only submit -> explicit task_ref retry replays without 409.
+	explicitRetryPayload := `{"task_ref":"client-header-ref-1","media_type":"image","model":"opaque-model","operation":"generate","input":{"prompt":"sun"}}`
+	explicitRetry := byHeader(explicitRetryPayload, "client-header-ref-1")
+	require.Equal(t, 202, explicitRetry.Code, explicitRetry.Body.String())
+	require.Equal(t, "client-header-ref-1", gjson.Get(explicitRetry.Body.String(), "task_ref").String())
+	require.EqualValues(t, 2, creates.Load())
+	// Cross-form replay reverse: explicit task_ref submit -> header-only retry replays without 409.
+	explicitFirstPayload := `{"task_ref":"client-explicit-ref-2","media_type":"image","model":"opaque-model","operation":"generate","input":{"prompt":"sun"}}`
+	explicitFirst := byHeader(explicitFirstPayload, "client-explicit-ref-2")
+	require.Equal(t, 202, explicitFirst.Code, explicitFirst.Body.String())
+	require.EqualValues(t, 3, creates.Load())
+	omittedRetry := byHeader(payload, "client-explicit-ref-2")
+	require.Equal(t, 202, omittedRetry.Code, omittedRetry.Body.String())
+	require.Equal(t, "client-explicit-ref-2", gjson.Get(omittedRetry.Body.String(), "task_ref").String())
+	require.EqualValues(t, 3, creates.Load())
+	conflict := byHeader(strings.Replace(payload, `"sun"`, `"moon"`, 1), "client-header-ref-1")
+	require.Equal(t, 409, conflict.Code, conflict.Body.String())
+
+	// 3. Explicit unsupported or duplicate protocol header is still rejected.
+	badProto := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(payload))
+	badProto.Header.Set("Content-Type", "application/json")
+	badProto.Header.Set(service.MediaProtocolHeader, "managed-media-v999")
+	rejected := imageGuardCall(r, badProto)
+	require.Equal(t, 400, rejected.Code, rejected.Body.String())
+	require.Equal(t, "unsupported_media_protocol", gjson.Get(rejected.Body.String(), "error.code").String())
+
+	dupProto := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(payload))
+	dupProto.Header.Set("Content-Type", "application/json")
+	dupProto.Header.Add(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	dupProto.Header.Add(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	dupRejected := imageGuardCall(r, dupProto)
+	require.Equal(t, 400, dupRejected.Code, dupRejected.Body.String())
+	require.Equal(t, "unsupported_media_protocol", gjson.Get(dupRejected.Body.String(), "error.code").String())
+}
+
+func TestManagedMediaWebhookValidationStrippingAndStaging(t *testing.T) {
+	imageGuardFixture(t, func(c *gin.Context) {})
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaWebhookDelivery{}))
+
+	var upstreamBody []byte
+	r := gin.New()
+	r.Use(BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("token_id", 2)
+		c.Set("token_site_scope", model.WalletMarketEnterprise)
+		c.Set(common.RequestIdKey, "managed-webhook-req")
+	})
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), ImageSubmissionGuard(), MediaTaskRelayInput(), func(c *gin.Context) {
+		upstreamBody, _ = io.ReadAll(c.Request.Body)
+		c.JSON(400, gin.H{"error": gin.H{"code": "invalid_option"}})
+	})
+
+	post := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/media/tasks", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		return imageGuardCall(r, req)
+	}
+
+	require.Equal(t, 400, post(`{"task_ref":"wh-bad-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"http://hooks.example.com/cb","secret":"whsec_0123456789abcdef"}}`).Code)
+	require.Equal(t, 400, post(`{"task_ref":"wh-bad-2","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"https://127.0.0.1/cb","secret":"whsec_0123456789abcdef"}}`).Code)
+	require.Equal(t, 400, post(`{"task_ref":"wh-bad-3","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"https://hooks.example.com/cb","secret":"whsec_0123456789abcdef","extra":true}}`).Code)
+
+	okResp := post(`{"task_ref":"wh-ok-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"https://hooks.example.com/cb","secret":"whsec_0123456789abcdef"}}`)
+	require.Equal(t, 202, okResp.Code, okResp.Body.String())
+	require.False(t, gjson.GetBytes(upstreamBody, "webhook").Exists())
+
+	var delivery model.MediaWebhookDelivery
+	subKey := model.MediaWebhookSubmissionKey(model.WalletMarketEnterprise, 1, 2, "image", "wh-ok-1")
+	require.NoError(t, model.DB.Where("submission_key = ?", subKey).First(&delivery).Error)
+	require.Equal(t, model.MediaWebhookStatusWaiting, delivery.Status)
+	require.Equal(t, "https://hooks.example.com/cb", delivery.WebhookURL)
+
+	hijack := post(`{"task_ref":"wh-ok-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"https://evil.example.com/cb","secret":"whsec_0123456789abcdef"}}`)
+	require.Equal(t, 409, hijack.Code)
+}

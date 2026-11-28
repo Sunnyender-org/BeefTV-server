@@ -1,0 +1,1111 @@
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+import React, { useEffect, useState, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { API, showError, showSuccess, isRoot } from '../../../../helpers';
+import {
+  formatMarketQuota,
+  getMarketMoneyConfig,
+  marketAmountToQuota,
+  quotaToMarketAmount,
+  USER_MARKETS,
+  walletForMarket,
+} from '../user-market';
+import { useIsMobile } from '../../../../hooks/common/useIsMobile';
+import {
+  Button,
+  Modal,
+  SideSheet,
+  Space,
+  Spin,
+  Typography,
+  Card,
+  Tag,
+  Form,
+  Avatar,
+  Row,
+  Col,
+  InputNumber,
+  TextArea,
+  RadioGroup,
+  Radio,
+  Switch,
+} from '@douyinfe/semi-ui';
+import {
+  IconUser,
+  IconSave,
+  IconClose,
+  IconLink,
+  IconUserGroup,
+  IconEdit,
+  IconCoinMoneyStroked,
+  IconAlertTriangle,
+} from '@douyinfe/semi-icons';
+import UserBindingManagementModal from './UserBindingManagementModal';
+import UserEmail from '../UserEmail';
+import AffiliateManualCreditPanel from './AffiliateManualCreditPanel';
+
+const { Text, Title } = Typography;
+
+const WalletSummary = ({ market, user, onAdjust, t }) => {
+  const wallet = walletForMarket(user, market);
+  const isGlobal = market === USER_MARKETS.global;
+  const keyCount = isGlobal
+    ? Number(user?.global_key_count || 0)
+    : market === USER_MARKETS.enterprise
+      ? Number(user?.enterprise_key_count || 0)
+      : Number(user?.domestic_key_count || 0);
+  return (
+    <div
+      className='rounded-xl p-4 min-h-36'
+      style={{
+        background: 'var(--semi-color-fill-0)',
+        border: '1px solid var(--semi-color-border)',
+      }}
+    >
+      <div className='flex items-start justify-between gap-3'>
+        <div>
+          <div className='text-xs font-medium text-[var(--semi-color-text-2)]'>
+            {isGlobal
+              ? t('海外钱包')
+              : market === USER_MARKETS.enterprise
+                ? t('BeefTV 钱包')
+                : t('国内钱包')}{' '}
+            · {getMarketMoneyConfig(market).currency}
+          </div>
+          <div className='text-2xl font-semibold tabular-nums mt-1 text-[var(--semi-color-text-0)]'>
+            {formatMarketQuota(wallet.quota, market)}
+          </div>
+        </div>
+        <Tag color={isGlobal ? 'blue' : 'amber'} shape='circle'>
+          {market === USER_MARKETS.enterprise
+            ? 'BeefTV'
+            : isGlobal
+              ? t('海外')
+              : t('国内')}
+        </Tag>
+      </div>
+      <div className='grid grid-cols-3 gap-2 mt-4 text-xs'>
+        <div>
+          <div className='text-[var(--semi-color-text-2)]'>{t('已用')}</div>
+          <div className='font-medium tabular-nums mt-1'>
+            {formatMarketQuota(wallet.used_quota, market)}
+          </div>
+        </div>
+        <div>
+          <div className='text-[var(--semi-color-text-2)]'>{t('请求')}</div>
+          <div className='font-medium tabular-nums mt-1'>
+            {Number(wallet.request_count || 0).toLocaleString()}
+          </div>
+        </div>
+        <div>
+          <div className='text-[var(--semi-color-text-2)]'>{t('API Key')}</div>
+          <div className='font-medium tabular-nums mt-1'>{keyCount}</div>
+        </div>
+      </div>
+      <Button
+        className='mt-4'
+        size='small'
+        theme='outline'
+        onClick={() => onAdjust(market)}
+      >
+        {t('调整此钱包')}
+      </Button>
+    </div>
+  );
+};
+
+const EditUserModal = (props) => {
+  const { t } = useTranslation();
+  const userId = props.editingUser.id;
+  const [loading, setLoading] = useState(true);
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustQuotaLocal, setAdjustQuotaLocal] = useState('');
+  const [adjustAmountLocal, setAdjustAmountLocal] = useState('');
+  const [adjustMode, setAdjustMode] = useState('add');
+  const [adjustMarket, setAdjustMarket] = useState(USER_MARKETS.domestic);
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustLoading, setAdjustLoading] = useState(false);
+  const isMobile = useIsMobile();
+  const [groupOptions, setGroupOptions] = useState([]);
+  const [bindingModalVisible, setBindingModalVisible] = useState(false);
+  const formApiRef = useRef(null);
+  const [showAdjustQuotaRaw, setShowAdjustQuotaRaw] = useState(false);
+  const [inputs, setInputs] = useState(null);
+  // 邀请返佣比例覆盖：null = 使用全局；数字 = 0~100 之间的百分比（UI 层）
+  const [affRateLocal, setAffRateLocal] = useState(null);
+  const [affRateGlobalLocal, setAffRateGlobalLocal] = useState(null);
+  const [affRateEnterpriseLocal, setAffRateEnterpriseLocal] = useState(null);
+  const [affRateLoading, setAffRateLoading] = useState(false);
+  const [affRateSavingMarket, setAffRateSavingMarket] = useState('');
+  const [inviterIdLocal, setInviterIdLocal] = useState(0);
+  const [inviterLoading, setInviterLoading] = useState(false);
+  const [riskWhitelistLocal, setRiskWhitelistLocal] = useState(false);
+  const [riskWhitelistLoading, setRiskWhitelistLoading] = useState(false);
+
+  const isEdit = Boolean(userId);
+
+  const getInitValues = () => ({
+    username: '',
+    display_name: '',
+    password: '',
+    github_id: '',
+    google_id: '',
+    oidc_id: '',
+    discord_id: '',
+    wechat_id: '',
+    telegram_id: '',
+    linux_do_id: '',
+    email: '',
+    quota: 0,
+    quota_amount: 0,
+    group: 'default',
+    role: 1,
+    remark: '',
+  });
+
+  const fetchGroups = async () => {
+    try {
+      let res = await API.get(`/api/group/`);
+      setGroupOptions(res.data.data.map((g) => ({ label: g, value: g })));
+    } catch (e) {
+      showError(e.message);
+    }
+  };
+
+  const handleCancel = () => props.handleClose();
+
+  const loadUser = async () => {
+    setLoading(true);
+    const url = userId ? `/api/user/${userId}` : `/api/user/self`;
+    const res = await API.get(url);
+    const { success, message, data } = res.data;
+    if (success) {
+      data.password = '';
+      data.quota_amount = Number(
+        quotaToMarketAmount(data.quota || 0, USER_MARKETS.domestic).toFixed(6),
+      );
+      setInputs({ ...getInitValues(), ...data });
+      // 初始化返佣覆盖值（后端存 0~1，UI 层显示为百分比）
+      const override = data.aff_rate_override;
+      const overrides = data.aff_rate_overrides || {};
+      const toPercent = (value) =>
+        typeof value === 'number' ? Number((value * 100).toFixed(4)) : null;
+      setAffRateLocal(toPercent(override ?? overrides.domestic));
+      setAffRateGlobalLocal(toPercent(overrides.global));
+      setAffRateEnterpriseLocal(toPercent(overrides.enterprise));
+      setInviterIdLocal(Number(data.inviter_id || 0));
+      setRiskWhitelistLocal(Boolean(data.risk_control_whitelisted));
+    } else {
+      showError(message);
+    }
+    setLoading(false);
+  };
+
+  // 单独保存返佣比例覆盖；走 dedicated admin endpoint，不进 main submit。
+  const saveAffRate = async (market = USER_MARKETS.domestic) => {
+    if (!userId) return;
+    const localValue =
+      market === USER_MARKETS.global
+        ? affRateGlobalLocal
+        : market === USER_MARKETS.enterprise
+          ? affRateEnterpriseLocal
+          : affRateLocal;
+    setAffRateLoading(true);
+    setAffRateSavingMarket(market);
+    try {
+      const ratePayload =
+        localValue === null || localValue === undefined || localValue === ''
+          ? null
+          : Number(localValue) / 100;
+      const res = await API.put(`/api/user/${userId}/aff_rate`, {
+        rate: ratePayload,
+        market,
+      });
+      const { success, message } = res.data;
+      if (success) {
+        showSuccess(
+          ratePayload === null
+            ? t('已清除返佣覆盖（恢复使用该站默认比例）')
+            : t('返佣比例已保存'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setAffRateLoading(false);
+      setAffRateSavingMarket('');
+    }
+  };
+
+  const saveInviter = async () => {
+    if (!userId) return;
+    const inviterId = Number(inviterIdLocal || 0);
+    if (!Number.isInteger(inviterId) || inviterId < 0) {
+      showError(t('请输入有效的邀请人用户 ID'));
+      return;
+    }
+    setInviterLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/inviter`, {
+        inviter_id: inviterId,
+      });
+      const { success, message } = res.data;
+      if (success) {
+        showSuccess(t('邀请人已保存'));
+        setInputs((prev) => (prev ? { ...prev, inviter_id: inviterId } : prev));
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setInviterLoading(false);
+    }
+  };
+
+  const saveRiskWhitelist = async (checked) => {
+    if (!userId) return;
+    setRiskWhitelistLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/risk_control_whitelist`, {
+        whitelisted: checked,
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const nextWhitelisted =
+          data?.risk_control_whitelisted ?? Boolean(checked);
+        setRiskWhitelistLocal(nextWhitelisted);
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                risk_control_whitelisted: nextWhitelisted,
+              }
+            : prev,
+        );
+        showSuccess(
+          nextWhitelisted ? t('已加入风控白名单') : t('已移出风控白名单'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setRiskWhitelistLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (inputs && formApiRef.current) {
+      formApiRef.current.setValues(inputs);
+    }
+  }, [inputs]);
+
+  useEffect(() => {
+    loadUser();
+    if (userId) fetchGroups();
+    setBindingModalVisible(false);
+  }, [props.editingUser.id]);
+
+  const openBindingModal = () => {
+    setBindingModalVisible(true);
+  };
+
+  const closeBindingModal = () => {
+    setBindingModalVisible(false);
+  };
+
+  const openWalletAdjustment = (market) => {
+    setAdjustMarket(market);
+    setAdjustMode('add');
+    setAdjustQuotaLocal('');
+    setAdjustAmountLocal('');
+    setAdjustReason('');
+    setAdjustModalOpen(true);
+  };
+
+  /* ----------------------- submit ----------------------- */
+  const submit = async (values) => {
+    setLoading(true);
+    let payload = { ...values };
+    delete payload.quota;
+    delete payload.quota_amount;
+    if (userId) {
+      payload.id = parseInt(userId);
+    }
+    const url = userId ? `/api/user/` : `/api/user/self`;
+    const res = await API.put(url, payload);
+    const { success, message } = res.data;
+    if (success) {
+      showSuccess(t('用户信息更新成功！'));
+      props.refresh();
+      props.handleClose();
+    } else {
+      showError(message);
+    }
+    setLoading(false);
+  };
+
+  /* --------------------- atomic quota adjust -------------------- */
+  const adjustQuota = async () => {
+    const quotaVal = parseInt(adjustQuotaLocal) || 0;
+    if (quotaVal <= 0 && adjustMode !== 'override') return;
+    if (
+      adjustMode === 'override' &&
+      (adjustQuotaLocal === '' || adjustQuotaLocal == null)
+    )
+      return;
+    if (!adjustReason.trim()) {
+      showError(t('请填写调整原因'));
+      return;
+    }
+    setAdjustLoading(true);
+    try {
+      const idempotencyKey =
+        globalThis.crypto?.randomUUID?.() ||
+        `wallet-${userId}-${adjustMarket}-${Date.now()}`;
+      const res = await API.post(
+        `/api/user/${userId}/wallets/${adjustMarket}/adjust`,
+        {
+          mode: adjustMode,
+          value: adjustMode === 'override' ? quotaVal : Math.abs(quotaVal),
+          reason: adjustReason.trim(),
+          idempotency_key: idempotencyKey,
+        },
+      );
+      const { success, message } = res.data;
+      if (success) {
+        showSuccess(t('调整额度成功'));
+        setAdjustModalOpen(false);
+        setAdjustQuotaLocal('');
+        setAdjustAmountLocal('');
+        setAdjustReason('');
+        const userRes = await API.get(`/api/user/${userId}`);
+        if (userRes.data.success) {
+          const data = userRes.data.data;
+          data.password = '';
+          data.quota_amount = Number(
+            quotaToMarketAmount(data.quota || 0, USER_MARKETS.domestic).toFixed(
+              6,
+            ),
+          );
+          setInputs({ ...getInitValues(), ...data });
+        }
+        props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.message);
+    }
+    setAdjustLoading(false);
+  };
+
+  const getPreviewText = () => {
+    const current = walletForMarket(inputs, adjustMarket).quota || 0;
+    const val = parseInt(adjustQuotaLocal) || 0;
+    let result;
+    switch (adjustMode) {
+      case 'add':
+        result = current + Math.abs(val);
+        return `${t('当前余额')}：${formatMarketQuota(current, adjustMarket)}，+${formatMarketQuota(Math.abs(val), adjustMarket)} = ${formatMarketQuota(result, adjustMarket)}`;
+      case 'subtract':
+        result = current - Math.abs(val);
+        return `${t('当前余额')}：${formatMarketQuota(current, adjustMarket)}，-${formatMarketQuota(Math.abs(val), adjustMarket)} = ${formatMarketQuota(result, adjustMarket)}`;
+      case 'override':
+        return `${t('当前余额')}：${formatMarketQuota(current, adjustMarket)} → ${formatMarketQuota(val, adjustMarket)}`;
+      default:
+        return '';
+    }
+  };
+
+  /* --------------------------- UI --------------------------- */
+  return (
+    <>
+      <SideSheet
+        placement='right'
+        title={
+          <Space>
+            <Tag color='blue' shape='circle'>
+              {t(isEdit ? '编辑' : '新建')}
+            </Tag>
+            <Title heading={4} className='m-0'>
+              {isEdit ? t('编辑用户') : t('创建用户')}
+            </Title>
+          </Space>
+        }
+        bodyStyle={{ padding: 0 }}
+        visible={props.visible}
+        width={isMobile ? '100%' : 600}
+        footer={
+          <div
+            className='flex justify-end'
+            style={{ background: 'var(--semi-color-bg-1)' }}
+          >
+            <Space>
+              <Button
+                theme='solid'
+                onClick={() => formApiRef.current?.submitForm()}
+                icon={<IconSave />}
+                loading={loading}
+              >
+                {t('提交')}
+              </Button>
+              <Button
+                theme='light'
+                type='primary'
+                onClick={handleCancel}
+                icon={<IconClose />}
+              >
+                {t('取消')}
+              </Button>
+            </Space>
+          </div>
+        }
+        closeIcon={null}
+        onCancel={handleCancel}
+      >
+        <Spin spinning={loading}>
+          <Form
+            initValues={getInitValues()}
+            getFormApi={(api) => (formApiRef.current = api)}
+            onSubmit={submit}
+          >
+            {({ values }) => (
+              <div className='p-2 space-y-3'>
+                {/* 基本信息 */}
+                <Card className='!rounded-2xl shadow-sm border-0'>
+                  <div className='flex items-center mb-2'>
+                    <Avatar
+                      size='small'
+                      color='blue'
+                      className='mr-2 shadow-md'
+                    >
+                      <IconUser size={16} />
+                    </Avatar>
+                    <div>
+                      <Text className='text-lg font-medium'>
+                        {t('基本信息')}
+                      </Text>
+                      <div className='text-xs text-gray-600'>
+                        {t('用户的基本账户信息')}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className='py-3'>
+                    <div className='mb-1 text-sm font-medium'>{t('邮箱')}</div>
+                    <UserEmail email={inputs?.email} t={t} />
+                  </div>
+
+                  <Row gutter={12}>
+                    <Col span={24}>
+                      <Form.Input
+                        field='username'
+                        label={t('用户名')}
+                        placeholder={t('请输入新的用户名')}
+                        rules={[{ required: true, message: t('请输入用户名') }]}
+                        showClear
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Input
+                        field='password'
+                        label={t('密码')}
+                        placeholder={t('请输入新的密码，最短 8 位')}
+                        mode='password'
+                        showClear
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Input
+                        field='display_name'
+                        label={t('显示名称')}
+                        placeholder={t('请输入新的显示名称')}
+                        showClear
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Input
+                        field='remark'
+                        label={t('备注')}
+                        placeholder={t('请输入备注（仅管理员可见）')}
+                        showClear
+                      />
+                    </Col>
+                  </Row>
+                </Card>
+
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center justify-between gap-3 mb-3'>
+                      <div className='flex items-center min-w-0'>
+                        <Avatar
+                          size='small'
+                          color='amber'
+                          className='mr-2 shadow-md'
+                        >
+                          <IconCoinMoneyStroked size={16} />
+                        </Avatar>
+                        <div className='min-w-0'>
+                          <Text className='text-lg font-medium'>
+                            {t('资金账户')}
+                          </Text>
+                          <div className='text-xs text-[var(--semi-color-text-2)]'>
+                            {t('各站钱包隔离，调整时必须明确市场和原因')}
+                          </div>
+                        </div>
+                      </div>
+                      <Space spacing='tight' wrap>
+                        <Tag color='amber' shape='circle'>
+                          {t('国内')} ·{' '}
+                          {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
+                        </Tag>
+                        <Tag color='blue' shape='circle'>
+                          {t('海外')} ·{' '}
+                          {getMarketMoneyConfig(USER_MARKETS.global).currency}
+                        </Tag>
+                        <Tag color='violet' shape='circle'>
+                          {'BeefTV'} ·{' '}
+                          {
+                            getMarketMoneyConfig(USER_MARKETS.enterprise)
+                              .currency
+                          }
+                        </Tag>
+                      </Space>
+                    </div>
+                    <div className='grid grid-cols-1 xl:grid-cols-3 gap-3'>
+                      <WalletSummary
+                        market={USER_MARKETS.domestic}
+                        user={inputs}
+                        onAdjust={openWalletAdjustment}
+                        t={t}
+                      />
+                      <WalletSummary
+                        market={USER_MARKETS.enterprise}
+                        user={inputs}
+                        onAdjust={openWalletAdjustment}
+                        t={t}
+                      />
+                      <WalletSummary
+                        market={USER_MARKETS.global}
+                        user={inputs}
+                        onAdjust={openWalletAdjustment}
+                        t={t}
+                      />
+                    </div>
+                  </Card>
+                )}
+
+                {/* 权限设置 */}
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center mb-2'>
+                      <Avatar
+                        size='small'
+                        color='green'
+                        className='mr-2 shadow-md'
+                      >
+                        <IconUserGroup size={16} />
+                      </Avatar>
+                      <div>
+                        <Text className='text-lg font-medium'>
+                          {t('权限设置')}
+                        </Text>
+                        <div className='text-xs text-gray-600'>
+                          {t('共享身份的角色与默认分组')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <Row gutter={12}>
+                      <Col span={24}>
+                        <Form.Select
+                          field='group'
+                          label={t('分组')}
+                          placeholder={t('请选择分组')}
+                          optionList={groupOptions}
+                          allowAdditions
+                          search
+                          rules={[{ required: true, message: t('请选择分组') }]}
+                        />
+                      </Col>
+
+                      <Col span={24}>
+                        <Form.Select
+                          field='role'
+                          label={t('角色')}
+                          placeholder={t('请选择角色')}
+                          optionList={[
+                            { label: t('普通用户'), value: 1 },
+                            { label: t('高级用户'), value: 2 },
+                            { label: t('管理员'), value: 10 },
+                            { label: t('超级管理员'), value: 100 },
+                          ]}
+                          rules={[{ required: true, message: t('请选择角色') }]}
+                        />
+                      </Col>
+                    </Row>
+                  </Card>
+                )}
+
+                {userId && isRoot() && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center mb-3'>
+                      <Avatar
+                        size='small'
+                        color='red'
+                        className='mr-2 shadow-md'
+                      >
+                        <IconAlertTriangle size={16} />
+                      </Avatar>
+                      <div>
+                        <Text className='text-lg font-medium'>
+                          {t('风控白名单')}
+                        </Text>
+                        <div className='text-xs text-gray-600'>
+                          {t('单用户风控放行')}
+                        </div>
+                      </div>
+                    </div>
+                    <Form.Slot label={t('白名单状态')}>
+                      <Space>
+                        <Switch
+                          checked={riskWhitelistLocal}
+                          loading={riskWhitelistLoading}
+                          onChange={saveRiskWhitelist}
+                        />
+                        <Tag
+                          color={riskWhitelistLocal ? 'green' : 'grey'}
+                          shape='circle'
+                        >
+                          {riskWhitelistLocal ? t('已白名单') : t('未白名单')}
+                        </Tag>
+                      </Space>
+                    </Form.Slot>
+                  </Card>
+                )}
+
+                {/* 邀请关系（admin only；独立 endpoint，不走主 submit） */}
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center mb-3'>
+                      <Avatar
+                        size='small'
+                        color='orange'
+                        className='mr-2 shadow-md'
+                      >
+                        <IconCoinMoneyStroked size={16} />
+                      </Avatar>
+                      <div>
+                        <Text className='text-lg font-medium'>
+                          {t('邀请关系')}
+                        </Text>
+                        <div className='text-xs text-gray-600'>
+                          {t('查看用户自己的邀请码，并修改该用户的邀请人')}
+                        </div>
+                      </div>
+                    </div>
+                    <Row gutter={[12, 12]} align='middle'>
+                      <Col span={12}>
+                        <Form.Slot label={t('自身邀请码')}>
+                          <div
+                            className='flex items-center h-8 px-3 rounded-md'
+                            style={{
+                              background: 'var(--semi-color-fill-0)',
+                              border: '1px solid var(--semi-color-border)',
+                            }}
+                          >
+                            <Text
+                              code
+                              copyable={
+                                inputs?.aff_code
+                                  ? { content: inputs.aff_code }
+                                  : false
+                              }
+                            >
+                              {inputs?.aff_code || t('未生成')}
+                            </Text>
+                          </div>
+                        </Form.Slot>
+                      </Col>
+                      <Col span={12}>
+                        <Form.Slot label={t('邀请人用户 ID')}>
+                          <Space className='w-full'>
+                            <InputNumber
+                              value={inviterIdLocal}
+                              onChange={(v) =>
+                                setInviterIdLocal(
+                                  v === '' || v === null || v === undefined
+                                    ? 0
+                                    : Math.trunc(Number(v)),
+                                )
+                              }
+                              placeholder={t('0 表示无邀请人')}
+                              min={0}
+                              step={1}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                            <Button
+                              theme='solid'
+                              loading={inviterLoading}
+                              onClick={saveInviter}
+                            >
+                              {t('保存')}
+                            </Button>
+                          </Space>
+                        </Form.Slot>
+                      </Col>
+                      {[
+                        {
+                          market: USER_MARKETS.domestic,
+                          label: t('国内邀请返佣比例'),
+                          value: affRateLocal,
+                          setValue: setAffRateLocal,
+                        },
+                        {
+                          market: USER_MARKETS.global,
+                          label: t('海外邀请返佣比例'),
+                          value: affRateGlobalLocal,
+                          setValue: setAffRateGlobalLocal,
+                        },
+                        {
+                          market: USER_MARKETS.enterprise,
+                          label: t('BeefTV 邀请返佣比例'),
+                          value: affRateEnterpriseLocal,
+                          setValue: setAffRateEnterpriseLocal,
+                        },
+                      ].map((row) => (
+                        <React.Fragment key={row.market}>
+                          <Col span={14}>
+                            <Form.Slot label={row.label}>
+                              <InputNumber
+                                value={row.value}
+                                onChange={(v) =>
+                                  row.setValue(
+                                    v === '' || v === null || v === undefined
+                                      ? null
+                                      : v,
+                                  )
+                                }
+                                placeholder={t('使用该站默认比例')}
+                                suffix={t('%')}
+                                min={0}
+                                max={100}
+                                step={0.5}
+                                precision={2}
+                                style={{ width: '100%' }}
+                              />
+                            </Form.Slot>
+                          </Col>
+                          <Col span={5}>
+                            <Form.Slot label=' '>
+                              <Button
+                                theme='solid'
+                                loading={
+                                  affRateLoading &&
+                                  affRateSavingMarket === row.market
+                                }
+                                onClick={() => saveAffRate(row.market)}
+                                style={{ width: '100%' }}
+                              >
+                                {row.value === null || row.value === undefined
+                                  ? t('清除')
+                                  : t('保存')}
+                              </Button>
+                            </Form.Slot>
+                          </Col>
+                          <Col span={5}>
+                            <Form.Slot label=' '>
+                              <Button
+                                type='tertiary'
+                                disabled={affRateLoading}
+                                onClick={() => row.setValue(null)}
+                                style={{ width: '100%' }}
+                              >
+                                {t('置空')}
+                              </Button>
+                            </Form.Slot>
+                          </Col>
+                        </React.Fragment>
+                      ))}
+                      <Col span={24}>
+                        <Text type='secondary' size='small'>
+                          {t(
+                            '国内、海外、BeefTV 各自一份。留空用该站默认比例。填 0 关闭该站收益。',
+                          )}
+                        </Text>
+                      </Col>
+                    </Row>
+                    <AffiliateManualCreditPanel
+                      userId={userId}
+                      username={inputs?.username}
+                      affQuota={inputs?.aff_quota}
+                      affHistoryQuota={inputs?.aff_history_quota}
+                      onBalancesChange={(balances) =>
+                        setInputs((previous) =>
+                          previous ? { ...previous, ...balances } : previous,
+                        )
+                      }
+                      onRefresh={() => props.refresh?.()}
+                    />
+                  </Card>
+                )}
+
+                {/* 绑定信息入口 */}
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center justify-between gap-3'>
+                      <div className='flex items-center min-w-0'>
+                        <Avatar
+                          size='small'
+                          color='purple'
+                          className='mr-2 shadow-md'
+                        >
+                          <IconLink size={16} />
+                        </Avatar>
+                        <div className='min-w-0'>
+                          <Text className='text-lg font-medium'>
+                            {t('绑定信息')}
+                          </Text>
+                          <div className='text-xs text-gray-600'>
+                            {t('管理用户已绑定的第三方账户，支持筛选与解绑')}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        type='primary'
+                        theme='outline'
+                        onClick={openBindingModal}
+                      >
+                        {t('管理绑定')}
+                      </Button>
+                    </div>
+                  </Card>
+                )}
+              </div>
+            )}
+          </Form>
+        </Spin>
+      </SideSheet>
+
+      <UserBindingManagementModal
+        visible={bindingModalVisible}
+        onCancel={closeBindingModal}
+        userId={userId}
+        isMobile={isMobile}
+        formApiRef={formApiRef}
+      />
+
+      {/* 调整额度模态框 */}
+      <Modal
+        centered
+        visible={adjustModalOpen}
+        onOk={adjustQuota}
+        onCancel={() => {
+          setAdjustModalOpen(false);
+          setAdjustQuotaLocal('');
+          setAdjustAmountLocal('');
+          setAdjustReason('');
+          setAdjustMode('add');
+        }}
+        confirmLoading={adjustLoading}
+        maskClosable={false}
+        okText={
+          adjustMode === 'add'
+            ? t('确认增加')
+            : adjustMode === 'subtract'
+              ? t('确认扣减')
+              : t('确认覆盖')
+        }
+        okButtonProps={{
+          type: adjustMode === 'add' ? 'primary' : 'danger',
+          disabled: adjustLoading || !adjustReason.trim(),
+        }}
+        closable={null}
+        title={
+          <div className='flex items-center'>
+            <IconEdit className='mr-2' />
+            {adjustMarket === USER_MARKETS.global
+              ? t('调整海外钱包')
+              : adjustMarket === USER_MARKETS.enterprise
+                ? t('调整 BeefTV 钱包')
+                : t('调整国内钱包')}
+          </div>
+        }
+      >
+        <div
+          className='rounded-lg px-3 py-2 mb-4 flex items-center justify-between'
+          style={{ background: 'var(--semi-color-fill-0)' }}
+        >
+          <div>
+            <div className='text-xs text-[var(--semi-color-text-2)]'>
+              {t('目标钱包')}
+            </div>
+            <div className='font-medium mt-0.5'>
+              {adjustMarket === USER_MARKETS.global
+                ? `${t('海外钱包')} · ${getMarketMoneyConfig(adjustMarket).currency}`
+                : adjustMarket === USER_MARKETS.enterprise
+                  ? `${t('BeefTV 钱包')} · ${getMarketMoneyConfig(adjustMarket).currency}`
+                  : `${t('国内钱包')} · ${getMarketMoneyConfig(adjustMarket).currency}`}
+            </div>
+          </div>
+          <Tag
+            color={
+              adjustMarket === USER_MARKETS.global
+                ? 'blue'
+                : adjustMarket === USER_MARKETS.enterprise
+                  ? 'violet'
+                  : 'amber'
+            }
+            shape='circle'
+          >
+            {adjustMarket === USER_MARKETS.global
+              ? t('海外')
+              : adjustMarket === USER_MARKETS.enterprise
+                ? 'BeefTV'
+                : t('国内')}
+          </Tag>
+        </div>
+        <div className='mb-4'>
+          <Text type='secondary' className='block mb-2'>
+            {getPreviewText()}
+          </Text>
+        </div>
+        <div className='mb-3'>
+          <div className='mb-1'>
+            <Text size='small'>{t('操作')}</Text>
+          </div>
+          <RadioGroup
+            type='button'
+            value={adjustMode}
+            onChange={(e) => {
+              setAdjustMode(e.target.value);
+              setAdjustQuotaLocal('');
+              setAdjustAmountLocal('');
+            }}
+            style={{ width: '100%' }}
+          >
+            <Radio value='add'>{t('添加')}</Radio>
+            <Radio value='subtract'>{t('减少')}</Radio>
+            <Radio value='override'>{t('覆盖')}</Radio>
+          </RadioGroup>
+        </div>
+        <div className='mb-3'>
+          <div className='mb-1'>
+            <Text size='small'>{t('金额')}</Text>
+          </div>
+          <InputNumber
+            prefix={getMarketMoneyConfig(adjustMarket).symbol}
+            placeholder={t('输入金额')}
+            value={adjustAmountLocal}
+            precision={6}
+            min={adjustMode === 'override' ? undefined : 0}
+            step={0.000001}
+            onChange={(val) => {
+              const amount = val === '' || val == null ? '' : val;
+              setAdjustAmountLocal(amount);
+              setAdjustQuotaLocal(
+                amount === ''
+                  ? ''
+                  : adjustMode === 'override'
+                    ? marketAmountToQuota(amount, adjustMarket)
+                    : marketAmountToQuota(Math.abs(amount), adjustMarket),
+              );
+            }}
+            style={{ width: '100%' }}
+            showClear
+          />
+        </div>
+        <div
+          className='text-xs cursor-pointer mt-2'
+          style={{ color: 'var(--semi-color-text-2)' }}
+          onClick={() => setShowAdjustQuotaRaw((v) => !v)}
+        >
+          {showAdjustQuotaRaw
+            ? `▾ ${t('收起原生额度输入')}`
+            : `▸ ${t('使用原生额度输入')}`}
+        </div>
+        <div
+          style={{ display: showAdjustQuotaRaw ? 'block' : 'none' }}
+          className='mt-2'
+        >
+          <div className='mb-1'>
+            <Text size='small'>{t('额度')}</Text>
+          </div>
+          <InputNumber
+            placeholder={t('输入额度')}
+            value={adjustQuotaLocal}
+            min={adjustMode === 'override' ? undefined : 0}
+            onChange={(val) => {
+              const quota = val === '' || val == null ? '' : val;
+              setAdjustQuotaLocal(quota);
+              setAdjustAmountLocal(
+                quota === ''
+                  ? ''
+                  : adjustMode === 'override'
+                    ? Number(
+                        quotaToMarketAmount(quota, adjustMarket).toFixed(6),
+                      )
+                    : Number(
+                        quotaToMarketAmount(
+                          Math.abs(quota),
+                          adjustMarket,
+                        ).toFixed(6),
+                      ),
+              );
+            }}
+            style={{ width: '100%' }}
+            showClear
+            step={500000}
+          />
+        </div>
+        <div className='mt-4'>
+          <div className='mb-1'>
+            <Text size='small'>{t('调整原因')}</Text>
+          </div>
+          <TextArea
+            value={adjustReason}
+            onChange={setAdjustReason}
+            placeholder={t('必填，例如：客服补偿、退款冲正、账务修正')}
+            maxCount={255}
+            rows={3}
+          />
+          <div className='text-xs text-[var(--semi-color-text-2)] mt-1'>
+            {t('操作会记录管理员、市场、调整前后余额和原因')}
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
+};
+
+export default EditUserModal;

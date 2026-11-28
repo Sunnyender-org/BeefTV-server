@@ -1,0 +1,156 @@
+package ratio_setting
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"github.com/QuantumNous/new-api/constant"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/types"
+)
+
+const EnterpriseCNYPricebookOptionKey = "EnterpriseCNYPricebook"
+const EnterpriseCNYPricebookID = "enterprise_cny_v1"
+
+// Exact enterprise sell prices. Channel membership and domestic ratios do not
+// determine these values; the enterprise wallet selects this pricebook.
+type EnterpriseCNYModelPrice struct {
+	WorkBuddyCNYModelPrice
+	LongContextTier *LongContextPriceTier `json:"long_context_tier,omitempty"`
+	VideoPricing    *VideoPricing         `json:"video_pricing,omitempty"`
+}
+
+var enterpriseCNYPricebook = types.NewRWMap[string, EnterpriseCNYModelPrice]()
+
+func ParseEnterpriseCNYPricebook(raw string) (map[string]EnterpriseCNYModelPrice, error) {
+	var prices map[string]EnterpriseCNYModelPrice
+	if err := common.UnmarshalJsonStr(raw, &prices); err != nil {
+		return nil, err
+	}
+	if prices == nil || len(prices) > 512 {
+		return nil, fmt.Errorf("企业价目表必须是最多包含 512 个模型的对象")
+	}
+	for name, p := range prices {
+		if name == "" || strings.TrimSpace(name) != name || len(name) > 191 {
+			return nil, fmt.Errorf("企业模型名称无效")
+		}
+		if p.LongContextTier != nil {
+			if p.VideoPricing != nil || p.FixedCNY != nil {
+				return nil, fmt.Errorf("长上下文加价仅适用于文本模型: %s", name)
+			}
+			if err := validateLongContextPriceTier(name, *p.LongContextTier); err != nil {
+				return nil, err
+			}
+		}
+		if p.VideoPricing == nil {
+			if err := validateWorkBuddyCNYModelPrice(name, p.WorkBuddyCNYModelPrice); err != nil {
+				return nil, fmt.Errorf("企业价格 %s 无效: %w", name, err)
+			}
+			continue
+		}
+		if p.InputCNY != 0 || p.OutputCNY != 0 || p.FixedCNY != nil || p.CacheReadCNY != nil || p.CacheWriteCNY != nil {
+			return nil, fmt.Errorf("视频价格不能同时设置文本或按次价格: %s", name)
+		}
+		video := p.VideoPricing
+		if invoice := video.FalReference; invoice != nil {
+			if IsFalH3BaseModel(name) {
+				return nil, fmt.Errorf("该模型不支持参考生成美元账单预留: %s", name)
+			}
+			if !validVideoPrice(invoice.USDCNY, true) || invoice.USDCNY < 5 || invoice.USDCNY > 10 || !validVideoPrice(invoice.ReserveUSD, true) || invoice.ReserveUSD > 100 {
+				return nil, fmt.Errorf("参考生成汇率须为 5–10，美元预留金额须大于 0 且不超过 100: %s", name)
+			}
+		}
+		if video.Mode != "tokens" && video.Mode != "seconds" && video.Mode != "combined_seconds" {
+			return nil, fmt.Errorf("视频计价模式无效: %s", name)
+		}
+		if len(video.Rates) == 0 || len(video.Rates) > 16 || !validVideoPrice(video.ReferenceImage, false) || video.FreeReferenceImages < 0 || video.FreeReferenceImages > 12 || video.MinReferenceSeconds < 0 || video.MinReferenceSeconds > 30 {
+			return nil, fmt.Errorf("视频价格配置无效: %s", name)
+		}
+		for resolution, rate := range video.Rates {
+			if resolution == "" || strings.TrimSpace(resolution) != resolution || len(resolution) > 32 || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) {
+				return nil, fmt.Errorf("视频分辨率价格无效: %s", name)
+			}
+		}
+	}
+	return prices, nil
+}
+func UpdateEnterpriseCNYPricebook(raw string) error {
+	if _, err := ParseEnterpriseCNYPricebook(raw); err != nil {
+		return err
+	}
+	return enterpriseCNYPricebook.UnmarshalJSON([]byte(raw))
+}
+func EnterpriseCNYPricebookJSON() string { return enterpriseCNYPricebook.MarshalJSONString() }
+func EnterpriseCNYPricebookCopy() map[string]EnterpriseCNYModelPrice {
+	return enterpriseCNYPricebook.ReadAll()
+}
+func EnterpriseCNYPricebookEnabled() bool { return enterpriseCNYPricebook.Len() > 0 }
+func EnterpriseCNYModelPriceFor(model string) (EnterpriseCNYModelPrice, bool) {
+	return enterpriseCNYPricebook.Get(constant.ImageDefaultPriceKey(model))
+}
+func EnterpriseCNYPricebookVersionForJSON(raw string) string {
+	var parsed map[string]EnterpriseCNYModelPrice
+	if common.UnmarshalJsonStr(raw, &parsed) != nil || parsed == nil {
+		return ""
+	}
+	canonical, err := common.Marshal(parsed)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
+}
+func EnterpriseCNYPricebookVersion() string {
+	return EnterpriseCNYPricebookVersionForJSON(EnterpriseCNYPricebookJSON())
+}
+func ResolveEnterpriseCNYModelPrice(name string) (WorkBuddyCNYResolvedPrice, bool) {
+	p, ok := EnterpriseCNYModelPriceFor(name)
+	if !ok || p.VideoPricing != nil {
+		return WorkBuddyCNYResolvedPrice{}, false
+	}
+	return resolveCNYModelPrice(p.WorkBuddyCNYModelPrice), true
+}
+func ResolveEnterpriseVideoModel(name string) (VideoModelSpec, bool) {
+	p, ok := enterpriseCNYPricebook.Get(name)
+	if !ok || p.VideoPricing == nil {
+		return VideoModelSpec{}, false
+	}
+	return ResolveEnterpriseVideoModelFromPrice(name, p)
+}
+func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice) (VideoModelSpec, bool) {
+	if p.VideoPricing == nil {
+		return VideoModelSpec{}, false
+	}
+	spec, ok := EffectiveVideoCatalog()[name]
+	if !ok && name == WhatsTokenSeedanceMiniModel {
+		spec = seedanceMiniVideoSpec()
+		ok = true
+	}
+	if !ok {
+		return VideoModelSpec{}, false
+	}
+	if spec.Pricing.Mode != p.VideoPricing.Mode {
+		return VideoModelSpec{}, false
+	}
+	if IsFalH3BaseModel(name) && p.VideoPricing.FalReference != nil {
+		return VideoModelSpec{}, false
+	}
+	for _, resolution := range spec.Resolutions {
+		if _, ok := p.VideoPricing.Rates[resolution]; !ok {
+			return VideoModelSpec{}, false
+		}
+	}
+	spec.Pricing = *p.VideoPricing
+	return spec, true
+}
+
+func ResolveEnterpriseCNYPriceSnapshot(name string) (WorkBuddyCNYResolvedPrice, bool, string, *LongContextPriceTier) {
+	prices := EnterpriseCNYPricebookCopy()
+	canonical, _ := common.Marshal(prices)
+	version := fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
+	p, ok := prices[constant.ImageDefaultPriceKey(name)]
+	if !ok || p.VideoPricing != nil {
+		return WorkBuddyCNYResolvedPrice{}, false, version, nil
+	}
+	return resolveCNYModelPrice(p.WorkBuddyCNYModelPrice), true, version, p.LongContextTier
+}

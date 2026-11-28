@@ -1,0 +1,24 @@
+BeefTV Server
+Copyright (C) 2026 BeefTV Contributors (Sunnyender-org)
+
+This project is a derivative work based on New API
+(https://github.com/QuantumNous/new-api), originally developed by
+QuantumNous and contributors, which itself builds upon One API
+(https://github.com/songquanpeng/one-api) by JustSong and contributors.
+
+Both the Go server (`server/`) and the React/Vite account & admin console
+(`console/`) in this repository are licensed under the GNU Affero General
+Public License v3.0 (AGPL-3.0).
+
+You should have received a copy of the GNU Affero General Public License
+along with this program in the root `LICENSE` file (as well as `server/LICENSE`
+and `console/LICENSE`). If not, see <https://www.gnu.org/licenses/>.
+
+Upstream Provenance & Attribution:
+- New API: https://github.com/QuantumNous/new-api (AGPL-3.0)
+  For commercial licensing of upstream New API, contact support@quantumnous.com.
+- One API: https://github.com/songquanpeng/one-api (MIT)
+- Go module path in `server/go.mod` is intentionally retained as
+  `github.com/QuantumNous/new-api` to preserve upstream provenance.
+- Existing copyright and license headers from QuantumNous and upstream
+  contributors are preserved intact across source files.

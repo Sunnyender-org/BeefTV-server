@@ -1,0 +1,520 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
+	"gorm.io/gorm/clause"
+)
+
+var ErrRecoveredImageExpired = errors.New("original image response expired")
+
+const SyncImageWait = 8 * time.Minute
+const syncImageExecutionLimit = 10 * time.Minute
+
+// Query only: implementations must never invoke an upstream create operation.
+// A nil body/failure means pending. Query/transport errors are never failures.
+var ResumeSyncImage func(context.Context, *model.Task, *model.Channel) ([]byte, *types.NewAPIError, error)
+
+func IsDurableSyncImage(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.IsPlayground || info.TokenId <= 0 || info.Billing != nil {
+		return false
+	}
+	if info.ChannelMeta != nil {
+		return (info.RelayFormat == "" || info.RelayFormat == types.RelayFormatOpenAIImage) &&
+			info.ApiType == constant.APITypeTencent && strings.HasPrefix(info.ApiKey, "vod|")
+	}
+	return info.RelayFormat == types.RelayFormatOpenAIImage && info.PreConsumeDurableSyncImage
+}
+
+func DurableSyncImageReservationError(c *gin.Context, info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+	if IsVideoFundingInsufficient(err) {
+		if errors.Is(err, model.ErrTokenQuotaInsufficient) {
+			return insufficientQuotaAPIError(c)
+		}
+		status := insufficientBillingStatus(info)
+		var pooledInsufficient *model.BillingReservationInsufficientError
+		if errors.As(err, &pooledInsufficient) {
+			if pooledInsufficient.Preference == "subscription_only" {
+				return types.NewErrorWithStatusCode(
+					errors.New(i18n.T(c, i18n.MsgBillingSubscriptionOnlyInsufficient, map[string]any{
+						"SubscriptionAvailable": logger.FormatQuota(int(pooledInsufficient.SubscriptionAvailable)),
+						"Required":              logger.FormatQuota(int(pooledInsufficient.Required)),
+					})),
+					types.ErrorCodeInsufficientUserQuota,
+					status,
+					types.ErrOptionWithSkipRetry(),
+					types.ErrOptionWithNoRecordErrorLog(),
+				)
+			}
+			return types.NewErrorWithStatusCode(
+				errors.New(i18n.T(c, i18n.MsgBillingPooledInsufficient, map[string]any{
+					"SubscriptionAvailable": logger.FormatQuota(int(pooledInsufficient.SubscriptionAvailable)),
+					"WalletAvailable":       logger.FormatQuota(int(pooledInsufficient.WalletAvailable)),
+					"Required":              logger.FormatQuota(int(pooledInsufficient.Required)),
+					"Shortfall":             logger.FormatQuota(int(pooledInsufficient.Shortfall)),
+				})),
+				types.ErrorCodeInsufficientUserQuota,
+				status,
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
+		switch {
+		case errors.Is(err, model.ErrNoActiveSubscription), errors.Is(err, model.ErrSubscriptionQuotaInsufficient):
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgBillingSubscriptionInsufficient, map[string]any{"Error": err.Error()})), types.ErrorCodeInsufficientUserQuota, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		default:
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgBillingWalletInsufficientRace, map[string]any{"Error": err.Error()})), types.ErrorCodeInsufficientUserQuota, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+	}
+	return types.NewErrorWithStatusCode(errors.New("cannot reserve original image task"), types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+}
+
+func ReserveSyncImage(c *gin.Context, info *relaycommon.RelayInfo, config model.ImageRecovery) (*model.Task, model.VideoPoll, error) {
+	config.MediaProtocol = info.ImageMediaProtocol
+	if config.MediaProtocol == constant.ManagedMediaProtocolV1 {
+		config.ResultFormat = "url"
+	}
+	if config.MediaProtocol == "" && c.GetHeader("X-BeefAPI-Require-Stable-Image") == "1" && info.TokenGroup == "workbuddy" && IsImageRedirectMode(ImageDeliveryMode()) {
+		if config.OutputCount != 1 {
+			return nil, model.VideoPoll{}, errors.New("stable image response requires one output")
+		}
+		config.ResultFormat = "b64_json"
+	}
+	snapshot := NewOnlineExperienceTaskPricingSnapshot(info.PriceData)
+	if snapshot.OtherRatios == nil {
+		snapshot.OtherRatios = map[string]float64{}
+	}
+	snapshot.OtherRatios["n"] = float64(config.OutputCount)
+	quota, err := calculateOnlineExperienceImageActualQuota(snapshot, dto.Usage{PromptTokens: 1, TotalTokens: 1})
+	if err != nil {
+		return nil, model.VideoPoll{}, err
+	}
+	encoded, err := common.Marshal(snapshot)
+	if err != nil {
+		return nil, model.VideoPoll{}, err
+	}
+	config.Pricing = string(encoded)
+	config.RequestID = info.RequestId
+	task := model.InitTask(constant.TaskPlatformSyncImage, info)
+	task.Action = constant.GptImageActionGenerate
+	if strings.HasSuffix(c.Request.URL.Path, "/edits") {
+		task.Action = constant.GptImageActionEdit
+	}
+	task.Quota = int(quota)
+	task.PrivateData.TokenId = info.TokenId
+	task.PrivateData.MediaDispatchStarted = true
+	task.PrivateData.MediaDispatchStartedAt = time.Now().Unix()
+	task.PrivateData.ImageRecovery = &config
+	task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: info.OriginModelName, PerCallBilling: true, PreConsumed: quota > 0}
+	preference := common.NormalizeBillingPreference(info.UserSetting.BillingPreference)
+	pool := operation_setting.IsSubscriptionPoolEnabledForUser(info.UserId) && !info.ForcePreConsume
+	fallback := operation_setting.GetQuotaSetting().EnableSubscriptionWalletFallback && !info.ForcePreConsume
+	policy := model.ImageFundingPolicy{Pooled: pool && (preference == "subscription_only" || preference == "wallet_first" || (preference == "subscription_first" && fallback)), Composite: preference == "subscription_first" && fallback}
+	poll, err := model.ReserveImageTask(c.Request.Context(), task, c.GetString("image_submission_id"), preference, common.NormalizeSubscriptionConsumeOrder(info.UserSetting.SubscriptionConsumeOrder), time.Now().Add(syncImageExecutionLimit).UnixMilli(), policy)
+	if err != nil {
+		return nil, model.VideoPoll{}, err
+	}
+	c.Set("durable_sync_image", true)
+	c.Header("X-Image-Job-Id", task.TaskID)
+	c.Header("Location", "/v1/images/jobs/"+task.TaskID)
+	ObserveOnlineImageIdentity(c, task.TaskID, task.UserId)
+	return task, *poll, nil
+}
+
+// Persist the response and either legacy inline bytes or verified immutable
+// object locators before the financial terminal CAS. A storage failure leaves
+// the original task pollable and funded, without submitting a new generation.
+type durableImageResult struct {
+	Response []byte                 `json:"response"`
+	Images   []string               `json:"images,omitempty"`
+	Objects  []GeneratedImageObject `json:"objects,omitempty"`
+}
+
+func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error {
+	if task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.MediaProtocol == constant.ManagedMediaProtocolV1 {
+		if !COSImageTransferEnabled() {
+			return errors.New("direct-media recovery storage is unavailable")
+		}
+		if err := ValidateDirectImageResponse(body); err != nil {
+			return err
+		}
+	}
+	var response dto.ImageResponse
+	if common.Unmarshal(body, &response) != nil || len(response.Data) == 0 || len(response.Data) > task.PrivateData.ImageRecovery.OutputCount {
+		return errors.New("invalid image recovery response")
+	}
+	response.Created = task.SubmitTime
+	canonicalBody, err := sjson.SetBytes(body, "created", task.SubmitTime)
+	if err != nil {
+		return err
+	}
+	saved := durableImageResult{Response: canonicalBody}
+	isNonRaster := task.PrivateData.ImageRecovery != nil && (task.PrivateData.ImageRecovery.OutputFormat == "gif" || task.PrivateData.ImageRecovery.OutputFormat == "svg")
+	for index, item := range response.Data {
+		if COSImageTransferEnabled() {
+			identity := fmt.Sprintf("task:%s:output:%d", task.TaskID, index)
+			var object GeneratedImageObject
+			switch {
+			case isNonRaster:
+				var payload *syncImagePayload
+				if item.B64Json != "" {
+					payload = decodeSyncImageBase64(item.B64Json)
+				} else {
+					payload = downloadSyncImageURL(ctx, item.Url)
+				}
+				if payload == nil {
+					return errors.New("image recovery download failed")
+				}
+				if payload.contentType == "image/gif" || payload.contentType == "image/svg+xml" {
+					object, err = storeGeneratedGIFOrSVGBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+				} else {
+					object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+				}
+			case item.B64Json != "":
+				payload := decodeSyncImageBase64(item.B64Json)
+				if payload == nil {
+					return errors.New("image recovery input invalid")
+				}
+				object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+			default:
+				object, err = storeGeneratedImageURL(ctx, item.Url, identity)
+			}
+			if err != nil {
+				return fmt.Errorf("image recovery transfer failed: %w", err)
+			}
+			saved.Objects = append(saved.Objects, object)
+			// Preserve provider fields/usage/layers while removing volatile URLs
+			// and image bodies from the durable response metadata.
+			for _, field := range []string{"b64_json", "url"} {
+				saved.Response, err = sjson.DeleteBytes(saved.Response, fmt.Sprintf("data.%d.%s", index, field))
+				if err != nil {
+					return err
+				}
+			}
+			recordGeneratedImageTransfer(object)
+			continue
+		}
+		var payload *syncImagePayload
+		if item.B64Json != "" {
+			payload = decodeSyncImageBase64(item.B64Json)
+		} else {
+			payload = downloadSyncImageURL(ctx, item.Url)
+		}
+		if payload == nil {
+			return errors.New("image recovery download failed")
+		}
+		saved.Images = append(saved.Images, base64.StdEncoding.EncodeToString(payload.body))
+		// Store image bytes once; inline requests must not halve receipt capacity.
+		if item.B64Json != "" {
+			saved.Response, err = sjson.DeleteBytes(saved.Response, "data."+fmt.Sprint(index)+".b64_json")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	encoded, err := common.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	if int64(len(encoded)) > MaxImageReceiptBytes {
+		return errors.New("image recovery result exceeds storage limit")
+	}
+	// Identical results reuse a content-addressed receipt. A repaired image has
+	// a new locator; losing/orphan receipts retain the existing expiry cleanup.
+	sum := sha256.Sum256(encoded)
+	key := "image-recovery/" + task.TaskID + "/" + hex.EncodeToString(sum[:]) + ".json"
+	// Reuse the existing receipt-retention owner, including orphan collection
+	// after a failed result write or a losing terminal CAS. This identity cannot
+	// collide with an authenticated submission claim.
+	receiptID := sha256.Sum256([]byte("sync-image-result:" + task.TaskID + ":" + hex.EncodeToString(sum[:])))
+	if mediaStorageBackend == mediaStorageBackendCOS {
+		key, err = BuildCOSObjectKey(ObjectKindImageReceipt, receiptID[:16])
+		if err != nil {
+			return err
+		}
+	}
+	receipt := model.ImageSubmission{ID: hex.EncodeToString(receiptID[:]), OwnerNonce: "result", RequestHash: "result", RequestID: task.PrivateData.ImageRecovery.RequestID, CreatedAt: time.Now().Unix(), StorageKey: key, ResponseCode: 200, ResponseType: "application/json"}
+	if err = model.DB.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"created_at", "storage_key"})}).Create(&receipt).Error; err != nil {
+		return err
+	}
+	if _, err = GetArtifactObjectStore().Put(ctx, key, bytes.NewReader(encoded), "application/json"); err != nil {
+		return errors.New("image recovery storage failed")
+	}
+	reader, _, err := GetArtifactObjectStore().Get(ctx, key)
+	if err != nil {
+		return errors.New("image recovery readback failed")
+	}
+	verified, readErr := io.ReadAll(io.LimitReader(reader, MaxImageReceiptBytes+1))
+	closeErr := reader.Close()
+	if readErr != nil || closeErr != nil || !bytes.Equal(verified, encoded) {
+		return errors.New("image recovery readback mismatch")
+	}
+	var current model.Task
+	if err = model.DB.WithContext(ctx).First(&current, task.ID).Error; err != nil {
+		return err
+	}
+	if current.PrivateData.BillingState == model.TaskBillingRefunded {
+		return errors.New("refunded image requires explicit recovery; no retrospective charge")
+	}
+	snapshot, err := decodeOnlineExperienceTaskPricingSnapshot(current.PrivateData.ImageRecovery.Pricing)
+	if err != nil {
+		return err
+	}
+	if snapshot.OtherRatios == nil {
+		snapshot.OtherRatios = map[string]float64{}
+	}
+	snapshot.OtherRatios["n"] = float64(len(response.Data))
+	quota, err := calculateOnlineExperienceImageActualQuota(snapshot, dto.Usage{PromptTokens: 1, TotalTokens: 1})
+	if err != nil {
+		return err
+	}
+	from := current.Status
+	current.Status = model.TaskStatusSuccess
+	current.Progress = "100%"
+	current.FinishTime = time.Now().Unix()
+	current.FailReason = ""
+	current.PrivateData.ResultObjectKey = key
+	current.Data, _ = common.Marshal(map[string]any{"image_count": len(response.Data)})
+	won, err := FinalizeTaskBilling(ctx, &current, from, int(quota), "图片生成完成")
+	if err != nil {
+		return err
+	}
+	if !won {
+		return model.DB.WithContext(ctx).First(task, task.ID).Error
+	}
+	*task = current
+	for _, object := range saved.Objects {
+		_ = storeSyncImageArtifact(ctx, task, &syncImagePayload{managedKey: object.Key, contentType: object.ContentType})
+	}
+	for _, encoded := range saved.Images {
+		if payload := decodeSyncImageBase64(encoded); payload != nil {
+			_ = storeSyncImageArtifact(ctx, task, payload)
+		}
+	}
+	NotifyMediaWebhookWorker()
+	return nil
+}
+
+func FailSyncImage(ctx context.Context, task *model.Task, failure *types.NewAPIError) error {
+	return FailSyncImageWithInfo(ctx, task, nil, failure)
+}
+
+func FailSyncImageWithInfo(ctx context.Context, task *model.Task, info *relaycommon.RelayInfo, failure *types.NewAPIError) error {
+	var current model.Task
+	if err := model.DB.WithContext(ctx).First(&current, task.ID).Error; err != nil {
+		return err
+	}
+	from := current.Status
+	current.Status = model.TaskStatusFailure
+	current.Progress = "100%"
+	current.FinishTime = time.Now().Unix()
+	reason, failCode := syncImageFailReasonWithInfo(info, failure)
+	current.FailReason = reason
+	if failCode != "" {
+		current.PrivateData.FailureErrorCode = failCode
+	}
+	won, err := FinalizeTaskBilling(ctx, &current, from, 0, "图片生成失败，退还原预扣")
+	if err != nil {
+		return err
+	}
+	if !won {
+		return model.DB.WithContext(ctx).First(task, task.ID).Error
+	}
+	*task = current
+	NotifyMediaWebhookWorker()
+	return nil
+}
+
+func PollSyncImage(ctx context.Context, task *model.Task, ch *model.Channel) error {
+	if task.PrivateData.ImageRecovery == nil {
+		return errors.New("image recovery snapshot missing")
+	}
+	if task.PrivateData.UpstreamTaskID == "" {
+		return errors.New("image acceptance requires reconciliation")
+	}
+	if task.Platform == constant.TaskPlatformOnlineImage {
+		if ResumeSyncImage == nil {
+			return errors.New("image recovery query unavailable")
+		}
+		return pollOnlineImage(ctx, task, ch)
+	}
+	if ResumeSyncImage == nil {
+		return errors.New("image recovery query unavailable")
+	}
+	body, failure, err := ResumeSyncImage(ctx, task, ch)
+	if err != nil {
+		return err
+	}
+	if failure != nil {
+		return FailSyncImage(ctx, task, failure)
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	if err := CompleteSyncImage(ctx, task, body); err != nil {
+		if errors.Is(err, errGeneratedImageStoredIntegrity) {
+			return FailSyncImage(ctx, task, types.NewOpenAIError(errors.New("图片存储完整性校验失败，原预扣已退回"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+		}
+		return err
+	}
+	return nil
+}
+
+func ReadDurableImageResult(ctx context.Context, task *model.Task, format string) ([]byte, error) {
+	if task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.MediaProtocol == constant.ManagedMediaProtocolV1 {
+		format = "url"
+	}
+	if task.FinishTime > 0 && time.Since(time.Unix(task.FinishTime, 0)) > ImageReceiptRetention {
+		return nil, ErrRecoveredImageExpired
+	}
+	if task.Status != model.TaskStatusSuccess || task.PrivateData.ImageRecovery == nil || task.PrivateData.ResultObjectKey == "" {
+		return nil, errors.New("image result not ready")
+	}
+	reader, _, err := GetArtifactObjectStore().Get(ctx, task.PrivateData.ResultObjectKey)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	var saved durableImageResult
+	if err = common.DecodeJson(io.LimitReader(reader, MaxImageReceiptBytes+1), &saved); err != nil {
+		return nil, err
+	}
+	var response dto.ImageResponse
+	if err = common.Unmarshal(saved.Response, &response); err != nil {
+		return nil, err
+	}
+	if len(saved.Objects) != 0 {
+		return readGeneratedImageReceipt(ctx, saved, len(response.Data), format)
+	}
+	if len(response.Data) != len(saved.Images) || len(saved.Images) == 0 {
+		return nil, errors.New("stored image response invalid")
+	}
+	for index, encoded := range saved.Images {
+		if format != "b64_json" && response.Data[index].Url != "" {
+			continue
+		}
+		prefix := "data." + fmt.Sprint(index)
+		saved.Response, err = sjson.SetBytes(saved.Response, prefix+".b64_json", encoded)
+		if err != nil {
+			return nil, err
+		}
+		saved.Response, err = sjson.DeleteBytes(saved.Response, prefix+".url")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if format == "b64_json" {
+		return saved.Response, nil
+	}
+	if IsImageRedirectMode(ImageDeliveryMode()) {
+		deliveryCtx, cancelDelivery := StableOpenAIImageContext(ctx)
+		defer cancelDelivery()
+		base, parseErr := url.Parse(strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"))
+		if parseErr == nil && base.Scheme == "https" && base.Host != "" && base.User == nil && base.RawQuery == "" && base.Fragment == "" {
+			for index, encoded := range saved.Images {
+				payload := decodeSyncImageBase64(encoded)
+				if payload == nil {
+					return nil, errors.New("stored image invalid")
+				}
+				sum := sha256.Sum256(payload.body)
+				token, putErr := getImageDelivery().putRedirectWithContext(deliveryCtx, deliveryNamespaceOpenAIImage, ObjectKindTransientImage, payload.body, payload.contentType, sum)
+				if putErr != nil {
+					continue
+				} // Same ordinary-client fallback as the sync adapter.
+				saved.Response, err = sjson.SetBytes(saved.Response, "data."+fmt.Sprint(index)+".url", base.String()+"/v1/images/proxy?t="+url.QueryEscape(token))
+				if err != nil {
+					return nil, err
+				}
+				saved.Response, err = sjson.DeleteBytes(saved.Response, "data."+fmt.Sprint(index)+".b64_json")
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return saved.Response, nil
+}
+
+func WriteDurableImageReplay(c *gin.Context, taskID string) {
+	var task model.Task
+	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+	if err := model.DB.WithContext(c.Request.Context()).Where("task_id = ? AND user_id = ?", taskID, userID).First(&task).Error; err != nil || task.PrivateData.ImageRecovery == nil || task.PrivateData.WalletMarket != c.GetString("token_site_scope") {
+		c.AbortWithStatusJSON(404, gin.H{"error": gin.H{"code": "image_job_not_found", "message": "Image job not found."}})
+		return
+	}
+	c.Header("Idempotency-Replayed", "true")
+	if task.Status == model.TaskStatusSuccess {
+		body, err := ReadDurableImageResult(c.Request.Context(), &task, task.PrivateData.ImageRecovery.ResultFormat)
+		if err == nil {
+			c.Data(200, "application/json", body)
+			c.Abort()
+			return
+		}
+		if errors.Is(err, ErrRecoveredImageExpired) {
+			c.AbortWithStatusJSON(410, gin.H{"error": gin.H{"code": "image_result_expired", "message": "The saved response has expired; this key will not generate again."}})
+			return
+		}
+		c.AbortWithStatusJSON(503, gin.H{"error": gin.H{"code": "image_result_unavailable", "message": "Cannot retrieve the original result. Retry with the same request key."}})
+		return
+	}
+	WriteDurableImagePending(c, &task)
+	c.Abort()
+}
+
+func WriteDurableImagePending(c *gin.Context, task *model.Task) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("x-should-retry", "false")
+	c.Header("X-Image-Job-Id", task.TaskID)
+	c.Header("Location", "/v1/images/jobs/"+task.TaskID)
+	if task.Status == model.TaskStatusSuccess {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"code": "image_result_unavailable", "message": "图片已生成，但原结果暂时无法读取。请查询原任务，不要重新生成。", "task_id": task.TaskID, "poll_url": "/v1/images/jobs/" + task.TaskID}})
+		return
+	}
+	if task.Status == model.TaskStatusFailure {
+		c.JSON(422, gin.H{"error": gin.H{"code": "image_generation_failed", "message": task.FailReason, "task_id": task.TaskID}})
+		return
+	}
+	c.JSON(http.StatusConflict, gin.H{"error": gin.H{"code": "image_submission_pending", "message": "图片仍在处理，请查询原任务；不要重复生成。", "task_id": task.TaskID, "poll_url": "/v1/images/jobs/" + task.TaskID}})
+}
+
+// The terminal Task plus its active poll row is the durable outbox. Retrying
+// this projection cannot debit/refund; the log DB's unique inbox key dedupes it.
+func PublishSyncImageBillingLog(ctx context.Context, task *model.Task) error {
+	if task.PrivateData.ImageRecovery == nil || task.Platform != constant.TaskPlatformSyncImage {
+		return nil
+	}
+	if task.PrivateData.BillingState != model.TaskBillingSettled && task.PrivateData.BillingState != model.TaskBillingRefunded {
+		return errors.New("image billing not terminal")
+	}
+	content := "图片生成完成"
+	if task.PrivateData.BillingState == model.TaskBillingRefunded {
+		content = "图片生成失败，原预扣已退回。"
+	}
+	return model.RecordTaskBillingLogOnce(model.RecordTaskBillingLogParams{
+		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: task.Quota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID,
+		Other: map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID},
+	}, "sync-image:"+task.TaskID)
+}

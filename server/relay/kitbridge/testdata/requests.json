@@ -1,0 +1,215 @@
+{
+  "openai": {
+    "model": "model-test",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "system",
+        "content": "SYS_MARKER"
+      },
+      {
+        "role": "user",
+        "content": "USER_MARKER"
+      },
+      {
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "id": "call_probe",
+            "type": "function",
+            "function": {
+              "name": "lookup",
+              "arguments": "{\"q\":\"ARG_MARKER\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_probe",
+        "content": "RESULT_MARKER"
+      },
+      {
+        "role": "user",
+        "content": "NEXT_MARKER"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "q": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "openai_responses": {
+    "model": "model-test",
+    "max_output_tokens": 1024,
+    "instructions": "SYS_MARKER",
+    "input": [
+      {
+        "role": "user",
+        "content": "USER_MARKER"
+      },
+      {
+        "type": "function_call",
+        "call_id": "call_probe",
+        "name": "lookup",
+        "arguments": "{\"q\":\"ARG_MARKER\"}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_probe",
+        "output": "RESULT_MARKER"
+      },
+      {
+        "role": "user",
+        "content": "NEXT_MARKER"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "claude": {
+    "model": "model-test",
+    "max_tokens": 1024,
+    "system": "SYS_MARKER",
+    "messages": [
+      {
+        "role": "user",
+        "content": "USER_MARKER"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_probe",
+            "name": "lookup",
+            "input": {
+              "q": "ARG_MARKER"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_probe",
+            "content": "RESULT_MARKER"
+          },
+          {
+            "type": "text",
+            "text": "NEXT_MARKER"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "lookup",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "gemini": {
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "SYS_MARKER"
+        }
+      ]
+    },
+    "generationConfig": {
+      "maxOutputTokens": 1024
+    },
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "USER_MARKER"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_probe",
+              "name": "lookup",
+              "args": {
+                "q": "ARG_MARKER"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_probe",
+              "name": "lookup",
+              "response": {
+                "result": "RESULT_MARKER"
+              }
+            }
+          },
+          {
+            "text": "NEXT_MARKER"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "lookup",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "q": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

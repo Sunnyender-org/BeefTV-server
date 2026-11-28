@@ -1,0 +1,483 @@
+/* Only host framing lives here. Auth/console visuals come from overseas CSS. */
+body.enterprise-site-app {
+  --global-display: 'Schibsted Grotesk', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue',
+    Arial, sans-serif;
+  /* Nothing on the enterprise site renders below 12px. */
+  --global-text-2xs: 12px;
+  font-family: var(--workspace-font-ui, var(--global-display));
+  overflow-y: auto;
+}
+body.enterprise-site-app :focus-visible {
+  outline: 2px solid var(--global-ink);
+  outline-offset: 2px;
+}
+body.enterprise-site-app input:focus-visible,
+body.enterprise-site-app textarea:focus-visible,
+body.enterprise-site-app select:focus-visible,
+body.enterprise-site-app .semi-input:focus-visible,
+body.enterprise-site-app .semi-input-wrapper:focus-within {
+  outline: none;
+}
+body.enterprise-site-app .global-usage-filters input:focus,
+body.enterprise-site-app .global-usage-filters select:focus,
+body.enterprise-site-app .global-first-request-field select:focus {
+  box-shadow: none;
+  border-color: var(--global-ink);
+}
+body.enterprise-site-app .global-pay-custom:focus-within {
+  border-color: var(--global-ink);
+  box-shadow: none;
+}
+/* Shared console chrome uppercases its mono labels; Chinese headers keep their case. */
+.enterprise-app .global-usage-head,
+.enterprise-app .global-fact-row b,
+.enterprise-app .global-order-meta {
+  text-transform: none;
+  letter-spacing: 0;
+}
+/* Endpoint URLs and sample commands scroll instead of breaking mid-word on phones. */
+.enterprise-app .global-fact-row code,
+.enterprise-app .global-code {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+.enterprise-app .global-auth-story h1 {
+  white-space: pre-line;
+}
+.enterprise-notice {
+  width: min(720px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 96px 0 128px;
+}
+.enterprise-notice h1 {
+  margin: 0 0 16px;
+  font-size: var(--workspace-text-page, clamp(32px, 4vw, 44px));
+  font-weight: var(--workspace-weight-heading, 600);
+  line-height: var(--workspace-leading-page, 1.2);
+}
+.enterprise-notice p {
+  max-width: 36em;
+  margin: 0 0 28px;
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body, 16px);
+  line-height: var(--workspace-leading-body, 1.7);
+}
+.enterprise-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+@media (max-width: 640px) {
+  .enterprise-notice {
+    padding: 56px 0 80px;
+  }
+}
+.enterprise-app {
+  min-height: 100dvh;
+  background: var(--global-canvas);
+  color: var(--global-ink);
+  font-family: var(--workspace-font-ui, var(--global-display));
+}
+.beeftv-brand-mark {
+  display: block;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+.beeftv-account-label,
+.beeftv-site-app .enterprise-consent-facts dd {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--workspace-leading-body, 1.5);
+}
+.beeftv-site-app .global-sidebar-account-copy strong {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  line-height: var(--workspace-leading-body, 22px);
+}
+.beeftv-site-app .global-dashboard-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.beeftv-site-app .beeftv-connection-panel {
+  border: 1px solid var(--global-line);
+  border-radius: 12px;
+  background: color-mix(in oklch, var(--global-ink) 2%, transparent);
+}
+.beeftv-getting-started {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  height: 100%;
+  min-width: 0;
+  padding: 24px;
+}
+.beeftv-getting-started h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--global-ink);
+  font-size: var(--workspace-text-section, 18px);
+  font-weight: var(--workspace-weight-heading, 600);
+  line-height: var(--workspace-leading-section, 26px);
+}
+.beeftv-getting-started h2 svg { flex: none; color: var(--global-soft); }
+.beeftv-connection-steps {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.beeftv-connection-steps > li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.beeftv-connection-step-number {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--global-ink) 5%, transparent);
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body, 14px);
+  line-height: var(--workspace-leading-body, 22px);
+  font-weight: var(--workspace-weight-medium, 500);
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-connection-step-content { min-width: 0; padding-top: 3px; }
+.beeftv-workspace .beeftv-getting-started .beeftv-connection-step-content h3 {
+  margin: 0;
+  color: var(--global-ink);
+  font-size: var(--workspace-text-body, 14px);
+  font-weight: var(--workspace-weight-medium, 500);
+  line-height: var(--workspace-leading-body, 22px);
+}
+.beeftv-connection-step-content p {
+  margin: 6px 0 0;
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body, 14px);
+  line-height: var(--workspace-leading-body, 22px);
+  overflow-wrap: anywhere;
+}
+.beeftv-getting-started .beeftv-connection-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin-top: 10px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: var(--workspace-text-body, 14px);
+}
+.beeftv-connection-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-left: 40px;
+}
+.beeftv-connection-guide {
+  align-self: flex-start;
+  margin-left: 40px;
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body, 14px);
+  line-height: var(--workspace-leading-body, 22px);
+  text-decoration: underline;
+  text-decoration-color: var(--global-line);
+  text-underline-offset: 4px;
+}
+.beeftv-connection-links .beeftv-connection-guide {
+  margin-left: 0;
+}
+.beeftv-connection-guide:hover { color: var(--global-ink); text-decoration-color: currentColor; }
+.beeftv-auth-hero .enterprise-auth-hero-stage {
+  display: grid;
+  place-items: center;
+}
+.beeftv-auth-hero .beeftv-brand-lockup {
+  width: min(280px, 85%);
+}
+@media (max-width: 480px) {
+  .beeftv-site-app .global-dashboard-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+.enterprise-app h1,
+.enterprise-app h2,
+.enterprise-app h3,
+.enterprise-app .global-auth-story h1,
+.enterprise-app .global-auth-card-title .semi-typography,
+.enterprise-app .global-workspace-title h1,
+.enterprise-app .global-docs-article h1,
+.enterprise-app .global-not-found h1,
+.enterprise-app .global-public-header-links a,
+.enterprise-app .global-public-header-cta,
+.enterprise-app .global-public-footer-links a {
+  letter-spacing: 0;
+}
+.enterprise-environment {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  background: var(--global-paper);
+  border-bottom: 1px solid var(--global-line);
+  font-size: var(--workspace-text-body, 12px);
+  color: var(--global-soft);
+}
+.enterprise-rail {
+  position: fixed;
+  left: 0;
+  top: var(--enterprise-top-offset, 0px);
+  bottom: 0;
+  width: var(--sidebar-current-width, 238px);
+  background: var(--global-paper);
+  z-index: 30;
+}
+.enterprise-main {
+  margin-left: var(--sidebar-current-width, 238px);
+  min-height: calc(100dvh - var(--enterprise-top-offset, 0px));
+}
+.enterprise-mobile,
+.enterprise-nav-backdrop {
+  display: none;
+}
+.enterprise-app .global-auth-form-panel {
+  min-width: 0;
+}
+.enterprise-app .global-fact-row code {
+  min-width: 0;
+  overflow-x: auto;
+}
+@media (max-width: 767px) {
+  .enterprise-rail {
+    transform: translateX(-100%);
+    width: 238px;
+    top: 0;
+    z-index: 60;
+  }
+  .enterprise-rail.is-open {
+    transform: none;
+  }
+  .enterprise-main {
+    margin-left: 0;
+  }
+  .enterprise-mobile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 20px;
+    border-bottom: 1px solid var(--global-line);
+  }
+  .enterprise-mobile button {
+    border: 0;
+    background: transparent;
+    color: var(--global-ink);
+  }
+  .enterprise-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: color-mix(in oklch, var(--global-ink) 33%, transparent);
+    border: 0;
+    z-index: 50;
+  }
+  .enterprise-environment {
+    padding: 0 16px;
+    font-size: var(--workspace-text-body, 12px);
+  }
+}
+
+@media (max-width: 767px) {
+  .enterprise-app .global-sidebar-collapse-button {
+    display: none;
+  }
+}
+
+.enterprise-app:has(.enterprise-environment) {
+  --enterprise-top-offset: 30px;
+}
+
+.enterprise-amount-label {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--workspace-text-body, 14px);
+  margin-top: 24px;
+}
+.enterprise-amount-label input {
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--global-line);
+  border-radius: 8px;
+  background: var(--global-paper);
+  color: var(--global-ink);
+  font: inherit;
+}
+.global-pay-summary p {
+  margin: 16px 0;
+}
+
+@media (min-width: 1351px) {
+  .beeftv-site-app
+    .global-usage-page:not(.global-task-page)
+    .global-usage-filters {
+    grid-template-columns:
+      minmax(120px, 1fr) minmax(250px, 1.4fr) minmax(140px, 1fr)
+      auto;
+  }
+}
+
+@media (min-width: 901px) and (max-width: 1350px) {
+  .beeftv-site-app .global-usage-page:not(.global-task-page) .global-usage-head,
+  .beeftv-site-app .global-usage-page:not(.global-task-page) .global-usage-row {
+    grid-template-columns:
+      minmax(110px, 0.9fr) minmax(130px, 1.3fr) minmax(65px, 0.8fr)
+      minmax(55px, 0.6fr) minmax(60px, 0.7fr) 28px;
+    gap: 8px;
+  }
+}
+.enterprise-app:has(> .enterprise-page-loading),
+.enterprise-main:has(.enterprise-page-loading) {
+  display: flex;
+  flex-direction: column;
+}
+.enterprise-main:has(.enterprise-page-loading) > .workspace-page-transition {
+  display: flex;
+  flex: 1;
+}
+.enterprise-page-loading {
+  margin: 0;
+  flex: 1;
+  min-height: 240px;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--global-soft);
+}
+
+/* Overview stays in its viewport; recent activity reserves five row slots. */
+body.beeftv-site-app:has(.global-dashboard-page) { overflow: hidden; }
+.beeftv-site-app .enterprise-shell:has(.global-dashboard-page) {
+  height: calc(100dvh - var(--enterprise-top-offset, 0px));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.beeftv-site-app .enterprise-main:has(.global-dashboard-page) { min-height: 0; height: 100%; }
+.beeftv-site-app .global-dashboard-page {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 24px;
+  display: flex;
+}
+.beeftv-site-app .global-dashboard-page .global-console-shell,
+.beeftv-site-app .global-dashboard-page .global-workspace,
+.beeftv-site-app .global-dashboard-page .global-workspace-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.beeftv-site-app .global-dashboard-page .global-workspace-header,
+.beeftv-site-app .global-dashboard-metrics { flex-shrink: 0; }
+.beeftv-site-app .global-dashboard-main {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 380px);
+  align-items: stretch;
+  margin-bottom: 0;
+}
+.beeftv-site-app .global-dashboard-activity {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.beeftv-site-app .global-dashboard-activity .global-dashboard-panel-head {
+  flex: 0 0 54px;
+}
+.beeftv-site-app .global-dashboard-request-list {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 34px repeat(5, minmax(0, 1fr));
+}
+.beeftv-site-app .global-dashboard-request { min-height: 0; }
+.beeftv-site-app .global-dashboard-empty { flex: 1; min-height: 0; }
+@media (min-width: 768px) {
+  .beeftv-site-app .global-dashboard-main {
+    grid-template-columns: minmax(0, 1.7fr) minmax(280px, .8fr);
+  }
+}
+@media (max-width: 767px) {
+  .beeftv-site-app .enterprise-shell:has(.global-dashboard-page) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .beeftv-site-app .global-dashboard-page { padding: 16px 14px; }
+  .beeftv-site-app .global-dashboard-page .global-workspace-content { padding-top: 16px; }
+  .beeftv-site-app .global-dashboard-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-bottom: 14px;
+  }
+  .beeftv-site-app .global-dashboard-metric { min-height: 76px; padding: 12px; }
+  .beeftv-site-app .global-dashboard-metric + .global-dashboard-metric {
+    border-left: 1px solid var(--global-line);
+    border-top: 0;
+  }
+  .beeftv-site-app .global-dashboard-metric > strong { font-size: var(--workspace-text-page, 23px); margin-top: 8px; }
+  .beeftv-site-app .global-dashboard-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 380px) auto;
+    gap: 14px;
+  }
+  .beeftv-site-app .global-dashboard-request-list { grid-template-rows: repeat(5, minmax(0, 1fr)); }
+  .beeftv-site-app .global-dashboard-request-head { display: none; }
+  .beeftv-site-app .global-dashboard-request {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 10px;
+    padding: 6px 12px;
+  }
+  .beeftv-site-app .global-dashboard-request strong { grid-column: 1; grid-row: 1; }
+  .beeftv-site-app .global-dashboard-request time { grid-column: 1; grid-row: 2; }
+  .beeftv-site-app .global-dashboard-request span { display: none; }
+  .beeftv-site-app .global-dashboard-request .global-dashboard-request-cost {
+    display: block; grid-column: 2; grid-row: 2; justify-self: end;
+  }
+  .beeftv-site-app .global-dashboard-request b {
+    grid-column: 2; grid-row: 1; padding: 3px 6px; justify-self: end;
+  }
+  .beeftv-site-app .beeftv-getting-started { padding: 16px; }
+  .beeftv-site-app .global-dashboard-page .global-workspace-content {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .beeftv-site-app .global-dashboard-main {
+    flex: none;
+    grid-template-rows: 300px auto;
+  }
+  .beeftv-site-app .beeftv-getting-started { height: auto; }
+  .beeftv-site-app .beeftv-connection-steps { gap: 20px; }
+}
+
+/* Shared official wordmark; white artwork is inverted on the light theme. */
+.beeftv-brand-lockup { display:block; width:130px; height:auto; max-width:100%; flex-shrink:0; filter:invert(1); }
+html.dark .beeftv-brand-lockup { filter:none; }
+.ent-footer-brand .beeftv-brand-lockup { width:146px; }

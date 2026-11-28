@@ -1,0 +1,134 @@
+{
+  "seedance-2.0-fast": {
+    "id": "seedance-2.0-fast",
+    "label": "Seedance 2.0 Fast",
+    "family": "seedance",
+    "payload": "seedance",
+    "source_group": "seedance",
+    "images": {"max": 9, "min": 0, "maxBytes": 31457280},
+    "videos": {"max": 3, "min": 0, "maxBytes": 209715200, "maxTotalSeconds": 15},
+    "audios": {"max": 3, "min": 0, "maxBytes": 15728640, "maxTotalSeconds": 15},
+    "seconds": {"min": 4, "max": 15, "fallback": 4, "auto": true},
+    "resolutions": ["480p", "720p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
+    "sizes": [],
+    "audio": true,
+    "webSearch": true,
+    "unsupported": ["seed", "camera_fixed", "frames"],
+    "pricing": {
+      "mode": "tokens",
+      "rates": {
+        "480p": {"output": 30.380672, "reference_video": 17.902896},
+        "720p": {"output": 30.380672, "reference_video": 17.902896}
+      }
+    }
+  },
+  "seedance-2.0": {
+    "id": "seedance-2.0",
+    "label": "Seedance 2.0",
+    "family": "seedance",
+    "payload": "seedance",
+    "source_group": "seedance",
+    "images": {"max": 9, "min": 0, "maxBytes": 31457280},
+    "videos": {"max": 3, "min": 0, "maxBytes": 209715200, "maxTotalSeconds": 15},
+    "audios": {"max": 3, "min": 0, "maxBytes": 15728640, "maxTotalSeconds": 15},
+    "seconds": {"min": 4, "max": 15, "fallback": 4, "auto": true},
+    "resolutions": ["720p", "1080p", "2k", "4k"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
+    "sizes": [],
+    "audio": true,
+    "webSearch": true,
+    "unsupported": ["seed", "camera_fixed", "frames"],
+    "pricing": {
+      "mode": "tokens",
+      "rates": {
+        "720p": {"output": 42.72282, "reference_video": 26.244018},
+        "1080p": {"output": 46.995102, "reference_video": 28.685322},
+        "2k": {"output": 46.995102, "reference_video": 28.685322},
+        "4k": {"output": 24.41304, "reference_video": 14.647824}
+      }
+    }
+  },
+  "seedance-2.0-self-developed": {
+    "id": "seedance-2.0-self-developed",
+    "label": "Seedance 2.0 Self-developed",
+    "family": "seedance",
+    "payload": "seedance",
+    "source_group": "seedance",
+    "images": {"max": 9, "min": 0, "maxBytes": 31457280},
+    "videos": {"max": 3, "min": 0, "maxBytes": 209715200, "maxTotalSeconds": 15},
+    "audios": {"max": 3, "min": 0, "maxBytes": 15728640, "maxTotalSeconds": 15},
+    "seconds": {"min": 4, "max": 15, "fallback": 4, "auto": true},
+    "resolutions": ["720p", "1080p", "2k", "4k"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
+    "sizes": [],
+    "audio": true,
+    "webSearch": true,
+    "unsupported": ["seed", "camera_fixed", "frames"],
+    "pricing": {
+      "mode": "tokens",
+      "rates": {
+        "720p": {"output": 42.72282, "reference_video": 26.244018},
+        "1080p": {"output": 46.995102, "reference_video": 28.685322},
+        "2k": {"output": 46.995102, "reference_video": 28.685322},
+        "4k": {"output": 24.41304, "reference_video": 14.647824}
+      }
+    }
+  },
+  "seedance-2.5": {
+    "id": "seedance-2.5",
+    "label": "Seedance 2.5",
+    "family": "seedance",
+    "payload": "seedance",
+    "source_group": "seedance",
+    "images": {"max": 30, "min": 0, "maxBytes": 31457280},
+    "videos": {"max": 10, "min": 0, "maxBytes": 209715200, "maxTotalSeconds": 30},
+    "audios": {"max": 10, "min": 0, "maxBytes": 15728640, "maxTotalSeconds": 30},
+    "seconds": {"min": 4, "max": 30, "fallback": -1, "auto": true},
+    "resolutions": ["720p", "1080p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
+    "sizes": [],
+    "audio": true,
+    "audioOnly": true,
+    "taskTypes": ["auto", "reference", "edit", "extend"],
+    "outputFormats": ["mp4", "mov"],
+    "frameRatioAdaptive": true,
+    "webSearch": true,
+    "unsupported": ["seed", "camera_fixed", "frames"],
+    "pricing": {
+      "mode": "tokens",
+      "rates": {
+        "720p": {"output": 65.304882, "reference_video": 39.060864},
+        "1080p": {"output": 83.614662, "reference_video": 50.046732}
+      }
+    }
+  },
+  "seedance-2.5-self-developed": {
+    "id": "seedance-2.5-self-developed",
+    "label": "Seedance 2.5 Self-developed",
+    "family": "seedance",
+    "payload": "seedance",
+    "source_group": "seedance",
+    "images": {"max": 30, "min": 0, "maxBytes": 31457280},
+    "videos": {"max": 10, "min": 0, "maxBytes": 209715200, "maxTotalSeconds": 30},
+    "audios": {"max": 10, "min": 0, "maxBytes": 15728640, "maxTotalSeconds": 30},
+    "seconds": {"min": 4, "max": 30, "fallback": -1, "auto": true},
+    "resolutions": ["720p", "1080p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
+    "sizes": [],
+    "audio": true,
+    "audioOnly": true,
+    "taskTypes": ["auto", "reference", "edit", "extend"],
+    "outputFormats": ["mp4", "mov"],
+    "frameRatioAdaptive": true,
+    "webSearch": true,
+    "unsupported": ["seed", "camera_fixed", "frames"],
+    "pricing": {
+      "mode": "tokens",
+      "rates": {
+        "720p": {"output": 65.304882, "reference_video": 39.060864},
+        "1080p": {"output": 83.614662, "reference_video": 50.046732}
+      }
+    }
+  }
+}

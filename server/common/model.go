@@ -1,0 +1,94 @@
+package common
+
+import "strings"
+
+var (
+	// OpenAIResponseOnlyModels is a list of models that are only available for OpenAI responses.
+	OpenAIResponseOnlyModels = []string{
+		"o3-pro",
+		"o3-deep-research",
+		"o4-mini-deep-research",
+	}
+	ImageGenerationModels = []string{
+		"dall-e-3",
+		"dall-e-2",
+		"gpt-image-",
+		"prefix:imagen-",
+		"flux-",
+		"flux.1-",
+		"moss-image-",
+	}
+	OpenAITextModels = []string{
+		"gpt-",
+		"o1",
+		"o3",
+		"o4",
+		"chatgpt",
+	}
+)
+
+func IsOpenAIResponseOnlyModel(modelName string) bool {
+	for _, m := range OpenAIResponseOnlyModels {
+		if strings.Contains(modelName, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsImageGenerationModel(modelName string) bool {
+	modelName = strings.ToLower(modelName)
+	for _, m := range ImageGenerationModels {
+		if strings.Contains(modelName, m) {
+			return true
+		}
+		if strings.HasPrefix(m, "prefix:") && strings.HasPrefix(modelName, strings.TrimPrefix(m, "prefix:")) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsOpenAITextModel(modelName string) bool {
+	modelName = strings.ToLower(modelName)
+	for _, m := range OpenAITextModels {
+		if strings.Contains(modelName, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// VideoOnlyTaskRoute returns the canonical async task submission path for
+// models that only accept video or media enhancement task APIs (never chat).
+func VideoOnlyTaskRoute(modelName string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	switch name {
+	case "video-subtitle-erase", "video-subtitle-erase-mega":
+		return "/v1/video-subtitle-erase/tasks", true
+	case "video-watermark-erase", "video-privacy-protect":
+		return "/v1/video-smart-erase/tasks", true
+	case "tencent-video-enhance-real", "tencent-video-enhance-anime", "tencent-video-enhance-seedance2", "tencent-video-restore",
+		"topaz-standard-v2", "topaz-wonder-3.5", "topaz-proteus", "topaz-starlight-fast-2":
+		return "/v1/media-upscale/tasks", true
+	case "grok-imagine-video":
+		return "/v1/videos/edits", true
+	case "wan3.0-video", "sora-2":
+		return "/v1/videos", true
+	}
+	if strings.HasPrefix(name, "vod/wan/") ||
+		strings.HasPrefix(name, "kling-video-") ||
+		strings.Contains(name, "seedance") ||
+		strings.HasPrefix(name, "minimax-h3") ||
+		strings.HasPrefix(name, "vod/wand-vega-video/") ||
+		strings.HasPrefix(name, "grok-imagine-video-") ||
+		strings.HasPrefix(name, "sora-2-") {
+		return "/v1/videos", true
+	}
+	return "", false
+}
+
+func IsVideoOnlyModel(modelName string) bool {
+	_, ok := VideoOnlyTaskRoute(modelName)
+	return ok
+}

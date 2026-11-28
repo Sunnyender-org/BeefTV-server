@@ -1,0 +1,508 @@
+import { RiWechatPayFill, RiAlipayFill, RiBankCardLine } from 'react-icons/ri';
+import FeedbackState from '../../../components/workspace/FeedbackState';
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+import React, { useEffect, useRef, useState } from 'react';
+import { API, renderQuota } from './runtime';
+import { isBeefTVSite } from '../../../helpers/site-brand';
+import { normalizePageItems } from './global-console-state';
+import { enterpriseRequest, enterpriseFetch } from '../enterprise-api';
+import '../../GlobalConsole/global-console.css';
+import {
+  openPaymentWindow,
+  submitPaymentWindow,
+} from '../../../components/topup/paymentWindow';
+import {
+  getTopupAutoReconcileDelayMs,
+  resolveTopupReconcileResponse,
+} from '../../../components/topup/paymentReconcile';
+import './enterprise-wallet.css';
+import { useTranslation } from 'react-i18next';
+
+// The gateway's domestic Epay API returns its legacy signed form envelope.
+async function epay(path, body) {
+  const response = await enterpriseFetch(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok || result.message !== 'success')
+    throw Error(
+      typeof result.data === 'string'
+        ? result.data
+        : result.message || '付款请求未完成',
+    );
+  return result;
+}
+export default function EnterpriseWallet() {
+  const { t } = useTranslation();
+  const [user, setUser] = useState(null),
+    [info, setInfo] = useState(null),
+    [orders, setOrders] = useState([]),
+    [amount, setAmount] = useState('50'),
+    [cardAmount, setCardAmount] = useState('10'),
+    [method, setMethod] = useState(''),
+    [quote, setQuote] = useState(''),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(''),
+    [notice, setNotice] = useState('');
+  const mounted = useRef(false),
+    refreshing = useRef(null),
+    paying = useRef(false);
+  const [activeMethod, setActiveMethod] = useState('');
+  const [cardRetry, setCardRetry] = useState(null);
+  const [checkoutAttempt, setCheckoutAttempt] = useState(0);
+  const [activeOrder, setActiveOrder] = useState('');
+  const returnOrder = useRef(new URLSearchParams(location.search).get('order_id') || '');
+  async function refresh() {
+    if (refreshing.current) return refreshing.current;
+    refreshing.current = (async () => {
+      // Read the committed order before reading its resulting wallet balance.
+      const o = await API.get('/api/user/topup/self?p=1&page_size=30', {
+        forceRefresh: true,
+      });
+      const u = await API.get('/api/user/self', { forceRefresh: true });
+      if (!mounted.current) return;
+      const freshOrders = normalizePageItems(o.data.data);
+      setOrders(freshOrders);
+      if (returnOrder.current) {
+        const returned = freshOrders.find(order => order.trade_no === returnOrder.current);
+        if (returned) {
+          setActiveOrder(returned.trade_no);
+          setActiveMethod(returned.payment_method);
+          returnOrder.current = '';
+        }
+      }
+      setUser(u.data.data);
+    })().finally(() => {
+      refreshing.current = null;
+    });
+    return refreshing.current;
+  }
+  useEffect(() => {
+    mounted.current = true;
+    refresh().catch((e) => mounted.current && setError(e.message));
+    API.get('/api/user/topup/info')
+      .then(({ data }) => {
+        if (!mounted.current) return;
+        setInfo(data.data);
+        setMethod((prev) => prev || (data.data.enable_online_topup && data.data.pay_methods?.[0]?.type) || (data.data.enable_anyway_topup ? 'card' : ''));
+      })
+      .catch((e) => mounted.current && setError(e.message));
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const card = method === 'card';
+  const methods = [
+    ...(info?.enable_online_topup ? info.pay_methods || [] : []),
+    ...(info?.enable_anyway_topup ? [{ type: 'card', name: '国际银行卡' }] : []),
+  ];
+  const hasPending = orders.some((o) => o.status === 'pending');
+  useEffect(() => {
+    let attempts = 0;
+    const check = () => {
+      if (document.visibilityState === 'hidden') return;
+      refresh().catch((e) => mounted.current && setError(e.message));
+    };
+    const resume = () => {
+      attempts = 0;
+      check();
+    };
+    const timer = hasPending
+      ? setInterval(() => {
+          if (document.visibilityState !== 'hidden' && attempts++ < 60) check();
+        }, 5000)
+      : null;
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [hasPending, activeOrder, checkoutAttempt]);
+  useEffect(() => {
+    if (!activeOrder) return;
+    let cancelled = false,
+      timer,
+      attempts = 0;
+    const reconcile = async () => {
+      if (document.visibilityState === 'hidden') {
+        timer = setTimeout(reconcile, 5000);
+        return;
+      }
+      let outcome;
+      try {
+        const data = await enterpriseRequest(activeMethod === 'anyway' ? '/api/payments/enterprise/reconcile' : '/api/user/topup/reconcile', {
+          method: 'POST',
+          body: JSON.stringify({ trade_no: activeOrder }),
+        });
+        outcome = resolveTopupReconcileResponse({ success: true, data });
+        await refresh();
+      } catch {
+        outcome = resolveTopupReconcileResponse(null);
+      }
+      if (cancelled) return;
+      const delay = getTopupAutoReconcileDelayMs(outcome, ++attempts);
+      if (delay !== null) timer = setTimeout(reconcile, delay);
+    };
+    timer = setTimeout(reconcile, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeOrder, activeMethod, checkoutAttempt]);
+  const min = card ? Number(info?.anyway_card?.min_amount || 5) : Number(info?.min_topup || 20),
+    max = card ? Number(info?.anyway_card?.max_amount || 10000) : 100000,
+    selectedAmount = card ? cardAmount : amount,
+    setSelectedAmount = card ? setCardAmount : setAmount,
+    symbol = card ? '$' : '¥',
+    valid = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(selectedAmount) &&
+      (card || Number.isInteger(Number(selectedAmount))) &&
+      Number(selectedAmount) >= min && Number(selectedAmount) <= max;
+  const cardCredit = valid && Number(info?.anyway_card?.usd_cny_rate) > 0
+    ? (Number(cardAmount) * Number(info.anyway_card.usd_cny_rate)).toFixed(2) : '';
+  const readyQuote = card ? cardCredit : quote;
+  const bonusTiers =
+    info?.topup_bonus?.enabled && Array.isArray(info.topup_bonus.tiers)
+      ? info.topup_bonus.tiers
+          .map((tier) => ({
+            threshold: Number(tier.threshold || 0),
+            bonus: Number(tier.bonus || 0),
+          }))
+          .filter((tier) => tier.threshold > 0 && tier.bonus > 0)
+          .sort((a, b) => a.threshold - b.threshold)
+      : [];
+  const computeBonusForCNY = (cnyValue) => {
+    const num = Number(cnyValue);
+    if (!Number.isFinite(num) || num <= 0 || !bonusTiers.length) return 0;
+    let matched = 0;
+    for (const tier of bonusTiers) {
+      if (num >= tier.threshold) matched = tier.bonus;
+      else break;
+    }
+    return matched;
+  };
+  const effectiveCNY = valid
+    ? card
+      ? Number(cardCredit || 0)
+      : Number(amount || 0)
+    : 0;
+  const matchedBonus = computeBonusForCNY(effectiveCNY);
+  useEffect(() => {
+    let active = true;
+    setQuote('');
+    if (!info || !valid || card) return;
+    const timer = setTimeout(
+      () =>
+        epay('/api/user/amount', { amount: Number(amount) })
+          .then((r) => active && setQuote(r.data))
+          .catch((e) => active && setError(e.message)),
+      250,
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [amount, info, valid, card]);
+  async function pay() {
+    if (paying.current) return;
+    paying.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    let popup;
+    try {
+      // Reserve the tab during the click, before awaiting the signed checkout.
+      popup = openPaymentWindow();
+      if (card) {
+        const checkout = await enterpriseRequest('/api/payments/enterprise/checkout', {
+          method: 'POST', body: JSON.stringify(cardRetry && cardRetry.amount === cardAmount
+            ? { trade_no: cardRetry.tradeNo } : { amount_usd: cardAmount }),
+        });
+        if (typeof checkout.trade_no !== 'string' || !checkout.trade_no ||
+          checkout.amount?.currency !== 'USD' || checkout.credit?.currency !== 'CNY' ||
+          Math.round(Number(checkout.amount.value) * 100) !== Math.round(Number(cardAmount) * 100) ||
+          !(Number(checkout.credit.value) > 0)) throw Error('付款信息不完整，请稍后重试');
+        const target = new URL(checkout.checkout_url, location.origin);
+        const localPreview = import.meta.env.DEV && ['127.0.0.1', 'localhost'].includes(location.hostname) && target.origin === location.origin && target.pathname === '/api/preview/checkout';
+        if (!localPreview && (target.protocol !== 'https:' || !['app.anyway.sh', 'pay.anyway.sh', 'checkout.anyway.sh'].includes(target.hostname)))
+          throw Error('付款地址无效');
+        popup.location.href = target.href;
+        setCardRetry(null);
+        setActiveMethod('anyway');
+        setActiveOrder(checkout.trade_no);
+        setCheckoutAttempt(value => value + 1);
+        setNotice(`本次付款 $${Number(checkout.amount.value).toFixed(2)} USD，到账 ¥${Number(checkout.credit.value).toFixed(2)}。请在新窗口完成付款，然后返回本页查看到账。`);
+        return;
+      }
+      const r = await epay('/api/user/pay', {
+        amount: Number(amount), payment_method: method,
+      });
+      setActiveMethod(method);
+      setActiveOrder(r.data.out_trade_no);
+      setCheckoutAttempt((value) => value + 1);
+      submitPaymentWindow(popup, r);
+    } catch (e) {
+      if (card && e.data?.recoverable && typeof e.data.trade_no === 'string') {
+        setCardRetry({ tradeNo: e.data.trade_no, amount: cardAmount });
+        setActiveOrder(e.data.trade_no);
+        setActiveMethod('anyway');
+      }
+      popup?.close();
+      if (mounted.current) setError(e.message);
+    } finally {
+      paying.current = false;
+      if (mounted.current) {
+        setBusy(false);
+        refresh().catch((e) => mounted.current && setError(e.message));
+      }
+    }
+  }
+  return (
+    <main className='global-console-page workspace-wallet-page'>
+      <div className='global-console-shell global-console-shell--compact'>
+        <section className='global-workspace'>
+          <header className='global-workspace-header'>
+            <div className='global-workspace-title'>
+              <h1 id='billing-title'>{t('余额充值')}</h1>
+            </div>
+          </header>
+          <div className='global-workspace-content'>
+            <section
+              className='global-receipt-strip global-billing-balance'
+              aria-label={t(isBeefTVSite() ? 'BeefTV 余额' : '企业钱包')}
+            >
+              <span className='global-receipt-eyebrow'>{t('可用余额')}</span>
+              <strong className='global-receipt-balance'>
+                {user ? renderQuota(user.quota) : '—'}
+              </strong>
+            </section>
+            {notice && (
+              <p role='status' className='enterprise-payment-notice'>
+                {notice}
+              </p>
+            )}
+            {error && (
+              <FeedbackState kind='error' title={error} inline />
+            )}
+            {methods.length ? (
+              <section
+                className='global-pay'
+                aria-label={t('充值')}
+              >
+                <div className='global-pay-grid'>
+                  <div className='global-pay-main'>
+                    <div
+                      className='global-pay-methods'
+                      role='radiogroup'
+                      aria-label={t('付款方式')}
+                    >
+                      {methods.map((m) => (
+                        <button
+                          key={m.type}
+                          type='button'
+                          role='radio'
+                          aria-checked={method === m.type}
+                          className={
+                            'global-pay-method' +
+                            (method === m.type ? ' selected' : '')
+                          }
+                          onClick={() => setMethod(m.type)}
+                        >
+                          {m.type === 'wxpay' ? (
+                            <RiWechatPayFill className='workspace-payment-icon workspace-payment-icon--wechat' aria-hidden='true' focusable='false' />
+                          ) : m.type === 'alipay' ? (
+                            <RiAlipayFill className='workspace-payment-icon workspace-payment-icon--alipay' aria-hidden='true' focusable='false' />
+                          ) : m.type === 'card' ? (
+                            <RiBankCardLine className='workspace-payment-icon' aria-hidden='true' focusable='false' />
+                          ) : null}
+                          <strong>{m.name}</strong>
+
+
+
+                        </button>
+                      ))}
+                    </div>
+                    <div className='global-pay-amountpicker'>
+                      <div
+                        className='global-pay-chips'
+                        role='group'
+                        aria-label={t('充值金额')}
+                      >
+                        {(card ? [5, 10, 20, 50, 100] : [50, 100, 200, 500, 1000])
+                          .filter((preset) => preset >= min)
+                          .map((preset) => {
+                            const presetBonus = !card ? computeBonusForCNY(preset) : 0;
+                            return (
+                              <button
+                                className={
+                                  'global-pay-chip' +
+                                  (Number(selectedAmount) === preset ? ' selected' : '')
+                                }
+                                type='button'
+                                key={preset}
+                                aria-pressed={Number(selectedAmount) === preset}
+                                onClick={() => {
+                                  setSelectedAmount(String(preset));
+                                  setError('');
+                                }}
+                              >
+                                <span>
+                                  {symbol}
+                                  {preset}
+                                </span>
+                                {presetBonus > 0 && (
+                                  <span className='global-pay-chip-bonus'>
+                                    赠 ¥{presetBonus}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        <label className='global-pay-custom'>
+                          <span aria-hidden='true'>{symbol}</span>
+                          <input
+                            aria-label={t(card ? '付款金额（美元）' : '充值金额（元）')}
+                            placeholder={card ? `最低 ${min} 美元` : `最低 ${min} 元，须为整数`}
+                            aria-invalid={selectedAmount !== '' && !valid}
+                            title={card ? `付款金额：${min}–${max} 美元，最多两位小数` : `充值金额：最低 ${min} 元，最高 ${max} 元，须为整数`}
+                            inputMode={card ? 'decimal' : 'numeric'}
+                            autoComplete='off'
+                            value={selectedAmount}
+                            onChange={(e) => {
+                              setSelectedAmount(e.target.value.replace(card ? /[^\d.]/g : /[^\d]/g, ''));
+                              setError('');
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                    </div>
+                  </div>
+                  <aside className='global-pay-summary' aria-live='polite'>
+                    <div className='global-pay-summary-head'>
+                      <strong>{t('订单摘要')}</strong>
+                    </div>
+                    <dl>
+
+                      <div>
+                        <dt>{t('应付金额')}</dt>
+                        <dd>{card ? (valid ? `$${Number(cardAmount).toFixed(2)} USD` : '—') : quote ? `¥${quote}` : '—'}</dd>
+                      </div>
+                      {card && <div><dt>预计到账</dt><dd>{cardCredit ? `¥${cardCredit}` : '—'}</dd></div>}
+                      {matchedBonus > 0 && (
+                        <>
+                          <div>
+                            <dt>{t('活动赠送')}</dt>
+                            <dd className='workspace-summary-bonus'>+¥{matchedBonus.toFixed(2)}</dd>
+                          </div>
+                          <div>
+                            <dt>{t('合计到账')}</dt>
+                            <dd>¥{(effectiveCNY + matchedBonus).toFixed(2)}</dd>
+                          </div>
+                        </>
+                      )}
+                      <div>
+                        <dt>{t('付款方式')}</dt>
+                        <dd>
+                          {methods.find((item) => item.type === method)
+                            ?.name || '—'}
+                        </dd>
+                      </div>
+
+                    </dl>
+                    {card && <p className='enterprise-payment-notice'>美元付款，按下单汇率折合人民币到账。</p>}
+                    <button
+                      className='global-button global-pay-cta'
+                      disabled={busy || !valid || !method || !readyQuote}
+                      onClick={() => pay()}
+                    >
+                      {busy ? '正在打开…' : card && cardRetry?.amount === cardAmount ? '重新打开付款页' : '前往付款'}
+                    </button>
+
+                  </aside>
+                </div>
+              </section>
+            ) : (
+              <FeedbackState kind={info ? 'empty' : 'loading'} title={info ? '充值暂未开放，请联系客户支持。' : '正在读取钱包…'} />
+            )}
+            <section className='global-data-surface'>
+              <div className='global-section-head global-section-head--padded'>
+                <h2>{t('订单明细')}</h2>
+              </div>
+              {orders.length ? (
+                <div className='workspace-order-table-scroll' role='region'
+                  aria-label={t('订单明细表格')} tabIndex={0}>
+                  <table className='workspace-order-table'>
+                    <colgroup>
+                      <col className='workspace-order-col-money' />
+                      <col className='workspace-order-col-time' />
+                      <col className='workspace-order-col-channel' />
+                      <col />
+                      <col className='workspace-order-col-status' />
+                    </colgroup>
+                    <thead><tr>
+                      <th scope='col'>{t('金额')}</th>
+                      <th scope='col'>{t('时间')}</th>
+                      <th scope='col'>{t('支付方式')}</th>
+                      <th scope='col'>{t('订单号')}</th>
+                      <th scope='col'>{t('订单状态')}</th>
+                    </tr></thead>
+                    <tbody>{[...orders].sort((a, b) => Number(b.create_time) - Number(a.create_time)).map((order) => {
+                      const date = new Date(Number(order.create_time) * 1000);
+                      const validDate = !Number.isNaN(date.getTime());
+                      return (
+                        <tr key={order.id}>
+                          <td className='workspace-order-money'>{order.payment_currency === 'USD' ? '$' : '¥'}{Number(order.money).toFixed(2)}{order.payment_currency === 'USD' && ['pending', 'success'].includes(order.status) && order.credit_amount > 0 && <span className='workspace-order-credit'>{order.status === 'success' ? '到账' : '预计到账'} ¥{Number(order.credit_amount).toFixed(2)}</span>}</td>
+                          <td><time dateTime={validDate ? date.toISOString() : undefined}>
+                            {validDate ? date.toLocaleString('zh-CN', { hour12: false }) : '—'}
+                          </time></td>
+                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
+                          <td className='workspace-order-number'>{order.trade_no || '—'}
+                            {order.status === 'pending' && order.payment_method === 'anyway' && <button
+                              type='button' className='workspace-order-resume' disabled={busy}
+                              onClick={() => {
+                                setMethod('card');
+                                setCardAmount(String(order.money));
+                                setCardRetry({ tradeNo: order.trade_no, amount: String(order.money) });
+                                setNotice('已选中此订单，请点击“重新打开付款页”继续。');
+                                setError('');
+                              }}>继续付款</button>}
+                          </td>
+                          <td><span className={`workspace-order-status workspace-order-status--${order.status === 'success' ? 'success' : 'failed'}`}>
+                            {order.status === 'success' ? '已到账' : '未完成'}
+                          </span></td>
+                        </tr>
+                      );
+                    })}</tbody>
+                  </table>
+                </div>
+              ) : (
+                <FeedbackState title={t('暂无充值记录')}>{t('付款确认后，订单会显示在这里。')}</FeedbackState>
+              )}
+            </section>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}

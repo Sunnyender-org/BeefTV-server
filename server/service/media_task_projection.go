@@ -1,0 +1,461 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
+)
+
+var (
+	ErrMediaTaskNotFound  = errors.New("media task not found")
+	ErrMediaTaskAmbiguous = errors.New("media task type is ambiguous")
+)
+
+type MediaTaskCaller struct {
+	UserID, TokenID int
+	Market          string
+	// Lang selects user_message copy; it never affects ownership.
+	Lang          string
+	ModelLimited  bool
+	AllowedModels map[string]bool
+}
+
+func MediaTaskCallerFromContext(c *gin.Context) MediaTaskCaller {
+	market := c.GetString("token_site_scope")
+	if market == "" {
+		market = ResolveSiteContext(c.Request.Host).Market
+	}
+	limited, allowed := TokenModelAllowlist(c)
+	return MediaTaskCaller{UserID: c.GetInt("id"), TokenID: c.GetInt("token_id"), Market: market, Lang: i18n.GetLangFromContext(c), ModelLimited: limited, AllowedModels: allowed}
+}
+func ImageSubmissionIdentity(caller MediaTaskCaller, ref string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("image:%s:%d:%d:%s", caller.Market, caller.UserID, caller.TokenID, ref)))
+	return hex.EncodeToString(sum[:])
+}
+
+func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref string) (dto.MediaTaskProjection, error) {
+	out := dto.MediaTaskProjection{TaskRef: ref, MediaType: "image", Status: "queued", Outputs: []dto.MediaTaskOutput{}}
+	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
+		return out, ErrMediaTaskNotFound
+	}
+	var row model.ImageSubmission
+	if err := model.DB.WithContext(ctx).First(&row, "id = ?", ImageSubmissionIdentity(caller, ref)).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return out, ErrMediaTaskNotFound
+		}
+		return out, err
+	}
+	expiry := row.CreatedAt + int64(ImageReceiptRetention/time.Second)
+	var task *model.Task
+	if row.TaskID != "" {
+		found, exists, err := model.GetByTaskIdAndToken(caller.UserID, caller.TokenID, row.TaskID)
+		if err != nil {
+			return out, err
+		}
+		if !exists || found.PrivateData.WalletMarket != caller.Market || found.ResultHidden() {
+			return out, ErrMediaTaskNotFound
+		}
+		task = found
+		out.TaskID = task.TaskID
+		out.BillingState = task.PrivateData.BillingState
+		if task.Platform == "video" || task.Platform == constant.TaskPlatformSyncImage {
+			out.ReconcileDeadline = model.VideoTaskReconcileDeadline(task)
+		}
+		usage := model.TaskUsageDisplayOf(task)
+		out.Quota = common.GetPointer(task.Quota)
+		out.ReservedQuota = common.GetPointer(usage.ReservedQuota)
+		out.ChargedQuota = common.GetPointer(usage.ChargedQuota)
+		out.AdjustmentQuota = common.GetPointer(usage.AdjustmentQuota)
+		out.UsageState = usage.State
+		switch task.Status {
+		case model.TaskStatusSubmitting:
+			if task.PrivateData.MediaDispatchStarted {
+				out.Status = "in_progress"
+			}
+		case model.TaskStatusInProgress:
+			out.Status = "in_progress"
+		case model.TaskStatusReconciling, model.TaskStatusUnknown:
+			out.Status = "unknown"
+			if task.Status == model.TaskStatusReconciling {
+				out.ReconcilePending = true
+			}
+			out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission outcome is unconfirmed. Keep this task reference; do not resubmit.")
+		case model.TaskStatusSuccess:
+			out.Status = "in_progress"
+		case model.TaskStatusFailure:
+			out.Status = "failed"
+			text, code, generic := publicProjectedTaskFailCause(task)
+			msg := "The original media task failed."
+			if text != "" {
+				msg = text
+			}
+			out.Error = withMediaCause(mediaTaskError("media_generation_failed", "upstream", msg), caller, code, causeText(text, !generic), row.RequestID)
+		}
+	}
+	if out.Status != "failed" && expiry <= time.Now().Unix() {
+		out.Status = "unknown"
+		out.Error = mediaTaskError("media_result_expired", "delivery", "The original result retention has expired. The attempt is retained; do not resubmit it.")
+		return out, nil
+	}
+	// A durable VOD result already has a small immutable object-locator receipt.
+	if task != nil && task.PrivateData.ImageRecovery != nil && task.PrivateData.ResultObjectKey != "" && task.Status == model.TaskStatusSuccess {
+		owner, meta, err := mediaReceiptReadOwner(ctx, task.PrivateData.ResultObjectKey)
+		if err == nil && meta.SizeBytes > 0 && meta.SizeBytes <= MaxDirectImageResponseBytes {
+			body, err := readMediaControlObject(ctx, owner, task.PrivateData.ResultObjectKey)
+			if err == nil {
+				var saved durableImageResult
+				if common.Unmarshal(body, &saved) == nil {
+					var response map[string]json.RawMessage
+					if common.Unmarshal(saved.Response, &response) == nil {
+						data := gjson.GetBytes(saved.Response, "data").Array()
+						if len(saved.Objects) > 0 && len(saved.Images) == 0 && len(data) == len(saved.Objects) {
+							for i, object := range saved.Objects {
+								u, e := managedGeneratedObjectURL(ctx, object, expiry)
+								if e != nil {
+									out.Outputs = []dto.MediaTaskOutput{}
+									break
+								}
+								out.Outputs = append(out.Outputs, dto.MediaTaskOutput{Kind: "image", URL: u, Metadata: mediaOutputMetadata([]byte(data[i].Raw))})
+							}
+							if len(out.Outputs) == len(saved.Objects) {
+								out.Status = "completed"
+								out.Error = nil
+								applyMediaResponseMetadata(&out, saved.Response)
+								return out, nil
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if row.ResponseCode == 0 {
+		if task == nil {
+			out.Status = "in_progress"
+		}
+		if out.Status != "failed" && time.Now().Unix()-row.CreatedAt > 600 {
+			out.Status = "unknown"
+			out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission outcome is unconfirmed. Keep this task reference; do not resubmit.")
+		}
+		return out, nil
+	}
+	if row.ResponseCode >= 400 && task != nil && task.PrivateData.ImageRecovery != nil && task.Status != model.TaskStatusFailure {
+		if task.Status == model.TaskStatusSuccess {
+			out.Status = "in_progress"
+			out.Error = mediaTaskError("media_delivery_pending", "delivery", "The original media result is being saved. Query the same task reference.")
+		} else if out.Status != "unknown" && out.Status != "queued" {
+			out.Status = "in_progress"
+		}
+		return out, nil
+	}
+	if row.ResponseCode >= 400 {
+		body := failedImageReceiptBody(ctx, row)
+		if task != nil && task.Status == model.TaskStatusFailure {
+			switch strings.TrimSpace(gjson.Get(body, "error.code").String()) {
+			case "image_submission_pending", "image_generation_failed":
+				return out, nil
+			}
+		}
+		if out.Status != "unknown" {
+			out.Status = "failed"
+			category := "upstream"
+			if row.ResponseCode == 400 || row.ResponseCode == 413 || row.ResponseCode == 422 {
+				category = "input"
+			}
+			if row.ResponseCode == 401 || row.ResponseCode == 403 {
+				category = "authorization"
+			}
+			category, reason, text, specific := projectedRejection(caller, category, row.ResponseCode, body)
+			// A sync image task saves only the presented text of the same
+			// response, so a template receipt keeps the task text a template.
+			receiptTemplate := text != "" && !specific
+			if taskText, taskCode, generic := publicProjectedTaskFailCause(task); taskText != "" {
+				text, specific = taskText, !generic && !receiptTemplate
+				if taskCode != "" {
+					reason = taskCode
+				}
+			}
+			msg := text
+			if msg == "" {
+				msg = "The original media request did not return a completed result."
+			}
+			out.Error = withMediaCause(mediaTaskError("media_generation_failed", category, msg), caller, reason, causeText(text, specific), row.RequestID)
+		}
+		return out, nil
+	}
+	kind, _, err := mime.ParseMediaType(row.ResponseType)
+	if err != nil || kind != "application/json" {
+		out.Status = "unknown"
+		out.Error = mediaTaskError("media_result_format_unavailable", "delivery", "The original result is retained but its delivery format is unavailable.")
+		return out, nil
+	}
+	owner, meta, err := mediaReceiptReadOwner(ctx, row.StorageKey)
+	if err != nil || meta.SizeBytes <= 0 || meta.SizeBytes > MaxImageReceiptBytes {
+		out.Status = "in_progress"
+		out.Error = mediaTaskError("media_receipt_pending", "delivery", "The original result is retained while response storage is confirmed.")
+		return out, nil
+	}
+	if meta.SizeBytes <= MaxDirectImageResponseBytes {
+		body, readErr := readMediaControlObject(ctx, owner, row.StorageKey)
+		if readErr == nil {
+			applyMediaResponseMetadata(&out, body)
+			items := gjson.GetBytes(body, "data").Array()
+			for _, item := range items {
+				u := readyManagedImageURL(ctx, row, item.Get("url").String(), expiry)
+				if u == "" {
+					out.Outputs = []dto.MediaTaskOutput{}
+					break
+				}
+				out.Outputs = append(out.Outputs, dto.MediaTaskOutput{Kind: "image", URL: u, Metadata: mediaOutputMetadata([]byte(item.Raw))})
+			}
+			if len(items) > 0 && len(out.Outputs) == len(items) {
+				out.Error = nil
+				out.Status = "completed"
+				return out, nil
+			}
+		}
+	}
+	if row.MediaProtocol == ManagedMediaProtocolV1 {
+		out.Status = "in_progress"
+		out.Error = mediaTaskError("media_delivery_pending", "delivery", "The original media result is being saved. Query the same task reference.")
+		return out, nil
+	}
+	// Historical only: deliver the original immutable OpenAI receipt directly
+	// from its verified cloud owner. Never stream its potentially large body here.
+	signed, err := legacyImageReceiptURL(ctx, owner, row.StorageKey, expiry)
+	if err != nil {
+		out.Status = "in_progress"
+		out.Error = mediaTaskError("legacy_result_delivery_unavailable", "delivery", "The original result is retained; direct storage delivery is unavailable.")
+		return out, nil
+	}
+	out.Status = "completed"
+	out.Error = nil
+	out.ResultReceipt = &dto.MediaResultReceipt{Format: "openai-image-response", URL: signed, ExpiresAt: min(expiry, time.Now().Add(5*time.Minute).Unix())}
+	return out, nil
+}
+
+// failedImageReceiptBody reads the small saved error response, the same body a
+// direct caller is replayed, so its reason and quota category survive. Any
+// unavailable or large receipt keeps the generic failure.
+func failedImageReceiptBody(ctx context.Context, row model.ImageSubmission) string {
+	if kind, _, err := mime.ParseMediaType(row.ResponseType); err != nil || kind != "application/json" {
+		return ""
+	}
+	owner, meta, err := mediaReceiptReadOwner(ctx, row.StorageKey)
+	if err != nil || meta.SizeBytes <= 0 || meta.SizeBytes > MaxDirectImageResponseBytes {
+		return ""
+	}
+	body, err := readMediaControlObject(ctx, owner, row.StorageKey)
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
+func mediaTaskError(code, category, message string) *dto.MediaTaskError {
+	return &dto.MediaTaskError{Code: code, Category: category, Message: message}
+}
+
+// Metadata stays in raw JSON so zero values, layers and usage are not narrowed.
+func applyMediaResponseMetadata(out *dto.MediaTaskProjection, body []byte) {
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(body, &fields) != nil {
+		return
+	}
+	out.Usage = fields["usage"]
+	delete(fields, "usage")
+	delete(fields, "data")
+	delete(fields, "error")
+	out.Metadata = fields
+}
+func mediaOutputMetadata(raw []byte) map[string]json.RawMessage {
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	delete(fields, "url")
+	delete(fields, "b64_json")
+	return fields
+}
+
+func readMediaControlObject(ctx context.Context, owner ObjectStore, key string) ([]byte, error) {
+	reader, _, err := owner.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	body, err := io.ReadAll(io.LimitReader(reader, MaxDirectImageResponseBytes+1))
+	if err != nil || int64(len(body)) > MaxDirectImageResponseBytes {
+		return nil, errors.New("media control object is unavailable")
+	}
+	return body, nil
+}
+
+// HEAD-only ownership discovery: unlike Hybrid.Get this never falls through to
+// an implementation's Get when HEAD is unavailable.
+func mediaReceiptReadOwner(ctx context.Context, key string) (ObjectStore, ObjectMeta, error) {
+	if key == "" {
+		return nil, ObjectMeta{}, errors.New("receipt missing")
+	}
+	owner := GetArtifactObjectStore()
+	var hybrid *HybridObjectStore
+	if h, ok := owner.(*HybridObjectStore); ok {
+		hybrid = h
+		var err error
+		owner, err = h.backendForKey(key)
+		if err != nil {
+			return nil, ObjectMeta{}, err
+		}
+	}
+	meta, err := mediaObjectHead(ctx, owner, key)
+	if err != nil && hybrid != nil && !isCOSObjectKey(key) && hybrid.receiptWrites != nil && (isVideoReferenceObjectMissing(err) || errors.Is(err, os.ErrNotExist)) {
+		kind, _, parseErr := ParseObjectKey(key)
+		if parseErr == nil && kind == ObjectKindImageReceipt {
+			var next ObjectStore
+			if owner == hybrid.local {
+				next = hybrid.r2
+			} else if owner == hybrid.r2 {
+				next = hybrid.local
+			}
+			if next != nil {
+				owner = next
+				meta, err = mediaObjectHead(ctx, owner, key)
+			}
+		}
+	}
+	return owner, meta, err
+}
+func mediaObjectHead(ctx context.Context, owner ObjectStore, key string) (ObjectMeta, error) {
+	if head, ok := owner.(objectHeaderStore); ok {
+		return head.Head(ctx, key)
+	}
+	if local, ok := owner.(*LocalObjectStore); ok {
+		if err := ctx.Err(); err != nil {
+			return ObjectMeta{}, err
+		}
+		path, err := local.fullPath(key)
+		if err != nil {
+			return ObjectMeta{}, err
+		}
+		stat, err := os.Stat(path)
+		if err != nil {
+			return ObjectMeta{}, err
+		}
+		return ObjectMeta{SizeBytes: stat.Size()}, nil
+	}
+	return ObjectMeta{}, errors.New("receipt metadata is unavailable")
+}
+func legacyImageReceiptURL(ctx context.Context, owner ObjectStore, key string, expiry int64) (string, error) {
+	kind, _, err := ParseObjectKey(key)
+	if err != nil || kind != ObjectKindImageReceipt {
+		return "", errors.New("receipt key is not owned")
+	}
+	ttl := time.Duration(min(expiry, time.Now().Add(5*time.Minute).Unix())-time.Now().Unix()) * time.Second
+	if ttl <= 0 {
+		return "", errors.New("receipt expired")
+	}
+	var signed string
+	switch store := owner.(type) {
+	case *COSObjectStore:
+		if store.getPresigner == nil {
+			return "", errors.New("COS signing is unavailable")
+		}
+		result, e := store.getPresigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(store.bucket), Key: aws.String(key)}, func(options *s3.PresignOptions) { options.Expires = ttl })
+		if e != nil || result == nil {
+			return "", errors.New("receipt signing unavailable")
+		}
+		signed = result.URL
+	case *R2ObjectStore:
+		signed, err = store.SignedURL(ctx, key, ttl)
+	default:
+		return "", errors.New("receipt owner does not support direct delivery")
+	}
+	if err != nil || !IsDirectImageHTTPS(signed) {
+		return "", errors.New("receipt signing unavailable")
+	}
+	return signed, nil
+}
+
+func managedGeneratedObjectURL(ctx context.Context, object GeneratedImageObject, expiry int64) (string, error) {
+	if cosObjectStore == nil {
+		return "", errors.New("generated media storage is unavailable")
+	}
+	meta, err := cosObjectStore.Head(ctx, object.Key)
+	if err != nil || meta.SizeBytes != object.SizeBytes || normalizeDeliveryContentType(meta.ContentType) != object.ContentType {
+		return "", errors.New("owned image is unavailable")
+	}
+	token, err := object.token(getImageDelivery(), deliveryNamespaceOpenAIImage)
+	if err != nil {
+		return "", err
+	}
+	return managedProxyURL(token, expiry)
+}
+func managedProxyURL(token string, expiry int64) (string, error) {
+	claims, err := DecodeProxyV2Token(getImageDelivery().keyring, token)
+	if err != nil || !claims.COS || claims.Namespace != deliveryNamespaceOpenAIImage || (claims.Kind != ObjectKindTransientImage && claims.Kind != ObjectKindTransientImageJob) || !time.Now().Before(claims.Expiry) {
+		return "", errors.New("owned image token is unavailable")
+	}
+	if claims.Expiry.Unix() > expiry {
+		claims.Expiry = time.Unix(expiry, 0)
+		token, err = EncodeProxyV2Token(getImageDelivery().keyring, claims)
+		if err != nil {
+			return "", err
+		}
+	}
+	base, err := url.Parse(strings.TrimRight(system_setting.ServerAddress, "/"))
+	if err != nil || !ValidImagePublicBaseSchemeAndHost(base) {
+		return "", errors.New("image delivery endpoint is unavailable")
+	}
+	return base.String() + "/v1/images/proxy?t=" + url.QueryEscape(token), nil
+}
+func readyManagedImageURL(ctx context.Context, row model.ImageSubmission, source string, expiry int64) string {
+	if source == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(source); err == nil && parsed.Path == "/v1/images/proxy" {
+		token := parsed.Query().Get("t")
+		claims, e := DecodeProxyV2Token(getImageDelivery().keyring, token)
+		if e == nil && claims.COS && cosObjectStore != nil {
+			key, keyErr := BuildCOSObjectKey(claims.Kind, claims.ObjectID)
+			if keyErr == nil {
+				meta, headErr := cosObjectStore.Head(ctx, key)
+				if headErr == nil && meta.SizeBytes > 0 && strings.HasPrefix(normalizeDeliveryContentType(meta.ContentType), "image/") {
+					if stable, signErr := managedProxyURL(token, expiry); signErr == nil {
+						return stable
+					}
+				}
+			}
+		}
+	}
+	var transfer model.ImageTransfer
+	if model.DB.WithContext(ctx).Where("request_id = ? AND source_sha = ? AND state = ? AND created_at = ? AND expires_at = ?", row.RequestID, imageTransferSourceSHA(source), "ready", row.CreatedAt, expiry).First(&transfer).Error != nil || !validImageTransferIdentity(&transfer) || transfer.SourceURL != source {
+		return ""
+	}
+	object := GeneratedImageObject{Key: transfer.ObjectKey, SizeBytes: transfer.Bytes, ContentType: transfer.ContentType, SHA256Hex: transfer.SHA256}
+	stable, err := managedGeneratedObjectURL(ctx, object, expiry)
+	if err != nil {
+		return ""
+	}
+	return stable
+}

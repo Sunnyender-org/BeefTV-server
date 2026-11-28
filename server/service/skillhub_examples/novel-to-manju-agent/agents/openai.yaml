@@ -1,0 +1,6 @@
+interface:
+  display_name: "小说改编漫剧 Agent"
+  short_description: "保留核心剧情、原文对白与人物状态，完整清晰交付人物场景道具资产和漫剧分镜"
+  default_prompt: "使用 $novel-to-manju-agent 将我提供的小说改编为漫剧：核心剧情、重要支线与原文对白逐句保留，人物状态与内心OS按技能规范写进剧本，完整登记全部非音频资产，精简冗余和无效空拍。"
+policy:
+  allow_implicit_invocation: true

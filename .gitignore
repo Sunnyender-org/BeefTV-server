@@ -1,0 +1,15 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+node_modules/
+/dist/
+console/dist/
+server/bin/
+server/logs/
+server/tmp/
+server/*.db
+server/*.sqlite
+server/*.sqlite3
+coverage/
+*.log

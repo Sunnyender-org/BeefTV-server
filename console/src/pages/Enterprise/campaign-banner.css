@@ -1,0 +1,138 @@
+/* Monochrome campaign: contrast with the owning page surface. */
+.beeftv-campaign {
+  --campaign-bg: #111;
+  --campaign-fg: #fff;
+  position: relative;
+  z-index: 40;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--campaign-fg);
+  background: var(--campaign-bg);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+.brand-home .beeftv-campaign,
+.enterprise-app:has(.skill-hub) .beeftv-campaign,
+html.dark .beeftv-campaign {
+  --campaign-bg: #fff;
+  --campaign-fg: #111;
+}
+.beeftv-campaign * { box-sizing: border-box; }
+.beeftv-campaign-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  max-width: none;
+  margin: 0 auto;
+  padding: 4px 72px;
+}
+.beeftv-campaign[hidden] { display: none; }
+.beeftv-campaign-message {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.beeftv-campaign-message::-webkit-scrollbar { display: none; }
+.beeftv-campaign .beeftv-campaign-copy {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.beeftv-campaign-countdown {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-campaign-countdown [data-countdown] {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 28px;
+  padding: 3px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+.beeftv-campaign .beeftv-campaign-close {
+  position: absolute;
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.beeftv-campaign .beeftv-campaign-close:hover { background: color-mix(in srgb, var(--campaign-fg) 10%, transparent); }
+.beeftv-campaign .beeftv-campaign-cta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--campaign-fg);
+  border-radius: 8px;
+  background: var(--campaign-fg);
+  color: var(--campaign-bg);
+  font: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: opacity 160ms;
+}
+.beeftv-campaign .beeftv-campaign-cta:hover { opacity: .8; }
+.beeftv-campaign .beeftv-campaign-cta:active { opacity: .65; }
+body .beeftv-campaign :focus-visible { outline: 2px solid var(--campaign-fg); outline-offset: 3px; }
+
+/* Keep the non-JS version readable in flow; enhance both layout systems together. */
+.brand-home:has(.beeftv-campaign) .home-header { position: sticky; top: 0; }
+html.beeftv-campaign-fixed { scroll-padding-top: calc(var(--beeftv-campaign-height) + 112px); }
+html.beeftv-campaign-fixed body { padding-top: var(--beeftv-campaign-height); }
+html.beeftv-campaign-fixed .beeftv-campaign { position: fixed; inset: 0 0 auto; }
+html.beeftv-campaign-fixed .brand-home .home-header { position: fixed; top: var(--beeftv-campaign-height); }
+html.beeftv-campaign-fixed .home-header[data-menu-open] .home-nav { max-height: calc(100dvh - var(--beeftv-campaign-height) - 64px); }
+html.beeftv-campaign-fixed .enterprise-app {
+  --enterprise-top-offset: var(--beeftv-campaign-height);
+  min-height: calc(100dvh - var(--beeftv-campaign-height));
+}
+html.beeftv-campaign-fixed .enterprise-auth { min-height: calc(100dvh - var(--beeftv-campaign-height)); }
+html.beeftv-campaign-fixed .skill-header { top: var(--beeftv-campaign-height); }
+html.beeftv-campaign-fixed .skill-install-panel,
+html.beeftv-campaign-fixed .skill-review-detail { top: calc(var(--beeftv-campaign-height) + 112px); }
+html.beeftv-campaign-fixed .skip-link:focus { z-index: 100; }
+
+@media (min-width: 900px) {
+  html.beeftv-campaign-fixed .enterprise-auth-panel,
+  html.beeftv-campaign-fixed .enterprise-auth-hero { min-height: calc(100dvh - var(--beeftv-campaign-height)); }
+}
+
+@media (max-width: 767px) {
+  .beeftv-campaign-inner { gap: 8px; padding-inline: 56px; }
+  .beeftv-campaign-message { gap: 16px; }
+  .beeftv-campaign .beeftv-campaign-cta { padding-inline: 12px; }
+  .beeftv-campaign .beeftv-campaign-close { right: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .beeftv-campaign .beeftv-campaign-cta { transition: none; }
+}

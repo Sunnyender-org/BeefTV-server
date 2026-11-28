@@ -1,0 +1,244 @@
+package router
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+)
+
+func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	SetDashboardRouter(router)
+
+	getRecorder := httptest.NewRecorder()
+	router.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if getRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected anonymous GET to be rejected, got %d: %s", getRecorder.Code, getRecorder.Body.String())
+	}
+
+	deleteRecorder := httptest.NewRecorder()
+	router.ServeHTTP(deleteRecorder, httptest.NewRequest(http.MethodDelete, "/v1/beeftv/connection", nil))
+	if deleteRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected anonymous DELETE to be rejected, got %d: %s", deleteRecorder.Code, deleteRecorder.Body.String())
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v1/beeftv/topup/info"},
+		{http.MethodPost, "/v1/beeftv/topup/checkout"},
+		{http.MethodPost, "/v1/beeftv/topup/reconcile"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected anonymous %s %s to be rejected, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestDashboardBeefTVConnectionGetAndRevokeCurrentKeyOnly(t *testing.T) {
+	db := setupDashboardBeefTVTestDB(t)
+	seedDashboardBeefTVUser(t, db)
+	seedDashboardBeefTVToken(t, db, 21, "beeftvconnectionkey")
+	if err := db.Create(&model.DesktopAuthDevice{
+		TokenId:        21,
+		UserId:         1,
+		DeviceCodeHash: "beeftv-connection-hash",
+		UserCode:       "TVCN-CODE",
+		ClientId:       model.DesktopAuthBeefTVClientID,
+		Market:         service.SiteMarketEnterprise,
+		Status:         model.DesktopAuthStatusConsumed,
+		ExpiresTime:    common.GetTimestamp() + 60,
+	}).Error; err != nil {
+		t.Fatalf("failed to create BeefTV provenance: %v", err)
+	}
+
+	router := gin.New()
+	SetDashboardRouter(router)
+	getRecorder := httptest.NewRecorder()
+	getRequest := httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil)
+	getRequest.Host = "enterprise.beefapi.com"
+	getRequest.Header.Set("Authorization", "Bearer sk-beeftvconnectionkey")
+	router.ServeHTTP(getRecorder, getRequest)
+	if getRecorder.Code != http.StatusOK {
+		t.Fatalf("expected connection 200, got %d: %s", getRecorder.Code, getRecorder.Body.String())
+	}
+	if strings.Contains(getRecorder.Body.String(), "beeftvconnectionkey") {
+		t.Fatalf("connection GET leaked raw key")
+	}
+	if !strings.Contains(getRecorder.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected connection GET Cache-Control no-store, got %q", getRecorder.Header().Get("Cache-Control"))
+	}
+
+	topupInfoRecorder := httptest.NewRecorder()
+	topupInfoReq := httptest.NewRequest(http.MethodGet, "/v1/beeftv/topup/info", nil)
+	topupInfoReq.Host = "enterprise.beefapi.com"
+	topupInfoReq.Header.Set("Authorization", "Bearer sk-beeftvconnectionkey")
+	router.ServeHTTP(topupInfoRecorder, topupInfoReq)
+	if topupInfoRecorder.Code != http.StatusOK || !strings.Contains(topupInfoRecorder.Body.String(), `"balance_cny"`) {
+		t.Fatalf("expected topup info 200 with balance_cny, got %d: %s", topupInfoRecorder.Code, topupInfoRecorder.Body.String())
+	}
+	if !strings.Contains(topupInfoRecorder.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected topup info Cache-Control no-store, got %q", topupInfoRecorder.Header().Get("Cache-Control"))
+	}
+
+	deleteRecorder := httptest.NewRecorder()
+	deleteRequest := httptest.NewRequest(http.MethodDelete, "/v1/beeftv/connection", nil)
+	deleteRequest.Host = "enterprise.beefapi.com"
+	deleteRequest.Header.Set("Authorization", "Bearer sk-beeftvconnectionkey")
+	router.ServeHTTP(deleteRecorder, deleteRequest)
+	if deleteRecorder.Code != http.StatusNoContent {
+		t.Fatalf("expected revoke 204, got %d: %s", deleteRecorder.Code, deleteRecorder.Body.String())
+	}
+	if err := db.First(&model.Token{}, 21).Error; err == nil {
+		t.Fatalf("revoked BeefTV token still present")
+	}
+	var device model.DesktopAuthDevice
+	if err := db.First(&device, "user_code = ?", "TVCN-CODE").Error; err != nil {
+		t.Fatalf("revocation dropped provenance: %v", err)
+	}
+	if device.Status != model.DesktopAuthStatusConsumed {
+		t.Fatalf("expected consumed provenance, got %s", device.Status)
+	}
+}
+
+func TestDashboardBeefTVConnectionRejectsWrongToken(t *testing.T) {
+	db := setupDashboardBeefTVTestDB(t)
+	seedDashboardBeefTVUser(t, db)
+	seedDashboardBeefTVToken(t, db, 21, "beeftvkeepkey")
+	if err := db.Create(&model.Token{
+		Id:             22,
+		UserId:         1,
+		Key:            "manualenterprisekey",
+		Name:           "manual",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error; err != nil {
+		t.Fatalf("failed to create generic enterprise token: %v", err)
+	}
+	if err := db.Create(&model.DesktopAuthDevice{
+		TokenId:        21,
+		UserId:         1,
+		DeviceCodeHash: "beeftv-keep-hash",
+		UserCode:       "TVKP-CODE",
+		ClientId:       model.DesktopAuthBeefTVClientID,
+		Market:         service.SiteMarketEnterprise,
+		Status:         model.DesktopAuthStatusConsumed,
+		ExpiresTime:    common.GetTimestamp() + 60,
+	}).Error; err != nil {
+		t.Fatalf("failed to create BeefTV provenance: %v", err)
+	}
+
+	router := gin.New()
+	SetDashboardRouter(router)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodDelete, "/v1/beeftv/connection", nil)
+	request.Host = "enterprise.beefapi.com"
+	request.Header.Set("Authorization", "Bearer sk-manualenterprisekey")
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "desktop_token_required") {
+		t.Fatalf("expected generic key to be rejected, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if err := db.First(&model.Token{}, 21).Error; err != nil {
+		t.Fatalf("wrong-token revoke deleted the BeefTV key: %v", err)
+	}
+	if err := db.First(&model.Token{}, 22).Error; err != nil {
+		t.Fatalf("generic token was deleted: %v", err)
+	}
+}
+
+func setupDashboardBeefTVTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	if err := i18n.Init(); err != nil {
+		t.Fatalf("failed to initialize i18n: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	common.UsingSQLite = true
+	common.UsingMySQL = false
+	common.UsingPostgreSQL = false
+	common.RedisEnabled = false
+	common.MemoryCacheEnabled = false
+	previousServerAddress := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://beefapi.com"
+	if err := ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"enterprise":1}`); err != nil {
+		t.Fatalf("failed to seed group ratios: %v", err)
+	}
+	if err := setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组"}`); err != nil {
+		t.Fatalf("failed to seed usable groups: %v", err)
+	}
+
+	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to open sqlite db: %v", err)
+	}
+	previousDB := model.DB
+	previousLogDB := model.LOG_DB
+	model.DB = db
+	model.LOG_DB = db
+	if err := db.AutoMigrate(&model.User{}, &model.UserWallet{}, &model.Token{}, &model.DesktopAuthDevice{}); err != nil {
+		t.Fatalf("failed to migrate BeefTV dashboard tables: %v", err)
+	}
+	t.Cleanup(func() {
+		system_setting.ServerAddress = previousServerAddress
+		_ = ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`)
+		_ = setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","vip":"vip分组"}`)
+		model.DB = previousDB
+		model.LOG_DB = previousLogDB
+		sqlDB, err := db.DB()
+		if err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	return db
+}
+
+func seedDashboardBeefTVUser(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if err := db.Create(&model.User{
+		Id:          1,
+		Username:    "enterprise-user",
+		DisplayName: "企业用户",
+		Email:       "enterprise@example.com",
+		Password:    "password",
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+	}).Error; err != nil {
+		t.Fatalf("failed to create BeefTV user: %v", err)
+	}
+}
+
+func seedDashboardBeefTVToken(t *testing.T, db *gorm.DB, id int, key string) {
+	t.Helper()
+	if err := db.Create(&model.Token{
+		Id:             id,
+		UserId:         1,
+		Key:            key,
+		Name:           "BeefTV - MacBook",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error; err != nil {
+		t.Fatalf("failed to create BeefTV token: %v", err)
+	}
+}

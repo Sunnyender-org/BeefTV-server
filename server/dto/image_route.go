@@ -1,0 +1,77 @@
+package dto
+
+import (
+	"errors"
+	"slices"
+	"strings"
+)
+
+// ImageRoute is an operator-verified allowlist, not a provider capability claim.
+// An empty list for a model disables that model on this channel. Missing models
+// retain ordinary routing. Sizes are exact pixels so a 2K result cannot pass 4K.
+type ImageRoute struct {
+	UpstreamModel string   `json:"upstream_model"`
+	Qualities     []string `json:"qualities"`
+	Sizes         []string `json:"sizes"`
+	Operations    []string `json:"operations"`
+	MaxReferences int      `json:"max_references"`
+	MaxOutputs    int      `json:"max_outputs"`
+	Mask          bool     `json:"mask,omitempty"`
+	Transparent   bool     `json:"transparent,omitempty"`
+}
+
+type ImageRouteInput struct {
+	Quality, Size, Operation string
+	References, Outputs      int
+	Mask, Transparent        bool
+}
+
+func (s ChannelSettings) ResolveImageRoute(model string, input ImageRouteInput) (string, bool, error) {
+	routes, managed := s.ImageRoutes[model]
+	if !managed {
+		return "", false, nil
+	}
+	quality := strings.ToLower(strings.TrimSpace(input.Quality))
+	if quality == "" {
+		quality = "default"
+	}
+	size := ImageRouteSize(input.Size)
+	for _, route := range routes {
+		if route.UpstreamModel == "" || input.References < 0 || input.Outputs < 1 ||
+			input.References > route.MaxReferences || input.Outputs > route.MaxOutputs ||
+			(input.Mask && !route.Mask) || (input.Transparent && !route.Transparent) ||
+			!slices.Contains(route.Qualities, quality) || !imageRouteAllowsSize(route, size) ||
+			!slices.Contains(route.Operations, input.Operation) {
+			continue
+		}
+		return route.UpstreamModel, true, nil
+	}
+	return "", true, errors.New("image parameters are not verified on this channel")
+}
+
+func imageRouteAllowsSize(route ImageRoute, size string) bool {
+	if slices.Contains(route.Sizes, size) {
+		return true
+	}
+	if strings.HasPrefix(route.UpstreamModel, "vod/MJ/") {
+		if preset, ok := MidjourneyV82PresetForSize(size); ok {
+			return slices.Contains(route.Sizes, preset.Size) || slices.Contains(route.Sizes, preset.Ratio)
+		}
+	}
+	return false
+}
+
+// Only explicit resolution aliases have a verified pixel meaning. Dynamic or
+// omitted dimensions remain distinct from an explicitly tested 1K request.
+func ImageRouteSize(size string) string {
+	size = strings.ToLower(strings.TrimSpace(size))
+	switch size {
+	case "1k":
+		return "1024x1024"
+	case "2k":
+		return "2048x2048"
+	case "4k":
+		return "2880x2880"
+	}
+	return size
+}

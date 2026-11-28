@@ -1,0 +1,41 @@
+test_bool_duration (__main__.Gates.test_bool_duration) ... ok
+test_causal_cycle (__main__.Gates.test_causal_cycle) ... ok
+test_changed_source (__main__.Gates.test_changed_source) ... ok
+test_complete_media_records_structure (__main__.Gates.test_complete_media_records_structure) ... ok
+test_cut_asset (__main__.Gates.test_cut_asset) ... ok
+test_duplicate_global_id (__main__.Gates.test_duplicate_global_id) ... ok
+test_duplicate_media_view (__main__.Gates.test_duplicate_media_view) ... ok
+test_duration_overload (__main__.Gates.test_duration_overload) ... ok
+test_empty_purpose (__main__.Gates.test_empty_purpose) ... ok
+test_escape_source_path (__main__.Gates.test_escape_source_path) ... ok
+test_external_url (__main__.Gates.test_external_url) ... ok
+test_failed_clarity_check (__main__.Gates.test_failed_clarity_check) ... ok
+test_false_plan_completion (__main__.Gates.test_false_plan_completion) ... ok
+test_false_visual_completion (__main__.Gates.test_false_visual_completion) ... ok
+test_invalid_scalar_types_do_not_crash (__main__.Gates.test_invalid_scalar_types_do_not_crash) ... ok
+test_malformed_rows (__main__.Gates.test_malformed_rows) ... ok
+test_missing_extraction (__main__.Gates.test_missing_extraction) ... ok
+test_missing_image_even_with_checkmarks (__main__.Gates.test_missing_image_even_with_checkmarks) ... ok
+test_missing_occurrence (__main__.Gates.test_missing_occurrence) ... ok
+test_missing_reviewer_evidence (__main__.Gates.test_missing_reviewer_evidence) ... ok
+test_missing_subplot_shot (__main__.Gates.test_missing_subplot_shot) ... ok
+test_missing_view_prompt (__main__.Gates.test_missing_view_prompt) ... ok
+test_nan_duration (__main__.Gates.test_nan_duration) ... ok
+test_no_quantity_caps (__main__.Gates.test_no_quantity_caps) ... ok
+test_nonimage_file_not_accepted (__main__.Gates.test_nonimage_file_not_accepted) ... ok
+test_prompts_are_not_media (__main__.Gates.test_prompts_are_not_media) ... ok
+test_reverse_event_mismatch (__main__.Gates.test_reverse_event_mismatch) ... ok
+test_shorthand_prompt (__main__.Gates.test_shorthand_prompt) ... ok
+test_unknown_episode (__main__.Gates.test_unknown_episode) ... ok
+test_unknown_scene (__main__.Gates.test_unknown_scene) ... ok
+test_unknown_variant (__main__.Gates.test_unknown_variant) ... ok
+test_unread_chapter (__main__.Gates.test_unread_chapter) ... ok
+test_unresolved_major (__main__.Gates.test_unresolved_major) ... ok
+test_valid_plan (__main__.Gates.test_valid_plan) ... ok
+test_visible_character_disappears (__main__.Gates.test_visible_character_disappears) ... ok
+test_wrong_top_level (__main__.Gates.test_wrong_top_level) ... ok
+
+----------------------------------------------------------------------
+Ran 36 tests in 0.124s
+
+OK

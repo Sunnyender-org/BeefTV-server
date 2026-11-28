@@ -1,0 +1,317 @@
+package controller
+
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/stretchr/testify/require"
+)
+
+func TestKlingCapabilityUsesConfiguredLimitsAndOpaqueModelID(t *testing.T) {
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadTokenHubKling)
+	spec.ID = "future-video-model"
+	spec.Images.Max = 0
+	spec.Resolutions = []string{"1080p", "720p"}
+	spec.Seconds.Min, spec.Seconds.Max = 5, 10
+	entry := dto.OpenAIModels{Id: spec.ID}
+	projectVideoModelCapabilities(&entry, spec)
+	require.NotNil(t, entry.VideoCapabilities)
+	require.Len(t, entry.VideoCapabilitiesVersion, 64)
+	require.Contains(t, entry.SupportedEndpointTypes, constant.EndpointTypeOpenAIVideo)
+	require.Equal(t, []string{"text_to_video"}, entry.VideoCapabilities["operations"])
+	require.Equal(t, "1080p", entry.VideoCapabilities["defaultResolution"])
+	require.Equal(t, 0, entry.VideoCapabilities["references"].(map[string]any)["maxImages"])
+	require.Equal(t, 10, entry.VideoCapabilities["duration"].(map[string]any)["max"])
+	version := entry.VideoCapabilitiesVersion
+	spec.Images.Max = 1
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, entry.VideoCapabilities["operations"])
+	require.NotEqual(t, version, entry.VideoCapabilitiesVersion)
+	spec.Images.Max = 9
+	spec.Seconds.Min, spec.Seconds.Max, spec.Seconds.Default = 1, 30, 1
+	spec.Resolutions = []string{"480p", "720p"}
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, 1, entry.VideoCapabilities["references"].(map[string]any)["maxImages"])
+	require.Equal(t, map[string]any{"selection": "range", "min": 3, "max": 15, "step": 1, "default": 3}, entry.VideoCapabilities["duration"])
+	require.Equal(t, []string{"720p"}, entry.VideoCapabilities["resolutions"])
+	spec.Images.Min = 1
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, []string{"image_to_video"}, entry.VideoCapabilities["operations"])
+	require.Equal(t, "image_to_video", entry.VideoCapabilities["defaultOperation"])
+}
+
+func TestSeedanceTaskConstraintsAreDeclaredByCatalogNotModelName(t *testing.T) {
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID = "opaque-video-model"
+	spec.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	entry := dto.OpenAIModels{Id: spec.ID}
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, true, entry.VideoCapabilities["taskTypeConstraints"])
+	require.Equal(t, map[string]any{"supported": false, "default": false}, entry.VideoCapabilities["draft"])
+	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["returnLastFrame"])
+	require.Contains(t, entry.SupportedEndpointTypes, constant.EndpointTypeOpenAIVideo)
+	version := entry.VideoCapabilitiesVersion
+	spec.TaskTypes = nil
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, false, entry.VideoCapabilities["taskTypeConstraints"])
+	require.NotEqual(t, version, entry.VideoCapabilitiesVersion)
+
+	spec.ID = "seedance-2.5"
+	spec.Pricing.Mode = "tokens"
+	spec.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	spec.Resolutions = []string{"480p", "720p"}
+	projectVideoModelCapabilities(&entry, spec)
+	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["draft"])
+	require.Contains(t, entry.VideoCapabilities["operations"], "draft_to_final")
+}
+
+func TestVideoModelCapabilitiesFollowCatalogAndGroup(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+	s := ratio_setting.VideoTemplate("seedance")
+	s.ID, s.Label, s.SourceGroup = "test-seedance", "Test", "seedance"
+	s.Audios.Max = 0
+	s.Videos.Max = 0
+	s.Resolutions = []string{"720p"}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 20, Input: 12}}}
+	save := func() {
+		b, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
+		require.NoError(t, err)
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(string(b)))
+	}
+	save()
+	e := dto.OpenAIModels{Id: s.ID}
+	applyVideoModelCapabilities(&e, "seedance")
+	require.NotEmpty(t, e.VideoCapabilitiesVersion)
+	refs := e.VideoCapabilities["references"].(map[string]any)
+	require.Equal(t, 0, refs["promptMaxChars"], "catalog must not invent a prompt ceiling absent from submit validation")
+	require.Equal(t, 0, refs["maxVideos"])
+	require.Equal(t, 0, refs["maxAudios"])
+	version := e.VideoCapabilitiesVersion
+	s.Pricing.Rates["720p"] = ratio_setting.VideoRate{Output: 30, Input: 18}
+	save()
+	applyVideoModelCapabilities(&e, "seedance")
+	require.Equal(t, version, e.VideoCapabilitiesVersion, "price-only changes do not change capabilities")
+	s.Images.Max = 3
+	save()
+	applyVideoModelCapabilities(&e, "seedance")
+	require.NotEqual(t, version, e.VideoCapabilitiesVersion)
+	s.Seconds.Auto = true
+	s.Seconds.Default = -1
+	save()
+	applyVideoModelCapabilities(&e, "seedance")
+	duration := e.VideoCapabilities["duration"].(map[string]any)
+	require.Equal(t, "enum", duration["selection"])
+	require.Equal(t, -1, duration["default"])
+	require.Contains(t, duration["values"], -1)
+	require.Contains(t, duration["values"], s.Seconds.Min)
+	require.Contains(t, duration["values"], s.Seconds.Max)
+	applyVideoModelCapabilities(&e, "global")
+	require.Nil(t, e.VideoCapabilities)
+	require.Empty(t, e.VideoCapabilitiesVersion, "another account must not inherit capabilities")
+}
+
+func TestSeedancePromptLimitIsUnspecifiedAcrossVariants(t *testing.T) {
+	for _, id := range []string{
+		"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5",
+		"seedance-2.0-portrait", "seedance-2.5-portrait",
+		"doubao-seedance-2-0-260128", "dreamina-seedance-2-0-fast-260128",
+	} {
+		t.Run(id, func(t *testing.T) {
+			spec := ratio_setting.VideoTemplate("seedance")
+			spec.ID = id
+			entry := dto.OpenAIModels{Id: id}
+			projectVideoModelCapabilities(&entry, spec)
+			refs := entry.VideoCapabilities["references"].(map[string]any)
+			require.Equal(t, 0, refs["promptMaxChars"])
+			raw, err := common.Marshal(entry.VideoCapabilities)
+			require.NoError(t, err)
+			require.Contains(t, string(raw), `"promptMaxChars":0`, "zero must be explicit so clients can replace a cached ceiling")
+		})
+	}
+}
+
+func TestPortraitQuoteUsesConfiguredMarketPriceAndClearsOnMissingModel(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+	s := ratio_setting.VideoTemplate("seedance")
+	s.ID, s.Label = "seedance-2.5-portrait", "Seedance 2.5 真人素材版"
+	s.Resolutions = []string{"720p"}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 105, Input: 63}}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+	entry := dto.OpenAIModels{Id: s.ID}
+	applyVideoModelCapabilities(&entry, "seedance")
+	require.Equal(t, s.Label, entry.DisplayName)
+	require.Equal(t, "CNY", entry.VideoPricing["currency"])
+	require.Equal(t, s.Pricing.Rates, entry.VideoPricing["rates"])
+	applyVideoModelCapabilities(&entry, "global")
+	require.Nil(t, entry.VideoPricing)
+}
+
+func TestUnifiedSeedanceQuotePreservesConfiguredPrices(t *testing.T) {
+	for _, id := range []string{"seedance-2.0", "seedance-2.5", "seedance-2.0-portrait", "seedance-2.5-portrait"} {
+		s := ratio_setting.VideoTemplate("seedance")
+		s.ID, s.Label = id, "Seedance"
+		s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
+			"4k":    {Output: 26, Input: 16},
+			"1080p": {Output: 51, Input: 31},
+			"720p":  {Output: 46, Input: 28},
+			"480p":  {Output: 46, Input: 28},
+		}}
+		entry := dto.OpenAIModels{Id: id}
+		projectVideoModelCapabilities(&entry, s)
+		require.Equal(t, id, entry.Id)
+		require.Equal(t, s.Pricing.Rates, entry.VideoPricing["rates"])
+		require.Equal(t, []string{
+			"480p：无视频输入 ¥46，含视频输入 ¥28 / 百万视频 Token",
+			"720p：无视频输入 ¥46，含视频输入 ¥28 / 百万视频 Token",
+			"1080p：无视频输入 ¥51，含视频输入 ¥31 / 百万视频 Token",
+			"4k：无视频输入 ¥26，含视频输入 ¥16 / 百万视频 Token",
+		}, entry.VideoPricing["display_lines"])
+	}
+}
+
+func TestEnterpriseVideoCapabilitiesUseActivePricebookWithoutLegacyGroups(t *testing.T) {
+	oldCatalog, oldBook, oldGroups := ratio_setting.VideoCatalogJSON(), ratio_setting.EnterpriseCNYPricebookJSON(), ratio_setting.EnterpriseModelGroupsJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(oldGroups))
+	})
+	s := ratio_setting.VideoTemplate("seedance")
+	s.ID, s.Label, s.SourceGroup = "enterprise-seedance-test", "Test", "seedance"
+	s.Resolutions = []string{"720p"}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 20, Input: 12}}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+	raw, err = common.Marshal(map[string]ratio_setting.EnterpriseCNYModelPrice{s.ID: {VideoPricing: &s.Pricing}})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(string(raw)))
+	require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups("{}"))
+	entry := dto.OpenAIModels{Id: s.ID}
+	applyEnterpriseVideoModelCapabilities(&entry)
+	require.NotEmpty(t, entry.VideoCapabilitiesVersion)
+	require.NotNil(t, entry.VideoCapabilities)
+	entry.Id = "not-in-enterprise-book"
+	applyEnterpriseVideoModelCapabilities(&entry)
+	require.Nil(t, entry.VideoCapabilities)
+	require.Empty(t, entry.VideoCapabilitiesVersion)
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook("{}"))
+	require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(`{"enterprise-seedance-test":"seedance"}`))
+	entry.Id = s.ID
+	applyEnterpriseVideoModelCapabilities(&entry)
+	require.NotEmpty(t, entry.VideoCapabilitiesVersion)
+}
+
+// The H3 mute capability follows the route the group actually uses: Tencent
+// VOD turns audio off on request, fal cannot, and a mixed pool stays
+// conservative.
+func TestH3AudioCapabilityFollowsRoute(t *testing.T) {
+	db := setupVideoLifecycleControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+	priorityHigh, priorityLow := int64(50), int64(0)
+	seed := func(channelType int, priority int64) {
+		t.Helper()
+		id := 20 + channelType
+		require.NoError(t, db.Create(&model.Channel{Id: id, Type: channelType, Key: "synthetic", Status: 1}).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "minimax-h3", ChannelId: id, Enabled: true, Priority: &priority, Weight: 1}).Error)
+	}
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadFalH3)
+	spec.ID = "minimax-h3"
+	capability := func() any {
+		entry := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entry, spec, "企业")
+		require.NotNil(t, entry.VideoCapabilities)
+		return entry.VideoCapabilities["generateAudio"].(map[string]any)["supported"]
+	}
+	require.Equal(t, false, capability(), "no route resolved yet")
+
+	seed(constant.ChannelTypeTencent, priorityHigh)
+	require.Equal(t, true, capability(), "Tencent-only route can mute")
+
+	seed(constant.ChannelTypeFal, priorityLow)
+	require.Equal(t, true, capability(), "a lower priority fal channel never serves first")
+
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 20+constant.ChannelTypeFal).Update("priority", priorityHigh).Error)
+	require.Equal(t, false, capability(), "a tied fal channel makes the pool mixed")
+
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 20+constant.ChannelTypeFal).Update("enabled", false).Error)
+	require.Equal(t, true, capability(), "disabled channels leave the pool")
+}
+
+func TestWanRatiosFollowRoute(t *testing.T) {
+	oldBook, oldGroups := ratio_setting.EnterpriseCNYPricebookJSON(), ratio_setting.EnterpriseModelGroupsJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(oldGroups))
+	})
+
+	ratiosFor := func(group string) []string {
+		entry := dto.OpenAIModels{Id: ratio_setting.Wan3VideoModel}
+		applyVideoModelCapabilities(&entry, group)
+		require.NotNil(t, entry.VideoCapabilities)
+		return entry.VideoCapabilities["ratios"].([]string)
+	}
+	enterpriseRatios := func() []string {
+		entry := dto.OpenAIModels{Id: ratio_setting.Wan3VideoModel}
+		applyEnterpriseVideoModelCapabilities(&entry)
+		require.NotNil(t, entry.VideoCapabilities)
+		return entry.VideoCapabilities["ratios"].([]string)
+	}
+
+	prevDB := model.DB
+	model.DB = nil
+	require.Equal(t, ratio_setting.Wan3Ratios(), ratiosFor("企业"), "nil DB keeps standalone Ali defaults")
+	model.DB = prevDB
+
+	db := setupVideoLifecycleControllerDB(t)
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor("企业"), "ability query error stays conservative")
+
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor(""), "empty group stays conservative")
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor("auto"), "virtual auto group stays conservative")
+	require.Equal(t, ratio_setting.Wan3Ratios(), ratiosFor("企业"), "unconfigured DB keeps standalone Ali defaults")
+
+	fixed := 0.1
+	rawBook, err := common.Marshal(map[string]ratio_setting.EnterpriseCNYModelPrice{
+		ratio_setting.Wan3VideoModel: {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: &fixed}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(string(rawBook)))
+
+	priorityHigh, priorityLow := int64(50), int64(0)
+	seed := func(group string, idOffset, channelType int, priority int64) {
+		t.Helper()
+		id := idOffset + channelType
+		require.NoError(t, db.Create(&model.Channel{Id: id, Type: channelType, Key: "synthetic", Status: 1}).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: group, Model: ratio_setting.Wan3VideoModel, ChannelId: id, Enabled: true, Priority: &priority, Weight: 1}).Error)
+	}
+
+	seed("企业", 100, constant.ChannelTypeTencent, priorityHigh)
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor("企业"), "Tencent VOD route omits unsupported 21:9")
+	require.Equal(t, ratio_setting.Wan3VODRatios(), enterpriseRatios(), "enterprise CNY route omits unsupported 21:9")
+	require.NotContains(t, enterpriseRatios(), "21:9")
+
+	seed("企业", 100, constant.ChannelTypeAli, priorityLow)
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor("企业"), "lower-priority Ali channel does not widen top Tencent VOD route")
+
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 100+constant.ChannelTypeAli).Update("priority", priorityHigh).Error)
+	require.Equal(t, ratio_setting.Wan3VODRatios(), ratiosFor("企业"), "tied mixed pool stays conservative")
+	require.Equal(t, ratio_setting.Wan3VODRatios(), enterpriseRatios(), "enterprise tied mixed pool stays conservative")
+
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 100+constant.ChannelTypeTencent).Update("enabled", false).Error)
+	require.Equal(t, ratio_setting.Wan3Ratios(), ratiosFor("企业"), "Ali-only route advertises 21:9")
+	require.Equal(t, ratio_setting.Wan3Ratios(), enterpriseRatios(), "enterprise Ali-only route advertises 21:9")
+
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook("{}"))
+	require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(`{"wan3.0-video":"wan-legacy"}`))
+	seed("wan-legacy", 200, constant.ChannelTypeTencent, priorityHigh)
+	require.Equal(t, ratio_setting.Wan3VODRatios(), enterpriseRatios(), "legacy enterprise source group follows Tencent VOD route")
+}

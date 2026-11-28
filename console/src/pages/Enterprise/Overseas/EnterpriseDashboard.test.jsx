@@ -1,0 +1,106 @@
+import React from 'react';
+import { describe, expect, it, mock } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
+import { UserContext } from '../../../context/User';
+
+mock.module('../../../helpers/utils.jsx', () => ({
+  copy: mock(),
+  showError: mock(),
+  showSuccess: mock(),
+}));
+
+const { default: GlobalConsole, EnterpriseSetupStage } = await import(
+  './index'
+);
+const { default: GlobalDocsLink } = await import('./GlobalDocsLink');
+const { buildEnterpriseDashboardSnapshot } = await import(
+  './global-console-state'
+);
+
+describe('enterprise dashboard', () => {
+  it('shows BeefTV creation and balance without API key onboarding', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: { location: { hostname: 'beeftv.app' } },
+    });
+    try {
+      const html = renderToStaticMarkup(
+        <MemoryRouter>
+          <UserContext.Provider value={[{ user: { quota: 0 } }, () => {}]}>
+            <GlobalConsole />
+          </UserContext.Provider>
+        </MemoryRouter>,
+      );
+      const sidebarDocs = renderToStaticMarkup(<GlobalDocsLink />);
+      expect(html).toContain('连接 BeefTV');
+      expect(html).toContain('下载 BeefTV');
+      expect(html).toContain('最近生成');
+      expect(html).toContain('可用余额');
+      expect(html).toContain('用户使用指南');
+      expect(html).toContain('https://docs.beeftv.app/docs/overview/user-guide');
+      expect(sidebarDocs).toContain('https://docs.beeftv.app/docs/overview/user-guide');
+      expect(sidebarDocs).toContain('使用指南');
+      expect(sidebarDocs).toContain('使用帮助');
+      expect(html).toContain('API Key');
+      expect(html).toContain('/console/token');
+      expect(html).not.toContain('curl');
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else delete globalThis.window;
+    }
+  });
+  it('shows the BeefTV summary layout in local previews', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console']}>
+        <UserContext.Provider
+          value={[{ user: { quota: 0, request_count: 0 } }, () => {}]}
+        >
+          <GlobalConsole />
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain('global-dashboard-metrics');
+    expect(html).toContain('可用余额');
+    expect(html).toContain('近7天消费');
+    expect(html).toContain('近7天请求');
+    expect(html).toContain('最近生成');
+    expect(html).toContain('连接 BeefTV');
+    expect(html).toContain('workspace-balance-topup');
+    expect(html).not.toContain('global-receipt-strip');
+    expect(html).not.toContain('API 接入');
+  });
+
+  it('keeps setup navigation inside three steps', () => {
+    const first = renderToStaticMarkup(
+      <MemoryRouter>
+        <EnterpriseSetupStage activeStep={1} completedSteps={0} />
+      </MemoryRouter>,
+    );
+    const last = renderToStaticMarkup(
+      <MemoryRouter>
+        <EnterpriseSetupStage activeStep={3} completedSteps={2} />
+      </MemoryRouter>,
+    );
+    expect(first).toContain('aria-label="上一步" disabled=""');
+    expect(first).toContain('去充值');
+    expect(last).toContain('aria-label="下一步" disabled=""');
+    expect(last).toContain('发起首次调用');
+  });
+
+  it('reads the seven-day total from the server page, not the preview rows', () => {
+    expect(
+      buildEnterpriseDashboardSnapshot(
+        { total: 18, items: [{ id: 1 }, { id: 2 }] },
+        { quota: 900 },
+      ),
+    ).toEqual({
+      requestCount: 18,
+      spentQuota: 900,
+      recent: [{ id: 1 }, { id: 2 }],
+    });
+  });
+});

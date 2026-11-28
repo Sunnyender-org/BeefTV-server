@@ -1,0 +1,135 @@
+package controller
+
+import (
+	"errors"
+	"net/http"
+	"sort"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+)
+
+func GetVideoCatalog(c *gin.Context) {
+	stored, storage, err := model.GetStoredVideoCatalog()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	rows := ratio_setting.EffectiveVideoCatalog()
+	for id, spec := range stored {
+		rows[id] = spec
+	}
+	if stored == nil {
+		stored = map[string]ratio_setting.VideoModelSpec{}
+	}
+	common.ApiSuccess(c, gin.H{"models": rows, "stored_models": stored, "version": ratio_setting.VideoCatalogVersion(), "storage_version": storage, "templates": map[string]ratio_setting.VideoModelSpec{"grok": ratio_setting.VideoTemplate("grok"), "grok-edit": ratio_setting.VideoTemplate("grok-edit"), "seedance": ratio_setting.VideoTemplate("seedance"), ratio_setting.PayloadTokenHubKling: ratio_setting.VideoTemplate(ratio_setting.PayloadTokenHubKling), ratio_setting.PayloadFalH3: ratio_setting.VideoTemplate(ratio_setting.PayloadFalH3), ratio_setting.PayloadHiggsfieldMagi2: ratio_setting.VideoTemplate(ratio_setting.PayloadHiggsfieldMagi2)}})
+}
+func SaveVideoCatalog(c *gin.Context) {
+	var request struct {
+		Models         map[string]ratio_setting.VideoModelSpec `json:"models"`
+		StorageVersion string                                  `json:"storage_version"`
+		Version        string                                  `json:"version"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	raw, err := common.Marshal(request.Models)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if _, err = ratio_setting.ParseVideoCatalog(string(raw)); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err = model.SaveVideoCatalogOption(request.StorageVersion, string(raw)); err != nil {
+		if errors.Is(err, model.ErrVideoCatalogChanged) {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	GetVideoCatalog(c)
+}
+
+// This is a discovery read: never repairs groups, grants models, or changes keys.
+// Channel status and source-group policy are checked as well as ability rows.
+func availableVideoModels(group string, limits map[string]bool, limited bool) ([]ratio_setting.VideoModelSpec, error) {
+	return videoModelsForGroup(group, limits, limited, true)
+}
+
+// Permission policy is based on configured routes, not transient channel health.
+// Both views use the same catalog/protocol/group gates; only discovery filters
+// disabled channels and abilities. Removing a configured route still revokes it.
+func videoModelsForGroup(group string, limits map[string]bool, limited, availableOnly bool) ([]ratio_setting.VideoModelSpec, error) {
+	rows := []ratio_setting.VideoModelSpec{}
+	if group == "global" || group == "auto" || group == "" {
+		return rows, nil
+	}
+	var abilities []model.Ability
+	query := model.DB.Where(videoGroupColumn()+" = ?", group)
+	if availableOnly {
+		query = query.Where("enabled = ?", true)
+	}
+	if err := query.Find(&abilities).Error; err != nil {
+		return nil, err
+	}
+	catalog := ratio_setting.EffectiveVideoCatalog()
+	seen := map[string]bool{}
+	for _, ability := range abilities {
+		s, ok := catalog[ability.Model]
+		if !ok || seen[s.ID] || (limited && !limits[s.ID]) {
+			continue
+		}
+		ch, err := model.GetChannelById(ability.ChannelId, true)
+		if err != nil {
+			continue
+		}
+		if (availableOnly && ch.Status != common.ChannelStatusEnabled) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, s.ID, ch.GetGroups()) || !ratio_setting.VideoCatalogAllowsChannel(group, s.ID, ch.Type) {
+			continue
+		}
+		if s.Payload == "seedance" && ((s.Pricing.Mode == "tokens" && ch.Type != constant.ChannelTypeDoubaoVideo) || (s.Pricing.Mode == "combined_seconds" && ch.Type != constant.ChannelTypeOpenAI)) {
+			continue
+		}
+		if (s.Payload == "grok" || s.Payload == "grok-edit") && ch.Type != constant.ChannelTypeGrokBuild {
+			continue
+		}
+		if len(s.Pricing.Rates) == 0 {
+			continue
+		}
+		seen[s.ID] = true
+		rows = append(rows, s)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	return rows, nil
+}
+func videoGroupColumn() string {
+	if common.UsingPostgreSQL {
+		return `"group"`
+	}
+	return "`group`"
+}
+func ListVideoModels(c *gin.Context) {
+	group := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	if group == "" {
+		group, _ = model.GetUserGroup(c.GetInt("id"), false)
+	}
+	limited := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
+	limits := map[string]bool{}
+	if value, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit); ok {
+		limits, _ = value.(map[string]bool)
+	}
+	rows, err := availableVideoModels(group, limits, limited)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	common.ApiSuccess(c, gin.H{"models": rows, "version": ratio_setting.VideoCatalogVersion(), "currency": "CNY"})
+}

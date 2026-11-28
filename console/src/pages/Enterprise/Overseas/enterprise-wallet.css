@@ -1,0 +1,310 @@
+.enterprise-order-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.enterprise-order-actions .global-button {
+  min-width: auto;
+  padding: 10px 18px;
+  white-space: nowrap;
+}
+.global-list-row:has(.enterprise-order-actions) .global-list-copy {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .global-list-row:has(.enterprise-order-actions) {
+    align-items: flex-start;
+    gap: 16px;
+    flex-direction: column;
+  }
+  .enterprise-order-actions {
+    justify-content: flex-start;
+  }
+}
+
+.enterprise-order-meta,
+.enterprise-order-restart {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--workspace-text-body, 12px);
+}
+.enterprise-order-meta {
+  margin: 8px 0;
+  color: var(--global-soft);
+}
+.enterprise-order-restart {
+  width: 100%;
+  justify-content: flex-end;
+  color: var(--global-soft);
+}
+.enterprise-payment-notice {
+  padding: 12px 0;
+}
+@media (max-width: 640px) {
+  .enterprise-order-restart {
+    justify-content: flex-start;
+  }
+}
+
+/* Phase two: wallet composition uses the existing workspace component contract. */
+.beeftv-workspace .workspace-wallet-page .global-pay-grid {
+  align-items: start;
+  gap: 24px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-main {
+  padding: 24px;
+  gap: 24px;
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-panel);
+  background: color-mix(in srgb, var(--global-card) 24%, transparent);
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-methods {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-method {
+  padding: 14px 8px;
+  gap: 6px;
+  border-radius: var(--workspace-radius-control);
+  border-color: var(--global-line);
+  background: transparent;
+}
+.beeftv-workspace .workspace-wallet-page :is(.global-pay-method.selected, .global-pay-chip.selected) {
+  border-color: var(--global-accent);
+  background: var(--global-accent-soft);
+  box-shadow: none;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-amountpicker {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 12px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-amount-head span { display: none; }
+.beeftv-workspace .workspace-wallet-page .global-pay-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 28px 12px;
+  padding-top: 8px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-chip {
+  position: relative;
+  min-width: 0;
+  min-height: 52px;
+  padding: 6px 4px;
+  overflow: visible;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-chip-bonus {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  transform: translateY(-100%);
+  padding: 1px 6px;
+  border-radius: 6px 6px 0 6px;
+  background: var(--workspace-success, #08664c);
+  color: var(--global-paper, #fff);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.beeftv-workspace .workspace-wallet-page .workspace-summary-bonus {
+  color: var(--workspace-success, #08664c);
+  font-weight: 600;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-custom {
+  grid-column: 1 / -1;
+  min-height: 40px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-summary {
+  padding: 24px;
+  border-color: var(--global-line);
+  border-radius: var(--workspace-radius-panel);
+  background: color-mix(in srgb, var(--global-card) 24%, transparent);
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-summary-head {
+  padding-bottom: 16px;
+  border-bottom: 0;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin: 0 0 24px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl > div {
+  padding: 10px 0;
+  border-bottom: 0;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-cta { margin-top: 0; }
+.beeftv-workspace .workspace-wallet-page .global-pay-note { margin-top: 12px; }
+.beeftv-workspace .workspace-wallet-page .global-data-surface { margin-top: 32px; }
+.beeftv-workspace .workspace-wallet-page .enterprise-order-actions { gap: 12px; }
+.beeftv-workspace .workspace-wallet-page .enterprise-order-restart { gap: 8px; }
+.beeftv-workspace .workspace-wallet-page .global-list-copy {
+  font-family: var(--workspace-font-code);
+  font-size: 12px;
+  line-height: 18px;
+}
+.beeftv-workspace .workspace-order-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--global-soft);
+  background: var(--workspace-hover);
+}
+.beeftv-workspace .workspace-order-status--success {
+  color: var(--workspace-success);
+  background: color-mix(in srgb, var(--workspace-success) 8%, transparent);
+}
+.beeftv-workspace .workspace-order-status--failed {
+  color: var(--workspace-danger);
+  background: color-mix(in srgb, var(--workspace-danger) 8%, transparent);
+}
+@media (max-width: 767px) {
+  .beeftv-workspace .workspace-wallet-page :is(.global-pay-main, .global-pay-summary) { padding: 16px; }
+  .beeftv-workspace .workspace-wallet-page .global-pay-grid { gap: 16px; }
+  .beeftv-workspace .workspace-wallet-page .global-pay-method { padding: 12px; }
+  .beeftv-workspace .workspace-wallet-page .global-pay-method-meta { font-size: 12px; line-height: 18px; }
+}
+
+/* No separate recharge heading: the form follows the balance directly. */
+.beeftv-workspace .workspace-wallet-page .global-billing-balance { margin-bottom: 24px; }
+.beeftv-workspace .workspace-wallet-page .global-pay { margin-block: 0; padding-top: 0; }
+.beeftv-workspace .workspace-wallet-page .global-data-surface { margin-top: 24px; }
+.beeftv-workspace .workspace-wallet-page .global-data-surface > .global-section-head { padding-block: 0 16px; min-height: 0; }
+
+/* Both columns share the grid row height, including wrapped text and validation. */
+.beeftv-workspace .workspace-wallet-page .global-pay-grid { align-items: stretch; }
+.beeftv-workspace .workspace-wallet-page .global-pay-main { align-content: start; }
+.beeftv-workspace .workspace-wallet-page .global-pay-method {
+  min-height: 48px;
+  align-content: center;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-cta { margin-top: auto; }
+
+.beeftv-workspace .workspace-wallet-page .global-pay-method {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.beeftv-workspace .workspace-payment-icon { width: 22px; height: 22px; flex: 0 0 22px; }
+.beeftv-workspace .workspace-payment-icon--wechat { color: #07a85a; }
+.beeftv-workspace .workspace-payment-icon--alipay { color: #1677ff; }
+
+.beeftv-workspace .workspace-wallet-page .global-pay-custom input::placeholder {
+  color: var(--global-dim);
+  opacity: 1;
+  font-weight: 400;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-custom:has(input[aria-invalid='true']) {
+  border-color: var(--workspace-danger);
+}
+/* Anchor the two terminal controls to the same bottom edge of the shared row. */
+.beeftv-workspace .workspace-wallet-page .global-pay-main {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-amountpicker { margin-top: auto; }
+.beeftv-workspace .workspace-wallet-page .global-pay-custom,
+.beeftv-workspace .workspace-wallet-page .global-pay-cta {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.beeftv-workspace .workspace-wallet-page .global-pay-custom input { padding-block: 10px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 24px; }
+@media (max-width: 767px) {
+  .beeftv-workspace .workspace-wallet-page .global-pay-custom input { padding-block: 8px; }
+}
+/* Keep a quiet, consistent rhythm after removing duplicate amount headings. */
+.beeftv-workspace .workspace-wallet-page .global-pay-summary-head { padding-bottom: 12px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 24px; }
+.beeftv-workspace .workspace-wallet-page .global-receipt-strip.global-billing-balance .global-receipt-eyebrow {
+  letter-spacing: 0;
+}
+
+.beeftv-workspace .workspace-wallet-page .global-pay-summary :is(strong, dt, dd) {
+  letter-spacing: 0;
+}
+
+/* Compact read-only orders, sharing the workspace record-table vocabulary. */
+.beeftv-workspace .workspace-order-table-scroll {
+  max-width: 100%;
+  max-height: 300px; /* 40px header + 5 × 52px rows */
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border-radius: var(--workspace-radius-control);
+  scrollbar-width: thin;
+}
+.beeftv-workspace .workspace-order-table-scroll:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 3px;
+}
+.beeftv-workspace .workspace-order-table {
+  width: 100%;
+  min-width: 800px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--global-soft);
+}
+.beeftv-workspace .workspace-order-col-money { width: 14%; }
+.beeftv-workspace .workspace-order-col-time { width: 23%; }
+.beeftv-workspace .workspace-order-col-channel { width: 17%; }
+.beeftv-workspace .workspace-order-col-status { width: 14%; }
+.beeftv-workspace .workspace-order-table :is(th, td) {
+  padding: 14px 16px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--global-line);
+  letter-spacing: normal;
+}
+.beeftv-workspace .workspace-order-table th {
+  padding-block: 10px;
+  background: var(--workspace-hover);
+  color: var(--global-dim);
+  font-weight: 500;
+}
+.beeftv-workspace .workspace-order-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 40px;
+  box-sizing: border-box;
+  background: var(--global-surface);
+}
+.beeftv-workspace .workspace-order-table tbody tr { height: 52px; }
+.beeftv-workspace .workspace-order-table tbody td { padding-block: 13px; }
+.beeftv-workspace .workspace-order-table tbody tr:hover { background: var(--workspace-hover); }
+.beeftv-workspace .workspace-order-table .workspace-order-money {
+  color: var(--global-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.beeftv-workspace .workspace-order-table .workspace-order-number {
+  font-family: var(--workspace-font-code);
+  min-width: 0;
+  max-width: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.beeftv-workspace .workspace-order-credit { display: block; font-size: 12px; line-height: 18px; color: var(--global-soft); }
+
+.beeftv-workspace .workspace-wallet-page .global-pay-method strong { white-space: nowrap; }
+
+.workspace-order-resume { display: block; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent, #08664c); font: inherit; cursor: pointer; text-decoration: underline; }

@@ -1,0 +1,50 @@
+package router
+
+import (
+	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/gin-gonic/gin"
+)
+
+func SetSkillHubRouter(api *gin.RouterGroup) {
+	r := api.Group("/beeftv/skillhub/v1")
+	r.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
+	r.GET("/catalog", controller.SkillHubCatalog)
+	r.GET("/availability", controller.SkillHubAvailability)
+	r.GET("/search", controller.SkillHubSearch)
+	mcpHandler := gin.WrapH(controller.NewSkillHubMCPHandler())
+	r.Match([]string{"POST", "GET", "DELETE"}, "/mcp", mcpHandler)
+	r.GET("/trust", controller.SkillHubTrust)
+	r.GET("/skills/:skillId", controller.SkillHubSkill)
+	r.GET("/skills/:skillId/releases/:releaseId", controller.SkillHubRelease)
+	r.GET("/skills/:skillId/releases/:releaseId/archive", controller.SkillHubArchive)
+	r.GET("/skills/:skillId/releases/:releaseId/file", controller.SkillHubReadFile)
+	r.GET("/skills/:skillId/releases/:releaseId/discovery", controller.SkillHubDiscoverRelease)
+	r.POST("/authorizations", middleware.CriticalRateLimit(), middleware.SkillHubWriteGate(), controller.SkillHubStartAuthorization)
+	r.POST("/authorizations/token", middleware.SkillHubWriteGate(), controller.SkillHubPollAuthorization)
+	browser := r.Group("/authorizations")
+	browser.Use(middleware.SkillHubAuth(true, false))
+	browser.GET("/:userCode", controller.SkillHubGetAuthorization)
+	browser.POST("/:userCode/approve", middleware.SkillHubWriteGate(), controller.SkillHubApproveAuthorization)
+	user := r.Group("")
+	user.Use(middleware.SkillHubAuth(false, false))
+	user.GET("/session", controller.SkillHubSession)
+	user.GET("/notifications", controller.SkillHubNotifications)
+	user.POST("/notifications/:id/read", controller.SkillHubReadNotification)
+	user.POST("/authorizations/revoke", controller.SkillHubRevoke)
+	user.GET("/submissions", controller.SkillHubDrafts)
+	user.GET("/submissions/:id", controller.SkillHubGetDraft)
+	user.GET("/submissions/:id/archive", controller.SkillHubPrivateArchive)
+	user.GET("/submissions/:id/preview", controller.SkillHubPreview)
+	write := user.Group("")
+	write.Use(middleware.SkillHubWriteGate())
+	write.POST("/submissions", controller.SkillHubCreateDraft)
+	write.PATCH("/submissions/:id", controller.SkillHubEditDraft)
+	write.POST("/submissions/:id/uploads", controller.SkillHubUpload)
+	write.POST("/submissions/:id/validate", controller.SkillHubValidate)
+	write.POST("/submissions/:id/submit", controller.SkillHubSubmit)
+	write.POST("/submissions/:id/withdraw", controller.SkillHubWithdraw)
+	admin := r.Group("/admin")
+	admin.Use(middleware.SkillHubAuth(true, true), func(c *gin.Context) { c.Set("skillhub_admin", true); c.Next() })
+	admin.POST("/skills/:skillId/releases/:releaseId/unlist", controller.SkillHubUnlist)
+}

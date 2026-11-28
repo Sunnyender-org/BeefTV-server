@@ -1,0 +1,342 @@
+package middleware
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestEnterpriseLocalBoundaryRejectsUnintegratedFundsPaths(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "true")
+	for _, tc := range []struct {
+		method, path, host string
+		status             int
+	}{
+		{"POST", "/api/user/topup", "enterprise.localhost", 503},
+		{"POST", "/api/token/1/test", "enterprise.localhost", 503},
+		{"POST", "/api/token/batch", "enterprise.localhost", 503},
+		{"GET", "/api/token/1/key", "enterprise.localhost", 503},
+		{"POST", "/api/token/1/key", "enterprise.localhost", 200},
+		{"DELETE", "/api/token/1", "enterprise.localhost", 200},
+		{"POST", "/api/subscription/self/refresh", "enterprise.localhost", 503},
+		{"POST", "/v1/chat/completions", "enterprise.localhost", 503},
+		{"GET", "/api/user/session", "enterprise.localhost", 200},
+		{"POST", "/api/user/session", "enterprise.localhost", 503},
+		{"GET", "/api/user/self", "enterprise.localhost", 200},
+		{"GET", "/api/log/self/stat", "enterprise.localhost", 200},
+		{"GET", "/api/status-center", "enterprise.localhost", 200},
+		{"POST", "/api/status-center", "enterprise.localhost", 503},
+		{"GET", "/api/enterprise/workspace", "enterprise.localhost", 200},
+		{"GET", "/api/task", "enterprise.localhost", 200},
+		{"GET", "/api/task/self", "enterprise.localhost", 200},
+		{"GET", "/console/task", "enterprise.localhost", 200},
+		{"GET", "/console/admin/log", "enterprise.localhost", 200},
+		{"HEAD", "/console/admin/log", "enterprise.localhost", 200},
+		{"POST", "/console/admin/log", "enterprise.localhost", 503},
+		{"GET", "/console/admin/task", "enterprise.localhost", 200},
+		{"GET", "/console/admin/topup", "enterprise.localhost", 200},
+		{"POST", "/console/admin/topup", "enterprise.localhost", 503},
+		{"POST", "/api/task", "enterprise.localhost", 503},
+		{"GET", "/api/task/video_health", "enterprise.localhost", 503},
+		{"POST", "/api/token/", "enterprise.localhost", 200},
+		{"POST", "/api/user/topup", "beefapi.com", 200},
+		{"POST", "/api/user/topup", "global.beefapi.com", 200},
+	} {
+		r := gin.New()
+		r.Use(SiteContext(), EnterpriseLocalBoundary())
+		r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+		req := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, tc.path)
+	}
+}
+
+func TestEnterpriseProductionBoundaryRequiresExplicitEnablement(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	for _, tc := range []struct {
+		host, enabled, relay, method, path string
+		status                             int
+	}{
+		{"enterprise.beefapi.com", "false", "true", "GET", "/", 503},
+		{"enterprise.beefapi.com", "false", "true", "GET", "/api/status", 503},
+		{"enterprise.beefapi.com", "false", "true", "POST", "/v1/chat/completions", 503},
+		{"beeftv.app", "false", "true", "GET", "/api/status", 503},
+		{"www.beeftv.app", "false", "true", "GET", "/api/status", 503},
+		{"beeftv.cn", "false", "true", "GET", "/", 503},
+		{"beeftv.cn", "false", "true", "GET", "/api/status", 503},
+		{"beeftv.cn", "false", "true", "POST", "/v1/chat/completions", 503},
+		{"www.beeftv.cn", "false", "true", "GET", "/api/status", 503},
+		{"enterprise.beefapi.com", "true", "false", "POST", "/api/user/pay", 200},
+		{"enterprise.beefapi.com", "true", "false", "GET", "/api/status-center", 200},
+		{"enterprise.beefapi.com", "true", "false", "POST", "/v1/chat/completions", 503},
+		{"enterprise.beefapi.com", "true", "true", "POST", "/v1/chat/completions", 200},
+		{"enterprise.beefapi.com", "true", "true", "POST", "/api/token/1/test", 503},
+		{"enterprise.beefapi.com", "true", "true", "POST", "/api/subscription/epay/pay", 503},
+		{"beeftv.cn", "true", "false", "POST", "/api/user/pay", 200},
+		{"beeftv.cn", "true", "false", "GET", "/api/status-center", 404},
+		{"beeftv.cn", "true", "true", "POST", "/v1/chat/completions", 200},
+	} {
+		t.Run(tc.host+"/"+tc.enabled+"/"+tc.relay+tc.path, func(t *testing.T) {
+			t.Setenv("ENTERPRISE_ENABLED", tc.enabled)
+			t.Setenv("ENTERPRISE_RELAY_ENABLED", tc.relay)
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil))
+			require.Equal(t, tc.status, w.Code)
+		})
+	}
+}
+
+func TestEnterpriseInvitationBoundaryAdmitsOnlySelfService(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "true")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, host := range []string{"enterprise.localhost", "enterprise.beefapi.com"} {
+		for _, tc := range []struct {
+			method, path string
+			status       int
+		}{
+			{"GET", "/console/invitation", 200},
+			{"HEAD", "/console/invitation", 200},
+			{"POST", "/console/invitation", 503},
+			{"GET", "/api/user/aff", 200},
+			{"GET", "/api/user/aff/summary", 200},
+			{"GET", "/api/user/aff/invitees", 200},
+			{"GET", "/api/user/aff/rewards", 200},
+			{"GET", "/api/user/aff/transfers", 200},
+			{"GET", "/api/user/aff/withdrawals", 200},
+			{"POST", "/api/user/aff_transfer", 200},
+			{"GET", "/api/user/aff_transfer", 503},
+			{"POST", "/api/user/aff/summary", 503},
+			{"GET", "/api/user/aff/other", 503},
+			{"PUT", "/api/user/1/aff_rate", 503},
+			{"POST", "/api/user/1/aff_withdraw", 503},
+			{"POST", "/api/user/1/aff_credits", 503},
+		} {
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, "http://"+host+tc.path, nil))
+			require.Equal(t, tc.status, w.Code, host+" "+tc.method+" "+tc.path)
+		}
+	}
+}
+
+func TestEnterpriseLegacyRoutesCannotEscapeRelayGate(t *testing.T) {
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, relay := range []string{"false", "true"} {
+		t.Setenv("ENTERPRISE_RELAY_ENABLED", relay)
+		for _, path := range []string{"/dashboard/billing/subscription", "/dashboard/billing/usage", "/v1/dashboard/billing/subscription", "/suno/submit/music", "/kling/v1/videos/text2video", "/jimeng", "/fast/mj/submit/imagine", "/v1/beefex/session", "/unrecognized-endpoint"} {
+			for _, method := range []string{"GET", "POST"} {
+				r := gin.New()
+				r.Use(SiteContext(), EnterpriseLocalBoundary())
+				r.Any(path, func(c *gin.Context) { c.Status(200) })
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(method, "https://enterprise.beefapi.com"+path, nil))
+				require.Equal(t, 503, w.Code, relay+" "+method+" "+path)
+			}
+		}
+		for _, path := range []string{"/responses", "/backend-api/codex/responses", "/v1/responses"} {
+			for _, method := range []string{"POST", "GET"} {
+				r := gin.New()
+				r.Use(SiteContext(), EnterpriseLocalBoundary())
+				r.Any(path, func(c *gin.Context) { c.Status(200) })
+				req := httptest.NewRequest(method, "https://enterprise.beefapi.com"+path, nil)
+				if method == "GET" {
+					req.Header.Set("Upgrade", "websocket")
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				want := 503
+				if relay == "true" && method == "POST" {
+					want = 200
+				}
+				require.Equal(t, want, w.Code, relay+method+path)
+			}
+		}
+	}
+}
+
+func TestEnterpriseGeminiListAndGenerationUseSameGate(t *testing.T) {
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, enabled := range []string{"false", "true"} {
+		t.Setenv("ENTERPRISE_RELAY_ENABLED", enabled)
+		for _, tc := range []struct{ method, path string }{
+			{"GET", "/v1beta/models"}, {"HEAD", "/v1beta/models"}, {"OPTIONS", "/v1beta/models"}, {"GET", "/v1beta/openai/models"}, {"POST", "/v1beta/models/gemini-test:generateContent"}, {"POST", "/v1/models/gemini-test:generateContent"},
+		} {
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://enterprise.beefapi.com"+tc.path, nil))
+			want := 503
+			if enabled == "true" {
+				want = 200
+			}
+			require.Equal(t, want, w.Code, enabled+tc.method+tc.path)
+		}
+	}
+}
+
+func TestEnterpriseVideoReferenceUploadsUseRelayGate(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, enabled := range []string{"false", "true"} {
+		t.Setenv("ENTERPRISE_RELAY_ENABLED", enabled)
+		for _, path := range []string{"/v1/video-references/uploads", "/v1/video-references/uploads/complete", "/v1/video-references/uploads/resume", "/v1/video-references/uploads/abort", "/v1/video-references/uploads/delete", "/v1/video-references/other"} {
+			for _, method := range []string{"POST", "OPTIONS", "GET", "PUT", "DELETE"} {
+				r := gin.New()
+				r.Use(SiteContext(), EnterpriseLocalBoundary())
+				r.Any(path, func(c *gin.Context) { c.Status(200) })
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(method, "https://enterprise.beefapi.com"+path, nil))
+				want := 503
+				if enabled == "true" && (method == "POST" || method == "OPTIONS") && (path == "/v1/video-references/uploads" || path == "/v1/video-references/uploads/complete" || path == "/v1/video-references/uploads/resume" || path == "/v1/video-references/uploads/abort") {
+					want = 200
+				}
+				require.Equal(t, want, w.Code, enabled+method+path)
+			}
+		}
+	}
+}
+
+func TestEnterpriseBrandIconBoundary(t *testing.T) {
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "true")
+	for _, host := range []string{"enterprise.localhost", "enterprise.beefapi.com"} {
+		for _, method := range []string{"GET", "HEAD", "POST"} {
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any("/global-icon.svg", func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(method, "http://"+host+"/global-icon.svg?v=3", nil))
+			expected := 200
+			if method == "POST" {
+				expected = 503
+			}
+			require.Equal(t, expected, w.Code, host+" "+method)
+		}
+	}
+}
+
+func TestEnterpriseDesktopAuthAndConnectionRoutesAreAdmitted(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "true")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, host := range []string{"enterprise.localhost", "enterprise.beefapi.com"} {
+		for _, tc := range []struct {
+			method, path string
+			status       int
+		}{
+			{"POST", "/api/oauth/device/code", 200},
+			{"POST", "/api/oauth/device/token", 200},
+			{"POST", "/api/oauth/device/complete", 200},
+			{"POST", "/api/oauth/device/cancel", 200},
+			{"GET", "/api/oauth/device/session", 200},
+			{"POST", "/api/oauth/device/session", 200},
+			{"POST", "/api/oauth/device/session/deny", 200},
+			{"GET", "/v1/beeftv/connection", 200},
+			{"DELETE", "/v1/beeftv/connection", 200},
+			{"GET", "/v1/beeftv/topup/info", 200},
+			{"POST", "/v1/beeftv/topup/checkout", 200},
+			{"POST", "/v1/beeftv/topup/reconcile", 200},
+			{"GET", "/api/payments/enterprise/topup-launch", 200},
+			{"POST", "/api/payments/enterprise/topup-launch", 503},
+			{"GET", "/desktop-auth", 200},
+			{"HEAD", "/desktop-auth", 200},
+			{"POST", "/desktop-auth", 503},
+			{"PUT", "/api/oauth/device/token", 503},
+			{"POST", "/v1/beeftv/connection", 503},
+		} {
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, "http://"+host+tc.path, nil))
+			require.Equal(t, tc.status, w.Code, host+" "+tc.method+" "+tc.path)
+		}
+	}
+}
+
+func TestEnterpriseNestedDocsAreReadOnlyWebRoutes(t *testing.T) {
+	for _, path := range []string{"/console/docs/quickstart", "/console/docs/reference-create-video"} {
+		if !enterpriseWebRoute("GET", path) || !enterpriseWebRoute("HEAD", path) {
+			t.Errorf("nested docs read rejected: %s", path)
+		}
+		if enterpriseWebRoute("POST", path) || enterpriseWebRoute("DELETE", path) {
+			t.Errorf("nested docs write allowed: %s", path)
+		}
+	}
+	if enterpriseWebRoute("GET", "/console/docs-other/keys") {
+		t.Error("overbroad console prefix")
+	}
+}
+
+func TestEnterpriseVideoBatchPollingUsesRelayGate(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, enabled := range []string{"false", "true"} {
+		t.Setenv("ENTERPRISE_RELAY_ENABLED", enabled)
+		for _, method := range []string{"GET", "HEAD", "OPTIONS", "POST", "DELETE"} {
+			r := gin.New()
+			r.Use(SiteContext(), EnterpriseLocalBoundary())
+			r.Any("/v1/video/batches/:batch_id", func(c *gin.Context) { c.Status(200) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(method, "https://beeftv.app/v1/video/batches/batch_123", nil))
+			want := 503
+			if enabled == "true" && (method == "GET" || method == "HEAD" || method == "OPTIONS") {
+				want = 200
+			}
+			require.Equal(t, want, w.Code, enabled+" "+method)
+		}
+	}
+}
+
+func TestBeefTVAdminDeploymentsAPIRouteAdmitted(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, tc := range []struct {
+		host   string
+		path   string
+		status int
+	}{
+		{"beeftv.cn", "/api/deployments/", 200},
+		{"beeftv.cn", "/api/deployments/settings", 200},
+		{"beeftv.app", "/api/deployments/", 200},
+		{"enterprise.beefapi.com", "/api/deployments/", 503},
+	} {
+		r := gin.New()
+		r.Use(SiteContext(), EnterpriseLocalBoundary())
+		r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "https://"+tc.host+tc.path, nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.path)
+	}
+}
+
+func TestEnterpriseLocalBoundarySetsAPIXRobotsTag(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	r := gin.New()
+	r.Use(SiteContext(), EnterpriseLocalBoundary())
+	r.GET("/api/status", func(c *gin.Context) { c.Status(200) })
+	r.GET("/api/enterprise/catalog", func(c *gin.Context) { c.Status(200) })
+	r.GET("/pricing", func(c *gin.Context) { c.Status(200) })
+	r.GET("/user-agreement", func(c *gin.Context) { c.Status(200) })
+
+	for _, path := range []string{"/api/status", "/api/enterprise/catalog"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "https://beeftv.app"+path, nil))
+		require.Equal(t, 200, w.Code, path)
+		require.Equal(t, "noindex, nofollow", w.Header().Get("X-Robots-Tag"), path)
+	}
+	for _, path := range []string{"/pricing", "/user-agreement"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "https://beeftv.app"+path, nil))
+		require.Equal(t, 200, w.Code, path)
+		require.Empty(t, w.Header().Get("X-Robots-Tag"), path)
+	}
+}

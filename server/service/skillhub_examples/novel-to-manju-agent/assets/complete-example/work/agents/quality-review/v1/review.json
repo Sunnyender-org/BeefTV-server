@@ -1,0 +1,29 @@
+{
+  "mode": "independent_agent",
+  "content_status": "passed",
+  "visual_status": "not_performed",
+  "report_path": "审查报告.md",
+  "findings": [
+    {
+      "id": "QA-001",
+      "severity": "major",
+      "status": "closed",
+      "location": "delivery.json shots.SHOT-011.motion_prompt/continuity.hands；分镜.md SHOT-011；SCN-001-V02及PROP-006相关描述",
+      "evidence": "初始版本门宽1.4m、右合页向内75度，左缘锁位向内移动约1.35m，却要求人物留门外且右手扶锁孔钥匙。已独立复读正式v1.1的SHOT-011、SCN-001-V02四提示词、PROP-006三提示词和5份同步文档：右手解锁后先拔匙留掌、左手再推门，末态锁芯为空、右手与人物留仓外；正式旧指令0残留。文字同源核对50条完整提示词与11镜首帧/动作无不一致。QA-001关闭。",
+      "owner": "总控、分镜导演、资产监制",
+      "required_fix": "已完成：解锁后右手先拔匙留掌，左手再推门；末态钥匙仍陆伯右手、人物留门外。相关正式文字及提示词已同步，事件、归属、台词及总50秒保持；后续动态样片复核真实插匙转锁拔匙速度。"
+    },
+    {
+      "id": "QA-002",
+      "severity": "note",
+      "status": "open",
+      "location": "全部assets.variants.media；review.visual_status；50个必需资产视图",
+      "evidence": "真实media初始校验退出1，50个必需视图全部缺失；实际图片0张，无逐图视觉检查。本轮明确只交文字。",
+      "owner": "未来媒体制作及视觉审查",
+      "required_fix": "媒体阶段获授权后生成全部必需图，逐张实际打开验完整、清楚、一致，并验证动态动作及声音容量；本轮保持visual_status=not_performed，不宣称媒体通过。"
+    }
+  ],
+  "initial_validation": {"plan_exit_code": 1, "media_exit_code": 1, "plan_issue_count": 1, "media_issue_count": 52},
+  "scope": "211字符含CRLF全文、17事件、11资产12变体50视图、11镜50秒的独立文字审查；未做媒体生成和视觉验收",
+  "reviewed_text_revision": "v1.1：QA-001修复后独立复核通过；总控须合入真实passed后复跑plan"
+}

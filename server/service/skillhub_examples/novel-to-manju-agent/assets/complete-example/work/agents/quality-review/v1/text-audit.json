@@ -1,0 +1,595 @@
+{
+  "source_sha256": "9b595fc2f0924883878454f0c42eae4d36b20397ef2549dfe464ae28c8560715",
+  "source_characters_including_crlf": 211,
+  "source_nonwhitespace_characters": 202,
+  "source_han": 180,
+  "event_count": 17,
+  "asset_count": 11,
+  "variant_count": 12,
+  "required_view_count": 50,
+  "registered_media_count": 0,
+  "episode_seconds": 50,
+  "spoken_han_total": 44,
+  "asset_prompts": [
+    {
+      "asset": "CHAR-001",
+      "variant": "CHAR-001-V01",
+      "view": "front",
+      "characters": 537,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-001",
+      "variant": "CHAR-001-V01",
+      "view": "side",
+      "characters": 533,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-001",
+      "variant": "CHAR-001-V01",
+      "view": "back",
+      "characters": 530,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-001",
+      "variant": "CHAR-001-V01",
+      "view": "face",
+      "characters": 548,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-001",
+      "variant": "CHAR-001-V01",
+      "view": "hands_shoes",
+      "characters": 548,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-002",
+      "variant": "CHAR-002-V01",
+      "view": "front",
+      "characters": 562,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-002",
+      "variant": "CHAR-002-V01",
+      "view": "side",
+      "characters": 558,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-002",
+      "variant": "CHAR-002-V01",
+      "view": "back",
+      "characters": 555,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-002",
+      "variant": "CHAR-002-V01",
+      "view": "face",
+      "characters": 573,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-002",
+      "variant": "CHAR-002-V01",
+      "view": "hands_shoes",
+      "characters": 573,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "front",
+      "characters": 619,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "side",
+      "characters": 615,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "back",
+      "characters": 612,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "face",
+      "characters": 630,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "hands_shoes",
+      "characters": 630,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "CHAR-003",
+      "variant": "CHAR-003-V01",
+      "view": "ankle_detail",
+      "characters": 650,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V01",
+      "view": "main",
+      "characters": 980,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V01",
+      "view": "reverse",
+      "characters": 1023,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V01",
+      "view": "plan",
+      "characters": 1010,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V01",
+      "view": "door_structure",
+      "characters": 961,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V02",
+      "view": "main",
+      "characters": 987,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V02",
+      "view": "reverse",
+      "characters": 1030,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V02",
+      "view": "plan",
+      "characters": 1017,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "SCN-001",
+      "variant": "SCN-001-V02",
+      "view": "door_structure",
+      "characters": 968,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-001",
+      "variant": "PROP-001-V01",
+      "view": "front",
+      "characters": 591,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-001",
+      "variant": "PROP-001-V01",
+      "view": "back",
+      "characters": 590,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-001",
+      "variant": "PROP-001-V01",
+      "view": "bottom",
+      "characters": 601,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-001",
+      "variant": "PROP-001-V01",
+      "view": "mark_detail",
+      "characters": 623,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-001",
+      "variant": "PROP-001-V01",
+      "view": "bowl_top",
+      "characters": 594,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-002",
+      "variant": "PROP-002-V01",
+      "view": "front",
+      "characters": 422,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-002",
+      "variant": "PROP-002-V01",
+      "view": "back_side",
+      "characters": 425,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-002",
+      "variant": "PROP-002-V01",
+      "view": "top_under",
+      "characters": 425,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-003",
+      "variant": "PROP-003-V01",
+      "view": "open_top",
+      "characters": 471,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-003",
+      "variant": "PROP-003-V01",
+      "view": "open_side",
+      "characters": 455,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-003",
+      "variant": "PROP-003-V01",
+      "view": "cover_structure",
+      "characters": 467,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-003",
+      "variant": "PROP-003-V01",
+      "view": "page_text_detail",
+      "characters": 473,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-004",
+      "variant": "PROP-004-V01",
+      "view": "bare_front",
+      "characters": 576,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-004",
+      "variant": "PROP-004-V01",
+      "view": "bare_back",
+      "characters": 560,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-004",
+      "variant": "PROP-004-V01",
+      "view": "wrapped_front",
+      "characters": 593,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-004",
+      "variant": "PROP-004-V01",
+      "view": "wrapped_back_bottom",
+      "characters": 577,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-005",
+      "variant": "PROP-005-V01",
+      "view": "flat_front",
+      "characters": 553,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-005",
+      "variant": "PROP-005-V01",
+      "view": "flat_back",
+      "characters": 539,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-005",
+      "variant": "PROP-005-V01",
+      "view": "wrap_structure",
+      "characters": 585,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-005",
+      "variant": "PROP-005-V01",
+      "view": "wrap_back",
+      "characters": 559,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-006",
+      "variant": "PROP-006-V01",
+      "view": "front",
+      "characters": 503,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-006",
+      "variant": "PROP-006-V01",
+      "view": "back_side",
+      "characters": 507,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-006",
+      "variant": "PROP-006-V01",
+      "view": "lock_fit",
+      "characters": 551,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-007",
+      "variant": "PROP-007-V01",
+      "view": "front",
+      "characters": 455,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-007",
+      "variant": "PROP-007-V01",
+      "view": "back_side",
+      "characters": 458,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    },
+    {
+      "asset": "PROP-007",
+      "variant": "PROP-007-V01",
+      "view": "top_bottom",
+      "characters": 455,
+      "full_definition_expanded": true,
+      "state_expanded": true,
+      "exact_prompt_in_md": true,
+      "shorthand_matches": []
+    }
+  ],
+  "shots": [
+    {
+      "id": "SHOT-001",
+      "seconds": 3,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-002",
+      "seconds": 6,
+      "spoken_han": 13,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-003",
+      "seconds": 4,
+      "spoken_han": 9,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-004",
+      "seconds": 4,
+      "spoken_han": 9,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-005",
+      "seconds": 4,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-006",
+      "seconds": 4,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-007",
+      "seconds": 3,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-008",
+      "seconds": 6,
+      "spoken_han": 8,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-009",
+      "seconds": 5,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-010",
+      "seconds": 6,
+      "spoken_han": 5,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    },
+    {
+      "id": "SHOT-011",
+      "seconds": 5,
+      "spoken_han": 0,
+      "frame_exact_in_md": true,
+      "motion_exact_in_md": true
+    }
+  ],
+  "note": "机械同源核对只补充独立逐句语义审查；不证明图像清晰或成片动作时长。"
+}

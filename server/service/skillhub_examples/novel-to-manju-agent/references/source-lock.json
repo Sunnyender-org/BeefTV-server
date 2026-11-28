@@ -1,0 +1,97 @@
+{
+  "checked_on": "2026-10-27",
+  "timezone": "Asia/Shanghai",
+  "repositories": [
+    {
+      "repo": "eternityspring/shuohao-skills",
+      "url": "https://github.com/eternityspring/shuohao-skills",
+      "stars": 5480,
+      "forks": 754,
+      "license": "Apache-2.0",
+      "pushed_at": "2026-10-26T03:32:47Z",
+      "commit": "5612d2a0bd5f19d978c3ee19d1e42840335e3b4b",
+      "decision": "integrated-engineering-methods"
+    },
+    {
+      "repo": "zenstory-ai/drama-skills",
+      "url": "https://github.com/zenstory-ai/drama-skills",
+      "stars": 3414,
+      "forks": 645,
+      "license": "MIT",
+      "pushed_at": "2026-10-20T19:23:14Z",
+      "commit": "fdb7b7c58017e3eae64eca382c2a85ede368dab0",
+      "decision": "integrated-primary-craft"
+    },
+    {
+      "repo": "Shanyin-ai/shanyin-screenwriting-master",
+      "url": "https://github.com/Shanyin-ai/shanyin-screenwriting-master",
+      "stars": 1398,
+      "forks": 195,
+      "license": "MIT",
+      "pushed_at": "2026-04-01T02:18:00Z",
+      "commit": null,
+      "decision": "screened-not-integrated"
+    },
+    {
+      "repo": "liangdabiao/Seedance2-Storyboard-Generator",
+      "url": "https://github.com/liangdabiao/Seedance2-Storyboard-Generator",
+      "stars": 2692,
+      "forks": 384,
+      "license": "not detected",
+      "pushed_at": "2026-10-26T06:19:19Z",
+      "commit": null,
+      "decision": "screened-not-integrated"
+    },
+    {
+      "repo": "lixiaoxiao9888-create/manju-laoli-skill",
+      "url": "https://github.com/lixiaoxiao9888-create/manju-laoli-skill",
+      "stars": 1716,
+      "forks": 186,
+      "license": "MIT",
+      "pushed_at": "2026-10-21T02:06:32Z",
+      "commit": null,
+      "decision": "screened-not-integrated"
+    },
+    {
+      "repo": "mengxiujie/ManjuForge",
+      "url": "https://github.com/mengxiujie/ManjuForge",
+      "stars": 24,
+      "forks": 4,
+      "license": "MIT-0",
+      "pushed_at": "2026-10-13T16:55:58Z",
+      "commit": null,
+      "decision": "screened-not-integrated"
+    },
+    {
+      "repo": "senmanx/novel-to-manju",
+      "url": "https://github.com/senmanx/novel-to-manju",
+      "stars": 66,
+      "forks": 8,
+      "license": "NOASSERTION",
+      "pushed_at": "2026-08-17T04:35:05Z",
+      "commit": null,
+      "decision": "screened-not-integrated"
+    },
+    {
+      "repo": "UnderleveledBuilder/awesome-short-drama-skills",
+      "url": "https://github.com/UnderleveledBuilder/awesome-short-drama-skills",
+      "stars": 1061,
+      "forks": 135,
+      "license": "CC0-1.0",
+      "pushed_at": "2026-10-26T05:34:57Z",
+      "commit": "edcedf628041780ed197e884a5f6ac688a1c4c72",
+      "decision": "discovery-and-evaluation-evidence"
+    }
+  ],
+  "read_source_paths": [
+    "skills/novel-outline/SKILL.md",
+    "skills/novel-art/SKILL.md",
+    "skills/novel-staging/SKILL.md",
+    "skills/novel-storyboard/SKILL.md",
+    "skills/short-drama-novel-analyze/SKILL.md",
+    "skills/short-drama-write/SKILL.md",
+    "skills/short-drama-assets/SKILL.md",
+    "skills/short-drama-storyboard/SKILL.md",
+    "skills/short-drama-review/SKILL.md"
+  ]
+}

@@ -1,0 +1,219 @@
+package controller
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	maxPricingEstimateTargets         = 2000
+	maxPricingEstimateBodyBytes       = 4 << 20
+	maxPricingEstimateCount           = 10000
+	maxPricingEstimateSeconds         = 86400
+	maxPricingEstimateCharacters      = 10_000_000
+	maxPricingEstimateReferenceImages = 1000
+	maxPricingEstimateReferenceVideos = 1000
+)
+
+type PricingEstimateRequest struct {
+	Targets []PricingEstimateTarget `json:"targets"`
+}
+
+type PricingEstimateTarget struct {
+	Model           string  `json:"model"`
+	Kind            string  `json:"kind"`
+	Size            string  `json:"size,omitempty"`
+	Quality         string  `json:"quality,omitempty"`
+	Layers          bool    `json:"layers,omitempty"`
+	Count           int     `json:"count,omitempty"`
+	ReferenceImages int     `json:"referenceImages,omitempty"`
+	ReferenceVideos int     `json:"referenceVideos,omitempty"`
+	Resolution      string  `json:"resolution,omitempty"`
+	Seconds         float64 `json:"seconds,omitempty"`
+	Characters      int     `json:"characters,omitempty"`
+}
+
+type PricingEstimateItem struct {
+	Amount   *float64 `json:"amount"`
+	Approx   bool     `json:"approx,omitempty"`
+	Label    string   `json:"label,omitempty"`
+	Variable bool     `json:"variable,omitempty"`
+	Basis    string   `json:"basis"`
+	Text     string   `json:"text"`
+	Reserve  *float64 `json:"reserve,omitempty"`
+}
+
+type PricingEstimateSummary struct {
+	Amount  float64 `json:"amount"`
+	Priced  int     `json:"priced"`
+	Unknown int     `json:"unknown"`
+	Approx  bool    `json:"approx,omitempty"`
+	Text    string  `json:"text"`
+}
+
+type PricingEstimateResponse struct {
+	Items   []PricingEstimateItem  `json:"items"`
+	Summary PricingEstimateSummary `json:"summary"`
+}
+
+// EstimatePricing handles POST /v1/pricing/estimate.
+// Read-only authoritative CNY pricing estimation for a batch of planned targets.
+func EstimatePricing(c *gin.Context) {
+	if c.Request.Body == nil {
+		writePricingEstimateBadRequest(c, "request body is required")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxPricingEstimateBodyBytes)
+	var req PricingEstimateRequest
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		writePricingEstimateBadRequest(c, "invalid JSON request body")
+		return
+	}
+	if errMsg := validatePricingEstimateRequest(&req); errMsg != "" {
+		writePricingEstimateBadRequest(c, errMsg)
+		return
+	}
+
+	tables := resolvePricingEstimateTables(c)
+	items := make([]PricingEstimateItem, 0, len(req.Targets))
+	for _, target := range req.Targets {
+		modelName := strings.TrimSpace(target.Model)
+		var table *pricingQuoteTable
+		if modelName != "" {
+			table = tables[modelName]
+		}
+		items = append(items, quotePricingTarget(table, target))
+	}
+
+	c.Header("Cache-Control", "private, no-store")
+	setEnterpriseCatalogETagHeader(c)
+	c.JSON(http.StatusOK, PricingEstimateResponse{
+		Items:   items,
+		Summary: summarizePricingEstimates(items),
+	})
+}
+
+func writePricingEstimateBadRequest(c *gin.Context, message string) {
+	c.JSON(http.StatusBadRequest, gin.H{
+		"error": gin.H{
+			"type":    "invalid_request_error",
+			"code":    "invalid_request",
+			"message": message,
+		},
+	})
+}
+
+func validatePricingEstimateRequest(req *PricingEstimateRequest) string {
+	if len(req.Targets) < 1 || len(req.Targets) > maxPricingEstimateTargets {
+		return fmt.Sprintf("targets must contain between 1 and %d items", maxPricingEstimateTargets)
+	}
+	for i, target := range req.Targets {
+		if target.Kind != "image" && target.Kind != "video" && target.Kind != "audio" {
+			return fmt.Sprintf("targets[%d].kind must be one of image, video, audio", i)
+		}
+		if target.Count < 0 || target.Count > maxPricingEstimateCount {
+			return fmt.Sprintf("targets[%d].count must be between 0 and %d", i, maxPricingEstimateCount)
+		}
+		if target.ReferenceImages < 0 || target.ReferenceImages > maxPricingEstimateReferenceImages {
+			return fmt.Sprintf("targets[%d].referenceImages must be between 0 and %d", i, maxPricingEstimateReferenceImages)
+		}
+		if target.ReferenceVideos < 0 || target.ReferenceVideos > maxPricingEstimateReferenceVideos {
+			return fmt.Sprintf("targets[%d].referenceVideos must be between 0 and %d", i, maxPricingEstimateReferenceVideos)
+		}
+		if math.IsNaN(target.Seconds) || math.IsInf(target.Seconds, 0) || target.Seconds < 0 || target.Seconds > maxPricingEstimateSeconds {
+			return fmt.Sprintf("targets[%d].seconds must be finite and between 0 and %d", i, maxPricingEstimateSeconds)
+		}
+		if target.Characters < 0 || target.Characters > maxPricingEstimateCharacters {
+			return fmt.Sprintf("targets[%d].characters must be between 0 and %d", i, maxPricingEstimateCharacters)
+		}
+	}
+	return ""
+}
+
+func resolvePricingEstimateTables(c *gin.Context) map[string]*pricingQuoteTable {
+	tables := map[string]*pricingQuoteTable{}
+	limited, allow := service.TokenModelAllowlist(c)
+	site := middleware.GetSiteContext(c)
+
+	if site.Market == service.SiteMarketEnterprise {
+		snapshot := getEnterpriseCatalogSnapshot(c)
+		for _, row := range snapshot.PriceRows {
+			if limited && !allow[row.ModelName] {
+				continue
+			}
+			if table, ok := pricingTableFromEnterpriseRow(row); ok {
+				tables[row.ModelName] = table
+			}
+		}
+		return tables
+	}
+
+	if site.Market == service.SiteMarketGlobal {
+		return tables
+	}
+
+	group := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTokenGroup))
+	if group == "" {
+		group = strings.TrimSpace(c.GetString("group"))
+	}
+	userGroup := ""
+	if userID := c.GetInt("id"); userID > 0 {
+		userGroup, _ = model.GetUserGroup(userID, false)
+	}
+	if group == "" {
+		group = strings.TrimSpace(userGroup)
+	}
+	if group == "" || group == ratio_setting.GlobalUSDPricebookGroup {
+		return tables
+	}
+
+	candidateGroups := []string{group}
+	if group == "auto" {
+		candidateGroups = service.GetUserAutoGroup(userGroup)
+	}
+	officialPrices := model.OfficialPricesForDisplay()
+	for _, item := range model.GetPricing() {
+		if isRetiredCatalogModel(item.ModelName) {
+			continue
+		}
+		if limited && !allow[item.ModelName] {
+			continue
+		}
+		effectiveGroup := matchPricingGroup(item.EnableGroup, candidateGroups)
+		if effectiveGroup == "" {
+			continue
+		}
+		row, ok := buildGroupPriceRow(item, effectiveGroup, officialPrices, false)
+		if !ok {
+			continue
+		}
+		if table, ok := pricingTableFromEnterpriseRow(row); ok {
+			tables[item.ModelName] = table
+		}
+	}
+	return tables
+}
+
+func matchPricingGroup(enableGroups, candidates []string) string {
+	allEnabled := common.StringsContains(enableGroups, "all")
+	for _, candidate := range candidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || candidate == ratio_setting.GlobalUSDPricebookGroup {
+			continue
+		}
+		if allEnabled || common.StringsContains(enableGroups, candidate) {
+			return candidate
+		}
+	}
+	return ""
+}

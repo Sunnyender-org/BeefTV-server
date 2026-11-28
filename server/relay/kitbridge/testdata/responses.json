@@ -1,0 +1,128 @@
+{
+  "openai": {
+    "id": "chat-fixed",
+    "model": "model-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "ANSWER_MARKER",
+          "tool_calls": [
+            {
+              "id": "call_probe",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"ARG_MARKER\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 7,
+      "total_tokens": 47,
+      "prompt_tokens_details": {
+        "cached_tokens": 10
+      }
+    }
+  },
+  "openai_responses": {
+    "id": "resp-fixed",
+    "object": "response",
+    "model": "model-test",
+    "status": "completed",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg-fixed",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ANSWER_MARKER"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "id": "fc-fixed",
+        "call_id": "call_probe",
+        "name": "lookup",
+        "arguments": "{\"q\":\"ARG_MARKER\"}",
+        "status": "completed"
+      }
+    ],
+    "usage": {
+      "input_tokens": 40,
+      "output_tokens": 7,
+      "total_tokens": 47,
+      "input_tokens_details": {
+        "cached_tokens": 10
+      }
+    }
+  },
+  "claude": {
+    "id": "msg-fixed",
+    "type": "message",
+    "model": "model-test",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "ANSWER_MARKER"
+      },
+      {
+        "type": "tool_use",
+        "id": "call_probe",
+        "name": "lookup",
+        "input": {
+          "q": "ARG_MARKER"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 7,
+      "cache_read_input_tokens": 10
+    }
+  },
+  "gemini": {
+    "modelVersion": "model-test",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "ANSWER_MARKER"
+            },
+            {
+              "functionCall": {
+                "id": "call_probe",
+                "name": "lookup",
+                "args": {
+                  "q": "ARG_MARKER"
+                }
+              }
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 40,
+      "candidatesTokenCount": 7,
+      "totalTokenCount": 47,
+      "cachedContentTokenCount": 10
+    }
+  }
+}

@@ -1,0 +1,337 @@
+package middleware
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-gonic/gin"
+)
+
+var timeFormat = "2006-01-02T15:04:05.000Z"
+
+var inMemoryRateLimiter common.InMemoryRateLimiter
+
+var defNext = func(c *gin.Context) {
+	c.Next()
+}
+
+func abortRateLimited(c *gin.Context, retryAfter int64) {
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
+	c.Status(http.StatusTooManyRequests)
+	c.Abort()
+}
+
+func remainingRateLimitSeconds(duration int64, elapsed time.Duration) int64 {
+	remaining := duration - int64(elapsed.Seconds())
+	if remaining < 1 {
+		return 1
+	}
+	if duration > 0 && remaining > duration {
+		return duration
+	}
+	return remaining
+}
+
+func redisRateLimiterForKey(c *gin.Context, maxRequestNum int, duration int64, key string) {
+	ctx := context.Background()
+	rdb := common.RDB
+	listLength, err := rdb.LLen(ctx, key).Result()
+	if err != nil {
+		fmt.Println(err.Error())
+		c.Status(http.StatusInternalServerError)
+		c.Abort()
+		return
+	}
+	if listLength < int64(maxRequestNum) {
+		rdb.LPush(ctx, key, time.Now().Format(timeFormat))
+		rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+	} else {
+		oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
+		oldTime, err := time.Parse(timeFormat, oldTimeStr)
+		if err != nil {
+			fmt.Println(err)
+			c.Status(http.StatusInternalServerError)
+			c.Abort()
+			return
+		}
+		nowTimeStr := time.Now().Format(timeFormat)
+		nowTime, err := time.Parse(timeFormat, nowTimeStr)
+		if err != nil {
+			fmt.Println(err)
+			c.Status(http.StatusInternalServerError)
+			c.Abort()
+			return
+		}
+		// time.Since will return negative number!
+		// See: https://stackoverflow.com/questions/50970900/why-is-time-since-returning-negative-durations-on-windows
+		if int64(nowTime.Sub(oldTime).Seconds()) < duration {
+			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+			abortRateLimited(c, remainingRateLimitSeconds(duration, nowTime.Sub(oldTime)))
+			return
+		} else {
+			rdb.LPush(ctx, key, time.Now().Format(timeFormat))
+			rdb.LTrim(ctx, key, 0, int64(maxRequestNum-1))
+			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+		}
+	}
+}
+
+func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
+	return keyedRateLimitFactory(maxRequestNum, duration, func(c *gin.Context) string {
+		return mark + requestClientIP(c)
+	})
+}
+
+func keyedRateLimitFactory(maxRequestNum int, duration int64, keyForRequest func(c *gin.Context) string) func(c *gin.Context) {
+	if common.RedisEnabled {
+		return func(c *gin.Context) {
+			redisRateLimiterForKey(c, maxRequestNum, duration, "rateLimit:"+keyForRequest(c))
+		}
+	}
+	// It's safe to call multi times.
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	return func(c *gin.Context) {
+		key := keyForRequest(c)
+		if allowed, retryAfter := inMemoryRateLimiter.RequestWithRetryAfter(key, maxRequestNum, duration); !allowed {
+			abortRateLimited(c, retryAfter)
+			return
+		}
+	}
+}
+
+func GlobalWebRateLimit() func(c *gin.Context) {
+	if common.GlobalWebRateLimitEnable {
+		return rateLimitFactory(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
+	}
+	return defNext
+}
+
+func GlobalAPIRateLimit() func(c *gin.Context) {
+	if common.GlobalApiRateLimitEnable {
+		return keyedRateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, globalAPIRateLimitKey)
+	}
+	return defNext
+}
+
+// Separate interactive credential access from background polling even at the
+// coarse API layer. Only matched routes choose a namespace; client headers and
+// arbitrary URL parameters cannot manufacture fresh buckets.
+func globalAPIRateLimitKey(c *gin.Context) string {
+	prefix := "GA"
+	switch c.Request.Method + " " + c.FullPath() {
+	case "POST /api/token/:id/key", "POST /api/token/batch/keys":
+		prefix = "GA:key-read"
+	case "POST /api/token/:id/test":
+		prefix = "GA:key-test"
+	case "GET /api/log/token", "GET /api/usage/token/", "GET /api/usage/self":
+		prefix = "GA:usage-query"
+	}
+	if userID, ok := signedInSessionUserID(c); ok {
+		return fmt.Sprintf("%s:user:%d", prefix, userID)
+	}
+	return prefix + ":ip:" + requestClientIP(c)
+}
+
+func signedInSessionUserID(c *gin.Context) (int64, bool) {
+	value, exists := c.Get(sessions.DefaultKey)
+	if !exists {
+		return 0, false
+	}
+	session, ok := value.(sessions.Session)
+	if !ok {
+		return 0, false
+	}
+	switch userID := session.Get("id").(type) {
+	case int:
+		return int64(userID), userID > 0
+	case int64:
+		return userID, userID > 0
+	case uint:
+		if uint64(userID) > uint64(^uint64(0)>>1) {
+			return 0, false
+		}
+		return int64(userID), userID > 0
+	case uint64:
+		if userID > uint64(^uint64(0)>>1) {
+			return 0, false
+		}
+		return int64(userID), userID > 0
+	case string:
+		parsed, err := strconv.ParseInt(userID, 10, 64)
+		return parsed, err == nil && parsed > 0
+	default:
+		return 0, false
+	}
+}
+
+func AnalyticsRateLimit() func(c *gin.Context) {
+	if common.AnalyticsRateLimitEnable {
+		return rateLimitFactory(common.AnalyticsRateLimitNum, common.AnalyticsRateLimitDuration, "AN")
+	}
+	return defNext
+}
+
+// These policies run AFTER authentication and share a budget across a user's
+// keys and IPs. Reading credentials, monitoring and billable tests must never
+// consume each other's budget or the anonymous login/payment protection.
+// UsageQueryIngressRateLimit protects token verification on /v1/usage, which
+// has no /api coarse limiter. This anonymous budget is query-only.
+func UsageQueryIngressRateLimit() gin.HandlerFunc {
+	return rateLimitFactory(600, 60, "usage-query-ingress:")
+}
+
+func UsageQueryRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(120, 60, "usage-query")
+}
+
+func TokenKeyReadRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(60, 60, "key-read")
+}
+
+func TokenTestRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(10, 60, "key-test")
+}
+
+// VideoReferenceUploadRateLimit bounds temporary Seedance material uploads by
+// authenticated user and API key. It must run after TokenAuth.
+// A supported 30-image + 10-video + 10-audio batch uses 100 calls
+// (create and complete); leave bounded room for completion retries.
+const videoReferenceUploadCallsPerMinute = 120
+
+func VideoReferenceUploadRateLimit() gin.HandlerFunc {
+	userLimiter := userRateLimitFactory(videoReferenceUploadCallsPerMinute, 60, "VRU")
+	tokenLimiter := keyedRateLimitFactory(videoReferenceUploadCallsPerMinute, 60, func(c *gin.Context) string {
+		return fmt.Sprintf("VRU:token:%d", c.GetInt("token_id"))
+	})
+	return func(c *gin.Context) {
+		if c.GetInt("id") == 0 || c.GetInt("token_id") == 0 {
+			c.Status(http.StatusUnauthorized)
+			c.Abort()
+			return
+		}
+		userLimiter(c)
+		if c.IsAborted() {
+			c.Header("X-RateLimit-Policy", "video-reference-upload")
+			return
+		}
+		tokenLimiter(c)
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			c.Header("X-RateLimit-Policy", "video-reference-upload")
+		}
+	}
+}
+
+func operationUserRateLimit(limit int, duration int64, policy string) gin.HandlerFunc {
+	limiter := userRateLimitFactory(limit, duration, "operation:"+policy)
+	return func(c *gin.Context) {
+		limiter(c)
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			c.Header("X-RateLimit-Policy", policy)
+		}
+	}
+}
+
+func CriticalRateLimit() func(c *gin.Context) {
+	if common.CriticalRateLimitEnable {
+		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
+	}
+	return defNext
+}
+
+func AuthenticatedCriticalRateLimit() func(c *gin.Context) {
+	if common.CriticalRateLimitEnable {
+		return userRateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "UCT")
+	}
+	return defNext
+}
+
+func EpayReconcileRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(1, 20, "EPR")
+}
+
+// AccountSecurityRateLimit bounds per-account security operations (identity
+// binding, credential changes) by authenticated user id.
+//
+// The route-level CriticalRateLimit is keyed by client IP, which a distributed
+// attacker rotates freely; these endpoints consume short verification codes, so
+// the attempt budget must follow the account being targeted. Must be mounted
+// after UserAuth.
+func AccountSecurityRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(10, 60, "AS")
+}
+
+func WebhookRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(30, 60, "WH")
+}
+
+// VideoCallbackRateLimit bounds the provider-facing video callback route. The
+// signed task URL is the credential, so the ceiling only has to stop a flood:
+// throttling a provider that finishes many videos at once would lose exactly
+// the callbacks this route exists to receive.
+func VideoCallbackRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(600, 60, "VC")
+}
+
+func DownloadRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
+}
+
+func UploadRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(common.UploadRateLimitNum, common.UploadRateLimitDuration, "UP")
+}
+
+// userRateLimitFactory creates a rate limiter keyed by authenticated user ID
+// instead of client IP, making it resistant to proxy rotation attacks.
+// Must be used AFTER authentication middleware (UserAuth).
+func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
+	if common.RedisEnabled {
+		return func(c *gin.Context) {
+			userId := c.GetInt("id")
+			if userId == 0 {
+				c.Status(http.StatusUnauthorized)
+				c.Abort()
+				return
+			}
+			key := fmt.Sprintf("rateLimit:%s:user:%d", mark, userId)
+			userRedisRateLimiter(c, maxRequestNum, duration, key)
+		}
+	}
+	// It's safe to call multi times.
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	return func(c *gin.Context) {
+		userId := c.GetInt("id")
+		if userId == 0 {
+			c.Status(http.StatusUnauthorized)
+			c.Abort()
+			return
+		}
+		key := fmt.Sprintf("%s:user:%d", mark, userId)
+		if allowed, retryAfter := inMemoryRateLimiter.RequestWithRetryAfter(key, maxRequestNum, duration); !allowed {
+			abortRateLimited(c, retryAfter)
+			return
+		}
+	}
+}
+
+// userRedisRateLimiter is like redisRateLimiter but accepts a pre-built key
+// (to support user-ID-based keys).
+func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key string) {
+	redisRateLimiterForKey(c, maxRequestNum, duration, key)
+}
+
+// SearchRateLimit returns a per-user rate limiter for search endpoints.
+// Configurable via SEARCH_RATE_LIMIT_ENABLE / SEARCH_RATE_LIMIT / SEARCH_RATE_LIMIT_DURATION.
+func SearchRateLimit() func(c *gin.Context) {
+	if !common.SearchRateLimitEnable {
+		return defNext
+	}
+	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR")
+}

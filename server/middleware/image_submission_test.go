@@ -1,0 +1,333 @@
+package middleware
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func imageGuardFixture(t *testing.T, handler gin.HandlerFunc) *gin.Engine {
+	t.Helper()
+	t.Cleanup(service.SetImageReceiptSpoolRootForTest(t.TempDir() + "/pending"))
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sql, err := db.DB()
+	require.NoError(t, err)
+	sql.SetMaxOpenConns(1)
+	old := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = old; sql.Close() })
+	require.NoError(t, db.AutoMigrate(&model.ImageSubmission{}))
+	restore := service.SetArtifactObjectStoreForTest(service.NewLocalObjectStore(t.TempDir()))
+	t.Cleanup(restore)
+	r := gin.New()
+	r.Use(gin.Recovery(), BodyStorageCleanup())
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		token := 2
+		if c.GetHeader("X-Test-Token") == "other" {
+			token = 3
+		}
+		common.SetContextKey(c, constant.ContextKeyTokenId, token)
+		c.Set(common.RequestIdKey, "original-request")
+	})
+	r.Use(ImageSubmissionGuard())
+	r.POST("/v1/images/generations", handler)
+	r.POST("/v1/images/edits", handler)
+	return r
+}
+func imageGuardRequest(body, key string) *http.Request {
+	req := httptest.NewRequest("POST", "/v1/images/generations", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	return req
+}
+func imageGuardCall(r *gin.Engine, req *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+func TestImageSubmissionReplayConflictIsolationAndExpiry(t *testing.T) {
+	var calls atomic.Int32
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls.Add(1)
+		c.Header("X-New-Api-Other-Ratios", `{"n":1}`)
+		c.JSON(200, gin.H{"data": []string{"image"}})
+	})
+	first := imageGuardCall(r, imageGuardRequest(`{"model":"image","n":1}`, "one"))
+	require.Equal(t, 200, first.Code)
+	repeat := imageGuardCall(r, imageGuardRequest(`{ "n":1, "model":"image" }`, "one"))
+	require.Equal(t, first.Body.String(), repeat.Body.String())
+	require.Equal(t, "true", repeat.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, `{"n":1}`, repeat.Header().Get("X-New-Api-Other-Ratios"))
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, 409, imageGuardCall(r, imageGuardRequest(`{"n":2}`, "one")).Code)
+	req := imageGuardRequest(`{"n":2}`, "one")
+	req.Header.Set("X-Test-Token", "other")
+	require.Equal(t, 200, imageGuardCall(r, req).Code)
+	require.EqualValues(t, 2, calls.Load())
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Where("1=1").Update("created_at", time.Now().Add(-25*time.Hour).Unix()).Error)
+	require.NoError(t, service.CleanupImageReceipts(context.Background(), time.Now()))
+	expired := imageGuardCall(r, imageGuardRequest(`{"model":"image","n":1}`, "one"))
+	require.Equal(t, 410, expired.Code)
+	require.EqualValues(t, 2, calls.Load())
+	var n int64
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Count(&n).Error)
+	require.EqualValues(t, 2, n)
+}
+func TestImageSubmissionConcurrentRepeatDoesNotDispatch(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	r := imageGuardFixture(t, func(c *gin.Context) { calls.Add(1); close(entered); <-release; c.JSON(200, gin.H{"ok": true}) })
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- imageGuardCall(r, imageGuardRequest(`{}`, "parallel")) }()
+	<-entered
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := imageGuardCall(r, imageGuardRequest(`{}`, "parallel"))
+			if w.Code != 409 {
+				t.Errorf("duplicate status %d", w.Code)
+			}
+		}()
+	}
+	wg.Wait()
+	close(release)
+	require.Equal(t, 200, (<-done).Code)
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "parallel")).Code)
+}
+func TestImageSubmissionCrashAndMissingReceiptNeverResubmit(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; panic("simulated crash after send") })
+	require.Equal(t, 500, imageGuardCall(r, imageGuardRequest(`{}`, "crash")).Code)
+	repeat := imageGuardCall(r, imageGuardRequest(`{}`, "crash"))
+	require.Equal(t, 409, repeat.Code)
+	require.Equal(t, "false", repeat.Header().Get("x-should-retry"))
+	require.Equal(t, 1, calls)
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Where("1=1").Update("created_at", time.Now().Add(-11*time.Minute).Unix()).Error)
+	require.Contains(t, imageGuardCall(r, imageGuardRequest(`{}`, "crash")).Body.String(), "image_result_unknown")
+}
+func TestImageSubmissionSurvivesClientCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls++
+		cancel()
+		require.NoError(t, c.Request.Context().Err())
+		c.JSON(200, gin.H{"ok": true})
+	})
+	req := imageGuardRequest(`{}`, "cancel").WithContext(ctx)
+	require.Equal(t, 200, imageGuardCall(r, req).Code)
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "cancel")).Code)
+	require.Equal(t, 1, calls)
+}
+func TestImageSubmissionLostStoredResponseNeverResubmits(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.JSON(200, gin.H{"ok": true}) })
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "lost")).Code)
+	var row model.ImageSubmission
+	require.NoError(t, model.DB.First(&row).Error)
+	require.NoError(t, service.GetArtifactObjectStore().Delete(context.Background(), row.StorageKey))
+	require.Equal(t, 503, imageGuardCall(r, imageGuardRequest(`{}`, "lost")).Code)
+	require.Equal(t, 1, calls)
+}
+func TestImageSubmissionMultipartBoundaryAndImageChange(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls++
+		_, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		c.JSON(200, gin.H{"ok": true})
+	})
+	makeReq := func(boundary, image string) *http.Request {
+		body := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"image\"; filename=\"x.png\"\r\nContent-Type: image/png\r\n\r\n" + image + "\r\n--" + boundary + "--\r\n"
+		req := httptest.NewRequest("POST", "/v1/images/edits", strings.NewReader(body))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+		req.Header.Set("Idempotency-Key", "edit")
+		return req
+	}
+	require.Equal(t, 200, imageGuardCall(r, makeReq("first", "same")).Code)
+	require.Equal(t, 200, imageGuardCall(r, makeReq("second", "same")).Code)
+	require.Equal(t, 409, imageGuardCall(r, makeReq("third", "changed")).Code)
+	require.Equal(t, 1, calls)
+}
+
+type failingImageReceiptStore struct{ service.ObjectStore }
+
+func (s failingImageReceiptStore) Put(context.Context, string, io.Reader, string) (service.StoredObject, error) {
+	return service.StoredObject{}, fmt.Errorf("simulated disk failure")
+}
+func TestImageSubmissionStorageFailureDoesNotResubmit(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.JSON(200, gin.H{"ok": true}) })
+	restore := service.SetArtifactObjectStoreForTest(failingImageReceiptStore{service.GetArtifactObjectStore()})
+	defer restore()
+	first := imageGuardCall(r, imageGuardRequest(`{}`, "disk-full"))
+	require.Equal(t, 409, first.Code)
+	require.Contains(t, first.Body.String(), "image_result_unknown")
+	require.Equal(t, 503, imageGuardCall(r, imageGuardRequest(`{}`, "disk-full")).Code)
+	require.Equal(t, 1, calls)
+}
+
+func TestImageReceiptCleanupDrainsMultiplePagesAndKeepsIdentities(t *testing.T) {
+	imageGuardFixture(t, func(*gin.Context) {})
+	rows := make([]model.ImageSubmission, 405)
+	for i := range rows {
+		rows[i] = model.ImageSubmission{ID: fmt.Sprintf("receipt-%04d", i), OwnerNonce: "fixture", RequestHash: "fixture", CreatedAt: time.Now().Add(-25 * time.Hour).Unix(), StorageKey: fmt.Sprintf("expired/%d.json", i)}
+	}
+	require.NoError(t, model.DB.CreateInBatches(rows, 50).Error)
+	require.NoError(t, service.CleanupImageReceipts(context.Background(), time.Now()))
+	var kept, uncleaned int64
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Count(&kept).Error)
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Where("storage_key <> ?", "").Count(&uncleaned).Error)
+	require.EqualValues(t, 405, kept)
+	require.Zero(t, uncleaned)
+}
+
+func TestImageSubmissionPreservesGinDeferredStatus(t *testing.T) {
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		c.Status(202)
+		require.False(t, c.Writer.Written())
+		require.Equal(t, -1, c.Writer.Size())
+		c.JSON(201, gin.H{"ok": true})
+		require.True(t, c.Writer.Written())
+		c.Status(500) // Once written, changing the status is too late.
+	})
+	first := imageGuardCall(r, imageGuardRequest(`{}`, "status"))
+	require.Equal(t, 201, first.Code)
+	require.Equal(t, 201, imageGuardCall(r, imageGuardRequest(`{}`, "status")).Code)
+}
+
+func TestImageSubmissionMetadataFailureNeverPublishesOrResubmits(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.JSON(200, gin.H{"ok": true}) })
+	store := service.NewInMemoryObjectStore()
+	restore := service.SetArtifactObjectStoreForTest(store)
+	defer restore()
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("test:receipt-db-failure", func(tx *gorm.DB) { tx.AddError(fmt.Errorf("receipt commit unavailable")) }))
+	first := imageGuardCall(r, imageGuardRequest(`{}`, "db-failure"))
+	require.Equal(t, 409, first.Code)
+	require.Zero(t, store.PutCalls)
+	require.NoError(t, model.DB.Callback().Update().Remove("test:receipt-db-failure"))
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "db-failure")).Code)
+	require.Equal(t, 1, calls)
+}
+
+func TestImageSubmissionPutFailureRecoversOriginalMultiImageJSON(t *testing.T) {
+	calls := 0
+	original := "{\n\"data\":[{\"b64_json\":\"Zmlyc3Q=\"},{\"url\":\"https://example.invalid/second\"}],\"usage\":{\"tokens\":7},\"extra\":true}\n"
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.Data(200, "application/json", []byte(original)) })
+	restore := service.SetArtifactObjectStoreForTest(failingImageReceiptStore{service.GetArtifactObjectStore()})
+	require.Equal(t, 409, imageGuardCall(r, imageGuardRequest(`{}`, "recover-original")).Code)
+	restore()
+	recovered := imageGuardCall(r, imageGuardRequest(`{}`, "recover-original"))
+	require.Equal(t, 200, recovered.Code)
+	require.Equal(t, original, recovered.Body.String())
+	require.Equal(t, 1, calls)
+}
+
+func TestImageSubmissionPreflightFailureNeverDispatches(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.JSON(200, gin.H{"ok": true}) })
+	root := t.TempDir() + "/not-a-directory"
+	require.NoError(t, os.WriteFile(root, []byte("blocked"), 0600))
+	restore := service.SetImageReceiptSpoolRootForTest(root)
+	require.Equal(t, 503, imageGuardCall(r, imageGuardRequest(`{}`, "preflight")).Code)
+	require.Zero(t, calls)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Count(&count).Error)
+	require.Zero(t, count)
+	restore()
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "preflight")).Code)
+	require.Equal(t, 1, calls)
+}
+
+func TestImageSubmissionReloadRechecksFingerprint(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) { calls++; c.JSON(200, gin.H{"original": true}) })
+	require.Equal(t, 200, imageGuardCall(r, imageGuardRequest(`{}`, "reload-race")).Code)
+	queries := 0
+	// Claim reads the old fingerprint; the next guard read sees a replaced claim.
+	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register("receipt:replace", func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*model.ImageSubmission); ok && row.ID != "" {
+			queries++
+			if queries == 2 {
+				row.RequestHash = strings.Repeat("ef", 32)
+			}
+		}
+	}))
+	defer model.DB.Callback().Query().Remove("receipt:replace")
+	replay := imageGuardCall(r, imageGuardRequest(`{}`, "reload-race"))
+	require.Equal(t, 409, replay.Code)
+	require.Contains(t, replay.Body.String(), "idempotency_conflict")
+	require.Equal(t, 1, calls)
+}
+
+func TestImageSubmissionTaskIDCanBindDuringFirstResponse(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls++
+		require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Where("id = ?", c.GetString("image_submission_id")).Update("task_id", "durable-test").Error)
+		c.Data(202, "application/json", []byte(`{"job":"durable-test"}`))
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}))
+	first := imageGuardCall(r, imageGuardRequest(`{}`, "durable-first"))
+	require.Equal(t, 202, first.Code)
+	// The durable reader owns replay. There is no task in this isolated fixture,
+	// so its 404 proves that the newly saved generic receipt was not substituted.
+	require.Equal(t, 404, imageGuardCall(r, imageGuardRequest(`{}`, "durable-first")).Code)
+	require.Equal(t, 1, calls)
+}
+
+func TestImageMediaProtocolFingerprintConflictsWithinOriginalIdentity(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls++
+		c.Data(200, "application/json", []byte(`{"data":[{"b64_json":"legacy-frozen"}],"usage":{"total_tokens":7}}`))
+	})
+	body := `{"model":"opaque","prompt":"cat"}`
+	original := imageGuardCall(r, imageGuardRequest(body, "same-original-key"))
+	require.Equal(t, 200, original.Code)
+	changed := imageGuardRequest(body, "same-original-key")
+	changed.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	conflict := imageGuardCall(r, changed)
+	require.Equal(t, 400, conflict.Code)
+	require.Equal(t, 1, calls)
+	var rows int64
+	require.NoError(t, model.DB.Model(&model.ImageSubmission{}).Count(&rows).Error)
+	require.EqualValues(t, 1, rows)
+	repeat := imageGuardCall(r, imageGuardRequest(body, "same-original-key"))
+	require.Equal(t, original.Body.String(), repeat.Body.String())
+	require.Equal(t, 1, calls)
+	bad := imageGuardRequest(body, "new-key")
+	bad.Header.Set(service.MediaProtocolHeader, "direct-media-v99")
+	require.Equal(t, 400, imageGuardCall(r, bad).Code)
+	require.Equal(t, 1, calls)
+	fresh := imageGuardRequest(body, "new-key")
+	fresh.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	require.Equal(t, 400, imageGuardCall(r, fresh).Code)
+	require.Equal(t, 1, calls)
+	changedBack := imageGuardRequest(body, "new-key")
+	require.Equal(t, 200, imageGuardCall(r, changedBack).Code)
+	require.Equal(t, 2, calls)
+}

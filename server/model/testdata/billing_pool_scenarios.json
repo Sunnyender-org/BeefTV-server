@@ -1,0 +1,196 @@
+[
+  {
+    "name": "subscription_first_spans_two_memberships",
+    "preference": "subscription_first",
+    "consume_order": "low_first",
+    "amount": 158,
+    "wallet_available": 0,
+    "candidates": [
+      {
+        "subscription_id": 101,
+        "period_epoch": 3,
+        "amount_total": 1000,
+        "amount_used": 860,
+        "end_time": 2000000000
+      },
+      {
+        "subscription_id": 102,
+        "period_epoch": 1,
+        "amount_total": 15000,
+        "amount_used": 0,
+        "end_time": 2000003600
+      }
+    ],
+    "want_allocations": [
+      {
+        "subscription_id": 101,
+        "amount": 140
+      },
+      {
+        "subscription_id": 102,
+        "amount": 18
+      }
+    ],
+    "want_wallet": 0,
+    "want_shortfall": 0
+  },
+  {
+    "name": "subscription_only_never_uses_wallet",
+    "preference": "subscription_only",
+    "consume_order": "expires_first",
+    "amount": 160,
+    "wallet_available": 1000,
+    "candidates": [
+      {
+        "subscription_id": 201,
+        "period_epoch": 0,
+        "amount_total": 100,
+        "amount_used": 20,
+        "end_time": 2000000000
+      },
+      {
+        "subscription_id": 202,
+        "period_epoch": 0,
+        "amount_total": 100,
+        "amount_used": 50,
+        "end_time": 2000003600
+      }
+    ],
+    "want_allocations": [
+      {
+        "subscription_id": 201,
+        "amount": 80
+      },
+      {
+        "subscription_id": 202,
+        "amount": 50
+      }
+    ],
+    "want_wallet": 0,
+    "want_shortfall": 30
+  },
+  {
+    "name": "subscription_first_reports_combined_shortfall",
+    "preference": "subscription_first",
+    "consume_order": "expires_first",
+    "amount": 160,
+    "wallet_available": 20,
+    "candidates": [
+      {
+        "subscription_id": 301,
+        "period_epoch": 0,
+        "amount_total": 100,
+        "amount_used": 20,
+        "end_time": 2000000000
+      },
+      {
+        "subscription_id": 302,
+        "period_epoch": 0,
+        "amount_total": 100,
+        "amount_used": 50,
+        "end_time": 2000003600
+      }
+    ],
+    "want_allocations": [
+      {
+        "subscription_id": 301,
+        "amount": 80
+      },
+      {
+        "subscription_id": 302,
+        "amount": 50
+      }
+    ],
+    "want_wallet": 20,
+    "want_shortfall": 10
+  },
+  {
+    "name": "wallet_first_falls_back_to_complete_subscription_pool",
+    "preference": "wallet_first",
+    "consume_order": "low_first",
+    "amount": 158,
+    "wallet_available": 100,
+    "candidates": [
+      {
+        "subscription_id": 401,
+        "period_epoch": 0,
+        "amount_total": 1000,
+        "amount_used": 860,
+        "end_time": 2000000000
+      },
+      {
+        "subscription_id": 402,
+        "period_epoch": 0,
+        "amount_total": 15000,
+        "amount_used": 0,
+        "end_time": 2000003600
+      }
+    ],
+    "want_allocations": [
+      {
+        "subscription_id": 401,
+        "amount": 140
+      },
+      {
+        "subscription_id": 402,
+        "amount": 18
+      }
+    ],
+    "want_wallet": 0,
+    "want_shortfall": 0
+  },
+  {
+    "name": "wallet_first_uses_wallet_when_it_fully_covers",
+    "preference": "wallet_first",
+    "consume_order": "low_first",
+    "amount": 158,
+    "wallet_available": 200,
+    "candidates": [
+      {
+        "subscription_id": 501,
+        "period_epoch": 0,
+        "amount_total": 1000,
+        "amount_used": 860,
+        "end_time": 2000000000
+      }
+    ],
+    "want_allocations": [],
+    "want_wallet": 158,
+    "want_shortfall": 0
+  },
+  {
+    "name": "low_first_places_unlimited_membership_last",
+    "preference": "subscription_only",
+    "consume_order": "low_first",
+    "amount": 70,
+    "wallet_available": 0,
+    "candidates": [
+      {
+        "subscription_id": 601,
+        "period_epoch": 0,
+        "amount_total": 0,
+        "amount_used": 1000,
+        "end_time": 2000000000
+      },
+      {
+        "subscription_id": 602,
+        "period_epoch": 0,
+        "amount_total": 100,
+        "amount_used": 50,
+        "end_time": 2000003600
+      }
+    ],
+    "want_allocations": [
+      {
+        "subscription_id": 602,
+        "amount": 50
+      },
+      {
+        "subscription_id": 601,
+        "amount": 20
+      }
+    ],
+    "want_wallet": 0,
+    "want_shortfall": 0
+  }
+]

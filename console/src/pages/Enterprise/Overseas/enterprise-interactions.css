@@ -1,0 +1,151 @@
+.enterprise-pagination,
+.enterprise-pagination > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.enterprise-pagination {
+  justify-content: space-between;
+  padding: 20px 0;
+  flex-wrap: wrap;
+}
+.global-usage-page .global-workspace-header {
+  padding-bottom: 16px;
+}
+.global-usage-page .global-usage-filters {
+  margin-bottom: 12px;
+}
+.global-usage-page .global-usage-filters:not(:has(.global-usage-date-range)) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.global-usage-page .global-usage-filters:not(:has(.global-usage-date-range)) input {
+  width: min(360px, 100%);
+}
+.global-usage-page .enterprise-pagination {
+  padding: 12px 0;
+}
+.global-usage-page .enterprise-request-id {
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+.global-usage-page .global-usage-row code,
+.global-usage-page .enterprise-request-id code {
+  overflow-wrap: normal;
+  word-break: keep-all;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.global-usage-page .global-usage-row > [data-label='时间'] {
+  white-space: nowrap;
+}
+@media (min-width: 621px) {
+  .global-usage-page .global-usage-head,
+  .global-usage-page .global-usage-row {
+    grid-template-columns:
+      minmax(128px, 0.65fr) minmax(240px, 1.9fr) minmax(88px, 0.75fr)
+      minmax(72px, 0.5fr) minmax(84px, 0.55fr) 32px;
+    gap: 12px;
+  }
+  .global-usage-page .global-usage-head {
+    padding: 8px 0;
+  }
+  .global-usage-page .global-usage-row {
+    min-height: 52px;
+    padding: 10px 12px;
+  }
+}
+.enterprise-pagination .global-button {
+  min-width: auto;
+  padding: 9px 16px;
+}
+.enterprise-request-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.enterprise-request-id code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.enterprise-request-id button {
+  flex-shrink: 0;
+}
+.global-task-identity {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.global-task-kind {
+  color: var(--global-dim);
+  font-size: var(--workspace-text-body, 12px);
+  line-height: var(--workspace-leading-body, 1.4);
+}
+.global-task-identity .enterprise-request-id code {
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.global-usage-receipt-note .enterprise-request-id code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.global-usage-receipt-note .enterprise-request-id {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (max-width: 620px) {
+  .global-usage-page .global-usage-row > .enterprise-request-id,
+  .global-usage-page .global-usage-row > .global-task-identity {
+    grid-column: 1 / -1;
+  }
+  .global-task-identity .enterprise-request-id,
+  .global-usage-page .enterprise-request-id {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+  }
+}
+.enterprise-key-form {
+  display: grid;
+  gap: 16px;
+}
+.enterprise-key-form label {
+  display: grid;
+  gap: 8px;
+}
+.enterprise-key-form input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--global-line);
+  border-radius: 8px;
+  background: var(--global-paper);
+  color: inherit;
+  font: inherit;
+}
+.enterprise-key-form .global-connect-actions {
+  justify-content: flex-end;
+}
+.enterprise-key-success {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .enterprise-pagination {
+    font-size: var(--workspace-text-body, 12px);
+  }
+}
+
+.enterprise-key-success {
+  padding: 20px;
+  margin-bottom: 20px;
+  border: 1px solid var(--global-line);
+  background: var(--global-paper);
+  border-radius: 12px;
+}

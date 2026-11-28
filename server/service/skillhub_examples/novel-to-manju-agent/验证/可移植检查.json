@@ -1,0 +1,41 @@
+{
+  "platform": "Windows",
+  "python": "3.12.14",
+  "relocated_path_contains_unicode_and_spaces": true,
+  "different_working_directory": true,
+  "offline": true,
+  "checks": [
+    {
+      "check": "bundle",
+      "exit_code": 0,
+      "expected_exit_code": 0,
+      "passed": true
+    },
+    {
+      "check": "selftest",
+      "exit_code": 0,
+      "expected_exit_code": 0,
+      "passed": true
+    },
+    {
+      "check": "plan",
+      "exit_code": 0,
+      "expected_exit_code": 0,
+      "passed": true
+    },
+    {
+      "check": "complete_example_plan",
+      "exit_code": 0,
+      "expected_exit_code": 0,
+      "passed": true
+    },
+    {
+      "check": "media_expected_rejection",
+      "exit_code": 1,
+      "expected_exit_code": 1,
+      "passed": true
+    }
+  ],
+  "missing_resource_detected": true,
+  "changed_resource_detected": true
+}

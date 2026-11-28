@@ -1,0 +1,1119 @@
+{
+  "schema": "source-analysis/1.0",
+  "version": "v1",
+  "status": "source_analysis_complete_text_only",
+  "scope": {
+    "chapters": 1,
+    "episodes_requested": 1,
+    "target_duration_seconds": 50,
+    "language": "zh-CN",
+    "no_adaptation": true,
+    "no_media_generated": true,
+    "no_network": true
+  },
+  "input": {
+    "path": "outputs/novel-to-manju-agent/assets/example-project/原著.txt",
+    "sha256": "9B595FC2F0924883878454F0C42EAE4D36B20397EF2549DFE464AE28C8560715",
+    "version": "读取时文件快照，未改动",
+    "source_paragraphs": [
+      {
+        "id": "CH001-P001",
+        "kind": "title",
+        "text": "第一章 灯底的记号",
+        "sentences": []
+      },
+      {
+        "id": "CH001-P002",
+        "kind": "body",
+        "text": "宁禾赶到仓房，把一盏裂口铜灯放在桌上。守门人陆伯拦住她，指着名册说，领药的人没有回来，不能再开仓。",
+        "sentences": [
+          {
+            "id": "CH001-P002-S01",
+            "text": "宁禾赶到仓房，把一盏裂口铜灯放在桌上。"
+          },
+          {
+            "id": "CH001-P002-S02",
+            "text": "守门人陆伯拦住她，指着名册说，领药的人没有回来，不能再开仓。"
+          }
+        ]
+      },
+      {
+        "id": "CH001-P003",
+        "kind": "body",
+        "text": "送药人许舟扶着门框站稳。他不是逃走，右脚在回程时扭伤了；为了保住药箱，他把自己的外衣裹在箱外。宁禾看见他脚踝的肿胀，放下了原本准备质问的话。",
+        "sentences": [
+          {
+            "id": "CH001-P003-S01",
+            "text": "送药人许舟扶着门框站稳。"
+          },
+          {
+            "id": "CH001-P003-S02",
+            "text": "他不是逃走，右脚在回程时扭伤了；为了保住药箱，他把自己的外衣裹在箱外。"
+          },
+          {
+            "id": "CH001-P003-S03",
+            "text": "宁禾看见他脚踝的肿胀，放下了原本准备质问的话。"
+          }
+        ]
+      },
+      {
+        "id": "CH001-P004",
+        "kind": "body",
+        "text": "许舟翻过铜灯，露出灯底缺了一角的三瓣印记。陆伯看清印记，取下腰间钥匙，承认灯确实来自灾村。宁禾先扶许舟坐下，再把钥匙推回陆伯手里，请他带路。仓门打开。",
+        "sentences": [
+          {
+            "id": "CH001-P004-S01",
+            "text": "许舟翻过铜灯，露出灯底缺了一角的三瓣印记。"
+          },
+          {
+            "id": "CH001-P004-S02",
+            "text": "陆伯看清印记，取下腰间钥匙，承认灯确实来自灾村。"
+          },
+          {
+            "id": "CH001-P004-S03",
+            "text": "宁禾先扶许舟坐下，再把钥匙推回陆伯手里，请他带路。"
+          },
+          {
+            "id": "CH001-P004-S04",
+            "text": "仓门打开。"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "read_mode": "full_contiguous",
+    "start": "CH001-P001",
+    "end": "CH001-P004-S04",
+    "body_paragraph_count": 3,
+    "body_sentence_count": 9,
+    "missing_chapters": [],
+    "unread_ranges": [],
+    "claims_limited_to_provided_text": true
+  },
+  "events": [
+    {
+      "id": "EVT-001",
+      "title": "宁禾赶到仓房",
+      "source_refs": [
+        "CH001-P002-S01"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "宁禾尚未到达",
+      "trigger_or_obstacle": "赶赴目标；原因未交代",
+      "action": "宁禾到仓房",
+      "exit_state": "宁禾在场",
+      "downstream_dependencies": "002、003",
+      "narrative_function": "主线起点",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "SCN-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾赶到仓房，把一盏裂口铜灯放在桌上。"
+    },
+    {
+      "id": "EVT-002",
+      "title": "宁禾放铜灯上桌",
+      "source_refs": [
+        "CH001-P002-S01"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "铜灯随宁禾而来",
+      "trigger_or_obstacle": "需要放置灯；目的未明说",
+      "action": "把裂口铜灯放在桌上",
+      "exit_state": "灯落于桌面",
+      "downstream_dependencies": "010",
+      "narrative_function": "物证铺设",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "PROP-001",
+        "PROP-002"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾赶到仓房，把一盏裂口铜灯放在桌上。"
+    },
+    {
+      "id": "EVT-003",
+      "title": "陆伯拦住宁禾",
+      "source_refs": [
+        "CH001-P002-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "宁禾在仓房",
+      "trigger_or_obstacle": "守门职责与通行阻力",
+      "action": "陆伯拦她",
+      "exit_state": "进仓行为受阻",
+      "downstream_dependencies": "004",
+      "narrative_function": "主线阻力",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-002",
+        "SCN-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "守门人陆伯拦住她，指着名册说，领药的人没有回来，不能再开仓。"
+    },
+    {
+      "id": "EVT-004",
+      "title": "陆伯指名册拒开仓",
+      "source_refs": [
+        "CH001-P002-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "陆伯已拦宁禾",
+      "trigger_or_obstacle": "陆伯所称领药人未归",
+      "action": "指名册，说明未归便不能再开仓",
+      "exit_state": "拒绝和依据变得明确",
+      "downstream_dependencies": "005、011—013、017",
+      "narrative_function": "规则与风险",
+      "asset_candidate_ids": [
+        "CHAR-002",
+        "CHAR-004",
+        "PROP-003"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "守门人陆伯拦住她，指着名册说，领药的人没有回来，不能再开仓。"
+    },
+    {
+      "id": "EVT-005",
+      "title": "许舟扶门框站稳",
+      "source_refs": [
+        "CH001-P003-S01"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "许舟出现在门框旁；入场路径未叙明",
+      "trigger_or_obstacle": "身体站立困难（由伤情及动作支撑）",
+      "action": "扶门框站稳",
+      "exit_state": "受伤者在场且勉强站稳",
+      "downstream_dependencies": "008、014",
+      "narrative_function": "身体代价",
+      "asset_candidate_ids": [
+        "CHAR-003",
+        "SCN-001",
+        "STATE-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "送药人许舟扶着门框站稳。"
+    },
+    {
+      "id": "EVT-006",
+      "title": "回程扭伤右脚，未逃走",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "许舟处于回程中（回溯）",
+      "trigger_or_obstacle": "回程意外；具体成因未述",
+      "action": "右脚扭伤；叙述者明确他并非逃走",
+      "exit_state": "伤情解释迟归；逃走被叙述否定",
+      "downstream_dependencies": "005、008、009、014",
+      "narrative_function": "重要支线事实",
+      "asset_candidate_ids": [
+        "CHAR-003",
+        "SCN-003",
+        "STATE-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "retrospective",
+      "knowledge_limit": "叙述者告知非逃走和扭伤；不代表所有角色已知。",
+      "source_excerpt": "他不是逃走，右脚在回程时扭伤了；为了保住药箱，他把自己的外衣裹在箱外。"
+    },
+    {
+      "id": "EVT-007",
+      "title": "许舟用外衣裹药箱",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "回程中需保药箱；与扭伤的先后未定",
+      "trigger_or_obstacle": "药箱需保护；具体威胁未述",
+      "action": "把自己的外衣裹在箱外",
+      "exit_state": "以自身衣物保护药箱",
+      "downstream_dependencies": "009、014；对许舟动机的理解",
+      "narrative_function": "重要支线行动",
+      "asset_candidate_ids": [
+        "CHAR-003",
+        "PROP-004",
+        "PROP-005"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "retrospective",
+      "knowledge_limit": "叙述者告知护箱动机；宁禾是否亲见包箱或了解动机未写。",
+      "source_excerpt": "他不是逃走，右脚在回程时扭伤了；为了保住药箱，他把自己的外衣裹在箱外。"
+    },
+    {
+      "id": "EVT-008",
+      "title": "宁禾看见脚踝肿胀",
+      "source_refs": [
+        "CH001-P003-S03"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "宁禾准备质问",
+      "trigger_or_obstacle": "受伤证据进入视野",
+      "action": "看见许舟脚踝肿胀",
+      "exit_state": "宁禾获得可见伤情信息",
+      "downstream_dependencies": "009、014",
+      "narrative_function": "认知触发",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-003",
+        "STATE-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾看见他脚踝的肿胀，放下了原本准备质问的话。"
+    },
+    {
+      "id": "EVT-009",
+      "title": "宁禾收住质问",
+      "source_refs": [
+        "CH001-P003-S03"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "已有质问准备且看见伤",
+      "trigger_or_obstacle": "眼前身体代价改变回应",
+      "action": "放下原本准备质问的话",
+      "exit_state": "从追责倾向转为克制",
+      "downstream_dependencies": "014、015、016",
+      "narrative_function": "弧光转折",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-003"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾看见他脚踝的肿胀，放下了原本准备质问的话。"
+    },
+    {
+      "id": "EVT-010",
+      "title": "许舟翻灯露印",
+      "source_refs": [
+        "CH001-P004-S01"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "灯在桌上，印记未显露",
+      "trigger_or_obstacle": "需要展示来源线索；目的由后续形成叙事解释",
+      "action": "翻过铜灯，露出灯底缺角三瓣印记",
+      "exit_state": "印记可被陆伯看清",
+      "downstream_dependencies": "011—013",
+      "narrative_function": "物证揭示",
+      "asset_candidate_ids": [
+        "CHAR-003",
+        "PROP-001",
+        "MARK-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "许舟翻过铜灯，露出灯底缺了一角的三瓣印记。"
+    },
+    {
+      "id": "EVT-011",
+      "title": "陆伯看清印记",
+      "source_refs": [
+        "CH001-P004-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "灯底印记已可见",
+      "trigger_or_obstacle": "可辨来源标记",
+      "action": "看清印记",
+      "exit_state": "陆伯获得印记视觉信息",
+      "downstream_dependencies": "012、013",
+      "narrative_function": "认知更新",
+      "asset_candidate_ids": [
+        "CHAR-002",
+        "PROP-001",
+        "MARK-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "陆伯看清印记，取下腰间钥匙，承认灯确实来自灾村。"
+    },
+    {
+      "id": "EVT-012",
+      "title": "陆伯取下腰间钥匙",
+      "source_refs": [
+        "CH001-P004-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "钥匙在陆伯腰间",
+      "trigger_or_obstacle": "看清印记后行为变化",
+      "action": "取下腰间钥匙",
+      "exit_state": "钥匙由腰间转为取下状态",
+      "downstream_dependencies": "015、017",
+      "narrative_function": "阻力松动",
+      "asset_candidate_ids": [
+        "CHAR-002",
+        "PROP-006"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "陆伯看清印记，取下腰间钥匙，承认灯确实来自灾村。"
+    },
+    {
+      "id": "EVT-013",
+      "title": "陆伯承认铜灯来自灾村",
+      "source_refs": [
+        "CH001-P004-S02"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "陆伯已看清印记并取钥匙",
+      "trigger_or_obstacle": "灯的来源获他认可",
+      "action": "承认灯确实来自灾村",
+      "exit_state": "来源被陆伯确认",
+      "downstream_dependencies": "015—017",
+      "narrative_function": "证据兑现",
+      "asset_candidate_ids": [
+        "CHAR-002",
+        "PROP-001",
+        "SCN-002"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "陆伯看清印记，取下腰间钥匙，承认灯确实来自灾村。"
+    },
+    {
+      "id": "EVT-014",
+      "title": "宁禾先扶许舟坐下",
+      "source_refs": [
+        "CH001-P004-S03"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "许舟受伤站立；陆伯已取钥匙",
+      "trigger_or_obstacle": "先处理受伤者需要",
+      "action": "先扶许舟坐下",
+      "exit_state": "许舟由站到坐；关照成为行动",
+      "downstream_dependencies": "015、016",
+      "narrative_function": "弧光落地",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-003",
+        "STATE-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾先扶许舟坐下，再把钥匙推回陆伯手里，请他带路。"
+    },
+    {
+      "id": "EVT-015",
+      "title": "宁禾把钥匙推回陆伯手里",
+      "source_refs": [
+        "CH001-P004-S03"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "宁禾已扶许舟坐下；钥匙被陆伯取下",
+      "trigger_or_obstacle": "转交/接触的中间步骤未写",
+      "action": "把钥匙推回陆伯手里",
+      "exit_state": "钥匙归陆伯手",
+      "downstream_dependencies": "016、017",
+      "narrative_function": "关系选择",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-002",
+        "PROP-006"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾先扶许舟坐下，再把钥匙推回陆伯手里，请他带路。"
+    },
+    {
+      "id": "EVT-016",
+      "title": "宁禾请陆伯带路",
+      "source_refs": [
+        "CH001-P004-S03"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "钥匙归陆伯手",
+      "trigger_or_obstacle": "开仓推进仍需行动",
+      "action": "请陆伯带路",
+      "exit_state": "请求协作代替先前受阻",
+      "downstream_dependencies": "017",
+      "narrative_function": "协作收束",
+      "asset_candidate_ids": [
+        "CHAR-001",
+        "CHAR-002",
+        "SCN-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "宁禾先扶许舟坐下，再把钥匙推回陆伯手里，请他带路。"
+    },
+    {
+      "id": "EVT-017",
+      "title": "仓门打开",
+      "source_refs": [
+        "CH001-P004-S04"
+      ],
+      "evidence_type": "source_fact",
+      "entry_state": "此前拒开；后有认印、取钥匙及带路请求",
+      "trigger_or_obstacle": "前述阻力已松动",
+      "action": "仓门打开；具体开门者未写",
+      "exit_state": "仓门由未开变开；进入条件改变",
+      "downstream_dependencies": "本章终点，后续未提供",
+      "narrative_function": "主线阶段结果",
+      "asset_candidate_ids": [
+        "SCN-001"
+      ],
+      "required": true,
+      "required_reason": "独立行为/事实，承担因果、关系或弧光功能；required不规定独立镜头。",
+      "time_layer": "present",
+      "knowledge_limit": "按原句明确行动/感知/言语，不外推全员知情。",
+      "source_excerpt": "仓门打开。"
+    }
+  ],
+  "visual_candidates": [
+    {
+      "id": "CHAR-001",
+      "type": "character",
+      "name": "宁禾",
+      "source_refs": [
+        "CH001-P002-S01",
+        "CH001-P003-S03",
+        "CH001-P004-S03"
+      ],
+      "source_facts": [
+        "带裂口铜灯来到仓房",
+        "准备质问后收住",
+        "扶许舟坐下、推回钥匙、请陆伯带路"
+      ],
+      "unresolved": [
+        "年龄、身份、外貌、发型、服装、与两人的既往关系未写"
+      ],
+      "presence": "on_scene",
+      "retention": "保留宁禾全部独立行为与认知变化",
+      "actual_visual_asset_requirement": "需要：在场完整人物设定"
+    },
+    {
+      "id": "CHAR-002",
+      "type": "character",
+      "name": "陆伯",
+      "source_refs": [
+        "CH001-P002-S02",
+        "CH001-P004-S02",
+        "CH001-P004-S03"
+      ],
+      "source_facts": [
+        "守门人",
+        "用名册说明不能再开仓",
+        "钥匙起初在腰间",
+        "看清印记后承认灯来自灾村"
+      ],
+      "unresolved": [
+        "伯是称谓；确切年龄、服装、权属未写"
+      ],
+      "presence": "on_scene",
+      "retention": "保留守门、拒开、认印、钥匙与协作关系",
+      "actual_visual_asset_requirement": "需要：在场完整人物设定"
+    },
+    {
+      "id": "CHAR-003",
+      "type": "character",
+      "name": "许舟",
+      "source_refs": [
+        "CH001-P003-S01",
+        "CH001-P003-S02",
+        "CH001-P003-S03",
+        "CH001-P004-S01",
+        "CH001-P004-S03"
+      ],
+      "source_facts": [
+        "送药人",
+        "回程右脚扭伤，脚踝肿胀",
+        "外衣裹药箱",
+        "翻铜灯展示印记",
+        "先站后坐"
+      ],
+      "unresolved": [
+        "外貌、衣服式样、药箱当下位置未写"
+      ],
+      "presence": "on_scene",
+      "retention": "保留受伤、护箱、翻灯、被扶坐",
+      "actual_visual_asset_requirement": "需要：在场完整人物及右踝状态"
+    },
+    {
+      "id": "CHAR-004",
+      "type": "unresolved_referent",
+      "name": "领药的人（指称待核）",
+      "source_refs": [
+        "CH001-P002-S02"
+      ],
+      "source_facts": [
+        "陆伯声称此人没有回来"
+      ],
+      "unresolved": [
+        "是否就是许舟，正文未明说；高度关联仅属推断",
+        "不能据此增造第四位在场人物，也不能静默合为许舟"
+      ],
+      "presence": "mentioned_only",
+      "identity_status": "unresolved",
+      "retention": "保留陆伯原称谓“领药的人”；只登记未明指称，不强制第四人，也不静默合并许舟",
+      "actual_visual_asset_requirement": "不独立强制：无在场描写；须先解决同指或保持未明",
+      "independent_character_required": false
+    },
+    {
+      "id": "SCN-001",
+      "type": "scene",
+      "name": "仓房及仓门门框相邻空间",
+      "source_refs": [
+        "CH001-P002-S01",
+        "CH001-P003-S01",
+        "CH001-P004-S04"
+      ],
+      "source_facts": [
+        "有桌",
+        "有门框和仓门",
+        "仓门最后打开"
+      ],
+      "unresolved": [
+        "门内外站位、桌与门距离、光源、库存、建筑年代未写"
+      ],
+      "presence": "on_scene",
+      "retention": "保留仓房、仓门及支撑站立的门框空间关系",
+      "actual_visual_asset_requirement": "需要：含桌和门框的完整空间设计"
+    },
+    {
+      "id": "SCN-002",
+      "type": "scene",
+      "name": "灾村",
+      "source_refs": [
+        "CH001-P004-S02"
+      ],
+      "source_facts": [
+        "铜灯来自该村；陆伯确认"
+      ],
+      "unresolved": [
+        "灾情种类、村貌、位置、是否需入画未定"
+      ],
+      "presence": "mentioned_only",
+      "retention": "保留铜灯来自灾村这一事实",
+      "actual_visual_asset_requirement": "仅提及不需独立场景画；若下游决定入画则完整设定"
+    },
+    {
+      "id": "SCN-003",
+      "type": "scene",
+      "name": "回程路径",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "source_facts": [
+        "许舟在回程时扭伤右脚"
+      ],
+      "unresolved": [
+        "路线、地貌、天气、是否需回溯入画未定"
+      ],
+      "presence": "retrospective_mentioned",
+      "retention": "保留回程受伤这一事实",
+      "actual_visual_asset_requirement": "仅回溯提及不需独立场景画；若入画则完整设定"
+    },
+    {
+      "id": "PROP-001",
+      "type": "prop",
+      "name": "裂口铜灯",
+      "source_refs": [
+        "CH001-P002-S01",
+        "CH001-P004-S01",
+        "CH001-P004-S02"
+      ],
+      "source_facts": [
+        "材质铜、有裂口",
+        "灯底有缺角三瓣印记",
+        "来自灾村",
+        "先放桌上，后被翻过"
+      ],
+      "states": [
+        "桌面常置/底部未露",
+        "翻转露灯底"
+      ],
+      "unresolved": [
+        "尺寸、裂口位置和程度、燃亮与否、年代未写"
+      ],
+      "retention": "保留裂口、材质、桌上及翻底状态",
+      "actual_visual_asset_requirement": "需要：完整灯体与灯底印记视图"
+    },
+    {
+      "id": "PROP-002",
+      "type": "prop",
+      "name": "桌",
+      "source_refs": [
+        "CH001-P002-S01"
+      ],
+      "source_facts": [
+        "承放铜灯"
+      ],
+      "unresolved": [
+        "材质、形制、位置未写"
+      ],
+      "retention": "保留承放铜灯的物件和空间作用",
+      "actual_visual_asset_requirement": "需要：独立登记，可作为场景内完整物件"
+    },
+    {
+      "id": "PROP-003",
+      "type": "prop",
+      "name": "名册",
+      "source_refs": [
+        "CH001-P002-S02"
+      ],
+      "source_facts": [
+        "陆伯指着它说明领药人未归"
+      ],
+      "unresolved": [
+        "册页形式、具体姓名文字、记录格式、摆放位置未写；不得编造可读原文"
+      ],
+      "retention": "保留指名册与未归拒开依据；具体册页文字不可冒充原文",
+      "actual_visual_asset_requirement": "需要：完整物件；可读文字若新增须标设计"
+    },
+    {
+      "id": "PROP-004",
+      "type": "prop",
+      "name": "药箱",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "source_facts": [
+        "许舟要保住它",
+        "外部裹许舟外衣"
+      ],
+      "unresolved": [
+        "药品内容、尺寸、材质、此刻所在及开合未写"
+      ],
+      "retention": "保留药箱受保护的对象身份",
+      "actual_visual_asset_requirement": "视觉承载护箱时需要：完整药箱及包裹状态；呈现方式待下游"
+    },
+    {
+      "id": "PROP-005",
+      "type": "costume_prop",
+      "name": "许舟自己的外衣",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "source_facts": [
+        "裹在药箱外"
+      ],
+      "states": [
+        "用于包裹药箱"
+      ],
+      "unresolved": [
+        "款式、颜色、许舟剩余衣着未写；不可同时默认穿在其身上"
+      ],
+      "retention": "保留用许舟自身外衣包箱的行动与代价",
+      "actual_visual_asset_requirement": "视觉承载包箱时需要：独立外衣及包裹状态；不得漏登为普通服饰"
+    },
+    {
+      "id": "PROP-006",
+      "type": "prop",
+      "name": "陆伯钥匙",
+      "source_refs": [
+        "CH001-P004-S02",
+        "CH001-P004-S03"
+      ],
+      "source_facts": [
+        "起初在陆伯腰间",
+        "陆伯取下",
+        "宁禾推回陆伯手里"
+      ],
+      "states": [
+        "腰间",
+        "取下",
+        "归陆伯手"
+      ],
+      "unresolved": [
+        "单把还是串、挂法、取下至推回间的接触/交接路径未写；不能补称原著事实"
+      ],
+      "retention": "保留腰间→取下→推回陆伯手的状态链",
+      "actual_visual_asset_requirement": "需要：完整钥匙与可核对接触路径"
+    },
+    {
+      "id": "MARK-001",
+      "type": "marking",
+      "name": "灯底缺角三瓣印记",
+      "source_refs": [
+        "CH001-P004-S01",
+        "CH001-P004-S02"
+      ],
+      "source_facts": [
+        "位于灯底",
+        "三瓣形",
+        "缺了一角",
+        "被陆伯看清后确认灯源"
+      ],
+      "unresolved": [
+        "哪角缺、轮廓、比例、制作方式未写；不得添加文字或宗教/机构含义"
+      ],
+      "retention": "保留灯底、三瓣、缺角三项辨识信息",
+      "actual_visual_asset_requirement": "需要：随铜灯登记清晰细部；不强制独立第四类物件"
+    },
+    {
+      "id": "STATE-001",
+      "type": "body_state",
+      "name": "许舟右脚踝伤肿",
+      "source_refs": [
+        "CH001-P003-S02",
+        "CH001-P003-S03"
+      ],
+      "source_facts": [
+        "右脚回程扭伤",
+        "脚踝肿胀且被宁禾看到"
+      ],
+      "unresolved": [
+        "无血、伤口、包扎、鞋袜脱除事实；实际可视方式需补设计"
+      ],
+      "retention": "保留右脚扭伤和宁禾实际见到踝肿",
+      "actual_visual_asset_requirement": "需要：右踝肿胀可辨状态；无血污或绷带事实"
+    },
+    {
+      "id": "DESIGN-001",
+      "type": "necessary_design_gap",
+      "name": "许舟坐下的承托/姿态",
+      "source_refs": [
+        "CH001-P004-S03"
+      ],
+      "source_facts": [
+        "原文只说扶许舟坐下"
+      ],
+      "unresolved": [
+        "可坐地、坐台阶或凳椅；未决，不把椅凳记成原著现成资产"
+      ],
+      "evidence_type": "necessary_design_completion",
+      "retention": "坐下必须成立；原文无椅凳，候选为缺口而非新道具事实",
+      "actual_visual_asset_requirement": "未决：选坐地无新增物件，若选坐具则新增完整资产"
+    }
+  ],
+  "relationships": [
+    {
+      "id": "REL-001",
+      "characters": [
+        "CHAR-001",
+        "CHAR-003"
+      ],
+      "source_refs": [
+        "CH001-P003-S03",
+        "CH001-P004-S03"
+      ],
+      "before": "宁禾准备质问许舟",
+      "trigger": "见伤肿",
+      "after": "克制质问并先扶坐",
+      "limits": "既往关系和原拟质问的具体内容未明。"
+    },
+    {
+      "id": "REL-002",
+      "characters": [
+        "CHAR-001",
+        "CHAR-002"
+      ],
+      "source_refs": [
+        "CH001-P002-S02",
+        "CH001-P004-S03"
+      ],
+      "before": "陆伯阻拦宁禾并拒开仓",
+      "trigger": "许舟展示印记，陆伯确认灯源",
+      "after": "宁禾推回钥匙、请求带路；门终打开",
+      "limits": "信任程度、阶层/隶属关系未明，不把礼让解读成绝对服从。"
+    },
+    {
+      "id": "REL-003",
+      "characters": [
+        "CHAR-002",
+        "CHAR-003"
+      ],
+      "source_refs": [
+        "CH001-P004-S01",
+        "CH001-P004-S02"
+      ],
+      "before": "陆伯与许舟既往关系未写",
+      "trigger": "许舟翻灯，陆伯看清",
+      "after": "展示证据促成陆伯认源取钥匙",
+      "limits": "不能增写道歉、赦免或认识已久。"
+    }
+  ],
+  "knowledge": [
+    {
+      "holder": "narrator/audience",
+      "source_refs": [
+        "CH001-P003-S02"
+      ],
+      "facts": [
+        "许舟并非逃走",
+        "右脚在回程扭伤",
+        "外衣裹箱是为了保箱"
+      ],
+      "limits": "角色是否听见叙述不成立。"
+    },
+    {
+      "holder": "CHAR-001",
+      "source_refs": [
+        "CH001-P003-S03"
+      ],
+      "facts": [
+        "亲见许舟脚踝肿胀"
+      ],
+      "limits": "她是否看到包箱或知道护箱动机未写；原拟质问内容未知。"
+    },
+    {
+      "holder": "CHAR-002",
+      "source_refs": [
+        "CH001-P002-S02",
+        "CH001-P004-S02"
+      ],
+      "facts": [
+        "先以领药人未归作拒绝理由",
+        "看清印记后承认铜灯来自灾村"
+      ],
+      "limits": "先前是误认、信息滞后还是规则照章执行不明；未明确了解伤情。"
+    },
+    {
+      "holder": "CHAR-003",
+      "source_refs": [
+        "CH001-P003-S02",
+        "CH001-P004-S01"
+      ],
+      "facts": [
+        "自身受伤与护箱经历",
+        "主动翻灯露印"
+      ],
+      "limits": "是否事先知道陆伯会认印属于推断。"
+    }
+  ],
+  "arcs": [
+    {
+      "id": "ARC-001",
+      "character": "CHAR-001",
+      "source_refs": [
+        "CH001-P003-S03",
+        "CH001-P004-S03"
+      ],
+      "nodes": [
+        "EVT-008",
+        "EVT-009",
+        "EVT-014",
+        "EVT-015",
+        "EVT-016"
+      ],
+      "arc": "准备质问→见伤克制→先照料→把钥匙交回并请求协作",
+      "boundary": "为本章局部转变，不夸成全人格救赎。"
+    },
+    {
+      "id": "ARC-002",
+      "character": "CHAR-002",
+      "source_refs": [
+        "CH001-P002-S02",
+        "CH001-P004-S02",
+        "CH001-P004-S04"
+      ],
+      "nodes": [
+        "EVT-003",
+        "EVT-004",
+        "EVT-011",
+        "EVT-012",
+        "EVT-013",
+        "EVT-017"
+      ],
+      "arc": "按未归理由阻拦→读取物证→确认来源并取钥匙→门打开",
+      "boundary": "证据促成态度/行动松动；没有明确道歉及心理告白。"
+    },
+    {
+      "id": "ARC-003",
+      "character": "CHAR-003",
+      "source_refs": [
+        "CH001-P003-S01",
+        "CH001-P003-S02",
+        "CH001-P004-S01",
+        "CH001-P004-S03"
+      ],
+      "nodes": [
+        "EVT-005",
+        "EVT-006",
+        "EVT-007",
+        "EVT-010",
+        "EVT-014"
+      ],
+      "arc": "受伤而仍护药→勉强站稳→以物证推进→得到照料",
+      "boundary": "主要体现已有责任感与处境改变；不虚构性格前后反转。"
+    }
+  ],
+  "subplots": [
+    {
+      "id": "SUB-001",
+      "title": "许舟迟归原因与护药代价",
+      "source_refs": [
+        "CH001-P003-S01",
+        "CH001-P003-S02",
+        "CH001-P003-S03",
+        "CH001-P004-S03"
+      ],
+      "event_ids": [
+        "EVT-005",
+        "EVT-006",
+        "EVT-007",
+        "EVT-008",
+        "EVT-009",
+        "EVT-014"
+      ],
+      "required": true,
+      "mainline_effect": "纠正观众的逃走误解，使宁禾从质问转为照料；也解释受伤站姿。",
+      "uncertainty": "迟归与陆伯所称未归者同指未明。"
+    }
+  ],
+  "setups": [
+    {
+      "id": "SET-001",
+      "setup_events": [
+        "EVT-002"
+      ],
+      "payoff_events": [
+        "EVT-010",
+        "EVT-011",
+        "EVT-013"
+      ],
+      "status": "paid_within_scope",
+      "fact": "铜灯从携来物变为可认来源的物证。"
+    },
+    {
+      "id": "SET-002",
+      "setup_events": [
+        "EVT-003",
+        "EVT-004"
+      ],
+      "payoff_events": [
+        "EVT-012",
+        "EVT-013",
+        "EVT-015",
+        "EVT-016",
+        "EVT-017"
+      ],
+      "status": "paid_within_scope",
+      "fact": "拒开仓的阻力在印记确认与协作请求后转为门开；不表示所有物资已获领。"
+    },
+    {
+      "id": "SET-003",
+      "setup_events": [
+        "EVT-005",
+        "EVT-006"
+      ],
+      "payoff_events": [
+        "EVT-008",
+        "EVT-009",
+        "EVT-014"
+      ],
+      "status": "paid_within_scope",
+      "fact": "身体伤情由支撑站姿走向被看见与获照料。"
+    },
+    {
+      "id": "SET-004",
+      "setup_events": [
+        "EVT-007"
+      ],
+      "payoff_events": [],
+      "status": "characterization_without_explicit_later_payoff",
+      "fact": "外衣裹箱体现护药取舍；未写后续拆衣/验药，不能强设必须回收。"
+    }
+  ],
+  "design_policy": {
+    "facts_separate": true,
+    "source_visual_era": "unspecified",
+    "director_assumptions": [
+      "9:16",
+      "清楚二维古朴漫画"
+    ],
+    "assumptions_are_source_facts": false,
+    "full_visual_assets_registered": false,
+    "reason": "当前仅原著视觉候选，尚未完成改编全量资产及逐视图设定；无实际图片可验收。"
+  },
+  "unresolved_facts": [
+    {
+      "id": "Q-001",
+      "question": "领药的人是否为许舟？",
+      "evidence": "职业/迟归因果相邻，但没有明确同指句。",
+      "impact": "台词可保留原称谓；人物去重须显式记录同指假定，不增造在场角色。"
+    },
+    {
+      "id": "Q-002",
+      "question": "钥匙如何到宁禾可推回的位置？",
+      "evidence": "原文只有陆伯取下→宁禾推回。",
+      "impact": "剧本/分镜需设计连续接触路径并标设计补全，不能省略推回的选择。"
+    },
+    {
+      "id": "Q-003",
+      "question": "谁开门、怎样开门？",
+      "evidence": "末句为无主被动结果。",
+      "impact": "可设计陆伯开门，但必须标补全，不声称原著明确。"
+    },
+    {
+      "id": "Q-004",
+      "question": "许舟坐在哪里？",
+      "evidence": "原文未写椅/凳。",
+      "impact": "需要可拍坐姿/承托，选择后另登记资产。"
+    },
+    {
+      "id": "Q-005",
+      "question": "宁禾知道多少送药过程？",
+      "evidence": "仅写看见脚踝肿胀；未写听到解释或亲见裹箱过程。",
+      "impact": "不能直接让她复述非逃走、保护药箱的完整原因。"
+    },
+    {
+      "id": "Q-006",
+      "question": "药箱/外衣当下在哪；伤肿如何可见？",
+      "evidence": "回溯包箱和当前看伤，未写空间/服装细节。",
+      "impact": "需镜头可见性设计及状态清单，不默补血污绷带。"
+    },
+    {
+      "id": "Q-007",
+      "question": "灾情、开仓物资、村灯印记制度是什么？",
+      "evidence": "只出现灾村与药箱名词；无制度说明。",
+      "impact": "不添加灾害类别、官府关系、印记通行法则或已发放物资结果。"
+    }
+  ],
+  "handoff": {
+    "coverage": "第一章标题及全部3正文段9句完整读取，无缺章；所给全文仅一章。",
+    "input_version": "原著.txt SHA256 9B595FC2F0924883878454F0C42EAE4D36B20397EF2549DFE464AE28C8560715",
+    "output_directory": "work/agents/source-analysis/v1",
+    "outputs": [
+      "原著覆盖与事件台账.md",
+      "source-analysis.json"
+    ],
+    "unresolved_ids": [
+      "Q-001",
+      "Q-002",
+      "Q-003",
+      "Q-004",
+      "Q-005",
+      "Q-006",
+      "Q-007"
+    ],
+    "downstream": "17项独立事实/行为均承重保留，可共镜不可凭50秒删去；回溯信息与角色知情边界分开。asset候选≠完成资产；缺口由下游标设计补全。"
+  }
+}

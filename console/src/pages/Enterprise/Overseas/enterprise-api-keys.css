@@ -1,0 +1,180 @@
+/* Fit the account shell below the campaign banner; only long lists scroll. */
+body.beeftv-site-app:has(.enterprise-api-keys) { overflow: hidden; }
+.beeftv-site-app .enterprise-shell:has(.enterprise-api-keys) {
+  height: calc(100dvh - var(--enterprise-top-offset, 0px));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.beeftv-site-app .enterprise-main:has(.enterprise-api-keys),
+.beeftv-site-app .workspace-page-transition:has(.enterprise-api-keys) { height: 100%; min-height: 0; min-width: 0; }
+.beeftv-site-app .enterprise-api-keys {
+  height: 100%;
+  min-height: 0;
+  padding-bottom: 24px;
+  overflow: hidden;
+  display: flex;
+}
+.enterprise-api-keys :is(.global-console-shell, .global-workspace, .global-workspace-content) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.enterprise-api-keys .global-workspace-header,
+.enterprise-api-keys .global-workspace-content > :not(.global-dashboard-panel),
+.enterprise-api-keys .global-dashboard-panel-head { flex-shrink: 0; }
+.enterprise-api-keys .global-dashboard-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  flex: 0 1 auto;
+}
+.enterprise-api-keys .api-key-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.enterprise-api-keys .api-key-endpoint { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.enterprise-api-keys code { font-family: var(--workspace-font-code, monospace); }
+.enterprise-api-keys .api-key-help { color: var(--global-dim); margin: 8px 0 24px; }
+.enterprise-api-keys .api-key-table-scroll { overflow: auto; min-height: 0; overscroll-behavior: contain; scroll-padding-top: 53px; }
+.enterprise-api-keys .api-key-table { width: 100%; min-width: 920px; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; font-variant-numeric: tabular-nums; }
+.enterprise-api-keys .api-key-table th { position: sticky; top: 0; z-index: 1; color: var(--global-dim); font-weight: 500; background: color-mix(in srgb, var(--global-ink) 4%, var(--global-canvas)); }
+.enterprise-api-keys .api-key-table :is(th, td) { padding: 16px 12px; border-bottom: 1px solid var(--global-line); font-size: 13px; line-height: 20px; }
+.enterprise-api-keys .api-key-table tbody tr:last-child td { border-bottom: 0; }
+.enterprise-api-keys .api-key-name { min-width: 120px; max-width: 240px; overflow-wrap: anywhere; }
+.enterprise-api-keys .api-key-name-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.enterprise-api-keys .api-key-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  color: var(--global-dim);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.enterprise-api-keys .api-key-tag--ip {
+  border-color: color-mix(in srgb, var(--workspace-success) 40%, var(--global-line));
+  color: var(--workspace-success);
+}
+.enterprise-api-keys .api-key-meta {
+  margin-top: 2px;
+  color: var(--global-dim);
+  font-size: 12px;
+  line-height: 18px;
+}
+.enterprise-api-keys .api-key-secret { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.enterprise-api-keys .api-key-secret code { display: block; flex: 1; min-width: 0; }
+.enterprise-api-keys .api-key-secret code.is-masked { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.enterprise-api-keys .api-key-secret code.is-revealed { overflow-wrap: anywhere; word-break: break-all; }
+.enterprise-api-keys .api-key-managed-note { color: var(--global-dim); font-size: 12px; line-height: 18px; white-space: nowrap; flex-shrink: 0; }
+.enterprise-api-keys .api-key-enabled { color: var(--workspace-success); }
+.enterprise-api-keys .api-key-danger { color: var(--workspace-danger); }
+body.beeftv-workspace-active .api-key-form { display: grid; gap: 16px; color: var(--global-ink); font-size: 14px; }
+body.beeftv-workspace-active .api-key-form p { margin: 0; color: var(--global-dim); }
+body.beeftv-workspace-active .api-key-form .api-key-field { display: grid; gap: 8px; }
+body.beeftv-workspace-active .api-key-form :is(label, .api-key-field-label) { font-weight: 500; color: var(--global-ink); }
+body.beeftv-workspace-active .api-key-form .api-key-hint { font-size: 12px; line-height: 18px; color: var(--global-dim); }
+body.beeftv-workspace-active .api-key-form .api-key-subcontrol { display: grid; gap: 6px; }
+body.beeftv-workspace-active .api-key-form .api-key-subcontrol-label { font-size: 13px; line-height: 20px; font-weight: 400; color: var(--global-dim); }
+body.beeftv-workspace-active .api-key-form :is(input, textarea) { width: 100%; padding: 8px 12px; background: var(--global-card); color: var(--global-ink); border: 1px solid var(--global-line); border-radius: 8px; font: inherit; box-sizing: border-box; }
+body.beeftv-workspace-active .api-key-form input { min-height: 40px; }
+body.beeftv-workspace-active .api-key-form textarea { min-height: 76px; resize: vertical; font-family: var(--workspace-font-code, monospace); font-size: 13px; line-height: 20px; }
+body.beeftv-workspace-active .api-key-form .api-key-quota-input-wrap { position: relative; display: flex; align-items: center; }
+body.beeftv-workspace-active .api-key-form .api-key-currency-prefix { position: absolute; left: 12px; color: var(--global-dim); pointer-events: none; font-variant-numeric: tabular-nums; }
+body.beeftv-workspace-active .api-key-form .api-key-quota-input-wrap input { padding-left: 28px; font-variant-numeric: tabular-nums; }
+body.beeftv-workspace-active .api-key-form :is(.api-key-segmented, .api-key-pill-group) { display: flex; flex-wrap: wrap; gap: 8px; }
+body.beeftv-workspace-active .api-key-form :is(.api-key-segmented, .api-key-pill-group) button {
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--global-card);
+  color: var(--global-ink);
+  border: 1px solid var(--global-line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+body.beeftv-workspace-active .api-key-form .api-key-segmented button { flex: 1 1 140px; }
+body.beeftv-workspace-active .api-key-form :is(.api-key-segmented, .api-key-pill-group) button.is-selected {
+  background: var(--global-ink);
+  border-color: var(--global-ink);
+  color: var(--global-canvas);
+  font-weight: 500;
+}
+body.beeftv-workspace-active .api-key-form .api-key-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 4px; }
+@media (max-width: 767px) { .enterprise-api-keys .global-workspace-header { align-items: center; flex-wrap: wrap; } .enterprise-api-keys .api-key-help code { overflow-wrap: anywhere; } }
+
+@media (max-width: 767px) {
+  .beeftv-site-app .enterprise-shell:has(.enterprise-api-keys) { grid-template-rows: auto minmax(0, 1fr); }
+}
+
+/* Modal portals share the same spacing and controls as the workspace. */
+body.beeftv-workspace-active .api-key-dialog .semi-modal-content { padding: 24px; }
+body.beeftv-workspace-active .api-key-dialog .semi-modal-header { padding: 0; margin: 0 0 24px; }
+body.beeftv-workspace-active .api-key-dialog .semi-modal-body { padding: 0; }
+body.beeftv-workspace-active .api-key-dialog .global-button {
+  min-height: 40px;
+  min-width: 80px;
+  padding: 8px 16px;
+  border-radius: var(--workspace-radius-control, 8px);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  box-shadow: none;
+}
+body.beeftv-workspace-active .api-key-dialog .global-button.danger {
+  background: #b42318;
+  border-color: #b42318;
+  color: #ffffff;
+}
+body.beeftv-workspace-active .api-key-dialog .global-button.danger:hover:not(:disabled) {
+  background: #912018;
+  border-color: #912018;
+}
+html.dark body.beeftv-workspace-active .api-key-dialog .global-button.danger {
+  background: #ffb4ab;
+  border-color: #ffb4ab;
+  color: #2b0b08;
+}
+html.dark body.beeftv-workspace-active .api-key-dialog .global-button.danger:hover:not(:disabled) {
+  background: #ffd2cc;
+  border-color: #ffd2cc;
+}
+body.beeftv-workspace-active .api-key-dialog .api-key-form { line-height: 22px; }
+body.beeftv-workspace-active .api-key-dialog .api-key-form input { min-height: 44px; }
+@media (max-width: 767px) {
+  body.beeftv-workspace-active .api-key-dialog .semi-modal-content { padding: 24px 20px; }
+  body.beeftv-workspace-active .api-key-dialog .global-button { min-height: 44px; }
+}
+
+.enterprise-api-keys .api-key-col-name { width: 17%; }
+.enterprise-api-keys .api-key-col-date { width: 14%; }
+.enterprise-api-keys .api-key-col-secret { width: 31%; }
+.enterprise-api-keys .api-key-col-cost { width: 10%; }
+.enterprise-api-keys .api-key-col-status { width: 10%; }
+.enterprise-api-keys .api-key-col-actions { width: 18%; }
+.enterprise-api-keys .api-key-row-actions { flex-wrap: nowrap; gap: 8px; }
+.enterprise-api-keys .api-key-row-actions .global-row-action { white-space: nowrap; flex-shrink: 0; }
+.enterprise-api-keys .api-key-secret .global-row-action { flex-shrink: 0; }
+body.beeftv-workspace-active .api-key-dialog .api-key-form [role='alert'] { color: var(--workspace-danger); }
+@media (max-width: 767px) {
+  .beeftv-site-app .enterprise-api-keys { padding-top: 24px; }
+}
+@media (max-height: 650px) {
+  .beeftv-site-app .enterprise-api-keys { padding-top: 16px; padding-bottom: 16px; }
+  .beeftv-workspace .enterprise-api-keys .global-workspace-content { padding-top: 16px; }
+  .enterprise-api-keys .global-workspace-header { gap: 12px; }
+  .enterprise-api-keys .api-key-help { margin-bottom: 16px; }
+}
+
+@media (max-height: 480px) {
+  .beeftv-site-app .enterprise-api-keys { padding-block: 12px; }
+  .beeftv-workspace .enterprise-api-keys .global-workspace-content { padding-top: 12px; }
+  .enterprise-api-keys .api-key-help { margin-bottom: 8px; }
+  .enterprise-api-keys .global-dashboard-panel-head { padding-block: 8px; }
+  .enterprise-api-keys .api-key-table th { padding-block: 8px; }
+  .enterprise-api-keys .api-key-table-scroll { scroll-padding-top: 37px; }
+}

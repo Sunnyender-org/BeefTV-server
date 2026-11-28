@@ -1,0 +1,156 @@
+/* BeefTV invitation page: the account workspace tokens remain the source of truth. */
+.beeftv-workspace .invitation-page--enterprise {
+  --invite-space: var(--workspace-space-panel);
+  container-type: inline-size;
+}
+.beeftv-workspace .invitation-page--enterprise .global-console-shell { max-width: none; }
+.beeftv-workspace .invitation-page--enterprise .global-workspace-title h1 {
+  font-size: var(--workspace-text-page);
+  line-height: var(--workspace-leading-page);
+  font-weight: var(--workspace-weight-heading);
+  letter-spacing: normal;
+}
+.beeftv-workspace .invitation-page--enterprise .global-workspace-content {
+  padding-top: var(--workspace-page-content-gap, 32px);
+  gap: 24px;
+}
+.invitation-page--enterprise :is(.invitation-offer, .invitation-reward-summary article, .invitation-activity) {
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-panel);
+  background: var(--global-card);
+  box-shadow: none;
+  min-width: 0;
+}
+.invitation-offer-rules { padding: var(--invite-space); }
+.invitation-offer-reward { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; }
+.invitation-offer-reward h2 { margin: 0; }
+.invitation-offer-reward > strong {
+  font-size: var(--workspace-text-page);
+  line-height: var(--workspace-leading-page);
+  font-weight: var(--workspace-weight-heading);
+  font-variant-numeric: tabular-nums;
+}
+.invitation-offer-reward > span { color: var(--global-soft); }
+.invitation-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  list-style: none;
+  margin: 24px 0 0;
+  padding: 0;
+}
+.invitation-steps li { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.invitation-steps li > span { color: var(--global-soft); font-variant-numeric: tabular-nums; }
+.beeftv-workspace .invitation-steps h3 {
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  margin: 0 0 6px;
+}
+.invitation-steps p { color: var(--global-soft); margin: 0; text-wrap: pretty; }
+.invitation-steps b { color: var(--global-ink); font-weight: 500; white-space: nowrap; }
+.invitation-page--enterprise .invitation-share-body {
+  padding: var(--invite-space);
+  border-top: 1px solid var(--global-line);
+  gap: 12px;
+}
+.beeftv-workspace .invitation-page--enterprise .invitation-share-body h2 {
+  font-size: var(--workspace-text-section);
+  line-height: var(--workspace-leading-section);
+  letter-spacing: normal;
+  margin: 0;
+}
+.invitation-page--enterprise .invitation-link-field {
+  padding: 0;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  flex-wrap: nowrap;
+}
+.beeftv-workspace .invitation-page--enterprise .invitation-link-field input {
+  flex: 1 1 0;
+  min-height: var(--workspace-control-height);
+  padding: 8px 12px;
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-control);
+  background: var(--global-paper);
+  font-family: var(--workspace-font-code);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+}
+.beeftv-workspace .invitation-page--enterprise .invitation-link-field .global-button {
+  width: auto;
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  border-radius: var(--workspace-radius-control);
+  padding: 8px 16px;
+}
+.invitation-page--enterprise .invitation-code { gap: 8px; font-size: var(--workspace-text-body); }
+.invitation-page--enterprise .invitation-copy-code { width: 40px; height: 40px; }
+.invitation-page--enterprise .invitation-code code { letter-spacing: normal; overflow-wrap: anywhere; }
+.invitation-reward-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.invitation-reward-summary article {
+  padding: var(--invite-space);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.beeftv-workspace .invitation-reward-summary h2 {
+  margin: 0;
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  font-weight: 500;
+}
+.invitation-reward-summary strong {
+  font-size: var(--workspace-text-page);
+  line-height: var(--workspace-leading-page);
+  font-weight: var(--workspace-weight-heading);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.invitation-reward-summary p {
+  margin: 0;
+  color: var(--global-soft);
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  text-wrap: pretty;
+}
+.invitation-page--enterprise .invitation-activity { padding: var(--invite-space); }
+.beeftv-workspace .invitation-page--enterprise .invitation-activity h2 { letter-spacing: normal; margin: 0 0 16px; }
+.invitation-page--enterprise .invitation-tabs { gap: 0 24px; }
+.invitation-page--enterprise .invitation-tabs button {
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  min-height: var(--workspace-control-height);
+}
+.invitation-page--enterprise .invitation-tabs button.active { color: var(--global-accent); border-color: var(--global-accent); }
+.invitation-page--enterprise .invitation-tab-count { font-size: 12px; background: transparent; padding: 0; min-width: auto; }
+.invitation-page--enterprise .invitation-list-row { min-height: 72px; gap: 16px; padding: 16px 0; }
+.invitation-page--enterprise .invitation-row-icon { display: none; }
+.invitation-page--enterprise .invitation-row-title { font-size: 13px; line-height: 20px; font-weight: 500; }
+.invitation-page--enterprise :is(.invitation-row-copy, .invitation-row-meta) { font-size: 12px; line-height: 18px; }
+.invitation-page--enterprise .invitation-row-id { display: block; }
+.invitation-page--enterprise .invitation-status-badge { font-size: 12px; line-height: 18px; white-space: normal; text-wrap: pretty; }
+.invitation-page--enterprise .invitation-empty { min-height: 144px; }
+.invitation-page--enterprise :is(button, a, input):focus-visible { outline-color: var(--global-accent); }
+@container (max-width: 600px) {
+  .invitation-reward-summary { grid-template-columns: 1fr; gap: 16px; }
+  .invitation-page--enterprise .invitation-steps { grid-template-columns: 1fr; gap: 20px; }
+  .invitation-page--enterprise .invitation-offer-reward { gap: 4px 8px; }
+  .invitation-page--enterprise .invitation-link-field { flex-wrap: wrap; }
+  .beeftv-workspace .invitation-page--enterprise .invitation-link-field input { flex-basis: 100%; }
+  .beeftv-workspace .invitation-page--enterprise .invitation-link-field .global-button { width: 100%; }
+  .invitation-page--enterprise .invitation-list-row { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .invitation-page--enterprise .invitation-row-meta { white-space: normal; }
+  .invitation-page--enterprise .invitation-tabs { gap: 0 16px; }
+}
+@media (max-width: 767px) {
+  .beeftv-workspace .invitation-page--enterprise { --invite-space: 16px; }
+  .invitation-page--enterprise :is(.global-button, .invitation-copy-code, .invitation-tabs button) { min-height: 44px; }
+}
