@@ -147,7 +147,7 @@ func GetStatus(c *gin.Context) {
 		data["footer_html"] = ""
 		beeftvOrigin := strings.TrimRight(site.AppOrigin, "/")
 		if beeftvOrigin == "" {
-			beeftvOrigin = "https://beeftv.app"
+			beeftvOrigin = constant.BeefTVCNOrigin
 		}
 		data["top_up_link"] = beeftvOrigin + "/console/topup"
 		data["docs_link"] = beeftvOrigin + "/help"

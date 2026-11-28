@@ -337,7 +337,7 @@ export function canToggleApiKeyStatus(item, nowSeconds = Math.floor(Date.now() /
 export function resolveApiKeyEndpoints(siteContext) {
   const rawApiBase = typeof siteContext?.api_base === 'string' ? siteContext.api_base.trim().replace(/\/+$/, '') : '';
   const rawOrigin = typeof siteContext?.public_origin === 'string' ? siteContext.public_origin.trim().replace(/\/+$/, '') : '';
-  const apiBase = rawApiBase || (rawOrigin ? `${rawOrigin}/v1` : 'https://beeftv.app/v1');
+  const apiBase = rawApiBase || (rawOrigin ? `${rawOrigin}/v1` : 'https://beeftv.cn/v1');
   const originUrl = rawOrigin || apiBase.replace(/\/v1$/, '');
   return { apiBase, originUrl };
 }

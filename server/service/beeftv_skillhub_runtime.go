@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -53,7 +54,7 @@ func SetSkillHubForTest(h *SkillHub) func() {
 func SkillHubWebURL() string {
 	web := strings.TrimRight(strings.TrimSpace(os.Getenv("BEEFTV_SKILLHUB_WEB_URL")), "/")
 	if web == "" {
-		return "https://beeftv.app"
+		return constant.BeefTVCNOrigin
 	}
 	return web
 }

@@ -108,6 +108,10 @@ func TestBuildPasswordResetLink(t *testing.T) {
 	if global != "https://global.beefapi.com/user/reset?email=user@example.com&token=reset-token" {
 		t.Fatalf("global link = %q", global)
 	}
+	beeftv := BuildPasswordResetLink(ResolveSiteContext("beeftv.cn"), "https://beefapi.com", email, token)
+	if beeftv != "https://beeftv.cn/user/reset?email=user@example.com&token=reset-token" {
+		t.Fatalf("beeftv link = %q", beeftv)
+	}
 }
 
 func TestBuildPasswordResetMail(t *testing.T) {

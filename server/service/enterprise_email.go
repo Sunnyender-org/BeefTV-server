@@ -25,7 +25,7 @@ func accountEmailMarket(userID int) string {
 // Enterprise wallet account mail now uses BeefTV, including legacy signups.
 func renderAccountEmail(title, body, ctaText string, markets ...string) string {
 	if emailBrandName(markets...) == "BeefTV" {
-		return renderBeefTVEmail(title, body, ctaText, constant.BeefTVOrigin+"/console")
+		return renderBeefTVEmail(title, body, ctaText, constant.BeefTVCNOrigin+"/console")
 	}
 	return renderEmail(title, body, ctaText, consoleURL)
 }

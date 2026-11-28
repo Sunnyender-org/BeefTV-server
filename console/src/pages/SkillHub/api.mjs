@@ -2,7 +2,7 @@ import { beefTVSiteOrigin } from "../../helpers/site-brand.js";
 
 export const PREFIX = "/api/beeftv/skillhub/v1";
 export const PUBLISHING_SKILL_URL =
-  "https://beeftv.app/publishing/beeftv-skill-publish/SKILL.md";
+  "https://beeftv.cn/publishing/beeftv-skill-publish/SKILL.md";
 
 export function publishingSkillURL(hostname) {
   return `${beefTVSiteOrigin(hostname)}/publishing/beeftv-skill-publish/SKILL.md`;

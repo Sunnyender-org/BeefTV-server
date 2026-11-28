@@ -19,8 +19,8 @@ func TestActivityRewardUsesWalletBrandAndConfiguredRecipient(t *testing.T) {
 	old, oldTV := sendTransactionalEmail, sendBeefTVTransactionalEmail
 	t.Cleanup(func() { sendTransactionalEmail, sendBeefTVTransactionalEmail = old, oldTV })
 	for _, tc := range []struct{ market, signup, body, sender, link string }{
-		{SiteMarketEnterprise, SiteMarketDomestic, "你已获得 ¥10.00 体验额度，可用于创作。", "BeefTV", "https://beeftv.app/console"},
-		{SiteMarketEnterprise, SiteMarketEnterprise, "你已获得 ¥10.00 体验额度，可用于创作。", "BeefTV", "https://beeftv.app/console"},
+		{SiteMarketEnterprise, SiteMarketDomestic, "你已获得 ¥10.00 体验额度，可用于创作。", "BeefTV", "https://beeftv.cn/console"},
+		{SiteMarketEnterprise, SiteMarketEnterprise, "你已获得 ¥10.00 体验额度，可用于创作。", "BeefTV", "https://beeftv.cn/console"},
 		{SiteMarketDomestic, SiteMarketEnterprise, "你已获得体验额度。", "BeefAPI", "https://beefapi.com"},
 		{SiteMarketGlobal, SiteMarketEnterprise, "You received $10.00 in trial credit.", "BeefAPI", "https://global.beefapi.com/console"},
 	} {

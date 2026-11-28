@@ -60,7 +60,7 @@ func BuildPasswordResetLink(site SiteContext, serverAddress, email, token string
 		origin = globalPublicOrigin(site)
 	}
 	if site.Market == SiteMarketEnterprise {
-		origin = constant.BeefTVOrigin
+		origin = constant.BeefTVCNOrigin
 	}
 	return fmt.Sprintf("%s/user/reset?email=%s&token=%s", origin, email, token)
 }

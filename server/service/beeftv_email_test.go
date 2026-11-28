@@ -15,7 +15,7 @@ func TestBeefTVEmailBrandAndLinks(t *testing.T) {
 			t.Fatalf("unexpected email brand: %s", subject)
 		}
 		for _, link := range regexp.MustCompile(`(?:href|src)="([^"]+)"`).FindAllStringSubmatch(body, -1) {
-			if !strings.HasPrefix(link[1], "https://beeftv.app/") && link[1] != "https://beeftv.app" {
+			if !strings.HasPrefix(link[1], "https://beeftv.cn/") && link[1] != "https://beeftv.cn" {
 				t.Fatalf("off-brand email destination: %s", link[1])
 			}
 		}
@@ -26,7 +26,7 @@ func TestBeefTVEmailBrandAndLinks(t *testing.T) {
 	check(buildBeefTVWelcomeEmail("<script>@example.invalid"))
 	check(buildBeefTVTopUpEmail("<script>@example.invalid", "10", "10", "<script>", "20"))
 	check(beefTVAuthMail("验证邮箱", "验证你的账号", "123456", 10))
-	check(beefTVResetMail("https://beeftv.app/user/reset?token=test&email=x", 10))
+	check(beefTVResetMail("https://beeftv.cn/user/reset?token=test&email=x", 10))
 	check(renderBeefTVEmailNotify(dto.Notify{Type: dto.NotifyTypeQuotaExceed, Values: []interface{}{"unused", "¥1"}}))
 }
 

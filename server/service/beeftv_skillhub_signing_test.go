@@ -46,10 +46,10 @@ func TestSkillHubDedicatedReleaseSignature(t *testing.T) {
 
 func TestSkillHubStarterSourceURLFollowsWebURL(t *testing.T) {
 	t.Setenv("BEEFTV_SKILLHUB_WEB_URL", "")
-	require.Equal(t, "https://beeftv.app", officialSkillHubReleases()[0].SourceURL)
+	require.Equal(t, "https://beeftv.cn", officialSkillHubReleases()[0].SourceURL)
 
-	t.Setenv("BEEFTV_SKILLHUB_WEB_URL", "https://beeftv.cn/")
+	t.Setenv("BEEFTV_SKILLHUB_WEB_URL", "https://beeftv.app/")
 	releases := officialSkillHubReleases()
-	require.Equal(t, "https://beeftv.cn", releases[0].SourceURL)
+	require.Equal(t, "https://beeftv.app", releases[0].SourceURL)
 	require.Equal(t, "builtin://beeftv/skills/novel-to-manju-agent", releases[3].SourceURL)
 }

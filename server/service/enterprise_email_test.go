@@ -37,7 +37,7 @@ func assertMigratedEnterpriseEmail(t *testing.T, subject, content string) {
 					require.Equal(t, "notify@beeftv.app", u.Opaque)
 				} else {
 					require.Equal(t, "https", u.Scheme)
-					require.Contains(t, []string{"beeftv.app"}, u.Hostname())
+					require.Contains(t, []string{"beeftv.cn"}, u.Hostname())
 				}
 			}
 		}
@@ -147,6 +147,7 @@ func TestEnterpriseReceiptUsesOrderWalletDespiteDifferentSignupSite(t *testing.T
 	select {
 	case m := <-mailbox:
 		require.Contains(t, m.body, topupURL)
+		require.NotContains(t, m.body, "https://beeftv.cn/console/topup")
 		require.NotContains(t, m.body, "https://beeftv.app/console/topup")
 	case <-time.After(3 * time.Second):
 		t.Fatal("domestic receipt not dispatched")
@@ -167,6 +168,7 @@ func TestEnterpriseAccountMailRoutingSurvivesGroupChange(t *testing.T) {
 	assertMigratedEnterpriseEmail(t, subject, content)
 	_, domestic := buildUserEmailNotify(u.Id, data, SiteMarketDomestic)
 	require.Contains(t, domestic, logoURL)
+	require.NotContains(t, domestic, "https://beeftv.cn/console")
 	require.NotContains(t, domestic, "https://beeftv.app/console")
 	_, global := buildUserEmailNotify(u.Id, data, SiteMarketGlobal)
 	require.Contains(t, global, globalTopupURL)

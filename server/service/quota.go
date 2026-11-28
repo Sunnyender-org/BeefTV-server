@@ -517,7 +517,7 @@ func formatEmailWalletQuota(market string, quota int) string {
 func quotaNotifyTopUpLink(userID int, walletMarket string, siteBrand string) string {
 	if walletMarket == model.WalletMarketEnterprise {
 		if siteBrand == "beeftv" || (siteBrand == "" && accountEmailAudience(userID) == "beeftv") {
-			return "https://beeftv.app/console/topup"
+			return constant.BeefTVCNOrigin + "/console/topup"
 		}
 		return strings.TrimRight(SiteContextForMarket(walletMarket).AppOrigin, "/") + "/console/topup"
 	}

@@ -662,7 +662,7 @@ func TestAsyncSubscriptionTaskSettlementAndEnterpriseCNYBranding(t *testing.T) {
 	case msg := <-mailCh:
 		require.Equal(t, "BeefTV", msg.brand)
 		require.Contains(t, msg.content, "¥18.00")
-		require.Contains(t, msg.content, "https://beeftv.app/console/topup")
+		require.Contains(t, msg.content, "https://beeftv.cn/console/topup")
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected enterprise subscription crossing to use BeefTV template and ¥")
 	}

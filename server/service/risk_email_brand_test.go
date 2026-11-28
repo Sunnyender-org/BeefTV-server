@@ -69,8 +69,8 @@ func TestRiskEmailEventAudienceOverridesSharedSignup(t *testing.T) {
 		mail := nextRiskMail(t, messages)
 		require.Equal(t, "BeefTV", mail.sender)
 		require.Contains(t, mail.subject, "BeefTV")
-		require.Contains(t, mail.content, "https://beeftv.app/console")
-		require.Contains(t, mail.content, "https://beeftv.app/help")
+		require.Contains(t, mail.content, "https://beeftv.cn/console")
+		require.Contains(t, mail.content, "https://beeftv.cn/help")
 		require.NotContains(t, mail.content, "BeefAPI")
 		require.NotContains(t, mail.content, "beefapi.com")
 	}
@@ -82,6 +82,7 @@ func TestRiskEmailEventAudienceOverridesSharedSignup(t *testing.T) {
 		mail := nextRiskMail(t, messages)
 		require.Equal(t, "BeefAPI", mail.sender)
 		require.NotContains(t, mail.content, "beeftv.app")
+		require.NotContains(t, mail.content, "beeftv.cn")
 	}
 	sends[4](SiteMarketEnterprise)
 	legacyMail := nextRiskMail(t, messages)
@@ -123,7 +124,7 @@ func TestRiskDisableAndDelayedRestoreKeepTriggerBrand(t *testing.T) {
 	mail := nextRiskMail(t, messages)
 	require.Equal(t, "BeefTV", mail.sender)
 	require.Contains(t, mail.subject, "BeefTV")
-	require.Contains(t, mail.content, "beeftv.app/console")
+	require.Contains(t, mail.content, "beeftv.cn/console")
 	var restored model.RiskEvent
 	require.NoError(t, model.DB.Where("user_id = ? AND signal = ?", userID, model.RiskSignalManualTempRestoreUser).First(&restored).Error)
 	require.Equal(t, "beeftv", riskEventEmailAudience(&restored))
