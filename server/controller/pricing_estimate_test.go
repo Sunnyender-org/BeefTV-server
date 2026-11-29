@@ -348,7 +348,7 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		require.Nil(t, resp.Items[5].Amount)
 		require.True(t, resp.Items[5].Variable)
 		require.Equal(t, "按量结算", resp.Items[5].Label)
-		require.Equal(t, "含参考视频，按实际视频 Token 结算（720p ¥28/百万 Token）", resp.Items[5].Basis)
+		require.Equal(t, "含参考视频，生成与参考视频合并按实际视频 Token 结算（720p ¥28/百万 Token）；参考视频较短时按最低时长保底，总价不低于无参考视频", resp.Items[5].Basis)
 
 		// 6 & 7: wan3.0-video without & with ref video
 		require.NotNil(t, resp.Items[6].Amount)

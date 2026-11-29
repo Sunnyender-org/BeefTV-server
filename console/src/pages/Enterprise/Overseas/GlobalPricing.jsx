@@ -375,6 +375,8 @@ const priceText = (value) => {
 };
 const isDemoNote = (note) => note === '虚拟演示价格';
 const TOKEN_UNIT = '百万 Token';
+const VIDEO_TOKEN_REFERENCE_NOTE =
+  '含参考视频时，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频。';
 const UNIT_LABELS = {
   request: '次', image: '张', song: '首', second: '秒', minute: '分钟',
   token: TOKEN_UNIT, tokens: TOKEN_UNIT, million_tokens: TOKEN_UNIT,
@@ -452,7 +454,7 @@ export function videoPriceItems(row) {
           value: inputSecond ?? undefined,
           unit: '秒',
           title: inputSecond != null
-            ? `按 16:9 24fps 折算（${priceText(rate.input_cny)} / ${TOKEN_UNIT}），实际按视频 Token 结算`
+            ? `按 16:9 24fps 折算（${priceText(rate.input_cny)} / ${TOKEN_UNIT}）。${VIDEO_TOKEN_REFERENCE_NOTE}`
             : undefined,
         });
       }
@@ -469,16 +471,22 @@ export function videoPriceItems(row) {
 }
 
 function VideoTable({ rows }) {
-  return <PriceTable label='视频模型价格' columns={['模型', '分辨率', '计费项目', '单价', '单位']} specs>
-    {rows.map(row => {
-      const items = videoPriceItems(row);
-      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /></th>}
-        <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
-      </tr>)}</tbody>;
-    })}
-  </PriceTable>;
+  const hasTokenVideoRef = rows.some(row =>
+    (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
+  );
+  return <>
+    <PriceTable label='视频模型价格' columns={['模型', '分辨率', '计费项目', '单价', '单位']} specs>
+      {rows.map(row => {
+        const items = videoPriceItems(row);
+        return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+          {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /></th>}
+          <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td>
+          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
+        </tr>)}</tbody>;
+      })}
+    </PriceTable>
+    {hasTokenVideoRef && <p className='workspace-pricing-section-note'>{VIDEO_TOKEN_REFERENCE_NOTE}</p>}
+  </>;
 }
 
 function MediaProcessingTable({ entries }) {

@@ -381,6 +381,7 @@ describe('GlobalPricing', () => {
     expect(html).toContain('workspace-pricing-page beeftv-workspace');
     expect(html).not.toContain('免费');
     expect(html).not.toContain('参考视频输入');
+    expect(html).not.toContain('workspace-pricing-section-note');
     const h3Slice = html.slice(
       html.indexOf('minimax-h3'),
       html.indexOf('kling-video-v3'),
@@ -464,7 +465,13 @@ describe('GlobalPricing', () => {
       ['4k', '有参考视频', '¥3.11', '秒'],
     ]);
     expect(videoTable.textContent).not.toContain('百万 Token');
-    expect(videoTable.querySelector('.workspace-pricing-money').getAttribute('title')).toContain('¥11.5 / 百万 Token');
+    const moneyCells = [...videoTable.querySelectorAll('.workspace-pricing-money')];
+    expect(moneyCells[0].getAttribute('title')).toContain('¥11.5 / 百万 Token');
+    expect(moneyCells[1].getAttribute('title')).toContain('¥8 / 百万 Token');
+    expect(moneyCells[1].getAttribute('title')).toContain('参考视频较短时按最低时长保底');
+    const sectionNote = dom.window.document.querySelector('.workspace-pricing-section-note');
+    expect(sectionNote?.textContent).toContain('生成与参考视频合并按实际视频 Token 结算');
+    expect(sectionNote?.textContent).toContain('总价不低于无参考视频');
 
     // Fractional token rates (>2 decimals, e.g. 46.123456) are formatted to at most two decimals in the hover tooltip too
     const fractionalDom = new JSDOM(

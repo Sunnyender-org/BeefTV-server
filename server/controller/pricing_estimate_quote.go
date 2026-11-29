@@ -328,9 +328,9 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 	tokens := pricingTokenRate(table, resolution)
 	if target.ReferenceVideos > 0 {
 		if tokens != nil {
-			return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按实际视频 Token 结算（%s %s/百万 Token）", resolution, pricingYuan(tokens.Input)))
+			return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，生成与参考视频合并按实际视频 Token 结算（%s %s/百万 Token）；参考视频较短时按最低时长保底，总价不低于无参考视频", resolution, pricingYuan(tokens.Input)))
 		}
-		return pricingVariableUnknown("按量结算", "含参考视频，按实际视频 Token 结算")
+		return pricingVariableUnknown("按量结算", "含参考视频，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频")
 	}
 	if rate := pricingSecondRate(table, resolution); rate != nil {
 		basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate.Output), pricingNumber(seconds)), count) + "，按 Token 折算"

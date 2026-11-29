@@ -18,6 +18,12 @@
   font-size: 12px;
   line-height: 18px;
 }
+.beeftv-workspace .workspace-pricing-section-note {
+  margin: 10px 0 0;
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
 .beeftv-workspace .workspace-pricing-scroll {
   max-width: 100%;
   overflow-x: auto;

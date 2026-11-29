@@ -52,6 +52,17 @@ type enterpriseInvoiceBilling struct {
 	ReservationCNY *float64 `json:"reservation_cny,omitempty"`
 }
 
+const videoTokenReferencePricingNote = "含参考视频时，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频。"
+
+func hasVideoTokenInputRate(rates []ratio_setting.VideoTokenRate) bool {
+	for _, rate := range rates {
+		if rate.InputCNY > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 	rows := make([]enterpriseModelPrice, 0, len(catalog))
 	ptr := func(v float64) *float64 { return &v }
@@ -123,6 +134,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					for _, resolution := range video.Resolutions {
 						rate := video.Pricing.Rates[resolution]
 						row.VideoTokenRates = append(row.VideoTokenRates, ratio_setting.VideoTokenRate{Resolution: resolution, OutputCNY: rate.Output, InputCNY: rate.Input})
+					}
+					if hasVideoTokenInputRate(row.VideoTokenRates) {
+						row.Note = videoTokenReferencePricingNote
 					}
 				} else {
 					row.Mode = "per_request"
@@ -202,6 +216,9 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 					OutputCNY:  rate.Output,
 					InputCNY:   rate.Input,
 				})
+			}
+			if includeEnterpriseNotes && hasVideoTokenInputRate(row.VideoTokenRates) {
+				row.Note = videoTokenReferencePricingNote
 			}
 		} else {
 			row.Mode = "per_request"
@@ -323,6 +340,9 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 		return enterpriseModelPrice{}, false
 	}
 
+	if includeEnterpriseNotes && row.Mode == "video_tokens" && hasVideoTokenInputRate(row.VideoTokenRates) {
+		row.Note = videoTokenReferencePricingNote
+	}
 	if includeEnterpriseNotes && p.LongContextTier != nil {
 		row.Note = "基础价格；长上下文按分档计费"
 	}

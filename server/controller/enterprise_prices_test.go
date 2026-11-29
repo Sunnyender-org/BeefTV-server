@@ -30,6 +30,7 @@ func TestEnterprisePricesProjectTokenAndVideoUnits(t *testing.T) {
 	require.Equal(t, .2, rows[1].VideoInputPerSecond["1080p"])
 	require.Equal(t, "video_tokens", rows[2].Mode)
 	require.Nil(t, rows[2].PerRequest)
+	require.Equal(t, videoTokenReferencePricingNote, rows[2].Note)
 }
 
 func TestEnterprisePricesAttachOfficialDiscountAndSeedanceSeconds(t *testing.T) {
@@ -104,4 +105,44 @@ func TestEnterpriseWan3PricesAreSecondsAtSavedDiscount(t *testing.T) {
 	require.InDelta(t, 0.610326, rows[0].PerSecond["720p"], 1e-9)
 	require.InDelta(t, 1.220652, rows[0].PerSecond["1080p"], 1e-9)
 	require.Equal(t, "video", rows[0].DisplayKind)
+}
+
+func TestEnterpriseVideoTokenPricingNoteRequiresReferenceRate(t *testing.T) {
+	oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+	})
+	fast := ratio_setting.VideoTemplate("seedance")
+	fast.ID, fast.Label = "seedance-2.0-fast", "Seedance 2.0 Fast"
+	fast.Resolutions = []string{"480p", "720p"}
+	fast.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
+		"480p": {Output: 11.1, Input: 6.6},
+		"720p": {Output: 11.1, Input: 6.6},
+	}}
+	noRef := fast
+	noRef.ID, noRef.Label = "seedance-no-ref", "Seedance No Ref"
+	noRef.Resolutions = []string{"720p"}
+	noRef.Videos = ratio_setting.VideoReferenceLimits{}
+	noRef.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
+		"720p": {Output: 11.1, Input: 0},
+	}}
+	catalogJSON, err := json.Marshal(map[string]ratio_setting.VideoModelSpec{
+		fast.ID:  fast,
+		noRef.ID: noRef,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogJSON)))
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"seedance-2.0-fast":{"video_pricing":{"mode":"tokens","rates":{"480p":{"output":11.1,"reference_video":6.6},"720p":{"output":11.1,"reference_video":6.6}}}},
+		"seedance-no-ref":{"video_pricing":{"mode":"tokens","rates":{"720p":{"output":11.1,"reference_video":0}}}}
+	}`))
+	rows := enterprisePriceRows([]model.Pricing{
+		{ModelName: "seedance-2.0-fast"},
+		{ModelName: "seedance-no-ref"},
+	})
+	require.Len(t, rows, 2)
+	require.Equal(t, videoTokenReferencePricingNote, rows[0].Note)
+	require.Empty(t, rows[1].Note)
 }
