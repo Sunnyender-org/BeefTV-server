@@ -36,6 +36,7 @@ type enterpriseModelPrice struct {
 	CacheRead           *float64                           `json:"cache_read_cny,omitempty"`
 	CacheWrite          *float64                           `json:"cache_write_cny,omitempty"`
 	PerRequest          *float64                           `json:"per_request_cny,omitempty"`
+	Unit                string                             `json:"unit,omitempty"`
 	PerSecond           map[string]float64                 `json:"per_second_cny,omitempty"`
 	VideoInputPerSecond map[string]float64                 `json:"video_input_per_second_cny,omitempty"`
 	OfficialPriceRatios map[string]float64                 `json:"official_price_ratios,omitempty"`
@@ -197,6 +198,47 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 		}
 		if row, ok := buildGroupPriceRow(p, group, officialPrices, true); ok {
 			rows = append(rows, row)
+		}
+	}
+	return appendEnterpriseWebToolPriceRows(rows)
+}
+
+func appendEnterpriseWebToolPriceRows(rows []enterpriseModelPrice) []enterpriseModelPrice {
+	seen := make(map[string]struct{}, len(rows))
+	for i := range rows {
+		name := strings.ToLower(strings.TrimSpace(rows[i].ModelName))
+		seen[name] = struct{}{}
+		if name == service.WebSearchModelName || name == service.WebFetchModelName {
+			rows[i].DisplayKind = "web_tools"
+			if rows[i].Unit == "" {
+				rows[i].Unit = "request"
+			}
+		}
+	}
+	if service.WebToolsSearchConfigured() {
+		if _, exists := seen[service.WebSearchModelName]; !exists {
+			price := service.WebToolsSearchPriceCNY()
+			rows = append(rows, enterpriseModelPrice{
+				ModelName:   service.WebSearchModelName,
+				Mode:        "per_request",
+				PerRequest:  &price,
+				Unit:        "request",
+				DisplayKind: "web_tools",
+				Note:        "支持中英文实时网页检索与摘要提取；请求失败或无结果不计费。",
+			})
+		}
+	}
+	if service.WebToolsFetchConfigured() {
+		if _, exists := seen[service.WebFetchModelName]; !exists {
+			price := service.WebToolsFetchPriceCNY()
+			rows = append(rows, enterpriseModelPrice{
+				ModelName:   service.WebFetchModelName,
+				Mode:        "per_request",
+				PerRequest:  &price,
+				Unit:        "request",
+				DisplayKind: "web_tools",
+				Note:        "提取公开网页与文档为干净 Markdown 正文；读取失败不计费。",
+			})
 		}
 	}
 	return rows
@@ -370,13 +412,16 @@ func mpsUpscalePerSecondCNY(modelID string) map[string]float64 {
 }
 
 func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == service.WebSearchModelName || lower == service.WebFetchModelName {
+		return "web_tools"
+	}
 	if row.InvoiceBilling != nil {
 		return "upscale"
 	}
 	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
 		return "video"
 	}
-	lower := strings.ToLower(name)
 	if strings.Contains(lower, "music") || strings.Contains(lower, "speech") || strings.Contains(lower, "asr") || strings.Contains(lower, "-tts") || strings.HasPrefix(lower, "seed-audio-") {
 		return "audio"
 	}

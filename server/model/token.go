@@ -677,6 +677,99 @@ func DecreaseTokenQuota(id int, key string, quota int) error {
 	return nil
 }
 
+// ReserveWebToolQuota atomically debits wallet + token quota in a single SQL
+// transaction. For finite-quota tokens it folds any unflushed negative batch
+// delta into the required DB remainder so BATCH_UPDATE_ENABLED=true cannot
+// overspend a capped API key.
+func ReserveWebToolQuota(userID, tokenID int, tokenKey, market string, quota int) error {
+	if quota < 0 {
+		return errors.New("quota 不能为负数！")
+	}
+	if quota == 0 {
+		return nil
+	}
+	now := common.GetTimestamp()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := DecreaseUserQuotaStrictForMarketWithDB(tx, userID, market, quota); err != nil {
+			return err
+		}
+		if tokenID <= 0 {
+			return nil
+		}
+		requiredRemain := quota
+		if common.BatchUpdateEnabled {
+			if pendingDelta, _, _ := pendingTokenQuotaSnapshot(tokenID); pendingDelta < 0 {
+				requiredRemain += -pendingDelta
+			}
+		}
+		result := tx.Model(&Token{}).
+			Where(
+				"id = ? AND user_id = ? AND status = ? AND (expired_time <= ? OR expired_time > ?) AND (unlimited_quota = ? OR remain_quota >= ?)",
+				tokenID, userID, common.TokenStatusEnabled, 0, now, true, requiredRemain,
+			).
+			Updates(map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota - ?", quota),
+				"used_quota":    gorm.Expr("used_quota + ?", quota),
+				"accessed_time": now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrTokenQuotaInsufficient
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if tokenID > 0 && common.RedisEnabled {
+		if cacheErr := cacheDecrTokenQuota(tokenKey, int64(quota)); cacheErr != nil {
+			common.SysLog("failed to decrease token quota cache, invalidating key: " + cacheErr.Error())
+			invalidateTokenCacheAfterCommit(tokenKey)
+		}
+	}
+	return nil
+}
+
+// RefundWebToolQuota atomically refunds wallet + token quota in a single SQL
+// transaction (bypassing batch buffering on tokens so immediate retries never
+// see stale SQL balances and restarts never drop refunds).
+func RefundWebToolQuota(userID, tokenID int, tokenKey, market string, quota int) error {
+	if quota < 0 {
+		return errors.New("quota 不能为负数！")
+	}
+	if quota == 0 {
+		return nil
+	}
+	now := common.GetTimestamp()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := IncreaseUserQuotaForMarketWithDB(tx, userID, market, quota); err != nil {
+			return err
+		}
+		if tokenID <= 0 {
+			return nil
+		}
+		return tx.Model(&Token{}).
+			Where("id = ? AND user_id = ?", tokenID, userID).
+			Updates(map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota + ?", quota),
+				"used_quota":    gorm.Expr("used_quota - ?", quota),
+				"accessed_time": now,
+			}).Error
+	})
+	if err != nil {
+		return err
+	}
+	if tokenID > 0 && common.RedisEnabled {
+		if cacheErr := cacheIncrTokenQuota(tokenKey, int64(quota)); cacheErr != nil {
+			common.SysLog("failed to increase token quota cache, invalidating key: " + cacheErr.Error())
+			invalidateTokenCacheAfterCommit(tokenKey)
+		}
+	}
+	return nil
+}
+
 func decreaseTokenQuota(id int, quota int) (err error) {
 	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]interface{}{

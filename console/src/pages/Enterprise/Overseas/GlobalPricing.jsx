@@ -25,6 +25,7 @@ export const GLOBAL_PRICING_COPY = {
     audio: { title: '音频模型' },
     video: { title: '视频模型' },
     mediaProcessing: { title: '媒体处理' },
+    webTools: { title: '联网搜索' },
   },
   columns: {
     model: '模型',
@@ -216,8 +217,35 @@ export function mediaProcessingSpec(row) {
   return null;
 }
 
+const WEB_TOOL_FEATURES = {
+  'beeftv-web-search': {
+    order: 1,
+    featureName: '联网搜索',
+    project: '实时网页搜索与摘要',
+  },
+  'beeftv-web-fetch': {
+    order: 2,
+    featureName: '网页读取',
+    project: '公开网页正文提取',
+  },
+};
+
+export function webToolSpec(row) {
+  const key = String(row?.model_name || '').trim().toLowerCase();
+  if (WEB_TOOL_FEATURES[key]) return WEB_TOOL_FEATURES[key];
+  if (row?.display_kind === 'web_tools') {
+    return {
+      order: 99,
+      featureName: row?.feature_name || '联网搜索',
+      project: row?.feature_project || '按次调用',
+    };
+  }
+  return null;
+}
+
 export function pricingKind(row) {
   if (mediaProcessingSpec(row)) return 'mediaProcessing';
+  if (webToolSpec(row)) return 'webTools';
   if (
     row?.display_kind === 'video' ||
     row?.display_kind === 'image' ||
@@ -337,6 +365,25 @@ export function buildMediaProcessingEntries(rows = []) {
   });
 }
 
+export function buildWebToolEntries(rows = []) {
+  return rows
+    .filter((row) => pricingKind(row) === 'webTools')
+    .map((row) => ({ row, spec: webToolSpec(row) }))
+    .sort(
+      (a, b) =>
+        a.spec.order - b.spec.order ||
+        String(a.row.model_name).localeCompare(String(b.row.model_name)),
+    )
+    .map(({ row, spec }) => ({
+      key: row.model_name,
+      featureName: spec.featureName,
+      project: spec.project,
+      value: row.per_request_cny,
+      unit: unitLabel(row.unit, '次'),
+      row,
+    }));
+}
+
 export function splitPricingRows(rows = []) {
   rows = visibleSeedanceModels(rows);
   const byName = (a, b) =>
@@ -359,6 +406,7 @@ export function splitPricingRows(rows = []) {
     audio: rows.filter((row) => pricingKind(row) === 'audio').sort(byName),
     video: rows.filter((row) => pricingKind(row) === 'video').sort(byVideoOrder),
     mediaProcessing: buildMediaProcessingEntries(rows),
+    webTools: buildWebToolEntries(rows),
   };
 }
 
@@ -496,6 +544,18 @@ function MediaProcessingTable({ entries }) {
       <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} /></td><td>{item.unit}</td>
       {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
     </tr>)}</tbody>)}
+  </PriceTable>;
+}
+
+function WebToolsTable({ entries }) {
+  return <PriceTable label='联网搜索价格' columns={['功能', '计费项目', '单价', '单位']}>
+    <tbody>{entries.map(entry => <tr key={entry.key}>
+      <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
+      <td>{entry.project}</td>
+      <td><Price value={entry.value} /></td>
+      <td>{entry.unit}</td>
+      <td className='workspace-pricing-comparison-cell'><OfficialComparison row={entry.row} /></td>
+    </tr>)}</tbody>
   </PriceTable>;
 }
 
@@ -645,7 +705,7 @@ function TextTable({ groups }) {
 
 export function GlobalPricingView({ loading, error, rows = [], onRetry }) {
   const sections = useMemo(() => splitPricingRows(rows), [rows]);
-  const kinds = ['video', 'image', 'audio', 'text', 'mediaProcessing'];
+  const kinds = ['video', 'image', 'audio', 'text', 'mediaProcessing', 'webTools'];
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
   const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
   return (
@@ -667,6 +727,8 @@ export function GlobalPricingView({ loading, error, rows = [], onRetry }) {
                   <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
                   {kind === 'video' ? <VideoTable rows={sections.video} /> : kind === 'mediaProcessing' ? (
                     <MediaProcessingTable entries={sections.mediaProcessing} />
+                  ) : kind === 'webTools' ? (
+                    <WebToolsTable entries={sections.webTools} />
                   ) : kind === 'text' ? (
                     <TextTable groups={sections.text} />
                   ) : <ItemTable rows={sections[kind]} kind={kind} />}

@@ -198,6 +198,13 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.TokenAuth())
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	{
+		// Standalone managed web search & fetch tools (/v1/tools/search, /v1/tools/fetch).
+		// Mounted outside Distribute() because tool payloads do not carry a model field.
+		toolsRouter := relayV1Router.Group("/tools")
+		toolsRouter.POST("/search", controller.ToolWebSearch)
+		toolsRouter.POST("/fetch", controller.ToolWebFetch)
+	}
+	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
 		wsRouter.Use(middleware.Distribute())

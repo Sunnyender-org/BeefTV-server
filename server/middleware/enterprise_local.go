@@ -162,7 +162,7 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 		return write
 	case "/v1/media-upscale/capabilities", "/v1/video-subtitle-erase/capabilities", "/v1/video-smart-erase/capabilities":
 		return read
-	case "/v1/media-upscale/estimate", "/v1/media-upscale/tasks", "/v1/video-subtitle-erase/estimate", "/v1/video-subtitle-erase/tasks", "/v1/video-smart-erase/estimate", "/v1/video-smart-erase/tasks", "/v1/pricing/estimate":
+	case "/v1/media-upscale/estimate", "/v1/media-upscale/tasks", "/v1/video-subtitle-erase/estimate", "/v1/video-subtitle-erase/tasks", "/v1/video-smart-erase/estimate", "/v1/video-smart-erase/tasks", "/v1/pricing/estimate", "/v1/tools/search", "/v1/tools/fetch":
 		return write
 	}
 	if strings.HasPrefix(path, "/v1/media/tasks/") && len(path) > len("/v1/media/tasks/") {

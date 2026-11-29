@@ -667,4 +667,58 @@ describe('GlobalPricing', () => {
       '官方 8 折',
     ]);
   });
+
+  test('renders web search and web fetch in a dedicated 联网搜索 section with per-request CNY rates', () => {
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'deepseek-v4.1-flash',
+              display_kind: 'text',
+              input_cny: 1,
+              output_cny: 4,
+            },
+            {
+              model_name: 'beeftv-web-fetch',
+              display_kind: 'web_tools',
+              mode: 'per_request',
+              unit: 'request',
+              per_request_cny: 0.05,
+            },
+            {
+              model_name: 'beeftv-web-search',
+              display_kind: 'web_tools',
+              mode: 'per_request',
+              unit: 'request',
+              per_request_cny: 0.2,
+            },
+          ]}
+        />,
+      ),
+    );
+    const headings = [...dom.window.document.querySelectorAll('.workspace-pricing-heading')].map(el => el.textContent);
+    expect(headings).toEqual(['文本模型', '联网搜索']);
+
+    const webTable = dom.window.document.querySelector('[aria-label="联网搜索价格"]');
+    expect(webTable).toBeTruthy();
+    expect([...webTable.querySelectorAll('thead th')].map(th => th.textContent)).toEqual([
+      '功能',
+      '计费项目',
+      '单价',
+      '单位',
+      '相对官方价格',
+    ]);
+    expect([...webTable.querySelectorAll('tbody th strong')].map(el => el.textContent)).toEqual([
+      '联网搜索',
+      '网页读取',
+    ]);
+    const rows = [...webTable.querySelectorAll('tbody tr')].map(tr => tr.textContent);
+    expect(rows[0]).toContain('联网搜索实时网页搜索与摘要¥0.2次—');
+    expect(rows[1]).toContain('网页读取公开网页正文提取¥0.05次—');
+    expect(webTable.innerHTML).not.toContain('beeftv-web-search');
+    expect(webTable.innerHTML).not.toContain('beeftv-web-fetch');
+  });
 });
