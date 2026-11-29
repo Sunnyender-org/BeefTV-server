@@ -616,6 +616,13 @@ func normalizeVolcengineResponsesTools(tools json.RawMessage) (json.RawMessage, 
 	return encoded, nil
 }
 
+func (a *Adaptor) RequiresImageRequestConversion(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	return dto.SeedreamFamily(info.UpstreamModelName) != "" || dto.SeedreamFamily(info.OriginModelName) != ""
+}
+
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	if dto.SeedreamFamily(info.UpstreamModelName) != "" && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) {
 		body, err := io.ReadAll(requestBody)

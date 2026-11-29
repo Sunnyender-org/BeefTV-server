@@ -32,6 +32,14 @@ func TestManagedMediaEnvelopePreservesBusinessFieldsForOpaqueModel(t *testing.T)
 	require.False(t, *image.LayerDecompositionOptions.TextRecognition)
 	require.NotNil(t, image.SafetyIdentifier)
 	require.Equal(t, "user_hash_01", *image.SafetyIdentifier)
+
+	_, extendedNorm, extendedPath, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"gpt-img-26-ext","media_type":"image","model":"gpt-image-2.6","operation":"generate","input":{"prompt":"logo"},"options":{"complexity":"high","frame_count":16,"frame_duration_ms":100,"svg":{"style":"flat"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/images/generations", extendedPath)
+	require.Equal(t, "high", gjson.GetBytes(extendedNorm, "complexity").String())
+	require.Equal(t, int64(16), gjson.GetBytes(extendedNorm, "frame_count").Int())
+	require.Equal(t, int64(100), gjson.GetBytes(extendedNorm, "frame_duration_ms").Int())
+	require.Equal(t, "flat", gjson.GetBytes(extendedNorm, "svg.style").String())
 }
 func TestManagedMediaEnvelopeRejectsTransportAndUnsupportedFields(t *testing.T) {
 	for _, option := range []string{"response_format", "model", "image", "mask", "references", "task_ref", "transport", "media_protocol", "unknown_future_option"} {

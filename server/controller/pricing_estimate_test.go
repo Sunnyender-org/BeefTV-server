@@ -583,4 +583,14 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.Nil(t, infReserved.Reserve)
 		require.Equal(t, "参数超出范围，暂无价格", infReserved.Basis)
 	})
+
+	t.Run("tencent OG image 1088px short side stays in 1K tier", func(t *testing.T) {
+		tbl := &pricingImageTable{DefaultSize: "1K"}
+		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.6", "1088x1088", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, " gpt-image-2.6 ", "1088x1088", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.5", "1536x1088", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, "tencent-og-image2.6-flare", "1088x1088", false))
+		require.Equal(t, "2K", pricingImageTier(tbl, "gpt-image-2.6", "1104x1104", false))
+		require.Equal(t, "2K", pricingImageTier(tbl, "other-image-model", "1088x1088", false))
+	})
 }

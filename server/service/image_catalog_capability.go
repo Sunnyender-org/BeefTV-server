@@ -101,6 +101,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Quality.Default = "standard"
 		c.MaxOutputs = 15
 		if modern {
+			c.MaxOutputs = 1
 			c.References.MaxImages = 10
 			c.Size.Values = []string{"1K", "1.5K", "2K"}
 		} else if family == "lite" {

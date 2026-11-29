@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -509,13 +510,22 @@ func TestOpenaiHandlerWithUsageRedirectModeSharesOneDeadlineAcrossMultipleURLs(t
 	setStableServerAddress(t)
 	keyring, err := service.NewDeliveryKeyringForTest(bytes.Repeat([]byte{0x52}, 32), nil)
 	require.NoError(t, err)
-	deadlines := make([]time.Time, 0, 2)
+	var (
+		mu        sync.Mutex
+		deadlines []time.Time
+		allHaveDL = true
+	)
 	delivery := service.NewImageDeliveryForTest(service.ImageDeliveryTestConfig{
 		Mode: service.ImageDeliveryModeR2Redirect, Store: service.NewInMemoryObjectStore(), Keyring: keyring, DeliveryBaseURL: "https://images.example.invalid",
 		DownloadURL: func(ctx context.Context, _ string, _ int64) ([]byte, string, error) {
 			deadline, ok := ctx.Deadline()
-			require.True(t, ok)
-			deadlines = append(deadlines, deadline)
+			mu.Lock()
+			if !ok {
+				allHaveDL = false
+			} else {
+				deadlines = append(deadlines, deadline)
+			}
+			mu.Unlock()
 			return nil, "", errors.New("fixture download outage")
 		},
 	})
@@ -531,6 +541,7 @@ func TestOpenaiHandlerWithUsageRedirectModeSharesOneDeadlineAcrossMultipleURLs(t
 	require.Nil(t, apiErr)
 	require.NotNil(t, usage)
 	require.JSONEq(t, payload, recorder.Body.String())
+	require.True(t, allHaveDL)
 	require.Len(t, deadlines, 2)
 	require.Equal(t, deadlines[0], deadlines[1])
 }

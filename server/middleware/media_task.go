@@ -175,5 +175,5 @@ func MediaTaskRelayInput() gin.HandlerFunc {
 func mediaTaskIngressError(c *gin.Context, status int, code, message string) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("x-should-retry", "false")
-	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "category": "input", "message": message}})
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "category": service.MediaErrorCategory(status), "message": message}})
 }

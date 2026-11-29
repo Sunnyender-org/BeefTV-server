@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,13 +56,22 @@ func TestSeedreamCOSDeliveryPreservesLayersUsageAndFailedOriginalURL(t *testing.
 	info.PriceData.ImagePricing = &types.ImagePricing{Model: "dola-seedream-5-0-pro-260628", Quality: "layers", OutputCount: 17,
 		OutputPrice: .045, OutputTierPrices: map[string]float64{"1K": .0225, "2K": .045}}
 	body := `{"created":123,"data":[{"url":"https://provider.example/base","size":"2048x2048","z_index":0,"bounding_box":[0,0,1,1],"name":"base","description":"retained","unknown":{"x":true}},{"url":"https://provider.example/layer","size":"1000x500","z_index":1,"name":"layer"}],"usage":{"generated_images":2,"output_tokens":20000,"total_tokens":20000},"unknown_top":"kept"}`
-	var calls []string
+	var (
+		mu        sync.Mutex
+		calls     []string
+		deadlines []time.Time
+		allHaveDL = true
+	)
 	seedreamStabilizeURL = func(ctx context.Context, raw string) (string, bool, error) {
 		deadline, ok := ctx.Deadline()
-		require.True(t, ok)
-		parentDeadline, _ := c.Request.Context().Deadline()
-		require.Equal(t, parentDeadline, deadline, "CF transfer keeps the parent deadline without a 15-second cap")
+		mu.Lock()
+		if !ok {
+			allHaveDL = false
+		} else {
+			deadlines = append(deadlines, deadline)
+		}
 		calls = append(calls, raw)
+		mu.Unlock()
 		if strings.HasSuffix(raw, "/layer") {
 			return "", true, errors.New("validator unavailable")
 		}
@@ -69,9 +79,14 @@ func TestSeedreamCOSDeliveryPreservesLayersUsageAndFailedOriginalURL(t *testing.
 	}
 	usage, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
 	require.Nil(t, failure)
+	require.True(t, allHaveDL)
+	parentDeadline, _ := c.Request.Context().Deadline()
+	for _, deadline := range deadlines {
+		require.Equal(t, parentDeadline, deadline, "CF transfer keeps the parent deadline without a 15-second cap")
+	}
 	require.Equal(t, 20000, usage.TotalTokens)
 	require.InDelta(t, .0675, info.PriceData.ModelPrice*info.PriceData.OtherRatios["n"], 1e-12)
-	require.Equal(t, []string{"https://provider.example/base", "https://provider.example/layer"}, calls)
+	require.ElementsMatch(t, []string{"https://provider.example/base", "https://provider.example/layer"}, calls)
 	expected := strings.Replace(body, "https://provider.example/base", "https://api.example/v1/images/proxy?t=signed%2Btoken%2F", 1)
 	require.JSONEq(t, expected, w.Body.String())
 	require.Equal(t, "signed+token/", c.GetString(service.SyncImageAuditResultContextKey))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -632,4 +633,57 @@ func stableTestPNG(t *testing.T) []byte {
 	var body bytes.Buffer
 	require.NoError(t, png.Encode(&body, img))
 	return body.Bytes()
+}
+
+func TestStabilizeOpenAIImageURLsBoundedConcurrencyAndDedup(t *testing.T) {
+	urls := make([]string, 0, 20)
+	for i := 0; i < 16; i++ {
+		urls = append(urls, fmt.Sprintf("https://upstream.example.invalid/layer-%02d.png", i))
+	}
+	// Duplicate URL, non-HTTPS URL, and empty entry should all be handled safely.
+	urls = append(urls, "https://upstream.example.invalid/layer-00.png", "http://insecure.example.invalid/skip.png", "")
+
+	var inFlight atomic.Int32
+	var maxSeen atomic.Int32
+	var calls atomic.Int32
+
+	results := StabilizeOpenAIImageURLs(context.Background(), urls, func(ctx context.Context, rawURL string) (string, bool, error) {
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		calls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		if strings.HasSuffix(rawURL, "layer-05.png") {
+			return "", true, errors.New("temporary transfer error")
+		}
+		return "tok-" + rawURL[strings.LastIndex(rawURL, "/")+1:], true, nil
+	})
+
+	require.Len(t, results, len(urls))
+	require.EqualValues(t, 16, calls.Load(), "duplicate URL should be stabilized only once")
+	require.Greater(t, int(maxSeen.Load()), 1, "batch should run transfers concurrently")
+	require.LessOrEqual(t, int(maxSeen.Load()), maxConcurrentImageURLTransfers, "concurrency must stay bounded")
+	require.Equal(t, "tok-layer-00.png", results[0].Token)
+	require.Equal(t, "tok-layer-00.png", results[16].Token, "duplicate entry should receive same token")
+	require.Error(t, results[5].Err)
+	require.Empty(t, results[5].Token)
+	require.False(t, results[17].Handled, "non-HTTPS URL must be skipped")
+	require.False(t, results[18].Handled, "empty URL must be skipped")
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var canceledCalls atomic.Int32
+	canceledResults := StabilizeOpenAIImageURLs(canceledCtx, urls[:4], func(ctx context.Context, rawURL string) (string, bool, error) {
+		canceledCalls.Add(1)
+		return "should-not-run", true, nil
+	})
+	require.Zero(t, canceledCalls.Load())
+	for _, res := range canceledResults {
+		require.ErrorIs(t, res.Err, context.Canceled)
+	}
 }

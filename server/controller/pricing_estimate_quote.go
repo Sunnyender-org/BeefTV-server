@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -254,7 +256,7 @@ func summarizePricingEstimates(items []PricingEstimateItem) PricingEstimateSumma
 func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
 	if image := table.Image; image != nil {
 		seedream := image.Output["standard"] != nil
-		tier := pricingImageTier(image, target.Size, seedream)
+		tier := pricingImageTier(image, target.Model, target.Size, seedream)
 		freeRefs := 0
 		if image.FreeReferenceImages != nil {
 			freeRefs = *image.FreeReferenceImages
@@ -373,7 +375,7 @@ func pricingImageQuality(image *pricingImageTable, quality string) string {
 	return quality
 }
 
-func pricingImageTier(image *pricingImageTable, size string, seedream bool) string {
+func pricingImageTier(image *pricingImageTable, modelName, size string, seedream bool) string {
 	size = strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(size, "×", "x")))
 	if size == "" || size == "AUTO" {
 		size = strings.ToUpper(image.DefaultSize)
@@ -396,9 +398,12 @@ func pricingImageTier(image *pricingImageTable, size string, seedream bool) stri
 		}
 		return ""
 	}
+	trimmedModel := strings.TrimSpace(modelName)
 	switch {
 	case size == "1K" || size == "2K" || size == "4K":
 		return size
+	case pixels && (dto.TencentImageFamily(trimmedModel) != "" || constant.TencentImageFallbackModel(trimmedModel) != ""):
+		return dto.TencentImagePixelTier(width, height)
 	case pixels && min(width, height) <= 1024:
 		return "1K"
 	case pixels && min(width, height) <= 2048:

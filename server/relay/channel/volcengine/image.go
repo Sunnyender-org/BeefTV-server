@@ -211,10 +211,23 @@ func seedreamImageResponse(c *gin.Context, resp *http.Response, info *relaycommo
 		return nil, seedreamResponseError(err.Error())
 	}
 	if !service.DirectImageMedia(c) && service.COSImageTransferEnabled() {
-		ctx, cancel := service.StableOpenAIImageContext(seedreamImageContext(c))
-		defer cancel()
-		for index, item := range response.Data {
-			if stable := stableSeedreamImageURL(c, service.WithImageTransferRequest(ctx, info.RequestId), item.URL); stable != item.URL {
+		base, baseErr := url.Parse(strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"))
+		if baseErr == nil && service.ValidImagePublicBaseSchemeAndHost(base) {
+			ctx, cancel := service.StableOpenAIImageContext(seedreamImageContext(c))
+			defer cancel()
+			urls := make([]string, len(response.Data))
+			for index, item := range response.Data {
+				urls[index] = item.URL
+			}
+			results := service.StabilizeOpenAIImageURLs(service.WithImageTransferRequest(ctx, info.RequestId), urls, seedreamStabilizeURL)
+			for index, res := range results {
+				if res.Err != nil || !res.Handled || res.Token == "" {
+					continue
+				}
+				if c.GetString(service.SyncImageAuditResultContextKey) == "" {
+					c.Set(service.SyncImageAuditResultContextKey, res.Token)
+				}
+				stable := base.String() + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
 				if rewritten, err := sjson.SetBytes(body, fmt.Sprintf("data.%d.url", index), stable); err == nil {
 					body = rewritten
 				}

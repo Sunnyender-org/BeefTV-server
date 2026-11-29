@@ -194,3 +194,18 @@ func TestManagedMediaWebhookValidationStrippingAndStaging(t *testing.T) {
 	hijack := post(`{"task_ref":"wh-ok-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"cat"},"webhook":{"url":"https://evil.example.com/cb","secret":"whsec_0123456789abcdef"}}`)
 	require.Equal(t, 409, hijack.Code)
 }
+
+func TestManagedMediaEnvelopeUnavailableVideoUsesUpstreamCategory(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "false")
+	r := gin.New()
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(`{"media_type":"video","model":"veo3","operation":"text_to_video","input":{"prompt":"waves"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.Equal(t, "media_type_unavailable", gjson.Get(rec.Body.String(), "error.code").String())
+	require.Equal(t, "upstream", gjson.Get(rec.Body.String(), "error.category").String())
+}

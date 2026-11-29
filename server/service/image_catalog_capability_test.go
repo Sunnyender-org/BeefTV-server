@@ -49,6 +49,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.NoError(t, err)
 	require.Len(t, caps, 6)
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, caps["dola-seedream-5-5-261028"].Size.Values)
+	require.Equal(t, 1, caps["dola-seedream-5-5-261028"].MaxOutputs)
 	require.Equal(t, 10, caps["dola-seedream-5-5-261028"].References.MaxImages)
 	require.True(t, caps["dola-seedream-5-5-261028"].TransparentBackground.Supported)
 	require.False(t, caps["dola-seedream-5-5-261028"].SequentialGeneration.Supported)

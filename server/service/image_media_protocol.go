@@ -139,21 +139,28 @@ func NormalizeDirectImageResponse(ctx context.Context, requestID string, body []
 	if err := ValidateDirectImageResponse(body); err != nil {
 		return nil, err
 	}
-	for i, item := range gjson.GetBytes(body, "data").Array() {
-		source := item.Get("url")
-		if COSImageTransferEnabled() {
-			token, handled, err := StabilizeOpenAIImageURL(WithImageTransferRequest(ctx, requestID), source.String())
-			if err == nil && handled && token != "" {
-				base, e := url.Parse(strings.TrimRight(system_setting.ServerAddress, "/"))
-				if e == nil && ValidImagePublicBaseSchemeAndHost(base) {
-					stable := base.String() + "/v1/images/proxy?t=" + url.QueryEscape(token)
-					var rewriteErr error
-					body, rewriteErr = sjson.SetBytes(body, fmt.Sprintf("data.%d.url", i), stable)
-					if rewriteErr != nil {
-						return nil, errors.New("cannot normalize image URL")
-					}
-				}
-			}
+	if !COSImageTransferEnabled() {
+		return body, nil
+	}
+	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"))
+	if err != nil || !ValidImagePublicBaseSchemeAndHost(base) {
+		return body, nil
+	}
+	items := gjson.GetBytes(body, "data").Array()
+	urls := make([]string, len(items))
+	for i, item := range items {
+		urls[i] = item.Get("url").String()
+	}
+	results := StabilizeOpenAIImageURLs(WithImageTransferRequest(ctx, requestID), urls, nil)
+	for i, res := range results {
+		if res.Err != nil || !res.Handled || res.Token == "" {
+			continue
+		}
+		stable := base.String() + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
+		var rewriteErr error
+		body, rewriteErr = sjson.SetBytes(body, fmt.Sprintf("data.%d.url", i), stable)
+		if rewriteErr != nil {
+			return nil, errors.New("cannot normalize image URL")
 		}
 	}
 	return body, nil

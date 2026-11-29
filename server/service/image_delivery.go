@@ -23,8 +23,9 @@ const (
 	MaxStableOpenAIImageBytes int64 = 15 * 1024 * 1024
 	maxStableOpenAIImageWait        = 15 * time.Second
 
-	defaultShadowWorkers = 2
-	defaultShadowQueue   = 8
+	defaultShadowWorkers           = 2
+	defaultShadowQueue             = 8
+	maxConcurrentImageURLTransfers = 8
 )
 
 type ImageDelivery struct {
@@ -347,6 +348,91 @@ func StabilizeOpenAIImageURL(ctx context.Context, rawURL string) (token string, 
 	}
 	logDelivery("stabilize_url", deliveryNamespaceOpenAIImage, int64(len(body)), digestPrefixHex(digestPrefix(sum)), "ready")
 	return token, true, nil
+}
+
+type StabilizedImageURLResult struct {
+	Token   string
+	Handled bool
+	Err     error
+}
+
+// StabilizeOpenAIImageURLs stabilizes a batch of HTTPS image URLs with bounded
+// concurrency and per-batch URL deduplication, returning results aligned to the
+// input slice. Callers keep JSON rewriting and gin.Context mutations on the
+// request goroutine.
+func StabilizeOpenAIImageURLs(ctx context.Context, rawURLs []string, stabilize func(context.Context, string) (string, bool, error)) []StabilizedImageURLResult {
+	if len(rawURLs) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if stabilize == nil {
+		stabilize = StabilizeOpenAIImageURL
+	}
+	results := make([]StabilizedImageURLResult, len(rawURLs))
+	indexToUnique := make([]int, len(rawURLs))
+	uniqueByURL := make(map[string]int, len(rawURLs))
+	uniqueURLs := make([]string, 0, len(rawURLs))
+	for i, raw := range rawURLs {
+		trimmed := strings.TrimSpace(raw)
+		if !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+			indexToUnique[i] = -1
+			continue
+		}
+		if uIdx, ok := uniqueByURL[trimmed]; ok {
+			indexToUnique[i] = uIdx
+			continue
+		}
+		uIdx := len(uniqueURLs)
+		uniqueByURL[trimmed] = uIdx
+		uniqueURLs = append(uniqueURLs, trimmed)
+		indexToUnique[i] = uIdx
+	}
+	if len(uniqueURLs) == 0 {
+		return results
+	}
+	uniqueResults := make([]StabilizedImageURLResult, len(uniqueURLs))
+	if len(uniqueURLs) == 1 {
+		if err := ctx.Err(); err != nil {
+			uniqueResults[0] = StabilizedImageURLResult{Handled: true, Err: err}
+		} else {
+			token, handled, err := stabilize(ctx, uniqueURLs[0])
+			uniqueResults[0] = StabilizedImageURLResult{Token: token, Handled: handled, Err: err}
+		}
+	} else {
+		limit := maxConcurrentImageURLTransfers
+		if len(uniqueURLs) < limit {
+			limit = len(uniqueURLs)
+		}
+		jobs := make(chan int, len(uniqueURLs))
+		for uIdx := range uniqueURLs {
+			jobs <- uIdx
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < limit; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for uIdx := range jobs {
+					if err := ctx.Err(); err != nil {
+						uniqueResults[uIdx] = StabilizedImageURLResult{Handled: true, Err: err}
+						continue
+					}
+					token, handled, err := stabilize(ctx, uniqueURLs[uIdx])
+					uniqueResults[uIdx] = StabilizedImageURLResult{Token: token, Handled: handled, Err: err}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	for i, uIdx := range indexToUnique {
+		if uIdx >= 0 {
+			results[i] = uniqueResults[uIdx]
+		}
+	}
+	return results
 }
 
 // FetchStableOpenAIImageURL downloads and validates a complete image without

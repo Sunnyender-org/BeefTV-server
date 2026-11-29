@@ -774,6 +774,25 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 			}
 			stabilizeCtx, cancelStabilize := service.StableOpenAIImageContext(service.WithImageTransferRequest(c.Request.Context(), info.RequestId))
 			defer cancelStabilize()
+			var (
+				isRedirect           bool
+				redirectPublicBase   string
+				redirectPublicBaseOK bool
+				stabilizedBatch      []service.StabilizedImageURLResult
+			)
+			if !stableRequired {
+				isRedirect = service.IsImageRedirectMode(service.ImageDeliveryMode())
+				if isRedirect {
+					redirectPublicBase, redirectPublicBaseOK = stableImagePublicBase(system_setting.ServerAddress)
+					if redirectPublicBaseOK {
+						batchURLs := make([]string, len(imageResp.Data))
+						for i, item := range imageResp.Data {
+							batchURLs[i] = item.Url
+						}
+						stabilizedBatch = service.StabilizeOpenAIImageURLs(stabilizeCtx, batchURLs, nil)
+					}
+				}
+			}
 			for index, data := range imageResp.Data {
 				imageURL := strings.TrimSpace(data.Url)
 				encoded := strings.TrimSpace(data.B64Json)
@@ -827,31 +846,24 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 					// In redirect mode, own and verify the bytes before returning a
 					// stable BeefAPI capability URL. Ordinary clients preserve their
 					// provider URL on failure.
-					publicBase := ""
-					if service.IsImageRedirectMode(service.ImageDeliveryMode()) {
-						var publicBaseOK bool
-						publicBase, publicBaseOK = stableImagePublicBase(system_setting.ServerAddress)
-						if !publicBaseOK {
+					if isRedirect {
+						if !redirectPublicBaseOK {
 							continue
 						}
-					}
-					token, handled, stabilizeErr := service.StabilizeOpenAIImageURL(stabilizeCtx, imageURL)
-					if handled && stabilizeErr == nil && token != "" {
-						stableURL := publicBase + "/v1/images/proxy?t=" + url.QueryEscape(token)
-						if rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.url", index), stableURL); rewriteErr == nil {
-							responseBody = rewritten
-							if c.GetString(service.SyncImageAuditResultContextKey) == "" {
-								c.Set(service.SyncImageAuditResultContextKey, token)
+						res := stabilizedBatch[index]
+						if res.Handled && res.Err == nil && res.Token != "" {
+							stableURL := redirectPublicBase + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
+							if rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.url", index), stableURL); rewriteErr == nil {
+								responseBody = rewritten
+								if c.GetString(service.SyncImageAuditResultContextKey) == "" {
+									c.Set(service.SyncImageAuditResultContextKey, res.Token)
+								}
 							}
-							continue
-						} else {
-							stabilizeErr = rewriteErr
 						}
+						continue
 					}
-					if !handled {
-						// Shadow mode must never rewrite or delay the user response.
-						_, _ = service.ShadowOpenAIImageURL(imageURL)
-					}
+					// Shadow mode must never rewrite or delay the user response.
+					_, _ = service.ShadowOpenAIImageURL(imageURL)
 					continue
 				}
 				if imageURL != "" && stableRequired {

@@ -13,7 +13,7 @@
     },
     {
       "url": "https://beeftv.cn",
-      "description": "BeefTV 中国大陆直连生产环境（人民币账户余额，接口规范与 beeftv.app 完全一致）"
+      "description": "BeefTV 中国大陆直连生产环境（人民币账户余额，回源超时 600 秒，推荐中国大陆与长耗时同步生图/拆层调用）"
     }
   ],
   "security": [
@@ -69,7 +69,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "可选幂等键（1–255 个可打印 ASCII 字符）。省略 `task_ref` 时会优先采用此值；若与请求体 `task_ref` 同时传入则必须一致。",
+            "description": "可选幂等键（1–255 个可见非空白 ASCII 字符（0x21–0x7E，不含空格））。省略 `task_ref` 时会优先采用此值；若与请求体 `task_ref` 同时传入则必须一致。",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -248,7 +248,7 @@
             }
           },
           "400": {
-            "description": "请求参数不合法、所选型号不支持该参数或操作，或素材校验未通过。",
+            "description": "外层请求 JSON、必填字段、媒体协议头或 `Idempotency-Key` / `task_ref` 校验未通过（`invalid_media_request` / `invalid_idempotency_key`）。任务一旦受理，下游模型参数、参考素材或余额失败将返回 HTTP `202` 且 `status: \"failed\"`。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -291,8 +291,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -583,7 +605,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -627,7 +649,7 @@
             }
           },
           "409": {
-            "description": "同一个 `task_ref` 同时存在于图片和视频任务中，需要补传 `?media_type=image` 或 `?media_type=video`。",
+            "description": "同一个 `task_ref` 同时存在于多个媒体类型任务中，需要补传 `?media_type=image|video|upscale|audio`。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -642,7 +664,7 @@
                   "error": {
                     "code": "ambiguous_media_type",
                     "category": "input",
-                    "message": "Multiple media types share this task_ref. Pass ?media_type=image or ?media_type=video."
+                    "message": "Multiple media tasks share this task_ref. Specify media_type=image, video, upscale, or audio."
                   }
                 }
               }
@@ -791,7 +813,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -949,7 +971,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1086,7 +1108,7 @@
                         "outputFormat": {
                           "supported": true
                         },
-                        "maxOutputs": 15
+                        "maxOutputs": 1
                       },
                       "pricing": {
                         "model_name": "dola-seedream-5-5-261028",
@@ -1114,7 +1136,8 @@
                         }
                       }
                     }
-                  ]
+                  ],
+                  "success": true
                 }
               }
             }
@@ -1164,7 +1187,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1390,7 +1413,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1565,7 +1588,7 @@
                 "example": {
                   "success": false,
                   "message": "该 API Key 不属于当前站点",
-                  "code": "token_site_scope_mismatch"
+                  "code": "key_site_mismatch"
                 }
               }
             }
@@ -1613,7 +1636,7 @@
           "用量与对账"
         ],
         "summary": "查询当前 Key 人民币用量汇总",
-        "description": "返回当前认证API Key 在指定时间区间（最多 31 天，默认最近 30 天）内的人民币消费汇总、按模型分桶（`by_model`）与按日分桶（`daily`）。\n\n- 所有金额为 6 位小数十进制字符串（单位 `CNY`），请使用十进制定点库解析。\n- `settled_amount` 已体现净结算投影，**不要再用 `settled_amount - refunded_amount` 二次相减**。",
+        "description": "返回当前认证API Key 在指定时间区间（最多 31 天，默认最近 30 天）内的人民币消费汇总、按模型分桶（`by_model`）与按日分桶（`daily`）。\n\n- 所有金额为 6 位小数十进制字符串（单位 `CNY`），请使用十进制定点库解析。\n- `settled_amount` 已体现净结算投影，**不要再用 `settled_amount - refunded_amount` 二次相减**。\n\n与 `GET /v1/balance` 一致，本接口采用只读鉴权：即使账户余额归零或 API Key 额度耗尽、过期、停用仍可正常返回 `200`；鉴权失败返回 `{\"success\": false, \"message\": \"...\"}`。",
         "parameters": [
           {
             "name": "start_time",
@@ -1715,7 +1738,7 @@
             }
           },
           "401": {
-            "description": "缺少 API Key、密钥无效、已停用或已过期。",
+            "description": "缺少 API Key、密钥无效或已被删除（余额为 0、Key 额度用尽、已停用或已过期的有效 Key 仍返回 200）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1724,20 +1747,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
                 },
                 "example": {
-                  "error": {
-                    "type": "new_api_error",
-                    "code": "",
-                    "message": "无效的令牌 (request id: 202611260438035879074858268d9d6YwUKKwoU)"
-                  }
+                  "success": false,
+                  "message": "无效的令牌"
                 }
               }
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、来源 IP 不在白名单，或所属账户已被封禁。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1746,14 +1778,27 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
                 },
                 "example": {
-                  "error": {
-                    "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
-                  }
+                  "success": false,
+                  "message": "该 API Key 不属于当前站点",
+                  "code": "key_site_mismatch"
                 }
               }
             }
@@ -1812,7 +1857,7 @@
           "用量与对账"
         ],
         "summary": "按 Request ID 或分页查询单笔结算明细",
-        "description": "下游平台给终端用户扣费和财务对账的**权威金额来源**。\n\n- **如何取 `request_id`**：保存每次 API 响应头中的 **`X-Oneapi-Request-Id`**；若同步图片请求命中 `Idempotency-Replayed: true`，请使用响应头里的 **`X-Image-Request-Id`**（原计费请求 ID）。\n- 单次调用如触发站内自动重试，同一 `request_id` 下可能返回多条记录（例如失败尝试 `billing_status: \"unknown\", amount: null` 与成功结算 `billing_status: \"settled\", amount: \"0.013562\"`），请按 `billing_status == \"settled\"` 或 `refunded` 汇总真实扣费，切勿假设永远只有 1 行。",
+        "description": "下游平台给终端用户扣费和财务对账的**权威金额来源**。\n\n- **如何取 `request_id`**：保存每次 API 响应头中的 **`X-Oneapi-Request-Id`**；若同步图片请求命中 `Idempotency-Replayed: true`，请使用响应头里的 **`X-Image-Request-Id`**（原计费请求 ID）。\n- 单次调用如触发站内自动重试，同一 `request_id` 下可能返回多条记录（例如失败尝试 `billing_status: \"unknown\", amount: null` 与成功结算 `billing_status: \"settled\", amount: \"0.013562\"`），请按 `billing_status == \"settled\"` 或 `refunded` 汇总真实扣费，切勿假设永远只有 1 行。\n\n与 `GET /v1/balance` 一致，本接口采用只读鉴权：即使账户余额归零或 API Key 额度耗尽、过期、停用仍可正常返回 `200`；鉴权失败返回 `{\"success\": false, \"message\": \"...\"}`。",
         "parameters": [
           {
             "name": "request_id",
@@ -1979,7 +2024,7 @@
             }
           },
           "401": {
-            "description": "缺少 API Key、密钥无效、已停用或已过期。",
+            "description": "缺少 API Key、密钥无效或已被删除（余额为 0、Key 额度用尽、已停用或已过期的有效 Key 仍返回 200）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1988,20 +2033,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
                 },
                 "example": {
-                  "error": {
-                    "type": "new_api_error",
-                    "code": "",
-                    "message": "无效的令牌 (request id: 202611260438035879074858268d9d6YwUKKwoU)"
-                  }
+                  "success": false,
+                  "message": "无效的令牌"
                 }
               }
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、来源 IP 不在白名单，或所属账户已被封禁。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2010,14 +2064,27 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
                 },
                 "example": {
-                  "error": {
-                    "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
-                  }
+                  "success": false,
+                  "message": "该 API Key 不属于当前站点",
+                  "code": "key_site_mismatch"
                 }
               }
             }
@@ -2192,8 +2259,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2332,6 +2421,12 @@
                     "total_tokens": 14
                   }
                 }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "当 `stream: true` 时返回标准 Responses SSE 事件流。"
+                }
               }
             }
           },
@@ -2379,8 +2474,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2455,7 +2572,7 @@
           "文本对话"
         ],
         "summary": "Anthropic Messages 对话接口",
-        "description": "Anthropic Messages 协议接口（如 `claude-sonnet-4-6`、`claude-opus-5`）。须传入 `anthropic-version` 请求头（如 `2023-06-01`）与 `max_tokens`。",
+        "description": "Anthropic Messages 协议接口（如 `claude-sonnet-4-6`、`claude-opus-5`）。支持可选 `anthropic-version` 请求头（省略时默认 `2023-06-01`）与 `max_tokens`。\n\n> **错误格式说明**：本接口中继错误遵循 Anthropic 协议格式 `{\"type\": \"error\", \"error\": {\"type\": \"...\", \"message\": \"...\"}}`。",
         "parameters": [
           {
             "name": "anthropic-version",
@@ -2525,6 +2642,12 @@
                     }
                   }
                 }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "当 `stream: true` 时返回 Anthropic Messages SSE 事件流。"
+                }
               }
             }
           },
@@ -2572,8 +2695,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2647,14 +2792,14 @@
         "tags": [
           "图像兼容接口"
         ],
-        "summary": "文生图与图层拆解（兼容接口）",
-        "description": "OpenAI 兼容同步生图入口（新接入推荐优先使用 `POST /v1/media/tasks`）。\n\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
+        "summary": "图像生成（兼容接口）",
+        "description": "OpenAI 兼容同步生图入口（新接入与长耗时任务推荐优先使用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容火山方舟 / BytePlus Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`、`text_recognition`；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时同步请求，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒断开并返回 HTML 超时页。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "推荐每次独立生图传入唯一幂等键（1–255 个可打印 ASCII 字符）。断线重发同一 Key 与同一请求体返回原结果，不重复生图或二次扣费；响应保存 24 小时。",
+            "description": "推荐每次独立生图传入唯一幂等键（1–255 个可见非空白 ASCII 字符（0x21–0x7E，不含空格））。断线重发同一 Key 与同一请求体返回原结果，不重复生图或二次扣费；响应保存 24 小时。",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -2828,8 +2973,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2949,14 +3116,14 @@
         "tags": [
           "图像兼容接口"
         ],
-        "summary": "参考图编辑（兼容接口）",
-        "description": "基于 1 张或多张参考图编辑图像。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\nSeedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
+        "summary": "图像编辑与图层拆解（兼容接口）",
+        "description": "基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**；仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`、`text_recognition`。Seedream 同时兼容本接口与 `POST /v1/images/generations`。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒超时并返回 HTML 错误页。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "可选幂等键（1–255 个可打印 ASCII 字符），防超时重扣。",
+            "description": "可选幂等键（1–255 个可见非空白 ASCII 字符（0x21–0x7E，不含空格）），防超时重扣。",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -2971,13 +3138,33 @@
               "schema": {
                 "$ref": "#/components/schemas/ImageEditRequest"
               },
-              "example": {
-                "model": "dola-seedream-5-5-261028",
-                "prompt": "把画面中的橙色方块改成金色五角星，保持背景不变",
-                "image": [
-                  "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
-                ],
-                "size": "1K"
+              "examples": {
+                "seedream55_edit": {
+                  "summary": "Seedream 5.5 参考图编辑",
+                  "value": {
+                    "model": "dola-seedream-5-5-261028",
+                    "prompt": "把画面中的橙色方块改成金色五角星，保持背景不变",
+                    "image": [
+                      "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
+                    ],
+                    "size": "1K"
+                  }
+                },
+                "seedream55_layers": {
+                  "summary": "Seedream 5.5 图层拆解与文字识别（无需 prompt）",
+                  "value": {
+                    "model": "dola-seedream-5-5-261028",
+                    "image": [
+                      "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
+                    ],
+                    "size": "1K",
+                    "layer_decomposition": true,
+                    "layer_decomposition_options": {
+                      "max_images": 10,
+                      "text_recognition": true
+                    }
+                  }
+                }
               }
             },
             "multipart/form-data": {
@@ -3014,8 +3201,56 @@
                   "quality": {
                     "type": "string",
                     "description": "画质档位（仅 `gpt-image-*` 系列使用）。"
+                  },
+                  "image[]": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "description": "多张参考图片文件数组（与 `image` 字段二选一或配合传入）。"
+                  },
+                  "n": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "生成张数。"
+                  },
+                  "response_format": {
+                    "type": "string",
+                    "enum": [
+                      "url",
+                      "b64_json"
+                    ],
+                    "description": "返回格式（默认 `url`）。"
+                  },
+                  "background": {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "transparent",
+                      "opaque"
+                    ],
+                    "description": "背景模式。"
+                  },
+                  "output_format": {
+                    "type": "string",
+                    "enum": [
+                      "png",
+                      "jpeg"
+                    ],
+                    "description": "输出图片格式。"
+                  },
+                  "watermark": {
+                    "type": "boolean",
+                    "description": "是否添加水印（Seedream 默认 `false`）。"
+                  },
+                  "input_fidelity": {
+                    "type": "string",
+                    "description": "输入保真度控制（支持型号生效）。"
                   }
-                }
+                },
+                "description": "支持表单上传图片文件编辑（Seedream 图层拆解 `layer_decomposition*` 与 `safety_identifier` 仅支持 `application/json`，请勿走表单上传）。"
               }
             }
           }
@@ -3039,22 +3274,72 @@
                 "schema": {
                   "$ref": "#/components/schemas/ImageResponse"
                 },
-                "example": {
-                  "model": "dola-seedream-5-5-261028",
-                  "created": 1795667965,
-                  "data": [
-                    {
-                      "url": "https://beeftv.app/v1/images/proxy?t=example_token",
-                      "size": "1024x1024",
-                      "output_format": "png",
-                      "background": "opaque"
+                "examples": {
+                  "seedream55_edit": {
+                    "summary": "Seedream 5.5 参考图编辑返回结构",
+                    "value": {
+                      "model": "dola-seedream-5-5-261028",
+                      "created": 1795667965,
+                      "data": [
+                        {
+                          "url": "https://beeftv.app/v1/images/proxy?t=example_token",
+                          "size": "1024x1024",
+                          "output_format": "png",
+                          "background": "opaque"
+                        }
+                      ],
+                      "usage": {
+                        "input_images": 1,
+                        "generated_images": 1,
+                        "output_tokens": 4096,
+                        "total_tokens": 4096
+                      }
                     }
-                  ],
-                  "usage": {
-                    "input_images": 1,
-                    "generated_images": 1,
-                    "output_tokens": 4096,
-                    "total_tokens": 4096
+                  },
+                  "seedream55_layers": {
+                    "summary": "Seedream 5.5 图层拆解返回结构（开启 layer_decomposition: true 时返回）",
+                    "value": {
+                      "model": "dola-seedream-5-5-261028",
+                      "created": 1795667980,
+                      "data": [
+                        {
+                          "url": "https://beeftv.app/v1/images/proxy?t=example_base",
+                          "size": "1024x1024",
+                          "output_format": "png",
+                          "z_index": 0,
+                          "background": "opaque"
+                        },
+                        {
+                          "url": "https://beeftv.app/v1/images/proxy?t=example_layer_1",
+                          "size": "1024x1024",
+                          "output_format": "png",
+                          "z_index": 1,
+                          "bounding_box": {
+                            "absolute": [
+                              140,
+                              140,
+                              882,
+                              882
+                            ],
+                            "normalized": [
+                              137,
+                              137,
+                              861,
+                              861
+                            ]
+                          },
+                          "name": "前景主体图层",
+                          "description": "居中前景元素",
+                          "background": "transparent"
+                        }
+                      ],
+                      "usage": {
+                        "input_images": 1,
+                        "generated_images": 2,
+                        "output_tokens": 8192,
+                        "total_tokens": 8192
+                      }
+                    }
                   }
                 }
               }
@@ -3104,8 +3389,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3203,7 +3510,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video`；不要传 `stream: true`。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video`；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3269,6 +3576,12 @@
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
+              },
+              "Location": {
+                "description": "新建视频任务的查询路径（`/v1/videos/{task_id}`）。",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -3332,8 +3645,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3427,6 +3762,12 @@
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
+              },
+              "Retry-After": {
+                "description": "任务仍在排队、生成或交付收尾时建议的下次轮询等待秒数。",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -3484,7 +3825,7 @@
             }
           },
           "400": {
-            "description": "请求参数不合法、所选型号不支持该参数或操作，或素材校验未通过。",
+            "description": "任务编号不存在或不属于当前站点（扁平 JSON：`{\"code\": \"task_not_exist\", \"message\": \"...\", \"data\": null}`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3493,14 +3834,23 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "null"
+                    }
+                  }
                 },
                 "example": {
-                  "error": {
-                    "type": "invalid_request_error",
-                    "code": "invalid_request",
-                    "message": "请求参数不合法，请检查必填字段与模型能力范围。"
-                  }
+                  "code": "task_not_exist",
+                  "message": "任务不存在",
+                  "data": null
                 }
               }
             }
@@ -3528,7 +3878,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3550,7 +3900,7 @@
             }
           },
           "404": {
-            "description": "任务不存在或无权访问。",
+            "description": "当前 API Key 无权访问该 Seedance 视频任务。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3715,7 +4065,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3731,6 +4081,48 @@
                     "type": "new_api_error",
                     "code": "key_site_mismatch",
                     "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在、尚未产出可下载成片或无权访问。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "当传入超分或擦除任务 `task_id` 且成片仍在转存收尾时返回 `409`（`error.code: \"upscale_delivery_pending\"` 或 `\"subtitle_erase_delivery_pending\"`）；普通视频任务转存收尾返回 `503`（`error.type: \"video_delivery_pending\"`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Retry-After": {
+                "description": "建议等待秒数后重试下载。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "upscale_delivery_pending",
+                    "message": "成片正在转存云存储，请稍后重试下载。"
                   }
                 }
               }
@@ -3841,7 +4233,9 @@
                     "input": "轻快民谣吉他，温暖清晨氛围",
                     "metadata": {
                       "lyrics": "[verse]\n清晨微风吹过窗台\n[chorus]\n阳光洒满整条街道",
-                      "sample_rate": 44100
+                      "audio_setting": {
+                        "sample_rate": 44100
+                      }
                     }
                   }
                 }
@@ -3925,8 +4319,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4001,7 +4417,7 @@
           "音频兼容接口"
         ],
         "summary": "语音识别与字幕转写",
-        "description": "上传本地音频或视频文件（`multipart/form-data`），同步返回识别文本（如 `hy-asr-3.0-preview`）。按服务端读取到的音频时长计费。",
+        "description": "通过 `multipart/form-data` 上传音频文件转写为文本或字幕（`hy-asr-3.0-preview` 支持 `.mp3` / `.wav` / `.ogg` / `.oga` / `.opus` / `.pcm`；当前忽略 `language` 参数；`response_format` 为 `text` / `srt` / `vtt` 时返回 `text/plain`）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4021,11 +4437,11 @@
                   "file": {
                     "type": "string",
                     "format": "binary",
-                    "description": "待转写的音频或视频文件（MP3/WAV/M4A/MP4 等）。"
+                    "description": "待转写的音频文件（`hy-asr-3.0-preview` 支持 `.mp3` / `.wav` / `.ogg` / `.oga` / `.opus` / `.pcm`）。"
                   },
                   "language": {
                     "type": "string",
-                    "description": "可选语言提示（如 `zh`、`en`）。"
+                    "description": "兼容保留字段（`hy-asr-3.0-preview` 当前忽略该字段，自动识别语种）。"
                   },
                   "response_format": {
                     "type": "string",
@@ -4059,6 +4475,12 @@
                 },
                 "example": {
                   "text": "你好，世界！"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "description": "当 `response_format` 为 `text`、`srt` 或 `vtt` 时返回的纯文本或字幕内容。"
                 }
               }
             }
@@ -4107,8 +4529,30 @@
               }
             }
           },
+          "402": {
+            "description": "API Key 额度已用尽，或异步媒体预扣时账户人民币余额不足（`insufficient_user_quota`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "insufficient_user_quota",
+                    "message": "当前额度不足，请前往账户中心充值或调整 API Key 额度上限。"
+                  }
+                }
+              }
+            }
+          },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，或 Key 额度已用尽。",
+            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4303,7 +4747,7 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "公网可访问 HTTPS 链接，或经 `POST /v1/media/uploads/complete` 换取的广州 COS 临时链接。"
+            "description": "公网可访问 HTTPS 链接，或经 `POST /v1/media/uploads/complete` 换取的广州 COS 临时链接。（注意：`POST /v1/media/tasks` 不接受直接回传站内 `/v1/images/proxy?t=...` 代理短链；Topaz 超分须先经 `/v1/media/uploads` 上传至广州 COS。）"
           }
         }
       },
@@ -4407,7 +4851,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 255,
-            "description": "可选客户端幂等任务编号（1–255 个可打印 ASCII 字符）。生产环境建议提交前生成 UUID 并落库保存；省略时回退到 `Idempotency-Key` 头或由服务端自动生成 `mtask_...`。"
+            "description": "可选客户端幂等任务编号（1–255 个可见非空白 ASCII 字符（0x21–0x7E，不含空格））。生产环境建议提交前生成 UUID 并落库保存；省略时回退到 `Idempotency-Key` 头或由服务端自动生成 `mtask_...`。"
           },
           "media_type": {
             "type": "string",
@@ -5489,7 +5933,7 @@
           },
           "prompt": {
             "type": "string",
-            "description": "图片描述提示词（Seedream 开启 `layer_decomposition: true` 时可省略）。"
+            "description": "图片描述提示词（普通文生图与图像编辑必填；Seedream 开启 `layer_decomposition: true` 图层拆解时可省略）。"
           },
           "size": {
             "type": "string",
@@ -5543,12 +5987,12 @@
                 }
               }
             ],
-            "description": "可选参考图 URL 或 URL 数组（Seedream 5.5/Pro/Flash 最多 10 张；拆层须传恰好 1 张）。"
+            "description": "可选参考图 URL 或 URL 数组（纯文生图不传；Seedream 兼容单端点传图与拆层，5.5/Pro/Flash 最多 10 张，开启图层拆解须传恰好 1 张）。"
           },
           "layer_decomposition": {
             "type": "boolean",
             "default": false,
-            "description": "开启 Seedream 图层拆解（5.5 / 5.0 Pro / 5.0 Flash 支持，须配 1 张输入图）。"
+            "description": "开启 Seedream 图层拆解（5.5 / 5.0 Pro / 5.0 Flash 支持，须配恰好 1 张输入图，发往 `/v1/images/edits` 或 `/v1/images/generations` 均可；仅开启该项时 `data[]` 才会返回 `z_index`、`bounding_box` 等拆层字段）。"
           },
           "layer_decomposition_options": {
             "type": "object",
@@ -5574,9 +6018,9 @@
           },
           "seed": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 4294967295,
-            "description": "随机种子（支持型号生效）。"
+            "description": "随机种子（支持型号生效，如 `hy-image-v3` 支持 `>= 0`；Seedream 系列忽略该字段）。"
           },
           "safety_identifier": {
             "type": "string",
@@ -5595,7 +6039,6 @@
             "type": "object",
             "required": [
               "model",
-              "prompt",
               "image"
             ],
             "properties": {
@@ -5610,7 +6053,7 @@
       },
       "ImageBoundingBox": {
         "type": "object",
-        "description": "图层在原图中的位置坐标（Seedream 拆层前景图层返回）。",
+        "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层在原图中的位置坐标。",
         "properties": {
           "absolute": {
             "type": "array",
@@ -5670,23 +6113,23 @@
           },
           "z_index": {
             "type": "integer",
-            "description": "图层叠放顺序，0 为底图背景，递增为前景层（Seedream 拆层返回）。"
+            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：图层叠放顺序，0 为底图背景，递增为前景层。"
           },
           "bounding_box": {
             "$ref": "#/components/schemas/ImageBoundingBox"
           },
           "name": {
             "type": "string",
-            "description": "图层短名称（Seedream 拆层前景层返回）。"
+            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层短名称。"
           },
           "description": {
             "type": "string",
-            "description": "图层内容描述（Seedream 拆层前景层返回）。"
+            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层内容描述。"
           },
           "text_recognition": {
             "type": "object",
             "additionalProperties": true,
-            "description": "文字图层识别结构（如 `content`、`color`、`font_size`，Seedream 5.5 开启 `text_recognition` 时返回）。"
+            "description": "仅在 Seedream 5.5 开启 `layer_decomposition: true` 且 `text_recognition: true` 时返回：文字图层 OCR 识别结构。"
           }
         }
       },
@@ -5757,8 +6200,7 @@
             "items": {
               "type": "object",
               "required": [
-                "role",
-                "content"
+                "role"
               ],
               "properties": {
                 "role": {
@@ -5782,6 +6224,9 @@
                         "type": "object",
                         "additionalProperties": true
                       }
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 }
@@ -6184,8 +6629,7 @@
       "VideoCreateRequest": {
         "type": "object",
         "required": [
-          "model",
-          "prompt"
+          "model"
         ],
         "properties": {
           "model": {
@@ -6404,7 +6848,7 @@
             "minimum": 0.1,
             "maximum": 10,
             "default": 1,
-            "description": "音量倍率。"
+            "description": "音量倍率（通用范围 `0.1–10`；`seed-audio-1.0` 范围为 `0.5–2.0`）。"
           },
           "stream_format": {
             "type": "string",
@@ -6412,12 +6856,12 @@
               "audio",
               "sse"
             ],
-            "description": "可选流式返回模式（默认 `audio`）。"
+            "description": "可选流式返回模式（默认省略；`minimax-music-v2.6` 与 `mureka-music-v8` 仅接受 `sse` 或省略，显式传 `audio` 会返回 `400`）。"
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "扩展控制参数。**注意**：情绪控制（`emotion` / `voice_setting.emotion`）、音乐歌词（`lyrics`，`mureka-music-v8` 必填）、纯音乐开关（`is_instrumental`）、歌词优化（`lyrics_optimizer`）、采样率/码率（`sample_rate`/`bitrate`）与参考素材（`references`）均须放在 `metadata` 内，而非顶层字段。",
+            "description": "扩展控制参数。**注意**：情绪控制（`emotion` / `voice_setting.emotion`）、音乐歌词（`lyrics`，`mureka-music-v8` 必填）、纯音乐开关（`is_instrumental`）、歌词优化（`lyrics_optimizer`，仅 `minimax-music-v3.0`）、采样率/码率（`minimax-music-v3.0` 须放在 `metadata.audio_setting.sample_rate` / `bitrate`；`minimax-music-v2.6` 支持 `metadata.sample_rate` / `bitrate`）与参考素材（`references`）均须放在 `metadata` 内，而非顶层字段。",
             "properties": {
               "emotion": {
                 "type": "string",
