@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,6 +122,12 @@ func shouldFallbackCOSTransfer(err error) bool {
 	}
 }
 
+// cosImageTransferPrimaryTimeout bounds how long a single primary Worker image
+// transfer may stall before falling back to the alternate transfer endpoint
+// when one is configured (preventing one stalled TCP transfer from holding an
+// entire multi-layer image response past edge proxy timeouts).
+var cosImageTransferPrimaryTimeout = 20 * time.Second
+
 func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain string, payload map[string]any) (int64, error) {
 	if d == nil || d.keyring == nil {
 		return 0, &videoTransferError{Code: "worker_unconfigured"}
@@ -138,12 +145,30 @@ func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain
 	if first == "" {
 		return 0, &videoTransferError{Code: "worker_unconfigured"}
 	}
-	size, err := transferVideoControl(ctx, first, d.keyring, path, domain, payload)
+	primaryCtx := ctx
+	var cancelPrimary context.CancelFunc
+	if domain == "cos-image-transfer-v1" && second != "" && second != first && cosImageTransferPrimaryTimeout > 0 {
+		primaryCtx, cancelPrimary = context.WithTimeout(ctx, cosImageTransferPrimaryTimeout)
+	}
+	primaryStarted := time.Now()
+	size, err := transferVideoControlWithProxy(primaryCtx, first, d.keyring, path, domain, payload, first == overseas && first != domestic)
+	if cancelPrimary != nil {
+		cancelPrimary()
+	}
 	if err == nil || second == "" || second == first || ctx.Err() != nil || !shouldFallbackCOSTransfer(err) {
 		return size, err
 	}
-	common.SysLog(fmt.Sprintf("COS transfer primary failed domain=%s falling_back=true", domain))
-	fallbackSize, fallbackErr := transferVideoControl(ctx, second, d.keyring, path, domain, payload)
+	errCode := "unknown"
+	workerStatus, storageStatus := 0, 0
+	var primaryControl *videoTransferError
+	if errors.As(err, &primaryControl) {
+		if primaryControl.Code != "" {
+			errCode = primaryControl.Code
+		}
+		workerStatus, storageStatus = primaryControl.WorkerStatus, primaryControl.StorageStatus
+	}
+	common.SysLog(fmt.Sprintf("COS transfer primary failed domain=%s code=%s worker_status=%d storage_status=%d elapsed_ms=%d falling_back=true", domain, errCode, workerStatus, storageStatus, time.Since(primaryStarted).Milliseconds()))
+	fallbackSize, fallbackErr := transferVideoControlWithProxy(ctx, second, d.keyring, path, domain, payload, second == overseas && second != domestic)
 	if fallbackErr != nil {
 		var firstControl, secondControl *videoTransferError
 		if errors.As(err, &firstControl) && errors.As(fallbackErr, &secondControl) && secondControl.Code == "invalid_transfer" && firstControl.Code != "invalid_transfer" {
@@ -153,7 +178,36 @@ func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain
 	return fallbackSize, fallbackErr
 }
 
+func isLightweightOverseasControlDomain(domain string) bool {
+	switch domain {
+	case "cos-image-transfer-v1", "cos-video-transfer-v1", "video-transfer-v1", "r2-reference-bridge-v1", "video-archive-v1":
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldUseOverseasControlProxyForMediaTransfer(req *http.Request, domain string) bool {
+	if !isLightweightOverseasControlDomain(domain) || req == nil || req.URL == nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")
+	if host == "" || host == "localhost" || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal"} {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return !isDomesticMediaSourceURL(req.URL.String())
+}
+
 func transferVideoControl(ctx context.Context, baseURL string, keyring *DeliveryKeyring, path, domain string, payload map[string]any) (int64, error) {
+	return transferVideoControlWithProxy(ctx, baseURL, keyring, path, domain, payload, true)
+}
+
+func transferVideoControlWithProxy(ctx context.Context, baseURL string, keyring *DeliveryKeyring, path, domain string, payload map[string]any, allowOverseasProxy bool) (int64, error) {
 	if keyring == nil || baseURL == "" {
 		return 0, &videoTransferError{Code: "worker_unconfigured"}
 	}
@@ -166,12 +220,16 @@ func transferVideoControl(ctx context.Context, baseURL string, keyring *Delivery
 		return 0, fmt.Errorf("video transfer endpoint invalid")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	return sendMediaTransfer(req, keyring, domain, body)
+	return sendMediaTransferWithProxy(req, keyring, domain, body, allowOverseasProxy)
 }
 
 // The HMAC covers control metadata; inline bodies additionally use a signed COS
 // Content-MD5. Never include provider credentials in these Worker requests.
 func sendMediaTransfer(req *http.Request, keyring *DeliveryKeyring, domain string, metadata []byte) (int64, error) {
+	return sendMediaTransferWithProxy(req, keyring, domain, metadata, true)
+}
+
+func sendMediaTransferWithProxy(req *http.Request, keyring *DeliveryKeyring, domain string, metadata []byte, allowOverseasProxy bool) (int64, error) {
 	mac := hmac.New(sha256.New, keyring.keys[keyring.currentID])
 	mac.Write([]byte(domain + "\n"))
 	mac.Write(metadata)
@@ -197,7 +255,16 @@ func sendMediaTransfer(req *http.Request, keyring *DeliveryKeyring, domain strin
 		timeout = 0 // Caller's bridgeCtx owns the overseas reference mirror budget.
 		maxReceiptBytes = 200 << 20
 	}
-	resp, err := (&http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	var client http.Client
+	if allowOverseasProxy && shouldUseOverseasControlProxyForMediaTransfer(req, domain) {
+		if base := common.OverseasControlHTTPClient(timeout); base != nil {
+			client = *base
+		}
+	} else {
+		client = http.Client{Timeout: timeout}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, &videoTransferError{Code: "worker_transport"}
 	}

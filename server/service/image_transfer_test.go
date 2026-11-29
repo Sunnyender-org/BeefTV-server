@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -396,5 +398,146 @@ func TestMediaTransferPreservesHTTPStatusWhenNon200BodyIsNotJSON(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("worker_http_%d", tc.status), control.Code)
 		require.Equal(t, tc.status, control.WorkerStatus)
 		require.Equal(t, tc.retryable, retryableCOSReferenceTransfer(err))
+	}
+}
+
+func TestTransferCOSImageControlPrimaryTimeoutFallsBackToDomestic(t *testing.T) {
+	ring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x57), nil)
+	require.NoError(t, err)
+
+	origTimeout := cosImageTransferPrimaryTimeout
+	cosImageTransferPrimaryTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { cosImageTransferPrimaryTimeout = origTimeout })
+
+	primaryCanceled := make(chan struct{}, 1)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			select {
+			case primaryCanceled <- struct{}{}:
+			default:
+			}
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	t.Cleanup(primary.Close)
+
+	var fallbackHits atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		_, _ = w.Write([]byte(`{"size":43210}`))
+	}))
+	t.Cleanup(fallback.Close)
+
+	d := &ImageDelivery{
+		keyring:             ring,
+		deliveryBaseURL:     primary.URL,
+		domesticTransferURL: fallback.URL,
+	}
+	size, err := transferCOSMediaControl(context.Background(), d, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{
+		"source_url": "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/layer.png",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 43210, size)
+	require.EqualValues(t, 1, fallbackHits.Load())
+	select {
+	case <-primaryCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected primary image transfer request context to cancel on primary timeout")
+	}
+
+	// Parent context cancellation must abort without invoking fallback.
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		parentCancel()
+	}()
+	_, err = transferCOSMediaControl(parentCtx, d, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{
+		"source_url": "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/layer.png",
+	})
+	require.Error(t, err)
+	require.EqualValues(t, 1, fallbackHits.Load(), "parent cancellation must not invoke fallback")
+}
+
+func TestSendMediaTransferUsesOverseasControlProxyOnlyForLightweightOverseasDomains(t *testing.T) {
+	ring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x58), nil)
+	require.NoError(t, err)
+
+	var mu sync.Mutex
+	var proxiedTargets []string
+	snapshotProxied := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), proxiedTargets...)
+	}
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxiedTargets = append(proxiedTargets, r.Host+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"size":12345}`))
+	}))
+	t.Cleanup(proxyServer.Close)
+	t.Setenv("OVERSEAS_CONTROL_PROXY", proxyServer.URL)
+
+	// 1. Lightweight overseas JSON control request routes through OVERSEAS_CONTROL_PROXY.
+	req, err := http.NewRequest(http.MethodPost, "http://media.example.invalid/internal/cos-image-transfer", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	size, err := sendMediaTransfer(req, ring, "cos-image-transfer-v1", []byte(`{}`))
+	require.NoError(t, err)
+	require.EqualValues(t, 12345, size)
+	require.Equal(t, []string{"media.example.invalid/internal/cos-image-transfer"}, snapshotProxied())
+
+	// 2. Loopback domestic validator endpoint bypasses OVERSEAS_CONTROL_PROXY.
+	var directHits atomic.Int32
+	localValidator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		_, _ = w.Write([]byte(`{"size":6789}`))
+	}))
+	t.Cleanup(localValidator.Close)
+	localReq, err := http.NewRequest(http.MethodPost, localValidator.URL+"/internal/cos-image-transfer", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	size, err = sendMediaTransfer(localReq, ring, "cos-image-transfer-v1", []byte(`{}`))
+	require.NoError(t, err)
+	require.EqualValues(t, 6789, size)
+	require.EqualValues(t, 1, directHits.Load())
+	require.Len(t, snapshotProxied(), 1)
+
+	// 3. Explicit domesticTransferURL with a non-.cn hostname never routes through OVERSEAS_CONTROL_PROXY.
+	d := &ImageDelivery{
+		keyring:             ring,
+		domesticTransferURL: "http://gz-validator.example.invalid",
+	}
+	_, err = transferCOSMediaControl(context.Background(), d, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{
+		"source_url": "https://bucket-1250000000.cos.ap-guangzhou.myqcloud.com/a.png",
+	})
+	require.Error(t, err)
+	require.Len(t, snapshotProxied(), 1, "domesticTransferURL must never dial OVERSEAS_CONTROL_PROXY even with non-.cn host")
+
+	// 4. Policy matrix: binary uploads, IP literals, single-label/local hosts, and domestic domains never use overseas proxy.
+	for _, tc := range []struct {
+		rawURL string
+		domain string
+		want   bool
+	}{
+		{"https://media.beeftv.app/internal/cos-image-transfer", "cos-image-transfer-v1", true},
+		{"https://media.beeftv.app/internal/cos-video-transfer", "cos-video-transfer-v1", true},
+		{"https://media.beeftv.app/internal/video-transfer", "video-transfer-v1", true},
+		{"https://media.beeftv.app/internal/r2-reference-bridge", "r2-reference-bridge-v1", true},
+		{"https://media.beeftv.app/internal/video-archive", "video-archive-v1", true},
+		{"https://media.beeftv.app/internal/cos-image-upload", "cos-image-upload-v1", false},
+		{"https://media.beeftv.app/internal/cos-receipt-upload", "cos-receipt-upload-v1", false},
+		{"https://media.beeftv.app/internal/mps-stage-transfer", "mps-stage-transfer-v1", false},
+		{"https://127.0.0.1:9443/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+		{"https://203.0.113.10:9443/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+		{"https://localhost:9443/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+		{"https://validator:9443/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+		{"https://validator.internal:9443/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+		{"https://transfer.example.cn/internal/cos-image-transfer", "cos-image-transfer-v1", false},
+	} {
+		probe, err := http.NewRequest(http.MethodPost, tc.rawURL, nil)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, shouldUseOverseasControlProxyForMediaTransfer(probe, tc.domain), "%s (%s)", tc.rawURL, tc.domain)
 	}
 }
