@@ -44,6 +44,7 @@ import {
   ListChecks,
   Receipt,
   PieChart,
+  Cpu,
 } from 'lucide-react';
 
 // 获取侧边栏Lucide图标组件
@@ -74,6 +75,8 @@ export function getLucideIcon(key, selected = false) {
       return <ImageIcon {...commonProps} color={iconColor} />;
     case 'task':
       return <CheckSquare {...commonProps} color={iconColor} />;
+    case 'compute':
+      return <Cpu {...commonProps} color={iconColor} />;
     case 'topup':
       return <CreditCard {...commonProps} color={iconColor} />;
     case 'membership':

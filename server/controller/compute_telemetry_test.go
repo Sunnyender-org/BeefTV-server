@@ -1,0 +1,230 @@
+package controller
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/require"
+)
+
+func sampleUpstreamTelemetryBody() map[string]any {
+	return map[string]any{
+		"cluster": map[string]any{
+			"name":              "MiniMax H3",
+			"model":             "MiniMax-H3",
+			"gpu_model":         "RTX PRO 5000 72GB",
+			"gpu_count":         2,
+			"healthy_gpu_count": 2,
+			"topology":          "hybrid",
+			"status":            "running",
+		},
+		"queue": map[string]any{
+			"depth":       1,
+			"max_depth":   20,
+			"active_jobs": 1,
+			"eta_seconds": 48,
+		},
+		"gpus": []map[string]any{
+			{
+				"index":        0,
+				"slot_label":   "GPU 01",
+				"healthy":      true,
+				"running":      true,
+				"task_mode":    "ref2va",
+				"resolution":   "768p",
+				"duration_s":   5,
+				"progress_pct": 72,
+				"eta_seconds":  24,
+				"sm_util_pct":  94,
+			},
+			{
+				"index":        1,
+				"slot_label":   "GPU 02",
+				"healthy":      true,
+				"running":      false,
+				"task_mode":    "leaked-when-idle",
+				"resolution":   "768p",
+				"duration_s":   5,
+				"progress_pct": 50,
+				"eta_seconds":  10,
+				"sm_util_pct":  0,
+			},
+		},
+		"updated_at": 1795823400,
+		"admin": map[string]any{
+			"today": map[string]any{
+				"date":                "2026-11-28",
+				"jobs":                19,
+				"succeeded":           18,
+				"failed":              1,
+				"seconds":             126,
+				"est_revenue_cny":     10.08,
+				"est_cost_cny":        100.00,
+				"gpu_utilization_pct": 7.4,
+			},
+			"yesterday": map[string]any{
+				"date":                "2026-11-27",
+				"jobs":                22,
+				"succeeded":           21,
+				"failed":              1,
+				"seconds":             140,
+				"est_revenue_cny":     11.2,
+				"est_cost_cny":        100.00,
+				"gpu_utilization_pct": 8.9,
+			},
+			"host_ram_used_gb":  108.4,
+			"host_ram_total_gb": 192.0,
+			"rejected_429":      2,
+		},
+	}
+}
+
+func TestComputeH3StatusUnconfiguredReturnsCleanFlag(t *testing.T) {
+	resetComputeTelemetryCacheForTest()
+	t.Setenv("BEEFTV_H3_TELEMETRY_URL", "")
+	t.Setenv("BEEFTV_H3_TELEMETRY_TOKEN", "")
+
+	ctx, recorder := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 1)
+	GetComputeH3Status(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Configured bool `json:"configured"`
+			Available  bool `json:"available"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.False(t, resp.Data.Configured)
+	require.False(t, resp.Data.Available)
+}
+
+func TestComputeH3StatusSeparatesPublicAndAdminProjectionsAndCaches(t *testing.T) {
+	resetComputeTelemetryCacheForTest()
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/telemetry/summary", r.URL.Path)
+		require.Equal(t, "Bearer secret-h3-token", r.Header.Get("Authorization"))
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sampleUpstreamTelemetryBody())
+	}))
+	defer srv.Close()
+
+	t.Setenv("BEEFTV_H3_TELEMETRY_URL", srv.URL)
+	t.Setenv("BEEFTV_H3_TELEMETRY_TOKEN", "secret-h3-token")
+	t.Setenv("BEEFTV_H3_TELEMETRY_CACHE_MS", "5000")
+
+	// 1. User endpoint must omit admin fields and normalize idle GPU slots.
+	pubCtx, pubRec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 1)
+	GetComputeH3Status(pubCtx)
+	require.Equal(t, http.StatusOK, pubRec.Code)
+	require.Equal(t, "private, no-store", pubRec.Header().Get("Cache-Control"))
+
+	pubBody := pubRec.Body.String()
+	for _, forbidden := range []string{
+		"admin",
+		"est_revenue_cny",
+		"est_cost_cny",
+		"host_ram_used_gb",
+		"rejected_429",
+		"secret-h3-token",
+		"leaked-when-idle",
+		srv.URL,
+	} {
+		require.NotContains(t, pubBody, forbidden, "public compute payload leaked %q", forbidden)
+	}
+
+	var pubEnvelope struct {
+		Success bool                   `json:"success"`
+		Data    computeH3PublicPayload `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(pubRec.Body.Bytes(), &pubEnvelope))
+	require.True(t, pubEnvelope.Success)
+	require.True(t, pubEnvelope.Data.Configured)
+	require.True(t, pubEnvelope.Data.Available)
+	require.NotNil(t, pubEnvelope.Data.Cluster)
+	require.Equal(t, "running", pubEnvelope.Data.Cluster.Status)
+	require.Len(t, pubEnvelope.Data.GPUs, 2)
+	require.Equal(t, "ref2va", pubEnvelope.Data.GPUs[0].TaskMode)
+	require.False(t, pubEnvelope.Data.GPUs[1].Running)
+	require.Equal(t, "", pubEnvelope.Data.GPUs[1].TaskMode)
+	require.Equal(t, 0, pubEnvelope.Data.GPUs[1].ProgressPct)
+
+	// 2. Admin endpoint hits the 5s cache (still 1 upstream call) and includes admin summary.
+	admCtx, admRec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3/internal", nil, 1)
+	admCtx.Set("role", common.RoleAdminUser)
+	GetComputeH3StatusInternal(admCtx)
+	require.Equal(t, http.StatusOK, admRec.Code)
+	require.Equal(t, int32(1), upstreamHits.Load(), "second request within TTL should reuse cache")
+
+	var admEnvelope struct {
+		Success bool                     `json:"success"`
+		Data    computeH3InternalPayload `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(admRec.Body.Bytes(), &admEnvelope))
+	require.True(t, admEnvelope.Success)
+	require.NotNil(t, admEnvelope.Data.Admin)
+	require.Equal(t, 19, admEnvelope.Data.Admin.Today.Jobs)
+	require.InDelta(t, 10.08, admEnvelope.Data.Admin.Today.EstRevenueCNY, 0.001)
+	require.InDelta(t, 100.00, admEnvelope.Data.Admin.Today.EstCostCNY, 0.001)
+	require.Equal(t, 2, admEnvelope.Data.Admin.Rejected429)
+	// 3. Public request AFTER admin-populated cache still omits all admin fields.
+	pubAfterCtx, pubAfterRec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 2)
+	GetComputeH3Status(pubAfterCtx)
+	require.Equal(t, http.StatusOK, pubAfterRec.Code)
+	require.Equal(t, int32(1), upstreamHits.Load())
+	for _, forbidden := range []string{"admin", "est_revenue_cny", "est_cost_cny", "host_ram_used_gb", "rejected_429"} {
+		require.NotContains(t, pubAfterRec.Body.String(), forbidden)
+	}
+}
+
+func TestComputeH3StatusRejectsMalformed200PayloadsInsteadOfFakingIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty_object", `{}`},
+		{"error_envelope", `{"error":"upstream failed"}`},
+		{"unknown_status", `{"cluster":{"name":"MiniMax H3","status":"bogus"},"queue":{"depth":0},"gpus":[],"updated_at":1795823400}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetComputeTelemetryCacheForTest()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			t.Setenv("BEEFTV_H3_TELEMETRY_URL", srv.URL)
+			ctx, rec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 1)
+			GetComputeH3Status(ctx)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			require.NotContains(t, rec.Body.String(), "upstream failed")
+		})
+	}
+}
+
+func TestComputeH3StatusUpstreamErrorDoesNotLeakEndpointOrRedirect(t *testing.T) {
+	resetComputeTelemetryCacheForTest()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	t.Setenv("BEEFTV_H3_TELEMETRY_URL", srv.URL)
+	t.Setenv("BEEFTV_H3_TELEMETRY_TOKEN", "do-not-leak-token")
+
+	ctx, rec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 1)
+	GetComputeH3Status(ctx)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.NotContains(t, rec.Body.String(), srv.URL)
+	require.NotContains(t, rec.Body.String(), "169.254.169.254")
+	require.NotContains(t, rec.Body.String(), "do-not-leak-token")
+}

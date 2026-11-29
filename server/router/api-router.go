@@ -55,6 +55,8 @@ func SetApiRouter(router *gin.Engine) {
 		// Operator projection: channel inventory and recent error samples are
 		// only reachable through an authenticated administrator session.
 		apiRouter.GET("/status-center/internal", middleware.AdminAuth(), controller.GetStatusCenterInternal)
+		apiRouter.GET("/compute/h3", middleware.UserAuth(), middleware.DisableCache(), controller.GetComputeH3Status)
+		apiRouter.GET("/compute/h3/internal", middleware.AdminAuth(), middleware.DisableCache(), controller.GetComputeH3StatusInternal)
 		apiRouter.GET("/status/admin", middleware.AdminAuth(), controller.GetStatusAdmin)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)

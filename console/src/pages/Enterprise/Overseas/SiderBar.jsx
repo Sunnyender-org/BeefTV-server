@@ -67,6 +67,7 @@ const routerMap = {
   detail: '/console',
   pricing: '/pricing',
   task: '/console/task',
+  compute: '/console/compute',
   models: '/console/models',
   deployment: '/console/deployment',
   // 「在线体验」指向 /chat。/console/playground 仍可达，给调试用。
@@ -94,6 +95,7 @@ const analyticsEntryMap = {
   pricing: 'pricing',
   home: 'home',
   task: 'task_logs',
+  compute: 'compute_status',
 };
 
 const GLOBAL_SIDEBAR_COPY = {
@@ -110,6 +112,7 @@ const GLOBAL_SIDEBAR_COPY = {
   status: '服务状态',
   signOut: '退出登录',
   task: '任务日志',
+  compute: 'GPU 实况',
 };
 
 // Console-hosted copies of the public pages so the sidebar stays in place.
@@ -117,6 +120,7 @@ const GLOBAL_CONSOLE_ROUTES = {
   topup: '/console/topup',
   invitation: '/console/invitation',
   pricing: '/console/pricing',
+  compute: '/console/compute',
   docs: '/console/docs',
 };
 
@@ -194,6 +198,15 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         itemKey: 'task',
         to: '/console/task',
       },
+      ...(globalSite
+        ? [
+            {
+              text: GLOBAL_SIDEBAR_COPY.compute,
+              itemKey: 'compute',
+              to: GLOBAL_CONSOLE_ROUTES.compute,
+            },
+          ]
+        : []),
     ];
 
     // 根据配置过滤项目
@@ -202,7 +215,8 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         globalSite &&
         (item.itemKey === 'topup' ||
           item.itemKey === 'invitation' ||
-          item.itemKey === 'task')
+          item.itemKey === 'task' ||
+          item.itemKey === 'compute')
       )
         return true;
       const configVisible = isModuleVisible('console', item.itemKey);

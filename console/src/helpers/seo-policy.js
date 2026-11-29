@@ -64,6 +64,7 @@ export function seoPolicyForPath(pathname) {
     normalized === '/subscription' ||
     normalized === '/setting' ||
     normalized === '/task' ||
+    normalized === '/compute' ||
     normalized === '/invitation' ||
     normalized === '/login' ||
     normalized === '/register' ||

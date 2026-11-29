@@ -1,0 +1,410 @@
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+*/
+
+.global-compute-page .compute-updated-at {
+  font-size: var(--global-text-xs);
+  color: var(--global-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.global-compute-page .compute-updated-at.is-stale {
+  color: var(--workspace-danger);
+}
+
+.global-compute-page .compute-panel {
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-panel);
+  background: var(--global-card);
+  overflow: hidden;
+}
+
+.global-compute-page .compute-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-cluster-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.global-compute-page .compute-cluster-brand {
+  font-size: var(--global-text-md);
+  font-weight: 600;
+  color: var(--global-ink);
+  letter-spacing: -0.01em;
+}
+
+.global-compute-page .compute-cluster-model {
+  font-size: var(--global-text-base);
+  font-weight: 500;
+  color: var(--global-soft);
+}
+
+.global-compute-page .compute-sep {
+  color: var(--global-dim);
+  user-select: none;
+}
+
+.global-compute-page .compute-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--workspace-success);
+}
+
+.global-compute-page .compute-dot.is-running {
+  background: var(--global-accent);
+  animation: compute-pulse 2.2s ease-in-out infinite;
+}
+
+.global-compute-page .compute-dot.is-queuing,
+.global-compute-page .compute-dot.is-saturated {
+  background: oklch(0.68 0.16 68);
+  animation: compute-pulse 1.8s ease-in-out infinite;
+}
+
+.global-compute-page .compute-dot.is-offline {
+  background: var(--workspace-danger);
+}
+
+@keyframes compute-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.global-compute-page .compute-state-label {
+  font-size: var(--global-text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--workspace-success);
+}
+
+.global-compute-page .compute-state-label.is-running {
+  color: var(--global-accent);
+}
+
+.global-compute-page .compute-state-label.is-queuing,
+.global-compute-page .compute-state-label.is-saturated {
+  color: oklch(0.56 0.15 62);
+}
+
+html.dark .global-compute-page .compute-state-label.is-queuing,
+html.dark .global-compute-page .compute-state-label.is-saturated {
+  color: oklch(0.78 0.13 72);
+}
+
+.global-compute-page .compute-state-label.is-offline {
+  color: var(--workspace-danger);
+}
+
+.global-compute-page .compute-cluster-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--global-text-sm);
+  color: var(--global-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-queue-text.is-queuing {
+  color: oklch(0.56 0.15 62);
+  font-weight: 500;
+}
+
+html.dark .global-compute-page .compute-queue-text.is-queuing {
+  color: oklch(0.78 0.13 72);
+}
+
+.global-compute-page .compute-gpu-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.global-compute-page .compute-gpu-row-item {
+  display: grid;
+  grid-template-columns: minmax(240px, 280px) minmax(0, 1fr) 116px;
+  align-items: center;
+  gap: 16px 24px;
+  padding: 20px;
+  background: var(--global-card);
+  border-bottom: 1px solid var(--global-line);
+  min-width: 0;
+}
+
+.global-compute-page .compute-gpu-row-item:last-child {
+  border-bottom: 0;
+}
+
+.global-compute-page .compute-gpu-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.global-compute-page .compute-slot-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--global-line-strong);
+}
+
+.global-compute-page .compute-slot-dot.is-running {
+  background: var(--global-accent);
+}
+
+.global-compute-page .compute-slot-dot.is-offline {
+  background: var(--workspace-danger);
+}
+
+.global-compute-page .compute-gpu-id {
+  font-family: var(--workspace-font-code, var(--global-mono));
+  font-size: var(--global-text-xs);
+  font-weight: 500;
+  color: var(--global-dim);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  min-width: 48px;
+}
+
+.global-compute-page .compute-gpu-task {
+  font-size: var(--global-text-base);
+  font-weight: 600;
+  color: var(--global-ink);
+}
+
+.global-compute-page .compute-gpu-spec {
+  font-size: var(--global-text-xs);
+  color: var(--global-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-gpu-idle {
+  font-size: var(--global-text-sm);
+  color: var(--global-dim);
+}
+
+.global-compute-page .compute-gpu-offline {
+  font-size: var(--global-text-sm);
+  font-weight: 500;
+  color: var(--workspace-danger);
+}
+
+.global-compute-page .compute-gpu-bar-wrap {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.global-compute-page .compute-gpu-progress-meta {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: var(--global-text-xs);
+  font-weight: 600;
+  color: var(--global-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.global-compute-page .compute-gpu-eta {
+  color: var(--global-soft);
+  font-weight: 400;
+}
+
+.global-compute-page .compute-gpu-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--global-line);
+  overflow: hidden;
+}
+
+.global-compute-page .compute-gpu-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--global-accent);
+  transition: width 320ms ease;
+}
+
+.global-compute-page .compute-gpu-row-item[data-state='idle'] .compute-gpu-fill,
+.global-compute-page .compute-gpu-row-item[data-state='offline'] .compute-gpu-fill {
+  width: 0;
+}
+
+/* Admin-only operator panel */
+.global-compute-page .compute-admin-panel {
+  margin-top: 20px;
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-panel);
+  background: color-mix(in srgb, var(--global-card) 35%, transparent);
+  overflow: hidden;
+}
+
+.global-compute-page .compute-admin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-admin-head h2 {
+  margin: 0;
+  font-size: var(--global-text-sm);
+  font-weight: 600;
+  color: var(--global-ink);
+}
+
+.global-compute-page .compute-admin-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--global-text-xs);
+  color: var(--global-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--global-line);
+}
+
+.global-compute-page .compute-admin-metric {
+  background: var(--global-card);
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.global-compute-page .compute-admin-metric dt {
+  margin: 0;
+  font-size: var(--global-text-xs);
+  color: var(--global-dim);
+}
+
+.global-compute-page .compute-admin-metric dd {
+  margin: 0;
+  font-size: var(--global-text-lg);
+  font-weight: 600;
+  color: var(--global-ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.global-compute-page .compute-admin-metric small {
+  font-size: var(--global-text-xs);
+  color: var(--global-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .global-compute-page .compute-admin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .global-compute-page .compute-panel-head,
+  .global-compute-page .compute-gpu-row-item,
+  .global-compute-page .compute-admin-head,
+  .global-compute-page .compute-admin-metric {
+    padding-inline: 16px;
+  }
+
+  .global-compute-page .compute-gpu-row-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'identity meta'
+      'bar bar';
+    gap: 12px;
+    padding-block: 16px;
+  }
+
+  .global-compute-page .compute-gpu-identity {
+    grid-area: identity;
+  }
+
+  .global-compute-page .compute-gpu-progress-meta {
+    grid-area: meta;
+  }
+
+  .global-compute-page .compute-gpu-bar-wrap {
+    grid-area: bar;
+  }
+
+  .global-compute-page .compute-gpu-row-item[data-state='idle'] .compute-gpu-progress-meta,
+  .global-compute-page .compute-gpu-row-item[data-state='offline'] .compute-gpu-progress-meta {
+    display: none;
+  }
+
+  .global-compute-page .compute-meta-sep,
+  .global-compute-page .compute-state-sep {
+    display: none;
+  }
+
+  .global-compute-page .compute-cluster-id {
+    width: 100%;
+  }
+
+  .global-compute-page .compute-state-label {
+    margin-left: auto;
+  }
+
+  .global-compute-page .compute-cluster-meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .global-compute-page .compute-dot.is-running,
+  .global-compute-page .compute-dot.is-queuing,
+  .global-compute-page .compute-dot.is-saturated {
+    animation: none;
+  }
+
+  .global-compute-page .compute-gpu-fill {
+    transition: none;
+  }
+}

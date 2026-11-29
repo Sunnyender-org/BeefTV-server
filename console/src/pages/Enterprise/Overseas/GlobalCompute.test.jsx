@@ -1,0 +1,194 @@
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+*/
+
+import React from 'react';
+import { describe, expect, test } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  GlobalComputeView,
+  formatComputeEta,
+  formatComputeTaskMode,
+} from './GlobalCompute';
+
+const samplePublicData = {
+  configured: true,
+  available: true,
+  cluster: {
+    name: 'MiniMax H3',
+    model: 'MiniMax-H3',
+    gpu_model: 'RTX PRO 5000 72GB',
+    gpu_count: 4,
+    healthy_gpu_count: 4,
+    topology: 'hybrid',
+    status: 'running',
+  },
+  queue: {
+    depth: 0,
+    max_depth: 20,
+    active_jobs: 2,
+    eta_seconds: 0,
+  },
+  gpus: [
+    {
+      index: 0,
+      slot_label: 'GPU 01',
+      healthy: true,
+      running: true,
+      task_mode: 'ref2va',
+      resolution: '768p',
+      duration_s: 5,
+      progress_pct: 72,
+      eta_seconds: 21,
+    },
+    {
+      index: 1,
+      slot_label: 'GPU 02',
+      healthy: true,
+      running: true,
+      task_mode: 'fl2va',
+      resolution: '768p',
+      duration_s: 5,
+      progress_pct: 41,
+      eta_seconds: 38,
+    },
+    {
+      index: 2,
+      slot_label: 'GPU 03',
+      healthy: true,
+      running: false,
+      task_mode: '',
+      resolution: '',
+      duration_s: 0,
+      progress_pct: 0,
+      eta_seconds: 0,
+    },
+    {
+      index: 3,
+      slot_label: 'GPU 04',
+      healthy: true,
+      running: false,
+      task_mode: '',
+      resolution: '',
+      duration_s: 0,
+      progress_pct: 0,
+      eta_seconds: 0,
+    },
+  ],
+  updated_at: 1795823400,
+};
+
+describe('GlobalComputeView', () => {
+  test('formats craft labels and ETA cleanly', () => {
+    expect(formatComputeTaskMode('ref2va')).toBe('全能参考');
+    expect(formatComputeTaskMode('fl2va')).toBe('首尾帧');
+    expect(formatComputeTaskMode('i2v')).toBe('首帧图生');
+    expect(formatComputeTaskMode('t2va')).toBe('文生音画');
+    expect(formatComputeEta(21)).toBe('21s');
+    expect(formatComputeEta(60)).toBe('1 分');
+    expect(formatComputeEta(95)).toBe('1 分 35 秒');
+  });
+
+  test('renders BeefTV self-hosted GPU slots without filler copy or internal admin totals', () => {
+    const html = renderToStaticMarkup(
+      <GlobalComputeView data={samplePublicData} />,
+    );
+    expect(html).toContain('GPU 实况');
+    expect(html).toContain('BeefTV 自建集群');
+    expect(html).toContain('MiniMax H3');
+    expect(html).toContain('RTX PRO 5000 72GB');
+    expect(html).toContain('0 排队');
+    expect(html).toContain('运行中 · 2/4');
+    expect(html).toContain('GPU 01');
+    expect(html).toContain('全能参考');
+    expect(html).toContain('768p · 5s');
+    expect(html).toContain('72%');
+    expect(html).toContain('剩 21s');
+    expect(html).toContain('GPU 02');
+    expect(html).toContain('首尾帧');
+    expect(html).toContain('GPU 03');
+    expect(html).toContain('空闲');
+
+    // Explicitly banned filler phrases and internal operator metrics must never appear.
+    for (const banned of [
+      '随时接管',
+      '均已预热',
+      '已就绪',
+      '冷启动',
+      '管理员',
+      '今日估算营收',
+      '宿主机内存',
+    ]) {
+      expect(html).not.toContain(banned);
+    }
+  });
+
+  test('renders admin daily summary only when admin payload is provided', () => {
+    const html = renderToStaticMarkup(
+      <GlobalComputeView
+        data={{
+          ...samplePublicData,
+          admin: {
+            today: {
+              date: '2026-11-28',
+              jobs: 19,
+              succeeded: 18,
+              failed: 1,
+              seconds: 126,
+              est_revenue_cny: 10.08,
+              est_cost_cny: 100.0,
+              gpu_utilization_pct: 7.4,
+            },
+            yesterday: {
+              date: '2026-11-27',
+              jobs: 22,
+              succeeded: 21,
+              failed: 1,
+              seconds: 140,
+              est_revenue_cny: 11.2,
+              est_cost_cny: 100.0,
+              gpu_utilization_pct: 8.9,
+            },
+            host_ram_used_gb: 108.4,
+            host_ram_total_gb: 192.0,
+            rejected_429: 2,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('管理员 · 今日运行');
+    expect(html).toContain('18 条');
+    expect(html).toContain('¥10.08');
+    expect(html).toContain('¥100.00');
+    expect(html).toContain('7.4%');
+    expect(html).toContain('108 / 192 GB');
+    expect(html).toContain('429 限流 2 次');
+  });
+
+  test('renders unconfigured and error states cleanly without faking idle', () => {
+    const unconfiguredHtml = renderToStaticMarkup(
+      <GlobalComputeView data={{ configured: false, available: false }} />,
+    );
+    expect(unconfiguredHtml).toContain('GPU 实况暂未接入');
+    expect(unconfiguredHtml).not.toContain('GPU 01');
+
+    const errorHtml = renderToStaticMarkup(
+      <GlobalComputeView error='暂无法连接算力集群状态，请稍后重试。' />,
+    );
+    expect(errorHtml).toContain('暂无法连接算力集群状态，请稍后重试。');
+    expect(errorHtml).not.toContain('GPU 01');
+  });
+});

@@ -51,6 +51,7 @@ const Billing = lazy(() => import('./Overseas/GlobalTopUp'));
 const Invitation = lazy(() => import('./Overseas/GlobalInvitation'));
 const Pricing = lazy(() => import('./Overseas/GlobalPricing'));
 const Task = lazy(() => import('./Overseas/GlobalTask'));
+const Compute = lazy(() => import('./Overseas/GlobalCompute'));
 const Channel = lazy(() => import('../Channel'));
 const User = lazy(() => import('../User'));
 const Model = lazy(() => import('../Model'));
@@ -363,6 +364,11 @@ export default function EnterpriseApp() {
                   <Route path='/console/log' element={gated(<Usage />)} />
                   <Route path='/console/task' element={gated(<Task />)} />
                   <Route path='/task' element={gated(<Task />)} />
+                  <Route path='/console/compute' element={gated(<Compute />)} />
+                  <Route
+                    path='/compute'
+                    element={<Navigate to='/console/compute' replace />}
+                  />
                   <Route path='/console/topup' element={gated(<Billing />)} />
                   <Route
                     path='/console/invitation'
