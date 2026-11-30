@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next';
 import { isGlobalSiteHost } from './site-context';
 
 import GlobalAuthFrame from './GlobalAuthFrame';
+import { extractAuthErrorMessage } from '../../../helpers/auth-error';
 
 const { Text, Title } = Typography;
 
@@ -89,20 +90,31 @@ const PasswordResetConfirm = () => {
     }
     setDisableButton(true);
     setLoading(true);
-    const res = await API.post(`/api/user/reset`, {
-      email,
-      token,
-    });
-    const { success, message } = res.data;
-    if (success) {
-      let password = res.data.data;
-      setNewPassword(password);
-      await copy(password);
-      showNotice(`${t('密码已重置并已复制到剪贴板：')} ${password}`);
-    } else {
-      showError(message);
+    try {
+      const res = await API.post(`/api/user/reset`, {
+        email,
+        token,
+      });
+      const { success, message } = res.data;
+      if (success) {
+        let password = res.data.data;
+        setNewPassword(password);
+        await copy(password);
+        showNotice(`${t('密码已重置并已复制到剪贴板：')} ${password}`);
+      } else {
+        setDisableButton(false);
+        showError(message);
+      }
+    } catch (error) {
+      setDisableButton(false);
+      showError(
+        extractAuthErrorMessage(error, {
+          fallback: t('重置失败，请重试'),
+        }),
+      );
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
 
   const content = (

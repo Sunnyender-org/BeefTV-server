@@ -38,6 +38,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isGlobalSiteHost } from './site-context';
 import GlobalAuthFrame from './GlobalAuthFrame.jsx';
+import { extractAuthErrorMessage } from '../../../helpers/auth-error';
 
 const { Text, Title } = Typography;
 
@@ -127,9 +128,13 @@ const PasswordResetForm = () => {
       } else {
         showError(message);
       }
-    } catch (_error) {
+    } catch (error) {
       setDisableButton(false);
-      showError(t('发送失败，请重试'));
+      showError(
+        extractAuthErrorMessage(error, {
+          fallback: t('发送失败，请重试'),
+        }),
+      );
     } finally {
       setLoading(false);
     }

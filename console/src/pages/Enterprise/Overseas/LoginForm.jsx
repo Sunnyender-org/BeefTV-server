@@ -100,12 +100,14 @@ import {
   isGlobalSiteHost,
 } from './site-context';
 import GlobalAuthFrame from './GlobalAuthFrame.jsx';
+import { extractAuthErrorMessage } from '../../../helpers/auth-error';
 
 const DEFAULT_POST_LOGIN_PATH = globalConsolePath();
 const GLOBAL_GOOGLE_OAUTH_LABEL = '使用 Google 登录';
 const GLOBAL_LOGIN_FEEDBACK = {
   signedIn: '登录成功',
   signInFailed: '登录失败，请核对账号和密码。',
+  signInRetryFailed: '登录失败，请稍后重试。',
   credentialsRequired: '请输入用户名或邮箱及密码。',
   passkeyUnavailable: '当前环境不支持通行密钥。',
   passkeyUnsupported: '此浏览器不支持通行密钥。',
@@ -275,7 +277,11 @@ const LoginForm = () => {
       }
     } catch (error) {
       showError(
-        globalSite ? GLOBAL_LOGIN_FEEDBACK.signInFailed : '登录失败，请重试',
+        extractAuthErrorMessage(error, {
+          fallback: globalSite
+            ? GLOBAL_LOGIN_FEEDBACK.signInRetryFailed
+            : '登录失败，请重试',
+        }),
       );
     } finally {
       setWechatCodeSubmitLoading(false);
@@ -346,7 +352,14 @@ const LoginForm = () => {
       }
     } catch (error) {
       showError(
-        globalSite ? GLOBAL_LOGIN_FEEDBACK.signInFailed : '登录失败，请重试',
+        extractAuthErrorMessage(error, {
+          fallback: globalSite
+            ? GLOBAL_LOGIN_FEEDBACK.signInRetryFailed
+            : '登录失败，请重试',
+          credentialFallback: globalSite
+            ? GLOBAL_LOGIN_FEEDBACK.signInFailed
+            : '登录失败，请重试',
+        }),
       );
     } finally {
       setLoginLoading(false);
@@ -390,7 +403,11 @@ const LoginForm = () => {
       }
     } catch (error) {
       showError(
-        globalSite ? GLOBAL_LOGIN_FEEDBACK.signInFailed : '登录失败，请重试',
+        extractAuthErrorMessage(error, {
+          fallback: globalSite
+            ? GLOBAL_LOGIN_FEEDBACK.signInRetryFailed
+            : '登录失败，请重试',
+        }),
       );
     }
   };
@@ -590,9 +607,11 @@ const LoginForm = () => {
         );
       } else {
         showError(
-          globalSite
-            ? GLOBAL_LOGIN_FEEDBACK.passkeyVerificationFailed
-            : 'Passkey 登录失败，请重试',
+          extractAuthErrorMessage(error, {
+            fallback: globalSite
+              ? GLOBAL_LOGIN_FEEDBACK.passkeyVerificationFailed
+              : 'Passkey 登录失败，请重试',
+          }),
         );
       }
     } finally {

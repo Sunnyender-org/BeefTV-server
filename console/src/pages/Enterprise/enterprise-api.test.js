@@ -112,3 +112,95 @@ test('enterprise transport shares status validation, reads current cached identi
     Object.assign(globalThis, previous);
   }
 });
+
+test('enterpriseRequest surfaces Retry-After countdown and metadata on HTTP 429', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    window: globalThis.window,
+  };
+  globalThis.localStorage = { getItem: () => null, removeItem: () => {} };
+  const session = new Map();
+  globalThis.sessionStorage = {
+    getItem: (key) => session.get(key) || null,
+    setItem: (key, value) => session.set(key, String(value)),
+    removeItem: (key) => session.delete(key),
+  };
+  globalThis.window = {
+    location: {
+      assign: () => {},
+      pathname: '/login',
+      search: '',
+      hash: '',
+    },
+    sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.fetch = async (path) => {
+    if (path === '/api/status') {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            site_context: { market: 'enterprise', site_variant: 'beeftv' },
+            quota_per_unit: 500000,
+          },
+        }),
+      );
+    }
+    if (path === '/rate-limited-min') {
+      return new Response('', {
+        status: 429,
+        headers: { 'Retry-After': '540' },
+      });
+    }
+    if (path === '/rate-limited-sec') {
+      return new Response('', {
+        status: 429,
+        headers: { 'Retry-After': '45' },
+      });
+    }
+    if (path === '/rate-limited-no-header') {
+      return new Response('', { status: 429 });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }));
+  };
+  try {
+    const { enterpriseRequest, resetEnterpriseSiteCheck } = await import(
+      './enterprise-api.js'
+    );
+    resetEnterpriseSiteCheck();
+
+    let err = null;
+    try {
+      await enterpriseRequest('/rate-limited-min', { method: 'POST' });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err?.status).toBe(429);
+    expect(err?.retryAfter).toBe('540');
+    expect(err?.message).toBe('操作过于频繁，请在 9 分钟后重试。');
+
+    err = null;
+    try {
+      await enterpriseRequest('/rate-limited-sec', { method: 'POST' });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err?.status).toBe(429);
+    expect(err?.retryAfter).toBe('45');
+    expect(err?.message).toBe('操作过于频繁，请在 45 秒后重试。');
+
+    err = null;
+    try {
+      await enterpriseRequest('/rate-limited-no-header', { method: 'POST' });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err?.status).toBe(429);
+    expect(err?.retryAfter).toBeUndefined();
+    expect(err?.message).toBe('操作过于频繁，请稍后再试。');
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});

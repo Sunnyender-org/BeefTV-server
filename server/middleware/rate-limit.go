@@ -246,6 +246,62 @@ func CriticalRateLimit() func(c *gin.Context) {
 	return defNext
 }
 
+const (
+	desktopAuthSessionRateLimitNum        = 20
+	desktopAuthSessionRateLimitDuration   = 60
+	desktopAuthLifecycleRateLimitNum      = 60
+	desktopAuthLifecycleRateLimitDuration = 60
+)
+
+// DesktopAuthCodeRateLimit bounds anonymous device-code creation per client IP
+// using CriticalRateLimit thresholds in an isolated namespace ("DAC") so
+// login/register retries cannot block starting desktop auth, and vice versa.
+func DesktopAuthCodeRateLimit() gin.HandlerFunc {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	limiter := rateLimitFactory(
+		common.CriticalRateLimitNum,
+		common.CriticalRateLimitDuration,
+		"DAC",
+	)
+	return func(c *gin.Context) {
+		limiter(c)
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			c.Header("X-RateLimit-Policy", "desktop-auth-code")
+		}
+	}
+}
+
+// DesktopAuthSessionRateLimit bounds browser approve/deny actions per signed-in
+// user so prior anonymous login/register retries from the same IP do not block
+// desktop connection confirmation. Must run after UserAuth.
+func DesktopAuthSessionRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(
+		desktopAuthSessionRateLimitNum,
+		desktopAuthSessionRateLimitDuration,
+		"desktop-auth-session",
+	)
+}
+
+// DesktopAuthLifecycleRateLimit bounds desktop device-code complete/cancel
+// calls per client IP in a namespace isolated from login/register CT. Both
+// endpoints require a 48-char cryptographic device_code and cannot create
+// devices or mint tokens.
+func DesktopAuthLifecycleRateLimit() gin.HandlerFunc {
+	limiter := rateLimitFactory(
+		desktopAuthLifecycleRateLimitNum,
+		desktopAuthLifecycleRateLimitDuration,
+		"DAL",
+	)
+	return func(c *gin.Context) {
+		limiter(c)
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			c.Header("X-RateLimit-Policy", "desktop-auth-lifecycle")
+		}
+	}
+}
+
 func AuthenticatedCriticalRateLimit() func(c *gin.Context) {
 	if common.CriticalRateLimitEnable {
 		return userRateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "UCT")

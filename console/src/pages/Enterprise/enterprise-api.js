@@ -1,5 +1,6 @@
 import { readCachedUser, expireUserSession } from '../../helpers/user-session';
 import { isBeefTVSite } from '../../helpers/site-brand';
+import { rateLimitMessage } from '../../helpers/rate-limit-toast';
 let siteCheck;
 export function resetEnterpriseSiteCheck() {
   siteCheck = null;
@@ -53,17 +54,28 @@ export async function enterpriseFetch(path, options = {}) {
 }
 export async function enterpriseRequest(path, options = {}) {
   const response = await enterpriseFetch(path, options);
+  const retryAfter =
+    response.headers?.get?.('Retry-After') ??
+    response.headers?.['retry-after'] ??
+    response.headers?.['Retry-After'] ??
+    null;
   const payload = await response.json().catch(() => ({
     success: false,
     message:
       response.status === 429
-        ? '请求过于频繁，请稍后重试。'
+        ? rateLimitMessage(retryAfter, false)
         : '服务暂时不可用，请稍后重试。',
   }));
   if (!response.ok || !payload.success) {
-    const error = new Error(payload.message || '请求未完成，请重试');
+    const message =
+      payload.message ||
+      (response.status === 429
+        ? rateLimitMessage(retryAfter, false)
+        : '请求未完成，请重试');
+    const error = new Error(message);
     error.status = response.status;
     error.data = payload.data;
+    if (retryAfter) error.retryAfter = retryAfter;
     throw error;
   }
   return payload.data;

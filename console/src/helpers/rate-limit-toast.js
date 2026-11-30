@@ -67,10 +67,16 @@ export function rateLimitMessage(retryAfter, globalSite, nowMs = Date.now()) {
   if (delay === null || delay <= 0) {
     return globalSite
       ? 'Too many requests. Please try again shortly.'
-      : '操作较频繁，请稍后再试。';
+      : '操作过于频繁，请稍后再试。';
   }
   const seconds = Math.max(1, Math.ceil(delay / 1000));
+  if (seconds >= 60) {
+    const minutes = Math.ceil(seconds / 60);
+    return globalSite
+      ? `Too many requests. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`
+      : `操作过于频繁，请在 ${minutes} 分钟后重试。`;
+  }
   return globalSite
-    ? `Too many requests. Try again in ${seconds} seconds.`
-    : `操作较频繁，请在 ${seconds} 秒后重试。`;
+    ? `Too many requests. Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`
+    : `操作过于频繁，请在 ${seconds} 秒后重试。`;
 }

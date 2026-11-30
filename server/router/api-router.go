@@ -79,15 +79,19 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/oauth/email/bind", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.AccountSecurityRateLimit(), anonymousRequestBodyLimit, controller.EmailBind)
 		// Anonymous device-authorization endpoints. All four read a JSON
 		// body without authentication, so all four carry the anonymous body
-		// cap; the poll contract and the existing rate limits are unchanged.
-		// /complete and /cancel are the BeefTV enterprise additions.
-		apiRouter.POST("/oauth/device/code", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.StartDesktopAuth)
+		// cap. /code keeps CriticalRateLimit thresholds in an isolated per-IP
+		// namespace ("DAC") so device-row creation stays bounded without
+		// colliding with login/register CT. /complete and /cancel require a
+		// 48-char cryptographic device_code and use an isolated per-IP
+		// lifecycle bucket ("DAL"). Authenticated browser approve/deny actions
+		// use an isolated per-user bucket after UserAuth.
+		apiRouter.POST("/oauth/device/code", middleware.DesktopAuthCodeRateLimit(), anonymousRequestBodyLimit, controller.StartDesktopAuth)
 		apiRouter.POST("/oauth/device/token", anonymousRequestBodyLimit, controller.PollDesktopAuthToken)
-		apiRouter.POST("/oauth/device/complete", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.CompleteDesktopAuth)
-		apiRouter.POST("/oauth/device/cancel", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.CancelDesktopAuth)
+		apiRouter.POST("/oauth/device/complete", middleware.DesktopAuthLifecycleRateLimit(), anonymousRequestBodyLimit, controller.CompleteDesktopAuth)
+		apiRouter.POST("/oauth/device/cancel", middleware.DesktopAuthLifecycleRateLimit(), anonymousRequestBodyLimit, controller.CancelDesktopAuth)
 		apiRouter.GET("/oauth/device/session", middleware.UserAuth(), controller.GetDesktopAuthSession)
-		apiRouter.POST("/oauth/device/session", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.ApproveDesktopAuth)
-		apiRouter.POST("/oauth/device/session/deny", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.DenyDesktopAuth)
+		apiRouter.POST("/oauth/device/session", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.ApproveDesktopAuth)
+		apiRouter.POST("/oauth/device/session/deny", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.DenyDesktopAuth)
 		// Non-standard OAuth (WeChat, Telegram) - keep original routes
 		apiRouter.GET("/oauth/wechat", middleware.CriticalRateLimit(), controller.WeChatAuth)
 		apiRouter.POST("/oauth/wechat/bind", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.AccountSecurityRateLimit(), anonymousRequestBodyLimit, controller.WeChatBind)

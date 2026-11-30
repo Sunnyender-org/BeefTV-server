@@ -22,6 +22,7 @@ import {
   trackAnalyticsEvent,
 } from '../../hooks/common/useAnalyticsTracking';
 import { API } from '../../helpers/api';
+import { extractAuthErrorMessage } from '../../helpers/auth-error';
 import { showError, showSuccess } from '../../helpers/utils';
 import {
   Button,
@@ -66,9 +67,13 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
 
     setLoading(true);
     try {
-      const res = await API.post('/api/user/login/2fa', {
-        code: verificationCode,
-      });
+      const res = await API.post(
+        '/api/user/login/2fa',
+        {
+          code: verificationCode,
+        },
+        { skipErrorHandler: true },
+      );
 
       if (res.data.success) {
         showSuccess('登录成功');
@@ -83,7 +88,9 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
       }
     } catch (error) {
       if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
-      showError('验证失败，请重试');
+      showError(
+        extractAuthErrorMessage(error, { fallback: '验证失败，请重试' }),
+      );
     } finally {
       setLoading(false);
     }
