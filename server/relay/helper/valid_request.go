@@ -180,6 +180,9 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 	if err := service.ValidateImageMediaProtocol(c); err != nil {
 		return nil, err
 	}
+	if err := service.ValidateImageDeliveryPreference(c); err != nil {
+		return nil, err
+	}
 	if service.DirectImageMedia(c) && !strings.HasPrefix(c.GetHeader("Content-Type"), "application/json") {
 		return nil, errors.New("managed-media-v1 requires application/json")
 	}

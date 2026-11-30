@@ -312,3 +312,114 @@ func TestSeedreamDirectResponseAndStreamNeverPublishBase64(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedreamDirectDeliverySkipsCOSAndPreservesBytePlusURLsAndLayers(t *testing.T) {
+	c, w, info := seedreamDeliveryTest(t, true)
+	c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	info.PriceData.ImagePricing = &types.ImagePricing{
+		Model: "dola-seedream-5-5-261028", Quality: "layers", OutputCount: 30,
+		OutputPrice: .035, OutputTierPrices: map[string]float64{"1K": .02, "2K": .035},
+		ReferenceCount: 1, ReferencePrice: .008,
+	}
+	body := `{"created":789,"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/bg.png?X-Tos-Expires=86400","size":"1024x1024","output_format":"png","background":"opaque","z_index":0,"bounding_box":{"absolute":[0,0,1024,1024],"normalized":[0,0,1000,1000]},"name":"bg"},{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/fg.png?X-Tos-Expires=86400","size":"1024x1024","output_format":"png","background":"transparent","z_index":1,"name":"fg","text_recognition":{"content":"hello"}}],"usage":{"input_images":1,"generated_images":2,"output_tokens":16384,"total_tokens":16384}}`
+	resp := seedreamResponse(body, "application/json")
+	resp.Header.Set(service.DirectImageDeliveryHeader, "spoofed")
+	// seedreamStabilizeURL defaults to t.Fatal in seedreamDeliveryTest, proving zero COS transfers occur.
+	usage, failure := seedreamImageResponse(c, resp, info)
+	require.Nil(t, failure)
+	require.Equal(t, 16384, usage.TotalTokens)
+	require.True(t, info.DirectImageDelivery)
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, w.Header().Get(service.DirectImageDeliveryHeader))
+	require.Empty(t, c.GetString(service.SyncImageAuditResultContextKey))
+	require.JSONEq(t, body, w.Body.String())
+	require.InDelta(t, .04, info.PriceData.ModelPrice*info.PriceData.OtherRatios["n"], 1e-12)
+}
+
+func TestSeedreamDirectDeliveryFallsBackForManagedBase64AndUnsafeURL(t *testing.T) {
+	t.Run("explicit managed still transfers to COS", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, "managed")
+		calls := 0
+		seedreamStabilizeURL = func(context.Context, string) (string, bool, error) {
+			calls++
+			return "managed-tok", true, nil
+		}
+		body := `{"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/a.png","size":"2048x2048"}],"usage":{"generated_images":1}}`
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.Equal(t, 1, calls)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, w.Header().Get(service.DirectImageDeliveryHeader))
+		require.Equal(t, "https://api.example/v1/images/proxy?t=managed-tok", gjson.Get(w.Body.String(), "data.0.url").String())
+	})
+
+	t.Run("direct header with b64_json marks managed", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+		body := `{"data":[{"b64_json":"aGVsbG8=","size":"1024x1024"}],"usage":{"generated_images":1}}`
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, w.Header().Get(service.DirectImageDeliveryHeader))
+		require.Equal(t, body, w.Body.String())
+	})
+
+	t.Run("direct header with unsafe URL falls back to managed", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+		body := `{"data":[{"url":"http://127.0.0.1/internal.png","size":"1024x1024"}],"usage":{"generated_images":1}}`
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, w.Header().Get(service.DirectImageDeliveryHeader))
+	})
+}
+
+func TestSeedreamDirectDeliveryStreamSkipsCOSAndRejectsUnsafeURL(t *testing.T) {
+	t.Run("direct stream preserves official URL without COS transfer", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+		streamBody := ": comment\nevent: image_generation.partial_succeeded\nid: ev-1\n" +
+			"data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/s0.png?X-Tos-Expires=86400\",\"size\":\"2048x2048\",\"z_index\":0}\n\n" +
+			"event: image_generation.completed\n" +
+			"data: {\"type\":\"image_generation.completed\",\"usage\":{\"generated_images\":1,\"output_tokens\":100,\"total_tokens\":100}}\n\n"
+		// seedreamStabilizeURL is t.Fatal by default, proving 0 COS transfer calls.
+		usage, failure := seedreamImageResponse(c, seedreamResponse(streamBody, "text/event-stream"), info)
+		require.Nil(t, failure)
+		require.Equal(t, 100, usage.TotalTokens)
+		require.True(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceDirect, w.Header().Get(service.DirectImageDeliveryHeader))
+		require.Equal(t, streamBody, w.Body.String())
+		require.Empty(t, c.GetString(service.SyncImageAuditResultContextKey))
+	})
+
+	t.Run("direct stream blocks unsafe internal URL before flushing", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+		streamBody := "data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"https://127.0.0.1/secret.png\",\"size\":\"2048x2048\"}\n\n"
+		usage, failure := seedreamImageResponse(c, seedreamResponse(streamBody, "text/event-stream"), info)
+		require.Nil(t, usage)
+		require.NotNil(t, failure)
+		require.NotContains(t, w.Body.String(), "127.0.0.1")
+		require.Empty(t, w.Header().Get(service.DirectImageDeliveryHeader))
+	})
+
+	t.Run("direct stream blocks proxy path and unexpected b64_json before flushing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, body string
+		}{
+			{"proxy-path", "data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"https://alias.example/v1/images/proxy/sub?t=v2.tok\",\"size\":\"2048x2048\"}\n\n"},
+			{"b64-event", "data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"b64_json\":\"aGVsbG8=\",\"size\":\"2048x2048\"}\n\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, w, info := seedreamDeliveryTest(t, true)
+				c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+				usage, failure := seedreamImageResponse(c, seedreamResponse(tc.body, "text/event-stream"), info)
+				require.Nil(t, usage)
+				require.NotNil(t, failure)
+				require.Empty(t, w.Body.String())
+				require.Empty(t, w.Header().Get(service.DirectImageDeliveryHeader))
+			})
+		}
+	})
+}

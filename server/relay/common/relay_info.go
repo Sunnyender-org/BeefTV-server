@@ -132,6 +132,8 @@ type RelayInfo struct {
 	// Frozen from the request, independent of channel changes during retries.
 	ImageMediaProtocol  string
 	ImageReferenceSlots []ReferenceMediaSlot
+	// Per-attempt response outcome; reset in BeginChannelAttempt.
+	DirectImageDelivery bool
 	// FailedUsage contains only observed usage retained from a failed Cursor operation.
 	FailedUsage *dto.Usage
 
@@ -341,6 +343,7 @@ func (info *RelayInfo) BeginChannelAttempt(c *gin.Context) {
 		c.Set("analytics_usage_incomplete", false)
 	}
 	info.FailedUsage = nil
+	info.DirectImageDelivery = false
 	info.UsageReceiptProvider = ""
 	info.UsageReceiptId = ""
 	info.UsageReceiptReplay = false

@@ -48,7 +48,7 @@ func IOCopyBytes(c *gin.Context, src *http.Response, data []byte) error {
 			}
 			key := http.CanonicalHeaderKey(k)
 			switch key {
-			case "Content-Length", common.RequestIdKey:
+			case "Content-Length", common.RequestIdKey, DirectImageDeliveryHeader:
 				continue
 			case "X-New-Api-Version", "X-New-Api-Commit", "X-New-Api-Build-Source":
 				// Middleware's local build identity must survive upstream headers,

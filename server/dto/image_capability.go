@@ -34,9 +34,10 @@ type ImageCapabilityConfig struct {
 	Quality               ImageQualityConfig    `json:"quality"`
 	TransparentBackground ImageBooleanConfig    `json:"transparentBackground"`
 	SequentialGeneration  ImageBooleanConfig    `json:"sequentialGeneration"`
-	ResponseFormat        ImageResponseFormat   `json:"responseFormat"`
-	OutputFormat          ImageParameterSupport `json:"outputFormat"`
-	MaxOutputs            int                   `json:"maxOutputs"`
+	ResponseFormat        ImageResponseFormat    `json:"responseFormat"`
+	OutputFormat          ImageParameterSupport  `json:"outputFormat"`
+	DirectDelivery        *ImageParameterSupport `json:"directDelivery,omitempty"`
+	MaxOutputs            int                    `json:"maxOutputs"`
 	GenerationOutputs     []int                 `json:"generationOutputs,omitempty"`
 	FixedOutputs          int                   `json:"fixedOutputs,omitempty"`
 }

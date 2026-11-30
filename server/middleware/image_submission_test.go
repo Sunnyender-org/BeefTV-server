@@ -331,3 +331,116 @@ func TestImageMediaProtocolFingerprintConflictsWithinOriginalIdentity(t *testing
 	require.Equal(t, 200, imageGuardCall(r, changedBack).Code)
 	require.Equal(t, 2, calls)
 }
+
+func TestImageDeliveryPreferenceFingerprintAndReplayHeaders(t *testing.T) {
+	calls := 0
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		calls++
+		if service.DirectImageDeliveryRequested(c) {
+			if strings.Contains(c.Request.Header.Get("X-Test-Mode"), "managed-fallback") {
+				c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+				c.Data(200, "application/json", []byte(`{"data":[{"url":"https://beeftv.app/v1/images/proxy?t=v2.cos"}]}`))
+				return
+			}
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+			c.Data(200, "application/json", []byte(`{"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img.png?X-Tos-Expires=86400"}]}`))
+			return
+		}
+		if pref, _ := service.ImageDeliveryPreference(c); pref != "" {
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		}
+		c.Data(200, "application/json", []byte(`{"data":[{"url":"https://beeftv.app/v1/images/proxy?t=v2.default"}]}`))
+	})
+	body := `{"model":"dola-seedream-5-5-261028","prompt":"cat"}`
+
+	// Invalid value rejected pre-dispatch without consuming an attempt.
+	bad := imageGuardRequest(body, "bad-delivery-key")
+	bad.Header.Set(service.DirectImageDeliveryHeader, "origin")
+	badRec := imageGuardCall(r, bad)
+	require.Equal(t, 400, badRec.Code)
+	require.Zero(t, calls)
+
+	// Default (omitted) and explicit "managed" share the legacy fingerprint.
+	firstDefault := imageGuardCall(r, imageGuardRequest(body, "managed-key"))
+	require.Equal(t, 200, firstDefault.Code)
+	require.Empty(t, firstDefault.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 1, calls)
+
+	replayManaged := imageGuardRequest(body, "managed-key")
+	replayManaged.Header.Set(service.DirectImageDeliveryHeader, "managed")
+	replayManagedRec := imageGuardCall(r, replayManaged)
+	require.Equal(t, 200, replayManagedRec.Code)
+	require.Equal(t, "true", replayManagedRec.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceManaged, replayManagedRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, firstDefault.Body.String(), replayManagedRec.Body.String())
+	require.Equal(t, 1, calls)
+
+	// Switching from managed to direct on the same key must return 409 conflict.
+	conflictDirect := imageGuardRequest(body, "managed-key")
+	conflictDirect.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	require.Equal(t, 409, imageGuardCall(r, conflictDirect).Code)
+	require.Equal(t, 1, calls)
+
+	// Direct Seedream request and its replay both emit X-Beeftv-Image-Delivery: direct.
+	firstDirect := imageGuardRequest(body, "direct-key")
+	firstDirect.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	firstDirectRec := imageGuardCall(r, firstDirect)
+	require.Equal(t, 200, firstDirectRec.Code)
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, firstDirectRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Contains(t, firstDirectRec.Body.String(), "tos-ap-southeast-1.volces.com")
+	require.Equal(t, 2, calls)
+
+	replayDirect := imageGuardRequest(body, "direct-key")
+	replayDirect.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	replayDirectRec := imageGuardCall(r, replayDirect)
+	require.Equal(t, 200, replayDirectRec.Code)
+	require.Equal(t, "true", replayDirectRec.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, replayDirectRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, firstDirectRec.Body.String(), replayDirectRec.Body.String())
+	require.Equal(t, 2, calls)
+
+	// Non-Seedream fallback saved proxy URLs replay with X-Beeftv-Image-Delivery: managed.
+	fallbackReq := imageGuardRequest(body, "fallback-key")
+	fallbackReq.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	fallbackReq.Header.Set("X-Test-Mode", "managed-fallback")
+	fallbackFirst := imageGuardCall(r, fallbackReq)
+	require.Equal(t, 200, fallbackFirst.Code)
+	require.Equal(t, service.ImageDeliveryPreferenceManaged, fallbackFirst.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 3, calls)
+
+	fallbackReplay := imageGuardRequest(body, "fallback-key")
+	fallbackReplay.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	fallbackReplayRec := imageGuardCall(r, fallbackReplay)
+	require.Equal(t, 200, fallbackReplayRec.Code)
+	require.Equal(t, "true", fallbackReplayRec.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceManaged, fallbackReplayRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 3, calls)
+
+	// Non-Seedream COS-fallback receipt with a pending ImageTransfer row and
+	// raw upstream HTTPS URL must still replay as managed (never flip to direct).
+	require.NoError(t, model.DB.AutoMigrate(&model.ImageTransfer{}))
+	pendingReq := imageGuardRequest(body, "pending-transfer-key")
+	pendingReq.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	pendingFirst := imageGuardCall(r, pendingReq)
+	require.Equal(t, 200, pendingFirst.Code)
+	require.Equal(t, 4, calls)
+	var savedRow model.ImageSubmission
+	require.NoError(t, model.DB.Where("request_id = ?", pendingFirst.Header().Get("X-Image-Request-Id")).First(&savedRow).Error)
+	require.NoError(t, model.DB.Create(&model.ImageTransfer{
+		ID:        "pending-transfer-id",
+		RequestID: savedRow.RequestID,
+		SourceSHA: "deadbeef",
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img.png?X-Tos-Expires=86400",
+		ObjectKey: "transient/image/v1/cos-object/pending",
+		CreatedAt: savedRow.CreatedAt,
+		ExpiresAt: savedRow.CreatedAt + int64(service.ImageReceiptRetention/time.Second),
+		State:     "pending",
+	}).Error)
+	pendingReplay := imageGuardRequest(body, "pending-transfer-key")
+	pendingReplay.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	pendingReplayRec := imageGuardCall(r, pendingReplay)
+	require.Equal(t, 200, pendingReplayRec.Code)
+	require.Equal(t, "true", pendingReplayRec.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceManaged, pendingReplayRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 4, calls)
+}

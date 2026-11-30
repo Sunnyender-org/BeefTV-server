@@ -1,0 +1,165 @@
+package service
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"net/url"
+	"strings"
+
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+)
+
+const DirectImageDeliveryHeader = constant.DirectImageDeliveryHeader
+const ImageDeliveryPreferenceDirect = constant.ImageDeliveryPreferenceDirect
+const ImageDeliveryPreferenceManaged = constant.ImageDeliveryPreferenceManaged
+
+// ImageDeliveryPreference reads and validates the optional X-Beeftv-Image-Delivery
+// header. Omitted returns ("", nil) to preserve existing managed COS delivery.
+func ImageDeliveryPreference(c *gin.Context) (string, error) {
+	if c == nil || c.Request == nil {
+		return "", nil
+	}
+	values := c.Request.Header.Values(DirectImageDeliveryHeader)
+	if len(values) == 0 {
+		return "", nil
+	}
+	if len(values) != 1 {
+		return "", errors.New("X-Beeftv-Image-Delivery must be specified at most once")
+	}
+	switch strings.ToLower(strings.TrimSpace(values[0])) {
+	case ImageDeliveryPreferenceDirect:
+		return ImageDeliveryPreferenceDirect, nil
+	case ImageDeliveryPreferenceManaged:
+		return ImageDeliveryPreferenceManaged, nil
+	default:
+		return "", errors.New("unsupported X-Beeftv-Image-Delivery value; use direct or managed")
+	}
+}
+
+// ValidateImageDeliveryPreference rejects malformed delivery preferences and
+// prevents combining direct URL delivery with managed-media-v1 (/v1/media/tasks).
+func ValidateImageDeliveryPreference(c *gin.Context) error {
+	pref, err := ImageDeliveryPreference(c)
+	if err != nil {
+		return err
+	}
+	if pref == ImageDeliveryPreferenceDirect && DirectImageMedia(c) {
+		return errors.New("X-Beeftv-Image-Delivery: direct is only supported on /v1/images/generations and /v1/images/edits, not managed /v1/media/tasks")
+	}
+	return nil
+}
+
+// DirectImageDeliveryRequested reports whether the caller opted into direct
+// upstream image URL delivery on a non-managed compatibility image endpoint.
+func DirectImageDeliveryRequested(c *gin.Context) bool {
+	pref, err := ImageDeliveryPreference(c)
+	return err == nil && pref == ImageDeliveryPreferenceDirect && !DirectImageMedia(c)
+}
+
+// IsDirectUpstreamImageURL reports whether raw is a safe public external HTTPS
+// image URL eligible for direct upstream delivery (excluding own media hosts,
+// proxy paths, own COS bucket, IPs, credentials, and private/local domains).
+func IsDirectUpstreamImageURL(raw string) bool {
+	if !IsDirectImageHTTPS(raw) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.HasPrefix(u.Path, "/v1/images/proxy") {
+		return false
+	}
+	if cosObjectStore != nil && cosObjectStore.bucket != "" {
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if strings.HasPrefix(host, strings.ToLower(cosObjectStore.bucket)+".") {
+			return false
+		}
+	}
+	return true
+}
+
+// IsDirectImageDeliveryBody reports whether a JSON image response contains at
+// least one image URL and every returned URL is a safe public external HTTPS URL
+// (excluding own proxy/media hosts, own COS bucket, IPs, credentials, and private/local domains).
+func IsDirectImageDeliveryBody(body []byte) bool {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	items := gjson.GetBytes(body, "data").Array()
+	if len(items) == 0 {
+		return false
+	}
+	hasURL := false
+	for _, item := range items {
+		urlField := item.Get("url")
+		if !urlField.Exists() || urlField.Type == gjson.Null {
+			continue
+		}
+		if urlField.Type != gjson.String {
+			return false
+		}
+		raw := strings.TrimSpace(urlField.String())
+		if raw == "" {
+			continue
+		}
+		if !IsDirectUpstreamImageURL(raw) {
+			return false
+		}
+		hasURL = true
+	}
+	return hasURL
+}
+
+// IsDirectImageDeliveryStream reports whether a saved Seedream SSE response
+// carries at least one direct external HTTPS image URL and no own/unsafe URLs.
+func IsDirectImageDeliveryStream(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(make([]byte, 16*1024), int(MaxDirectImageResponseBytes))
+	var data []string
+	hasURL := false
+	checkEvent := func() bool {
+		if len(data) == 0 {
+			return true
+		}
+		payload := strings.Join(data, "\n")
+		data = nil
+		if gjson.Get(payload, "type").String() != "image_generation.partial_succeeded" {
+			return true
+		}
+		urlField := gjson.Get(payload, "url")
+		if !urlField.Exists() || urlField.Type == gjson.Null {
+			return true
+		}
+		if urlField.Type != gjson.String {
+			return false
+		}
+		raw := strings.TrimSpace(urlField.String())
+		if raw == "" {
+			return true
+		}
+		if !IsDirectUpstreamImageURL(raw) {
+			return false
+		}
+		hasURL = true
+		return true
+	}
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "data:") {
+			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+		if line == "" {
+			if !checkEvent() {
+				return false
+			}
+		}
+	}
+	if scanner.Err() != nil || !checkEvent() {
+		return false
+	}
+	return hasURL
+}

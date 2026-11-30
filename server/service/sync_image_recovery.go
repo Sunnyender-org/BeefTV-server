@@ -469,6 +469,9 @@ func WriteDurableImageReplay(c *gin.Context, taskID string) {
 	if task.Status == model.TaskStatusSuccess {
 		body, err := ReadDurableImageResult(c.Request.Context(), &task, task.PrivateData.ImageRecovery.ResultFormat)
 		if err == nil {
+			if pref, prefErr := ImageDeliveryPreference(c); prefErr == nil && pref != "" && !DirectImageMedia(c) {
+				c.Header(DirectImageDeliveryHeader, ImageDeliveryPreferenceManaged)
+			}
 			c.Data(200, "application/json", body)
 			c.Abort()
 			return

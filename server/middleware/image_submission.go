@@ -184,6 +184,15 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 400, "unsupported_image_media_protocol", "Unsupported image media protocol.")
 			return
 		}
+		deliveryPref, deliveryErr := service.ImageDeliveryPreference(c)
+		if deliveryErr != nil {
+			imageSubmissionError(c, 400, "invalid_image_delivery", "Unsupported X-Beeftv-Image-Delivery value. Use direct or managed.")
+			return
+		}
+		if deliveryPref == service.ImageDeliveryPreferenceDirect && service.DirectImageMedia(c) {
+			imageSubmissionError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported on /v1/images/generations and /v1/images/edits.")
+			return
+		}
 		if service.DirectImageMedia(c) && c.GetString(service.MediaTaskRefContextKey) == "" {
 			imageSubmissionError(c, 400, "invalid_media_entrypoint", "Use /v1/media/tasks for managed media submissions.")
 			return
@@ -213,7 +222,7 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 400, "invalid_request_body", "Cannot read image request.")
 			return
 		}
-		fingerprint, err := videoRequestFingerprint(imageProtocolFingerprintScope(scope, c.GetHeader(service.MediaProtocolHeader)), c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
+		fingerprint, err := videoRequestFingerprint(imageProtocolFingerprintScope(scope, c.GetHeader(service.MediaProtocolHeader), deliveryPref), c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
 		if err != nil {
 			imageSubmissionError(c, 400, "invalid_request_body", "Cannot fingerprint image request.")
 			return
@@ -298,13 +307,35 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			}
 			defer body.Close()
 			var replay io.Reader = io.LimitReader(body, imageResponseLimit)
-			if service.HasReadyImageTransfers(c.Request.Context(), *row) {
+			hasReadyTransfers := service.HasReadyImageTransfers(c.Request.Context(), *row)
+			if hasReadyTransfers {
 				saved, readErr := io.ReadAll(io.LimitReader(body, imageResponseLimit+1))
 				if readErr != nil || int64(len(saved)) > imageResponseLimit {
 					imageSubmissionError(c, 503, "image_result_unavailable", "Cannot retrieve the saved response. Retry with the same Idempotency-Key; no new generation will be started.")
 					return
 				}
 				replay = bytes.NewReader(service.RewriteRecoveredImageURLs(c.Request.Context(), *row, saved))
+			}
+			if deliveryPref != "" && row.ResponseCode >= 200 && row.ResponseCode < 300 {
+				resolvedDelivery := service.ImageDeliveryPreferenceManaged
+				if deliveryPref == service.ImageDeliveryPreferenceDirect && !hasReadyTransfers && !service.HasAnyImageTransfers(c.Request.Context(), *row) {
+					probe, readErr := io.ReadAll(io.LimitReader(replay, service.MaxDirectImageResponseBytes+1))
+					if readErr != nil {
+						imageSubmissionError(c, 503, "image_result_unavailable", "Cannot retrieve the saved response. Retry with the same Idempotency-Key; no new generation will be started.")
+						return
+					}
+					if int64(len(probe)) <= service.MaxDirectImageResponseBytes {
+						if strings.HasPrefix(strings.ToLower(strings.TrimSpace(row.ResponseType)), "text/event-stream") {
+							if service.IsDirectImageDeliveryStream(probe) {
+								resolvedDelivery = service.ImageDeliveryPreferenceDirect
+							}
+						} else if service.IsDirectImageDeliveryBody(probe) {
+							resolvedDelivery = service.ImageDeliveryPreferenceDirect
+						}
+					}
+					replay = io.MultiReader(bytes.NewReader(probe), replay)
+				}
+				c.Header(service.DirectImageDeliveryHeader, resolvedDelivery)
 			}
 			c.Header("Content-Type", row.ResponseType)
 			if row.ResponseRatios != "" {
@@ -479,12 +510,16 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 }
 
 // Legacy fingerprints stay byte-identical; the claim identity never includes
-// this header, so changing protocol with the same key conflicts.
-func imageProtocolFingerprintScope(scope, protocol string) string {
-	if protocol == "" {
-		return scope
+// these headers, so changing protocol or opting into direct delivery with the
+// same key conflicts.
+func imageProtocolFingerprintScope(scope, protocol, delivery string) string {
+	if protocol != "" {
+		scope += "\x00image-media-protocol:" + protocol
 	}
-	return scope + "\x00image-media-protocol:" + protocol
+	if delivery == service.ImageDeliveryPreferenceDirect {
+		scope += "\x00image-delivery:" + delivery
+	}
+	return scope
 }
 
 func writeMediaTaskProjection(c *gin.Context, normalizePending bool) {

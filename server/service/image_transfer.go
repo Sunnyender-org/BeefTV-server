@@ -333,6 +333,18 @@ func HasReadyImageTransfers(ctx context.Context, receipt model.ImageSubmission) 
 	return err == nil && count > 0
 }
 
+// HasAnyImageTransfers reports whether this receipt ever entered managed COS
+// transfer (pending, ready, or expired), distinguishing non-Seedream fallback
+// receipts from direct upstream delivery on idempotency replay.
+func HasAnyImageTransfers(ctx context.Context, receipt model.ImageSubmission) bool {
+	if receipt.RequestID == "" || receipt.CreatedAt <= 0 || time.Now().Unix() >= receipt.CreatedAt+int64(ImageReceiptRetention/time.Second) || model.DB == nil {
+		return false
+	}
+	var count int64
+	err := model.DB.WithContext(ctx).Model(&model.ImageTransfer{}).Where("request_id = ? AND created_at = ? AND expires_at = ?", receipt.RequestID, receipt.CreatedAt, receipt.CreatedAt+int64(ImageReceiptRetention/time.Second)).Limit(1).Count(&count).Error
+	return err == nil && count > 0
+}
+
 // RewriteRecoveredImageURLs is only a projection of ready storage onto a saved
 // JSON receipt. The original receipt object is immutable. Exact source hashes,
 // the original request ID and original expiry prevent cross-request substitution.

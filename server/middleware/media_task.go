@@ -25,6 +25,10 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 		// Normalize an omitted protocol header so downstream routing, delivery,
 		// and idempotency fingerprints all observe managed-media-v1 uniformly.
 		c.Request.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+		if err := service.ValidateImageDeliveryPreference(c); err != nil {
+			mediaTaskIngressError(c, 400, "invalid_image_delivery", err.Error())
+			return
+		}
 		kind, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 		if err != nil || kind != "application/json" {
 			mediaTaskIngressError(c, 400, "invalid_media_request", "Media tasks require application/json.")

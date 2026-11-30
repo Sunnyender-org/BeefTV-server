@@ -323,8 +323,18 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
+	deliveryHeaderPreSet := false
+	if c.Writer != nil {
+		if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" && !service.DirectImageMedia(c) {
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+			deliveryHeaderPreSet = true
+		}
+	}
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
+		if deliveryHeaderPreSet && c.Writer != nil && !c.Writer.Written() {
+			c.Writer.Header().Del(service.DirectImageDeliveryHeader)
+		}
 		service.ApplyImageRetryPolicy(c, newAPIError, newAPIError.StatusCode)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)

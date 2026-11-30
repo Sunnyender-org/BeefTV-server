@@ -112,6 +112,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.TransparentBackground.Supported = modern
 		c.SequentialGeneration.Supported = !modern
 		c.OutputFormat.Supported = modern || family == "lite"
+		c.DirectDelivery = &dto.ImageParameterSupport{Supported: true}
 		return c
 	}
 	if channelType != constant.ChannelTypeTencent {
@@ -205,6 +206,9 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 	current.TransparentBackground.Supported = current.TransparentBackground.Supported || c.TransparentBackground.Supported
 	current.SequentialGeneration.Supported = current.SequentialGeneration.Supported || c.SequentialGeneration.Supported
 	current.OutputFormat.Supported = current.OutputFormat.Supported || c.OutputFormat.Supported
+	if c.DirectDelivery != nil && c.DirectDelivery.Supported {
+		current.DirectDelivery = &dto.ImageParameterSupport{Supported: true}
+	}
 	current.MaxOutputs = max(current.MaxOutputs, c.MaxOutputs)
 	if current.FixedOutputs != c.FixedOutputs {
 		current.FixedOutputs = 0

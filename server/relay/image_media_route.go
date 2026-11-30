@@ -22,6 +22,9 @@ func prepareDirectImageRoute(c *gin.Context, info *relaycommon.RelayInfo, adapto
 	if err := service.ValidateImageMediaProtocol(c); err != nil {
 		return directImageRequestError(err)
 	}
+	if err := service.ValidateImageDeliveryPreference(c); err != nil {
+		return directImageRequestError(err)
+	}
 	info.ImageMediaProtocol = c.GetHeader(service.MediaProtocolHeader)
 	if info.ImageMediaProtocol == "" {
 		return nil

@@ -209,3 +209,32 @@ func TestManagedMediaEnvelopeUnavailableVideoUsesUpstreamCategory(t *testing.T) 
 	require.Equal(t, "media_type_unavailable", gjson.Get(rec.Body.String(), "error.code").String())
 	require.Equal(t, "upstream", gjson.Get(rec.Body.String(), "error.category").String())
 }
+
+func TestManagedMediaEnvelopeRejectsDirectImageDelivery(t *testing.T) {
+	calls := 0
+	r := gin.New()
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), func(c *gin.Context) {
+		calls++
+		c.Status(http.StatusOK)
+	})
+
+	payload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"sun"}}`
+	for _, value := range []string{"direct", "invalid"} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(service.DirectImageDeliveryHeader, value)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, value)
+		require.Equal(t, "invalid_image_delivery", gjson.Get(rec.Body.String(), "error.code").String())
+	}
+	require.Zero(t, calls)
+
+	managedReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(payload))
+	managedReq.Header.Set("Content-Type", "application/json")
+	managedReq.Header.Set(service.DirectImageDeliveryHeader, "managed")
+	managedRec := httptest.NewRecorder()
+	r.ServeHTTP(managedRec, managedReq)
+	require.Equal(t, http.StatusOK, managedRec.Code)
+	require.Equal(t, 1, calls)
+}

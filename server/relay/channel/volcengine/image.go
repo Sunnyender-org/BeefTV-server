@@ -210,26 +210,35 @@ func seedreamImageResponse(c *gin.Context, resp *http.Response, info *relaycommo
 	if err != nil {
 		return nil, seedreamResponseError(err.Error())
 	}
-	if !service.DirectImageMedia(c) && service.COSImageTransferEnabled() {
-		base, baseErr := url.Parse(strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"))
-		if baseErr == nil && service.ValidImagePublicBaseSchemeAndHost(base) {
-			ctx, cancel := service.StableOpenAIImageContext(seedreamImageContext(c))
-			defer cancel()
-			urls := make([]string, len(response.Data))
-			for index, item := range response.Data {
-				urls[index] = item.URL
-			}
-			results := service.StabilizeOpenAIImageURLs(service.WithImageTransferRequest(ctx, info.RequestId), urls, seedreamStabilizeURL)
-			for index, res := range results {
-				if res.Err != nil || !res.Handled || res.Token == "" {
-					continue
+	directDelivery := service.DirectImageDeliveryRequested(c) && service.IsDirectImageDeliveryBody(body)
+	if directDelivery {
+		info.DirectImageDelivery = true
+		c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+	} else {
+		if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" && !service.DirectImageMedia(c) {
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		}
+		if !service.DirectImageMedia(c) && service.COSImageTransferEnabled() {
+			base, baseErr := url.Parse(strings.TrimRight(strings.TrimSpace(system_setting.ServerAddress), "/"))
+			if baseErr == nil && service.ValidImagePublicBaseSchemeAndHost(base) {
+				ctx, cancel := service.StableOpenAIImageContext(seedreamImageContext(c))
+				defer cancel()
+				urls := make([]string, len(response.Data))
+				for index, item := range response.Data {
+					urls[index] = item.URL
 				}
-				if c.GetString(service.SyncImageAuditResultContextKey) == "" {
-					c.Set(service.SyncImageAuditResultContextKey, res.Token)
-				}
-				stable := base.String() + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
-				if rewritten, err := sjson.SetBytes(body, fmt.Sprintf("data.%d.url", index), stable); err == nil {
-					body = rewritten
+				results := service.StabilizeOpenAIImageURLs(service.WithImageTransferRequest(ctx, info.RequestId), urls, seedreamStabilizeURL)
+				for index, res := range results {
+					if res.Err != nil || !res.Handled || res.Token == "" {
+						continue
+					}
+					if c.GetString(service.SyncImageAuditResultContextKey) == "" {
+						c.Set(service.SyncImageAuditResultContextKey, res.Token)
+					}
+					stable := base.String() + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
+					if rewritten, err := sjson.SetBytes(body, fmt.Sprintf("data.%d.url", index), stable); err == nil {
+						body = rewritten
+					}
 				}
 			}
 		}
@@ -246,18 +255,34 @@ func seedreamResponseError(message string) *types.NewAPIError {
 }
 
 func seedreamImageStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
-	transferEnabled := service.COSImageTransferEnabled() || service.DirectImageMedia(c)
+	directDelivery := service.DirectImageDeliveryRequested(c)
+	if directDelivery {
+		if req, ok := info.Request.(*dto.ImageRequest); ok && strings.EqualFold(strings.TrimSpace(req.ResponseFormat), "b64_json") {
+			directDelivery = false
+		}
+	}
+	transferEnabled := !directDelivery && (service.COSImageTransferEnabled() || service.DirectImageMedia(c))
+	bufferEvents := transferEnabled || directDelivery
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), seedreamEventLimit(c))
 	items := map[int]seedreamImageData{}
 	var terminal *seedreamImageUsage
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
+	if directDelivery {
+		info.DirectImageDelivery = true
+		c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+	} else if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" && !service.DirectImageMedia(c) {
+		c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+	}
 	var data []string
 	var eventLines []string
 	eventBytes := 0
 	finishPartial := func(message string) (*dto.Usage, *types.NewAPIError) {
 		if len(items) == 0 {
+			if c.Writer != nil && !c.Writer.Written() {
+				c.Writer.Header().Del(service.DirectImageDeliveryHeader)
+			}
 			return nil, seedreamResponseError(message)
 		}
 		list := make([]seedreamImageData, 0, len(items))
@@ -304,26 +329,31 @@ func seedreamImageStream(c *gin.Context, resp *http.Response, info *relaycommon.
 			if service.DirectImageMedia(c) && (event.B64 != "" || !service.IsDirectImageHTTPS(event.URL)) {
 				return errors.New("image supplier violated direct-media URL contract")
 			}
+			if directDelivery && (strings.TrimSpace(event.B64) != "" || !service.IsDirectUpstreamImageURL(strings.TrimSpace(event.URL))) {
+				return errors.New("image supplier returned unsafe direct image URL")
+			}
 			items[event.Index] = event.seedreamImageData
-			if stable := stableSeedreamImageURL(c, service.WithImageTransferRequest(seedreamImageContext(c), info.RequestId), event.URL); stable != event.URL {
-				if rewritten, err := sjson.Set(payload, "url", stable); err == nil {
-					// Replace only the JSON data lines. Event names, IDs, comments,
-					// retry fields and every unknown JSON field remain intact.
-					lines := make([]string, 0, len(eventLines))
-					replaced := false
-					for _, line := range eventLines {
-						if strings.HasPrefix(line, "data:") {
-							if !replaced {
-								for _, part := range strings.Split(rewritten, "\n") {
-									lines = append(lines, "data: "+part)
+			if transferEnabled {
+				if stable := stableSeedreamImageURL(c, service.WithImageTransferRequest(seedreamImageContext(c), info.RequestId), event.URL); stable != event.URL {
+					if rewritten, err := sjson.Set(payload, "url", stable); err == nil {
+						// Replace only the JSON data lines. Event names, IDs, comments,
+						// retry fields and every unknown JSON field remain intact.
+						lines := make([]string, 0, len(eventLines))
+						replaced := false
+						for _, line := range eventLines {
+							if strings.HasPrefix(line, "data:") {
+								if !replaced {
+									for _, part := range strings.Split(rewritten, "\n") {
+										lines = append(lines, "data: "+part)
+									}
+									replaced = true
 								}
-								replaced = true
+							} else {
+								lines = append(lines, line)
 							}
-						} else {
-							lines = append(lines, line)
 						}
+						eventLines = lines
 					}
-					eventLines = lines
 				}
 			}
 		case "image_generation.completed":
@@ -345,7 +375,7 @@ func seedreamImageStream(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 	for scanner.Scan() {
 		line := scanner.Text()
-		if transferEnabled {
+		if bufferEvents {
 			eventBytes += len(line) + 1
 			if eventBytes > seedreamEventLimit(c) {
 				return finishPartial("Seedream stream event exceeds size limit")
@@ -359,11 +389,11 @@ func seedreamImageStream(c *gin.Context, resp *http.Response, info *relaycommon.
 			if err := parse(); err != nil {
 				return finishPartial(err.Error())
 			}
-			if transferEnabled {
+			if bufferEvents {
 				flushEvent()
 			}
 		}
-		if !transferEnabled {
+		if !bufferEvents {
 			_, _ = fmt.Fprintln(c.Writer, line)
 			if line == "" {
 				c.Writer.Flush()

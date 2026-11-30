@@ -601,3 +601,23 @@ func TestDirectImageAuditNeverDecodesOrFetchesMissingOwnedResult(t *testing.T) {
 	require.EqualValues(t, 1, tasks)
 	require.Zero(t, artifacts)
 }
+
+func TestDirectImageDeliveryAuditRecordsTaskWithoutDownloadingOrCopyingMedia(t *testing.T) {
+	db := setupSyncImageTestDB(t)
+	t.Setenv("COS_IMAGE_TRANSFER_ENABLED", "false")
+	t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+		DownloadURL: func(context.Context, string, int64) ([]byte, string, error) {
+			t.Fatal("direct image delivery audit must not download upstream media")
+			return nil, "", errors.New("unexpected download")
+		},
+	})))
+	info := syncImageRelayInfo()
+	info.DirectImageDelivery = true
+	body := []byte(`{"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/out.png"}]}`)
+	RecordSyncImageTask(info, SyncImageTaskResult{Action: constant.GptImageActionGenerate, UpstreamBody: body, Quota: 456})
+	var tasks, artifacts int64
+	require.NoError(t, db.Model(&model.Task{}).Count(&tasks).Error)
+	require.NoError(t, db.Model(&model.Artifact{}).Count(&artifacts).Error)
+	require.EqualValues(t, 1, tasks)
+	require.Zero(t, artifacts)
+}

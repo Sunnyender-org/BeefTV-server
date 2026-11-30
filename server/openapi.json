@@ -1112,6 +1112,9 @@
                         "outputFormat": {
                           "supported": true
                         },
+                        "directDelivery": {
+                          "supported": true
+                        },
                         "maxOutputs": 1
                       },
                       "pricing": {
@@ -2809,6 +2812,19 @@
               "minLength": 1,
               "maxLength": 255
             }
+          },
+          {
+            "name": "X-Beeftv-Image-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。不支持用于 `POST /v1/media/tasks`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key`。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "direct"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -2855,6 +2871,9 @@
               },
               "Idempotency-Replayed": {
                 "$ref": "#/components/headers/IdempotencyReplayed"
+              },
+              "X-Beeftv-Image-Delivery": {
+                "$ref": "#/components/headers/ImageDelivery"
               }
             },
             "content": {
@@ -3133,6 +3152,19 @@
               "minLength": 1,
               "maxLength": 255
             }
+          },
+          {
+            "name": "X-Beeftv-Image-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "direct"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -3271,6 +3303,9 @@
               },
               "Idempotency-Replayed": {
                 "$ref": "#/components/headers/IdempotencyReplayed"
+              },
+              "X-Beeftv-Image-Delivery": {
+                "$ref": "#/components/headers/ImageDelivery"
               }
             },
             "content": {
@@ -5067,6 +5102,16 @@
           ]
         }
       },
+      "ImageDelivery": {
+        "description": "当请求携带 `X-Beeftv-Image-Delivery` 头时返回本次实际生效的图片交付方式：`direct` 表示直接返回上游官方临时链接（当前仅 Seedream 型号支持，有效期约 24 小时），`managed` 表示走默认广州 COS 转存交付。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "direct"
+          ]
+        }
+      },
       "TaskLocation": {
         "description": "该统一媒体任务对应的轮询路径（如 `/v1/media/tasks/mtask_...?media_type=image`）。",
         "schema": {
@@ -5752,7 +5797,7 @@
                 "image_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "图片型号的尺寸预设、参考图上限、透明底与输出格式能力。"
+                  "description": "图片型号的尺寸预设、参考图上限、透明底、输出格式及是否支持直出官链（`directDelivery.supported`）等能力。"
                 },
                 "video_capabilities": {
                   "type": "object",

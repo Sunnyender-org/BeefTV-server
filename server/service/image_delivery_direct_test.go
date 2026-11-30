@@ -1,0 +1,97 @@
+package service
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestImageDeliveryPreferenceValidation(t *testing.T) {
+	newCtx := func(headers ...string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		for _, h := range headers {
+			c.Request.Header.Add(DirectImageDeliveryHeader, h)
+		}
+		return c
+	}
+
+	pref, err := ImageDeliveryPreference(newCtx())
+	require.NoError(t, err)
+	require.Empty(t, pref)
+	require.False(t, DirectImageDeliveryRequested(newCtx()))
+
+	for _, raw := range []string{"direct", "DIRECT", " Direct "} {
+		c := newCtx(raw)
+		pref, err = ImageDeliveryPreference(c)
+		require.NoError(t, err)
+		require.Equal(t, ImageDeliveryPreferenceDirect, pref)
+		require.True(t, DirectImageDeliveryRequested(c))
+		require.NoError(t, ValidateImageDeliveryPreference(c))
+	}
+
+	for _, raw := range []string{"managed", "MANAGED", " managed "} {
+		c := newCtx(raw)
+		pref, err = ImageDeliveryPreference(c)
+		require.NoError(t, err)
+		require.Equal(t, ImageDeliveryPreferenceManaged, pref)
+		require.False(t, DirectImageDeliveryRequested(c))
+		require.NoError(t, ValidateImageDeliveryPreference(c))
+	}
+
+	for _, bad := range [][]string{{""}, {"origin"}, {"proxy"}, {"direct", "direct"}, {"direct", "managed"}} {
+		c := newCtx(bad...)
+		_, err = ImageDeliveryPreference(c)
+		require.Error(t, err, "expected error for %v", bad)
+		require.Error(t, ValidateImageDeliveryPreference(c))
+		require.False(t, DirectImageDeliveryRequested(c))
+	}
+
+	managedDirect := newCtx("direct")
+	managedDirect.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	require.Error(t, ValidateImageDeliveryPreference(managedDirect))
+	require.False(t, DirectImageDeliveryRequested(managedDirect))
+
+	managedExplicit := newCtx("managed")
+	managedExplicit.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	require.NoError(t, ValidateImageDeliveryPreference(managedExplicit))
+	require.False(t, DirectImageDeliveryRequested(managedExplicit))
+}
+
+func TestIsDirectImageDeliveryBodyAndStream(t *testing.T) {
+	prevAddr := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://beeftv.app"
+	t.Cleanup(func() { system_setting.ServerAddress = prevAddr })
+
+	require.True(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img1.png?X-Tos-Expires=86400"},{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img2.png"}]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"b64_json":"aGVsbG8="}]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://beeftv.app/v1/images/proxy?t=v2.abc"}]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://alias.example/v1/images/proxy/extra?t=v2.abc"}]}`)))
+	prevCOS := cosObjectStore
+	cosObjectStore = &COSObjectStore{R2ObjectStore: &R2ObjectStore{bucket: "beeftv-media-123456"}}
+	t.Cleanup(func() { cosObjectStore = prevCOS })
+	require.False(t, IsDirectUpstreamImageURL("https://beeftv-media-123456.cos.ap-guangzhou.myqcloud.com/transient/image/v1/x"))
+	require.True(t, IsDirectUpstreamImageURL("https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img1.png?X-Tos-Expires=86400"))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/img1.png"},{"url":"http://insecure.example/img2.png"}]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://127.0.0.1/internal.png"}]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[]}`)))
+	require.False(t, IsDirectImageDeliveryBody([]byte(`not-json`)))
+
+	directSSE := "event: image_generation.partial_succeeded\n" +
+		"data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/layer0.png\"}\n\n" +
+		"event: image_generation.completed\n" +
+		"data: {\"type\":\"image_generation.completed\",\"usage\":{\"generated_images\":1}}\n\n"
+	require.True(t, IsDirectImageDeliveryStream([]byte(directSSE)))
+
+	proxySSE := "event: image_generation.partial_succeeded\n" +
+		"data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"https://beeftv.app/v1/images/proxy?t=v2.abc\"}\n\n"
+	require.False(t, IsDirectImageDeliveryStream([]byte(proxySSE)))
+
+	b64SSE := "event: image_generation.partial_succeeded\n" +
+		"data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"b64_json\":\"abc\"}\n\n"
+	require.False(t, IsDirectImageDeliveryStream([]byte(b64SSE)))
+}

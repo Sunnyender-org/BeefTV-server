@@ -130,7 +130,7 @@ func RecordSyncImageTask(info *relaycommon.RelayInfo, result SyncImageTaskResult
 	ctx, cancel := context.WithTimeout(context.Background(), syncImageAuditTimeout)
 	defer cancel()
 	payload := managedSyncImageToken(ctx, result.ValidatedImageToken)
-	if payload == nil && info.ImageMediaProtocol != constant.ManagedMediaProtocolV1 {
+	if payload == nil && info.ImageMediaProtocol != constant.ManagedMediaProtocolV1 && !info.DirectImageDelivery {
 		payload = decodeSyncImagePayload(ctx, result.UpstreamBody)
 	}
 	if payload == nil {
