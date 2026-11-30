@@ -220,7 +220,7 @@ func estimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 			ext := filepath.Ext(fileHeader.Filename)
 			duration, err := common.GetAudioDuration(c.Request.Context(), file, ext)
 			if err != nil {
-				return 0, fmt.Errorf("error getting audio duration: %v", err)
+				return 0, fmt.Errorf("error getting audio duration: %w", err)
 			}
 			// 一分钟 1000 token，与 $price / minute 对齐。
 			audioTokens := common.QuotaFromFloat(math.Round(math.Ceil(duration) / 60.0 * 1000))

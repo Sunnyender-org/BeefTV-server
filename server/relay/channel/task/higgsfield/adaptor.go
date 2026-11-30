@@ -257,6 +257,7 @@ func rewriteOverseasReferenceFields(
 		}
 		bridged, err := resolver(ctx, trimmed)
 		if err != nil {
+			common.SysLog(fmt.Sprintf("higgsfield r2 bridge failed: %v", err))
 			resolved[trimmed] = ""
 			return ""
 		}

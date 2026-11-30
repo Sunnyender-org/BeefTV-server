@@ -3,8 +3,10 @@ package common
 import (
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/abema/go-mp4"
 	"github.com/go-audio/aiff"
@@ -16,12 +18,17 @@ import (
 	"github.com/yapingcat/gomedia/go-codec"
 )
 
+// ErrUnsupportedAudioFormat indicates a caller-supplied audio file extension
+// that cannot be inspected for duration.
+var ErrUnsupportedAudioFormat = stderrors.New("unsupported audio format")
+
 // GetAudioDuration 使用纯 Go 库获取音频文件的时长（秒）。
 // 它不再依赖外部的 ffmpeg 或 ffprobe 程序。
 func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duration float64, err error) {
-	SysLog(fmt.Sprintf("GetAudioDuration: ext=%s", ext))
+	normalizedExt := strings.ToLower(strings.TrimSpace(ext))
+	SysLog(fmt.Sprintf("GetAudioDuration: ext=%s", normalizedExt))
 	// 根据文件扩展名选择解析器
-	switch ext {
+	switch normalizedExt {
 	case ".mp3":
 		duration, err = getMP3Duration(f)
 	case ".wav":
@@ -42,7 +49,7 @@ func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duratio
 	case ".aac":
 		duration, err = getAACDuration(f)
 	default:
-		return 0, fmt.Errorf("unsupported audio format: %s", ext)
+		return 0, fmt.Errorf("%w: %s", ErrUnsupportedAudioFormat, normalizedExt)
 	}
 	SysLog(fmt.Sprintf("GetAudioDuration: duration=%f", duration))
 	return duration, err

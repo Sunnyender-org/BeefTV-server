@@ -11,7 +11,28 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 )
+
+var (
+	overseasReferenceBridgeAttemptTimeout = 30 * time.Second
+	overseasReferenceBridgeRetryBackoff   = 300 * time.Millisecond
+)
+
+func shouldRetryR2ReferenceBridge(err error) bool {
+	var ctrlErr *videoTransferError
+	if !errors.As(err, &ctrlErr) {
+		return false
+	}
+	switch ctrlErr.Code {
+	case "worker_transport", "transfer_failed", "object_size_mismatch", "source_fetch_failed", "transfer_busy", "transfer_in_progress",
+		"worker_http_408", "worker_http_502", "worker_http_503", "worker_http_504", "worker_http_522", "worker_http_524":
+		return true
+	default:
+		return false
+	}
+}
 
 type objectHeaderStore interface {
 	Head(ctx context.Context, key string) (ObjectMeta, error)
@@ -335,19 +356,37 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 		useWorkerControl := target.r2Store == nil || target.r2Store.hasLiveS3Client()
 		workerMirrored := false
 		if useWorkerControl {
-			mirroredSize, bridgeErr := transferVideoControl(
-				bridgeCtx,
-				target.deliveryBaseURL,
-				target.keyring,
-				"/internal/r2-reference-bridge",
-				"r2-reference-bridge-v1",
-				map[string]any{
-					"object_key": r2Key,
-					"source_url": sourceURL,
-					"expires_at": videoReferenceNow().Unix() + 90,
-					"max_bytes":  maxBytes,
-				},
+			var (
+				mirroredSize int64
+				bridgeErr    error
 			)
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					common.SysLog(fmt.Sprintf("r2 reference bridge transient failure, retrying once err=%v", bridgeErr))
+					if overseasReferenceBridgeRetryBackoff > 0 {
+						timer := time.NewTimer(overseasReferenceBridgeRetryBackoff)
+						<-timer.C
+					}
+				}
+				attemptCtx, cancelAttempt := context.WithTimeout(context.WithoutCancel(ctx), overseasReferenceBridgeAttemptTimeout)
+				mirroredSize, bridgeErr = transferVideoControl(
+					attemptCtx,
+					target.deliveryBaseURL,
+					target.keyring,
+					"/internal/r2-reference-bridge",
+					"r2-reference-bridge-v1",
+					map[string]any{
+						"object_key": r2Key,
+						"source_url": sourceURL,
+						"expires_at": videoReferenceNow().Unix() + 90,
+						"max_bytes":  maxBytes,
+					},
+				)
+				cancelAttempt()
+				if bridgeErr == nil || !shouldRetryR2ReferenceBridge(bridgeErr) {
+					break
+				}
+			}
 			if bridgeErr == nil {
 				if mirroredSize != cosMeta.SizeBytes {
 					return "", fmt.Errorf("R2 reference edge bridge size mismatch")

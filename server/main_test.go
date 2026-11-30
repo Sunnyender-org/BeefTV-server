@@ -203,3 +203,20 @@ func TestResolveAppListenAddr(t *testing.T) {
 		})
 	}
 }
+
+func TestAppDrainTimeoutDefaultAndOverride(t *testing.T) {
+	t.Setenv("APP_DRAIN_SECONDS", "")
+	if got := appDrainTimeout(); got != 600*time.Second {
+		t.Fatalf("default appDrainTimeout() = %s, want 600s", got)
+	}
+
+	t.Setenv("APP_DRAIN_SECONDS", "90")
+	if got := appDrainTimeout(); got != 90*time.Second {
+		t.Fatalf("override appDrainTimeout() = %s, want 90s", got)
+	}
+
+	t.Setenv("APP_DRAIN_SECONDS", "invalid")
+	if got := appDrainTimeout(); got != 600*time.Second {
+		t.Fatalf("invalid env appDrainTimeout() = %s, want 600s fallback", got)
+	}
+}

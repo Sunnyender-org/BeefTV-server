@@ -253,7 +253,7 @@ func main() {
 
 	err = runAppHTTPServer(newAppHTTPServer(port, server))
 	if err != nil {
-		common.FatalLog("failed to start HTTP server: " + err.Error())
+		common.FatalLog(err.Error())
 	}
 }
 
@@ -275,7 +275,7 @@ func runAppHTTPServer(server *http.Server) error {
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
-		return err
+		return fmt.Errorf("failed to start HTTP server: %w", err)
 	case sig := <-shutdownSignals:
 		common.SysLog("graceful shutdown started: signal=" + sig.String())
 		service.BeginManagedImageAsyncDrain()
@@ -291,12 +291,15 @@ func runAppHTTPServer(server *http.Server) error {
 			common.SysLog("graceful shutdown completed")
 			return nil
 		}
-		return errors.Join(shutdownErr, imageDrainErr)
+		// Log drain timeout clearly without misreporting a startup failure or leaving
+		// a retired blue/green slot stuck in systemd failed state after SIGTERM.
+		common.SysError("graceful shutdown incomplete: " + errors.Join(shutdownErr, imageDrainErr).Error())
+		return nil
 	}
 }
 
 func appDrainTimeout() time.Duration {
-	const fallbackSeconds = 30
+	const fallbackSeconds = 600
 	raw := strings.TrimSpace(os.Getenv("APP_DRAIN_SECONDS"))
 	seconds, err := strconv.Atoi(raw)
 	if err != nil || seconds <= 0 {

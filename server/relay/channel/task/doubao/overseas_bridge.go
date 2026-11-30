@@ -165,6 +165,7 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 		if replacements := rewriteDoubaoSignedCOSRefsInPlace(refs, func(rawURL string) string {
 			bridged, bridgeErr := arkAssetOverseasBridgeURL(reqCtx, rawURL)
 			if bridgeErr != nil {
+				common.SysLog(fmt.Sprintf("doubao direct task r2 bridge failed: %v", bridgeErr))
 				return ""
 			}
 			return strings.TrimSpace(bridged)

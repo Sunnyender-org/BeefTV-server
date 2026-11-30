@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -113,4 +114,18 @@ func TestNormalizeClientDisconnectedRelayErrorPreservesExplicitWriteCause(t *tes
 	normalized := normalizeClientDisconnectedRelayError(nil, generic)
 	require.Equal(t, service.RelayErrorCodeClientDisconnected, normalized.GetErrorCode())
 	require.NotSame(t, generic, normalized)
+}
+
+func TestNewEstimateRequestTokenErrorMapsUnsupportedAudioFormatTo400(t *testing.T) {
+	audioErr := fmt.Errorf("error getting audio duration: %w: .pcm", common.ErrUnsupportedAudioFormat)
+	got := newEstimateRequestTokenError(audioErr)
+	require.Equal(t, http.StatusBadRequest, got.StatusCode)
+	require.Equal(t, types.ErrorCodeInvalidRequest, got.GetErrorCode())
+	require.True(t, types.IsSkipRetryError(got))
+	require.True(t, types.IsRecordErrorLog(got) == false)
+
+	otherErr := errors.New("tokenizer unavailable")
+	other := newEstimateRequestTokenError(otherErr)
+	require.Equal(t, http.StatusInternalServerError, other.StatusCode)
+	require.Equal(t, types.ErrorCodeCountTokenFailed, other.GetErrorCode())
 }

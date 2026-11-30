@@ -480,6 +480,8 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 					if bridgedURL, bridgeErr := arkAssetOverseasBridgeURL(flightCtx, currentURL); bridgeErr == nil && strings.TrimSpace(bridgedURL) != "" {
 						currentURL = strings.TrimSpace(bridgedURL)
 						common.SysLog(fmt.Sprintf("doubao ark asset async download failed on cos, bridged to r2 edge asset_type=%s", assetType))
+					} else if bridgeErr != nil {
+						common.SysLog(fmt.Sprintf("doubao ark asset async r2 bridge failed asset_type=%s err=%v", assetType, bridgeErr))
 					}
 				}
 				timer := time.NewTimer(arkAssetRetryInterval)
@@ -625,6 +627,8 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 						if bridgedURL, bridgeErr := arkAssetOverseasBridgeURL(ctx, currentURL); bridgeErr == nil && strings.TrimSpace(bridgedURL) != "" {
 							currentURL = strings.TrimSpace(bridgedURL)
 							common.SysLog(fmt.Sprintf("doubao ark asset download failed on cos, bridged to r2 edge asset_type=%s", assetType))
+						} else if bridgeErr != nil {
+							common.SysLog(fmt.Sprintf("doubao ark asset r2 bridge failed asset_type=%s err=%v", assetType, bridgeErr))
 						}
 					}
 					continue

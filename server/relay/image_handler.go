@@ -287,7 +287,11 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				}
 			}
 			if httpResp.StatusCode != http.StatusOK && !warmFallbackAttempted && overseasTarget && len(jsonPayload) > 0 && (c.Writer == nil || !c.Writer.Written()) && service.ShouldBridgeOverseasReferenceTimeout(newAPIError, info.ImageReferenceSlots) {
-				if bridgedPayload, replacements, _ := service.BridgeOverseasReferenceJSON(c.Request.Context(), jsonPayload); len(replacements) > 0 {
+				bridgedPayload, replacements, bridgeErr := service.BridgeOverseasReferenceJSON(c.Request.Context(), jsonPayload)
+				if bridgeErr != nil {
+					common.SysLog(fmt.Sprintf("image overseas r2 bridge failed channel=%d model=%s bridged=%d err=%v", info.ChannelId, info.OriginModelName, len(replacements), bridgeErr))
+				}
+				if len(replacements) > 0 {
 					common.SysLog(fmt.Sprintf("image upstream download timed out on cos, bridged %d reference(s) to r2 edge channel=%d model=%s", len(replacements), info.ChannelId, info.OriginModelName))
 					jsonPayload = bridgedPayload
 					recordImageSlotReplacements(c, info, replacements)

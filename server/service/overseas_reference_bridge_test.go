@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
@@ -285,4 +286,76 @@ func TestBridgeOverseasReferenceViaWorkerControlWithoutS3Client(t *testing.T) {
 	InvalidateOverseasReferenceReplacements(reps)
 	_, hitAfterEvict := LookupCachedOverseasReferenceMediaURL(ctx, cosOKURL)
 	require.False(t, hitAfterEvict)
+}
+
+func TestBridgeOverseasReferenceMediaURLRetriesOnceOnTransientWorkerError(t *testing.T) {
+	cosStore, _, _ := setupCOSObjectFixture(t)
+	keyBytes := testKeyMaterial(0x6c)
+	keyring, err := NewDeliveryKeyringForTest(keyBytes, nil)
+	require.NoError(t, err)
+	t.Cleanup(SetManagedVideoObjectStoreForTest(nil))
+
+	prevBackoff := overseasReferenceBridgeRetryBackoff
+	overseasReferenceBridgeRetryBackoff = time.Millisecond
+	t.Cleanup(func() {
+		overseasReferenceBridgeRetryBackoff = prevBackoff
+		overseasBridgeCache = overseasReferenceBridgeCache{}
+	})
+
+	ctx := context.Background()
+	var imgBuf bytes.Buffer
+	require.NoError(t, png.Encode(&imgBuf, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	putCOSRef := func(seed byte) string {
+		objID := bytes.Repeat([]byte{seed}, 16)
+		cosKey, keyErr := BuildCOSObjectKey(ObjectKindTransientImage, objID)
+		require.NoError(t, keyErr)
+		_, putErr := cosStore.Put(ctx, cosKey, bytes.NewReader(imgBuf.Bytes()), "image/png")
+		require.NoError(t, putErr)
+		signed, signErr := cosStore.SignedURL(ctx, cosKey, videoReferenceReadTTL)
+		require.NoError(t, signErr)
+		return signed
+	}
+
+	var mode atomic.Int32 // 1 = transient 502 once then 200; 2 = permanent 400
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load() {
+		case 1:
+			if n == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, `{"error":"transfer_failed"}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"size":%d,"content_type":"image/png","transfer_ms":10}`, imgBuf.Len()))
+		case 2:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid_transfer"}`)
+		}
+	}))
+	defer worker.Close()
+
+	t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+		Mode:            ImageDeliveryModeCOSRedirect,
+		Keyring:         keyring,
+		DeliveryBaseURL: worker.URL,
+	})))
+
+	// 1. Transient 502 transfer_failed (emitted by r2-reference-bridge.js on COS fetch timeout/failure) retries once and succeeds.
+	mode.Store(1)
+	cosRetryURL := putCOSRef(0x71)
+	bridgedURL, err := BridgeOverseasReferenceMediaURL(ctx, cosRetryURL)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(bridgedURL, worker.URL+"/o/"))
+	require.Equal(t, int32(2), calls.Load())
+
+	// 2. Permanent 400 invalid_transfer must NOT retry.
+	mode.Store(2)
+	calls.Store(0)
+	cosBadURL := putCOSRef(0x72)
+	_, err = BridgeOverseasReferenceMediaURL(ctx, cosBadURL)
+	require.Error(t, err)
+	require.Equal(t, int32(1), calls.Load())
 }

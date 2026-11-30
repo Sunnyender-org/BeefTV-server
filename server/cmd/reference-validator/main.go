@@ -3,10 +3,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,6 +18,8 @@ import (
 )
 
 var buildCommit = "development"
+
+const validatorDrainTimeout = 60 * time.Second
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:9000", "HTTP listen address behind a trusted TLS ingress")
@@ -32,8 +38,33 @@ func main() {
 	})
 	server := &http.Server{Addr: *listen, Handler: identified, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 0, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
-	if err := server.ListenAndServe(); err != nil {
-		fail("validator HTTP server stopped")
+	if err := runValidatorServer(server); err != nil {
+		fail("validator HTTP server stopped: " + err.Error())
+	}
+}
+
+func runValidatorServer(server *http.Server) error {
+	serveErrs := make(chan error, 1)
+	go func() {
+		serveErrs <- server.ListenAndServe()
+	}()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	select {
+	case err := <-serveErrs:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-sigCh:
+		drainCtx, cancel := context.WithTimeout(context.Background(), validatorDrainTimeout)
+		defer cancel()
+		if err := server.Shutdown(drainCtx); err != nil {
+			fmt.Fprintln(os.Stderr, "validator graceful shutdown incomplete:", err)
+		}
+		return nil
 	}
 }
 

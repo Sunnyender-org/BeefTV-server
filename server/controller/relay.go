@@ -207,7 +207,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if relayInfo.RelayMode != relayconstant.RelayModeWebSearch {
 			tokens, err = service.EstimateRequestToken(c, meta, relayInfo)
 			if err != nil {
-				newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+				newAPIError = newEstimateRequestTokenError(err)
 				return
 			}
 		}
@@ -779,6 +779,19 @@ func normalizeClientDisconnectedRelayError(c *gin.Context, err *types.NewAPIErro
 
 func shouldLogRelayErrorAsError(err *types.NewAPIError) bool {
 	return err != nil && err.GetErrorCode() != service.RelayErrorCodeClientDisconnected
+}
+
+func newEstimateRequestTokenError(err error) *types.NewAPIError {
+	if errors.Is(err, common.ErrUnsupportedAudioFormat) {
+		return types.NewErrorWithStatusCode(
+			err,
+			types.ErrorCodeInvalidRequest,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+			types.ErrOptionWithNoRecordErrorLog(),
+		)
+	}
+	return types.NewError(err, types.ErrorCodeCountTokenFailed)
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError) {
