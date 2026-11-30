@@ -53,8 +53,6 @@ export function beefTVRouteRedirect(pathname, hostname) {
 
 export function visibleBrandNavigation(items, hostname) {
   return isBeefTVSite(hostname)
-    ? items.filter(
-        (item) => !['token', 'status'].includes(item.itemKey),
-      )
+    ? items.filter((item) => item.itemKey !== 'status')
     : items;
 }

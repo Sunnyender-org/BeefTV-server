@@ -28,16 +28,16 @@ describe('BeefTV site brand and navigation contract', () => {
     expect(beefTVRouteRedirect('/console/docs', 'beeftv.cn')).toBe('/help');
   });
 
-  test('keeps BeefTV brand navigation filtering intact', () => {
+  test('keeps API Key in BeefTV brand navigation while hiding status', () => {
     const items = [
       { itemKey: 'detail', text: '概览' },
-      { itemKey: 'token', text: 'API 密钥' },
+      { itemKey: 'token', text: 'API Key' },
       { itemKey: 'log', text: '用量记录' },
       { itemKey: 'invitation', text: '邀请' },
       { itemKey: 'status', text: '服务状态' },
     ];
     expect(
       visibleBrandNavigation(items, 'beeftv.cn').map((item) => item.itemKey),
-    ).toEqual(['detail', 'log', 'invitation']);
+    ).toEqual(['detail', 'token', 'log', 'invitation']);
   });
 });

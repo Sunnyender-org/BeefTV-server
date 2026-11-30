@@ -101,7 +101,7 @@ const analyticsEntryMap = {
 const GLOBAL_SIDEBAR_COPY = {
   brand: 'BeefAPI',
   dashboard: '概览',
-  apiKeys: 'API 密钥',
+  apiKeys: 'API Key',
   usage: '用量记录',
   account: '账号设置',
   accountMenu: '账号菜单',
@@ -213,7 +213,8 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     const filteredItems = items.filter((item) => {
       if (
         globalSite &&
-        (item.itemKey === 'topup' ||
+        (item.itemKey === 'token' ||
+          item.itemKey === 'topup' ||
           item.itemKey === 'invitation' ||
           item.itemKey === 'task' ||
           item.itemKey === 'compute')
@@ -435,7 +436,8 @@ const SiderBar = ({ onNavigate = () => {} }) => {
 
   // 根据当前路径设置选中的菜单项
   useEffect(() => {
-    const currentPath = location.pathname;
+    const rawPath = location.pathname;
+    const currentPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
     let matchingKey = Object.keys(routerMapState).find(
       (key) => routerMapState[key] === currentPath,
     );
