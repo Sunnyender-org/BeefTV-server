@@ -28,6 +28,7 @@ var (
 
 type mpsPollSnapshot struct {
 	ID              string  `json:"id"`
+	RequestID       string  `json:"request_id,omitempty"`
 	Status          string  `json:"status"`
 	Progress        int64   `json:"progress,omitempty"`
 	OutputPath      string  `json:"output_path,omitempty"`

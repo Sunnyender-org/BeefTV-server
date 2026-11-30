@@ -458,6 +458,9 @@ export const getTaskLogsColumns = ({
       title: t('官方任务号'),
       dataIndex: 'official_task_id',
       render: (text, record) => {
+        if (!isAdminUser) {
+          return <></>;
+        }
         const official = String(text || '').trim();
         if (official) {
           return (

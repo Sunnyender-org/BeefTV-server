@@ -83,3 +83,41 @@ func TestTaskReceiptDeadlineUsesCurrentSendInsteadOfOriginalSubmitTime(t *testin
 	task.PrivateData.UpstreamTaskID = "cgt-live"
 	require.Zero(t, TaskModel2Dto(task).ReconcileDeadline)
 }
+
+func TestTaskModel2AdminDtoExposesAllUpstreamIDsWhileEnterprisePublicHidesThem(t *testing.T) {
+	mpsTask := &model.Task{
+		TaskID:     "task_mps_restore_demo",
+		Platform:   "mps_upscale",
+		Properties: model.Properties{OriginModelName: "tencent-video-restore"},
+		PrivateData: model.TaskPrivateData{
+			WalletMarket:   model.WalletMarketEnterprise,
+			UpstreamTaskID: "2600010949-WorkflowTask-example0001",
+		},
+	}
+	publicMPS := TaskModel2Dto(mpsTask)
+	require.Empty(t, publicMPS.OfficialTaskID)
+	adminMPS := TaskModel2AdminDto(mpsTask)
+	require.Equal(t, "2600010949-WorkflowTask-example0001", adminMPS.OfficialTaskID)
+
+	enterpriseCGT := &model.Task{
+		TaskID:     "task_ent_seedance",
+		Platform:   "54",
+		Properties: model.Properties{OriginModelName: "seedance-2.0"},
+		PrivateData: model.TaskPrivateData{
+			WalletMarket:   model.WalletMarketEnterprise,
+			UpstreamTaskID: "cgt-20260101000000-demo1",
+		},
+	}
+	require.Empty(t, TaskModel2Dto(enterpriseCGT).OfficialTaskID)
+	require.Equal(t, "cgt-20260101000000-demo1", TaskModel2AdminDto(enterpriseCGT).OfficialTaskID)
+
+	reqFallback := &model.Task{
+		TaskID: "task_vod_err",
+		Data:   []byte(`{"Response":{"RequestId":"tc-req-12345"}}`),
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+		},
+	}
+	require.Empty(t, TaskModel2Dto(reqFallback).OfficialTaskID)
+	require.Equal(t, "tc-req-12345", TaskModel2AdminDto(reqFallback).OfficialTaskID)
+}

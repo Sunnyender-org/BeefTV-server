@@ -275,6 +275,90 @@ func OfficialVideoTaskID(task *Task) string {
 	return ""
 }
 
+func isUsableAdminUpstreamID(id, publicTaskID string) bool {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || trimmed == strings.TrimSpace(publicTaskID) {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "local:") {
+		return false
+	}
+	return true
+}
+
+type taskDataNestedIDs struct {
+	ID        string `json:"id"`
+	TaskID    string `json:"task_id"`
+	TaskIdAlt string `json:"taskId"`
+	RequestID string `json:"request_id"`
+	ReqIdAlt  string `json:"requestId"`
+}
+
+func taskDataUpstreamFallbackID(data json.RawMessage, publicTaskID string) string {
+	if len(data) == 0 {
+		return ""
+	}
+	var payload struct {
+		TaskID    string          `json:"task_id"`
+		TaskIdAlt string          `json:"taskId"`
+		RequestID string          `json:"request_id"`
+		ReqIdAlt  string          `json:"requestId"`
+		Response  json.RawMessage `json:"Response"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := common.Unmarshal(data, &payload); err != nil {
+		return ""
+	}
+	candidates := []string{
+		payload.TaskID,
+		payload.TaskIdAlt,
+	}
+	if len(payload.Response) > 0 {
+		var tcResp struct {
+			TaskId    string `json:"TaskId"`
+			RequestId string `json:"RequestId"`
+		}
+		if common.Unmarshal(payload.Response, &tcResp) == nil {
+			candidates = append(candidates, tcResp.TaskId, tcResp.RequestId)
+		}
+	}
+	if len(payload.Data) > 0 {
+		var nested taskDataNestedIDs
+		if common.Unmarshal(payload.Data, &nested) == nil {
+			candidates = append(candidates, nested.ID, nested.TaskID, nested.TaskIdAlt, nested.RequestID, nested.ReqIdAlt)
+		} else {
+			var nestedSlice []taskDataNestedIDs
+			if common.Unmarshal(payload.Data, &nestedSlice) == nil && len(nestedSlice) > 0 {
+				first := nestedSlice[0]
+				candidates = append(candidates, first.ID, first.TaskID, first.TaskIdAlt, first.RequestID, first.ReqIdAlt)
+			}
+		}
+	}
+	candidates = append(candidates, payload.RequestID, payload.ReqIdAlt)
+	for _, id := range candidates {
+		if isUsableAdminUpstreamID(id, publicTaskID) {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
+// AdminUpstreamTaskID returns the upstream supplier task ID or request ID for
+// authenticated operator views across all async platforms (Seedance cgt-*,
+// Tencent MPS WorkflowTask-*, Tencent VOD task IDs, MiniMax, fal, or provider
+// RequestId fallbacks). Must only be exposed via admin DTOs.
+func AdminUpstreamTaskID(task *Task) string {
+	if task == nil {
+		return ""
+	}
+	for _, id := range []string{task.PrivateData.UpstreamTaskID, TaskDataID(task.Data)} {
+		if isUsableAdminUpstreamID(id, task.TaskID) {
+			return strings.TrimSpace(id)
+		}
+	}
+	return taskDataUpstreamFallbackID(task.Data, task.TaskID)
+}
+
 const (
 	TaskUsagePending   = "pending"
 	TaskUsageCompleted = "completed"

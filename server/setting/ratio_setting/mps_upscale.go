@@ -111,6 +111,25 @@ func MPSUpscaleForModel(id string) (MPSUpscaleModel, bool) {
 	return MPSUpscaleModel{}, false
 }
 
+// IsMPSRestoreDefinition reports whether def belongs to the legacy video-restore
+// preset family (327021-327024), whose Tencent MPS downloader rejects extensionless
+// signed HTTPS URLs and therefore requires COS-staged suffixed input.
+func IsMPSRestoreDefinition(def uint64) bool {
+	if def == 0 {
+		return false
+	}
+	spec, ok := MPSUpscaleForModel(MPSVideoRestore)
+	if !ok {
+		return false
+	}
+	for _, candidate := range spec.Definitions {
+		if candidate == def {
+			return true
+		}
+	}
+	return false
+}
+
 func MPSSmartEraseModels() []string {
 	return []string{
 		MPSSubtitleErase,

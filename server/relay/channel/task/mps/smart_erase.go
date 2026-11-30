@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -532,21 +533,29 @@ func mpsSmartEraseContainerExt(videoURL, mime string) string {
 
 // resolveMPSStagedInputExt reads the probed source container extension ("mp4" or "mov")
 // from the in-memory plan or the reserved task's persisted BillingContext snapshot.
+// Source MIME / source_ext take precedence over outputExt because MPS upscale always
+// outputs mp4 even when the source video is a QuickTime mov container.
 func resolveMPSStagedInputExt(c *gin.Context, plan *mpsTaskPlan, stageURL string) string {
 	if plan != nil {
-		if plan.outputExt != "" {
-			return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(plan.outputExt)), ".")
-		}
-		if plan.sourceMeta.Mime != "" {
+		if strings.TrimSpace(plan.sourceMeta.Mime) != "" {
 			return mpsSmartEraseContainerExt(stageURL, plan.sourceMeta.Mime)
+		}
+		if plan.platform != constant.TaskPlatformMPSUpscale && plan.outputExt != "" {
+			return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(plan.outputExt)), ".")
 		}
 	}
 	if c != nil {
 		if reserved := service.ReservedVideoTask(c); reserved != nil && reserved.PrivateData.BillingContext != nil && reserved.PrivateData.BillingContext.VideoSecondBilling != nil {
-			if ext, ok := reserved.PrivateData.BillingContext.VideoSecondBilling["output_ext"].(string); ok {
-				clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
-				if clean == "mov" || clean == "mp4" {
-					return clean
+			keys := []string{"source_ext"}
+			if reserved.Platform != constant.TaskPlatformMPSUpscale {
+				keys = append(keys, "output_ext")
+			}
+			for _, key := range keys {
+				if ext, ok := reserved.PrivateData.BillingContext.VideoSecondBilling[key].(string); ok {
+					clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+					if clean == "mov" || clean == "mp4" {
+						return clean
+					}
 				}
 			}
 		}

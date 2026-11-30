@@ -102,7 +102,12 @@ export const taskLogUsageFromRecord = (record) => {
 
 const label = (t, key) => (typeof t === 'function' ? t(key) : key);
 
-export const buildTaskLogExpandItems = ({ record, formatQuota, t } = {}) => {
+export const buildTaskLogExpandItems = ({
+  record,
+  formatQuota,
+  t,
+  isAdminUser = false,
+} = {}) => {
   const usage = taskLogUsageFromRecord(record);
   const money = (n) =>
     typeof formatQuota === 'function' ? formatQuota(n) : String(n);
@@ -115,12 +120,14 @@ export const buildTaskLogExpandItems = ({ record, formatQuota, t } = {}) => {
   if (taskId) {
     items.push({ key: label(t, '任务ID'), value: taskId });
   }
-  items.push({
-    key: label(t, '官方任务号'),
-    value:
-      official ||
-      (taskId.startsWith('task_') ? label(t, '官方编号尚未写入') : '-'),
-  });
+  if (isAdminUser) {
+    items.push({
+      key: label(t, '官方任务号'),
+      value:
+        official ||
+        (taskId.startsWith('task_') ? label(t, '官方编号尚未写入') : '-'),
+    });
+  }
   if (platform) {
     items.push({ key: label(t, '平台'), value: platform });
   }

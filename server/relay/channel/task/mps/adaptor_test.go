@@ -593,3 +593,142 @@ func TestSubtitleEmbedIDWireAndOverflowValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestDoRequestStagesRestoreInputToCOSAndKeepsStandardURLDirect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	if service.GetHttpClient() == nil {
+		service.InitHttpClient()
+	}
+
+	var receivedPayloads []mpsProcessMediaRequest
+	mpsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var req mpsProcessMediaRequest
+		_ = common.Unmarshal(bodyBytes, &req)
+		receivedPayloads = append(receivedPayloads, req)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Response":{"TaskId":"2600010949-WorkflowTask-restore01","RequestId":"req-mps-001"}}`))
+	}))
+	defer mpsSrv.Close()
+
+	var stagedCalls []struct {
+		publicTaskID string
+		videoURL     string
+		ext          string
+	}
+	origStage := mpsStageSourceVideo
+	mpsStageSourceVideo = func(_ context.Context, _, _, publicTaskID, videoURL, ext string) error {
+		stagedCalls = append(stagedCalls, struct {
+			publicTaskID string
+			videoURL     string
+			ext          string
+		}{publicTaskID: publicTaskID, videoURL: videoURL, ext: ext})
+		return nil
+	}
+	defer func() { mpsStageSourceVideo = origStage }()
+
+	// 1. Restore preset (327023) in deferred dispatch (plan == nil) stages extensionless COS URL to CosInputInfo with source_ext (.mov).
+	restorePubID := "task_restore_deferred_01"
+	restoreURL := "https://example-media-1250000000.cos.ap-guangzhou.myqcloud.com/video-deliveries/noext?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+	frozenRestore, err := common.Marshal(mpsProcessMediaRequest{
+		InputInfo: mpsInputInfo{
+			Type:         "URL",
+			UrlInputInfo: &mpsURLInputInfo{Url: restoreURL},
+		},
+		MediaProcessTask: &mpsMediaProcessTaskBody{
+			TranscodeTaskSet: []mpsTranscodeTaskInput{
+				{Definition: 327023, OutputObjectPath: "/mps-transient/v1/old.mp4"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal restore request: %v", err)
+	}
+	w1 := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(w1)
+	c1.Request = httptest.NewRequest(http.MethodPost, "/v1/media-upscale/tasks", nil)
+	c1.Set("platform", string(constant.TaskPlatformMPSUpscale))
+	service.SetReservedVideoTask(c1, &model.Task{
+		TaskID: restorePubID,
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				VideoSecondBilling: map[string]any{"source_ext": "mov", "output_ext": "mp4"},
+			},
+		},
+	})
+	info1 := &relaycommon.RelayInfo{
+		OriginModelName: ratio_setting.MPSVideoRestore,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeTencent,
+			ChannelBaseUrl: mpsSrv.URL,
+			ApiKey:         "mps|ap-guangzhou|example-media-1250000000|AKIDTEST123456|SKTEST123456",
+		},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: restorePubID},
+	}
+	adaptor1 := &TaskAdaptor{}
+	adaptor1.Init(info1)
+	resp1, err := adaptor1.DoRequest(c1, info1, bytes.NewReader(frozenRestore))
+	if err != nil {
+		t.Fatalf("DoRequest restore error: %v", err)
+	}
+	taskID1, stored1, taskErr1 := adaptor1.DoResponse(c1, resp1, info1)
+	if taskErr1 != nil {
+		t.Fatalf("DoResponse restore error: %+v", taskErr1)
+	}
+	if taskID1 != "2600010949-WorkflowTask-restore01" {
+		t.Fatalf("unexpected taskID1: %q", taskID1)
+	}
+	if !strings.Contains(string(stored1), `"request_id":"req-mps-001"`) {
+		t.Fatalf("expected request_id saved in poll snapshot, got %s", string(stored1))
+	}
+	if len(stagedCalls) != 1 || stagedCalls[0].publicTaskID != restorePubID || stagedCalls[0].videoURL != restoreURL || stagedCalls[0].ext != "mov" {
+		t.Fatalf("expected restore task to stage mov input, got %+v", stagedCalls)
+	}
+	if len(receivedPayloads) != 1 || receivedPayloads[0].InputInfo.Type != "COS" || receivedPayloads[0].InputInfo.CosInputInfo == nil {
+		t.Fatalf("expected restore ProcessMedia payload to use COS InputInfo, got %+v", receivedPayloads)
+	}
+	wantObj := "/" + tencentmps.StagingInputObjectKey(restorePubID, "mov")
+	if receivedPayloads[0].InputInfo.CosInputInfo.Object != wantObj {
+		t.Fatalf("CosInputInfo.Object = %q, want %q", receivedPayloads[0].InputInfo.CosInputInfo.Object, wantObj)
+	}
+
+	// 2. Standard enhance preset (327005) does not stage and keeps UrlInputInfo directly.
+	stdPubID := "task_enhance_real_01"
+	frozenStd, _ := common.Marshal(mpsProcessMediaRequest{
+		InputInfo: mpsInputInfo{
+			Type:         "URL",
+			UrlInputInfo: &mpsURLInputInfo{Url: restoreURL},
+		},
+		MediaProcessTask: &mpsMediaProcessTaskBody{
+			TranscodeTaskSet: []mpsTranscodeTaskInput{
+				{Definition: 327005, OutputObjectPath: "/mps-transient/v1/std.mp4"},
+			},
+		},
+	})
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	c2.Request = httptest.NewRequest(http.MethodPost, "/v1/media-upscale/tasks", nil)
+	c2.Set("platform", string(constant.TaskPlatformMPSUpscale))
+	info2 := &relaycommon.RelayInfo{
+		OriginModelName: ratio_setting.MPSEnhanceReal,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeTencent,
+			ChannelBaseUrl: mpsSrv.URL,
+			ApiKey:         "mps|ap-guangzhou|example-media-1250000000|AKIDTEST123456|SKTEST123456",
+		},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: stdPubID},
+	}
+	adaptor2 := &TaskAdaptor{}
+	adaptor2.Init(info2)
+	resp2, err := adaptor2.DoRequest(c2, info2, bytes.NewReader(frozenStd))
+	if err != nil {
+		t.Fatalf("DoRequest standard enhance error: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if len(stagedCalls) != 1 {
+		t.Fatalf("expected standard enhance not to stage input, stagedCalls=%+v", stagedCalls)
+	}
+	if len(receivedPayloads) != 2 || receivedPayloads[1].InputInfo.Type != "URL" || receivedPayloads[1].InputInfo.UrlInputInfo == nil || receivedPayloads[1].InputInfo.UrlInputInfo.Url != restoreURL {
+		t.Fatalf("expected standard enhance to keep URL InputInfo, got %+v", receivedPayloads[1].InputInfo)
+	}
+}

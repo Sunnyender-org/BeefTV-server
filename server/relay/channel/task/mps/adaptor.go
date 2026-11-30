@@ -324,6 +324,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) 
 		"output_seconds":      math.Max(1.0, a.plan.sourceMeta.DurationSeconds),
 		"output_price_cny":    a.plan.reserveCNY,
 		"currency":            "CNY",
+		"source_ext":          mpsSmartEraseContainerExt(a.plan.videoURL, a.plan.sourceMeta.Mime),
 		"output_ext":          outputExt,
 	}
 	c.Set("video_second_billing", meta)
@@ -414,9 +415,10 @@ func (a *TaskAdaptor) BuildRequestBody(_ *gin.Context, info *relaycommon.RelayIn
 	}
 
 	if a.plan.platform == constant.TaskPlatformMPSUpscale {
-		// System presets 327001–327036 all output MP4 containers and use UrlInputInfo directly.
-		// Using an explicit .mp4 suffix avoids MPS .{format} expansion failures on query-signed
-		// or extensionless HTTPS video_url inputs (live-verified on Tencent Cloud MPS WorkflowTask).
+		// System presets 327001–327036 all output MP4 containers; BuildRequestBody keeps
+		// UrlInputInfo in the frozen payload and DoRequest stages restore presets (327021–327024)
+		// to CosInputInfo with an explicit .mp4/.mov suffix before signing and sending.
+		// Using an explicit .mp4 OutputObjectPath avoids MPS .{format} expansion failures.
 		req.MediaProcessTask = &mpsMediaProcessTaskBody{
 			TranscodeTaskSet: []mpsTranscodeTaskInput{
 				{
@@ -463,6 +465,20 @@ func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *r
 	return tencentmps.SignRequest(req, a.key, "ProcessMedia", a.plan.cosRegion, a.plan.signedPayload, time.Now().Unix())
 }
 
+func mpsTranscodeRequiresInputStaging(task *mpsMediaProcessTaskBody) bool {
+	if task == nil {
+		return false
+	}
+	for _, item := range task.TranscodeTaskSet {
+		if ratio_setting.IsMPSRestoreDefinition(item.Definition) {
+			return true
+		}
+	}
+	return false
+}
+
+var mpsStageSourceVideo = service.StageMPSSourceVideo
+
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
 	if body == nil {
 		return nil, service.WrapVideoSubmitPreSendError(c, errors.New("MPS request body is missing"))
@@ -500,7 +516,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	}
 	wire.SessionId = mpsSessionID(publicTaskID)
 
-	if wire.SmartEraseTask != nil {
+	if wire.SmartEraseTask != nil || mpsTranscodeRequiresInputStaging(wire.MediaProcessTask) {
 		stageURL := ""
 		if wire.InputInfo.UrlInputInfo != nil {
 			stageURL = strings.TrimSpace(wire.InputInfo.UrlInputInfo.Url)
@@ -509,10 +525,10 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 			stageURL = strings.TrimSpace(a.plan.videoURL)
 		}
 		if stageURL == "" {
-			return nil, service.WrapVideoSubmitPreSendError(c, errors.New("MPS smart erase requires a source video URL"))
+			return nil, service.WrapVideoSubmitPreSendError(c, errors.New("MPS task requires a source video URL"))
 		}
 		ext := resolveMPSStagedInputExt(c, a.plan, stageURL)
-		if err := service.StageMPSSourceVideo(c.Request.Context(), a.key, proxy, publicTaskID, stageURL, ext); err != nil {
+		if err := mpsStageSourceVideo(c.Request.Context(), a.key, proxy, publicTaskID, stageURL, ext); err != nil {
 			return nil, service.WrapVideoSubmitPreSendError(c, errors.New(service.FormatMPSStageError(relaycommon.ReferenceAssetUsesChinese(c, info), err)))
 		}
 		a.stagedInput = true
@@ -525,6 +541,8 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 				Object: "/" + inKey,
 			},
 		}
+	}
+	if wire.SmartEraseTask != nil {
 		wire.OutputDir = "/" + tencentmps.StagingPrefix
 		wire.SmartEraseTask.OutputObjectPath = "/" + tencentmps.StagingPrefix + hexID + ".{format}"
 	} else if wire.MediaProcessTask != nil {
@@ -660,10 +678,14 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return "", nil, service.TaskErrorWrapperLocal(errors.New("MPS acceptance response could not be parsed; retain the original task"), "mps_submission_unknown", http.StatusBadGateway)
 	}
 	if env.Response.Error != nil {
-		c.Set(service.VideoProviderDiagnosticKey, env.Response.Error.Code+": "+sanitizeMPSReason(env.Response.Error.Message))
+		diag := env.Response.Error.Code + ": " + sanitizeMPSReason(env.Response.Error.Message)
+		if reqID := strings.TrimSpace(env.Response.RequestId); reqID != "" {
+			diag += " (RequestId: " + reqID + ")"
+		}
+		c.Set(service.VideoProviderDiagnosticKey, diag)
 		if isDefinitiveMPSSubmitRejection(env.Response.Error.Code) {
 			c.Set("video_submission_rejected", true)
-			if (a.stagedInput || (a.plan != nil && a.plan.platform == constant.TaskPlatformMPSSubtitleErase)) && info != nil {
+			if (a.stagedInput || (a.plan != nil && (a.plan.platform == constant.TaskPlatformMPSSubtitleErase || ratio_setting.IsMPSRestoreDefinition(a.plan.definition)))) && info != nil {
 				var proxy string
 				if info.ChannelMeta != nil {
 					proxy = info.ChannelSetting.Proxy
@@ -679,8 +701,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	snap := mpsPollSnapshot{
-		ID:     env.Response.TaskId,
-		Status: "WAITING",
+		ID:        env.Response.TaskId,
+		RequestID: strings.TrimSpace(env.Response.RequestId),
+		Status:    "WAITING",
 	}
 	if a.plan != nil && a.plan.smartErase != nil {
 		snap.SubtitleFormat = a.plan.smartErase.subtitleFormat

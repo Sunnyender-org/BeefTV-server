@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  buildTaskLogExpandItems,
   parseVideoSecondBilling,
   taskLogIsVideo,
   taskLogTypeLabel,
@@ -295,5 +296,32 @@ describe('task-log-billing video billing helpers', () => {
         },
       }),
     ).toBe(true);
+  });
+
+  test('buildTaskLogExpandItems shows official_task_id only for admin users', () => {
+    const record = {
+      task_id: 'task_mps_restore_demo',
+      official_task_id: '2600010949-WorkflowTask-example0001',
+      platform: 'mps_upscale',
+      status: 'FAILURE',
+      usage_state: 'failed',
+      reserved_quota: 69000,
+      charged_quota: 0,
+      adjustment_quota: -69000,
+    };
+    const userItems = buildTaskLogExpandItems({
+      record,
+      formatQuota: (q) => `¥${(q / 100000).toFixed(2)}`,
+    });
+    expect(userItems.some((item) => item.key === '官方任务号')).toBe(false);
+
+    const adminItems = buildTaskLogExpandItems({
+      record,
+      formatQuota: (q) => `¥${(q / 100000).toFixed(2)}`,
+      isAdminUser: true,
+    });
+    expect(adminItems.find((item) => item.key === '官方任务号')?.value).toBe(
+      '2600010949-WorkflowTask-example0001',
+    );
   });
 });

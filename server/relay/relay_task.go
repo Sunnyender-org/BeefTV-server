@@ -1021,9 +1021,11 @@ func taskModel2DtoForSite(c *gin.Context, task *model.Task) *dto.TaskDto {
 func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 	properties := task.Properties
 	data := service.PublicVideoTaskData(task.Data, task)
+	officialTaskID := model.OfficialVideoTaskID(task)
 	if task.PrivateData.WalletMarket == model.WalletMarketEnterprise {
 		properties.UpstreamModelName = ""
 		properties.VideoProvider = ""
+		officialTaskID = ""
 		if model.IsVideoTaskPlatform(task.Platform) {
 			// Video clients use the public receipt and result_url. Raw provider
 			// responses can identify the mapped model and belong in operator views.
@@ -1039,7 +1041,7 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		CreatedAt:          task.CreatedAt,
 		UpdatedAt:          task.UpdatedAt,
 		TaskID:             task.TaskID,
-		OfficialTaskID:     model.OfficialVideoTaskID(task),
+		OfficialTaskID:     officialTaskID,
 		ModelName:          task.Properties.OriginModelName,
 		Platform:           model.PublicTaskPlatform(task.Platform),
 		UserId:             task.UserId,
@@ -1071,6 +1073,7 @@ func TaskModel2AdminDto(task *model.Task) *dto.TaskDto {
 	row := TaskModel2Dto(task)
 	row.Platform = string(task.Platform)
 	row.Properties = task.Properties
+	row.OfficialTaskID = model.AdminUpstreamTaskID(task)
 	row.Data = service.PublicVideoTaskData(task.Data, task)
 	if bc := task.PrivateData.BillingContext; bc != nil && len(bc.VideoSecondBilling) > 0 {
 		row.VideoSecondBilling = bc.VideoSecondBilling

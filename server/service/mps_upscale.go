@@ -630,9 +630,9 @@ func CleanupMPSStagedInput(ctx context.Context, channelKey, proxy, publicTaskID 
 	}
 }
 
-// CleanupMPSStagedInputForTask cleans up any staged COS input object held by a terminal MPS subtitle-erase task.
+// CleanupMPSStagedInputForTask cleans up any staged COS input object held by a terminal MPS task.
 func CleanupMPSStagedInputForTask(ctx context.Context, task *model.Task) {
-	if task == nil || task.Platform != constant.TaskPlatformMPSSubtitleErase || strings.TrimSpace(task.TaskID) == "" {
+	if task == nil || !constant.IsMPSTaskPlatform(task.Platform) || strings.TrimSpace(task.TaskID) == "" {
 		return
 	}
 	ch, region, bucket, secretID, secretKey, err := resolveMPSTaskStorage(task)

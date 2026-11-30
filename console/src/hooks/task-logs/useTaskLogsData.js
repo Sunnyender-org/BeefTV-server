@@ -139,6 +139,7 @@ export const useTaskLogsData = () => {
         if (!isAdminUser) {
           merged[COLUMN_KEYS.CHANNEL] = false;
           merged[COLUMN_KEYS.USERNAME] = false;
+          merged[COLUMN_KEYS.OFFICIAL_TASK_ID] = false;
         }
         setVisibleColumns(merged);
       } catch (e) {
@@ -191,7 +192,9 @@ export const useTaskLogsData = () => {
 
     allKeys.forEach((key) => {
       if (
-        (key === COLUMN_KEYS.CHANNEL || key === COLUMN_KEYS.USERNAME) &&
+        (key === COLUMN_KEYS.CHANNEL ||
+          key === COLUMN_KEYS.USERNAME ||
+          key === COLUMN_KEYS.OFFICIAL_TASK_ID) &&
         !isAdminUser
       ) {
         updatedColumns[key] = false;
@@ -259,6 +262,7 @@ export const useTaskLogsData = () => {
       formatQuota: (quota) =>
         renderQuotaForGroup(quota, log.market || log.group, 2),
       t,
+      isAdminUser,
     });
   });
 
