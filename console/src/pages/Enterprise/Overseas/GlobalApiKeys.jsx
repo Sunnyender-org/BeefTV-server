@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Modal } from '@douyinfe/semi-ui';
 import { Plus, RefreshCw, Copy, Eye, EyeOff } from 'lucide-react';
@@ -7,6 +7,12 @@ import { API, getQuotaPerUnit, renderQuota } from './runtime';
 import { showSuccess } from '../../../helpers/utils.jsx';
 import { formatRevealedApiKey } from './global-console-state';
 import FeedbackState from '../../../components/workspace/FeedbackState';
+import AgentSetupCard from './AgentSetupCard';
+import {
+  DEFAULT_AGENT_AUTO_KEY_NAME,
+  buildAgentEnvSnippet,
+  buildAgentSetupPrompt,
+} from './agent-setup-prompt.mjs';
 import {
   applyExpiryPreset,
   buildApiKeyPayload,
@@ -102,6 +108,8 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   const [submitted, setSubmitted] = useState(false);
   const [deleting, setDeleting] = useState(null);
   const [revealed, setRevealed] = useState(null);
+  const [selectedAgentKeyId, setSelectedAgentKeyId] = useState('');
+  const [agentCollapsed, setAgentCollapsed] = useState(false);
   const deletingSnapshot = useRef(null);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -133,8 +141,10 @@ export default function GlobalApiKeys({ initialItems } = {}) {
         () => request === generation.current,
       );
       if (keys) setItems(keys);
+      return keys;
     } catch (e) {
       if (request === generation.current) setLoadError(e.message);
+      return null;
     } finally {
       if (request === generation.current) setLoading(false);
     }
@@ -157,14 +167,16 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   }, []);
 
   async function action(fn) {
-    if (operation.current) return;
+    if (operation.current) return false;
     operation.current = true;
     setBusy(true);
     setError('');
     try {
       await fn();
+      return true;
     } catch (e) {
       setError(e.message || '操作失败，请重试。');
+      return false;
     } finally {
       operation.current = false;
       setBusy(false);
@@ -193,6 +205,95 @@ export default function GlobalApiKeys({ initialItems } = {}) {
     }
     if (!document.hidden) setRevealed({ id: item.id, key });
     throw new Error('无法自动写入剪贴板，已为你展开密钥，请直接选中复制。');
+  }
+
+  async function resolvePlainKey(item) {
+    return revealed?.id === item.id && revealed.key ? revealed.key : await readKey(item);
+  }
+
+  async function copyAgentPrompt({ mode, includeKey, autoCreate = false, keyItem }) {
+    return action(async () => {
+      let apiKey = '';
+      let createdId = null;
+      if (includeKey) {
+        if (keyItem) {
+          apiKey = await resolvePlainKey(keyItem);
+        } else if (autoCreate && !loading && !loadError) {
+          const { payload } = buildApiKeyPayload(
+            { ...createInitialApiKeyForm(null, quotaPerUnit), name: DEFAULT_AGENT_AUTO_KEY_NAME },
+            { quotaPerUnit },
+          );
+          const createRes = await API.post('/api/token/', payload);
+          createdId = createRes?.data?.data?.id ?? null;
+          if (createdId == null) {
+            throw new Error('自动创建 API Key 失败，请点击自定义创建后重试。');
+          }
+          try {
+            apiKey = await readKey({ id: createdId });
+          } catch {
+            const refreshed = await load();
+            if (Array.isArray(refreshed)) {
+              setSelectedAgentKeyId(String(createdId));
+              setAgentCollapsed(false);
+            }
+            throw new Error(
+              `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但读取完整密钥失败，请刷新或再点一次「复制 Agent 提示词」。`,
+            );
+          }
+        }
+      }
+      const prompt = buildAgentSetupPrompt({
+        mode,
+        apiBase,
+        originUrl,
+        apiKey,
+        maskKey: false,
+      });
+      const copiedOk = await writeClipboardText(prompt);
+      let refreshedAfterCreate = true;
+      if (createdId != null) {
+        const refreshed = await load();
+        refreshedAfterCreate = Array.isArray(refreshed);
+        if (refreshedAfterCreate) {
+          setSelectedAgentKeyId(String(createdId));
+          setAgentCollapsed(false);
+        }
+      }
+      if (!copiedOk) {
+        throw new Error(
+          createdId != null
+            ? refreshedAfterCreate
+              ? `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但浏览器拦截了自动写入剪贴板，请再点一次「复制 Agent 提示词」。`
+              : `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但浏览器拦截了写入剪贴板且列表刷新失败，请先刷新列表后再复制。`
+            : includeKey
+              ? '无法自动写入剪贴板，请先取消勾选带入密钥或手动复制密钥。'
+              : '无法访问剪贴板，请直接在预览框中选中提示词复制。',
+        );
+      }
+      showSuccess(
+        createdId != null
+          ? `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」并复制提示词`
+          : includeKey
+            ? '已复制含密钥的 Agent 提示词'
+            : '已复制 Agent 提示词',
+      );
+    });
+  }
+
+  async function copyAgentEnv({ keyItem, format }) {
+    return action(async () => {
+      const apiKey = await resolvePlainKey(keyItem);
+      const snippet = buildAgentEnvSnippet({
+        apiBase,
+        originUrl,
+        apiKey,
+        format,
+      });
+      if (!(await writeClipboardText(snippet))) {
+        throw new Error('无法自动写入剪贴板，请先在下方列表展开并复制密钥。');
+      }
+      showSuccess(format === 'export' ? '已复制 export 命令' : '已复制 .env 配置');
+    });
   }
 
   const openCreateModal = () => {
@@ -242,21 +343,41 @@ export default function GlobalApiKeys({ initialItems } = {}) {
       return;
     }
     action(async () => {
+      let createdId = null;
       if (dialogMode === 'edit') {
         await API.put('/api/token/', payload);
         showSuccess('API Key 设置已更新');
       } else {
-        await API.post('/api/token/', payload);
+        const response = await API.post('/api/token/', payload);
+        createdId = response?.data?.data?.id ?? null;
         showSuccess('API Key 已创建');
       }
       setDialogMode(null);
       setEditing(null);
       setSubmitted(false);
-      await load();
+      const keys = await load();
+      if (createdId != null && Array.isArray(keys)) {
+        setSelectedAgentKeyId(String(createdId));
+        setAgentCollapsed(false);
+      }
     });
   };
 
   const nowSeconds = Math.floor(Date.now() / 1000);
+  const usableAgentKeys = useMemo(
+    () => items.filter(item => item?.id && !item.managed && effectiveApiKeyStatus(item, nowSeconds) === 1),
+    [items, nowSeconds],
+  );
+
+  useEffect(() => {
+    if (!usableAgentKeys.length) {
+      if (selectedAgentKeyId) setSelectedAgentKeyId('');
+      return;
+    }
+    if (!usableAgentKeys.some(item => String(item.id) === String(selectedAgentKeyId))) {
+      setSelectedAgentKeyId(String(usableAgentKeys[0].id));
+    }
+  }, [usableAgentKeys, selectedAgentKeyId]);
 
   return (
     <main className='global-console-page enterprise-api-keys'>
@@ -297,6 +418,22 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               使用账户余额计费。若客户端会自动补全 <code>/v1</code>（或使用 Anthropic 协议），请填写{' '}
               <code>{originUrl}</code>。
             </p>
+            <AgentSetupCard
+              apiBase={apiBase}
+              originUrl={originUrl}
+              usableKeys={usableAgentKeys}
+              allItems={items}
+              loading={loading}
+              loadError={loadError}
+              busy={busy}
+              selectedKeyId={selectedAgentKeyId}
+              collapsed={agentCollapsed}
+              onToggleCollapsed={setAgentCollapsed}
+              onSelectKey={setSelectedAgentKeyId}
+              onOpenCreateModal={openCreateModal}
+              onCopyPrompt={copyAgentPrompt}
+              onCopyEnv={copyAgentEnv}
+            />
             {error && !dialogMode && !deleting && <FeedbackState kind='error' inline title={error} />}
             <section className='global-dashboard-panel'>
               <div className='global-dashboard-panel-head'>

@@ -503,4 +503,526 @@ describe('GlobalApiKeys page', () => {
       dom.window.close();
     }
   });
+
+  it('supports one-click Agent prompt copy, opt-in key injection, and .env/export copy without leaking plaintext to DOM', async () => {
+    const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/token' });
+    const keys = ['window', 'document', 'navigator', 'HTMLElement', 'localStorage', 'sessionStorage', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    const requests = [];
+    const copied = [];
+
+    const fakeFetch = async (input, init = {}) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      const method = (init.method || 'GET').toUpperCase();
+      requests.push({ method, path: url.pathname + url.search });
+
+      if (url.pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: {
+            quota_per_unit: 500000,
+            site_context: {
+              market: 'enterprise',
+              site_variant: 'beeftv',
+              api_base: 'https://beeftv.cn/v1',
+              public_origin: 'https://beeftv.cn',
+            },
+          },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/token/') {
+        return Response.json({
+          success: true,
+          data: {
+            total: 3,
+            items: [
+              {
+                id: 31,
+                name: 'Agent 研发密钥',
+                key: 'beef**********3131',
+                status: 1,
+                can_enable: true,
+                unlimited_quota: true,
+                expired_time: -1,
+                used_quota: 0,
+                created_time: 1_800_000_000,
+              },
+              {
+                id: 32,
+                name: 'BeefTV 桌面端',
+                key: 'beef**********3232',
+                status: 1,
+                managed: true,
+                can_enable: true,
+                unlimited_quota: true,
+                expired_time: -1,
+                used_quota: 0,
+                created_time: 1_800_000_000,
+              },
+              {
+                id: 33,
+                name: '已停用密钥',
+                key: 'beef**********3333',
+                status: 2,
+                can_enable: true,
+                unlimited_quota: true,
+                expired_time: -1,
+                used_quota: 0,
+                created_time: 1_800_000_000,
+              },
+            ],
+          },
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/token/31/key') {
+        return Response.json({
+          success: true,
+          data: { key: 'beeftv-live-secret-3131' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    };
+
+    Object.defineProperty(dom.window.navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          copied.push(text);
+        },
+      },
+    });
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: dom.window.localStorage,
+      sessionStorage: dom.window.sessionStorage,
+      fetch: fakeFetch,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dom.window.fetch = fakeFetch;
+    dom.window.HTMLElement.prototype.attachEvent = () => {};
+    dom.window.HTMLElement.prototype.detachEvent = () => {};
+    dom.window.localStorage.setItem('user', JSON.stringify({ id: 1, username: 'tester' }));
+    resetEnterpriseSiteCheck();
+
+    const root = createRoot(dom.window.document.querySelector('#root'));
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <StatusContext.Provider
+              value={[
+                {
+                  status: {
+                    quota_per_unit: 500000,
+                    site_context: {
+                      api_base: 'https://beeftv.cn/v1',
+                      public_origin: 'https://beeftv.cn',
+                    },
+                  },
+                },
+                () => {},
+              ]}
+            >
+              <GlobalApiKeys />
+            </StatusContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+
+      const select = dom.window.document.querySelector('#api-key-agent-select');
+      expect(select).not.toBeNull();
+      expect([...select.options].map(opt => opt.value)).toEqual(['31']);
+
+      // Default checked: on-screen preview stays masked, copy fetches plaintext on demand
+      const includeCheckbox = dom.window.document.querySelector('.api-key-agent-include-toggle input');
+      expect(includeCheckbox).not.toBeNull();
+      expect(includeCheckbox.checked).toBe(true);
+      const initialPreview = dom.window.document.querySelector('.api-key-agent-preview')?.textContent || '';
+      expect(initialPreview).toContain('sk-beef**********3131');
+      expect(initialPreview).not.toContain('beeftv-live-secret-3131');
+
+      const copyPromptBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent?.includes('复制 Agent 提示词'),
+      );
+      expect(copyPromptBtn).toBeDefined();
+      await act(async () => {
+        copyPromptBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      expect(requests.filter(r => r.path === '/api/token/31/key').length).toBe(1);
+      expect(copied[0]).toContain('https://beeftv.cn/v1');
+      expect(copied[0]).toContain('https://docs.beeftv.cn/openapi.json');
+      expect(copied[0]).toContain('BEEFTV_API_KEY=sk-beeftv-live-secret-3131');
+
+      // Switch to migrate mode + opt out of including key -> NO key reveal call, placeholder prompt only
+      const migrateBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent === '迁移已有项目',
+      );
+      expect(migrateBtn).toBeDefined();
+      await act(async () => {
+        migrateBtn.click();
+        includeCheckbox.click();
+      });
+
+      const previewText = dom.window.document.querySelector('.api-key-agent-preview')?.textContent || '';
+      expect(previewText).toContain('迁移到 BeefTV 云端 API');
+      expect(previewText).not.toContain('sk-beef**********3131');
+      expect(previewText).not.toContain('beeftv-live-secret-3131');
+
+      await act(async () => {
+        copyPromptBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      expect(requests.filter(r => r.path === '/api/token/31/key').length).toBe(1);
+      expect(copied[1]).not.toContain('beeftv-live-secret-3131');
+      expect(copied[1]).toContain('迁移到 BeefTV 云端 API');
+
+      // Copy .env & export snippets
+      const copyDotEnvBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent?.includes('复制 .env'),
+      );
+      const copyExportBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent?.includes('复制 export'),
+      );
+      await act(async () => {
+        copyDotEnvBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      expect(copied[2]).toBe('BEEFTV_BASE_URL=https://beeftv.cn/v1\nBEEFTV_API_KEY=sk-beeftv-live-secret-3131');
+
+      await act(async () => {
+        copyExportBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      expect(copied[3]).toBe('export BEEFTV_BASE_URL="https://beeftv.cn/v1"\nexport BEEFTV_API_KEY="sk-beeftv-live-secret-3131"');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      resetEnterpriseSiteCheck();
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
+
+  it('does not disguise token list load failure as empty state in AgentSetupCard and auto-selects newly created keys', async () => {
+    const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/token' });
+    const keys = ['window', 'document', 'navigator', 'HTMLElement', 'localStorage', 'sessionStorage', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    let failTokenList = true;
+    const tokenList = [
+      {
+        id: 41,
+        name: '已有密钥',
+        key: 'beef**********4141',
+        status: 1,
+        can_enable: true,
+        unlimited_quota: true,
+        expired_time: -1,
+        used_quota: 0,
+        created_time: 1_800_000_000,
+      },
+    ];
+
+    const fakeFetch = async (input, init = {}) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      const method = (init.method || 'GET').toUpperCase();
+      if (url.pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: {
+            quota_per_unit: 500000,
+            site_context: {
+              market: 'enterprise',
+              site_variant: 'beeftv',
+              api_base: 'https://beeftv.cn/v1',
+              public_origin: 'https://beeftv.cn',
+            },
+          },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/token/') {
+        if (failTokenList) {
+          return Response.json({ success: false, message: '密钥服务暂不可用' }, { status: 500 });
+        }
+        return Response.json({
+          success: true,
+          data: { total: tokenList.length, items: tokenList },
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/token/') {
+        tokenList.unshift({
+          id: 42,
+          name: '新建 Agent 密钥',
+          key: 'beef**********4242',
+          status: 1,
+          can_enable: true,
+          unlimited_quota: true,
+          expired_time: -1,
+          used_quota: 0,
+          created_time: 1_800_000_100,
+        });
+        return Response.json({ success: true, data: { id: 42 } });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    };
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: dom.window.localStorage,
+      sessionStorage: dom.window.sessionStorage,
+      fetch: fakeFetch,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dom.window.fetch = fakeFetch;
+    dom.window.HTMLElement.prototype.attachEvent = () => {};
+    dom.window.HTMLElement.prototype.detachEvent = () => {};
+    dom.window.localStorage.setItem('user', JSON.stringify({ id: 1, username: 'tester' }));
+    resetEnterpriseSiteCheck();
+
+    const root = createRoot(dom.window.document.querySelector('#root'));
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <StatusContext.Provider value={[{ status: { quota_per_unit: 500000 } }, () => {}]}>
+              <GlobalApiKeys />
+            </StatusContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+
+      const step2Text = dom.window.document.querySelector('.api-key-agent-step--key')?.textContent || '';
+      expect(step2Text).toContain('密钥列表读取失败，请在下方重试后选用密钥。');
+      expect(step2Text).not.toContain('尚无可用普通密钥');
+      const copyBtnOnError = dom.window.document.querySelector('.api-key-agent-copy-btn');
+      expect(copyBtnOnError?.textContent).toContain('复制 Agent 提示词');
+      expect(copyBtnOnError?.textContent).not.toContain('一键生成密钥并复制');
+
+      // Recover list, collapse panel, then create a new key -> auto-expands and selects key 42
+      failTokenList = false;
+      const refreshBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent?.includes('刷新'),
+      );
+      await act(async () => {
+        refreshBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+
+      const collapseBtn = dom.window.document.querySelector('.api-key-agent-toggle');
+      await act(async () => {
+        collapseBtn.click();
+      });
+      expect(dom.window.document.querySelector('#api-key-agent-body')).toBeNull();
+
+      const headerCreateBtn = [...dom.window.document.querySelectorAll('.global-workspace-header button')].find(
+        node => node.textContent?.includes('创建 API Key'),
+      );
+      await act(async () => {
+        headerCreateBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      const nameInput = dom.window.document.querySelector('#api-key-name');
+      expect(nameInput).not.toBeNull();
+      const propsKey = Object.keys(nameInput).find(k => k.startsWith('__reactProps$'));
+      expect(propsKey).toBeDefined();
+      await act(async () => {
+        nameInput.value = '新建 Agent 密钥';
+        nameInput[propsKey].onChange({ target: nameInput });
+      });
+      const submitBtn = [...dom.window.document.querySelectorAll('.api-key-dialog button')].find(
+        node => node.textContent === '创建',
+      );
+      expect(submitBtn).toBeDefined();
+      expect(submitBtn.disabled).toBe(false);
+      await act(async () => {
+        submitBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+
+      expect(dom.window.document.querySelector('#api-key-agent-body')).not.toBeNull();
+      const select = dom.window.document.querySelector('#api-key-agent-select');
+      expect(select?.value).toBe('42');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      resetEnterpriseSiteCheck();
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
+
+  it('auto-creates a default Agent key on first copy when user has no usable non-managed key', async () => {
+    const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/token' });
+    const keys = ['window', 'document', 'navigator', 'HTMLElement', 'localStorage', 'sessionStorage', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    const copied = [];
+    const requests = [];
+    const tokenList = [
+      {
+        id: 51,
+        name: 'BeefTV 桌面端',
+        key: 'beef**********5151',
+        status: 1,
+        managed: true,
+        can_enable: true,
+        unlimited_quota: true,
+        expired_time: -1,
+        used_quota: 0,
+        created_time: 1_800_000_000,
+      },
+    ];
+
+    const fakeFetch = async (input, init = {}) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      const method = (init.method || 'GET').toUpperCase();
+      const body = init.body ? JSON.parse(init.body) : null;
+      requests.push({ method, path: url.pathname, body });
+
+      if (url.pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: {
+            quota_per_unit: 500000,
+            site_context: {
+              market: 'enterprise',
+              site_variant: 'beeftv',
+              api_base: 'https://beeftv.cn/v1',
+              public_origin: 'https://beeftv.cn',
+            },
+          },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/token/') {
+        return Response.json({
+          success: true,
+          data: { total: tokenList.length, items: tokenList },
+        });
+      }
+      if (method === 'POST' && url.pathname === '/api/token/') {
+        tokenList.unshift({
+          id: 52,
+          name: body.name,
+          key: 'beef**********5252',
+          status: 1,
+          can_enable: true,
+          unlimited_quota: true,
+          expired_time: -1,
+          used_quota: 0,
+          created_time: 1_800_000_200,
+        });
+        return Response.json({ success: true, data: { id: 52 } });
+      }
+      if (method === 'POST' && url.pathname === '/api/token/52/key') {
+        return Response.json({
+          success: true,
+          data: { key: 'beeftv-auto-created-5252' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    };
+
+    Object.defineProperty(dom.window.navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          copied.push(text);
+        },
+      },
+    });
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: dom.window.localStorage,
+      sessionStorage: dom.window.sessionStorage,
+      fetch: fakeFetch,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dom.window.fetch = fakeFetch;
+    dom.window.HTMLElement.prototype.attachEvent = () => {};
+    dom.window.HTMLElement.prototype.detachEvent = () => {};
+    dom.window.localStorage.setItem('user', JSON.stringify({ id: 1, username: 'tester' }));
+    resetEnterpriseSiteCheck();
+
+    const root = createRoot(dom.window.document.querySelector('#root'));
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <StatusContext.Provider
+              value={[
+                {
+                  status: {
+                    quota_per_unit: 500000,
+                    site_context: {
+                      api_base: 'https://beeftv.cn/v1',
+                      public_origin: 'https://beeftv.cn',
+                    },
+                  },
+                },
+                () => {},
+              ]}
+            >
+              <GlobalApiKeys />
+            </StatusContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+
+      const autoBtn = [...dom.window.document.querySelectorAll('button')].find(
+        node => node.textContent?.includes('一键生成密钥并复制'),
+      );
+      expect(autoBtn).toBeDefined();
+      const previewBefore = dom.window.document.querySelector('.api-key-agent-preview')?.textContent || '';
+      expect(previewBefore).toContain('sk-点击复制时自动生成完整密钥');
+
+      await act(async () => {
+        autoBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+
+      const createReq = requests.find(r => r.method === 'POST' && r.path === '/api/token/');
+      expect(createReq?.body?.name).toBe('Agent 快捷接入');
+      expect(copied[0]).toContain('BEEFTV_API_KEY=sk-beeftv-auto-created-5252');
+      expect(dom.window.document.body.textContent).not.toContain('beeftv-auto-created-5252');
+      const select = dom.window.document.querySelector('#api-key-agent-select');
+      expect(select?.value).toBe('52');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      resetEnterpriseSiteCheck();
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
 });
