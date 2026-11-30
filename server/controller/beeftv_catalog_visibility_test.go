@@ -299,9 +299,14 @@ func TestBeefTVCatalogOnlyExposesTencentBytePlusAndFalChannels(t *testing.T) {
 					Data []dto.OpenAIModels `json:"data"`
 				}
 				require.NoError(t, common.Unmarshal(mRec.Body.Bytes(), &mResp))
+				wantOwnedBy := "beefapi"
+				if tc.host == "beeftv.app" || tc.proxyToken != "" {
+					wantOwnedBy = "beeftv"
+				}
 				gotModels := make([]string, 0, len(mResp.Data))
 				for _, m := range mResp.Data {
 					gotModels = append(gotModels, m.Id)
+					require.Equal(t, wantOwnedBy, m.OwnedBy, "model %s on %s", m.Id, tc.name)
 					if m.Id == "moss-image-sft" {
 						require.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, m.SupportedEndpointTypes)
 						if authed {
@@ -340,6 +345,11 @@ func TestBeefTVCatalogOnlyExposesTencentBytePlusAndFalChannels(t *testing.T) {
 			var retrieved dto.OpenAIModels
 			require.NoError(t, common.Unmarshal(rRec.Body.Bytes(), &retrieved))
 			require.Equal(t, "deepseek-v4.1-flash", retrieved.Id)
+			wantRetrievedOwnedBy := "beefapi"
+			if tc.host == "beeftv.app" || tc.proxyToken != "" {
+				wantRetrievedOwnedBy = "beeftv"
+			}
+			require.Equal(t, wantRetrievedOwnedBy, retrieved.OwnedBy)
 
 			gGetReq := httptest.NewRequest(http.MethodGet, "https://"+tc.host+"/v1beta/models/deepseek-v4.1-flash", nil)
 			if tc.proxyToken != "" {

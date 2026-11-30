@@ -27,8 +27,14 @@ func TestBeefTVStatusPasskeyLoginFollowsDedicatedServerMode(t *testing.T) {
 
 	passkeySettings := system_setting.GetPasskeySettings()
 	originalEnabled := passkeySettings.Enabled
+	originalDisplayName := passkeySettings.RPDisplayName
+	originalRPID := passkeySettings.RPID
+	originalOrigins := passkeySettings.Origins
 	t.Cleanup(func() {
 		passkeySettings.Enabled = originalEnabled
+		passkeySettings.RPDisplayName = originalDisplayName
+		passkeySettings.RPID = originalRPID
+		passkeySettings.Origins = originalOrigins
 	})
 
 	queryStatus := func(host string) map[string]any {
@@ -51,11 +57,20 @@ func TestBeefTVStatusPasskeyLoginFollowsDedicatedServerMode(t *testing.T) {
 	}
 
 	passkeySettings.Enabled = true
+	passkeySettings.RPDisplayName = "BeefAPI"
+	passkeySettings.RPID = "beefapi.com"
+	passkeySettings.Origins = "https://beefapi.com"
 	t.Setenv("BEEFTV_DEDICATED_SERVER", "false")
-	require.Equal(t, false, queryStatus("beeftv.app")["passkey_login"], "shared BeefTV host must keep passkey_login disabled")
+	sharedStatus := queryStatus("beeftv.app")
+	require.Equal(t, false, sharedStatus["passkey_login"], "shared BeefTV host must keep passkey_login disabled")
+	require.Equal(t, "", sharedStatus["passkey_display_name"])
+	require.Equal(t, "", sharedStatus["passkey_rp_id"])
+	require.Equal(t, "", sharedStatus["passkey_origins"])
 
 	t.Setenv("BEEFTV_DEDICATED_SERVER", "true")
-	require.Equal(t, true, queryStatus("beeftv.cn")["passkey_login"], "dedicated BeefTV server should expose passkey_login when enabled")
+	dedicatedStatus := queryStatus("beeftv.cn")
+	require.Equal(t, true, dedicatedStatus["passkey_login"], "dedicated BeefTV server should expose passkey_login when enabled")
+	require.Equal(t, "BeefTV", dedicatedStatus["passkey_display_name"])
 
 	passkeySettings.Enabled = false
 	require.Equal(t, false, queryStatus("beeftv.cn")["passkey_login"], "dedicated BeefTV server must respect admin passkey disable toggle")

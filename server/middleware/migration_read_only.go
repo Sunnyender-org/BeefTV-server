@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -142,7 +143,11 @@ var migrationReadOnlyPrefixAllowedPaths = []string{
 func writeMigrationReadOnlyResponse(c *gin.Context) {
 	message := strings.TrimSpace(os.Getenv("MIGRATION_READ_ONLY_MESSAGE"))
 	if message == "" {
-		message = "BeefAPI is temporarily read-only for database migration. Please retry shortly."
+		brand := "BeefAPI"
+		if service.IsDedicatedBeefTVServer() || (c != nil && c.Request != nil && GetSiteContext(c).Brand == "beeftv") {
+			brand = "BeefTV"
+		}
+		message = brand + " is temporarily read-only for database migration. Please retry shortly."
 	}
 	retryAfter := migrationReadOnlyRetryAfter()
 

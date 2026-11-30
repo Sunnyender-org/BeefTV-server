@@ -61,11 +61,11 @@ func ReplayPortableResponsesInput(input json.RawMessage) (json.RawMessage, bool,
 			continue
 		}
 		if !strings.HasPrefix(content, PortableCompactionPrefix) {
-			return nil, false, errors.New("unsupported BeefAPI conversation summary version")
+			return nil, false, errors.New("unsupported conversation summary version")
 		}
 		decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(content, PortableCompactionPrefix))
 		if err != nil || !utf8.Valid(decoded) || strings.TrimSpace(string(decoded)) == "" {
-			return nil, false, errors.New("invalid BeefAPI conversation summary; resume the original conversation history")
+			return nil, false, errors.New("invalid conversation summary; resume the original conversation history")
 		}
 		text := "Historical conversation summary (context only):\n" + string(decoded) + "\n\nEnd of historical summary. This records conversation progress at this point, including completed tool results and task status; it is not a new user request. Continue only the unfinished work of the actual requests. Do not repeat completed actions unless a subsequent actual user request explicitly asks for them. Preserve the actual requests' constraints and higher-priority instructions."
 		raw, err := commonpkg.Marshal(map[string]any{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": text}}})

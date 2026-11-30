@@ -156,7 +156,7 @@ func prependRiskVisibleWarningToResponsesObject(response map[string]any, warning
 		return true
 	}
 	message := map[string]any{
-		"id":     "msg_beefapi_risk_warning",
+		"id":     "msg_risk_warning",
 		"type":   "message",
 		"status": "completed",
 		"role":   "assistant",

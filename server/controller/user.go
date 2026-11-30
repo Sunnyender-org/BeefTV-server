@@ -344,7 +344,9 @@ func Register(c *gin.Context) {
 		}
 		// 生成默认令牌
 		initialTokenName := cleanUser.Username + "的初始令牌"
-		if registrationSite.Market == service.SiteMarketGlobal || registrationSite.Market == service.SiteMarketEnterprise {
+		if registrationSite.Brand == "beeftv" || (service.IsDedicatedBeefTVServer() && registrationSite.Market == service.SiteMarketEnterprise) {
+			initialTokenName = "beeftv-initial"
+		} else if registrationSite.Market == service.SiteMarketGlobal || registrationSite.Market == service.SiteMarketEnterprise {
 			initialTokenName = "beefapi-initial"
 		}
 		token := model.Token{

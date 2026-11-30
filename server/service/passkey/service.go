@@ -30,7 +30,9 @@ func BuildWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
 	}
 
 	displayName := strings.TrimSpace(settings.RPDisplayName)
-	if displayName == "" {
+	if common.IsDedicatedBeefTVServer() && (displayName == "" || strings.EqualFold(displayName, "BeefAPI")) {
+		displayName = "BeefTV"
+	} else if displayName == "" {
 		displayName = common.SystemName
 	}
 

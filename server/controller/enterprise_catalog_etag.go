@@ -76,6 +76,10 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 	for _, row := range priceRows {
 		priceByModel[row.ModelName] = row
 	}
+	ownedBy := "beefapi"
+	if service.IsDedicatedBeefTVServer() || (c != nil && c.Request != nil && middleware.GetSiteContext(c).Brand == "beeftv") {
+		ownedBy = "beeftv"
+	}
 	out := make([]dto.OpenAIModels, 0, len(filtered))
 	groupResolvers := map[string]func(string) []constant.EndpointType{}
 	for _, p := range filtered {
@@ -89,7 +93,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 			Id:                     p.ModelName,
 			Object:                 "model",
 			Created:                1626777600,
-			OwnedBy:                "beefapi",
+			OwnedBy:                ownedBy,
 			SupportedEndpointTypes: resolveEndpoints(p.ModelName),
 		}
 		if row, hasPrice := priceByModel[p.ModelName]; hasPrice {

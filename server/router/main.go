@@ -14,8 +14,8 @@ import (
 )
 
 func SetRouter(router *gin.Engine, buildFS embed.FS, indexPage []byte) {
-	router.Use(middleware.MigrationReadOnly())
 	router.Use(middleware.SiteContext())
+	router.Use(middleware.MigrationReadOnly())
 	router.Use(middleware.EnterpriseLocalBoundary())
 	router.Use(domesticDiscoveryRetirementMiddleware())
 	router.Use(globalLegacyDiscoveryRetirementMiddleware())

@@ -141,6 +141,11 @@ func GetStatus(c *gin.Context) {
 			// The shared credential store has one passkey per user and the legacy
 			// RP belongs to beefapi.com. Re-enrolment here would replace that key.
 			data["passkey_login"] = false
+			data["passkey_display_name"] = ""
+			data["passkey_rp_id"] = ""
+			data["passkey_origins"] = ""
+		} else if name := strings.TrimSpace(passkeySetting.RPDisplayName); name == "" || strings.EqualFold(name, "BeefAPI") {
+			data["passkey_display_name"] = "BeefTV"
 		}
 		data["system_name"] = "BeefTV"
 		data["logo"] = "/beeftv/favicon.svg"

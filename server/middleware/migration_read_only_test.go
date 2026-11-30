@@ -38,6 +38,29 @@ func TestMigrationReadOnlyBlocksRelayWrites(t *testing.T) {
 	require.Equal(t, "https://client.example", recorder.Header().Get("Access-Control-Allow-Origin"))
 	require.Contains(t, recorder.Body.String(), `"type":"migration_read_only"`)
 	require.Contains(t, recorder.Body.String(), `"code":"migration_read_only"`)
+	require.Contains(t, recorder.Body.String(), "BeefAPI is temporarily read-only")
+
+	beeftvRec := httptest.NewRecorder()
+	beeftvReq := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/chat/completions", nil)
+	router.ServeHTTP(beeftvRec, beeftvReq)
+	require.Equal(t, http.StatusServiceUnavailable, beeftvRec.Code)
+	require.Contains(t, beeftvRec.Body.String(), "BeefTV is temporarily read-only")
+	require.NotContains(t, beeftvRec.Body.String(), "BeefAPI")
+
+	// Proxied BeefTV requests with SiteContext mounted before MigrationReadOnly
+	// must resolve BeefTV branding before emitting the 503 message.
+	const proxySecret = "0123456789abcdef0123456789abcdef"
+	t.Setenv("BEEFTV_PROXY_SECRET", proxySecret)
+	siteRouter := gin.New()
+	siteRouter.Use(SiteContext(), MigrationReadOnly())
+	siteRouter.POST("/v1/chat/completions", migrationReadOnlyOK)
+	proxiedRec := httptest.NewRecorder()
+	proxiedReq := httptest.NewRequest(http.MethodPost, "https://enterprise.beefapi.com/v1/chat/completions", nil)
+	proxiedReq.Header.Set("X-BeefTV-Proxy-Token", proxySecret)
+	siteRouter.ServeHTTP(proxiedRec, proxiedReq)
+	require.Equal(t, http.StatusServiceUnavailable, proxiedRec.Code)
+	require.Contains(t, proxiedRec.Body.String(), "BeefTV is temporarily read-only")
+	require.NotContains(t, proxiedRec.Body.String(), "BeefAPI")
 }
 
 func TestMigrationReadOnlyBlocksAPIWritesAndSideEffectGET(t *testing.T) {

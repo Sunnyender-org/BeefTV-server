@@ -149,10 +149,14 @@ func RequestPayPalPay(c *gin.Context) {
 	baseURL := strings.TrimRight(system_setting.ServerAddress, "/")
 	returnURL := baseURL + "/api/paypal/return"
 	cancelURL := baseURL + "/console/topup?pay=pending"
+	brand := "BeefAPI"
+	if service.IsDedicatedBeefTVServer() || (c != nil && c.Request != nil && middleware.GetSiteContext(c).Brand == "beeftv") {
+		brand = "BeefTV"
+	}
 	order, err := service.CreatePayPalOrder(
 		referenceID,
 		strconv.FormatFloat(payMoney, 'f', 2, 64),
-		fmt.Sprintf("BeefAPI top-up %d", req.Amount),
+		fmt.Sprintf("%s top-up %d", brand, req.Amount),
 		returnURL,
 		cancelURL,
 	)
@@ -239,10 +243,14 @@ func SubscriptionRequestPayPalPay(c *gin.Context) {
 	}
 
 	baseURL := strings.TrimRight(system_setting.ServerAddress, "/")
+	brand := "BeefAPI"
+	if service.IsDedicatedBeefTVServer() || (c != nil && c.Request != nil && middleware.GetSiteContext(c).Brand == "beeftv") {
+		brand = "BeefTV"
+	}
 	paypalOrder, err := service.CreatePayPalOrder(
 		referenceID,
 		strconv.FormatFloat(payMoney, 'f', 2, 64),
-		fmt.Sprintf("BeefAPI subscription %s", plan.Title),
+		fmt.Sprintf("%s subscription %s", brand, plan.Title),
 		baseURL+"/api/paypal/return",
 		subscriptionPaymentReturnURL(subscriptionPaymentReturnStatusPending, referenceID),
 	)
