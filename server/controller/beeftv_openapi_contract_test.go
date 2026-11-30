@@ -119,6 +119,8 @@ func TestBeefTVOpenAPIContract(t *testing.T) {
 		"/v1/videos/{task_id}/content": {"get"},
 		"/v1/audio/speech":             {"post"},
 		"/v1/audio/transcriptions":     {"post"},
+		"/v1/tools/search":             {"post"},
+		"/v1/tools/fetch":              {"post"},
 	}
 	require.Len(t, doc.Paths, len(expectedEndpoints))
 	for p, methods := range expectedEndpoints {
@@ -158,6 +160,11 @@ func TestBeefTVOpenAPIContract(t *testing.T) {
 		{"MediaUploadSession", reflect.TypeOf(service.VideoReferenceUploadSession{})},
 		{"MediaUploadCompleteRequest", reflect.TypeOf(service.VideoReferenceCompleteRequest{})},
 		{"MediaUploadCompleteResult", reflect.TypeOf(service.VideoReferenceCompleteResult{})},
+		{"WebToolSearchRequest", reflect.TypeOf(service.WebToolSearchRequest{})},
+		{"WebToolSearchItem", reflect.TypeOf(service.WebToolSearchItem{})},
+		{"WebToolSearchResponse", reflect.TypeOf(service.WebToolSearchResponse{})},
+		{"WebToolFetchRequest", reflect.TypeOf(service.WebToolFetchRequest{})},
+		{"WebToolFetchResponse", reflect.TypeOf(service.WebToolFetchResponse{})},
 	}
 
 	for _, contract := range dtoContracts {

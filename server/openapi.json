@@ -3,7 +3,7 @@
   "info": {
     "title": "BeefTV 云端 API OpenAPI 规范",
     "version": "2026.11",
-    "summary": "BeefTV 云端统一媒体、文本、目录估价与人民币用量对账接口规范。",
+    "summary": "BeefTV 云端统一媒体、文本、联网工具、目录估价与人民币用量对账接口规范。",
     "description": "本规范面向 https://beeftv.app 与中国大陆直连域名 https://beeftv.cn 云端接入，所有计费与对账均以人民币（CNY）结算。\n\n- **推荐媒体入口**：生图、参考图编辑、视频生成、超分增强、视频擦除与音频合成统一走 `POST /v1/media/tasks` + `GET /v1/media/tasks/{task_ref}`。\n- **请求追踪与对账**：每个响应都会返回 `X-Oneapi-Request-Id` 响应头；同步图片带 `Idempotency-Key` 重放时，以 `X-Image-Request-Id` 对应原结算记录。用该 ID 调 `GET /v1/usage/requests?request_id=...` 可直接获取权威人民币实扣 `amount`。\n- **像素分档图片（Seedream 5.5 / 5.0 Pro）**：原始 JSON 响应已返回每张图的 `data[].size`（或统一媒体接口的 `outputs[].metadata.size`），格式为 `宽x高`。"
   },
   "servers": [
@@ -53,6 +53,10 @@
     {
       "name": "音频兼容接口",
       "description": "同步语音合成/音乐生成与语音识别转写接口。"
+    },
+    {
+      "name": "联网工具",
+      "description": "托管联网搜索与网页正文提取接口，按次人民币计费，失败或空结果自动全额退费。"
     }
   ],
   "paths": {
@@ -4619,6 +4623,416 @@
           }
         }
       }
+    },
+    "/v1/tools/search": {
+      "post": {
+        "operationId": "webSearch",
+        "tags": [
+          "联网工具"
+        ],
+        "summary": "联网搜索",
+        "description": "使用 BeefTV API Key 发起托管实时网页搜索，按次人民币计费（计费模型 ID：`beeftv-web-search`，默认 `¥0.20 / 次`）。\n\n- 请求体 JSON 上限为 `64 KiB`。\n- 当参数校验失败、余额不足、上游限流/故障，或搜索返回空结果（`results: []`）时，**不扣费**（已预扣额度自动全额退回）。\n- 若 API Key 开启了模型白名单，须勾选 `beeftv-web-search`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebToolSearchRequest"
+              },
+              "example": {
+                "query": "2026 AI 视频生成工作流最佳实践",
+                "count": 5,
+                "need_content": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "返回按相关性排序的网页结果列表；未检索到结果时返回空数组且不扣费。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebToolSearchResponse"
+                },
+                "example": {
+                  "results": [
+                    {
+                      "title": "2026 AI 视频创作与分镜工作流实践指南",
+                      "url": "https://example.com/guides/video-workflow",
+                      "snippet": "从剧本拆镜、首尾帧参考图到音画对齐的完整制作流程...",
+                      "summary": "本文介绍如何结合多模态参考图、关键帧控制与后期画质增强完成短片制作。",
+                      "content": "",
+                      "date": "2026-11-20",
+                      "site": "example.com",
+                      "rerank_score": 0.92,
+                      "score": 0.92
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体为空、非法 JSON、体积超过 64 KiB、缺少 query 或 mode 不在 0–2 范围内（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_request",
+                    "message": "query is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key、密钥无效、已停用或已过期（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "",
+                    "message": "无效的令牌"
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "账户人民币余额或当前 API Key 可用额度不足（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "billing_error",
+                    "code": "insufficient_user_quota",
+                    "message": "账户余额不足，请先充值后再使用"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "当前 API Key 跨站使用（`key_site_mismatch`）或模型白名单未开放 `beeftv-web-search`（`model_not_allowed`），不扣费。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "permission_error",
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 未开放联网搜索权限"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发上游频率限制；预扣费用已自动退回，请降低并发后退避重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "rate_limit_error",
+                    "code": "web_search_rate_limited",
+                    "message": "联网搜索请求过于频繁，未扣除费用，请稍后重试"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "上游搜索暂时不可用；预扣费用已自动退回，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "upstream_error",
+                    "code": "web_search_upstream_failed",
+                    "message": "联网搜索上游暂时不可用，未扣除费用，请稍后重试"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "联网搜索服务暂未启用或维护中（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "service_unavailable",
+                    "code": "web_search_not_configured",
+                    "message": "联网搜索服务尚未配置，请稍后再试"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tools/fetch": {
+      "post": {
+        "operationId": "webFetch",
+        "tags": [
+          "联网工具"
+        ],
+        "summary": "网页正文读取",
+        "description": "传入公网可访问的 `http://` 或 `https://` 网页地址，由云端抓取并清洗提取为纯文本 / Markdown 正文（单次上限 `1 MiB` UTF-8），按次人民币计费（计费模型 ID：`beeftv-web-fetch`，默认 `¥0.05 / 次`）。\n\n- 请求体 JSON 上限为 `64 KiB`。\n- 拒绝非 `http`/`https` 协议、含用户名密码的 URL、`localhost` / `.localhost` / `.local` / `.internal` 及私网/回环/保留 IP 地址（返回 `400 invalid_fetch_url`，不扣费）。\n- 抓取失败、返回空内容或触发限流时自动全额退费。\n- 若 API Key 开启了模型白名单，须勾选 `beeftv-web-fetch`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebToolFetchRequest"
+              },
+              "example": {
+                "url": "https://example.com/guides/video-workflow"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功返回网页标题与清洗后的正文内容。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebToolFetchResponse"
+                },
+                "example": {
+                  "url": "https://example.com/guides/video-workflow",
+                  "title": "2026 AI 视频创作与分镜工作流实践指南",
+                  "content": "# 2026 AI 视频创作与分镜工作流实践指南\n\n从剧本拆镜、首尾帧参考图到音画对齐的完整制作流程..."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体不合法，或目标 URL 格式无效、指向内网/回环/保留地址（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_fetch_url",
+                    "message": "目标链接无效或不允许访问内网地址"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key、密钥无效、已停用或已过期（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "",
+                    "message": "无效的令牌"
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "账户人民币余额或当前 API Key 可用额度不足（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "billing_error",
+                    "code": "insufficient_user_quota",
+                    "message": "账户余额不足，请先充值后再使用"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "当前 API Key 跨站使用（`key_site_mismatch`）或模型白名单未开放 `beeftv-web-fetch`（`model_not_allowed`），不扣费。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "permission_error",
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 未开放网页读取权限"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发上游频率限制；预扣费用已自动退回，请降低并发后退避重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "rate_limit_error",
+                    "code": "web_fetch_rate_limited",
+                    "message": "网页读取请求过于频繁，未扣除费用，请稍后重试"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "目标网页读取失败或未提取到正文；预扣费用已自动退回。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "upstream_error",
+                    "code": "web_fetch_upstream_failed",
+                    "message": "网页读取失败，未扣除费用，请稍后重试"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "网页读取服务暂未启用或维护中（不扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "service_unavailable",
+                    "code": "web_fetch_not_configured",
+                    "message": "网页读取服务尚未配置，请稍后再试"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6900,6 +7314,154 @@
           "text": {
             "type": "string",
             "description": "识别转写出的完整文本内容。"
+          }
+        }
+      },
+      "WebToolSearchRequest": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400,
+            "description": "搜索关键词或自然语言查询；自动去除首尾空白，超过 400 字符自动截断。"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "期望返回的搜索结果条数（默认 `8`，上限 `20`）。"
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "`count` 的兼容别名；当 `count` 未传或 `<= 0` 时生效。"
+          },
+          "need_content": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否尽量在每条结果的 `content` 字段返回更完整的正文摘录（最长约 4,000 字符）。"
+          },
+          "mode": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ],
+            "default": 2,
+            "description": "摘要粒度控制模式，仅允许 `0`、`1`、`2`；传入范围外整数返回 `400`。"
+          },
+          "site": {
+            "type": "string",
+            "description": "可选域名过滤，如 `example.com` 限定站内结果，或 `exclude:domain1|domain2` 排除指定站点。"
+          },
+          "freshness": {
+            "type": "string",
+            "description": "可选时效过滤标识，用于限定搜索结果的时间范围。"
+          }
+        }
+      },
+      "WebToolSearchItem": {
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "content"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "网页标题。"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "网页链接。"
+          },
+          "snippet": {
+            "type": "string",
+            "description": "简短摘要（最长约 500 字符）。"
+          },
+          "summary": {
+            "type": "string",
+            "description": "较完整的内容摘要（最长约 1,500 字符）。"
+          },
+          "content": {
+            "type": "string",
+            "description": "较长正文摘录；当 `need_content` 为 `false` 或来源无长文时为空字符串 `\"\"`。"
+          },
+          "date": {
+            "type": "string",
+            "description": "页面发布时间或更新日期（如有）。"
+          },
+          "site": {
+            "type": "string",
+            "description": "来源站点名称或域名（如有）。"
+          },
+          "rerank_score": {
+            "type": "number",
+            "description": "相关性重排分数（如有）。"
+          },
+          "score": {
+            "type": "number",
+            "description": "综合相关性分数（如有）。"
+          }
+        }
+      },
+      "WebToolSearchResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebToolSearchItem"
+            },
+            "description": "按相关性排序的搜索结果列表；无匹配结果时为空数组且不扣费。"
+          }
+        }
+      },
+      "WebToolFetchRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "待读取网页的公网 `http://` 或 `https://` 地址；禁止携带认证信息、禁止 `localhost` 与内网/保留 IP。"
+          }
+        }
+      },
+      "WebToolFetchResponse": {
+        "type": "object",
+        "required": [
+          "url",
+          "title",
+          "content"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "规范化后的目标网页地址。"
+          },
+          "title": {
+            "type": "string",
+            "description": "提取到的网页标题（若无则为空字符串）。"
+          },
+          "content": {
+            "type": "string",
+            "description": "清洗提取后的纯文本 / Markdown 网页正文（按 UTF-8 截断至 1 MiB 以内）。"
           }
         }
       }
