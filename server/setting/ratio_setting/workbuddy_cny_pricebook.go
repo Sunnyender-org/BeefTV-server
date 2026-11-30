@@ -225,6 +225,11 @@ func WorkBuddyCNYPricebookEnabled() bool {
 }
 
 func ResolveWorkBuddyCNYModelPrice(model string) (WorkBuddyCNYResolvedPrice, bool) {
+	if model == constant.MidjourneyV82Model {
+		if price, ok := workBuddyCNYPricebook.Get(model + "/standard/1K"); ok {
+			return resolveCNYModelPrice(price), true
+		}
+	}
 	price, ok := workBuddyCNYPricebook.Get(constant.ImageDefaultPriceKey(model))
 	if !ok {
 		return WorkBuddyCNYResolvedPrice{}, false

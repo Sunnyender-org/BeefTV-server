@@ -10,6 +10,15 @@ var midjourneyV82SizePresets = []ImageSizePreset{
 	{Tier: "1k", Ratio: "3:4", Size: "928x1232", Width: 928, Height: 1232},
 	{Tier: "1k", Ratio: "3:2", Size: "1344x896", Width: 1344, Height: 896},
 	{Tier: "1k", Ratio: "2:3", Size: "896x1344", Width: 896, Height: 1344},
+	{Tier: "1k", Ratio: "21:9", Size: "1680x720", Width: 1680, Height: 720},
+	{Tier: "2k", Ratio: "1:1", Size: "2048x2048", Width: 2048, Height: 2048},
+	{Tier: "2k", Ratio: "16:9", Size: "2944x1648", Width: 2944, Height: 1648},
+	{Tier: "2k", Ratio: "9:16", Size: "1648x2944", Width: 1648, Height: 2944},
+	{Tier: "2k", Ratio: "4:3", Size: "2464x1856", Width: 2464, Height: 1856},
+	{Tier: "2k", Ratio: "3:4", Size: "1856x2464", Width: 1856, Height: 2464},
+	{Tier: "2k", Ratio: "3:2", Size: "2688x1792", Width: 2688, Height: 1792},
+	{Tier: "2k", Ratio: "2:3", Size: "1792x2688", Width: 1792, Height: 2688},
+	{Tier: "2k", Ratio: "21:9", Size: "3360x1440", Width: 3360, Height: 1440},
 }
 
 func MidjourneyV82SizePresets() []ImageSizePreset {
@@ -29,17 +38,18 @@ func MidjourneyV82PresetForSize(size string) (ImageSizePreset, bool) {
 // ImageCapabilityConfig is shared with BeefTV's existing image controls. A zero
 // maxImageBytes adds no client file limit; maxImages zero disables references.
 type ImageCapabilityConfig struct {
-	References            ImageReferenceConfig  `json:"references"`
-	Size                  ImageSizeConfig       `json:"size"`
-	Quality               ImageQualityConfig    `json:"quality"`
-	TransparentBackground ImageBooleanConfig    `json:"transparentBackground"`
-	SequentialGeneration  ImageBooleanConfig    `json:"sequentialGeneration"`
-	ResponseFormat        ImageResponseFormat    `json:"responseFormat"`
-	OutputFormat          ImageParameterSupport  `json:"outputFormat"`
-	DirectDelivery        *ImageParameterSupport `json:"directDelivery,omitempty"`
-	MaxOutputs            int                    `json:"maxOutputs"`
-	GenerationOutputs     []int                 `json:"generationOutputs,omitempty"`
-	FixedOutputs          int                   `json:"fixedOutputs,omitempty"`
+	References            ImageReferenceConfig        `json:"references"`
+	Size                  ImageSizeConfig             `json:"size"`
+	Quality               ImageQualityConfig          `json:"quality"`
+	TransparentBackground ImageBooleanConfig          `json:"transparentBackground"`
+	SequentialGeneration  ImageBooleanConfig          `json:"sequentialGeneration"`
+	ResponseFormat        ImageResponseFormat         `json:"responseFormat"`
+	OutputFormat          ImageOutputFormatConfig     `json:"outputFormat"`
+	DirectDelivery        *ImageParameterSupport      `json:"directDelivery,omitempty"`
+	Controls              map[string]MediaTaskControl `json:"controls,omitempty"`
+	MaxOutputs            int                         `json:"maxOutputs"`
+	GenerationOutputs     []int                       `json:"generationOutputs,omitempty"`
+	FixedOutputs          int                         `json:"fixedOutputs,omitempty"`
 }
 type ImageReferenceConfig struct {
 	PromptMaxChars int   `json:"promptMaxChars"`
@@ -76,4 +86,9 @@ type ImageResponseFormat struct {
 }
 type ImageParameterSupport struct {
 	Supported bool `json:"supported"`
+}
+type ImageOutputFormatConfig struct {
+	Supported bool     `json:"supported"`
+	Values    []string `json:"values,omitempty"`
+	Default   string   `json:"default,omitempty"`
 }

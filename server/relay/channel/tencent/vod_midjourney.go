@@ -4,10 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -15,88 +13,6 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/gin-gonic/gin"
 )
-
-const (
-	midjourneyDashClass  = `[-\x{2010}-\x{2015}\x{2212}\x{ff0d}]`
-	midjourneySpaceClass = `[\s\x{000B}\p{Zs}\x{0085}\x{2028}\x{2029}]`
-	midjourneyNonSpace   = `[^\s\x{000B}\p{Zs}\x{0085}\x{2028}\x{2029}]`
-	midjourneyHorizSpace = `[ \t\x{000B}\p{Zs}]`
-)
-
-var midjourneyPriceFlags = regexp.MustCompile(`(?i)--(q|quality|hd|draft|turbo|fast|relax|repeat|r|v|version|niji)(?:\s|=|$)`)
-var midjourneyAspectFlag = regexp.MustCompile(`(?i)` + midjourneyDashClass + `{2}(?:ar|aspect)(?:(?:` + midjourneySpaceClass + `+|=)(` + midjourneyNonSpace + `+)|` + midjourneySpaceClass + `*$)`)
-var midjourneyAspectSpan = regexp.MustCompile(`(?i)` + midjourneyHorizSpace + `*` + midjourneyDashClass + `{2}(?:ar|aspect)(?:(?:` + midjourneySpaceClass + `+|=)` + midjourneyNonSpace + `+|` + midjourneySpaceClass + `*$)`)
-var midjourneyValidRatio = regexp.MustCompile(`^[1-9]\d*:[1-9]\d*$`)
-
-func isMidjourneyDash(r rune) bool {
-	return r == '-' || (r >= '\u2010' && r <= '\u2015') || r == '\u2212' || r == '\uff0d'
-}
-
-func midjourneyHasPriceFlags(prompt string) bool {
-	prompt = strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		if isMidjourneyDash(r) {
-			return '-'
-		}
-		return r
-	}, prompt)
-	return midjourneyPriceFlags.MatchString(prompt)
-}
-
-func midjourneyRequestedRatio(size string) (string, error) {
-	trimmed := strings.TrimSpace(size)
-	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
-		return "", nil
-	}
-	if preset, ok := dto.MidjourneyV82PresetForSize(trimmed); ok {
-		return preset.Ratio, nil
-	}
-	return "", errors.New("Midjourney supports 1:1, 16:9, 9:16, 4:3, 3:4, 3:2 and 2:3 1K presets or --ar in the prompt")
-}
-
-func normalizeMidjourneyPrompt(prompt, size string) (string, error) {
-	selectedRatio, err := midjourneyRequestedRatio(size)
-	if err != nil {
-		return "", err
-	}
-	promptRatio := ""
-	hasNonASCIIDashOrSpaceInFlag := false
-	for _, match := range midjourneyAspectFlag.FindAllStringSubmatch(prompt, -1) {
-		for _, r := range match[0] {
-			if r > unicode.MaxASCII {
-				hasNonASCIIDashOrSpaceInFlag = true
-				break
-			}
-		}
-		ratio := match[1]
-		if !midjourneyValidRatio.MatchString(ratio) {
-			return "", errors.New("Midjourney --ar must specify a positive width:height ratio")
-		}
-		if selectedRatio != "" && ratio != selectedRatio {
-			return "", errors.New("Midjourney size conflicts with the prompt aspect ratio")
-		}
-		if promptRatio != "" && ratio != promptRatio {
-			return "", errors.New("Midjourney prompt contains conflicting --ar flags")
-		}
-		promptRatio = ratio
-	}
-	subject := strings.TrimSpace(midjourneyAspectSpan.ReplaceAllString(prompt, ""))
-	if subject == "" {
-		return "", errors.New("Midjourney prompt is required")
-	}
-	if selectedRatio == "" {
-		if hasNonASCIIDashOrSpaceInFlag && promptRatio != "" {
-			return subject + " --ar " + promptRatio, nil
-		}
-		return prompt, nil
-	}
-	if selectedRatio != "1:1" {
-		return subject + " --ar " + selectedRatio, nil
-	}
-	return subject, nil
-}
 
 func (a *VODImageAdaptor) convertMidjourneyImage(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	if tokenHubEffectiveModel(info) != "vod/MJ/v8.2" {
@@ -108,15 +24,16 @@ func (a *VODImageAdaptor) convertMidjourneyImage(c *gin.Context, info *relaycomm
 	if request.N != nil && *request.N != 4 {
 		return nil, errors.New("Midjourney generates four images; n must be 4 or omitted")
 	}
-	if request.Quality != "" && request.Quality != "standard" && request.Quality != "auto" {
-		return nil, errors.New("Midjourney currently supports standard quality only")
-	}
-	if midjourneyHasPriceFlags(request.Prompt) {
-		return nil, errors.New("Midjourney version, quality, speed and repeat flags require separately priced models")
-	}
-	prompt, err := normalizeMidjourneyPrompt(request.Prompt, request.Size)
+	selection, err := dto.NormalizeMidjourneyV82(request.Prompt, request.Size, request.Quality)
 	if err != nil {
 		return nil, err
+	}
+	if p := info.PriceData.ImagePricing; p != nil && p.Resolution != "" {
+		if selection.Tier != p.Resolution {
+			return nil, errors.New("Midjourney channel must preserve the priced resolution tier")
+		}
+	} else if selection.HD {
+		return nil, errors.New("Midjourney 2K (--hd) requires a frozen 2K price tier")
 	}
 	if request.ResponseFormat != "" && request.ResponseFormat != "url" && request.ResponseFormat != "b64_json" {
 		return nil, errors.New("Midjourney response_format must be url or b64_json")
@@ -179,7 +96,10 @@ func (a *VODImageAdaptor) convertMidjourneyImage(c *gin.Context, info *relaycomm
 	a.outputCount = 4
 	a.resultFormat = request.ResponseFormat
 	a.pollTimeout = 10 * time.Minute
-	body := map[string]any{"SubAppId": a.subAppID, "ModelName": "MJ", "ModelVersion": "v8.2", "Prompt": prompt, "OutputConfig": map[string]any{"StorageMode": "Temporary"}}
+	if selection.HD {
+		a.pollTimeout = 12 * time.Minute
+	}
+	body := map[string]any{"SubAppId": a.subAppID, "ModelName": "MJ", "ModelVersion": "v8.2", "Prompt": selection.Prompt, "OutputConfig": map[string]any{"StorageMode": "Temporary"}}
 	if len(files) > 0 {
 		body["FileInfos"] = files
 	}

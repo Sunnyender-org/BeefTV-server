@@ -146,22 +146,22 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		"topaz-proteus": {
 			WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(27.1256)},
 		},
-		"gpt-image-2":                      {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.35)}},
-		"gpt-image-2/low/1K":               {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.35)}},
-		"gpt-image-2/medium/1K":            {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.6)}},
-		"gpt-image-2/high/2K":              {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(4.4)}},
-		"gpt-image-2/reference":            {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.15)}},
-		"gpt-image-2.5":                    {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.4)}},
-		"gpt-image-2.5/medium/1K":          {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.4)}},
-		"gpt-image-2.5/reference":          {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.15)}},
-		"dola-seedream-5-5-261028/standard/1K": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0135628)}},
-		"dola-seedream-5-5-261028/standard/2K": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0237349)}},
-		"dola-seedream-5-5-261028/layers/1K":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0135628)}},
-		"dola-seedream-5-5-261028/layers/2K":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0237349)}},
-		"dola-seedream-5-5-261028/reference":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.00542512)}},
-		"dola-seedream-5-0-pro-260628/standard/1K": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0915489)}},
-		"dola-seedream-5-0-pro-260628/standard/2K": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.1830978)}},
-		"dola-seedream-5-0-pro-260628/reference":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.00610326)}},
+		"gpt-image-2":                                {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.35)}},
+		"gpt-image-2/low/1K":                         {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.35)}},
+		"gpt-image-2/medium/1K":                      {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.6)}},
+		"gpt-image-2/high/2K":                        {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(4.4)}},
+		"gpt-image-2/reference":                      {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.15)}},
+		"gpt-image-2.5":                              {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.4)}},
+		"gpt-image-2.5/medium/1K":                    {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.4)}},
+		"gpt-image-2.5/reference":                    {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.15)}},
+		"dola-seedream-5-5-261028/standard/1K":       {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0135628)}},
+		"dola-seedream-5-5-261028/standard/2K":       {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0237349)}},
+		"dola-seedream-5-5-261028/layers/1K":         {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0135628)}},
+		"dola-seedream-5-5-261028/layers/2K":         {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0237349)}},
+		"dola-seedream-5-5-261028/reference":         {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.00542512)}},
+		"dola-seedream-5-0-pro-260628/standard/1K":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.0915489)}},
+		"dola-seedream-5-0-pro-260628/standard/2K":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.1830978)}},
+		"dola-seedream-5-0-pro-260628/reference":     {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.00610326)}},
 		"dola-seedream-5-0-flash-260915/standard/2K": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.03661956)}},
 		"dola-seedream-5-0-flash-260915/layers/2K":   {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.03661956)}},
 		"midjourney-v8.2": {
@@ -436,6 +436,76 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		require.Equal(t, "预计费用：已知部分约 ¥42.83，另有 9 项暂无价格", resp.Summary.Text)
 	})
 
+	t.Run("midjourney tiered-only 1K/2K and flat-only 2K fail-closed estimates", func(t *testing.T) {
+		// Flat-only book must fail closed on 2K and invalid sizes/qualities.
+		flatReq, err := common.Marshal(PricingEstimateRequest{
+			Targets: []PricingEstimateTarget{
+				{Model: "midjourney-v8.2", Kind: "image", Size: "2048x2048", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "1456x816", Quality: "hd", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "4K", Count: 4},
+			},
+		})
+		require.NoError(t, err)
+		flatRec := postEstimate("beeftv.app", entToken.Key, flatReq)
+		require.Equal(t, http.StatusOK, flatRec.Code, flatRec.Body.String())
+		var flatResp PricingEstimateResponse
+		require.NoError(t, common.Unmarshal(flatRec.Body.Bytes(), &flatResp))
+		require.Len(t, flatResp.Items, 3)
+		require.Nil(t, flatResp.Items[0].Amount)
+		require.Equal(t, "2K 暂无价格", flatResp.Items[0].Basis)
+		require.Nil(t, flatResp.Items[1].Amount)
+		require.Equal(t, "2K 暂无价格", flatResp.Items[1].Basis)
+		require.Nil(t, flatResp.Items[2].Amount)
+
+		// Tiered-only book (without flat "midjourney-v8.2" key) must still resolve and quote.
+		tieredBook := map[string]ratio_setting.EnterpriseCNYModelPrice{}
+		for k, v := range book {
+			if k == "midjourney-v8.2" {
+				continue
+			}
+			tieredBook[k] = v
+		}
+		tieredBook["midjourney-v8.2/standard/1K"] = ratio_setting.EnterpriseCNYModelPrice{WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.405)}}
+		tieredBook["midjourney-v8.2/standard/2K"] = ratio_setting.EnterpriseCNYModelPrice{WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: fixedPtr(0.513)}}
+		rawTiered, err := common.Marshal(tieredBook)
+		require.NoError(t, err)
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(string(rawTiered)))
+		t.Cleanup(func() {
+			require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(string(bookRaw)))
+		})
+
+		reqBody, err := common.Marshal(PricingEstimateRequest{
+			Targets: []PricingEstimateTarget{
+				{Model: "midjourney-v8.2", Kind: "image", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "1680x720", Count: 4, ReferenceImages: 1},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "16:9", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "2048x2048", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "2944x1648", Count: 4, ReferenceImages: 1},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "1456x816", Quality: "hd", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "4K", Count: 4},
+				{Model: "midjourney-v8.2", Kind: "image", Size: "1024x1024", Quality: "high", Count: 4},
+			},
+		})
+		require.NoError(t, err)
+		rec := postEstimate("beeftv.app", entToken.Key, reqBody)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp PricingEstimateResponse
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Items, 8)
+		for _, idx := range []int{0, 1, 2} {
+			require.NotNil(t, resp.Items[idx].Amount, "idx=%d %s", idx, resp.Items[idx].Text)
+			require.Equal(t, 1.62, *resp.Items[idx].Amount)
+			require.Equal(t, "1K ¥0.405/张 × 4 张", resp.Items[idx].Basis)
+		}
+		for _, idx := range []int{3, 4, 5} {
+			require.NotNil(t, resp.Items[idx].Amount, "idx=%d %s", idx, resp.Items[idx].Text)
+			require.Equal(t, 2.052, *resp.Items[idx].Amount)
+			require.Equal(t, "2K ¥0.513/张 × 4 张", resp.Items[idx].Basis)
+		}
+		require.Nil(t, resp.Items[6].Amount)
+		require.Nil(t, resp.Items[7].Amount)
+	})
+
 	t.Run("wire JSON shape matches pinned client contract", func(t *testing.T) {
 		body, err := common.Marshal(PricingEstimateRequest{
 			Targets: []PricingEstimateTarget{
@@ -592,5 +662,27 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.Equal(t, "1K", pricingImageTier(tbl, "tencent-og-image2.6-flare", "1088x1088", false))
 		require.Equal(t, "2K", pricingImageTier(tbl, "gpt-image-2.6", "1104x1104", false))
 		require.Equal(t, "2K", pricingImageTier(tbl, "other-image-model", "1088x1088", false))
+		// Seedream rejects bare colon ratios rather than quoting 1K.
+		require.Equal(t, "", pricingImageTier(&pricingImageTable{DefaultSize: "2K"}, "dola-seedream-5-5-261028", "16:9", true))
+	})
+
+	t.Run("midjourney estimate trims model name, forces 4-image batches, and handles mixed flat+2K books", func(t *testing.T) {
+		tbl := &pricingQuoteTable{
+			Image: &pricingImageTable{
+				Output:         map[string]map[string]float64{"standard": {"1K": 0.405, "2K": 0.81}},
+				DefaultQuality: "standard",
+				DefaultSize:    "1K",
+			},
+		}
+		omitted := quotePricingTarget(tbl, PricingEstimateTarget{Model: " midjourney-v8.2 ", Kind: "image", Size: "1024x1024"})
+		require.NotNil(t, omitted.Amount)
+		require.InDelta(t, 1.62, *omitted.Amount, 1e-6)
+
+		hd8 := quotePricingTarget(tbl, PricingEstimateTarget{Model: "midjourney-v8.2", Kind: "image", Size: "2048x2048", Count: 8})
+		require.NotNil(t, hd8.Amount)
+		require.InDelta(t, 6.48, *hd8.Amount, 1e-6)
+
+		badCount := quotePricingTarget(tbl, PricingEstimateTarget{Model: "midjourney-v8.2", Kind: "image", Size: "1024x1024", Count: 5})
+		require.Nil(t, badCount.Amount)
 	})
 }

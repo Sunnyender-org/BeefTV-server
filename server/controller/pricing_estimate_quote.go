@@ -254,6 +254,34 @@ func summarizePricingEstimates(items []PricingEstimateItem) PricingEstimateSumma
 }
 
 func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	if strings.TrimSpace(target.Model) == constant.MidjourneyV82Model {
+		mjCount := target.Count
+		if mjCount == 0 {
+			mjCount = 4
+		}
+		if mjCount < 0 || mjCount%4 != 0 {
+			return pricingUnknown("Midjourney 每次固定生成 4 张，请按 4 的倍数估算")
+		}
+		selection, err := dto.NormalizeMidjourneyV82("estimate", target.Size, target.Quality)
+		if err != nil {
+			return pricingUnknown("不支持的分辨率或质量参数")
+		}
+		if image := table.Image; image != nil {
+			price, ok := image.Output["standard"][selection.Tier]
+			if !ok {
+				return pricingUnknown(selection.Tier + " 暂无价格")
+			}
+			basis := fmt.Sprintf("%s %s/张 × %d 张", selection.Tier, pricingYuan(price), mjCount)
+			return pricingKnown(price*float64(mjCount), false, basis)
+		}
+		if selection.Tier == "2K" {
+			return pricingUnknown("2K 暂无价格")
+		}
+		if table.PerRequest != nil && *table.PerRequest > 0 {
+			return pricingKnown(*table.PerRequest*float64(mjCount), false, fmt.Sprintf("%s/张 × %d 张", pricingYuan(*table.PerRequest), mjCount))
+		}
+		return pricingUnknown("暂无价格")
+	}
 	if image := table.Image; image != nil {
 		seedream := image.Output["standard"] != nil
 		tier := pricingImageTier(image, target.Model, target.Size, seedream)

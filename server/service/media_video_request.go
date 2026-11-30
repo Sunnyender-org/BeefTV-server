@@ -23,11 +23,39 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 	out := map[string]json.RawMessage{}
 	for key, value := range req.Options {
 		switch key {
-		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "damage_level", "enable_safety_checker", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
 		default:
 			return fail(fmt.Sprintf("unsupported video option %s", key))
 		}
 		out[key] = value
+	}
+	if rawWebSearch, hasWebSearch := out["web_search"]; hasWebSearch {
+		delete(out, "web_search")
+		if string(rawWebSearch) != "null" {
+			var enabled bool
+			if common.Unmarshal(rawWebSearch, &enabled) != nil {
+				return fail("invalid web_search option")
+			}
+			if enabled {
+				if rawTools, hasTools := out["tools"]; hasTools && string(rawTools) != "null" {
+					return fail("web_search cannot be combined with tools")
+				}
+				out["tools"] = json.RawMessage(`[{"type":"web_search"}]`)
+			}
+		}
+	}
+	if rawTools, hasTools := out["tools"]; hasTools {
+		if string(rawTools) == "null" {
+			delete(out, "tools")
+		} else {
+			if req.Operation != "text_to_video" || len(req.Input.References) > 0 {
+				return fail("web_search is only supported for text_to_video without references")
+			}
+			var tools []map[string]any
+			if common.Unmarshal(rawTools, &tools) != nil || len(tools) != 1 || len(tools[0]) != 1 || tools[0]["type"] != "web_search" {
+				return fail("tools only supports [{\"type\":\"web_search\"}]")
+			}
+		}
 	}
 	if raw, exists := input["references"]; exists && string(raw) != "null" {
 		var items []map[string]json.RawMessage

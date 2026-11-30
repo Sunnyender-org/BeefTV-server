@@ -382,6 +382,11 @@ func UpdateModelPriceByJSONString(jsonStr string) error {
 
 // GetModelPrice 返回模型的价格，如果模型不存在则返回-1，false
 func GetModelPrice(name string, printErr bool) (float64, bool) {
+	if name == constant.MidjourneyV82Model {
+		if price, ok := modelPriceMap.Get(name + "/standard/1K"); ok {
+			return price, true
+		}
+	}
 	name = constant.ImageDefaultPriceKey(name)
 	name, baseModel, compact := formatCompactPricingModelNames(name)
 

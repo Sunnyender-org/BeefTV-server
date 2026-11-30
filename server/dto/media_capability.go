@@ -20,12 +20,14 @@ type MediaTaskCapability struct {
 // MediaTaskControl mirrors an existing server-side validation rule. Absent
 // fields mean the server does not restrict that aspect itself.
 type MediaTaskControl struct {
-	Type      string   `json:"type"` // number | string | boolean
-	Enum      []any    `json:"enum,omitempty"`
-	Min       *float64 `json:"min,omitempty"`
-	Max       *float64 `json:"max,omitempty"`
-	MaxChars  int      `json:"max_chars,omitempty"`
-	Default   any      `json:"default,omitempty"`
-	Required  bool     `json:"required,omitempty"`
-	Operation string   `json:"operation,omitempty"`
+	Type        string         `json:"type"` // number | integer | string | boolean
+	Enum        []any          `json:"enum,omitempty"`
+	Min         *float64       `json:"min,omitempty"`
+	Max         *float64       `json:"max,omitempty"`
+	Step        *float64       `json:"step,omitempty"`
+	MaxChars    int            `json:"max_chars,omitempty"`
+	Default     any            `json:"default,omitempty"`
+	Required    bool           `json:"required,omitempty"`
+	Operation   string         `json:"operation,omitempty"`
+	VisibleWhen map[string]any `json:"visible_when,omitempty"`
 }

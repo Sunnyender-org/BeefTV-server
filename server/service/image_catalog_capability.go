@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -10,6 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm/clause"
 )
+
+func floatPtr(v float64) *float64 {
+	return &v
+}
 
 // ResolveImageCatalogCapabilities projects current group routes. This is the
 // set of available controls, not a promise that every account/fallback supports
@@ -50,6 +55,7 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 				if c == nil {
 					continue
 				}
+				isMJRoute := strings.HasPrefix(route.UpstreamModel, "vod/MJ/")
 				c.References.MaxImages = route.MaxReferences
 				if !common.StringsContains(route.Operations, constant.GptImageActionEdit) {
 					c.References.MaxImages = 0
@@ -57,9 +63,9 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 				c.References.MaskSupported = route.Mask
 				c.MaxOutputs = route.MaxOutputs
 				c.Size.Values = append([]string(nil), route.Sizes...)
-				c.Size.Presets = filterImageCatalogPresets(c.Size.Presets, c.Size.Parameter, c.Size.Values)
+				c.Size.Presets = filterImageCatalogPresets(c.Size.Presets, c.Size.Parameter, c.Size.Values, isMJRoute)
 				if c.Size.Parameter == "size" && len(c.Size.Presets) > 0 {
-					c.Size.Values = expandImageCatalogPresetValues(c.Size.Values, c.Size.Presets)
+					c.Size.Values = expandImageCatalogPresetValues(c.Size.Values, c.Size.Presets, isMJRoute)
 					c.Size.Default = c.Size.Presets[0].Size
 				} else if len(c.Size.Values) > 0 {
 					c.Size.Default = c.Size.Values[0]
@@ -83,9 +89,11 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 	}
 	return out, nil
 }
+
 func validImageCatalogCapability(c dto.ImageCapabilityConfig) bool {
 	return c.MaxOutputs > 0 && c.MaxOutputs <= dto.MaxImageN && c.References.MaxImages >= 0 && c.References.PromptMaxChars >= 0 && c.Size.Parameter != "" && (c.Size.Parameter == "none" || (len(c.Size.Values) > 0 && c.Size.Default != ""))
 }
+
 func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCapabilityConfig {
 	c := &dto.ImageCapabilityConfig{References: dto.ImageReferenceConfig{PromptMaxChars: 0}, Size: dto.ImageSizeConfig{Parameter: "size", Values: []string{"1024x1024"}, Default: "1024x1024"}, Quality: dto.ImageQualityConfig{Values: []string{}, Default: "auto"}, MaxOutputs: 1}
 	if channelType == constant.ChannelTypeVolcEngine {
@@ -98,6 +106,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.Values = []string{"2K", "4K"}
 		c.Size.Default = "2K"
 		c.Size.AllowCustom = true
+		c.Size.Presets = dto.SeedreamSizePresets(family)
 		c.Quality.Default = "standard"
 		c.MaxOutputs = 15
 		if modern {
@@ -111,7 +120,35 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		}
 		c.TransparentBackground.Supported = modern
 		c.SequentialGeneration.Supported = !modern
-		c.OutputFormat.Supported = modern || family == "lite"
+		if modern || family == "lite" {
+			c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg"}, Default: "png"}
+		}
+		optModes := []any{"standard"}
+		if family == "pro" || family == "4.0" {
+			optModes = []any{"standard", "fast"}
+		}
+		c.Controls = map[string]dto.MediaTaskControl{
+			"watermark":                    {Type: "boolean", Default: false},
+			"optimize_prompt_options.mode": {Type: "string", Enum: optModes, Default: "standard"},
+		}
+		if modern {
+			c.Controls["layer_decomposition"] = dto.MediaTaskControl{Type: "boolean", Default: false}
+		}
+		if family == "5.5" {
+			c.Controls["layer_decomposition_options.max_images"] = dto.MediaTaskControl{
+				Type:        "integer",
+				Min:         floatPtr(2),
+				Max:         floatPtr(100),
+				Step:        floatPtr(1),
+				Default:     30,
+				VisibleWhen: map[string]any{"layer_decomposition": true},
+			}
+			c.Controls["layer_decomposition_options.text_recognition"] = dto.MediaTaskControl{
+				Type:        "boolean",
+				Default:     true,
+				VisibleWhen: map[string]any{"layer_decomposition": true},
+			}
+		}
 		c.DirectDelivery = &dto.ImageParameterSupport{Supported: true}
 		return c
 	}
@@ -119,9 +156,17 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		return nil
 	}
 	if strings.EqualFold(upstream, "hy-image-v3") {
+		presets := dto.HunyuanImageV3SizePresets()
 		c.References.MaxImages = 3
 		c.Size.AllowCustom = true
-		c.Size.Values = []string{"1024x1024", "1152x768", "768x1152", "1024x768", "768x1024", "1280x720", "720x1280", "1344x576"}
+		c.Size.Presets = presets
+		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
+		c.Size.Default = presets[0].Size
+		c.Controls = map[string]dto.MediaTaskControl{
+			"revise":   {Type: "boolean", Default: true},
+			"footnote": {Type: "string", MaxChars: 16},
+			"seed":     {Type: "integer", Min: floatPtr(0), Max: floatPtr(2147483647), Step: floatPtr(1)},
+		}
 		return c
 	}
 	if strings.HasPrefix(upstream, "vod/MJ/") {
@@ -133,27 +178,55 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.Default = "1024x1024"
 		c.Size.AllowCustom = false
 		c.Size.Presets = presets
-		c.Size.Values = make([]string, 0, len(presets)*2)
-		for _, preset := range presets {
-			c.Size.Values = append(c.Size.Values, preset.Size)
-		}
-		for _, preset := range presets {
-			c.Size.Values = append(c.Size.Values, preset.Ratio)
-		}
+		c.Size.Values = expandImageCatalogPresetValues(nil, presets, true)
 		return c
 	}
 	if strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "custom-model-og-") {
+		is26 := strings.Contains(upstream, "2.6") || strings.Contains(upstream, "v2.6")
+		presets := dto.TencentOGImageSizePresets("")
 		c.References.MaxImages = 16
 		c.References.MaskSupported = true
 		c.TransparentBackground.Supported = true
-		c.OutputFormat.Supported = true
+		c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg"}, Default: "png"}
 		c.MaxOutputs = 8
 		c.Size.AllowCustom = true
-		c.Size.Values = []string{"1024x1024", "1536x1024", "1024x1536", "2048x2048", "2880x2880"}
+		c.Size.Presets = presets
+		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
+		c.Size.Default = presets[0].Size
 		c.Quality = dto.ImageQualityConfig{Supported: true, Values: []string{"low", "medium", "high"}, Default: "low"}
-		if strings.Contains(upstream, "2.5") || strings.Contains(upstream, "v2.5") || strings.Contains(upstream, "2.6") || strings.Contains(upstream, "v2.6") {
+		if strings.Contains(upstream, "2.5") || strings.Contains(upstream, "v2.5") || is26 {
 			c.Quality.Values = append(c.Quality.Values, "xhigh", "max")
 			c.Quality.Default = "medium"
+		}
+		if is26 {
+			c.OutputFormat.Values = []string{"png", "jpeg", "gif", "svg"}
+			c.Controls = map[string]dto.MediaTaskControl{
+				"complexity": {
+					Type:    "string",
+					Enum:    []any{"low", "medium", "high"},
+					Default: "medium",
+				},
+				"frame_count": {
+					Type:        "integer",
+					Min:         floatPtr(2),
+					Max:         floatPtr(16),
+					Step:        floatPtr(1),
+					VisibleWhen: map[string]any{"output_format": "gif"},
+				},
+				"frame_duration_ms": {
+					Type:        "integer",
+					Min:         floatPtr(10),
+					Max:         floatPtr(10000),
+					Step:        floatPtr(10),
+					VisibleWhen: map[string]any{"output_format": "gif"},
+				},
+				"svg.reasoning.effort": {
+					Type:        "string",
+					Enum:        []any{"low", "medium", "high"},
+					Default:     "medium",
+					VisibleWhen: map[string]any{"output_format": "svg"},
+				},
+			}
 		}
 		if strings.HasPrefix(upstream, "custom-model-og-") {
 			c.MaxOutputs = 10
@@ -168,20 +241,28 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 					break
 				}
 			}
-			switch parts[3] {
-			case "1K":
-				c.Size.Values = []string{"1024x1024", "1536x1024", "1024x1536"}
-			case "2K":
-				c.Size.Values = []string{"2048x2048"}
-			case "4K":
-				c.Size.Values = []string{"2880x2880"}
+			if tierPresets := dto.TencentOGImageSizePresets(parts[3]); len(tierPresets) > 0 {
+				c.Size.Presets = tierPresets
+				c.Size.Values = expandImageCatalogPresetValues(nil, tierPresets, false)
+				c.Size.Default = tierPresets[0].Size
 			}
-			c.Size.Default = c.Size.Values[0]
+			if is26 && !strings.EqualFold(parts[3], "1K") {
+				filtered := make([]string, 0, len(c.OutputFormat.Values))
+				for _, format := range c.OutputFormat.Values {
+					if !strings.EqualFold(format, "gif") {
+						filtered = append(filtered, format)
+					}
+				}
+				c.OutputFormat.Values = filtered
+				delete(c.Controls, "frame_count")
+				delete(c.Controls, "frame_duration_ms")
+			}
 		}
 		return c
 	}
 	return nil
 }
+
 func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name string, c *dto.ImageCapabilityConfig) {
 	if c == nil || !validImageCatalogCapability(*c) {
 		return
@@ -206,6 +287,27 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 	current.TransparentBackground.Supported = current.TransparentBackground.Supported || c.TransparentBackground.Supported
 	current.SequentialGeneration.Supported = current.SequentialGeneration.Supported || c.SequentialGeneration.Supported
 	current.OutputFormat.Supported = current.OutputFormat.Supported || c.OutputFormat.Supported
+	if len(c.OutputFormat.Values) > 0 {
+		current.OutputFormat.Values = mergeOrderedStrings(current.OutputFormat.Values, c.OutputFormat.Values)
+	}
+	if current.OutputFormat.Default == "" && c.OutputFormat.Default != "" {
+		current.OutputFormat.Default = c.OutputFormat.Default
+	}
+	if len(c.Controls) > 0 {
+		if current.Controls == nil {
+			current.Controls = make(map[string]dto.MediaTaskControl, len(c.Controls))
+		}
+		for key, ctrl := range c.Controls {
+			if existing, ok := current.Controls[key]; ok {
+				if len(ctrl.Enum) > 0 {
+					existing.Enum = mergeControlEnum(existing.Enum, ctrl.Enum)
+				}
+				current.Controls[key] = existing
+			} else {
+				current.Controls[key] = ctrl
+			}
+		}
+	}
 	if c.DirectDelivery != nil && c.DirectDelivery.Supported {
 		current.DirectDelivery = &dto.ImageParameterSupport{Supported: true}
 	}
@@ -215,7 +317,8 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 		current.GenerationOutputs = nil
 	}
 }
-func filterImageCatalogPresets(presets []dto.ImageSizePreset, parameter string, values []string) []dto.ImageSizePreset {
+
+func filterImageCatalogPresets(presets []dto.ImageSizePreset, parameter string, values []string, includeRatios bool) []dto.ImageSizePreset {
 	if len(presets) == 0 {
 		return nil
 	}
@@ -231,7 +334,7 @@ func filterImageCatalogPresets(presets []dto.ImageSizePreset, parameter string, 
 			}
 			continue
 		}
-		if allowed[strings.ToLower(preset.Size)] || allowed[strings.ToLower(preset.Ratio)] {
+		if allowed[strings.ToLower(preset.Size)] || (includeRatios && preset.Tier == "1k" && allowed[strings.ToLower(preset.Ratio)]) {
 			out = append(out, preset)
 		}
 	}
@@ -240,7 +343,8 @@ func filterImageCatalogPresets(presets []dto.ImageSizePreset, parameter string, 
 	}
 	return out
 }
-func expandImageCatalogPresetValues(values []string, presets []dto.ImageSizePreset) []string {
+
+func expandImageCatalogPresetValues(values []string, presets []dto.ImageSizePreset, includeRatios bool) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(values)+len(presets)*2)
 	add := func(v string) {
@@ -253,14 +357,19 @@ func expandImageCatalogPresetValues(values []string, presets []dto.ImageSizePres
 	for _, preset := range presets {
 		add(preset.Size)
 	}
-	for _, preset := range presets {
-		add(preset.Ratio)
+	if includeRatios {
+		for _, preset := range presets {
+			if preset.Tier == "1k" {
+				add(preset.Ratio)
+			}
+		}
 	}
 	for _, value := range values {
 		add(value)
 	}
 	return out
 }
+
 func mergeImageCatalogPresets(a, b []dto.ImageSizePreset) []dto.ImageSizePreset {
 	if len(a) == 0 && len(b) == 0 {
 		return nil
@@ -279,6 +388,7 @@ func mergeImageCatalogPresets(a, b []dto.ImageSizePreset) []dto.ImageSizePreset 
 	}
 	return out
 }
+
 func mergeImageCatalogStrings(a, b []string) []string {
 	set := map[string]bool{}
 	for _, v := range a {
@@ -292,5 +402,36 @@ func mergeImageCatalogStrings(a, b []string) []string {
 		out = append(out, v)
 	}
 	sort.Strings(out)
+	return out
+}
+
+func mergeOrderedStrings(a, b []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, v := range list {
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func mergeControlEnum(a, b []any) []any {
+	seen := map[string]bool{}
+	out := make([]any, 0, len(a)+len(b))
+	for _, list := range [][]any{a, b} {
+		for _, v := range list {
+			key := fmt.Sprintf("%T:%v", v, v)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, v)
+		}
+	}
 	return out
 }

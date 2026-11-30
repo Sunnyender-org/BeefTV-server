@@ -89,6 +89,12 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					} else if family == "flash" {
 						row.Note = "支持 1K、1.5K、2K 和自定义尺寸，普通出图、图层拆分同价；图层拆分按每张基底和图层计费，参考图免费。"
 					}
+				} else if p.ModelName == constant.MidjourneyV82Model {
+					if table.Output["standard"]["2K"] > 0 {
+						row.Note = "每次生成 4 张，按 1K 标准或 2K（--hd）分辨率档位计费，参考图免费。"
+					} else {
+						row.Note = "每次生成 4 张，按 1K 标准分辨率计费，参考图免费。"
+					}
 				}
 			}
 			if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
@@ -309,7 +315,13 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 		if table := ratio_setting.ImagePrices(p.ModelName, ratio_setting.WorkBuddyCNYPricebookID); table != nil {
 			row.ImagePriceTable = table
 		}
-		price, ok := ratio_setting.GetWorkBuddyCNYPricebookCopy()[constant.ImageDefaultPriceKey(p.ModelName)]
+		workBuddyBook := ratio_setting.GetWorkBuddyCNYPricebookCopy()
+		price, ok := workBuddyBook[constant.ImageDefaultPriceKey(p.ModelName)]
+		if p.ModelName == constant.MidjourneyV82Model {
+			if tiered, hasTiered := workBuddyBook[p.ModelName+"/standard/1K"]; hasTiered {
+				price, ok = tiered, true
+			}
+		}
 		if !ok {
 			if row.ImagePriceTable != nil {
 				row.Mode = "per_request"

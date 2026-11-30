@@ -642,6 +642,17 @@ function itemPrices(row, kind) {
   if (seedreamItems) return seedreamItems;
   // The catalog stores MJ's unrounded per-image price; each request returns four.
   if (kind === 'image' && row.model_name === 'midjourney-v8.2') {
+    const standard = row.image_price_table?.output?.standard;
+    if (standard && (isPrice(standard['1K']) || isPrice(standard['2K']))) {
+      const mjItems = [];
+      if (isPrice(standard['1K'])) {
+        mjItems.push({ spec: '1K', project: '图像生成（4 张）', unit: '次', value: Number(standard['1K']) * 4 });
+      }
+      if (isPrice(standard['2K'])) {
+        mjItems.push({ spec: '2K (--hd)', project: '图像生成（4 张）', unit: '次', value: Number(standard['2K']) * 4 });
+      }
+      return mjItems;
+    }
     return [{ project: '图像生成（4 张）', unit: '次',
       value: isPrice(row.per_request_cny) ? Number(row.per_request_cny) * 4 : undefined }];
   }
@@ -674,7 +685,7 @@ function ItemTable({ rows, kind }) {
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
-      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && Boolean(defaultImageTier(row.image_price_table));
+      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && Boolean(defaultImageTier(row.image_price_table));
       return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} />
         </th>}

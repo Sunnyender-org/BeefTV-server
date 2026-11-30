@@ -92,15 +92,21 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 			row.Unit = publicPriceUnitImage
 		}
 		if name == constant.MidjourneyV82Model {
-			row.PricingNote = "Each request generates and bills four images."
+			if row.ImagePriceTable != nil && row.ImagePriceTable.Output["standard"]["2K"] > 0 {
+				row.PricingNote = "Each request generates and bills four images (1K standard or 2K --hd). Reference image is free."
+			} else if row.ImagePriceTable != nil {
+				row.PricingNote = "Each request generates and bills four images (1K standard). Reference image is free."
+			} else {
+				row.PricingNote = "Each request generates and bills four images."
+			}
 		}
-		if hasReference && reference.PerRequest != nil && *reference.PerRequest > 0 && price.PerRequestUSD > 0 {
+		if hasReference && reference.PerRequest != nil && *reference.PerRequest > 0 && row.PerRequestUSD > 0 {
 			row.OfficialSource = reference.Source
 			label := "Per image"
 			if row.Unit == publicPriceUnitSecond {
 				label = "Per second"
 			}
-			row.OfficialPriceRatios = map[string]float64{label: price.PerRequestUSD / *reference.PerRequest}
+			row.OfficialPriceRatios = map[string]float64{label: row.PerRequestUSD / *reference.PerRequest}
 		}
 		return row
 	}

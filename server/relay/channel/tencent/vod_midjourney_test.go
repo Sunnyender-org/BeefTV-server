@@ -101,19 +101,48 @@ func TestMidjourneyVODAdmissionAndOverrideProtection(t *testing.T) {
 	info.UpstreamModelName = "vod/MJ/v8.2"
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
-	for _, req := range []dto.ImageRequest{{Prompt: "cube", N: common.GetPointer(uint(1))}, {Prompt: "cube --q 4"}, {Prompt: "cube--q 4"}, {Prompt: "cube　－－quality 4"}, {Prompt: "cube --hd"}, {Prompt: "cube --repeat 9"}, {Prompt: "cube --v 7"}, {Prompt: "cube", Size: "2048x2048"}, {Prompt: "cube", Quality: "high"}, {Prompt: "cube", Mask: []byte(`"https://example.com/mask.png"`)}} {
+	for _, req := range []dto.ImageRequest{
+		{Prompt: "cube", N: common.GetPointer(uint(1))},
+		{Prompt: "cube --repeat 9"},
+		{Prompt: "cube --r 4"},
+		{Prompt: "cube--repeat 4"},
+		{Prompt: "cube --v 7"},
+		{Prompt: "cube　－－version\u00a07"},
+		{Prompt: "cube --niji 6"},
+		{Prompt: "cube --turbo"},
+		{Prompt: "cube --fast"},
+		{Prompt: "cube --relax"},
+		{Prompt: "cube", Size: "1824x1024"},
+		{Prompt: "cube", Quality: "high"},
+		{Prompt: "cube", Mask: []byte(`"https://example.com/mask.png"`)},
+	} {
 		a := &VODImageAdaptor{}
 		a.Init(info)
 		_, err := a.ConvertImageRequest(c, info, req)
-		require.Error(t, err)
+		require.Error(t, err, "expected rejection for req=%+v", req)
 	}
+
+	// Frozen 1K pricing must reject a mutated 2K selection, and missing ImagePricing must fail closed on 2K (--hd).
+	mismatchInfo := vodTestInfo("http://127.0.0.1:1")
+	mismatchInfo.UpstreamModelName = "vod/MJ/v8.2"
+	mismatchInfo.PriceData.ImagePricing = &types.ImagePricing{Model: "midjourney-v8.2", Quality: "standard", Resolution: "1K", OutputCount: 4}
+	aMismatch := &VODImageAdaptor{}
+	aMismatch.Init(mismatchInfo)
+	_, err := aMismatch.ConvertImageRequest(c, mismatchInfo, dto.ImageRequest{Prompt: "cube --hd"})
+	require.Error(t, err)
+
+	aUnfrozenHD := &VODImageAdaptor{}
+	aUnfrozenHD.Init(info)
+	_, err = aUnfrozenHD.ConvertImageRequest(c, info, dto.ImageRequest{Prompt: "cube --hd"})
+	require.Error(t, err, "2K --hd must fail closed when ImagePricing is nil")
+
 	a := &VODImageAdaptor{}
 	a.Init(info)
 	converted, err := a.ConvertImageRequest(c, info, dto.ImageRequest{Prompt: "cube"})
 	require.NoError(t, err)
 	body, err := common.Marshal(converted)
 	require.NoError(t, err)
-	for _, replacement := range []string{"cube --q 4", "cube --turbo"} {
+	for _, replacement := range []string{"cube --hd", "cube --v 7", "cube --turbo"} {
 		_, err := a.DoRequest(c, info, strings.NewReader(strings.Replace(string(body), `"Prompt":"cube"`, `"Prompt":"`+replacement+`"`, 1)))
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "connection refused")
@@ -121,20 +150,32 @@ func TestMidjourneyVODAdmissionAndOverrideProtection(t *testing.T) {
 }
 
 func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
-	info := vodTestInfo("http://127.0.0.1:1")
-	info.UpstreamModelName = "vod/MJ/v8.2"
+	info1K := vodTestInfo("http://127.0.0.1:1")
+	info1K.UpstreamModelName = "vod/MJ/v8.2"
+	info2K := vodTestInfo("http://127.0.0.1:1")
+	info2K.UpstreamModelName = "vod/MJ/v8.2"
+	info2K.PriceData.ImagePricing = &types.ImagePricing{Model: "midjourney-v8.2", Quality: "standard", Resolution: "2K", OutputCount: 4}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
 
-	for _, preset := range dto.MidjourneyV82SizePresets() {
+	presets := dto.MidjourneyV82SizePresets()
+	require.Len(t, presets, 16)
+	for _, preset := range presets {
 		want := "a red cube"
 		if preset.Ratio != "1:1" {
 			want += " --ar " + preset.Ratio
 		}
-		for _, candidate := range []string{preset.Size, preset.Ratio} {
+		targetInfo := info1K
+		candidates := []string{preset.Size, preset.Ratio}
+		if preset.Tier == "2k" {
+			want += " --hd"
+			targetInfo = info2K
+			candidates = []string{preset.Size}
+		}
+		for _, candidate := range candidates {
 			a := &VODImageAdaptor{}
-			a.Init(info)
-			converted, err := a.ConvertImageRequest(c, info, dto.ImageRequest{Prompt: "a red cube", Size: candidate})
+			a.Init(targetInfo)
+			converted, err := a.ConvertImageRequest(c, targetInfo, dto.ImageRequest{Prompt: "a red cube", Size: candidate})
 			require.NoError(t, err, "candidate=%q", candidate)
 			body, ok := converted.(map[string]any)
 			require.True(t, ok)
@@ -143,40 +184,43 @@ func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		size   string
-		prompt string
-		want   string
+		size    string
+		quality string
+		prompt  string
+		want    string
+		hd      bool
 	}{
-		{"1456x816", "a red cube --ar 16:9", "a red cube --ar 16:9"},
-		{"1456x816", "a red cube --aspect=16:9 cinematic", "a red cube cinematic --ar 16:9"},
-		{"1456x816", "a red cube　－－ar 16:9 --ar 16:9", "a red cube --ar 16:9"},
-		{"1456x816", "a red cube \u2013\u2013ar\u202816:9", "a red cube --ar 16:9"},
-		{"1456x816", "sci-fi explorer — ultra detailed --artist style", "sci-fi explorer — ultra detailed --artist style --ar 16:9"},
-		{"", "a red cube --ar 21:9", "a red cube --ar 21:9"},
-		{"", "a red cube \u2212\u2212ar\u008516:9", "a red cube --ar 16:9"},
-		{"auto", "a red cube --ar 16:9", "a red cube --ar 16:9"},
+		{"1456x816", "", "a red cube --ar 16:9", "a red cube --ar 16:9", false},
+		{"1456x816", "", "a red cube --aspect=16:9 cinematic", "a red cube cinematic --ar 16:9", false},
+		{"1456x816", "", "a red cube　－－ar 16:9 --ar 16:9", "a red cube --ar 16:9", false},
+		{"1456x816", "", "a red cube \u2013\u2013ar\u202816:9", "a red cube --ar 16:9", false},
+		{"1456x816", "", "sci-fi explorer — ultra detailed --artist style", "sci-fi explorer — ultra detailed --artist style --ar 16:9", false},
+		{"", "", "a red cube --ar 21:9", "a red cube --ar 21:9", false},
+		{"21:9", "", "a red cube", "a red cube --ar 21:9", false},
+		{"", "", "a red cube \u2212\u2212ar\u008516:9", "a red cube --ar 16:9", false},
+		{"auto", "", "a red cube --ar 16:9", "a red cube --ar 16:9", false},
+		{"1024x1024", "", "a red cube --ar 16:9 --hd --p m1234 --q 2 --raw --s 500", "a red cube --ar 16:9 --hd --p m1234 --q 2 --raw --s 500", true},
+		{"1456x816", "", "a red cube --ar 1:1", "a red cube --ar 1:1", false},
+		{"1456x816", "hd", "a red cube", "a red cube --ar 16:9 --hd", true},
+		{"2048x2048", "", "a red cube --ar 16:9 --no blurry", "a red cube --ar 16:9 --no blurry --hd", true},
 	} {
+		targetInfo := info1K
+		if tc.hd {
+			targetInfo = info2K
+		}
 		a := &VODImageAdaptor{}
-		a.Init(info)
-		converted, err := a.ConvertImageRequest(c, info, dto.ImageRequest{Prompt: tc.prompt, Size: tc.size})
-		require.NoError(t, err, "size=%q prompt=%q", tc.size, tc.prompt)
+		a.Init(targetInfo)
+		converted, err := a.ConvertImageRequest(c, targetInfo, dto.ImageRequest{Prompt: tc.prompt, Size: tc.size, Quality: tc.quality})
+		require.NoError(t, err, "size=%q quality=%q prompt=%q", tc.size, tc.quality, tc.prompt)
 		body, ok := converted.(map[string]any)
 		require.True(t, ok)
-		require.Equal(t, tc.want, body["Prompt"], "size=%q prompt=%q", tc.size, tc.prompt)
+		require.Equal(t, tc.want, body["Prompt"], "size=%q quality=%q prompt=%q", tc.size, tc.quality, tc.prompt)
 	}
 
 	for _, tc := range []struct {
 		size   string
 		prompt string
 	}{
-		{"1456x816", "a red cube --ar 1:1"},
-		{"1456x816", "a red cube --ar\u000b1:1"},
-		{"1456x816", "a red cube --ar\u20281:1"},
-		{"1456x816", "a red cube \u2212\u2212ar\u00851:1"},
-		{"1024x1024", "a red cube --ar 16:9"},
-		{"1024x1024", "a red cube　－－ar 16:9"},
-		{"", "a red cube \u2013\u2013quality\u20284"},
-		{"", "a red cube \u2212\u2212q\u00854"},
 		{"", "a red cube --ar 16:9 --ar 1:1"},
 		{"1456x816", "--ar 16:9"},
 		{"", "--ar 16:9"},
@@ -185,11 +229,10 @@ func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
 		{"", "a red cube --ar 0:9"},
 		{"", "a red cube --ar wide"},
 		{"1824x1024", "a red cube"},
-		{"21:9", "a red cube"},
 	} {
 		a := &VODImageAdaptor{}
-		a.Init(info)
-		_, err := a.ConvertImageRequest(c, info, dto.ImageRequest{Prompt: tc.prompt, Size: tc.size})
+		a.Init(info1K)
+		_, err := a.ConvertImageRequest(c, info1K, dto.ImageRequest{Prompt: tc.prompt, Size: tc.size})
 		require.Error(t, err, "expected error for size=%q prompt=%q", tc.size, tc.prompt)
 	}
 }

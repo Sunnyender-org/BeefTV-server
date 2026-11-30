@@ -40,6 +40,8 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{8, constant.ChannelTypeTencent, 1, "midjourney-v8.2", "member", `{"midjourney-v8.2":"vod/MJ/v8.2"}`, `{}`, 0},
 		{9, constant.ChannelTypeTencent, 1, "midjourney-v8.2", "member", `{"midjourney-v8.2":"vod/MJ/v8.2"}`, `{}`, 0},
 		{10, constant.ChannelTypeTencent, 1, "mj-route-ratios", "member", `{}`, string(mjRouteSettings), 0},
+		{11, constant.ChannelTypeTencent, 1, "gpt-image-2.5-flare", "member", `{"gpt-image-2.5-flare":"vod/OG/image2.5_flare"}`, `{}`, 0},
+		{12, constant.ChannelTypeTencent, 1, "gpt-image-2.6-fixed-2k", "member", `{"gpt-image-2.6-fixed-2k":"vod/OG/image2.6_high/2K"}`, `{}`, 0},
 	} {
 		mapping, setting := row.mapping, row.setting
 		require.NoError(t, db.Create(&model.Channel{Id: row.id, Type: row.typ, Status: row.status, Models: row.name, Group: row.group, ModelMapping: &mapping, Setting: &setting, CooldownUntil: row.cooldown}).Error)
@@ -47,30 +49,74 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	}
 	caps, err := ResolveImageCatalogCapabilities([]string{"member"})
 	require.NoError(t, err)
-	require.Len(t, caps, 6)
-	require.Equal(t, []string{"1K", "1.5K", "2K"}, caps["dola-seedream-5-5-261028"].Size.Values)
-	require.Equal(t, 1, caps["dola-seedream-5-5-261028"].MaxOutputs)
-	require.Equal(t, 10, caps["dola-seedream-5-5-261028"].References.MaxImages)
-	require.True(t, caps["dola-seedream-5-5-261028"].TransparentBackground.Supported)
-	require.False(t, caps["dola-seedream-5-5-261028"].SequentialGeneration.Supported)
-	require.NotNil(t, caps["dola-seedream-5-5-261028"].DirectDelivery)
-	require.True(t, caps["dola-seedream-5-5-261028"].DirectDelivery.Supported)
+	require.Len(t, caps, 8)
+	seedream55 := caps["dola-seedream-5-5-261028"]
+	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Values)
+	require.Equal(t, dto.SeedreamSizePresets("5.5"), seedream55.Size.Presets)
+	require.Equal(t, 1, seedream55.MaxOutputs)
+	require.Equal(t, 10, seedream55.References.MaxImages)
+	require.True(t, seedream55.TransparentBackground.Supported)
+	require.False(t, seedream55.SequentialGeneration.Supported)
+	require.Equal(t, []string{"png", "jpeg"}, seedream55.OutputFormat.Values)
+	require.Equal(t, "png", seedream55.OutputFormat.Default)
+	require.Contains(t, seedream55.Controls, "layer_decomposition")
+	require.Contains(t, seedream55.Controls, "layer_decomposition_options.max_images")
+	require.Contains(t, seedream55.Controls, "layer_decomposition_options.text_recognition")
+	require.Contains(t, seedream55.Controls, "watermark")
+	require.Contains(t, seedream55.Controls, "optimize_prompt_options.mode")
+	require.NotNil(t, seedream55.DirectDelivery)
+	require.True(t, seedream55.DirectDelivery.Supported)
 	require.Nil(t, caps["audit-opaque-20261029"].DirectDelivery)
 	require.Nil(t, caps["unseen-supplier-id"].DirectDelivery)
 	require.Nil(t, caps["gpt-image-2.6-sunburst"].DirectDelivery)
 	require.Nil(t, caps["midjourney-v8.2"].DirectDelivery)
 	require.Nil(t, caps["mj-route-ratios"].DirectDelivery)
-	require.Equal(t, 3, caps["audit-opaque-20261029"].References.MaxImages)
-	require.Equal(t, "1024x1024", caps["audit-opaque-20261029"].Size.Default)
+
+	hy := caps["audit-opaque-20261029"]
+	require.Equal(t, 3, hy.References.MaxImages)
+	require.Equal(t, "1024x1024", hy.Size.Default)
+	require.Equal(t, dto.HunyuanImageV3SizePresets(), hy.Size.Presets)
+	require.Contains(t, hy.Size.Values, "576x1344")
+	require.Equal(t, 16, hy.Controls["footnote"].MaxChars)
+	require.Contains(t, hy.Controls, "revise")
+	require.Contains(t, hy.Controls, "seed")
+
 	require.Equal(t, 0, caps["unseen-supplier-id"].References.MaxImages)
 	require.Zero(t, caps["unseen-supplier-id"].References.MaxImageBytes)
 	require.Equal(t, "1400x1400", caps["unseen-supplier-id"].Size.Default)
-	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, caps["gpt-image-2.6-sunburst"].Quality.Values)
-	require.Equal(t, "medium", caps["gpt-image-2.6-sunburst"].Quality.Default)
+
+	gpt26 := caps["gpt-image-2.6-sunburst"]
+	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, gpt26.Quality.Values)
+	require.Equal(t, "medium", gpt26.Quality.Default)
+	require.Len(t, gpt26.Size.Presets, 31)
+	require.Contains(t, gpt26.Size.Values, "1536x864")
+	require.Contains(t, gpt26.Size.Values, "2560x1440")
+	require.Contains(t, gpt26.Size.Values, "3840x2160")
+	require.Equal(t, []string{"png", "jpeg", "gif", "svg"}, gpt26.OutputFormat.Values)
+	require.Equal(t, "png", gpt26.OutputFormat.Default)
+	require.Contains(t, gpt26.Controls, "complexity")
+	require.Equal(t, map[string]any{"output_format": "gif"}, gpt26.Controls["frame_count"].VisibleWhen)
+	require.Equal(t, map[string]any{"output_format": "gif"}, gpt26.Controls["frame_duration_ms"].VisibleWhen)
+	require.Equal(t, map[string]any{"output_format": "svg"}, gpt26.Controls["svg.reasoning.effort"].VisibleWhen)
+
+	gpt25 := caps["gpt-image-2.5-flare"]
+	require.Len(t, gpt25.Size.Presets, 31)
+	require.Equal(t, []string{"png", "jpeg"}, gpt25.OutputFormat.Values)
+	require.Empty(t, gpt25.Controls)
+
+	gpt26Fixed2K := caps["gpt-image-2.6-fixed-2k"]
+	require.Len(t, gpt26Fixed2K.Size.Presets, 11)
+	require.Equal(t, "2048x2048", gpt26Fixed2K.Size.Default)
+	require.Equal(t, []string{"high"}, gpt26Fixed2K.Quality.Values)
+	require.Equal(t, []string{"png", "jpeg", "svg"}, gpt26Fixed2K.OutputFormat.Values)
+	require.NotContains(t, gpt26Fixed2K.Controls, "frame_count")
+	require.NotContains(t, gpt26Fixed2K.Controls, "frame_duration_ms")
+	require.Contains(t, gpt26Fixed2K.Controls, "complexity")
 
 	expectedPresets := dto.MidjourneyV82SizePresets()
 	mj := caps["midjourney-v8.2"]
 	require.NotNil(t, mj)
+	require.Len(t, expectedPresets, 16)
 	require.Equal(t, 1, mj.References.MaxImages)
 	require.Equal(t, 4, mj.MaxOutputs)
 	require.Equal(t, 4, mj.FixedOutputs)
@@ -81,17 +127,24 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, expectedPresets, mj.Size.Presets)
 	for _, preset := range expectedPresets {
 		require.Contains(t, mj.Size.Values, preset.Size)
-		require.Contains(t, mj.Size.Values, preset.Ratio)
+		if preset.Tier == "1k" {
+			require.Contains(t, mj.Size.Values, preset.Ratio)
+		}
 	}
 
 	mjRoute := caps["mj-route-ratios"]
 	require.NotNil(t, mjRoute)
 	require.Len(t, mjRoute.Size.Presets, 2)
+	for _, preset := range mjRoute.Size.Presets {
+		require.Equal(t, "1k", preset.Tier)
+	}
 	require.Equal(t, "1024x1024", mjRoute.Size.Default)
 	require.Contains(t, mjRoute.Size.Values, "1024x1024")
 	require.Contains(t, mjRoute.Size.Values, "1456x816")
 	require.Contains(t, mjRoute.Size.Values, "1:1")
 	require.Contains(t, mjRoute.Size.Values, "16:9")
+	require.NotContains(t, mjRoute.Size.Values, "2048x2048")
+	require.NotContains(t, mjRoute.Size.Values, "2944x1648")
 
 	var routeCfg dto.ChannelSettings
 	require.NoError(t, common.Unmarshal(mjRouteSettings, &routeCfg))
@@ -101,4 +154,11 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		require.True(t, managed)
 		require.Equal(t, "vod/MJ/v8.2", upstream)
 	}
+	// Prompt-level --hd or disallowed --ar cannot bypass 1K-only / restricted image_routes.
+	_, managed, routeErr := routeCfg.ResolveImageRoute("mj-route-ratios", dto.ImageRouteInput{Quality: "", Size: "1024x1024", Prompt: "cube --hd", Operation: "generate", Outputs: 4})
+	require.True(t, managed)
+	require.Error(t, routeErr)
+	_, managed, routeErr = routeCfg.ResolveImageRoute("mj-route-ratios", dto.ImageRouteInput{Quality: "", Size: "1024x1024", Prompt: "cube --ar 21:9", Operation: "generate", Outputs: 4})
+	require.True(t, managed)
+	require.Error(t, routeErr)
 }

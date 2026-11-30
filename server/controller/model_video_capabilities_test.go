@@ -64,8 +64,10 @@ func TestSeedanceTaskConstraintsAreDeclaredByCatalogNotModelName(t *testing.T) {
 	spec.Pricing.Mode = "tokens"
 	spec.TaskTypes = []string{"auto", "reference", "edit", "extend"}
 	spec.Resolutions = []string{"480p", "720p"}
+	spec.WebSearch = true
 	projectVideoModelCapabilities(&entry, spec)
 	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["draft"])
+	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["webSearch"])
 	require.Contains(t, entry.VideoCapabilities["operations"], "draft_to_final")
 }
 

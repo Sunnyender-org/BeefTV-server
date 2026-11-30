@@ -146,6 +146,11 @@ func GetGlobalUSDPricebookCopy() map[string]GlobalUSDModelPrice {
 }
 
 func GetGlobalUSDModelPrice(model string) (GlobalUSDModelPrice, bool) {
+	if model == constant.MidjourneyV82Model {
+		if price, ok := globalUSDPricebook.Get(model + "/standard/1K"); ok {
+			return price, true
+		}
+	}
 	return globalUSDPricebook.Get(constant.ImageDefaultPriceKey(model))
 }
 

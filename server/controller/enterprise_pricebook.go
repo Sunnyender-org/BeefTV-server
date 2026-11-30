@@ -57,6 +57,8 @@ func enterpriseHasImageOutputPrice(prices map[string]ratio_setting.EnterpriseCNY
 	qualities, sizes := constant.TencentImageQualities(family), []string{"1K", "2K", "4K"}
 	if constant.SeedreamFamily(name) != "" {
 		qualities, sizes = []string{"standard", "layers"}, []string{"1K", "2K"}
+	} else if name == constant.MidjourneyV82Model {
+		qualities, sizes = []string{"standard"}, []string{"1K"}
 	}
 	for _, quality := range qualities {
 		for _, size := range sizes {

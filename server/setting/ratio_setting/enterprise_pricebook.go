@@ -87,6 +87,11 @@ func EnterpriseCNYPricebookCopy() map[string]EnterpriseCNYModelPrice {
 }
 func EnterpriseCNYPricebookEnabled() bool { return enterpriseCNYPricebook.Len() > 0 }
 func EnterpriseCNYModelPriceFor(model string) (EnterpriseCNYModelPrice, bool) {
+	if model == constant.MidjourneyV82Model {
+		if p, ok := enterpriseCNYPricebook.Get(model + "/standard/1K"); ok {
+			return p, true
+		}
+	}
 	return enterpriseCNYPricebook.Get(constant.ImageDefaultPriceKey(model))
 }
 func EnterpriseCNYPricebookVersionForJSON(raw string) string {
@@ -149,6 +154,11 @@ func ResolveEnterpriseCNYPriceSnapshot(name string) (WorkBuddyCNYResolvedPrice, 
 	canonical, _ := common.Marshal(prices)
 	version := fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
 	p, ok := prices[constant.ImageDefaultPriceKey(name)]
+	if name == constant.MidjourneyV82Model {
+		if tiered, hasTiered := prices[name+"/standard/1K"]; hasTiered {
+			p, ok = tiered, true
+		}
+	}
 	if !ok || p.VideoPricing != nil {
 		return WorkBuddyCNYResolvedPrice{}, false, version, nil
 	}

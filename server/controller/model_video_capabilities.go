@@ -335,6 +335,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		"watermark":       map[string]any{"supported": watermark, "default": false},
 		"draft":           map[string]any{"supported": spec.SupportsDraft480p(), "default": false},
 		"returnLastFrame": map[string]any{"supported": returnLastFrame, "default": false},
+		"webSearch":       map[string]any{"supported": spec.WebSearch, "default": false},
 		"operations":      operations, "defaultOperation": "text_to_video",
 		"taskTypeConstraints": common.StringsContains(spec.TaskTypes, "edit") || common.StringsContains(spec.TaskTypes, "extend"),
 	}

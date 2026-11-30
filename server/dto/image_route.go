@@ -21,9 +21,9 @@ type ImageRoute struct {
 }
 
 type ImageRouteInput struct {
-	Quality, Size, Operation string
-	References, Outputs      int
-	Mask, Transparent        bool
+	Quality, Size, Operation, Prompt string
+	References, Outputs              int
+	Mask, Transparent                bool
 }
 
 func (s ChannelSettings) ResolveImageRoute(model string, input ImageRouteInput) (string, bool, error) {
@@ -40,7 +40,7 @@ func (s ChannelSettings) ResolveImageRoute(model string, input ImageRouteInput) 
 		if route.UpstreamModel == "" || input.References < 0 || input.Outputs < 1 ||
 			input.References > route.MaxReferences || input.Outputs > route.MaxOutputs ||
 			(input.Mask && !route.Mask) || (input.Transparent && !route.Transparent) ||
-			!slices.Contains(route.Qualities, quality) || !imageRouteAllowsSize(route, size) ||
+			!slices.Contains(route.Qualities, quality) || !imageRouteAllowsRequest(route, size, input.Quality, input.Prompt) ||
 			!slices.Contains(route.Operations, input.Operation) {
 			continue
 		}
@@ -49,16 +49,29 @@ func (s ChannelSettings) ResolveImageRoute(model string, input ImageRouteInput) 
 	return "", true, errors.New("image parameters are not verified on this channel")
 }
 
-func imageRouteAllowsSize(route ImageRoute, size string) bool {
-	if slices.Contains(route.Sizes, size) {
-		return true
-	}
+func imageRouteAllowsRequest(route ImageRoute, size, rawQuality, prompt string) bool {
 	if strings.HasPrefix(route.UpstreamModel, "vod/MJ/") {
-		if preset, ok := MidjourneyV82PresetForSize(size); ok {
-			return slices.Contains(route.Sizes, preset.Size) || slices.Contains(route.Sizes, preset.Ratio)
+		effectivePrompt := strings.TrimSpace(prompt)
+		if effectivePrompt == "" {
+			effectivePrompt = "route"
 		}
+		selection, err := NormalizeMidjourneyV82(effectivePrompt, size, rawQuality)
+		if err != nil {
+			return false
+		}
+		ratio := selection.Ratio
+		if ratio == "" {
+			ratio = "1:1"
+		}
+		targetTier := strings.ToLower(selection.Tier)
+		for _, preset := range MidjourneyV82SizePresets() {
+			if preset.Tier == targetTier && preset.Ratio == ratio {
+				return slices.Contains(route.Sizes, preset.Size) || (targetTier == "1k" && slices.Contains(route.Sizes, preset.Ratio))
+			}
+		}
+		return false
 	}
-	return false
+	return slices.Contains(route.Sizes, size)
 }
 
 // Only explicit resolution aliases have a verified pixel meaning. Dynamic or

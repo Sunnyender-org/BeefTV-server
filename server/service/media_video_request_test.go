@@ -22,6 +22,42 @@ func TestManagedVideoEnvelopePreservesOpaqueModelRolesAndZeros(t *testing.T) {
 	}
 }
 
+func TestManagedVideoEnvelopeTranslatesWebSearchAndAllowsTools(t *testing.T) {
+	_, raw, path, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-on","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"web_search":true,"seconds":5}}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/videos", path)
+	require.False(t, gjson.GetBytes(raw, "web_search").Exists())
+	require.Equal(t, "web_search", gjson.GetBytes(raw, "tools.0.type").String())
+
+	_, rawOff, _, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-off","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"web_search":false}}`))
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(rawOff, "web_search").Exists())
+	require.False(t, gjson.GetBytes(rawOff, "tools").Exists())
+
+	_, rawTools, _, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-tools","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"tools":[{"type":"web_search"}]}}`))
+	require.NoError(t, err)
+	require.Equal(t, "web_search", gjson.GetBytes(rawTools, "tools.0.type").String())
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-bad","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"web_search":"yes"}}`))
+	require.Error(t, err)
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-conflict","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"web_search":true,"tools":[{"type":"web_search"}]}}`))
+	require.Error(t, err)
+
+	_, rawFalsePlusTools, _, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-false-tools","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"web_search":false,"tools":[{"type":"web_search"}]}}`))
+	require.NoError(t, err)
+	require.Equal(t, "web_search", gjson.GetBytes(rawFalsePlusTools, "tools.0.type").String())
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-bad-tool","media_type":"video","model":"seedance-2.5","operation":"text_to_video","input":{"prompt":"latest launch"},"options":{"tools":[{"type":"code_interpreter"}]}}`))
+	require.Error(t, err)
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-erase","media_type":"video","model":"smart-erase","operation":"subtitle_erase","input":{"references":[{"kind":"video","role":"source","url":"https://media.example.invalid/a.mp4"}]},"options":{"tools":[{"type":"web_search"}]}}`))
+	require.Error(t, err)
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-i2v","media_type":"video","model":"seedance-2.5","operation":"image_to_video","input":{"prompt":"x","references":[{"kind":"image","role":"first_frame","url":"https://media.example.invalid/a.png"}]},"options":{"web_search":true}}`))
+	require.Error(t, err)
+}
+
 func TestManagedVideoEnvelopeRejectsTransportOverridesAndBatch(t *testing.T) {
 	for _, option := range []string{"model", "metadata", "content", "image", "response_format", "transport", "n", "output_url", "webhook_url"} {
 		_, _, _, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"attempt","media_type":"video","model":"opaque","operation":"text_to_video","input":{},"options":{"` + option + `":2}}`))

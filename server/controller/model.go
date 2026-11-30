@@ -48,7 +48,7 @@ func modelHasConfiguredPriceForGroup(modelName, group string, acceptUnset bool) 
 		_, ok := ratio_setting.GetGlobalUSDModelPrice(modelName)
 		return ok
 	}
-	if (constant.TencentImageFamily(modelName) != "" || constant.SeedreamFamily(modelName) != "") && ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
+	if (constant.TencentImageFamily(modelName) != "" || constant.SeedreamFamily(modelName) != "" || modelName == constant.MidjourneyV82Model) && ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
 		_, ok := ratio_setting.ResolveWorkBuddyCNYModelPrice(modelName)
 		return ok
 	}

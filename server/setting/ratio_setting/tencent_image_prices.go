@@ -110,6 +110,36 @@ func ImagePrices(model, bookID string) *types.ImagePriceTable {
 		}
 		return table
 	}
+	if model == constant.MidjourneyV82Model {
+		fixed, _, currency := imageFixedPriceSnapshot(bookID)
+		free := 0.0
+		table := &types.ImagePriceTable{
+			PricebookID:      bookID,
+			Currency:         currency,
+			Output:           map[string]map[string]float64{},
+			Reference:        &free,
+			LowTierMaxPixels: 2610000,
+			DefaultQuality:   "standard",
+			DefaultSize:      "1K",
+		}
+		for _, tier := range []string{"1K", "2K"} {
+			if amount, ok := fixed(model + "/standard/" + tier); ok && amount > 0 {
+				if table.Output["standard"] == nil {
+					table.Output["standard"] = map[string]float64{}
+				}
+				table.Output["standard"][tier] = amount
+			}
+		}
+		if len(table.Output) == 0 {
+			return nil
+		}
+		if _, has1K := table.Output["standard"]["1K"]; !has1K {
+			if flat, ok := fixed(model); ok && flat > 0 {
+				table.Output["standard"]["1K"] = flat
+			}
+		}
+		return table
+	}
 	if alias := constant.TencentImageFallbackModel(model); alias != "" {
 		family = alias
 	}

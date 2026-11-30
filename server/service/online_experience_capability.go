@@ -512,15 +512,27 @@ func ResolveOnlineMediaCapabilities(userID int, walletMarket string) ([]dto.Onli
 				item.ImageParameterPolicy = "priced_tiers"
 				item.DefaultImageQuality, item.DefaultImageSize = table.DefaultQuality, table.DefaultSize
 				item.ImageQualities = nil
-				for _, quality := range []string{"low", "medium", "high", "xhigh", "max"} {
+				tierSet := map[string]bool{}
+				for _, quality := range []string{"standard", "low", "medium", "high", "xhigh", "max"} {
 					if len(table.Output[quality]) > 0 {
 						item.ImageQualities = append(item.ImageQualities, quality)
+						for tier := range table.Output[quality] {
+							tierSet[tier] = true
+						}
 					}
 				}
 				if table.AutoQuality != "" {
 					item.ImageQualities = append(item.ImageQualities, "auto")
 				}
-				item.ImageSizes = []string{"1K", "2K", "4K"}
+				item.ImageSizes = nil
+				for _, tier := range []string{"1K", "2K", "4K"} {
+					if tierSet[tier] {
+						item.ImageSizes = append(item.ImageSizes, tier)
+					}
+				}
+				if len(item.ImageSizes) == 0 {
+					item.ImageSizes = []string{"1K", "2K", "4K"}
+				}
 			}
 			if item.MaxReferenceImages == nil || *item.MaxReferenceImages <= 0 {
 				item.MaxReferenceImages = common.GetPointer(onlineImageMaxReferenceImagesConservative)

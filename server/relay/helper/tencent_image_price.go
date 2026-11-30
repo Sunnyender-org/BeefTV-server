@@ -37,6 +37,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	if dto.SeedreamFamily(info.OriginModelName) != "" {
 		return seedreamPrice(c, info, request, book, group)
 	}
+	if info.OriginModelName == constant.MidjourneyV82Model {
+		return midjourneyPrice(c, info, request, book, group, promptTokens, meta)
+	}
 	dedicated := dto.TencentImageFamily(info.OriginModelName) != ""
 	if !dedicated && ratio_setting.ImagePrices(info.OriginModelName, book) == nil {
 		return modelPriceHelper(c, info, promptTokens, meta)

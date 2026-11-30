@@ -167,6 +167,18 @@ describe('GlobalPricing', () => {
     expect(table.textContent).not.toContain('张起');
     expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: .5 }).textContent).toContain('图像生成（4 张）¥2次');
     expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: null }).textContent).toContain('图像生成（4 张）—次');
+    const tieredMj = imageTable({
+      model_name: 'midjourney-v8.2',
+      per_request_cny: .405,
+      pricing_note: '按次出 4 张，参考图免费。',
+      image_price_table: { default_quality: 'standard', default_size: '1K', output: { standard: { '1K': .405, '2K': .81 } } },
+    });
+    expect(tieredMj.textContent).toContain('1K');
+    expect(tieredMj.textContent).toContain('¥1.62');
+    expect(tieredMj.textContent).toContain('2K (--hd)');
+    expect(tieredMj.textContent).toContain('¥3.24');
+    expect(tieredMj.querySelector('.workspace-image-tier-table')).toBeNull();
+    expect(tieredMj.textContent).not.toContain('参考图或蒙版另计');
   });
 
   test('renders the preview catalog complete 2.5 matrix and spans the actual header including comparison', () => {

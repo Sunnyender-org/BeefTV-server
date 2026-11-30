@@ -33,6 +33,7 @@ func CaptureImageRouteInput(c *gin.Context) error {
 			return err
 		}
 		input.Quality, input.Size = dto.DefaultImageQuality(c.PostForm("model"), c.PostForm("quality")), c.PostForm("size")
+		input.Prompt = c.PostForm("prompt")
 		input.Transparent = c.PostForm("background") == "transparent"
 		if n := c.PostForm("n"); n != "" {
 			input.Outputs, err = strconv.Atoi(n)
@@ -76,7 +77,7 @@ func CaptureImageRouteInput(c *gin.Context) error {
 }
 
 func ImageRouteInputFromRequest(request dto.ImageRequest, operation string) (dto.ImageRouteInput, error) {
-	input := dto.ImageRouteInput{Quality: request.Quality, Size: request.Size, Operation: operation, Outputs: 1}
+	input := dto.ImageRouteInput{Quality: request.Quality, Size: request.Size, Operation: operation, Prompt: request.Prompt, Outputs: 1}
 	if request.N != nil {
 		input.Outputs = int(*request.N)
 	}
