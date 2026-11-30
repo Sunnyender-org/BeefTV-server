@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import {
   GlobalPricingView,
+  exactPriceText,
   formatOfficialComparison,
   formatVideoModelDiscount,
   splitPricingRows,
@@ -203,7 +204,14 @@ describe('GlobalPricing', () => {
     const row = seedreamRows().find(row => row.model_name === 'dola-seedream-5-5-261028');
     const table = imageTable(row);
     expect(table.querySelector('.workspace-pricing-model strong').textContent).toBe('Seedream 5.5');
-    expect(table.querySelector('.workspace-pricing-model-id')).toBeNull();
+    const idButton = table.querySelector('.workspace-pricing-model-id');
+    expect(idButton).toBeTruthy();
+    expect(idButton.textContent).toBe('dola-seedream-5-5-261028');
+    expect(idButton.getAttribute('aria-label')).toBe('复制模型 ID dola-seedream-5-5-261028');
+    const moneyCells = [...table.querySelectorAll('.workspace-pricing-money')];
+    expect(moneyCells[0].getAttribute('title')).toBe('精确单价：¥0.0135628（实际按精确小数结算）');
+    expect(moneyCells[1].getAttribute('title')).toBe('精确单价：¥0.0237349（实际按精确小数结算）');
+    expect(moneyCells[4].getAttribute('title')).toBe('精确单价：¥0.00542512（实际按精确小数结算）');
     expect(itemCells(table)).toEqual([
       ['≤260.11万像素', '图像生成', '¥0.01', '张'],
       ['超过260.11万像素默认 2K', '图像生成', '¥0.02', '张'],
@@ -234,7 +242,7 @@ describe('GlobalPricing', () => {
     const row = seedreamRows().find(row => row.model_name.includes('-pro-'));
     const table = imageTable(row);
     expect(table.querySelector('.workspace-pricing-model strong').textContent).toBe('Seedream 5.0 Pro');
-    expect(table.querySelector('.workspace-pricing-model-id')).toBeNull();
+    expect(table.querySelector('.workspace-pricing-model-id')?.textContent).toBe('dola-seedream-5-0-pro-260628');
     expect(itemCells(table)).toEqual([
       ['≤261万像素', '图像生成', '¥0.09', '张'],
       ['超过261万像素默认 2K', '图像生成', '¥0.18', '张'],
@@ -256,7 +264,7 @@ describe('GlobalPricing', () => {
       const row = seedreamRows().find(row => row.model_name === id);
       const table = imageTable(row);
       expect(table.querySelector('.workspace-pricing-model strong').textContent).toBe(name);
-      expect(table.querySelector('.workspace-pricing-model-id')).toBeNull();
+      expect(table.querySelector('.workspace-pricing-model-id')?.textContent).toBe(id);
       expect(itemCells(table)).toEqual([
         [sizes, '图像生成', price, '张'],
         ...(layers ? [[sizes, '图层输出', price, '张']] : []),
@@ -732,5 +740,61 @@ describe('GlobalPricing', () => {
     expect(rows[1]).toContain('网页读取公开网页正文提取¥0.05次—');
     expect(webTable.innerHTML).not.toContain('beeftv-web-search');
     expect(webTable.innerHTML).not.toContain('beeftv-web-fetch');
+  });
+
+  test('renders inline copy buttons for models matching their ID, distinct copyable ID for Seedance, and exact-decimal hover tooltips only when rounded', () => {
+    expect(exactPriceText(0.0237349)).toBe('精确单价：¥0.0237349（实际按精确小数结算）');
+    expect(exactPriceText(0.00542512)).toBe('精确单价：¥0.00542512（实际按精确小数结算）');
+    expect(exactPriceText(0.35)).toBeNull();
+    expect(exactPriceText(1.62)).toBeNull();
+    expect(exactPriceText(0)).toBeNull();
+    expect(exactPriceText(null)).toBeNull();
+
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'seedance-2.0',
+              display_kind: 'video',
+              mode: 'video_tokens',
+              video_token_rates: [{ resolution: '720p', output_cny: 46 }],
+            },
+            {
+              model_name: 'gpt-image-2.5',
+              display_kind: 'image',
+              mode: 'per_request',
+              per_request_cny: 0.4,
+            },
+            {
+              model_name: 'deepseek-v4.1-flash',
+              display_kind: 'text',
+              mode: 'tokens',
+              input_cny: 1,
+              output_cny: 2.3456,
+              cache_read_cny: 0.2,
+              cache_write_cny: 0,
+            },
+          ]}
+        />,
+      ),
+    );
+
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(videoTable.querySelector('.workspace-pricing-model strong').textContent).toBe('Seedance 2.0');
+    expect(videoTable.querySelector('.workspace-pricing-model-id').textContent).toBe('seedance-2.0');
+
+    const imgTable = dom.window.document.querySelector('[aria-label="图像模型价格"]');
+    expect(imgTable.querySelector('.workspace-pricing-model-id')).toBeNull();
+    expect(imgTable.querySelector('.workspace-pricing-copy-btn')?.getAttribute('aria-label')).toBe('复制模型 ID gpt-image-2.5');
+    expect(imgTable.querySelector('.workspace-pricing-money').getAttribute('title')).toBeNull();
+
+    const textTable = dom.window.document.querySelector('[aria-label="文本模型价格"]');
+    expect(textTable.querySelector('.workspace-pricing-copy-btn')?.getAttribute('aria-label')).toBe('复制模型 ID deepseek-v4.1-flash');
+    const textPrices = [...textTable.querySelectorAll('.workspace-pricing-money')];
+    expect(textPrices[0].getAttribute('title')).toBeNull();
+    expect(textPrices[1].getAttribute('title')).toBe('精确单价：¥2.3456（实际按精确小数结算）');
   });
 });

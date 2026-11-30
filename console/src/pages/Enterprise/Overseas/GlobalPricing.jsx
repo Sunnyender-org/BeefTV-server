@@ -6,7 +6,8 @@ import {
   visibleSeedanceModels,
 } from '../../../helpers/seedance-presentation';
 export { formatCNY } from './runtime';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { API } from './runtime';
 import '../../GlobalConsole/global-console.css';
 import './enterprise-video-pricing.css';
@@ -421,6 +422,43 @@ const priceText = (value) => {
   if (amount < 0.01) return '<¥0.01';
   return `¥${amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
 };
+export const exactPriceText = (value) => {
+  if (!isPrice(value)) return null;
+  const amount = Number(value);
+  if (amount <= 0) return null;
+  const roundedTwo = Math.round(amount * 100) / 100;
+  if (amount >= 0.01 && Math.abs(amount - roundedTwo) < 1e-12) return null;
+  const formatted = amount.toFixed(8).replace(/\.?0+$/, '');
+  return `精确单价：¥${formatted}（实际按精确小数结算）`;
+};
+async function copyModelIdText(text) {
+  if (globalThis.navigator?.clipboard?.writeText) {
+    try {
+      await globalThis.navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand copy.
+    }
+  }
+  const doc = globalThis.document;
+  if (!doc?.createElement || !doc?.body) return false;
+  let textarea;
+  try {
+    textarea = doc.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '-9999px';
+    doc.body.appendChild(textarea);
+    textarea.select();
+    return doc.execCommand?.('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    if (textarea?.parentNode) textarea.parentNode.removeChild(textarea);
+  }
+}
 const isDemoNote = (note) => note === '虚拟演示价格';
 const TOKEN_UNIT = '百万 Token';
 const VIDEO_TOKEN_REFERENCE_NOTE =
@@ -434,7 +472,8 @@ const unitLabel = (unit, fallback) => typeof unit === 'string' && unit.trim()
   ? UNIT_LABELS[unit] || unit : fallback;
 
 function Price({ value, title }) {
-  return <span className='workspace-pricing-money' title={title}>{priceText(value)}</span>;
+  const resolvedTitle = title ?? exactPriceText(value) ?? undefined;
+  return <span className='workspace-pricing-money' title={resolvedTitle}>{priceText(value)}</span>;
 }
 
 function OfficialComparison({ row, video = false }) {
@@ -450,8 +489,61 @@ function OfficialComparison({ row, video = false }) {
 }
 
 function ModelName({ row, video = false }) {
-  const name = video ? seedanceDisplayName(row.model_name) : SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
-  return <div className='workspace-pricing-model'><strong title={row.model_name}>{name || '—'}</strong></div>;
+  const modelId = typeof row?.model_name === 'string' ? row.model_name.trim() : '';
+  const name = video ? seedanceDisplayName(modelId) : SEEDREAM_MODELS[modelId]?.name || modelId;
+  const showDistinctId = Boolean(modelId && name && name !== modelId);
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  const handleCopy = async () => {
+    if (!modelId) return;
+    const ok = await copyModelIdText(modelId);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
+  };
+
+  if (!modelId) {
+    return <div className='workspace-pricing-model'><strong>{name || '—'}</strong></div>;
+  }
+
+  if (showDistinctId) {
+    return (
+      <div className='workspace-pricing-model'>
+        <strong title={modelId}>{name}</strong>
+        <button
+          type='button'
+          className={`workspace-pricing-model-id${copied ? ' is-copied' : ''}`}
+          onClick={handleCopy}
+          aria-label={copied ? `已复制模型 ID ${modelId}` : `复制模型 ID ${modelId}`}
+          title={copied ? '已复制精确模型 ID' : `点击复制精确模型 ID：${modelId}`}
+        >
+          <code>{modelId}</code>
+          {copied ? <Check size={12} strokeWidth={2} aria-hidden='true' /> : <Copy size={12} strokeWidth={1.75} aria-hidden='true' />}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className='workspace-pricing-model workspace-pricing-model--inline'>
+      <strong title={modelId}>{name}</strong>
+      <button
+        type='button'
+        className={`workspace-pricing-copy-btn${copied ? ' is-copied' : ''}`}
+        onClick={handleCopy}
+        aria-label={copied ? `已复制模型 ID ${modelId}` : `复制模型 ID ${modelId}`}
+        title={copied ? '已复制精确模型 ID' : `点击复制精确模型 ID：${modelId}`}
+      >
+        {copied ? <Check size={13} strokeWidth={2} aria-hidden='true' /> : <Copy size={13} strokeWidth={1.75} aria-hidden='true' />}
+      </button>
+    </div>
+  );
 }
 
 function PriceTable({ label, columns, children, text = false, specs = false }) {
