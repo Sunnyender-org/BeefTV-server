@@ -106,6 +106,10 @@ func TestBeefTVWebToolsSearchAndFetchBillingLogsAndRedaction(t *testing.T) {
 	defer dsSrv.Close()
 
 	t.Setenv("TENCENT_WSA_API_KEY_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_ID", "")
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
 	t.Setenv("DEEPSEEK_TOOLS_API_KEY_FILE", "")
 	t.Setenv("TENCENT_WSA_API_KEY", "wsa-test-key")
 	t.Setenv("TENCENT_WSA_ENDPOINT", wsaSrv.URL)
@@ -217,6 +221,10 @@ func TestBeefTVWebToolsBatchUpdateSafetyMarketGateAndRefunds(t *testing.T) {
 		defer dsSrv.Close()
 
 		t.Setenv("TENCENT_WSA_API_KEY_FILE", "")
+		t.Setenv("TENCENT_WSA_SECRET_ID", "")
+		t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+		t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+		t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
 		t.Setenv("DEEPSEEK_TOOLS_API_KEY_FILE", "")
 		t.Setenv("TENCENT_WSA_API_KEY", "")
 		t.Setenv("DEEPSEEK_TOOLS_API_KEY", "ds-only-key")
@@ -261,6 +269,11 @@ func TestBeefTVWebToolsBatchUpdateSafetyMarketGateAndRefunds(t *testing.T) {
 		}))
 		defer dsSrv.Close()
 		t.Setenv("TENCENT_WSA_API_KEY", "")
+		t.Setenv("TENCENT_WSA_API_KEY_FILE", "")
+		t.Setenv("TENCENT_WSA_SECRET_ID", "")
+		t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+		t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+		t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
 		t.Setenv("DEEPSEEK_TOOLS_API_KEY", "ds-only-key")
 		t.Setenv("DEEPSEEK_TOOLS_BASE_URL", dsSrv.URL)
 

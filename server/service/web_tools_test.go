@@ -3,15 +3,19 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/pkg/tencenttc3"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
 )
@@ -128,6 +132,11 @@ func TestWebToolsSearchTencentPrimaryDeepSeekFallbackAndSchema(t *testing.T) {
 	}))
 	defer deepseekSrv.Close()
 
+	t.Setenv("TENCENT_WSA_SECRET_ID", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
+	t.Setenv("TENCENT_WSA_TC3_ENDPOINT", "")
 	t.Setenv("TENCENT_WSA_API_KEY_FILE", "")
 	t.Setenv("DEEPSEEK_TOOLS_API_KEY_FILE", "")
 	t.Setenv("TENCENT_WSA_API_KEY", "wsa-secret-test-key")
@@ -271,6 +280,10 @@ func TestWebToolsRestrictedSecretFileLoading(t *testing.T) {
 	goodFile := filepath.Join(dir, "wsa.key")
 	require.NoError(t, os.WriteFile(goodFile, []byte("sk-valid-secret-file-1234567890123456\n"), 0o600))
 
+	t.Setenv("TENCENT_WSA_SECRET_ID", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
 	t.Setenv("TENCENT_WSA_API_KEY", "")
 	t.Setenv("TENCENT_WSA_API_KEY_FILE", goodFile)
 	t.Setenv("DEEPSEEK_TOOLS_API_KEY", "")
@@ -282,5 +295,157 @@ func TestWebToolsRestrictedSecretFileLoading(t *testing.T) {
 	badFile := filepath.Join(dir, "bad.key")
 	require.NoError(t, os.WriteFile(badFile, []byte("sk-valid-secret-file-1234567890123456\n"), 0o644))
 	t.Setenv("TENCENT_WSA_API_KEY_FILE", badFile)
+	require.False(t, WebToolsSearchConfigured())
+}
+
+func TestWebToolsSearchTencentTC3PrimaryAndSignature(t *testing.T) {
+	const testSecretID = "AKIDtestsubuser123456789012345678901"
+	const testSecretKey = "testSecretKeyValue12345678901234"
+
+	dir := t.TempDir()
+	sidFile := filepath.Join(dir, "secret_id")
+	skeyFile := filepath.Join(dir, "secret_key")
+	require.NoError(t, os.WriteFile(sidFile, []byte(testSecretID+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(skeyFile, []byte(testSecretKey+"\n"), 0o600))
+
+	t.Setenv("TENCENT_WSA_API_KEY", "")
+	t.Setenv("TENCENT_WSA_API_KEY_FILE", "")
+	t.Setenv("DEEPSEEK_TOOLS_API_KEY", "")
+	t.Setenv("DEEPSEEK_TOOLS_API_KEY_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_ID", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY", "")
+
+	// Half-configured pair in either direction must fail closed.
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", sidFile)
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", "")
+	require.False(t, WebToolsSearchConfigured())
+	_, err := ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{Query: "BeefTV"})
+	require.ErrorIs(t, err, ErrWebToolNotConfigured)
+
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", skeyFile)
+	require.False(t, WebToolsSearchConfigured())
+
+	t.Setenv("TENCENT_WSA_SECRET_ID_FILE", sidFile)
+	require.True(t, WebToolsSearchConfigured())
+
+	var failTC3 bool
+	var emptyTC3 bool
+	var tc3Calls int
+	var bearerCalls int
+	var dsCalls int
+
+	bearerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearerCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bearerSrv.Close()
+
+	tc3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tc3Calls++
+		require.Equal(t, "/", r.URL.Path)
+		require.Equal(t, "SearchPro", r.Header.Get("X-TC-Action"))
+		require.Equal(t, "2025-05-08", r.Header.Get("X-TC-Version"))
+		require.Equal(t, tencenttc3.ContentTypeJSON, r.Header.Get("Content-Type"))
+
+		rawBody, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		tsSec, parseErr := strconv.ParseInt(r.Header.Get("X-TC-Timestamp"), 10, 64)
+		require.NoError(t, parseErr)
+		wantAuth, wantTS := tencenttc3.Sign(testSecretID, testSecretKey, "wsa", "SearchPro", r.Host, rawBody, time.Unix(tsSec, 0).UTC())
+		require.Equal(t, r.Header.Get("X-TC-Timestamp"), wantTS)
+		require.Equal(t, wantAuth, r.Header.Get("Authorization"))
+
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(rawBody, &payload))
+		require.Equal(t, "BeefTV", payload["Query"])
+		require.Equal(t, float64(10), payload["Cnt"])
+
+		if failTC3 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"Response":{"Error":{"Code":"InternalError","Message":"boom"}}}`))
+			return
+		}
+		if emptyTC3 {
+			_, _ = w.Write([]byte(`{"Response":{"Pages":[]}}`))
+			return
+		}
+		p1, _ := json.Marshal(map[string]any{
+			"title":   "BeefTV 开源视频工作台",
+			"url":     "https://beeftv.cn/",
+			"passage": "开源 AI 短剧与视频创作工作台",
+			"site":    "beeftv.cn",
+			"score":   0.92,
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Response": map[string]any{
+				"Pages": []string{string(p1)},
+			},
+		})
+	}))
+	defer tc3Srv.Close()
+
+	dsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dsCalls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{{
+				"title":   "DeepSeek Fallback",
+				"url":     "https://fallback.example.com/beeftv",
+				"snippet": "兜底结果",
+			}},
+		})
+	}))
+	defer dsSrv.Close()
+
+	// When both TC3 AKSK and legacy Bearer key are configured, least-privilege TC3 takes precedence.
+	t.Setenv("TENCENT_WSA_API_KEY", "legacy-bearer-should-not-be-used")
+	t.Setenv("TENCENT_WSA_ENDPOINT", bearerSrv.URL)
+	t.Setenv("TENCENT_WSA_TC3_ENDPOINT", tc3Srv.URL)
+	t.Setenv("DEEPSEEK_TOOLS_API_KEY", "ds-fallback-key")
+	t.Setenv("DEEPSEEK_TOOLS_BASE_URL", dsSrv.URL)
+
+	got, err := ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{
+		Query: "BeefTV",
+		Count: 5,
+	})
+	require.NoError(t, err)
+	require.Equal(t, WebToolProviderTencentWSA, got.Provider)
+	require.Len(t, got.Results, 1)
+	require.Equal(t, "https://beeftv.cn/", got.Results[0].URL)
+	require.Equal(t, 1, tc3Calls)
+	require.Equal(t, 0, bearerCalls)
+	require.Equal(t, 0, dsCalls)
+
+	// TC3 500 error falls back to DeepSeek.
+	failTC3 = true
+	got, err = ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{Query: "BeefTV", Count: 5})
+	require.NoError(t, err)
+	require.Equal(t, WebToolProviderDeepSeek, got.Provider)
+	require.Equal(t, 1, dsCalls)
+
+	// TC3 empty Pages also falls back to DeepSeek.
+	failTC3 = false
+	emptyTC3 = true
+	got, err = ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{Query: "BeefTV", Count: 5})
+	require.NoError(t, err)
+	require.Equal(t, WebToolProviderDeepSeek, got.Provider)
+	require.Equal(t, 2, dsCalls)
+
+	// Non-root path or non-loopback HTTP TC3 endpoint is rejected fail-closed.
+	emptyTC3 = false
+	t.Setenv("DEEPSEEK_TOOLS_API_KEY", "")
+	t.Setenv("TENCENT_WSA_TC3_ENDPOINT", tc3Srv.URL+"/SearchPro")
+	_, err = ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{Query: "BeefTV"})
+	require.ErrorIs(t, err, ErrWebToolUpstream)
+
+	t.Setenv("TENCENT_WSA_TC3_ENDPOINT", "http://wsa.tencentcloudapi.com")
+	_, err = ExecuteWebToolSearch(context.Background(), WebToolSearchRequest{Query: "BeefTV"})
+	require.ErrorIs(t, err, ErrWebToolUpstream)
+
+	// World-readable TC3 secret file must be rejected even if legacy Bearer key is cleared.
+	badKeyFile := filepath.Join(dir, "bad_secret_key")
+	require.NoError(t, os.WriteFile(badKeyFile, []byte(testSecretKey+"\n"), 0o644))
+	t.Setenv("TENCENT_WSA_API_KEY", "")
+	t.Setenv("TENCENT_WSA_SECRET_KEY_FILE", badKeyFile)
 	require.False(t, WebToolsSearchConfigured())
 }

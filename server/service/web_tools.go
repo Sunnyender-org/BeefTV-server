@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/tencenttc3"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -33,8 +34,12 @@ const (
 	DefaultWebSearchPriceCNY = 0.20
 	DefaultWebFetchPriceCNY  = 0.05
 
-	defaultTencentWSAEndpoint   = "https://api.wsa.cloud.tencent.com/SearchPro"
-	defaultDeepSeekToolsBaseURL = "https://api.deepseek.com/v1"
+	defaultTencentWSAEndpoint    = "https://api.wsa.cloud.tencent.com/SearchPro"
+	defaultTencentWSATC3Endpoint = "https://wsa.tencentcloudapi.com"
+	tencentWSATC3Service         = "wsa"
+	tencentWSATC3Action          = "SearchPro"
+	tencentWSATC3Version         = "2025-05-08"
+	defaultDeepSeekToolsBaseURL  = "https://api.deepseek.com/v1"
 
 	webToolMaxQueryRunes         = 400
 	deepSeekSearchMaxQueryRunes  = 128
@@ -133,8 +138,54 @@ func resolveWebToolSecret(valueEnv, fileEnv string) (string, error) {
 	return strings.TrimSpace(os.Getenv(valueEnv)), nil
 }
 
-func tencentWSAAPIKey() (string, error) {
-	return resolveWebToolSecret("TENCENT_WSA_API_KEY", "TENCENT_WSA_API_KEY_FILE")
+type tencentWSAAuth struct {
+	mode      string // "tc3", "bearer", or ""
+	apiKey    string
+	secretID  string
+	secretKey string
+}
+
+func (a tencentWSAAuth) configured() bool {
+	return a.mode != ""
+}
+
+func hasAnyEnv(names ...string) bool {
+	for _, name := range names {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveTencentWSAAuth resolves a single active auth mode for Tencent Cloud WSA.
+// Least-privilege CAM TC3 AKSK takes precedence over the legacy Service API Key
+// when TC3 variables are configured, avoiding loading unused credentials.
+func resolveTencentWSAAuth() (tencentWSAAuth, error) {
+	if hasAnyEnv("TENCENT_WSA_SECRET_ID", "TENCENT_WSA_SECRET_ID_FILE", "TENCENT_WSA_SECRET_KEY", "TENCENT_WSA_SECRET_KEY_FILE") {
+		sid, sidErr := resolveWebToolSecret("TENCENT_WSA_SECRET_ID", "TENCENT_WSA_SECRET_ID_FILE")
+		if sidErr != nil {
+			return tencentWSAAuth{}, sidErr
+		}
+		skey, skeyErr := resolveWebToolSecret("TENCENT_WSA_SECRET_KEY", "TENCENT_WSA_SECRET_KEY_FILE")
+		if skeyErr != nil {
+			return tencentWSAAuth{}, skeyErr
+		}
+		if sid == "" || skey == "" {
+			return tencentWSAAuth{}, errors.New("both TENCENT_WSA_SECRET_ID and TENCENT_WSA_SECRET_KEY must be configured")
+		}
+		return tencentWSAAuth{mode: "tc3", secretID: sid, secretKey: skey}, nil
+	}
+	if hasAnyEnv("TENCENT_WSA_API_KEY", "TENCENT_WSA_API_KEY_FILE") {
+		key, err := resolveWebToolSecret("TENCENT_WSA_API_KEY", "TENCENT_WSA_API_KEY_FILE")
+		if err != nil {
+			return tencentWSAAuth{}, err
+		}
+		if key != "" {
+			return tencentWSAAuth{mode: "bearer", apiKey: key}, nil
+		}
+	}
+	return tencentWSAAuth{}, nil
 }
 
 func deepSeekToolsAPIKey() (string, error) {
@@ -148,6 +199,13 @@ func tencentWSAEndpoint() string {
 	return defaultTencentWSAEndpoint
 }
 
+func tencentWSATC3Endpoint() string {
+	if raw := strings.TrimSpace(os.Getenv("TENCENT_WSA_TC3_ENDPOINT")); raw != "" {
+		return raw
+	}
+	return defaultTencentWSATC3Endpoint
+}
+
 func deepSeekToolsBaseURL() string {
 	if raw := strings.TrimSpace(os.Getenv("DEEPSEEK_TOOLS_BASE_URL")); raw != "" {
 		return strings.TrimRight(raw, "/")
@@ -156,9 +214,9 @@ func deepSeekToolsBaseURL() string {
 }
 
 // WebToolsSearchConfigured reports whether at least one search upstream
-// (Tencent WSA or DeepSeek) has a valid configured credential.
+// (Tencent WSA via TC3 AKSK or Service API Key, or DeepSeek) has a valid configured credential.
 func WebToolsSearchConfigured() bool {
-	if key, err := tencentWSAAPIKey(); err == nil && key != "" {
+	if wsaAuth, err := resolveTencentWSAAuth(); err == nil && wsaAuth.configured() {
 		return true
 	}
 	if key, err := deepSeekToolsAPIKey(); err == nil && key != "" {
@@ -298,31 +356,31 @@ func ExecuteWebToolSearch(ctx context.Context, req WebToolSearchRequest) (WebToo
 }
 
 // ExecuteWebToolSearchNormalized executes web search on an already-normalized request:
-// Tencent Cloud Yuanbao Search (SearchPro) primary -> DeepSeek /v1/tools/search fallback.
+// Tencent Cloud Yuanbao Search (SearchPro via TC3 AKSK or Service API Key) primary -> DeepSeek /v1/tools/search fallback.
 func ExecuteWebToolSearchNormalized(ctx context.Context, req WebToolSearchRequest) (WebToolSearchResponse, error) {
-	wsaKey, wsaKeyErr := tencentWSAAPIKey()
-	if wsaKeyErr != nil {
-		common.SysError("web tools: invalid TENCENT_WSA_API_KEY configuration: " + wsaKeyErr.Error())
-		wsaKey = ""
+	wsaAuth, wsaAuthErr := resolveTencentWSAAuth()
+	if wsaAuthErr != nil {
+		common.SysError("web tools: invalid Tencent WSA configuration: " + wsaAuthErr.Error())
+		wsaAuth = tencentWSAAuth{}
 	}
 	dsKey, dsKeyErr := deepSeekToolsAPIKey()
 	if dsKeyErr != nil {
 		common.SysError("web tools: invalid DEEPSEEK_TOOLS_API_KEY configuration: " + dsKeyErr.Error())
 		dsKey = ""
 	}
-	if wsaKey == "" && dsKey == "" {
+	if !wsaAuth.configured() && dsKey == "" {
 		return WebToolSearchResponse{}, ErrWebToolNotConfigured
 	}
 
 	var lastErr error
-	if wsaKey != "" {
+	if wsaAuth.configured() {
 		primaryCtx := ctx
 		var cancel context.CancelFunc
 		if dsKey != "" {
 			// Reserve headroom for DeepSeek fallback inside the caller's deadline.
 			primaryCtx, cancel = context.WithTimeout(ctx, webToolPrimaryFallbackBudget)
 		}
-		items, callErr := callTencentWSASearch(primaryCtx, tencentWSAEndpoint(), wsaKey, req)
+		items, callErr := callTencentWSASearch(primaryCtx, wsaAuth, req)
 		if cancel != nil {
 			cancel()
 		}
@@ -334,7 +392,7 @@ func ExecuteWebToolSearchNormalized(ctx context.Context, req WebToolSearchReques
 		}
 		if callErr != nil {
 			lastErr = callErr
-			common.SysLog(fmt.Sprintf("web tools: tencent_wsa search failed, fallback=%v: %s", dsKey != "", callErr.Error()))
+			common.SysLog(fmt.Sprintf("web tools: tencent_wsa (%s) search failed, fallback=%v: %s", wsaAuth.mode, dsKey != "", callErr.Error()))
 		} else if dsKey == "" {
 			return WebToolSearchResponse{
 				Results:  []WebToolSearchItem{},
@@ -409,7 +467,7 @@ func tencentWSACount(requested int) int {
 	return 20
 }
 
-func callTencentWSASearch(ctx context.Context, endpoint, apiKey string, req WebToolSearchRequest) ([]WebToolSearchItem, error) {
+func callTencentWSASearch(ctx context.Context, auth tencentWSAAuth, req WebToolSearchRequest) ([]WebToolSearchItem, error) {
 	mode := 2
 	if req.Mode != nil {
 		mode = *req.Mode
@@ -426,7 +484,14 @@ func callTencentWSASearch(ctx context.Context, endpoint, apiKey string, req WebT
 		payload["Freshness"] = req.Freshness
 	}
 
-	status, raw, err := postWebToolJSON(ctx, endpoint, apiKey, payload)
+	var status int
+	var raw []byte
+	var err error
+	if auth.mode == "tc3" {
+		status, raw, err = postTencentWSATC3JSON(ctx, tencentWSATC3Endpoint(), auth.secretID, auth.secretKey, payload)
+	} else {
+		status, raw, err = postWebToolJSON(ctx, tencentWSAEndpoint(), auth.apiKey, payload)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +699,7 @@ func callDeepSeekToolFetch(ctx context.Context, baseURL, apiKey, targetURL strin
 	return strings.TrimSpace(decoded.Title), content, nil
 }
 
-func postWebToolJSON(ctx context.Context, endpoint, apiKey string, payload any) (int, []byte, error) {
+func doWebToolJSONPost(ctx context.Context, endpoint string, payload any, prepare func(req *http.Request, encoded []byte) error) (int, []byte, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, err
@@ -643,10 +708,11 @@ func postWebToolJSON(ctx context.Context, endpoint, apiKey string, payload any) 
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	req.Header.Set("Accept", "application/json")
-	if strings.TrimSpace(apiKey) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	if prepare != nil {
+		if err := prepare(req, encoded); err != nil {
+			return 0, nil, err
+		}
 	}
 	resp, err := webToolsHTTPClient.Do(req)
 	if err != nil {
@@ -661,6 +727,41 @@ func postWebToolJSON(ctx context.Context, endpoint, apiKey string, payload any) 
 		return resp.StatusCode, nil, errors.New("upstream response exceeds size limit")
 	}
 	return resp.StatusCode, body, nil
+}
+
+func postTencentWSATC3JSON(ctx context.Context, endpoint, secretID, secretKey string, payload any) (int, []byte, error) {
+	parsed, err := tencenttc3.ValidateOrigin(endpoint)
+	if err != nil {
+		return 0, nil, fmt.Errorf("invalid tencent_wsa tc3 endpoint: %w", err)
+	}
+	canonicalURL := parsed.Scheme + "://" + parsed.Host + "/"
+	return doWebToolJSONPost(ctx, canonicalURL, payload, func(req *http.Request, encoded []byte) error {
+		auth, ts := tencenttc3.Sign(
+			strings.TrimSpace(secretID),
+			strings.TrimSpace(secretKey),
+			tencentWSATC3Service,
+			tencentWSATC3Action,
+			req.Host,
+			encoded,
+			time.Now(),
+		)
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Content-Type", tencenttc3.ContentTypeJSON)
+		req.Header.Set("X-TC-Action", tencentWSATC3Action)
+		req.Header.Set("X-TC-Version", tencentWSATC3Version)
+		req.Header.Set("X-TC-Timestamp", ts)
+		return nil
+	})
+}
+
+func postWebToolJSON(ctx context.Context, endpoint, apiKey string, payload any) (int, []byte, error) {
+	return doWebToolJSONPost(ctx, endpoint, payload, func(req *http.Request, _ []byte) error {
+		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+		if strings.TrimSpace(apiKey) != "" {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+		}
+		return nil
+	})
 }
 
 func truncateWebToolRunes(s string, maxRunes int) string {
