@@ -150,6 +150,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			if errors.As(err, &reference) {
 				return service.ImageReferencePreparationAPIError(err)
 			}
+			if paramErr := types.NewInvalidParameterAPIError(err); paramErr != nil {
+				return paramErr
+			}
 			// Convert failures are caused by client input (bad model, bad N,
 			// missing prompt, kill switch, …) — surface as 4xx so clients
 			// can distinguish "bad request" from "server failed". Defaulting

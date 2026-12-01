@@ -25,6 +25,7 @@ import (
 // or internal failure and is replaced by a neutral message.
 var userActionableErrorCodes = map[types.ErrorCode]struct{}{
 	types.ErrorCodeInvalidRequest:                               {},
+	types.ErrorCodeInvalidParameter:                             {},
 	types.ErrorCodeSensitiveWordsDetected:                       {},
 	types.ErrorCodeViolationFeeGrokCSAM:                         {},
 	types.ErrorCodeModelPriceError:                              {},

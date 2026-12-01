@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/types"
 )
 
 // These public names opt into exact quality/resolution pricing. Existing GPT
@@ -24,8 +25,19 @@ func TencentImageQualities(model string) []string {
 // NormalizeTencentImage fixes the selected tier before pricing and dispatch.
 // It does not choose a provider or alter requests for other public models.
 func (r *ImageRequest) NormalizeTencentImage() (tier string, references int, err error) {
+	return r.NormalizeTencentImageAs(r.Model)
+}
+
+// NormalizeTencentImageAs validates a Tencent-backed image selection while
+// keeping caller-facing error messages scoped to the public model name so
+// internal fallback aliases never leak into 400 responses.
+func (r *ImageRequest) NormalizeTencentImageAs(publicModel string) (tier string, references int, err error) {
 	if TencentImageFamily(r.Model) == "" {
 		return "", 0, nil
+	}
+	displayModel := strings.TrimSpace(publicModel)
+	if displayModel == "" {
+		displayModel = r.Model
 	}
 	r.Quality = strings.ToLower(strings.TrimSpace(r.Quality))
 	if r.Quality == "" {
@@ -36,10 +48,10 @@ func (r *ImageRequest) NormalizeTencentImage() (tier string, references int, err
 		valid = valid || r.Quality == quality
 	}
 	if !valid {
-		return "", 0, errors.New("unsupported Tencent image quality; select an explicit quality tier")
+		return "", 0, types.NewInvalidParameterError("quality", fmt.Sprintf("quality %q is not supported by %s; use one of: %s", r.Quality, displayModel, strings.Join(TencentImageQualities(r.Model), ", ")))
 	}
 	if r.N != nil && (*r.N < 1 || *r.N > 8) {
-		return "", 0, errors.New("Tencent image n must be between 1 and 8")
+		return "", 0, types.NewInvalidParameterError("n", fmt.Sprintf("%s requires n between 1 and 8", displayModel))
 	}
 	r.Size = strings.ToLower(strings.TrimSpace(r.Size))
 	switch r.Size {
@@ -52,28 +64,28 @@ func (r *ImageRequest) NormalizeTencentImage() (tier string, references int, err
 	}
 	tier, err = TencentImageResolution(r.Size)
 	if err != nil {
-		return "", 0, err
+		return "", 0, types.NewInvalidParameterError("size", err.Error())
 	}
 	for _, raw := range []json.RawMessage{r.Image, r.Images, r.ReferenceImages, r.RefAssets} {
 		refs, parseErr := ImageReferenceURLs(raw)
 		if parseErr != nil {
-			return "", 0, parseErr
+			return "", 0, types.NewInvalidParameterError("image", parseErr.Error())
 		}
 		references += len(refs)
 	}
 	if references > 16 {
-		return "", 0, errors.New("at most 16 reference images are supported")
+		return "", 0, types.NewInvalidParameterError("image", fmt.Sprintf("%s supports at most 16 reference images (got %d)", displayModel, references))
 	}
 	mask, maskErr := ImageReferenceURLs(r.Mask)
 	if maskErr != nil {
-		return "", 0, maskErr
+		return "", 0, types.NewInvalidParameterError("mask", maskErr.Error())
 	}
 	aliasMask, maskErr := ImageReferenceURLs(r.MaskImageURL)
 	if maskErr != nil {
-		return "", 0, maskErr
+		return "", 0, types.NewInvalidParameterError("mask", maskErr.Error())
 	}
 	if len(mask)+len(aliasMask) > 1 || (len(mask)+len(aliasMask) > 0 && references == 0) {
-		return "", 0, errors.New("use one mask with reference images")
+		return "", 0, types.NewInvalidParameterError("mask", "mask requires at least 1 reference image and accepts at most 1 mask image")
 	}
 	// A mask is another supplied input image, priced explicitly as an input.
 	references += len(mask) + len(aliasMask)

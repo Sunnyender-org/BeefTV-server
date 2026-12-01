@@ -348,7 +348,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 
 		if imageRequest.N == nil || *imageRequest.N == 0 {
 			if imageRequest.Model == constant.MidjourneyV82Model && imageRequest.N != nil {
-				return nil, types.NewOpenAIError(errors.New("Midjourney n must be 4 or omitted"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				return nil, types.NewInvalidParameterAPIError(types.NewInvalidParameterError("n", "Midjourney generates four images per request; omit n or set n=4"))
 			}
 			imageRequest.N = common.GetPointer(dto.DefaultImageCount(imageRequest.Model))
 		}
@@ -356,7 +356,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 
 	imageRequest.Quality = dto.DefaultImageQuality(imageRequest.Model, imageRequest.Quality)
 	if imageRequest.Model == constant.MidjourneyV82Model && *imageRequest.N != 4 {
-		return nil, types.NewOpenAIError(errors.New("Midjourney generates four images per request; n must be 4 or omitted"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		return nil, types.NewInvalidParameterAPIError(types.NewInvalidParameterError("n", "Midjourney generates four images per request; omit n or set n=4"))
 	}
 	return imageRequest, nil
 }

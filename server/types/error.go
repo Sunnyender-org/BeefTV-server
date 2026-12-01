@@ -18,6 +18,42 @@ type OpenAIError struct {
 	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
+// InvalidParameterError carries a caller-fixable parameter validation failure
+// together with the exact request field name so HTTP handlers can return a
+// structured 400 invalid_request_error / invalid_parameter response instead of
+// a generic pricing or conversion error.
+type InvalidParameterError struct {
+	Param   string
+	Message string
+}
+
+func (e *InvalidParameterError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+func NewInvalidParameterError(param, message string) error {
+	return &InvalidParameterError{
+		Param:   strings.TrimSpace(param),
+		Message: strings.TrimSpace(message),
+	}
+}
+
+func NewInvalidParameterAPIError(err error) *NewAPIError {
+	var paramErr *InvalidParameterError
+	if !errors.As(err, &paramErr) || paramErr == nil {
+		return nil
+	}
+	return WithOpenAIError(OpenAIError{
+		Message: paramErr.Message,
+		Type:    "invalid_request_error",
+		Param:   paramErr.Param,
+		Code:    string(ErrorCodeInvalidParameter),
+	}, http.StatusBadRequest, ErrOptionWithSkipRetry(), ErrOptionWithUserFacingMessage())
+}
+
 type ClaudeError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -39,6 +75,7 @@ type ErrorCode string
 
 const (
 	ErrorCodeInvalidRequest         ErrorCode = "invalid_request"
+	ErrorCodeInvalidParameter       ErrorCode = "invalid_parameter"
 	ErrorCodeSensitiveWordsDetected ErrorCode = "sensitive_words_detected"
 	ErrorCodeViolationFeeGrokCSAM   ErrorCode = "violation_fee.grok.csam"
 

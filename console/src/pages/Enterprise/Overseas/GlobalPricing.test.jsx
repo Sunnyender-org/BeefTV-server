@@ -11,6 +11,7 @@ import {
   videoPriceItems,
   videoPricingResolutions,
 } from './GlobalPricing.jsx';
+import { buildModelParameterSpecs } from './model-parameters.mjs';
 
 const PREVIEW_IMAGE_PRICES = [
   {
@@ -796,5 +797,196 @@ describe('GlobalPricing', () => {
     const textPrices = [...textTable.querySelectorAll('.workspace-pricing-money')];
     expect(textPrices[0].getAttribute('title')).toBeNull();
     expect(textPrices[1].getAttribute('title')).toBe('精确单价：¥2.3456（实际按精确小数结算）');
+  });
+
+  test('renders model parameter inspector derived from live capabilities and omits layer_decomposition_options on 5.0 Pro', () => {
+    const capabilities = {
+      'dola-seedream-5-5-261028': {
+        image_capabilities: {
+          size: { parameter: 'size', values: ['1K', '1.5K', '2K'], default: '2K', allowCustom: true },
+          references: { maxImages: 10, maskSupported: false },
+          transparentBackground: { supported: true, default: false },
+          outputFormat: { supported: true, values: ['png', 'jpeg'], default: 'png' },
+          directDelivery: { supported: true },
+          maxOutputs: 1,
+          controls: {
+            layer_decomposition: { type: 'boolean', default: false },
+            'layer_decomposition_options.max_images': {
+              type: 'integer',
+              min: 2,
+              max: 100,
+              step: 1,
+              default: 30,
+              visible_when: { layer_decomposition: true },
+            },
+            'layer_decomposition_options.text_recognition': {
+              type: 'boolean',
+              default: true,
+              visible_when: { layer_decomposition: true },
+            },
+            'optimize_prompt_options.mode': { type: 'string', enum: ['standard'], default: 'standard' },
+            watermark: { type: 'boolean', default: false },
+          },
+        },
+      },
+      'dola-seedream-5-0-pro-260628': {
+        image_capabilities: {
+          size: { parameter: 'size', values: ['1K', '1.5K', '2K'], default: '2K', allowCustom: true },
+          references: { maxImages: 10, maskSupported: false },
+          transparentBackground: { supported: true, default: false },
+          outputFormat: { supported: true, values: ['png', 'jpeg'], default: 'png' },
+          directDelivery: { supported: true },
+          maxOutputs: 1,
+          controls: {
+            layer_decomposition: { type: 'boolean', default: false },
+            'optimize_prompt_options.mode': { type: 'string', enum: ['standard', 'fast'], default: 'standard' },
+            watermark: { type: 'boolean', default: false },
+          },
+        },
+      },
+      'seedance-2.0': {
+        video_capabilities: {
+          operations: ['text_to_video', 'image_to_video', 'reference_to_video'],
+          defaultOperation: 'text_to_video',
+          resolutions: ['480p', '720p', '1080p'],
+          defaultResolution: '720p',
+          ratios: ['16:9', '9:16', 'adaptive'],
+          defaultRatio: '16:9',
+          duration: { values: [-1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], default: 5 },
+          references: { maxImages: 9, maxVideos: 3, maxVideoDurationSeconds: 15 },
+          generateAudio: { supported: true, default: true },
+        },
+      },
+      'speech-demo-tts': {
+        media_capabilities: {
+          audio: {
+            operations: ['synthesize'],
+            prompt_max_chars: 10000,
+            output_formats: ['mp3'],
+            controls: {
+              voice: { type: 'string', required: true },
+              speed: { type: 'number', min: 0.5, max: 2, default: 1 },
+            },
+          },
+        },
+      },
+      'video-watermark-erase': {
+        media_capabilities: {
+          video: {
+            operations: ['watermark_erase'],
+            controls: { watermark_model: { type: 'string', enum: ['advanced', 'basic'], default: 'advanced' } },
+          },
+        },
+      },
+    };
+
+    const specs55 = buildModelParameterSpecs('dola-seedream-5-5-261028', capabilities['dola-seedream-5-5-261028']);
+    expect(specs55.examples).toHaveLength(2);
+    expect(specs55.examples[1].payload.layer_decomposition).toBe(true);
+    expect(specs55.examples[1].payload.layer_decomposition_options).toEqual({
+      max_images: 10,
+      text_recognition: true,
+    });
+
+    const specsPro = buildModelParameterSpecs('dola-seedream-5-0-pro-260628', capabilities['dola-seedream-5-0-pro-260628']);
+    expect(specsPro.examples).toHaveLength(2);
+    expect(specsPro.examples[1].payload.layer_decomposition).toBe(true);
+    expect(specsPro.examples[1].payload.layer_decomposition_options).toBeUndefined();
+    const proLayerRow = specsPro.rows.find((r) => r.field === 'layer_decomposition');
+    expect(proLayerRow?.note).toContain('不支持传 layer_decomposition_options');
+
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          capabilities={capabilities}
+          rows={[
+            ...PREVIEW_IMAGE_PRICES.filter((r) =>
+              ['dola-seedream-5-5-261028', 'dola-seedream-5-0-pro-260628', 'gpt-image-2.5'].includes(r.model_name),
+            ),
+            {
+              model_name: 'seedance-2.0',
+              display_kind: 'video',
+              mode: 'video_tokens',
+              video_token_rates: [{ resolution: '720p', output_cny: 46 }],
+            },
+            {
+              model_name: 'speech-demo-tts',
+              display_kind: 'audio',
+              mode: 'per_request',
+              per_request_cny: 0.2,
+            },
+            {
+              model_name: 'video-watermark-erase',
+              display_kind: 'video',
+              mode: 'per_request',
+              per_second_cny: { '720p': 0.025 },
+            },
+          ]}
+        />,
+      ),
+    );
+
+    const imgTable = dom.window.document.querySelector('[aria-label="图像模型价格"]');
+    const imgSummaries = [...imgTable.querySelectorAll('details.workspace-model-params-details > summary')].map(
+      (node) => node.getAttribute('aria-label'),
+    );
+    expect(imgSummaries).toEqual([
+      'dola-seedream-5-5-261028 接口参数',
+      'dola-seedream-5-0-pro-260628 接口参数',
+    ]);
+    expect(imgTable.textContent).toContain('仅当 layer_decomposition = true 时生效');
+    expect(imgTable.textContent).toContain('不支持传 layer_decomposition_options');
+    expect(imgTable.textContent).toContain('复制拆层 JSON（含 options）');
+    expect(imgTable.textContent).toContain('复制拆层 JSON');
+
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(videoTable.querySelector('details.workspace-model-params-details > summary')?.getAttribute('aria-label')).toBe(
+      'seedance-2.0 接口参数',
+    );
+    expect(videoTable.textContent).toContain('options.resolution');
+    expect(videoTable.textContent).toContain('options.ratio');
+    expect(videoTable.textContent).toContain('options.duration');
+    expect(videoTable.textContent).toContain('options.generate_audio');
+    expect(videoTable.textContent).toContain('4–15 秒 · -1（自动） · 默认 5 秒');
+
+    const upscaleSpecs = buildModelParameterSpecs('topaz-standard-v2', {
+      media_capabilities: {
+        upscale: {
+          operations: ['upscale'],
+          reference_kinds: ['image'],
+          output_formats: ['png', 'jpeg'],
+          controls: { upscale_factor: { type: 'number', min: 1, max: 4, default: 2 } },
+        },
+      },
+    });
+    expect(upscaleSpecs.examples[0].payload.input.references).toEqual([
+      { kind: 'image', role: 'source', url: 'https://example.com/input.png' },
+    ]);
+
+    const audioRefSpecs = buildModelParameterSpecs('seed-audio-1.0', {
+      media_capabilities: {
+        audio: {
+          operations: ['synthesize'],
+          reference_kinds: ['audio'],
+          controls: { voice: { type: 'string', required: true } },
+        },
+      },
+    });
+    expect(audioRefSpecs.examples[0].payload.input.references).toEqual([
+      { kind: 'audio', role: 'reference', url: 'https://example.com/input.mp3' },
+    ]);
+
+    const audioTable = dom.window.document.querySelector('[aria-label="音频模型价格"]');
+    expect(audioTable.querySelector('details.workspace-model-params-details > summary')?.getAttribute('aria-label')).toBe(
+      'speech-demo-tts 接口参数',
+    );
+    expect(audioTable.textContent).toContain('options.voice');
+
+    // Media processing keeps Chinese feature names only and never exposes internal model IDs or API drawers.
+    const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
+    expect(mediaTable.querySelector('details.workspace-model-params-details')).toBeNull();
+    expect(mediaTable.innerHTML).not.toContain('video-watermark-erase');
   });
 });

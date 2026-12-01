@@ -13,6 +13,10 @@ import '../../GlobalConsole/global-console.css';
 import './enterprise-video-pricing.css';
 import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
 import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
+import {
+  buildModelParameterSpecs,
+  hasModelParameters,
+} from './model-parameters.mjs';
 
 export const GLOBAL_PRICING_COPY = {
   title: '模型与价格',
@@ -610,7 +614,85 @@ export function videoPriceItems(row) {
   return items;
 }
 
-function VideoTable({ rows }) {
+function ModelParametersDetails({ modelId, capability }) {
+  const specs = useMemo(
+    () => buildModelParameterSpecs(modelId, capability),
+    [modelId, capability],
+  );
+  const [copiedId, setCopiedId] = useState(null);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  if (specs.rows.length === 0) return null;
+
+  const handleCopyExample = async (example) => {
+    const text = JSON.stringify(example.payload, null, 2);
+    const ok = await copyModelIdText(text);
+    if (!ok) return;
+    setCopiedId(example.id);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  return (
+    <details className='workspace-pricing-details workspace-model-params-details'>
+      <summary aria-label={`${modelId} 接口参数`}>接口参数</summary>
+      <div>
+        <table className='workspace-model-params-table'>
+          <colgroup>
+            <col className='workspace-model-params-col-field' />
+            <col className='workspace-model-params-col-values' />
+            <col className='workspace-model-params-col-note' />
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope='col'>参数字段</th>
+              <th scope='col'>可选值与默认</th>
+              <th scope='col'>说明与生效条件</th>
+            </tr>
+          </thead>
+          <tbody>
+            {specs.rows.map((item) => (
+              <tr key={item.field}>
+                <th scope='row'><code>{item.field}</code></th>
+                <td>{item.values}</td>
+                <td>{item.note}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className='workspace-model-params-footer'>
+          <span className='workspace-model-params-source'>
+            入口 <code>{specs.endpoint}</code> · 与 <code>GET /v1/models</code> 实时同步
+          </span>
+          {specs.examples.length > 0 && (
+            <div className='workspace-model-params-actions'>
+              {specs.examples.map((example) => {
+                const isCopied = copiedId === example.id;
+                return (
+                  <button
+                    key={example.id}
+                    type='button'
+                    className={`workspace-model-params-copy-btn${isCopied ? ' is-copied' : ''}`}
+                    onClick={() => handleCopyExample(example)}
+                  >
+                    {isCopied ? <Check size={12} strokeWidth={2} aria-hidden='true' /> : <Copy size={12} strokeWidth={1.75} aria-hidden='true' />}
+                    <span>{isCopied ? '已复制 JSON' : example.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </details>
+  );
+}
+
+function VideoTable({ rows, capabilities }) {
   const hasTokenVideoRef = rows.some(row =>
     (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
   );
@@ -618,11 +700,13 @@ function VideoTable({ rows }) {
     <PriceTable label='视频模型价格' columns={['模型', '分辨率', '计费项目', '单价', '单位']} specs>
       {rows.map(row => {
         const items = videoPriceItems(row);
+        const cap = capabilities?.[row.model_name];
+        const hasParams = hasModelParameters(row.model_name, cap);
         return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
           {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /></th>}
           <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td>
           {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
-        </tr>)}</tbody>;
+        </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={row.model_name} capability={cap} /></td></tr>}</tbody>;
       })}
     </PriceTable>
     {hasTokenVideoRef && <p className='workspace-pricing-section-note'>{VIDEO_TOKEN_REFERENCE_NOTE}</p>}
@@ -771,20 +855,27 @@ function itemPrices(row, kind) {
     value: row.per_request_cny, unit: unitLabel(row.unit, fallbackUnit) }];
 }
 
-function ItemTable({ rows, kind }) {
+function ItemTable({ rows, kind, capabilities }) {
   const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
   const columns = ['模型', ...(hasSpecs ? ['规格'] : []), '计费项目', '单价', '单位'];
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
       const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && Boolean(defaultImageTier(row.image_price_table));
+      const cap = capabilities?.[row.model_name];
+      const hasParams = hasModelParameters(row.model_name, cap);
       return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} />
         </th>}
         {hasSpecs && <td>{item.spec || [row.resolution, row.quality].filter(Boolean).join(' / ') || '—'}{item.autoQuality && <small className='workspace-image-auto-note'>按 {item.autoQuality} 计费</small>}{item.defaultNote && <small className='workspace-image-auto-note'>{item.defaultNote}</small>}</td>}
         <td>{item.project}</td><td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
         {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} /></td>}
-      </tr>)}{hasTiers && <tr><td colSpan={columns.length + 1}><ImageBillingDetails row={row} /></td></tr>}</tbody>;
+      </tr>)}{(hasTiers || hasParams) && <tr className='workspace-pricing-details-row'><td colSpan={columns.length + 1}>
+        <div className='workspace-pricing-details-stack'>
+          {hasTiers && <ImageBillingDetails row={row} />}
+          {hasParams && <ModelParametersDetails modelId={row.model_name} capability={cap} />}
+        </div>
+      </td></tr>}</tbody>;
     })}
   </PriceTable>;
 }
@@ -806,7 +897,7 @@ function TextTable({ groups }) {
   </>;
 }
 
-export function GlobalPricingView({ loading, error, rows = [], onRetry }) {
+export function GlobalPricingView({ loading, error, rows = [], capabilities = {}, onRetry }) {
   const sections = useMemo(() => splitPricingRows(rows), [rows]);
   const kinds = ['video', 'image', 'audio', 'text', 'mediaProcessing', 'webTools'];
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
@@ -828,13 +919,13 @@ export function GlobalPricingView({ loading, error, rows = [], onRetry }) {
                 {hasDemoPrices && <p className='workspace-pricing-preview-note'>虚拟演示价格</p>}
                 {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
                   <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
-                  {kind === 'video' ? <VideoTable rows={sections.video} /> : kind === 'mediaProcessing' ? (
+                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} /> : kind === 'mediaProcessing' ? (
                     <MediaProcessingTable entries={sections.mediaProcessing} />
                   ) : kind === 'webTools' ? (
                     <WebToolsTable entries={sections.webTools} />
                   ) : kind === 'text' ? (
                     <TextTable groups={sections.text} />
-                  ) : <ItemTable rows={sections[kind]} kind={kind} />}
+                  ) : <ItemTable rows={sections[kind]} kind={kind} capabilities={capabilities} />}
                 </section>)}
               </div>}
             </section>
@@ -849,6 +940,7 @@ const GlobalPricing = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [rows, setRows] = useState([]);
+  const [capabilities, setCapabilities] = useState({});
 
   const load = () => {
     setLoading(true);
@@ -858,10 +950,13 @@ const GlobalPricing = () => {
         const models = response?.data?.models;
         if (!Array.isArray(models)) throw new Error('bad payload');
         setRows(models);
+        const caps = response?.data?.capabilities;
+        setCapabilities(caps && typeof caps === 'object' ? caps : {});
       })
       .catch(() => {
         setError(true);
         setRows([]);
+        setCapabilities({});
       })
       .finally(() => setLoading(false));
   };
@@ -877,6 +972,7 @@ const GlobalPricing = () => {
       loading={loading}
       error={error}
       rows={rows}
+      capabilities={capabilities}
       onRetry={load}
     />
   );

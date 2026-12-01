@@ -26,7 +26,7 @@ func validatePricedImageRequest(info *relaycommon.RelayInfo, request dto.ImageRe
 	}
 	copy := request
 	copy.Model = pricedModel
-	_, refs, err := copy.NormalizeTencentImage()
+	_, refs, err := copy.NormalizeTencentImageAs(p.Model)
 	if err != nil {
 		return err
 	}

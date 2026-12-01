@@ -55,7 +55,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			selection.Size = ""
 		}
 	}
-	tier, inputs, err := selection.NormalizeTencentImage()
+	tier, inputs, err := selection.NormalizeTencentImageAs(info.OriginModelName)
 	if err != nil {
 		return types.PriceData{}, err
 	}

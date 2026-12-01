@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -81,13 +82,46 @@ func enterpriseAvailablePricing(c *gin.Context) []model.Pricing {
 	return catalog
 }
 
+type enterpriseCatalogCapability struct {
+	ImageCapabilities *dto.ImageCapabilityConfig         `json:"image_capabilities,omitempty"`
+	VideoCapabilities map[string]any                     `json:"video_capabilities,omitempty"`
+	MediaCapabilities map[string]dto.MediaTaskCapability `json:"media_capabilities,omitempty"`
+}
+
+func enterpriseCatalogCapabilities(models []dto.OpenAIModels) map[string]enterpriseCatalogCapability {
+	out := make(map[string]enterpriseCatalogCapability, len(models))
+	for _, entry := range models {
+		var capEntry enterpriseCatalogCapability
+		if entry.ImageCapabilities != nil {
+			// Shallow copy without bulky ratio presets so the pricing catalog stays light
+			// and never mutates the cached ImageCapabilityConfig pointer in gin.Context.
+			imgCopy := *entry.ImageCapabilities
+			imgCopy.Size.Presets = nil
+			capEntry.ImageCapabilities = &imgCopy
+		}
+		if len(entry.VideoCapabilities) > 0 {
+			capEntry.VideoCapabilities = entry.VideoCapabilities
+		}
+		if len(entry.MediaCapabilities) > 0 {
+			capEntry.MediaCapabilities = entry.MediaCapabilities
+		}
+		if capEntry.ImageCapabilities != nil || len(capEntry.VideoCapabilities) > 0 || len(capEntry.MediaCapabilities) > 0 {
+			out[entry.Id] = capEntry
+		}
+	}
+	return out
+}
+
 func GetEnterpriseCatalog(c *gin.Context) {
 	if middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	rows := enterprisePriceRows(enterpriseAvailablePricing(c))
-	body := gin.H{"models": rows, "currency": "CNY"}
+	snapshot := getEnterpriseCatalogSnapshot(c)
+	body := gin.H{"models": snapshot.PriceRows, "currency": "CNY"}
+	if capabilities := enterpriseCatalogCapabilities(snapshot.Models); len(capabilities) > 0 {
+		body["capabilities"] = capabilities
+	}
 	etag := computeWeakCatalogETag(enterprisePriceETagPrefix, body)
 	c.Header("Cache-Control", "private, no-cache")
 	appendVaryHeaders(c, "Accept-Encoding")

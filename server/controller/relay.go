@@ -221,7 +221,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			priceData, err = helper.ModelPriceHelper(c, relayInfo, tokens, meta)
 		}
 		if err != nil {
-			newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
+			if paramErr := types.NewInvalidParameterAPIError(err); paramErr != nil {
+				newAPIError = paramErr
+			} else {
+				newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
+			}
 			return
 		}
 

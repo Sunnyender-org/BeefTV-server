@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/types"
 )
 
 type SequentialImageGenerationOptions struct {
@@ -35,12 +36,25 @@ type SeedreamSelection struct {
 	Tier       string
 }
 
+func seedreamAllowedSizeText(family string) string {
+	switch family {
+	case "5.5", "pro", "flash":
+		return "1K, 1.5K, or 2K"
+	case "lite":
+		return "2K, 3K, or 4K"
+	case "4.0":
+		return "1K, 2K, or 4K"
+	default:
+		return "2K or 4K"
+	}
+}
+
 // NormalizeSeedream validates before reservation and again before dispatch.
 // Ark uses one JSON generations endpoint for text, references and editing.
 func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 	s.Family = SeedreamFamily(r.Model)
 	if s.Family == "" {
-		return s, errors.New("unsupported BytePlus Seedream model")
+		return s, errors.New("unsupported Seedream model")
 	}
 	for _, raw := range [][]byte{r.Image, r.Images, r.ReferenceImages, r.RefAssets} {
 		if len(raw) == 0 {
@@ -48,7 +62,7 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 		}
 		refs, e := ImageReferenceURLs(raw)
 		if e != nil {
-			return s, e
+			return s, types.NewInvalidParameterError("image", e.Error())
 		}
 		s.Images = append(s.Images, refs...)
 	}
@@ -59,96 +73,115 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 		maxRefs = 10
 	}
 	if len(s.Images) > maxRefs {
-		return s, fmt.Errorf("this Seedream model supports at most %d reference images", maxRefs)
+		return s, types.NewInvalidParameterError("image", fmt.Sprintf("%s supports at most %d reference images (got %d)", r.Model, maxRefs, len(s.Images)))
 	}
 	if len(r.Mask) > 0 || len(r.MaskImageURL) > 0 {
-		return s, errors.New("Seedream uses prompt coordinates or marked reference images for editing; mask is not supported")
+		return s, types.NewInvalidParameterError("mask", fmt.Sprintf("%s does not support mask; use prompt instructions or marked reference images instead", r.Model))
 	}
-	if s.Layers && (!modern || len(s.Images) != 1) {
-		return s, errors.New("layer decomposition requires Seedream 5.5, Pro, or Flash and exactly one image")
+	if s.Layers {
+		if !modern {
+			return s, types.NewInvalidParameterError("layer_decomposition", fmt.Sprintf("%s does not support layer_decomposition; use dola-seedream-5-5-261028, dola-seedream-5-0-pro-260628, or dola-seedream-5-0-flash-260915 (see GET /v1/models image_capabilities.controls)", r.Model))
+		}
+		if len(s.Images) != 1 {
+			return s, types.NewInvalidParameterError("image", fmt.Sprintf("layer_decomposition on %s requires exactly 1 input image (got %d); pass a single image URL in image", r.Model, len(s.Images)))
+		}
 	}
 	if r.LayerDecompositionOptions != nil {
-		if !s.Layers || s.Family != "5.5" {
-			return s, errors.New("layer_decomposition_options requires Seedream 5.5 with layer_decomposition=true")
+		if s.Family != "5.5" {
+			if modern {
+				return s, types.NewInvalidParameterError("layer_decomposition_options", fmt.Sprintf("%s supports layer_decomposition=true without layer_decomposition_options (default up to 17 layers); remove layer_decomposition_options or switch to dola-seedream-5-5-261028", r.Model))
+			}
+			return s, types.NewInvalidParameterError("layer_decomposition_options", fmt.Sprintf("%s does not support layer_decomposition_options; only dola-seedream-5-5-261028 supports layer_decomposition_options with layer_decomposition=true", r.Model))
+		}
+		if !s.Layers {
+			return s, types.NewInvalidParameterError("layer_decomposition_options", "layer_decomposition_options requires layer_decomposition=true; set layer_decomposition=true or remove layer_decomposition_options")
 		}
 		if r.LayerDecompositionOptions.MaxImages != nil {
 			n := *r.LayerDecompositionOptions.MaxImages
 			if n < 2 || n > 100 {
-				return s, errors.New("layer_decomposition_options.max_images must be between 2 and 100")
+				return s, types.NewInvalidParameterError("layer_decomposition_options.max_images", "layer_decomposition_options.max_images must be between 2 and 100 (default 30)")
 			}
 		}
 	}
 	if r.SafetyIdentifier != nil {
 		if !modern {
-			return s, errors.New("safety_identifier is not supported by this Seedream model")
+			return s, types.NewInvalidParameterError("safety_identifier", fmt.Sprintf("safety_identifier is not supported by %s; omit safety_identifier", r.Model))
 		}
 		id := *r.SafetyIdentifier
 		if len(id) < 1 || len(id) > 64 {
-			return s, errors.New("safety_identifier must be a 1-64 character ASCII string")
+			return s, types.NewInvalidParameterError("safety_identifier", "safety_identifier must be a 1-64 character ASCII string")
 		}
 		for i := 0; i < len(id); i++ {
 			if id[i] < 0x20 || id[i] > 0x7e {
-				return s, errors.New("safety_identifier must be a 1-64 character ASCII string")
+				return s, types.NewInvalidParameterError("safety_identifier", "safety_identifier must be a 1-64 character ASCII string")
 			}
 		}
 	}
 	if strings.TrimSpace(r.Prompt) == "" && !s.Layers {
-		return s, errors.New("prompt is required")
+		return s, types.NewInvalidParameterError("prompt", "prompt is required unless layer_decomposition=true")
 	}
 	if r.Quality != "" && r.Quality != "standard" {
-		return s, errors.New("Seedream does not accept quality; use size and optimize_prompt_options")
+		return s, types.NewInvalidParameterError("quality", fmt.Sprintf("%s does not accept quality=%q; omit quality and use size or optimize_prompt_options", r.Model, r.Quality))
 	}
 	if r.ResponseFormat != "" && r.ResponseFormat != "url" && r.ResponseFormat != "b64_json" {
-		return s, errors.New("response_format must be url or b64_json")
+		return s, types.NewInvalidParameterError("response_format", "response_format must be url or b64_json")
 	}
 	if r.OptimizePromptOptions != nil {
 		mode := r.OptimizePromptOptions.Mode
 		if mode != "standard" && mode != "fast" {
-			return s, errors.New("prompt optimization mode must be standard or fast")
+			return s, types.NewInvalidParameterError("optimize_prompt_options.mode", "optimize_prompt_options.mode must be standard or fast")
 		}
 		if mode == "fast" && s.Family != "pro" && s.Family != "4.0" {
-			return s, errors.New("fast prompt optimization is not supported by this model")
+			return s, types.NewInvalidParameterError("optimize_prompt_options.mode", fmt.Sprintf("optimize_prompt_options.mode=\"fast\" is not supported by %s; use \"standard\" (see GET /v1/models image_capabilities.controls)", r.Model))
 		}
 	}
 	output := ""
 	if len(r.OutputFormat) > 0 && common.Unmarshal(r.OutputFormat, &output) != nil {
-		return s, errors.New("output_format must be a string")
+		return s, types.NewInvalidParameterError("output_format", "output_format must be a string (\"png\" or \"jpeg\")")
 	}
 	if output != "" && output != "png" && output != "jpeg" {
-		return s, errors.New("output_format must be png or jpeg")
+		return s, types.NewInvalidParameterError("output_format", "output_format must be png or jpeg")
 	}
 	if output != "" && !modern && s.Family != "lite" {
-		return s, errors.New("output_format is not supported by this Seedream model")
+		return s, types.NewInvalidParameterError("output_format", fmt.Sprintf("output_format is not supported by %s; omit output_format", r.Model))
 	}
 	background := ""
 	if len(r.Background) > 0 && common.Unmarshal(r.Background, &background) != nil {
-		return s, errors.New("background must be a string")
+		return s, types.NewInvalidParameterError("background", "background must be a string")
 	}
 	if background != "" {
-		if !modern || s.Layers {
-			return s, errors.New("background is not supported for this Seedream operation")
+		if s.Layers {
+			return s, types.NewInvalidParameterError("background", "background is not supported when layer_decomposition=true; remove background")
+		}
+		if !modern {
+			return s, types.NewInvalidParameterError("background", fmt.Sprintf("%s does not support background; remove background", r.Model))
 		}
 		if s.Family == "5.5" {
 			if background != "auto" && background != "transparent" && background != "opaque" {
-				return s, errors.New("background is not supported for this Seedream operation")
+				return s, types.NewInvalidParameterError("background", "background for Seedream 5.5 must be auto, transparent, or opaque")
 			}
 			if background == "transparent" && output == "jpeg" {
-				return s, errors.New("transparent background requires PNG output")
+				return s, types.NewInvalidParameterError("output_format", "transparent background requires PNG output; omit output_format or set output_format=\"png\"")
 			}
 		} else {
 			if background != "transparent" && background != "opaque" {
-				return s, errors.New("background is not supported for this Seedream operation")
+				return s, types.NewInvalidParameterError("background", fmt.Sprintf("background for %s must be transparent or opaque", r.Model))
 			}
 			if background == "transparent" && (len(s.Images) != 1 || output == "jpeg") {
-				return s, errors.New("transparent background requires one alpha-channel source image and PNG output")
+				return s, types.NewInvalidParameterError("background", fmt.Sprintf("transparent background on %s requires 1 alpha-channel input image and PNG output", r.Model))
 			}
 		}
 	}
-	if modern && ((r.Stream != nil && *r.Stream) || r.SequentialImageGeneration != "" || r.SequentialImageGenerationOptions != nil) {
-		return s, errors.New("Seedream 5.5, Pro, and Flash do not support streaming or sequential generation")
+	if modern {
+		if r.Stream != nil && *r.Stream {
+			return s, types.NewInvalidParameterError("stream", fmt.Sprintf("%s does not support stream=true; omit stream", r.Model))
+		}
+		if r.SequentialImageGeneration != "" || r.SequentialImageGenerationOptions != nil {
+			return s, types.NewInvalidParameterError("sequential_image_generation", fmt.Sprintf("%s does not support sequential_image_generation; remove sequential_image_generation and sequential_image_generation_options", r.Model))
+		}
 	}
 	if r.SequentialImageGeneration != "" && r.SequentialImageGeneration != "auto" && r.SequentialImageGeneration != "disabled" {
-		return s, errors.New("sequential_image_generation must be auto or disabled")
+		return s, types.NewInvalidParameterError("sequential_image_generation", "sequential_image_generation must be auto or disabled")
 	}
 	s.MaxOutputs = 1
 	if s.Layers {
@@ -165,17 +198,20 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 		if r.SequentialImageGenerationOptions != nil && r.SequentialImageGenerationOptions.MaxImages != nil {
 			n := *r.SequentialImageGenerationOptions.MaxImages
 			if n < 1 || n > 15 {
-				return s, errors.New("max_images must be between 1 and 15")
+				return s, types.NewInvalidParameterError("sequential_image_generation_options.max_images", "sequential_image_generation_options.max_images must be between 1 and 15")
 			}
 			if n < s.MaxOutputs {
 				s.MaxOutputs = n
 			}
 		}
 	} else if r.SequentialImageGenerationOptions != nil {
-		return s, errors.New("sequential options require sequential_image_generation=auto")
+		return s, types.NewInvalidParameterError("sequential_image_generation_options", "sequential_image_generation_options requires sequential_image_generation=\"auto\"")
 	}
 	if r.N != nil && *r.N != 1 {
-		return s, errors.New("Seedream uses sequential_image_generation_options.max_images instead of n")
+		if modern {
+			return s, types.NewInvalidParameterError("n", fmt.Sprintf("%s only accepts n=1; omit n or set n=1", r.Model))
+		}
+		return s, types.NewInvalidParameterError("n", fmt.Sprintf("%s uses sequential_image_generation=\"auto\" and sequential_image_generation_options.max_images instead of n (omit n or set n=1)", r.Model))
 	}
 	r.Size = strings.ToUpper(strings.TrimSpace(r.Size))
 	if r.Size == "" {
@@ -204,8 +240,11 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 		}
 	} else {
 		parts := strings.Split(strings.ToLower(r.Size), "x")
-		if len(parts) != 2 || s.Layers {
-			return s, errors.New("size is not supported by this Seedream model")
+		if s.Layers {
+			return s, types.NewInvalidParameterError("size", fmt.Sprintf("size %q is not supported during layer_decomposition on %s; omit size (defaults to auto) or use auto, 1K, 1.5K, or 2K (custom WxH is not allowed)", r.Size, r.Model))
+		}
+		if len(parts) != 2 {
+			return s, types.NewInvalidParameterError("size", fmt.Sprintf("size %q is not supported by %s; use %s or custom WxH (see GET /v1/models image_capabilities.size)", r.Size, r.Model, seedreamAllowedSizeText(s.Family)))
 		}
 		w, e1 := strconv.Atoi(parts[0])
 		h, e2 := strconv.Atoi(parts[1])
@@ -217,7 +256,7 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 			maxArea = 4624220
 		}
 		if e1 != nil || e2 != nil || w < 1 || h < 1 || w > 65536 || h > 65536 || int64(w)*int64(h) < minArea || int64(w)*int64(h) > maxArea || float64(w)/float64(h) < 1.0/16 || float64(w)/float64(h) > 16 {
-			return s, errors.New("size exceeds Seedream pixel or aspect-ratio limits")
+			return s, types.NewInvalidParameterError("size", fmt.Sprintf("size %q exceeds %s pixel or aspect-ratio limits (aspect ratio 1:16 to 16:1)", r.Size, r.Model))
 		}
 		lowTierMax := constant.SeedreamLowTierMaxPixels(s.Family)
 		if lowTierMax == 0 {

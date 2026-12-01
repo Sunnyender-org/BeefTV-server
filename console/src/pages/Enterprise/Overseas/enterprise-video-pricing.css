@@ -200,6 +200,98 @@
 .beeftv-workspace .workspace-pricing-details p + p { margin-top: 6px; }
 .beeftv-workspace .workspace-pricing-details a { color: var(--global-accent); }
 .beeftv-workspace .workspace-image-pricing-details { margin-top: 0; }
+.beeftv-workspace .workspace-pricing-details-row > td {
+  padding-block: 10px;
+}
+.beeftv-workspace .workspace-pricing-details-stack {
+  display: grid;
+  gap: 8px;
+}
+.beeftv-workspace .workspace-model-params-details {
+  margin-top: 0;
+}
+.beeftv-workspace .workspace-model-params-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.beeftv-workspace .workspace-model-params-col-field { width: 34%; }
+.beeftv-workspace .workspace-model-params-col-values { width: 27%; }
+.beeftv-workspace .workspace-model-params-col-note { width: 39%; }
+.beeftv-workspace .workspace-model-params-table :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--global-line);
+  font-size: 12px;
+  line-height: 18px;
+  vertical-align: top;
+}
+.beeftv-workspace .workspace-model-params-table > thead > tr > th {
+  padding-block: 7px;
+  color: var(--global-dim);
+  background: var(--workspace-hover);
+  font-weight: 500;
+}
+.beeftv-workspace .workspace-model-params-table > tbody > tr > th {
+  color: var(--global-ink);
+  font-weight: 500;
+}
+.beeftv-workspace .workspace-model-params-table code,
+.beeftv-workspace .workspace-model-params-source code {
+  font-family: var(--workspace-font-code);
+  font-size: 11px;
+  line-height: 16px;
+}
+.beeftv-workspace .workspace-model-params-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.beeftv-workspace .workspace-model-params-source {
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
+.beeftv-workspace .workspace-model-params-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.beeftv-workspace .workspace-model-params-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--global-ink);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+.beeftv-workspace .workspace-model-params-copy-btn:hover {
+  border-color: color-mix(in srgb, var(--global-ink) 28%, transparent);
+  background: var(--workspace-hover);
+}
+.beeftv-workspace .workspace-model-params-copy-btn.is-copied {
+  color: var(--workspace-success);
+  border-color: color-mix(in srgb, var(--workspace-success) 45%, transparent);
+}
+.beeftv-workspace .workspace-model-params-copy-btn:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .beeftv-workspace :is(.workspace-pricing-model-id, .workspace-pricing-copy-btn, .workspace-model-params-copy-btn) {
+    transition: none;
+  }
+}
 .beeftv-workspace .workspace-image-auto-note {
   display: block;
   color: var(--global-soft);

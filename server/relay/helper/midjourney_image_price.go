@@ -16,7 +16,7 @@ import (
 
 func midjourneyPrice(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ImageRequest, book string, group types.GroupRatioInfo, promptTokens int, meta *types.TokenCountMeta) (types.PriceData, error) {
 	if request.N != nil && *request.N != 4 {
-		return types.PriceData{}, errors.New("Midjourney generates four images; n must be 4 or omitted")
+		return types.PriceData{}, types.NewInvalidParameterError("n", "Midjourney generates four images per request; omit n or set n=4")
 	}
 	selection, err := dto.NormalizeMidjourneyV82(request.Prompt, request.Size, request.Quality)
 	if err != nil {

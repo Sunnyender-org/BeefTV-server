@@ -1,9 +1,12 @@
 package dto
 
 import (
-	"github.com/QuantumNous/new-api/common"
-	"github.com/stretchr/testify/require"
+	"errors"
 	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSeedreamAdmissionMatchesModelSpecificLimits(t *testing.T) {
@@ -56,4 +59,59 @@ func TestSeedreamAdmissionMatchesModelSpecificLimits(t *testing.T) {
 	highSel, err := highReq.NormalizeSeedream()
 	require.NoError(t, err)
 	require.Equal(t, "2K", highSel.Tier)
+}
+
+func TestSeedreamActionableInvalidParameterErrors(t *testing.T) {
+	cases := []struct {
+		name         string
+		body         string
+		wantParam    string
+		wantContains []string
+	}{
+		{
+			name:         "pro rejects layer_decomposition_options with fix hint",
+			body:         `{"model":"dola-seedream-5-0-pro-260628","image":"https://a","layer_decomposition":true,"layer_decomposition_options":{"max_images":10}}`,
+			wantParam:    "layer_decomposition_options",
+			wantContains: []string{"dola-seedream-5-0-pro-260628", "supports layer_decomposition=true without layer_decomposition_options", "remove layer_decomposition_options", "dola-seedream-5-5-261028"},
+		},
+		{
+			name:         "lite rejects layer_decomposition with supported models",
+			body:         `{"model":"seedream-5-0-260128","image":"https://a","layer_decomposition":true}`,
+			wantParam:    "layer_decomposition",
+			wantContains: []string{"seedream-5-0-260128 does not support layer_decomposition", "dola-seedream-5-5-261028", "dola-seedream-5-0-pro-260628", "GET /v1/models"},
+		},
+		{
+			name:         "pro layer decomposition rejects missing input image",
+			body:         `{"model":"dola-seedream-5-0-pro-260628","layer_decomposition":true}`,
+			wantParam:    "image",
+			wantContains: []string{"exactly 1 input image", "got 0"},
+		},
+		{
+			name:         "layer decomposition rejects custom WxH size",
+			body:         `{"model":"dola-seedream-5-0-pro-260628","image":"https://a","layer_decomposition":true,"size":"2560x1440"}`,
+			wantParam:    "size",
+			wantContains: []string{"layer_decomposition", "auto, 1K, 1.5K, or 2K", "custom WxH"},
+		},
+		{
+			name:         "5.5 rejects fast prompt optimization",
+			body:         `{"model":"dola-seedream-5-5-261028","prompt":"cat","optimize_prompt_options":{"mode":"fast"}}`,
+			wantParam:    "optimize_prompt_options.mode",
+			wantContains: []string{"dola-seedream-5-5-261028", `"standard"`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var r ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(tc.body), &r))
+			_, err := r.NormalizeSeedream()
+			require.Error(t, err)
+			var paramErr *types.InvalidParameterError
+			require.True(t, errors.As(err, &paramErr), "expected InvalidParameterError, got %T: %v", err, err)
+			require.Equal(t, tc.wantParam, paramErr.Param)
+			for _, sub := range tc.wantContains {
+				require.Contains(t, paramErr.Message, sub)
+			}
+		})
+	}
 }
