@@ -21,6 +21,9 @@ type UserSetting struct {
 	// FeedbackSurveyShownAt records the first time the signed-in user claimed
 	// the feedback survey modal. A positive Unix timestamp means never show it again.
 	FeedbackSurveyShownAt int64 `json:"feedback_survey_shown_at,omitempty"`
+	// RelayMaxConcurrent overrides the default per-user in-flight relay
+	// concurrency limit (admin-only). Zero uses the global default.
+	RelayMaxConcurrent int `json:"relay_max_concurrent,omitempty"`
 }
 
 var (

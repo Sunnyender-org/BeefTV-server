@@ -233,6 +233,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.POST("/manage", controller.ManageUser)
 				adminRoute.POST("/:id/wallets/:market/adjust", controller.AdjustUserWallet)
 				adminRoute.PUT("/", controller.UpdateUser)
+				adminRoute.PUT("/:id/concurrency", controller.SetUserConcurrency)
 				adminRoute.PUT("/:id/aff_rate", controller.SetUserAffRate)
 				adminRoute.PUT("/:id/risk_control_whitelist", controller.SetUserRiskControlWhitelist)
 				adminRoute.PUT("/:id/inviter", controller.SetUserInviter)

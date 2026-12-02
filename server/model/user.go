@@ -57,14 +57,14 @@ type User struct {
 	RegisterIp             string   `json:"register_ip" gorm:"type:varchar(64);column:register_ip;index"`
 	// RegistrationMarket is request-scoped only. Global/enterprise signups keep
 	// the shared inviter relationship but do not pay domestic registration bonuses.
-	RegistrationMarket string         `json:"-" gorm:"-"`
-	DeletedAt          gorm.DeletedAt `gorm:"index"`
-	LinuxDOId          string         `json:"linux_do_id" gorm:"column:linux_do_id;index"`
-	Setting                        string `json:"setting" gorm:"type:text;column:setting"`
-	QuotaAlertNotifiedThreshold int    `json:"-" gorm:"not null;default:0"`
-	QuotaAlertNotifiedAt        int64  `json:"-" gorm:"not null;default:0"`
-	Remark                      string `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
-	StripeCustomer              string `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
+	RegistrationMarket          string         `json:"-" gorm:"-"`
+	DeletedAt                   gorm.DeletedAt `gorm:"index"`
+	LinuxDOId                   string         `json:"linux_do_id" gorm:"column:linux_do_id;index"`
+	Setting                     string         `json:"setting" gorm:"type:text;column:setting"`
+	QuotaAlertNotifiedThreshold int            `json:"-" gorm:"not null;default:0"`
+	QuotaAlertNotifiedAt        int64          `json:"-" gorm:"not null;default:0"`
+	Remark                      string         `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
+	StripeCustomer              string         `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -134,6 +134,74 @@ func UpdateUserSetting(userId int, setting dto.UserSetting) error {
 		return err
 	}
 	return updateUserSettingCache(userId, settingValue)
+}
+
+// MutateUserSettingCAS performs a compare-and-swap read-modify-write on the
+// user's setting JSON column and refreshes only the cached Setting field.
+// Concurrent admin and self-service writers retry on conflict instead of
+// overwriting each other's fields.
+func MutateUserSettingCAS(userId int, mutate func(current *dto.UserSetting) (changed bool, err error)) (dto.UserSetting, error) {
+	if userId <= 0 {
+		return dto.UserSetting{}, errors.New("id 为空！")
+	}
+	if mutate == nil {
+		return dto.UserSetting{}, errors.New("setting mutator is required")
+	}
+
+	const maxAttempts = 5
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var row struct {
+			Setting sql.NullString `gorm:"column:setting"`
+		}
+		if err := DB.Model(&User{}).
+			Select("setting").
+			Where("id = ?", userId).
+			Take(&row).Error; err != nil {
+			return dto.UserSetting{}, err
+		}
+
+		settings := dto.UserSetting{}
+		if row.Setting.Valid && strings.TrimSpace(row.Setting.String) != "" {
+			if err := common.UnmarshalJsonStr(row.Setting.String, &settings); err != nil {
+				return dto.UserSetting{}, fmt.Errorf("decode user setting: %w", err)
+			}
+		}
+
+		changed, err := mutate(&settings)
+		if err != nil {
+			return dto.UserSetting{}, err
+		}
+		if !changed {
+			return settings, nil
+		}
+
+		settingBytes, err := json.Marshal(settings)
+		if err != nil {
+			return dto.UserSetting{}, err
+		}
+		settingValue := string(settingBytes)
+		if row.Setting.Valid && settingValue == row.Setting.String {
+			return settings, nil
+		}
+
+		query := DB.Model(&User{}).Where("id = ?", userId)
+		if row.Setting.Valid {
+			query = query.Where("setting = ?", row.Setting.String)
+		} else {
+			query = query.Where("setting IS NULL")
+		}
+		result := query.Update("setting", settingValue)
+		if result.Error != nil {
+			return dto.UserSetting{}, result.Error
+		}
+		if result.RowsAffected == 1 {
+			if cacheErr := updateUserSettingCache(userId, settingValue); cacheErr != nil {
+				return settings, cacheErr
+			}
+			return settings, nil
+		}
+	}
+	return dto.UserSetting{}, errors.New("user setting changed concurrently; please retry")
 }
 
 // 根据用户角色生成默认的边栏配置

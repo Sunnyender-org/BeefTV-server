@@ -33,12 +33,13 @@ func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
 	if count < 1 {
 		count = 1
 	}
-	userLimit := max(0, common.GetEnvOrDefault("VIDEO_INFLIGHT_PER_USER", 0))
+	cfg := common.GetRelayIngressLimitConfig()
+	userLimit := max(0, cfg.VideoInflightPerUserLimit)
 	channelLimit, err := VideoChannelInflightLimit(channelID)
 	if err != nil {
 		return err
 	}
-	return model.AdmitVideoBatchSubmission(c.Request.Context(), row, channelID, count, userLimit, channelLimit, max(0, common.GetEnvOrDefault("VIDEO_INFLIGHT_GLOBAL_LIMIT", 300)))
+	return model.AdmitVideoBatchSubmission(c.Request.Context(), row, channelID, count, userLimit, channelLimit, max(0, cfg.VideoInflightGlobalLimit))
 }
 
 func VideoChannelInflightLimit(channelID int) (int, error) {

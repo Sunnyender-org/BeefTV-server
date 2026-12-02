@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -1006,6 +1007,97 @@ func UpdateUser(c *gin.Context) {
 	return
 }
 
+// SetUserConcurrency sets or clears a per-user in-flight relay concurrency override (admin only).
+//
+// PUT /api/user/:id/concurrency
+//
+// Body:
+//
+//	{ "max_concurrent": 350 }  // custom limit for this user
+//	{ "max_concurrent": 0 }    // clear override, follow global default
+//	{ "max_concurrent": null } // clear override, follow global default
+func SetUserConcurrency(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	var raw map[string]json.RawMessage
+	if err := common.DecodeJson(c.Request.Body, &raw); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	limitRaw, present := raw["max_concurrent"]
+	if !present {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	limit := 0
+	trimmed := strings.TrimSpace(string(limitRaw))
+	if trimmed != "null" && trimmed != `""` {
+		var parsed int
+		if err := common.Unmarshal(limitRaw, &parsed); err != nil {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+		if parsed < 0 || parsed > performance_setting.MaxRelayUserConcurrency {
+			common.ApiError(c, fmt.Errorf("max_concurrent must be an integer in [0, %d]", performance_setting.MaxRelayUserConcurrency))
+			return
+		}
+		limit = parsed
+	}
+
+	originUser, err := model.GetUserById(id, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	myRole := c.GetInt("role")
+	if !canManageTargetRole(myRole, originUser.Role) {
+		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		return
+	}
+
+	if _, err := model.MutateUserSettingCAS(id, func(current *dto.UserSetting) (bool, error) {
+		if current.RelayMaxConcurrent == limit {
+			return false, nil
+		}
+		current.RelayMaxConcurrent = limit
+		return true, nil
+	}); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	relayCfg := common.GetRelayIngressLimitConfig()
+	defaultLimit := max(0, relayCfg.DefaultMaxConcurrentPerUser)
+	effective := 0
+	if relayCfg.UserConcurrencyEnabled {
+		effective = limit
+		if effective <= 0 {
+			effective = defaultLimit
+		}
+	}
+	logMsg := fmt.Sprintf("admin set user %s relay_max_concurrent = %d (effective=%d)", originUser.Username, limit, effective)
+	if limit == 0 {
+		logMsg = fmt.Sprintf("admin cleared user %s relay_max_concurrent override (follow default=%d)", originUser.Username, defaultLimit)
+	}
+	model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
+	common.SysLog(logMsg)
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": gin.H{
+			"relay_max_concurrent":           limit,
+			"default_relay_max_concurrent":   defaultLimit,
+			"effective_relay_max_concurrent": effective,
+		},
+	})
+}
+
 // SetUserAffRate 单用户邀请返佣比例覆盖（admin only）。
 //
 // PUT /api/user/:id/aff_rate
@@ -1339,31 +1431,20 @@ func UpdateSelf(c *gin.Context) {
 
 	// 检查是否是用户设置更新请求 (sidebar_modules 或 language)
 	if sidebarModules, sidebarExists := requestData["sidebar_modules"]; sidebarExists {
-		userId := c.GetInt("id")
-		user, err := model.GetUserById(userId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		// 获取当前用户设置
-		currentSetting := user.GetSetting()
-
-		// 更新sidebar_modules字段
-		if sidebarModulesStr, ok := sidebarModules.(string); ok {
-			if currentSetting.SidebarModules == sidebarModulesStr {
-				common.ApiSuccessI18n(c, i18n.MsgUpdateSuccess, nil)
-				return
-			}
-			currentSetting.SidebarModules = sidebarModulesStr
-		} else {
+		sidebarModulesStr, ok := sidebarModules.(string)
+		if !ok {
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 			return
 		}
-
-		// 保存更新后的设置：只写 setting 列，避免把整份 user 快照（含 quota）
-		// 写回 Redis 覆盖并发的额度 HINCRBY（见 model.UpdateUserSetting）。
-		if err := model.UpdateUserSetting(userId, currentSetting); err != nil {
+		userId := c.GetInt("id")
+		// CAS 更新 setting 列：避免整份快照覆盖并发额度 HINCRBY 或管理员并发配额。
+		if _, err := model.MutateUserSettingCAS(userId, func(current *dto.UserSetting) (bool, error) {
+			if current.SidebarModules == sidebarModulesStr {
+				return false, nil
+			}
+			current.SidebarModules = sidebarModulesStr
+			return true, nil
+		}); err != nil {
 			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 			return
 		}
@@ -1374,30 +1455,20 @@ func UpdateSelf(c *gin.Context) {
 
 	// 检查是否是语言偏好更新请求
 	if language, langExists := requestData["language"]; langExists {
-		userId := c.GetInt("id")
-		user, err := model.GetUserById(userId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		// 获取当前用户设置
-		currentSetting := user.GetSetting()
-
-		// 更新language字段
-		if langStr, ok := language.(string); ok {
-			if currentSetting.Language == langStr {
-				common.ApiSuccessI18n(c, i18n.MsgUpdateSuccess, nil)
-				return
-			}
-			currentSetting.Language = langStr
-		} else {
+		langStr, ok := language.(string)
+		if !ok {
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 			return
 		}
-
-		// 保存更新后的设置：同样只写 setting 列。
-		if err := model.UpdateUserSetting(userId, currentSetting); err != nil {
+		userId := c.GetInt("id")
+		// CAS 更新 setting 列：同样只写 setting 列并防止并发覆盖。
+		if _, err := model.MutateUserSettingCAS(userId, func(current *dto.UserSetting) (bool, error) {
+			if current.Language == langStr {
+				return false, nil
+			}
+			current.Language = langStr
+			return true, nil
+		}); err != nil {
 			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 			return
 		}
@@ -2744,11 +2815,48 @@ func UpdateUserSetting(c *gin.Context) {
 		}
 	}
 
-	// 更新用户设置：只写 setting 列，避免整份 user 快照回写覆盖额度 delta。
-	if err := model.UpdateUserSetting(user.Id, settings); err != nil {
+	// 更新用户设置：通过 CAS 仅回写本次校验通过的自助字段，保留管理员并发覆写与并发自助改动，
+	// 且只写 setting 列避免整份 user 快照回写覆盖额度 delta。
+	savedSettings, err := model.MutateUserSettingCAS(user.Id, func(current *dto.UserSetting) (bool, error) {
+		if req.QuotaWarningDisabled != nil {
+			current.QuotaWarningDisabled = *req.QuotaWarningDisabled
+		}
+		if req.QuotaWarningThreshold != nil && *req.QuotaWarningThreshold > 0 {
+			current.QuotaWarningThreshold = *req.QuotaWarningThreshold
+		}
+		if user.Role >= common.RoleAdminUser && req.UpstreamModelUpdateNotifyEnabled != nil {
+			current.UpstreamModelUpdateNotifyEnabled = *req.UpstreamModelUpdateNotifyEnabled
+		}
+		if req.AcceptUnsetModelRatioModel != nil {
+			current.AcceptUnsetRatioModel = *req.AcceptUnsetModelRatioModel
+		}
+		if req.RecordIpLog != nil {
+			current.RecordIpLog = *req.RecordIpLog
+		}
+		if req.QuotaWarningType != nil {
+			preservedSecret := ""
+			if req.WebhookSecret == nil && current.NotifyType == dto.NotifyTypeWebhook {
+				preservedSecret = current.WebhookSecret
+			}
+			current.NotifyType = settings.NotifyType
+			current.WebhookUrl = settings.WebhookUrl
+			current.WebhookSecret = settings.WebhookSecret
+			if req.WebhookSecret == nil && settings.NotifyType == dto.NotifyTypeWebhook && preservedSecret != "" {
+				current.WebhookSecret = preservedSecret
+			}
+			current.NotificationEmail = settings.NotificationEmail
+			current.BarkUrl = settings.BarkUrl
+			current.GotifyUrl = settings.GotifyUrl
+			current.GotifyToken = settings.GotifyToken
+			current.GotifyPriority = settings.GotifyPriority
+		}
+		return true, nil
+	})
+	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 		return
 	}
+	settings = savedSettings
 	if existingSettings.QuotaWarningDisabled != settings.QuotaWarningDisabled || existingSettings.QuotaWarningThreshold != settings.QuotaWarningThreshold {
 		if err := model.ResetAllWalletQuotaAlertsForUser(user.Id); err != nil {
 			common.SysLog(fmt.Sprintf("failed to reset wallet quota alert state for user %d: %s", user.Id, err.Error()))

@@ -18,17 +18,42 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-const imageReceiptSpoolSlots = 32 // Default slot floor (<= 2 GiB); scales when MEDIA_IMAGE_ASYNC_CONCURRENCY > 32.
+const imageReceiptSpoolSlots = 500                     // Default slot floor; scales with admin performance_setting.image_receipt_spool_slots and managed_image_async_concurrency.
+const defaultImageReceiptSpoolMaxBytes int64 = 4 << 30 // 4 GiB total pending spool bytes safety bound across all concurrent image receipts.
 const imageReceiptManifestLimit = 128 << 10
 
 var ErrImageReceiptSpoolCapacity = errors.New("receipt spool capacity exhausted")
 
 func effectiveImageReceiptSpoolSlots() int {
-	limit := ManagedImageAsyncConcurrencyLimit()
-	if limit > imageReceiptSpoolSlots {
+	slots := common.GetRelayIngressLimitConfig().ImageReceiptSpoolSlots
+	if slots <= 0 {
+		slots = imageReceiptSpoolSlots
+	}
+	if limit := ManagedImageAsyncConcurrencyLimit(); limit > slots {
 		return limit
 	}
-	return imageReceiptSpoolSlots
+	return slots
+}
+
+var imageReceiptSpoolMaxBytesOverride int64
+
+func effectiveImageReceiptSpoolMaxBytes() int64 {
+	if imageReceiptSpoolMaxBytesOverride > 0 {
+		return imageReceiptSpoolMaxBytesOverride
+	}
+	if raw := strings.TrimSpace(os.Getenv("IMAGE_RECEIPT_SPOOL_MAX_BYTES")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return defaultImageReceiptSpoolMaxBytes
+}
+
+// SetImageReceiptSpoolMaxBytesForTest overrides the pending disk byte budget in tests.
+func SetImageReceiptSpoolMaxBytesForTest(maxBytes int64) func() {
+	old := imageReceiptSpoolMaxBytesOverride
+	imageReceiptSpoolMaxBytesOverride = maxBytes
+	return func() { imageReceiptSpoolMaxBytesOverride = old }
 }
 
 var imageReceiptSpoolRootOverride string
@@ -133,12 +158,17 @@ func PrepareImageReceipt(row *model.ImageSubmission) (*ImageReceiptSpool, error)
 			return err
 		}
 		count := 0
+		var pendingBytes int64
+		maxBytes := effectiveImageReceiptSpoolMaxBytes()
 		for _, entry := range entries {
 			if entry.IsDir() {
 				count++
+				if info, statErr := os.Stat(filepath.Join(root, entry.Name(), "body")); statErr == nil && info.Size() > 0 {
+					pendingBytes += info.Size()
+				}
 			}
 		}
-		if count >= effectiveImageReceiptSpoolSlots() {
+		if count >= effectiveImageReceiptSpoolSlots() || (maxBytes > 0 && pendingBytes >= maxBytes) {
 			return ErrImageReceiptSpoolCapacity
 		}
 		spool.dir = filepath.Join(root, fmt.Sprintf("%016x-%s", time.Now().Unix(), common.GetUUID()))

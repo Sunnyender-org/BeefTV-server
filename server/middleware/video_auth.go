@@ -66,5 +66,9 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 	hash := sha256.Sum256([]byte(scope))
 	var n int64
 	err := model.DB.WithContext(c.Request.Context()).Model(&model.VideoSubmission{}).Where("id = ?", hex.EncodeToString(hash[:])).Count(&n).Error
-	return err == nil && n == 1
+	if err == nil && n == 1 {
+		c.Set(videoQuotaReplayOnlyKey, true)
+		return true
+	}
+	return false
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -159,33 +160,33 @@ func UpdateSubscriptionPreference(c *gin.Context) {
 		return
 	}
 
-	user, err := model.GetUserById(userId, true)
+	// Partial update under CAS so concurrent admin or self-service setting writes
+	// (e.g. relay_max_concurrent, sidebar, language) never clobber each other.
+	updated, err := model.MutateUserSettingCAS(userId, func(current *dto.UserSetting) (bool, error) {
+		changed := false
+		if strings.TrimSpace(req.BillingPreference) != "" {
+			next := common.NormalizeBillingPreference(req.BillingPreference)
+			if current.BillingPreference != next {
+				current.BillingPreference = next
+				changed = true
+			}
+		}
+		if strings.TrimSpace(req.SubscriptionConsumeOrder) != "" {
+			next := common.NormalizeSubscriptionConsumeOrder(req.SubscriptionConsumeOrder)
+			if current.SubscriptionConsumeOrder != next {
+				current.SubscriptionConsumeOrder = next
+				changed = true
+			}
+		}
+		return changed, nil
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	current := user.GetSetting()
-
-	// Partial update: only fields explicitly present in the request body
-	// get rewritten. Frontend always PUTs one preference at a time
-	// (billing_preference OR subscription_consume_order), so the other
-	// must not be silently reset.
-	if strings.TrimSpace(req.BillingPreference) != "" {
-		current.BillingPreference = common.NormalizeBillingPreference(req.BillingPreference)
-	}
-	if strings.TrimSpace(req.SubscriptionConsumeOrder) != "" {
-		current.SubscriptionConsumeOrder = common.NormalizeSubscriptionConsumeOrder(req.SubscriptionConsumeOrder)
-	}
-
-	// Settings-only write: see model.UpdateUserSetting. Routing this through the
-	// generic Update would also carry the caller's user snapshot into the row.
-	if err := model.UpdateUserSetting(user.Id, current); err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	common.ApiSuccess(c, gin.H{
-		"billing_preference":         current.BillingPreference,
-		"subscription_consume_order": current.SubscriptionConsumeOrder,
+		"billing_preference":         updated.BillingPreference,
+		"subscription_consume_order": updated.SubscriptionConsumeOrder,
 	})
 }
 

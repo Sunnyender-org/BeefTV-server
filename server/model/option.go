@@ -178,6 +178,31 @@ func validateOptionValue(key, value string) error {
 		if err != nil || limit < 1 || limit > performance_setting.MaxRelayIngressConcurrentPerIP {
 			return fmt.Errorf("relay ingress concurrency per IP must be an integer in [1, %d]: %q", performance_setting.MaxRelayIngressConcurrentPerIP, value)
 		}
+	case "performance_setting.relay_user_concurrency_enabled":
+		if _, err := strconv.ParseBool(value); err != nil {
+			return fmt.Errorf("relay user concurrency enabled must be true or false: %q", value)
+		}
+	case "performance_setting.relay_default_max_concurrent_per_user":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 || limit > performance_setting.MaxRelayUserConcurrency {
+			return fmt.Errorf("relay default concurrency per user must be an integer in [0, %d]: %q", performance_setting.MaxRelayUserConcurrency, value)
+		}
+	case "performance_setting.managed_image_async_concurrency":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > performance_setting.MaxManagedImageAsyncConcurrency {
+			return fmt.Errorf("managed image async concurrency must be an integer in [1, %d]: %q", performance_setting.MaxManagedImageAsyncConcurrency, value)
+		}
+	case "performance_setting.image_receipt_spool_slots":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > performance_setting.MaxImageReceiptSpoolSlots {
+			return fmt.Errorf("image receipt spool slots must be an integer in [1, %d]: %q", performance_setting.MaxImageReceiptSpoolSlots, value)
+		}
+	case "performance_setting.video_inflight_global_limit",
+		"performance_setting.video_inflight_per_user_limit":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 || limit > performance_setting.MaxVideoInflightLimit {
+			return fmt.Errorf("video inflight limit must be an integer in [0, %d]: %q", performance_setting.MaxVideoInflightLimit, value)
+		}
 	case "performance_setting.relay_media_limit_enabled":
 		if _, err := strconv.ParseBool(value); err != nil {
 			return fmt.Errorf("relay media limit enabled must be true or false: %q", value)
@@ -797,6 +822,8 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
+	// 先将环境变量种子同步到性能设置，再导出默认配置，随后由数据库覆盖
+	performance_setting.ApplyEnvDefaults()
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	for k, v := range modelConfigs {

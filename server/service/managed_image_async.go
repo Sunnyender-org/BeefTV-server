@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	defaultManagedImageAsyncConcurrency = 24
+	defaultManagedImageAsyncConcurrency = 500
 	minManagedImageAsyncConcurrency     = 1
-	maxManagedImageAsyncConcurrency     = 128
+	maxManagedImageAsyncConcurrency     = 10_000
 
 	defaultManagedImageShortWaitSeconds = 15
 	maxManagedImageShortWaitSeconds     = 30
@@ -53,7 +53,10 @@ func managedImageConcurrencyLimitLocked(p *managedImageAsyncPool) int {
 	if p.concurrencyOverride > 0 {
 		return p.concurrencyOverride
 	}
-	limit := common.GetEnvOrDefault("MEDIA_IMAGE_ASYNC_CONCURRENCY", defaultManagedImageAsyncConcurrency)
+	limit := common.GetRelayIngressLimitConfig().ManagedImageAsyncConcurrency
+	if limit <= 0 {
+		limit = defaultManagedImageAsyncConcurrency
+	}
 	if limit < minManagedImageAsyncConcurrency {
 		return minManagedImageAsyncConcurrency
 	}

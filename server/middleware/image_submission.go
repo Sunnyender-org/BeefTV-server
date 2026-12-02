@@ -402,12 +402,15 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 		if managedImageDispatcher != nil && taskRef != "" {
 			detachedWriter := &detachedImageSpoolWriter{header: make(http.Header), file: file}
 			clonedKeys := service.CloneManagedImageDispatchKeys(c)
+			delete(clonedKeys, relayUserConcurrencyLeaseKey)
 			reqClone, bgCancel := service.CloneManagedImageRequest(c, imageExecutionLimit)
 			doneCh := make(chan managedImageExecOutcome, 1)
+			releaseUserLease := handoffRelayUserConcurrencyLease(c)
 			spoolHandedOff = true
 			slotHandedOff = true
 			go func() {
 				defer releaseSlot()
+				defer releaseUserLease()
 				defer bgCancel()
 				// Because webhook requests immediately return HTTP 202 (waitDur == 0),
 				// always activate the staged delivery before releasing the slot so a

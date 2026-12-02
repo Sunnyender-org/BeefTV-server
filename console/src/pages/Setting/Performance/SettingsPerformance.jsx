@@ -71,7 +71,13 @@ export default function SettingsPerformance(props) {
     'performance_setting.relay_ingress_limit_enabled': true,
     'performance_setting.relay_ingress_rate_per_second': 60,
     'performance_setting.relay_ingress_burst': 180,
-    'performance_setting.relay_ingress_max_concurrent_per_ip': 100,
+    'performance_setting.relay_ingress_max_concurrent_per_ip': 500,
+    'performance_setting.relay_user_concurrency_enabled': true,
+    'performance_setting.relay_default_max_concurrent_per_user': 50,
+    'performance_setting.managed_image_async_concurrency': 500,
+    'performance_setting.image_receipt_spool_slots': 500,
+    'performance_setting.video_inflight_global_limit': 300,
+    'performance_setting.video_inflight_per_user_limit': 0,
     'performance_setting.relay_global_concurrency_shadow_limit': 0,
     'performance_setting.relay_media_limit_enabled': true,
     'performance_setting.relay_media_soft_image_limit': 32,
@@ -346,11 +352,55 @@ export default function SettingsPerformance(props) {
             </Row>
           </Form.Section>
 
-          <Form.Section text={t('Relay API 入口保护')}>
+          <Form.Section text={t('用户并发配额（主门禁）')}>
             <Banner
               type='info'
               description={t(
-                '只限制模型 Relay 路径（/v1、/v1beta、Codex 别名、MJ、Suno），不影响首页、静态资源、管理 API 和签名图片代理。',
+                '鉴权后按用户账号统一计算同时在途并发，同步请求与异步 /v1/media/tasks 生图共用同一额度（异步任务在后台生成结束后才释放）。单用户可在「用户管理 → 编辑」中单独覆盖，保存后实时生效。',
+              )}
+              style={{ marginBottom: 16 }}
+            />
+            <Row gutter={16}>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'performance_setting.relay_user_concurrency_enabled'}
+                  label={t('启用按用户并发控制')}
+                  extraText={t('同步与异步生图共用每个用户的并发上限')}
+                  size='default'
+                  checkedText={'｜'}
+                  uncheckedText={'〇'}
+                  onChange={handleFieldChange(
+                    'performance_setting.relay_user_concurrency_enabled',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  field={
+                    'performance_setting.relay_default_max_concurrent_per_user'
+                  }
+                  label={t('默认每用户最大并发')}
+                  extraText={t(
+                    '未单独配置的用户使用此默认值（默认 50），0 表示默认不限',
+                  )}
+                  min={0}
+                  max={10000}
+                  onChange={handleFieldChange(
+                    'performance_setting.relay_default_max_concurrent_per_user',
+                  )}
+                  disabled={
+                    !inputs['performance_setting.relay_user_concurrency_enabled']
+                  }
+                />
+              </Col>
+            </Row>
+          </Form.Section>
+
+          <Form.Section text={t('Relay API 入口与全站安全网')}>
+            <Banner
+              type='info'
+              description={t(
+                '单 IP 限流与全站异步/回执上限仅作为防洪与防宕机安全网；只作用于模型 Relay 路径（/v1、/v1beta、Codex 别名、MJ、Suno），不影响首页、管理 API 和签名图片代理。',
               )}
               style={{ marginBottom: 12 }}
             />
@@ -366,7 +416,7 @@ export default function SettingsPerformance(props) {
                 <Form.Switch
                   field={'performance_setting.relay_ingress_limit_enabled'}
                   label={t('启用 Relay 入口保护')}
-                  extraText={t('按客户端 IP 限制模型 API')}
+                  extraText={t('鉴权前按客户端 IP 防洪')}
                   size='default'
                   checkedText={'｜'}
                   uncheckedText={'〇'}
@@ -410,8 +460,8 @@ export default function SettingsPerformance(props) {
                   field={
                     'performance_setting.relay_ingress_max_concurrent_per_ip'
                   }
-                  label={t('最大并发（请求/IP）')}
-                  extraText={t('同一 IP 同时进行中的 Relay 请求数')}
+                  label={t('单 IP 最大并发（安全网）')}
+                  extraText={t('同一 IP 同时进行中的 Relay 请求上限，默认 500')}
                   min={1}
                   max={10000}
                   onChange={handleFieldChange(
@@ -420,6 +470,58 @@ export default function SettingsPerformance(props) {
                   disabled={
                     !inputs['performance_setting.relay_ingress_limit_enabled']
                   }
+                />
+              </Col>
+            </Row>
+            <Row gutter={16}>
+              <Col xs={24} sm={12} md={6} lg={6} xl={6}>
+                <Form.InputNumber
+                  field={'performance_setting.managed_image_async_concurrency'}
+                  label={t('异步生图全局并发上限')}
+                  extraText={t('全站 /v1/media/tasks 后台生图保护上限，默认 500')}
+                  min={1}
+                  max={10000}
+                  onChange={handleFieldChange(
+                    'performance_setting.managed_image_async_concurrency',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={6} lg={6} xl={6}>
+                <Form.InputNumber
+                  field={'performance_setting.image_receipt_spool_slots'}
+                  label={t('图片幂等回执槽上限')}
+                  extraText={t(
+                    '带幂等键同步与异步生图的本地回执槽上限（实际不小于异步生图并发，同时受 4 GiB 磁盘总占用安全上限保护）',
+                  )}
+                  min={1}
+                  max={10000}
+                  onChange={handleFieldChange(
+                    'performance_setting.image_receipt_spool_slots',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={6} lg={6} xl={6}>
+                <Form.InputNumber
+                  field={'performance_setting.video_inflight_global_limit'}
+                  label={t('视频异步全局在途上限')}
+                  extraText={t('全站同时在途的视频/音频/超分任务上限，0 表示不限')}
+                  min={0}
+                  max={10000}
+                  onChange={handleFieldChange(
+                    'performance_setting.video_inflight_global_limit',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={6} lg={6} xl={6}>
+                <Form.InputNumber
+                  field={'performance_setting.video_inflight_per_user_limit'}
+                  label={t('视频异步单用户在途上限')}
+                  extraText={t('单用户同时在途的视频异步任务上限，0 表示不单独限制')}
+                  min={0}
+                  max={10000}
+                  onChange={handleFieldChange(
+                    'performance_setting.video_inflight_per_user_limit',
+                  )}
                 />
               </Col>
               <Col xs={24} sm={12} md={6} lg={6} xl={6}>

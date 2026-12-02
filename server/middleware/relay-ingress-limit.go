@@ -14,17 +14,22 @@ import (
 )
 
 const (
-	relayIngressLeaseTTL       = 2 * time.Minute
-	relayIngressHeartbeatEvery = 30 * time.Second
-	relayIngressRedisKeyTTL    = 2 * relayIngressLeaseTTL
-	relayIngressMemoryIdleTTL  = 5 * time.Minute
+	relayIngressLeaseTTL             = 2 * time.Minute
+	relayIngressHeartbeatEvery       = 30 * time.Second
+	relayIngressRedisKeyTTL          = 2 * relayIngressLeaseTTL
+	relayIngressMemoryIdleTTL        = 5 * time.Minute
+	relayIngressConcurrencyKeyPrefix = "relayIngress:concurrency:ip:"
 )
+
+type relayConcurrencyLeaseStore interface {
+	TryAcquire(ctx context.Context, subjectKey, requestID string, limit int) (bool, error)
+	Refresh(ctx context.Context, subjectKey, requestID string) error
+	Release(ctx context.Context, subjectKey, requestID string) error
+}
 
 type relayIngressStore interface {
 	AllowRate(ctx context.Context, clientIP string, ratePerSecond, burst int) (bool, error)
-	TryAcquire(ctx context.Context, clientIP, requestID string, limit int) (bool, error)
-	Refresh(ctx context.Context, clientIP, requestID string) error
-	Release(ctx context.Context, clientIP, requestID string) error
+	relayConcurrencyLeaseStore
 }
 
 var redisRelayIngressRateScript = redis.NewScript(`
@@ -87,9 +92,54 @@ end
 return count
 `)
 
+type redisRelayConcurrencyLeaseStore struct {
+	client    *redis.Client
+	keyPrefix string
+	now       func() time.Time
+}
+
+func (s *redisRelayConcurrencyLeaseStore) TryAcquire(ctx context.Context, subjectKey, requestID string, limit int) (bool, error) {
+	now := s.now()
+	result, err := redisRelayIngressAcquireScript.Run(
+		ctx,
+		s.client,
+		[]string{s.keyPrefix + subjectKey},
+		now.UnixMilli(),
+		now.Add(relayIngressLeaseTTL).UnixMilli(),
+		limit,
+		requestID,
+		relayIngressRedisKeyTTL.Milliseconds(),
+	).Int()
+	if err != nil {
+		return false, err
+	}
+	return result == 1, nil
+}
+
+func (s *redisRelayConcurrencyLeaseStore) Refresh(ctx context.Context, subjectKey, requestID string) error {
+	now := s.now()
+	return redisRelayIngressRefreshScript.Run(
+		ctx,
+		s.client,
+		[]string{s.keyPrefix + subjectKey},
+		now.Add(relayIngressLeaseTTL).UnixMilli(),
+		requestID,
+		relayIngressRedisKeyTTL.Milliseconds(),
+	).Err()
+}
+
+func (s *redisRelayConcurrencyLeaseStore) Release(ctx context.Context, subjectKey, requestID string) error {
+	return redisRelayIngressReleaseScript.Run(
+		ctx,
+		s.client,
+		[]string{s.keyPrefix + subjectKey},
+		requestID,
+		relayIngressRedisKeyTTL.Milliseconds(),
+	).Err()
+}
+
 type redisRelayIngressStore struct {
-	client *redis.Client
-	now    func() time.Time
+	redisRelayConcurrencyLeaseStore
 }
 
 func (s *redisRelayIngressStore) AllowRate(ctx context.Context, clientIP string, ratePerSecond, burst int) (bool, error) {
@@ -112,52 +162,12 @@ func (s *redisRelayIngressStore) AllowRate(ctx context.Context, clientIP string,
 	return result == 1, nil
 }
 
-func (s *redisRelayIngressStore) TryAcquire(ctx context.Context, clientIP, requestID string, limit int) (bool, error) {
-	now := s.now()
-	result, err := redisRelayIngressAcquireScript.Run(
-		ctx,
-		s.client,
-		[]string{relayIngressConcurrencyRedisKey(clientIP)},
-		now.UnixMilli(),
-		now.Add(relayIngressLeaseTTL).UnixMilli(),
-		limit,
-		requestID,
-		relayIngressRedisKeyTTL.Milliseconds(),
-	).Int()
-	if err != nil {
-		return false, err
-	}
-	return result == 1, nil
-}
-
-func (s *redisRelayIngressStore) Refresh(ctx context.Context, clientIP, requestID string) error {
-	now := s.now()
-	return redisRelayIngressRefreshScript.Run(
-		ctx,
-		s.client,
-		[]string{relayIngressConcurrencyRedisKey(clientIP)},
-		now.Add(relayIngressLeaseTTL).UnixMilli(),
-		requestID,
-		relayIngressRedisKeyTTL.Milliseconds(),
-	).Err()
-}
-
-func (s *redisRelayIngressStore) Release(ctx context.Context, clientIP, requestID string) error {
-	return redisRelayIngressReleaseScript.Run(
-		ctx,
-		s.client,
-		[]string{relayIngressConcurrencyRedisKey(clientIP)},
-		requestID,
-		relayIngressRedisKeyTTL.Milliseconds(),
-	).Err()
-}
-
 func relayIngressRateRedisKey(clientIP string) string {
 	return "relayIngress:rate:ip:" + clientIP
 }
 
 func relayIngressConcurrencyRedisKey(clientIP string) string {
-	return "relayIngress:concurrency:ip:" + clientIP
+	return relayIngressConcurrencyKeyPrefix + clientIP
 }
 
 type relayIngressBucket struct {
@@ -277,7 +287,13 @@ var fallbackRelayIngressStore = newMemoryRelayIngressStore()
 
 func currentRelayIngressStore() relayIngressStore {
 	if common.RedisEnabled && common.RDB != nil {
-		return &redisRelayIngressStore{client: common.RDB, now: time.Now}
+		return &redisRelayIngressStore{
+			redisRelayConcurrencyLeaseStore: redisRelayConcurrencyLeaseStore{
+				client:    common.RDB,
+				keyPrefix: relayIngressConcurrencyKeyPrefix,
+				now:       time.Now,
+			},
+		}
 	}
 	return fallbackRelayIngressStore
 }

@@ -1,6 +1,10 @@
 package performance_setting
 
 import (
+	"os"
+	"strconv"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
@@ -9,6 +13,10 @@ const (
 	MaxRelayIngressRatePerSecond    = 10_000
 	MaxRelayIngressBurst            = 50_000
 	MaxRelayIngressConcurrentPerIP  = 10_000
+	MaxRelayUserConcurrency         = 10_000
+	MaxManagedImageAsyncConcurrency = 10_000
+	MaxImageReceiptSpoolSlots       = 10_000
+	MaxVideoInflightLimit           = 10_000
 	MaxRelayMediaImages             = 10_000
 	MaxRelayMediaSizeMB             = 32_768
 	MaxRelayMediaInflightMB         = 65_536
@@ -34,6 +42,18 @@ type PerformanceSetting struct {
 	RelayIngressBurst int `json:"relay_ingress_burst"`
 	// RelayIngressMaxConcurrentPerIP caps active relay requests per IP.
 	RelayIngressMaxConcurrentPerIP int `json:"relay_ingress_max_concurrent_per_ip"`
+	// RelayUserConcurrencyEnabled enforces the unified per-user concurrency guard.
+	RelayUserConcurrencyEnabled bool `json:"relay_user_concurrency_enabled"`
+	// RelayDefaultMaxConcurrentPerUser is the default per-user in-flight relay cap (0 = unlimited).
+	RelayDefaultMaxConcurrentPerUser int `json:"relay_default_max_concurrent_per_user"`
+	// ManagedImageAsyncConcurrency caps global in-flight detached managed image executions.
+	ManagedImageAsyncConcurrency int `json:"managed_image_async_concurrency"`
+	// ImageReceiptSpoolSlots caps global pending durable image receipt spool slots.
+	ImageReceiptSpoolSlots int `json:"image_receipt_spool_slots"`
+	// VideoInflightGlobalLimit caps global in-flight async video/audio/upscale submissions (0 = unlimited).
+	VideoInflightGlobalLimit int `json:"video_inflight_global_limit"`
+	// VideoInflightPerUserLimit caps per-user in-flight async video/audio/upscale submissions (0 = unlimited).
+	VideoInflightPerUserLimit int `json:"video_inflight_per_user_limit"`
 	// RelayMediaLimitEnabled enables per-request media context protection.
 	RelayMediaLimitEnabled bool `json:"relay_media_limit_enabled"`
 	// RelayMediaSoftImageLimit recommends starting a new conversation.
@@ -70,7 +90,13 @@ var performanceSetting = PerformanceSetting{
 	RelayIngressLimitEnabled:          true,
 	RelayIngressRatePerSecond:         60,
 	RelayIngressBurst:                 180,
-	RelayIngressMaxConcurrentPerIP:    100,
+	RelayIngressMaxConcurrentPerIP:    500,
+	RelayUserConcurrencyEnabled:       true,
+	RelayDefaultMaxConcurrentPerUser:  50,
+	ManagedImageAsyncConcurrency:      500,
+	ImageReceiptSpoolSlots:            500,
+	VideoInflightGlobalLimit:          300,
+	VideoInflightPerUserLimit:         0,
 	RelayMediaLimitEnabled:            true,
 	RelayMediaSoftImageLimit:          32,
 	RelayMediaHardImageLimit:          64,
@@ -89,6 +115,45 @@ func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("performance_setting", &performanceSetting)
 	// 同步初始配置到 common 包
+	syncToCommon()
+}
+
+// ApplyEnvDefaults seeds runtime defaults from legacy environment variables after
+// .env has been loaded and before database options override them.
+func ApplyEnvDefaults() {
+	if raw := strings.TrimSpace(os.Getenv("MEDIA_IMAGE_ASYNC_CONCURRENCY")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			if v < 1 {
+				v = 1
+			} else if v > MaxManagedImageAsyncConcurrency {
+				v = MaxManagedImageAsyncConcurrency
+			}
+			performanceSetting.ManagedImageAsyncConcurrency = v
+			if v > performanceSetting.ImageReceiptSpoolSlots {
+				performanceSetting.ImageReceiptSpoolSlots = v
+			}
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("VIDEO_INFLIGHT_GLOBAL_LIMIT")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			if v < 0 {
+				v = 0
+			} else if v > MaxVideoInflightLimit {
+				v = MaxVideoInflightLimit
+			}
+			performanceSetting.VideoInflightGlobalLimit = v
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("VIDEO_INFLIGHT_PER_USER")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			if v < 0 {
+				v = 0
+			} else if v > MaxVideoInflightLimit {
+				v = MaxVideoInflightLimit
+			}
+			performanceSetting.VideoInflightPerUserLimit = v
+		}
+	}
 	syncToCommon()
 }
 
@@ -113,6 +178,12 @@ func syncToCommon() {
 		RatePerSecond:                performanceSetting.RelayIngressRatePerSecond,
 		Burst:                        performanceSetting.RelayIngressBurst,
 		MaxConcurrentPerIP:           performanceSetting.RelayIngressMaxConcurrentPerIP,
+		UserConcurrencyEnabled:       performanceSetting.RelayUserConcurrencyEnabled,
+		DefaultMaxConcurrentPerUser:  performanceSetting.RelayDefaultMaxConcurrentPerUser,
+		ManagedImageAsyncConcurrency: performanceSetting.ManagedImageAsyncConcurrency,
+		ImageReceiptSpoolSlots:       performanceSetting.ImageReceiptSpoolSlots,
+		VideoInflightGlobalLimit:     performanceSetting.VideoInflightGlobalLimit,
+		VideoInflightPerUserLimit:    performanceSetting.VideoInflightPerUserLimit,
 		MediaLimitEnabled:            performanceSetting.RelayMediaLimitEnabled,
 		MediaSoftImages:              performanceSetting.RelayMediaSoftImageLimit,
 		MediaHardImages:              performanceSetting.RelayMediaHardImageLimit,

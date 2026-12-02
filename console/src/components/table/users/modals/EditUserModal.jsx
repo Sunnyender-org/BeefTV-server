@@ -159,6 +159,10 @@ const EditUserModal = (props) => {
   const [inviterLoading, setInviterLoading] = useState(false);
   const [riskWhitelistLocal, setRiskWhitelistLocal] = useState(false);
   const [riskWhitelistLoading, setRiskWhitelistLoading] = useState(false);
+  const [relayMaxConcurrentLocal, setRelayMaxConcurrentLocal] = useState(null);
+  const [defaultRelayMaxConcurrent, setDefaultRelayMaxConcurrent] =
+    useState(50);
+  const [concurrencyLoading, setConcurrencyLoading] = useState(false);
 
   const isEdit = Boolean(userId);
 
@@ -213,6 +217,14 @@ const EditUserModal = (props) => {
       setAffRateEnterpriseLocal(toPercent(overrides.enterprise));
       setInviterIdLocal(Number(data.inviter_id || 0));
       setRiskWhitelistLocal(Boolean(data.risk_control_whitelisted));
+      const customConcurrency = Number(data.relay_max_concurrent || 0);
+      setRelayMaxConcurrentLocal(customConcurrency > 0 ? customConcurrency : null);
+      setDefaultRelayMaxConcurrent(
+        data.default_relay_max_concurrent === undefined ||
+          data.default_relay_max_concurrent === null
+          ? 50
+          : Number(data.default_relay_max_concurrent),
+      );
     } else {
       showError(message);
     }
@@ -282,6 +294,55 @@ const EditUserModal = (props) => {
       showError(e.response?.data?.message || e.message);
     } finally {
       setInviterLoading(false);
+    }
+  };
+
+  const saveUserConcurrency = async (overrideValue = relayMaxConcurrentLocal) => {
+    if (!userId) return;
+    const normalized =
+      overrideValue === '' || overrideValue === null || overrideValue === undefined
+        ? 0
+        : Math.trunc(Number(overrideValue));
+    if (!Number.isInteger(normalized) || normalized < 0 || normalized > 10000) {
+      showError(t('请输入 0–10000 之间的整数并发上限'));
+      return;
+    }
+    setConcurrencyLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/concurrency`, {
+        max_concurrent: normalized,
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const savedLimit = Number(data?.relay_max_concurrent ?? normalized);
+        const nextDefault =
+          data?.default_relay_max_concurrent === undefined
+            ? defaultRelayMaxConcurrent
+            : Number(data.default_relay_max_concurrent);
+        setRelayMaxConcurrentLocal(savedLimit > 0 ? savedLimit : null);
+        setDefaultRelayMaxConcurrent(nextDefault);
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                relay_max_concurrent: savedLimit,
+                default_relay_max_concurrent: nextDefault,
+              }
+            : prev,
+        );
+        showSuccess(
+          savedLimit > 0
+            ? t('用户并发上限已保存')
+            : t('已恢复跟随全站默认并发'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setConcurrencyLoading(false);
     }
   };
 
@@ -671,6 +732,105 @@ const EditUserModal = (props) => {
                           ]}
                           rules={[{ required: true, message: t('请选择角色') }]}
                         />
+                      </Col>
+                    </Row>
+                  </Card>
+                )}
+
+                {/* 单用户并发配额（admin only；独立 endpoint，不走主 submit） */}
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center justify-between gap-2 mb-3'>
+                      <div className='flex items-center'>
+                        <Avatar
+                          size='small'
+                          color='blue'
+                          className='mr-2 shadow-md'
+                        >
+                          <IconEdit size={16} />
+                        </Avatar>
+                        <div>
+                          <Text className='text-lg font-medium'>
+                            {t('并发配额')}
+                          </Text>
+                          <div className='text-xs text-gray-600'>
+                            {t('同步与异步生图共用此账号并发上限，保存后实时生效')}
+                          </div>
+                        </div>
+                      </div>
+                      <Tag
+                        color={
+                          Number(inputs?.relay_max_concurrent || 0) > 0
+                            ? 'blue'
+                            : 'grey'
+                        }
+                        shape='circle'
+                      >
+                        {Number(inputs?.relay_max_concurrent || 0) > 0
+                          ? t('自定义 {{n}} 并发', {
+                              n: Number(inputs.relay_max_concurrent),
+                            })
+                          : defaultRelayMaxConcurrent > 0
+                            ? t('默认 {{n}} 并发', {
+                                n: defaultRelayMaxConcurrent,
+                              })
+                            : t('默认不限')}
+                      </Tag>
+                    </div>
+                    <Row gutter={[12, 12]} align='bottom'>
+                      <Col span={14}>
+                        <Form.Slot label={t('单用户最大并发')}>
+                          <InputNumber
+                            value={relayMaxConcurrentLocal}
+                            onChange={(v) => {
+                              if (v === '' || v === null || v === undefined) {
+                                setRelayMaxConcurrentLocal(null);
+                                return;
+                              }
+                              const parsed = Number(v);
+                              if (!Number.isFinite(parsed)) {
+                                return;
+                              }
+                              setRelayMaxConcurrentLocal(Math.trunc(parsed));
+                            }}
+                            placeholder={
+                              defaultRelayMaxConcurrent > 0
+                                ? t('留空或 0 使用全站默认（{{n}}）', {
+                                    n: defaultRelayMaxConcurrent,
+                                  })
+                                : t('留空或 0 使用全站默认（不限）')
+                            }
+                            min={0}
+                            max={10000}
+                            step={10}
+                            precision={0}
+                            style={{ width: '100%' }}
+                          />
+                        </Form.Slot>
+                      </Col>
+                      <Col span={5}>
+                        <Form.Slot label=' '>
+                          <Button
+                            theme='solid'
+                            loading={concurrencyLoading}
+                            onClick={() => saveUserConcurrency()}
+                            style={{ width: '100%' }}
+                          >
+                            {t('保存')}
+                          </Button>
+                        </Form.Slot>
+                      </Col>
+                      <Col span={5}>
+                        <Form.Slot label=' '>
+                          <Button
+                            type='tertiary'
+                            disabled={concurrencyLoading}
+                            onClick={() => saveUserConcurrency(0)}
+                            style={{ width: '100%' }}
+                          >
+                            {t('恢复默认')}
+                          </Button>
+                        </Form.Slot>
                       </Col>
                     </Row>
                   </Card>

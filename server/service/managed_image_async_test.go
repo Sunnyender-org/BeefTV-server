@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -67,14 +68,58 @@ func TestManagedImageAsyncShortWaitBounds(t *testing.T) {
 	t.Setenv("MANAGED_IMAGE_DRAIN_SECONDS", "9999")
 	require.Equal(t, 600*time.Second, ManagedImageAsyncDrainTimeout())
 
-	// Spool slot cap stays 32 at default concurrency (24) and scales up when configured > 32.
-	t.Setenv("MEDIA_IMAGE_ASYNC_CONCURRENCY", "")
-	require.Equal(t, 24, ManagedImageAsyncConcurrencyLimit())
-	require.Equal(t, 32, effectiveImageReceiptSpoolSlots())
+	// Default safety-net ceilings are 500 and can be raised live from admin config without a 128 cap.
+	prevCfg := common.GetRelayIngressLimitConfig()
+	t.Cleanup(func() { common.SetRelayIngressLimitConfig(prevCfg) })
 
-	t.Setenv("MEDIA_IMAGE_ASYNC_CONCURRENCY", "64")
-	require.Equal(t, 64, ManagedImageAsyncConcurrencyLimit())
-	require.Equal(t, 64, effectiveImageReceiptSpoolSlots())
+	require.Equal(t, 500, ManagedImageAsyncConcurrencyLimit())
+	require.Equal(t, 500, effectiveImageReceiptSpoolSlots())
+
+	cfg := prevCfg
+	cfg.ManagedImageAsyncConcurrency = 800
+	cfg.ImageReceiptSpoolSlots = 400
+	common.SetRelayIngressLimitConfig(cfg)
+	require.Equal(t, 800, ManagedImageAsyncConcurrencyLimit())
+	require.Equal(t, 800, effectiveImageReceiptSpoolSlots())
+
+	cfg.ManagedImageAsyncConcurrency = 200
+	cfg.ImageReceiptSpoolSlots = 600
+	common.SetRelayIngressLimitConfig(cfg)
+	require.Equal(t, 200, ManagedImageAsyncConcurrencyLimit())
+	require.Equal(t, 600, effectiveImageReceiptSpoolSlots())
+}
+
+func TestImageReceiptSpoolByteBudgetCapsDiskUsageEvenWithHighSlots(t *testing.T) {
+	if !imageReceiptPersistentSpoolSupported() {
+		t.Skip("persistent spool only applies on Unix")
+	}
+	t.Cleanup(SetImageReceiptSpoolRootForTest(t.TempDir() + "/pending"))
+	t.Cleanup(SetImageReceiptSpoolMaxBytesForTest(1024))
+
+	key1, err := BuildCOSObjectKey(ObjectKindImageReceipt, []byte("0123456789abcdef"))
+	require.NoError(t, err)
+	row1 := &model.ImageSubmission{
+		ID:          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		RequestHash: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		OwnerNonce:  "0123456789abcdef0123456789abcdef",
+		StorageKey:  key1,
+		CreatedAt:   time.Now().Unix(),
+	}
+	spool1, err := PrepareImageReceipt(row1)
+	require.NoError(t, err)
+	defer func() {
+		spool1.DiscardIncomplete()
+		spool1.Close()
+	}()
+	_, err = spool1.File().Write(make([]byte, 1024))
+	require.NoError(t, err)
+
+	key2, err := BuildCOSObjectKey(ObjectKindImageReceipt, []byte("fedcba9876543210"))
+	require.NoError(t, err)
+	row2 := *row1
+	row2.StorageKey = key2
+	_, err = PrepareImageReceipt(&row2)
+	require.ErrorIs(t, err, ErrImageReceiptSpoolCapacity)
 }
 
 func TestCloneManagedImageDispatchKeysIsolatesPerRequestState(t *testing.T) {

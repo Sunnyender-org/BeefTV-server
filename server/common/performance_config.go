@@ -18,12 +18,21 @@ type RelayIngressLimitConfig struct {
 	RatePerSecond      int
 	Burst              int
 	MaxConcurrentPerIP int
-	MediaLimitEnabled  bool
-	MediaSoftImages    int
-	MediaHardImages    int
-	MediaSoftSizeMB    int
-	MediaHardSizeMB    int
-	MediaInflightMB    int
+	// UserConcurrencyEnabled enforces a unified per-user in-flight concurrency
+	// limit across sync and detached async relay executions after TokenAuth.
+	UserConcurrencyEnabled      bool
+	DefaultMaxConcurrentPerUser int
+	// Safety-net global ceilings editable from admin Performance Settings.
+	ManagedImageAsyncConcurrency int
+	ImageReceiptSpoolSlots       int
+	VideoInflightGlobalLimit     int
+	VideoInflightPerUserLimit    int
+	MediaLimitEnabled            bool
+	MediaSoftImages              int
+	MediaHardImages              int
+	MediaSoftSizeMB              int
+	MediaHardSizeMB              int
+	MediaInflightMB              int
 	// GlobalConcurrencyShadowLimit is an observe-only global in-flight cap.
 	// Zero disables the shadow. A positive value never rejects traffic.
 	GlobalConcurrencyShadowLimit int
@@ -44,7 +53,13 @@ func init() {
 		Enabled:                      true,
 		RatePerSecond:                60,
 		Burst:                        180,
-		MaxConcurrentPerIP:           100,
+		MaxConcurrentPerIP:           500,
+		UserConcurrencyEnabled:       true,
+		DefaultMaxConcurrentPerUser:  50,
+		ManagedImageAsyncConcurrency: 500,
+		ImageReceiptSpoolSlots:       500,
+		VideoInflightGlobalLimit:     300,
+		VideoInflightPerUserLimit:    0,
 		MediaLimitEnabled:            true,
 		MediaSoftImages:              32,
 		MediaHardImages:              64,

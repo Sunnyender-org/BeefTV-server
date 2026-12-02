@@ -355,6 +355,11 @@ func TestVideoHTTPSubmitCapacityOptional(t *testing.T) {
 		t.Skip("set VIDEO_SUBMIT_CAPACITY_TEST=1 to run the optional pressure check")
 	}
 	env := setupVideoHTTPSubmit(t)
+	prevCfg := common.GetRelayIngressLimitConfig()
+	t.Cleanup(func() { common.SetRelayIngressLimitConfig(prevCfg) })
+	cfg := prevCfg
+	cfg.VideoInflightGlobalLimit = 0
+	common.SetRelayIngressLimitConfig(cfg)
 	t.Setenv("VIDEO_INFLIGHT_GLOBAL_LIMIT", "0")
 	for _, n := range []int{100, 300} {
 		require.NoError(t, env.db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 1000000000).Error)

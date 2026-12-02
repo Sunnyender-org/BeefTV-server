@@ -174,7 +174,7 @@ func SetRelayRouter(router *gin.Engine) {
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
-	playgroundRouter.Use(middleware.UserAuth(), middleware.Distribute())
+	playgroundRouter.Use(middleware.UserAuth(), middleware.RelayUserConcurrencyLimit(), middleware.Distribute())
 	{
 		playgroundRouter.POST("/chat/completions", controller.Playground)
 		playgroundRouter.POST("/images/generations", controller.Playground)
@@ -196,6 +196,7 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
+	relayV1Router.Use(middleware.RelayUserConcurrencyLimit())
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	{
 		// Standalone managed web search & fetch tools (/v1/tools/search, /v1/tools/fetch).
@@ -320,7 +321,7 @@ func SetRelayRouter(router *gin.Engine) {
 		},
 	)
 	mediaRouter := router.Group("/v1/media", middleware.RouteTag("relay"))
-	mediaRouter.POST("/tasks", middleware.MediaTaskEnvelope(), middleware.SystemPerformanceCheck(), middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.MediaTaskSubmissionGuard(managedImageDispatcher), middleware.MediaTaskRelayInput(), middleware.Distribute(), func(c *gin.Context) {
+	mediaRouter.POST("/tasks", middleware.MediaTaskEnvelope(), middleware.SystemPerformanceCheck(), middleware.TokenAuth(), middleware.RelayUserConcurrencyLimit(), middleware.ModelRequestRateLimit(), middleware.MediaTaskSubmissionGuard(managedImageDispatcher), middleware.MediaTaskRelayInput(), middleware.Distribute(), func(c *gin.Context) {
 		switch c.GetString(service.MediaTaskTypeContextKey) {
 		case "video", "upscale", "audio":
 			controller.RelayTask(c)
@@ -348,6 +349,7 @@ func SetRelayRouter(router *gin.Engine) {
 	codexResponsesAliasRouter.Use(middleware.RouteTag("relay"))
 	codexResponsesAliasRouter.Use(middleware.SystemPerformanceCheck())
 	codexResponsesAliasRouter.Use(middleware.TokenAuth())
+	codexResponsesAliasRouter.Use(middleware.RelayUserConcurrencyLimit())
 	codexResponsesAliasRouter.Use(middleware.ModelRequestRateLimit())
 	codexResponsesAliasRouter.Use(middleware.Distribute())
 	{
@@ -373,17 +375,18 @@ func SetRelayRouter(router *gin.Engine) {
 	relaySunoRouter := router.Group("/suno")
 	relaySunoRouter.Use(middleware.RouteTag("relay"))
 	relaySunoRouter.Use(middleware.SystemPerformanceCheck())
-	relaySunoRouter.Use(middleware.TokenAuth(), middleware.Distribute())
+	relaySunoRouter.Use(middleware.TokenAuth())
 	{
-		relaySunoRouter.POST("/submit/:action", controller.RelayTask)
-		relaySunoRouter.POST("/fetch", controller.RelayTaskFetch)
-		relaySunoRouter.GET("/fetch/:id", controller.RelayTaskFetch)
+		relaySunoRouter.POST("/submit/:action", middleware.RelayUserConcurrencyLimit(), middleware.Distribute(), controller.RelayTask)
+		relaySunoRouter.POST("/fetch", middleware.Distribute(), controller.RelayTaskFetch)
+		relaySunoRouter.GET("/fetch/:id", middleware.Distribute(), controller.RelayTaskFetch)
 	}
 
 	relayGeminiRouter := router.Group("/v1beta")
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
+	relayGeminiRouter.Use(middleware.RelayUserConcurrencyLimit())
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
@@ -396,23 +399,29 @@ func SetRelayRouter(router *gin.Engine) {
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 	relayMjRouter.GET("/image/:id", relay.RelayMidjourneyImage)
-	relayMjRouter.Use(middleware.TokenAuth(), middleware.Distribute())
+	relayMjRouter.Use(middleware.TokenAuth())
 	{
-		relayMjRouter.POST("/submit/action", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/shorten", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/modal", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/imagine", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/change", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/simple-change", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/describe", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/blend", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/edits", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/video", controller.RelayMidjourney)
-		//relayMjRouter.POST("/notify", controller.RelayMidjourney)
-		relayMjRouter.GET("/task/:id/fetch", controller.RelayMidjourney)
-		relayMjRouter.GET("/task/:id/image-seed", controller.RelayMidjourney)
-		relayMjRouter.POST("/task/list-by-condition", controller.RelayMidjourney)
-		relayMjRouter.POST("/insight-face/swap", controller.RelayMidjourney)
-		relayMjRouter.POST("/submit/upload-discord-images", controller.RelayMidjourney)
+		submitGroup := relayMjRouter.Group("")
+		submitGroup.Use(middleware.RelayUserConcurrencyLimit(), middleware.Distribute())
+		submitGroup.POST("/submit/action", controller.RelayMidjourney)
+		submitGroup.POST("/submit/shorten", controller.RelayMidjourney)
+		submitGroup.POST("/submit/modal", controller.RelayMidjourney)
+		submitGroup.POST("/submit/imagine", controller.RelayMidjourney)
+		submitGroup.POST("/submit/change", controller.RelayMidjourney)
+		submitGroup.POST("/submit/simple-change", controller.RelayMidjourney)
+		submitGroup.POST("/submit/describe", controller.RelayMidjourney)
+		submitGroup.POST("/submit/blend", controller.RelayMidjourney)
+		submitGroup.POST("/submit/edits", controller.RelayMidjourney)
+		submitGroup.POST("/submit/video", controller.RelayMidjourney)
+		//submitGroup.POST("/notify", controller.RelayMidjourney)
+		submitGroup.POST("/insight-face/swap", controller.RelayMidjourney)
+		submitGroup.POST("/submit/upload-discord-images", controller.RelayMidjourney)
+
+		// Read-only polling endpoints stay outside the user concurrency budget.
+		fetchGroup := relayMjRouter.Group("")
+		fetchGroup.Use(middleware.Distribute())
+		fetchGroup.GET("/task/:id/fetch", controller.RelayMidjourney)
+		fetchGroup.GET("/task/:id/image-seed", controller.RelayMidjourney)
+		fetchGroup.POST("/task/list-by-condition", controller.RelayMidjourney)
 	}
 }
