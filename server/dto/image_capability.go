@@ -62,6 +62,9 @@ type ImageSizeConfig struct {
 	Values      []string          `json:"values"`
 	Default     string            `json:"default"`
 	AllowCustom bool              `json:"allowCustom"`
+	Tiers       []string          `json:"tiers,omitempty"`
+	MinPixels   int64             `json:"minPixels,omitempty"`
+	MaxPixels   int64             `json:"maxPixels,omitempty"`
 	Presets     []ImageSizePreset `json:"presets,omitempty"`
 }
 type ImageSizePreset struct {

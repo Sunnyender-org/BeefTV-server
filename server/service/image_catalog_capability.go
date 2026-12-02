@@ -2,7 +2,9 @@ package service
 
 import (
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,6 +47,11 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 			if validImageCatalogCapability(explicit) {
 				c := explicit
 				c.References.MaxImageBytes = 0
+				if len(c.Size.Tiers) == 0 {
+					c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
+				} else {
+					c.Size.Tiers = mergeImageSizeTiers(c.Size.Tiers, nil)
+				}
 				mergeImageCatalogCapability(out, row.Model, &c)
 			}
 			continue
@@ -70,7 +77,10 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 				} else if len(c.Size.Values) > 0 {
 					c.Size.Default = c.Size.Values[0]
 				}
+				c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
 				c.Size.AllowCustom = false
+				c.Size.MinPixels = 0
+				c.Size.MaxPixels = 0
 				c.Quality.Values = append([]string(nil), route.Qualities...)
 				c.Quality.Supported = len(route.Qualities) > 1
 				if len(route.Qualities) > 0 {
@@ -118,6 +128,8 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		} else if family == "4.0" {
 			c.Size.Values = []string{"1K", "2K", "4K"}
 		}
+		c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
+		c.Size.MinPixels, c.Size.MaxPixels = dto.SeedreamCustomPixelLimits(family)
 		c.TransparentBackground.Supported = modern
 		c.SequentialGeneration.Supported = !modern
 		if modern || family == "lite" {
@@ -161,6 +173,9 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.AllowCustom = true
 		c.Size.Presets = presets
 		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
+		c.Size.Tiers = deriveImageSizeTiers(presets, c.Size.Values)
+		c.Size.MinPixels = dto.HunyuanImageV3MinPixels
+		c.Size.MaxPixels = dto.HunyuanImageV3MaxPixels
 		c.Size.Default = presets[0].Size
 		c.Controls = map[string]dto.MediaTaskControl{
 			"revise":   {Type: "boolean", Default: true},
@@ -179,6 +194,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.AllowCustom = false
 		c.Size.Presets = presets
 		c.Size.Values = expandImageCatalogPresetValues(nil, presets, true)
+		c.Size.Tiers = deriveImageSizeTiers(presets, c.Size.Values)
 		return c
 	}
 	if strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "custom-model-og-") {
@@ -190,6 +206,8 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg"}, Default: "png"}
 		c.MaxOutputs = 8
 		c.Size.AllowCustom = true
+		c.Size.MinPixels = dto.TencentOGImageMinPixels
+		c.Size.MaxPixels = dto.TencentOGImageMaxPixels
 		c.Size.Presets = presets
 		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
 		c.Size.Default = presets[0].Size
@@ -245,6 +263,8 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 				c.Size.Presets = tierPresets
 				c.Size.Values = expandImageCatalogPresetValues(nil, tierPresets, false)
 				c.Size.Default = tierPresets[0].Size
+				c.Size.MinPixels = 0
+				c.Size.MaxPixels = 0
 			}
 			if is26 && !strings.EqualFold(parts[3], "1K") {
 				filtered := make([]string, 0, len(c.OutputFormat.Values))
@@ -258,6 +278,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 				delete(c.Controls, "frame_duration_ms")
 			}
 		}
+		c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
 		return c
 	}
 	return nil
@@ -276,12 +297,17 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 	current.References.PromptMaxChars = max(current.References.PromptMaxChars, c.References.PromptMaxChars)
 	current.References.MaskSupported = current.References.MaskSupported || c.References.MaskSupported
 	current.Size.Values = mergeImageCatalogStrings(current.Size.Values, c.Size.Values)
+	current.Size.Tiers = mergeImageSizeTiers(current.Size.Tiers, c.Size.Tiers)
 	if current.Size.Parameter == c.Size.Parameter {
 		current.Size.Presets = mergeImageCatalogPresets(current.Size.Presets, c.Size.Presets)
 	} else {
 		current.Size.Presets = nil
 	}
 	current.Size.AllowCustom = current.Size.AllowCustom || c.Size.AllowCustom
+	if c.Size.MinPixels > 0 && (current.Size.MinPixels == 0 || c.Size.MinPixels < current.Size.MinPixels) {
+		current.Size.MinPixels = c.Size.MinPixels
+	}
+	current.Size.MaxPixels = max(current.Size.MaxPixels, c.Size.MaxPixels)
 	current.Quality.Values = mergeImageCatalogStrings(current.Quality.Values, c.Quality.Values)
 	current.Quality.Supported = current.Quality.Supported || c.Quality.Supported
 	current.TransparentBackground.Supported = current.TransparentBackground.Supported || c.TransparentBackground.Supported
@@ -432,6 +458,66 @@ func mergeControlEnum(a, b []any) []any {
 			seen[key] = true
 			out = append(out, v)
 		}
+	}
+	return out
+}
+
+func normalizeImageSizeTier(raw string) (string, float64, bool) {
+	trimmed := strings.ToUpper(strings.TrimSpace(raw))
+	if !strings.HasSuffix(trimmed, "K") || len(trimmed) < 2 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseFloat(strings.TrimSuffix(trimmed, "K"), 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+		return "", 0, false
+	}
+	return trimmed, n, true
+}
+
+func deriveImageSizeTiers(presets []dto.ImageSizePreset, values []string) []string {
+	var raw []string
+	for _, preset := range presets {
+		if preset.Tier != "" {
+			raw = append(raw, preset.Tier)
+		}
+	}
+	for _, value := range values {
+		if tier, _, ok := normalizeImageSizeTier(value); ok {
+			raw = append(raw, tier)
+		}
+	}
+	return mergeImageSizeTiers(raw, nil)
+}
+
+func mergeImageSizeTiers(a, b []string) []string {
+	type tierEntry struct {
+		label string
+		rank  float64
+	}
+	seen := map[string]bool{}
+	entries := make([]tierEntry, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, item := range list {
+			label, rank, ok := normalizeImageSizeTier(item)
+			if !ok || seen[label] {
+				continue
+			}
+			seen[label] = true
+			entries = append(entries, tierEntry{label: label, rank: rank})
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].rank != entries[j].rank {
+			return entries[i].rank < entries[j].rank
+		}
+		return entries[i].label < entries[j].label
+	})
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.label
 	}
 	return out
 }

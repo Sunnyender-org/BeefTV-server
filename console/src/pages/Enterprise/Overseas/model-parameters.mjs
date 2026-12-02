@@ -77,10 +77,105 @@ function formatControlValues(control) {
   return parts.join(' · ') || '—';
 }
 
+function parseVideoResolution(raw) {
+  const trimmed = String(raw || '').trim();
+  const pMatch = trimmed.match(/^(\d+)p$/i);
+  if (pMatch) {
+    const rank = Number(pMatch[1]);
+    if (Number.isFinite(rank) && rank > 0) {
+      return { label: `${rank}p`, rank };
+    }
+  }
+  const kMatch = trimmed.match(/^(\d+(?:\.\d+)?)k$/i);
+  if (kMatch) {
+    const kVal = Number(kMatch[1]);
+    if (Number.isFinite(kVal) && kVal > 0) {
+      return { label: `${kMatch[1]}K`, rank: kVal * 1000 };
+    }
+  }
+  return null;
+}
+
+function parseImageTier(raw) {
+  const normalized = String(raw || '').trim().toUpperCase();
+  const match = normalized.match(/^(\d+(?:\.\d+)?)K$/);
+  if (!match) return null;
+  const rank = Number(match[1]);
+  if (!Number.isFinite(rank) || rank <= 0) return null;
+  return { label: normalized, rank };
+}
+
+function inferImageTiersFromSize(size) {
+  if (!size || typeof size !== 'object') return [];
+  const byLabel = new Map();
+  const addTier = (raw) => {
+    const parsed = parseImageTier(raw);
+    if (parsed && !byLabel.has(parsed.label)) {
+      byLabel.set(parsed.label, parsed);
+    }
+  };
+  if (Array.isArray(size.tiers) && size.tiers.length > 0) {
+    for (const tier of size.tiers) addTier(tier);
+  }
+  if (byLabel.size === 0 && Array.isArray(size.values)) {
+    for (const value of size.values) {
+      const parsedTier = parseImageTier(value);
+      if (parsedTier) {
+        addTier(parsedTier.label);
+        continue;
+      }
+      const match = String(value || '').trim().toLowerCase().match(/^(\d+)x(\d+)$/);
+      if (!match) continue;
+      const w = Number(match[1]);
+      const h = Number(match[2]);
+      if (w <= 0 || h <= 0) continue;
+      const minSide = Math.min(w, h);
+      const maxSide = Math.max(w, h);
+      if (minSide > 2048 || maxSide >= 3840) addTier('4K');
+      else if (maxSide >= 2048) addTier('2K');
+      else if (maxSide >= 512) addTier('1K');
+    }
+  }
+  return [...byLabel.values()]
+    .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label))
+    .map((entry) => entry.label);
+}
+
+function formatWanPixels(pixels) {
+  const n = Number(pixels);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Number((n / 10000).toFixed(1))}万`;
+}
+
+function formatPixelLimitRange(minPixels, maxPixels) {
+  const minText = formatWanPixels(minPixels);
+  const maxText = formatWanPixels(maxPixels);
+  if (minText && maxText) return `${minText}–${maxText}像素`;
+  if (maxText) return `最高 ${maxText}像素`;
+  if (minText) return `不低于 ${minText}像素`;
+  return '';
+}
+
 function formatImageSizes(size) {
   if (!size || typeof size !== 'object') return null;
   const values = Array.isArray(size.values) ? size.values.filter(Boolean) : [];
-  if (values.length === 0 && !size.default && !size.allowCustom) return null;
+  const tiers = inferImageTiersFromSize(size);
+  if (values.length === 0 && tiers.length === 0 && !size.default && !size.allowCustom) return null;
+
+  if (tiers.length > 0) {
+    const tierText = tiers.join(' / ');
+    const tierSet = new Set(tiers.map((item) => item.toUpperCase()));
+    const valuesOnlyTiers =
+      values.length > 0 && values.every((item) => tierSet.has(String(item).trim().toUpperCase()));
+    let summary = tierText;
+    if (!valuesOnlyTiers && values.length > 6) {
+      summary = `${tierText}（共 ${values.length} 个预设）`;
+    } else if (!valuesOnlyTiers && values.length > 0) {
+      summary = `${tierText}（${values.join(' / ')}）`;
+    }
+    return size.default ? `${summary} · 默认 ${size.default}` : summary;
+  }
+
   if (values.length <= 6 && values.length > 0) {
     const main = values.join(' / ');
     return size.default ? `${main} · 默认 ${size.default}` : main;
@@ -91,6 +186,82 @@ function formatImageSizes(size) {
     return size.default ? `${summary} · 默认 ${size.default}` : summary;
   }
   return size.default ? `默认 ${size.default}` : '自定义尺寸';
+}
+
+export function summarizeModelCapabilities(capability) {
+  const flags = {
+    image4k: false,
+    imageLayers: false,
+    imageTransparent: false,
+    video1080pPlus: false,
+    videoRefVideo: false,
+    videoAudio: false,
+  };
+  const tags = [];
+  if (!capability || typeof capability !== 'object') {
+    return { tags, flags };
+  }
+
+  if (capability.image_capabilities && typeof capability.image_capabilities === 'object') {
+    const cap = capability.image_capabilities;
+    const controls = cap.controls && typeof cap.controls === 'object' ? cap.controls : {};
+    const tiers = inferImageTiersFromSize(cap.size);
+    const maxTier = tiers.at(-1) || '';
+    const maxTierParsed = parseImageTier(maxTier);
+    if (maxTierParsed) {
+      tags.push({ label: `最高 ${maxTierParsed.label}`, primary: true });
+      if (maxTierParsed.rank >= 4) flags.image4k = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(controls, 'layer_decomposition')) {
+      flags.imageLayers = true;
+      tags.push({ label: '图层拆解', primary: false });
+    }
+    if (cap.transparentBackground?.supported) {
+      flags.imageTransparent = true;
+      tags.push({ label: '透明底', primary: false });
+    }
+    const formats = Array.isArray(cap.outputFormat?.values)
+      ? cap.outputFormat.values.map((v) => String(v).trim().toLowerCase())
+      : [];
+    const specialFormats = ['gif', 'svg'].filter((fmt) => formats.includes(fmt));
+    if (specialFormats.length > 0 && tags.length < 4) {
+      tags.push({ label: specialFormats.map((fmt) => fmt.toUpperCase()).join('/'), primary: false });
+    }
+    if (cap.fixedOutputs > 0 && tags.length < 4) {
+      tags.push({ label: `每次 ${cap.fixedOutputs} 张`, primary: false });
+    } else if (cap.sequentialGeneration?.supported && tags.length < 4) {
+      tags.push({ label: '支持组图', primary: false });
+    }
+    if (cap.references?.maxImages > 0 && tags.length < 4) {
+      tags.push({ label: `参考图 ≤${cap.references.maxImages}`, primary: false });
+    }
+    return { tags, flags };
+  }
+
+  if (capability.video_capabilities && typeof capability.video_capabilities === 'object') {
+    const cap = capability.video_capabilities;
+    const resolutions = Array.isArray(cap.resolutions) ? cap.resolutions.filter(Boolean) : [];
+    const ranked = resolutions
+      .map(parseVideoResolution)
+      .filter(Boolean)
+      .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+    const highest = ranked.at(-1);
+    if (highest) {
+      tags.push({ label: `最高 ${highest.label}`, primary: true });
+      if (highest.rank >= 1080) flags.video1080pPlus = true;
+    }
+    if (cap.generateAudio?.supported) {
+      flags.videoAudio = true;
+      tags.push({ label: '原生配音', primary: false });
+    }
+    if (cap.references?.maxVideos > 0) {
+      flags.videoRefVideo = true;
+      tags.push({ label: '参考视频', primary: false });
+    }
+    return { tags, flags };
+  }
+
+  return { tags, flags };
 }
 
 function formatDurationValues(duration) {
@@ -161,7 +332,12 @@ function buildImageSpecs(modelId, cap) {
   const sizeValue = formatImageSizes(cap.size);
   if (sizeValue) {
     const notes = [];
-    notes.push(cap.size?.allowCustom ? '支持自定义 宽x高' : '仅限预设尺寸');
+    if (cap.size?.allowCustom) {
+      const pixelRange = formatPixelLimitRange(cap.size.minPixels, cap.size.maxPixels);
+      notes.push(pixelRange ? `支持自定义 宽x高（总像素 ${pixelRange}）` : '支持自定义 宽x高');
+    } else {
+      notes.push('仅限预设尺寸');
+    }
     if (hasLayerControl) {
       notes.push('拆层模式仅支持省略（默认 auto）或 auto / 1K / 1.5K / 2K，不支持自定义 宽x高');
     }
@@ -258,7 +434,8 @@ function buildImageSpecs(modelId, cap) {
     model: modelId,
     prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
   };
-  if (cap.size?.default) defaultPayload[sizeParam] = cap.size.default;
+  const hasSizeParam = cap.size?.parameter !== 'none';
+  if (hasSizeParam && cap.size?.default) defaultPayload[sizeParam] = cap.size.default;
   if (cap.quality?.supported && cap.quality.default) defaultPayload.quality = cap.quality.default;
 
   const examples = [
@@ -291,8 +468,28 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
+  const asyncOptions = {};
+  if (hasSizeParam && sizeParam === 'size' && cap.size?.default) asyncOptions.size = cap.size.default;
+  if (cap.quality?.supported && cap.quality.default) asyncOptions.quality = cap.quality.default;
+  examples.push({
+    id: 'async',
+    label: '复制异步任务 JSON',
+    payload: {
+      task_ref: `${modelId}-demo-01`,
+      media_type: 'image',
+      model: modelId,
+      operation: 'generate',
+      async: true,
+      input: {
+        prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
+      },
+      ...(Object.keys(asyncOptions).length > 0 ? { options: asyncOptions } : {}),
+    },
+  });
+
   return {
     endpoint: 'POST /v1/images/generations',
+    asyncEndpoint: 'POST /v1/media/tasks',
     rows,
     examples,
   };

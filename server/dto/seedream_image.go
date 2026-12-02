@@ -36,6 +36,20 @@ type SeedreamSelection struct {
 	Tier       string
 }
 
+// SeedreamCustomPixelLimits returns the inclusive total-pixel bounds accepted
+// for custom WxH sizes on a Seedream model family.
+func SeedreamCustomPixelLimits(family string) (minArea, maxArea int64) {
+	minArea, maxArea = 3686400, 16777216
+	modern := family == "5.5" || family == "pro" || family == "flash"
+	if modern || family == "4.0" {
+		minArea = 921600
+	}
+	if modern {
+		maxArea = 4624220
+	}
+	return minArea, maxArea
+}
+
 func seedreamAllowedSizeText(family string) string {
 	switch family {
 	case "5.5", "pro", "flash":
@@ -248,13 +262,7 @@ func (r *ImageRequest) NormalizeSeedream() (s SeedreamSelection, err error) {
 		}
 		w, e1 := strconv.Atoi(parts[0])
 		h, e2 := strconv.Atoi(parts[1])
-		minArea, maxArea := int64(3686400), int64(16777216)
-		if modern || s.Family == "4.0" {
-			minArea = 921600
-		}
-		if modern {
-			maxArea = 4624220
-		}
+		minArea, maxArea := SeedreamCustomPixelLimits(s.Family)
 		if e1 != nil || e2 != nil || w < 1 || h < 1 || w > 65536 || h > 65536 || int64(w)*int64(h) < minArea || int64(w)*int64(h) > maxArea || float64(w)/float64(h) < 1.0/16 || float64(w)/float64(h) > 16 {
 			return s, types.NewInvalidParameterError("size", fmt.Sprintf("size %q exceeds %s pixel or aspect-ratio limits (aspect ratio 1:16 to 16:1)", r.Size, r.Model))
 		}

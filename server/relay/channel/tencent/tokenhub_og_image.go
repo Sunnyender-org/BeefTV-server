@@ -191,7 +191,7 @@ func normalizeTokenHubOGSize(value string) (string, error) {
 	}
 	w, e1 := strconv.Atoi(parts[0])
 	h, e2 := strconv.Atoi(parts[1])
-	if e1 != nil || e2 != nil || w <= 0 || h <= 0 || w > 3840 || h > 3840 || w%16 != 0 || h%16 != 0 || w > 3*h || h > 3*w || w*h < 655360 || w*h > 8294400 {
+	if e1 != nil || e2 != nil || w <= 0 || h <= 0 || w > 3840 || h > 3840 || w%16 != 0 || h%16 != 0 || w > 3*h || h > 3*w || int64(w)*int64(h) < dto.TencentOGImageMinPixels || int64(w)*int64(h) > dto.TencentOGImageMaxPixels {
 		return "", errors.New("size must use multiples of 16, sides <=3840, aspect ratio <=3:1 and 655360..8294400 pixels")
 	}
 	return fmt.Sprintf("%dx%d", w, h), nil

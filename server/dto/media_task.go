@@ -8,6 +8,8 @@ type MediaProtocolDiscovery struct {
 	TaskSubmitURL        string   `json:"task_submit_url"`
 	TaskQueryURLTemplate string   `json:"task_query_url_template"`
 	UploadsURL           string   `json:"uploads_url"`
+	AsyncSupported       bool     `json:"async_supported,omitempty"`
+	SyncCompatEndpoints  []string `json:"sync_compat_endpoints,omitempty"`
 }
 
 type MediaTaskWebhook struct {

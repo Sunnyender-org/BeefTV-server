@@ -33,7 +33,7 @@ const (
 	// Documented limits for the `size` parameter.
 	tokenHubImageMinSide = 512
 	tokenHubImageMaxSide = 2048
-	tokenHubImageMaxArea = 1024 * 1024
+	tokenHubImageMaxArea = int(dto.HunyuanImageV3MaxPixels)
 )
 
 func isTokenHubImageModel(model string) bool {

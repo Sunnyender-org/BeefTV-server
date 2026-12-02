@@ -74,8 +74,11 @@ func TestEnterpriseCatalogCapabilitiesStripsPresetsWithoutMutatingSource(t *test
 		Size: dto.ImageSizeConfig{
 			Parameter:   "size",
 			Values:      []string{"1K", "1.5K", "2K"},
+			Tiers:       []string{"1K", "1.5K", "2K"},
 			Default:     "2K",
 			AllowCustom: true,
+			MinPixels:   921600,
+			MaxPixels:   4624220,
 			Presets:     presets,
 		},
 		Controls: map[string]dto.MediaTaskControl{
@@ -109,6 +112,9 @@ func TestEnterpriseCatalogCapabilitiesStripsPresetsWithoutMutatingSource(t *test
 	require.NotContains(t, got, "deepseek-v4-pro")
 	require.NotNil(t, got["dola-seedream-5-0-pro-260628"].ImageCapabilities)
 	require.Nil(t, got["dola-seedream-5-0-pro-260628"].ImageCapabilities.Size.Presets)
+	require.Equal(t, []string{"1K", "1.5K", "2K"}, got["dola-seedream-5-0-pro-260628"].ImageCapabilities.Size.Tiers)
+	require.Equal(t, int64(921600), got["dola-seedream-5-0-pro-260628"].ImageCapabilities.Size.MinPixels)
+	require.Equal(t, int64(4624220), got["dola-seedream-5-0-pro-260628"].ImageCapabilities.Size.MaxPixels)
 	require.Contains(t, got["dola-seedream-5-0-pro-260628"].ImageCapabilities.Controls, "layer_decomposition")
 	// Source cached pointer must remain unmutated.
 	require.Len(t, imgCap.Size.Presets, 1)

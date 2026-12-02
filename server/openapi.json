@@ -1079,7 +1079,12 @@
                     ],
                     "task_submit_url": "/v1/media/tasks",
                     "task_query_url_template": "/v1/media/tasks/{task_ref}",
-                    "uploads_url": "/v1/media/uploads"
+                    "uploads_url": "/v1/media/uploads",
+                    "async_supported": true,
+                    "sync_compat_endpoints": [
+                      "/v1/images/generations",
+                      "/v1/images/edits"
+                    ]
                   },
                   "data": [
                     {
@@ -1100,7 +1105,14 @@
                             "2K"
                           ],
                           "default": "2K",
-                          "allowCustom": true
+                          "allowCustom": true,
+                          "tiers": [
+                            "1K",
+                            "1.5K",
+                            "2K"
+                          ],
+                          "minPixels": 921600,
+                          "maxPixels": 4624220
                         },
                         "references": {
                           "maxImages": 10,
@@ -2835,7 +2847,7 @@
           "图像兼容接口"
         ],
         "summary": "图像生成（兼容接口）",
-        "description": "OpenAI 兼容同步生图入口（新接入与长耗时任务推荐优先使用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容火山方舟 / BytePlus Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **图层拆解型号差异**：`dola-seedream-5-5-261028`（5.5）、`dola-seedream-5-0-pro-260628`（5.0 Pro）、`dola-seedream-5-0-flash-260915`（5.0 Flash）支持 `layer_decomposition: true`（须恰好 1 张输入图，`size` 仅支持省略/`auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 请省略该字段（默认最多 17 层，传入会返回 `400`）。各型号实际支持的参数清单以 `GET /v1/models` 的 `image_capabilities.controls` 为准。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`（以及 5.5 开启 `text_recognition` 时的文字识别结构）；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时同步请求，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒断开并返回 HTML 超时页。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
+        "description": "OpenAI 兼容同步生图入口（**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交、防超时或 Webhook 回调，请改用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容火山方舟 / BytePlus Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **图层拆解型号差异**：`dola-seedream-5-5-261028`（5.5）、`dola-seedream-5-0-pro-260628`（5.0 Pro）、`dola-seedream-5-0-flash-260915`（5.0 Flash）支持 `layer_decomposition: true`（须恰好 1 张输入图，`size` 仅支持省略/`auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 请省略该字段（默认最多 17 层，传入会返回 `400`）。各型号实际支持的参数清单以 `GET /v1/models` 的 `image_capabilities.controls` 为准。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`（以及 5.5 开启 `text_recognition` 时的文字识别结构）；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时同步请求，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒断开并返回 HTML 超时页。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3184,7 +3196,7 @@
           "图像兼容接口"
         ],
         "summary": "图像编辑与图层拆解（兼容接口）",
-        "description": "基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**，`size` 仅支持省略（默认 `auto`）或 `auto`/`1K`/`1.5K`/`2K`（不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 须省略该字段（默认最多 17 层，传入会返回 `400`）。仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`（以及 Seedream 5.5 开启 `text_recognition` 时的文字识别结构）。Seedream 同时兼容本接口与 `POST /v1/images/generations`，各型号支持的参数清单可在 `GET /v1/models` 的 `image_capabilities.controls` 查询。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒超时并返回 HTML 错误页。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
+        "description": "**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交或 Webhook 回调请改用 `POST /v1/media/tasks`。\n\n基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**，`size` 仅支持省略（默认 `auto`）或 `auto`/`1K`/`1.5K`/`2K`（不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 须省略该字段（默认最多 17 层，传入会返回 `400`）。仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`（以及 Seedream 5.5 开启 `text_recognition` 时的文字识别结构）。Seedream 同时兼容本接口与 `POST /v1/images/generations`，各型号支持的参数清单可在 `GET /v1/models` 的 `image_capabilities.controls` 查询。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒超时并返回 HTML 错误页。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -5810,6 +5822,17 @@
               },
               "uploads_url": {
                 "type": "string"
+              },
+              "async_supported": {
+                "type": "boolean",
+                "description": "统一媒体入口（`/v1/media/tasks`）是否支持 `async: true` 显式异步与轮询（全部生图与多模态型号均支持）。"
+              },
+              "sync_compat_endpoints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "仅支持同步调用的兼容生图端点列表（不支持传 `async: true` 或异步轮询，异步请改用 `task_submit_url`）。"
               }
             }
           },
@@ -5852,7 +5875,7 @@
                 "image_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "图片型号的尺寸预设、参考图上限、透明底、输出格式、是否支持直出官链（`directDelivery.supported`），以及按模型动态声明的可传高级参数表（`controls`，含 `type`/`enum`/`min`/`max`/`default`/`visible_when`）。"
+                  "description": "图片型号的尺寸与分辨率档位（`size.tiers` 如 `[\"1K\",\"2K\",\"4K\"]`、`size.minPixels`/`size.maxPixels` 自定义像素上下限、预设与默认值）、参考图上限、透明底、输出格式、是否支持直出官链（`directDelivery.supported`），以及按模型动态声明的可传高级参数表（`controls`，含 `type`/`enum`/`min`/`max`/`default`/`visible_when`）。"
                 },
                 "video_capabilities": {
                   "type": "object",

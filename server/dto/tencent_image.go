@@ -154,6 +154,14 @@ var hunyuanImageV3SizePresets = []ImageSizePreset{
 	{Tier: "1k", Ratio: "9:21", Size: "576x1344", Width: 576, Height: 1344},
 }
 
+const (
+	// HunyuanImageV3MinPixels and HunyuanImageV3MaxPixels define the inclusive
+	// total-pixel bounds accepted for custom WxH sizes on hy-image-v3 (sides
+	// 512..2048, total area <= 1024x1024).
+	HunyuanImageV3MinPixels int64 = 512 * 512
+	HunyuanImageV3MaxPixels int64 = 1024 * 1024
+)
+
 func HunyuanImageV3SizePresets() []ImageSizePreset {
 	return append([]ImageSizePreset(nil), hunyuanImageV3SizePresets...)
 }
@@ -171,6 +179,11 @@ func TencentImagePixelTier(w, h int) string {
 	return "4K"
 }
 
+const (
+	TencentOGImageMinPixels int64 = 655360
+	TencentOGImageMaxPixels int64 = 8294400
+)
+
 func TencentImageResolution(size string) (string, error) {
 	parts := strings.Split(size, "x")
 	if len(parts) != 2 {
@@ -178,7 +191,7 @@ func TencentImageResolution(size string) (string, error) {
 	}
 	w, e1 := strconv.Atoi(parts[0])
 	h, e2 := strconv.Atoi(parts[1])
-	if e1 != nil || e2 != nil || w <= 0 || h <= 0 || w > 3840 || h > 3840 || w%16 != 0 || h%16 != 0 || w > 3*h || h > 3*w || w*h < 655360 || w*h > 8294400 {
+	if e1 != nil || e2 != nil || w <= 0 || h <= 0 || w > 3840 || h > 3840 || w%16 != 0 || h%16 != 0 || w > 3*h || h > 3*w || int64(w)*int64(h) < TencentOGImageMinPixels || int64(w)*int64(h) > TencentOGImageMaxPixels {
 		return "", errors.New("size must use multiples of 16, sides <=3840, aspect ratio <=3:1 and 655360..8294400 pixels")
 	}
 	return TencentImagePixelTier(w, h), nil

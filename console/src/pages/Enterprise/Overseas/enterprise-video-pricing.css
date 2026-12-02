@@ -18,6 +18,98 @@
   font-size: 12px;
   line-height: 18px;
 }
+.beeftv-workspace .workspace-pricing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: -8px;
+}
+.beeftv-workspace .workspace-pricing-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.beeftv-workspace .workspace-pricing-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--global-soft);
+  font-family: var(--workspace-font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+.beeftv-workspace .workspace-pricing-filter-btn:hover {
+  color: var(--global-ink);
+  border-color: color-mix(in srgb, var(--global-ink) 28%, transparent);
+  background: var(--workspace-hover);
+}
+.beeftv-workspace .workspace-pricing-filter-btn.is-active {
+  background: var(--global-ink);
+  border-color: var(--global-ink);
+  color: var(--global-paper);
+}
+.beeftv-workspace .workspace-pricing-filter-btn:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
+}
+.beeftv-workspace .workspace-pricing-filter-count {
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+.beeftv-workspace .workspace-pricing-api-note {
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
+.beeftv-workspace .workspace-pricing-api-note code {
+  font-family: var(--workspace-font-code);
+  font-size: 11px;
+  line-height: 16px;
+}
+.beeftv-workspace .workspace-pricing-api-note a {
+  color: var(--global-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--global-line);
+  text-underline-offset: 3px;
+}
+.beeftv-workspace .workspace-pricing-api-note a:hover {
+  text-decoration-color: var(--global-ink);
+}
+.beeftv-workspace .workspace-pricing-model-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.beeftv-workspace .workspace-pricing-cap-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--global-line);
+  border-radius: 4px;
+  background: var(--workspace-hover);
+  color: var(--global-soft);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.beeftv-workspace .workspace-pricing-cap-tag--primary {
+  color: var(--global-ink);
+  font-weight: 500;
+}
 .beeftv-workspace .workspace-pricing-section-note {
   margin: 10px 0 0;
   color: var(--global-soft);
@@ -288,7 +380,7 @@
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .beeftv-workspace :is(.workspace-pricing-model-id, .workspace-pricing-copy-btn, .workspace-model-params-copy-btn) {
+  .beeftv-workspace :is(.workspace-pricing-model-id, .workspace-pricing-copy-btn, .workspace-model-params-copy-btn, .workspace-pricing-filter-btn) {
     transition: none;
   }
 }
@@ -312,6 +404,12 @@
 .beeftv-workspace .workspace-image-pricing-details p { margin-top: 8px; }
 @media (max-width: 767px) {
   .beeftv-workspace .workspace-pricing-sections { gap: 24px; }
+  .beeftv-workspace .workspace-pricing-toolbar { gap: 8px 12px; }
+  .beeftv-workspace .workspace-pricing-cap-tag {
+    padding: 1px 5px;
+    font-size: 10.5px;
+    line-height: 15px;
+  }
   .beeftv-workspace .workspace-pricing-table :is(th, td) { padding-inline: 12px; }
   .beeftv-workspace .workspace-pricing-table {
     --pricing-model-width: 140px;

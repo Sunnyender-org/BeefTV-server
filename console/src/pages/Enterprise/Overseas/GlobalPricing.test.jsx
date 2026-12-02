@@ -11,7 +11,7 @@ import {
   videoPriceItems,
   videoPricingResolutions,
 } from './GlobalPricing.jsx';
-import { buildModelParameterSpecs } from './model-parameters.mjs';
+import { buildModelParameterSpecs, summarizeModelCapabilities } from './model-parameters.mjs';
 
 const PREVIEW_IMAGE_PRICES = [
   {
@@ -881,17 +881,22 @@ describe('GlobalPricing', () => {
     };
 
     const specs55 = buildModelParameterSpecs('dola-seedream-5-5-261028', capabilities['dola-seedream-5-5-261028']);
-    expect(specs55.examples).toHaveLength(2);
+    expect(specs55.asyncEndpoint).toBe('POST /v1/media/tasks');
+    expect(specs55.examples).toHaveLength(3);
     expect(specs55.examples[1].payload.layer_decomposition).toBe(true);
     expect(specs55.examples[1].payload.layer_decomposition_options).toEqual({
       max_images: 10,
       text_recognition: true,
     });
+    expect(specs55.examples[2].id).toBe('async');
+    expect(specs55.examples[2].payload.media_type).toBe('image');
+    expect(specs55.examples[2].payload.async).toBe(true);
 
     const specsPro = buildModelParameterSpecs('dola-seedream-5-0-pro-260628', capabilities['dola-seedream-5-0-pro-260628']);
-    expect(specsPro.examples).toHaveLength(2);
+    expect(specsPro.examples).toHaveLength(3);
     expect(specsPro.examples[1].payload.layer_decomposition).toBe(true);
     expect(specsPro.examples[1].payload.layer_decomposition_options).toBeUndefined();
+    expect(specsPro.examples[2].payload.async).toBe(true);
     const proLayerRow = specsPro.rows.find((r) => r.field === 'layer_decomposition');
     expect(proLayerRow?.note).toContain('不支持传 layer_decomposition_options');
 
@@ -987,6 +992,115 @@ describe('GlobalPricing', () => {
     // Media processing keeps Chinese feature names only and never exposes internal model IDs or API drawers.
     const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
     expect(mediaTable.querySelector('details.workspace-model-params-details')).toBeNull();
+    expect(mediaTable.querySelector('.workspace-pricing-model-caps')).toBeNull();
     expect(mediaTable.innerHTML).not.toContain('video-watermark-erase');
+  });
+
+  test('renders scannable capability tags, tier+pixel limits, and filters by capability', () => {
+    const capabilities = {
+      'dola-seedream-5-5-261028': {
+        image_capabilities: {
+          size: { parameter: 'size', values: ['1K', '1.5K', '2K'], tiers: ['1K', '1.5K', '2K'], default: '2K', allowCustom: true, minPixels: 921600, maxPixels: 4624220 },
+          references: { maxImages: 10, maskSupported: false },
+          transparentBackground: { supported: true, default: false },
+          maxOutputs: 1,
+          controls: { layer_decomposition: { type: 'boolean', default: false } },
+        },
+      },
+      'seedream-5-0-260128': {
+        image_capabilities: {
+          size: { parameter: 'size', values: ['2K', '3K', '4K'], tiers: ['2K', '3K', '4K'], default: '2K', allowCustom: true, minPixels: 3686400, maxPixels: 16777216 },
+          references: { maxImages: 14, maskSupported: false },
+          sequentialGeneration: { supported: true, default: false },
+          maxOutputs: 15,
+        },
+      },
+      'gpt-image-2.5': {
+        image_capabilities: {
+          size: {
+            parameter: 'size',
+            values: ['1024x1024', '1536x864', '864x1536', '2048x2048', '2560x1440', '2880x2880', '3840x2160'],
+            tiers: ['1K', '2K', '4K'],
+            default: '1024x1024',
+            allowCustom: true,
+            minPixels: 655360,
+            maxPixels: 8294400,
+          },
+          references: { maxImages: 16, maskSupported: true },
+          transparentBackground: { supported: true, default: false },
+          maxOutputs: 8,
+        },
+      },
+      'hy-image-v3': {
+        image_capabilities: {
+          size: {
+            parameter: 'size',
+            values: ['1024x1024', '1280x720', '720x1280', '1024x768', '768x1024', '1152x768', '768x1152'],
+            tiers: ['1K'],
+            default: '1024x1024',
+            allowCustom: true,
+            minPixels: 262144,
+            maxPixels: 1048576,
+          },
+          references: { maxImages: 3, maskSupported: false },
+          maxOutputs: 1,
+        },
+      },
+      'seedance-2.0': {
+        video_capabilities: {
+          resolutions: ['480p', '720p', '1080p'],
+          generateAudio: { supported: true, default: true },
+          references: { maxVideos: 3 },
+        },
+      },
+    };
+
+    const gpt25Specs = buildModelParameterSpecs('gpt-image-2.5', capabilities['gpt-image-2.5']);
+    const gpt25SizeRow = gpt25Specs.rows.find((row) => row.field === 'size');
+    expect(gpt25SizeRow?.values).toBe('1K / 2K / 4K（共 7 个预设） · 默认 1024x1024');
+    expect(gpt25SizeRow?.note).toContain('65.5万–829.4万像素');
+
+    const hySummary = summarizeModelCapabilities(capabilities['hy-image-v3']);
+    expect(hySummary.tags.map((item) => item.label)).toEqual(['最高 1K', '参考图 ≤3']);
+    expect(hySummary.flags.image4k).toBe(false);
+
+    // Numeric video resolution ranking handles 768p (e.g. MiniMax H3) and 4k accurately.
+    const h3BeefSummary = summarizeModelCapabilities({ video_capabilities: { resolutions: ['480p', '768p'] } });
+    expect(h3BeefSummary.tags.map((item) => item.label)).toEqual(['最高 768p']);
+    expect(h3BeefSummary.flags.video1080pPlus).toBe(false);
+
+    const h3Only768Summary = summarizeModelCapabilities({ video_capabilities: { resolutions: ['768p'] } });
+    expect(h3Only768Summary.tags.map((item) => item.label)).toEqual(['最高 768p']);
+
+    const h34kSummary = summarizeModelCapabilities({ video_capabilities: { resolutions: ['480p', '768p', '2k', '4k'] } });
+    expect(h34kSummary.tags.map((item) => item.label)).toEqual(['最高 4K']);
+    expect(h34kSummary.flags.video1080pPlus).toBe(true);
+
+    const rows = [
+      ...PREVIEW_IMAGE_PRICES.filter((r) => ['dola-seedream-5-5-261028', 'seedream-5-0-260128', 'gpt-image-2.5'].includes(r.model_name)),
+      { model_name: 'hy-image-v3', display_kind: 'image', mode: 'per_request', unit: 'image', per_request_cny: 0.25 },
+      { model_name: 'seedance-2.0', display_kind: 'video', mode: 'video_tokens', video_token_rates: [{ resolution: '1080p', output_cny: 51 }] },
+    ];
+
+    const allDom = new JSDOM(renderToStaticMarkup(
+      <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} />,
+    ));
+    const filterButtons = [...allDom.window.document.querySelectorAll('.workspace-pricing-filter-btn')].map((btn) => btn.textContent);
+    expect(filterButtons).toEqual(['全部', '图像 4K2', '图层拆解1', '透明底2', '视频 1080p+1', '参考视频1']);
+    expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 4K');
+    expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 2K');
+    expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 1K');
+    expect(allDom.window.document.querySelector('[aria-label="视频模型价格"]').textContent).toContain('最高 1080p');
+    expect(allDom.window.document.querySelector('[aria-label="视频模型价格"]').textContent).toContain('原生配音');
+
+    const filtered4kDom = new JSDOM(renderToStaticMarkup(
+      <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} initialFilter='image4k' />,
+    ));
+    expect(filtered4kDom.window.document.querySelector('[aria-label="视频模型价格"]')).toBeNull();
+    const filteredImgText = filtered4kDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent;
+    expect(filteredImgText).toContain('seedream-5-0-260128');
+    expect(filteredImgText).toContain('gpt-image-2.5');
+    expect(filteredImgText).not.toContain('dola-seedream-5-5-261028');
+    expect(filteredImgText).not.toContain('hy-image-v3');
   });
 });

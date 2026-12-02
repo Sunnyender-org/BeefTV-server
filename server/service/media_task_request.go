@@ -41,7 +41,15 @@ func MediaProtocol() dto.MediaProtocolDiscovery {
 			types = append(types, "audio")
 		}
 	}
-	return dto.MediaProtocolDiscovery{Version: ManagedMediaProtocolV1, SupportedMediaTypes: types, TaskSubmitURL: "/v1/media/tasks", TaskQueryURLTemplate: "/v1/media/tasks/{task_ref}", UploadsURL: "/v1/media/uploads"}
+	return dto.MediaProtocolDiscovery{
+		Version:              ManagedMediaProtocolV1,
+		SupportedMediaTypes:  types,
+		TaskSubmitURL:        "/v1/media/tasks",
+		TaskQueryURLTemplate: "/v1/media/tasks/{task_ref}",
+		UploadsURL:           "/v1/media/uploads",
+		AsyncSupported:       true,
+		SyncCompatEndpoints:  []string{"/v1/images/generations", "/v1/images/edits"},
+	}
 }
 
 // The wildcard route preserves legacy keys containing slashes after the URL

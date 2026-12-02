@@ -42,6 +42,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{10, constant.ChannelTypeTencent, 1, "mj-route-ratios", "member", `{}`, string(mjRouteSettings), 0},
 		{11, constant.ChannelTypeTencent, 1, "gpt-image-2.5-flare", "member", `{"gpt-image-2.5-flare":"vod/OG/image2.5_flare"}`, `{}`, 0},
 		{12, constant.ChannelTypeTencent, 1, "gpt-image-2.6-fixed-2k", "member", `{"gpt-image-2.6-fixed-2k":"vod/OG/image2.6_high/2K"}`, `{}`, 0},
+		{13, constant.ChannelTypeVolcEngine, 1, "seedream-5-0-260128", "member", `{}`, `{}`, 0},
 	} {
 		mapping, setting := row.mapping, row.setting
 		require.NoError(t, db.Create(&model.Channel{Id: row.id, Type: row.typ, Status: row.status, Models: row.name, Group: row.group, ModelMapping: &mapping, Setting: &setting, CooldownUntil: row.cooldown}).Error)
@@ -49,10 +50,19 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	}
 	caps, err := ResolveImageCatalogCapabilities([]string{"member"})
 	require.NoError(t, err)
-	require.Len(t, caps, 8)
+	require.Len(t, caps, 9)
 	seedream55 := caps["dola-seedream-5-5-261028"]
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Values)
+	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Tiers)
+	require.Equal(t, int64(921600), seedream55.Size.MinPixels)
+	require.Equal(t, int64(4624220), seedream55.Size.MaxPixels)
 	require.Equal(t, dto.SeedreamSizePresets("5.5"), seedream55.Size.Presets)
+
+	seedream50Lite := caps["seedream-5-0-260128"]
+	require.NotNil(t, seedream50Lite)
+	require.Equal(t, []string{"2K", "3K", "4K"}, seedream50Lite.Size.Tiers)
+	require.Equal(t, int64(3686400), seedream50Lite.Size.MinPixels)
+	require.Equal(t, int64(16777216), seedream50Lite.Size.MaxPixels)
 	require.Equal(t, 1, seedream55.MaxOutputs)
 	require.Equal(t, 10, seedream55.References.MaxImages)
 	require.True(t, seedream55.TransparentBackground.Supported)
@@ -75,6 +85,9 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	hy := caps["audit-opaque-20261029"]
 	require.Equal(t, 3, hy.References.MaxImages)
 	require.Equal(t, "1024x1024", hy.Size.Default)
+	require.Equal(t, []string{"1K"}, hy.Size.Tiers)
+	require.Equal(t, dto.HunyuanImageV3MinPixels, hy.Size.MinPixels)
+	require.Equal(t, dto.HunyuanImageV3MaxPixels, hy.Size.MaxPixels)
 	require.Equal(t, dto.HunyuanImageV3SizePresets(), hy.Size.Presets)
 	require.Contains(t, hy.Size.Values, "576x1344")
 	require.Equal(t, 16, hy.Controls["footnote"].MaxChars)
@@ -84,11 +97,15 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, 0, caps["unseen-supplier-id"].References.MaxImages)
 	require.Zero(t, caps["unseen-supplier-id"].References.MaxImageBytes)
 	require.Equal(t, "1400x1400", caps["unseen-supplier-id"].Size.Default)
+	require.Empty(t, caps["unseen-supplier-id"].Size.Tiers)
 
 	gpt26 := caps["gpt-image-2.6-sunburst"]
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, gpt26.Quality.Values)
 	require.Equal(t, "medium", gpt26.Quality.Default)
 	require.Len(t, gpt26.Size.Presets, 31)
+	require.Equal(t, []string{"1K", "2K", "4K"}, gpt26.Size.Tiers)
+	require.Equal(t, dto.TencentOGImageMinPixels, gpt26.Size.MinPixels)
+	require.Equal(t, dto.TencentOGImageMaxPixels, gpt26.Size.MaxPixels)
 	require.Contains(t, gpt26.Size.Values, "1536x864")
 	require.Contains(t, gpt26.Size.Values, "2560x1440")
 	require.Contains(t, gpt26.Size.Values, "3840x2160")
@@ -101,11 +118,15 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 
 	gpt25 := caps["gpt-image-2.5-flare"]
 	require.Len(t, gpt25.Size.Presets, 31)
+	require.Equal(t, []string{"1K", "2K", "4K"}, gpt25.Size.Tiers)
 	require.Equal(t, []string{"png", "jpeg"}, gpt25.OutputFormat.Values)
 	require.Empty(t, gpt25.Controls)
 
 	gpt26Fixed2K := caps["gpt-image-2.6-fixed-2k"]
 	require.Len(t, gpt26Fixed2K.Size.Presets, 11)
+	require.Equal(t, []string{"2K"}, gpt26Fixed2K.Size.Tiers)
+	require.Zero(t, gpt26Fixed2K.Size.MinPixels)
+	require.Zero(t, gpt26Fixed2K.Size.MaxPixels)
 	require.Equal(t, "2048x2048", gpt26Fixed2K.Size.Default)
 	require.Equal(t, []string{"high"}, gpt26Fixed2K.Quality.Values)
 	require.Equal(t, []string{"png", "jpeg", "svg"}, gpt26Fixed2K.OutputFormat.Values)
@@ -124,6 +145,9 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, "size", mj.Size.Parameter)
 	require.Equal(t, "1024x1024", mj.Size.Default)
 	require.False(t, mj.Size.AllowCustom)
+	require.Equal(t, []string{"1K", "2K"}, mj.Size.Tiers)
+	require.Zero(t, mj.Size.MinPixels)
+	require.Zero(t, mj.Size.MaxPixels)
 	require.Equal(t, expectedPresets, mj.Size.Presets)
 	for _, preset := range expectedPresets {
 		require.Contains(t, mj.Size.Values, preset.Size)
@@ -135,6 +159,9 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	mjRoute := caps["mj-route-ratios"]
 	require.NotNil(t, mjRoute)
 	require.Len(t, mjRoute.Size.Presets, 2)
+	require.Equal(t, []string{"1K"}, mjRoute.Size.Tiers)
+	require.Zero(t, mjRoute.Size.MinPixels)
+	require.Zero(t, mjRoute.Size.MaxPixels)
 	for _, preset := range mjRoute.Size.Presets {
 		require.Equal(t, "1k", preset.Tier)
 	}
