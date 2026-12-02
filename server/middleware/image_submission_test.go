@@ -444,3 +444,134 @@ func TestImageDeliveryPreferenceFingerprintAndReplayHeaders(t *testing.T) {
 	require.Equal(t, service.ImageDeliveryPreferenceManaged, pendingReplayRec.Header().Get(service.DirectImageDeliveryHeader))
 	require.Equal(t, 4, calls)
 }
+
+func TestManagedMediaDirectDeliveryDetachedWorkerAndIdempotencyConflict(t *testing.T) {
+	t.Cleanup(service.SetImageReceiptSpoolRootForTest(t.TempDir() + "/pending"))
+	t.Cleanup(service.SetManagedImageAsyncPoolForTest(4, nil))
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	oldDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = oldDB; _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&model.ImageSubmission{}, &model.Task{}))
+	t.Cleanup(service.SetArtifactObjectStoreForTest(service.NewLocalObjectStore(t.TempDir())))
+
+	const directURL = "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/async-direct-layer.png?X-Tos-Expires=86400"
+	var workerCalls atomic.Int32
+	var workerSawDirect atomic.Bool
+	var workerSawDeliveryLeak atomic.Bool
+	workerDone := make(chan struct{}, 2)
+
+	dispatcher := service.NewManagedImageAsyncDispatcher(MediaTaskRelayInput(), func(c *gin.Context) {
+		n := workerCalls.Add(1)
+		workerSawDirect.Store(service.DirectImageDeliveryRequested(c))
+		rawBody, _ := io.ReadAll(c.Request.Body)
+		if strings.Contains(string(rawBody), `"delivery"`) {
+			workerSawDeliveryLeak.Store(true)
+		}
+		taskID := fmt.Sprintf("task_async_direct_%d", n)
+		task := &model.Task{
+			TaskID:   taskID,
+			UserId:   1,
+			Platform: constant.TaskPlatformSyncImage,
+			Status:   model.TaskStatusSuccess,
+			PrivateData: model.TaskPrivateData{
+				TokenId:             2,
+				WalletMarket:        "overseas",
+				MediaProtocol:       service.ManagedMediaProtocolV1,
+				DirectImageDelivery: service.DirectImageDeliveryRequested(c),
+			},
+		}
+		require.NoError(t, model.DB.Create(task).Error)
+		require.NoError(t, model.DB.Model(&model.ImageSubmission{}).
+			Where("id = ?", c.GetString("image_submission_id")).
+			Update("task_id", taskID).Error)
+		c.Data(http.StatusOK, "application/json", []byte(fmt.Sprintf(`{"created":1796200001,"data":[{"url":%q,"size":"2048x2048"}]}`, directURL)))
+		workerDone <- struct{}{}
+	})
+
+	r := gin.New()
+	r.Use(gin.Recovery(), BodyStorageCleanup())
+	r.POST("/v1/media/tasks",
+		MediaTaskEnvelope(),
+		func(c *gin.Context) {
+			c.Set("id", 1)
+			c.Set("token_id", 2)
+			common.SetContextKey(c, constant.ContextKeyTokenId, 2)
+			c.Set("token_site_scope", "overseas")
+			c.Set(common.RequestIdKey, "req-async-direct")
+			c.Next()
+		},
+		MediaTaskSubmissionGuard(dispatcher),
+	)
+
+	directPayload := `{"task_ref":"seedream-async-direct-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sunlit cat"},"options":{"size":"2K","delivery":"direct"}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(directPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	select {
+	case <-workerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for detached managed image worker")
+	}
+	require.NoError(t, service.WaitManagedImageAsyncDrain(context.Background()))
+	require.Equal(t, int32(1), workerCalls.Load())
+	require.True(t, workerSawDirect.Load(), "detached worker must preserve direct delivery preference and task_ref context")
+	require.False(t, workerSawDeliveryLeak.Load(), "gateway-only delivery option must not leak to upstream payload")
+
+	// Polling resolves direct BytePlus URL with metadata.delivery="direct".
+	proj, err := service.ResolveManagedImageTask(context.Background(), service.MediaTaskCaller{UserID: 1, TokenID: 2, Market: "overseas"}, "seedream-async-direct-1")
+	require.NoError(t, err)
+	require.Equal(t, "completed", proj.Status)
+	require.Len(t, proj.Outputs, 1)
+	require.Equal(t, directURL, proj.Outputs[0].URL)
+	require.Equal(t, `"direct"`, string(proj.Metadata["delivery"]))
+
+	// Replaying identical payload returns 202 without re-running worker.
+	replayReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(directPayload))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayRec := httptest.NewRecorder()
+	r.ServeHTTP(replayRec, replayReq)
+	require.Equal(t, http.StatusAccepted, replayRec.Code, replayRec.Body.String())
+	require.Contains(t, replayRec.Body.String(), directURL)
+	require.Equal(t, int32(1), workerCalls.Load())
+
+	// Reusing the same task_ref with managed instead of direct must fail with 409 idempotency_conflict.
+	conflictPayload := `{"task_ref":"seedream-async-direct-1","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sunlit cat"},"options":{"size":"2K"}}`
+	conflictReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(conflictPayload))
+	conflictReq.Header.Set("Content-Type", "application/json")
+	conflictRec := httptest.NewRecorder()
+	r.ServeHTTP(conflictRec, conflictReq)
+	require.Equal(t, http.StatusConflict, conflictRec.Code, conflictRec.Body.String())
+	require.Contains(t, conflictRec.Body.String(), "idempotency_conflict")
+	require.Equal(t, int32(1), workerCalls.Load())
+
+	// Header-only direct vs omitted header on identical JSON body also triggers 409 idempotency_conflict.
+	headerBody := `{"task_ref":"seedream-header-direct-2","media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"moonlit cat"},"options":{"size":"2K"}}`
+	h1 := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(headerBody))
+	h1.Header.Set("Content-Type", "application/json")
+	h1.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	h1Rec := httptest.NewRecorder()
+	r.ServeHTTP(h1Rec, h1)
+	require.Equal(t, http.StatusAccepted, h1Rec.Code, h1Rec.Body.String())
+	select {
+	case <-workerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for second detached worker")
+	}
+	require.NoError(t, service.WaitManagedImageAsyncDrain(context.Background()))
+
+	h2 := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(headerBody))
+	h2.Header.Set("Content-Type", "application/json")
+	h2Rec := httptest.NewRecorder()
+	r.ServeHTTP(h2Rec, h2)
+	require.Equal(t, http.StatusConflict, h2Rec.Code, h2Rec.Body.String())
+	require.Contains(t, h2Rec.Body.String(), "idempotency_conflict")
+	require.Equal(t, int32(2), workerCalls.Load())
+}

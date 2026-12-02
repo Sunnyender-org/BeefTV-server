@@ -576,3 +576,116 @@ func TestMediaWebhookTransientDNSRetriesAndReconcilingZeroDeadlineDefers(t *test
 	require.NotEmpty(t, afterNoTask.WebhookSecret)
 	require.EqualValues(t, 2, deliveredCount.Load())
 }
+
+func TestMediaWebhookDirectImageDeliveryCompletedAndTerminalFailed(t *testing.T) {
+	f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaWebhookDelivery{}))
+
+	var mu sync.Mutex
+	var payloads []string
+	var events []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		payloads = append(payloads, string(body))
+		events = append(events, r.Header.Get("X-Webhook-Event"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	t.Cleanup(setMediaWebhookNetworkForTest(imagefetch.Network{
+		LookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, server.Listener.Addr().String())
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}))
+
+	sealed, err := sealMediaWebhookSecret("whsec_direct_image_test_secret")
+	require.NoError(t, err)
+	now := time.Now().Unix()
+
+	// 1. Valid direct image task delivers media.task.completed with BytePlus URL and metadata.delivery="direct".
+	const directURL = "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/webhook-direct.png?X-Tos-Expires=86400"
+	putProjectionReceipt(t, f, row, []byte(`{"created":789,"data":[{"url":"`+directURL+`","size":"2048x2048"}]}`))
+	task.Status = model.TaskStatusSuccess
+	task.PrivateData.BillingState = model.TaskBillingSettled
+	task.PrivateData.DirectImageDelivery = true
+	require.NoError(t, task.Update())
+
+	okSubKey := model.MediaWebhookSubmissionKey(caller.Market, caller.UserID, caller.TokenID, "image", "persisted-attempt")
+	require.NoError(t, model.StageMediaWebhookDelivery(context.Background(), &model.MediaWebhookDelivery{
+		SubmissionKey: okSubKey, UserID: caller.UserID, TokenID: caller.TokenID, Market: caller.Market,
+		TaskRef: "persisted-attempt", MediaType: "image", WebhookURL: "https://hooks.example.com/direct-ok", WebhookSecret: sealed,
+	}))
+	require.NoError(t, model.ActivateMediaWebhookDelivery(context.Background(), okSubKey, now))
+	claimedOK, err := model.ClaimDueMediaWebhookDelivery(model.DB, now)
+	require.NoError(t, err)
+	require.NotNil(t, claimedOK)
+	processMediaWebhookDelivery(context.Background(), claimedOK)
+
+	var afterOK model.MediaWebhookDelivery
+	require.NoError(t, model.DB.First(&afterOK, claimedOK.ID).Error)
+	require.Equal(t, model.MediaWebhookStatusDelivered, afterOK.Status)
+	require.Equal(t, "media.task.completed", afterOK.TerminalEvent)
+	require.Empty(t, afterOK.WebhookSecret)
+
+	// 2. Immutable unservable direct image receipt delivers terminal media.task.failed (never loops in waiting).
+	badRef := "persisted-direct-bad"
+	badTask := &model.Task{
+		TaskID:   "task_direct_bad_wh",
+		UserId:   caller.UserID,
+		Platform: constant.TaskPlatformSyncImage,
+		Status:   model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			TokenId:             caller.TokenID,
+			WalletMarket:        caller.Market,
+			DirectImageDelivery: true,
+		},
+	}
+	require.NoError(t, model.DB.Create(badTask).Error)
+	badStorageKey, err := BuildImageReceiptStorageKey([]byte("0123456789abcdef"))
+	require.NoError(t, err)
+	badRow := model.ImageSubmission{
+		ID:            ImageSubmissionIdentity(caller, badRef),
+		OwnerNonce:    "nonce-bad",
+		RequestHash:   "hash-bad",
+		RequestID:     "req-bad",
+		TaskID:        badTask.TaskID,
+		MediaProtocol: ManagedMediaProtocolV1,
+		StorageKey:    badStorageKey,
+		ResponseCode:  200,
+		ResponseType:  "application/json",
+		CreatedAt:     now,
+	}
+	require.NoError(t, model.DB.Create(&badRow).Error)
+	putProjectionReceipt(t, f, badRow, []byte(`{"created":789,"data":[{"url":"https://127.0.0.1/private.png"}]}`))
+
+	badSubKey := model.MediaWebhookSubmissionKey(caller.Market, caller.UserID, caller.TokenID, "image", badRef)
+	require.NoError(t, model.StageMediaWebhookDelivery(context.Background(), &model.MediaWebhookDelivery{
+		SubmissionKey: badSubKey, UserID: caller.UserID, TokenID: caller.TokenID, Market: caller.Market,
+		TaskRef: badRef, MediaType: "image", WebhookURL: "https://hooks.example.com/direct-bad", WebhookSecret: sealed,
+	}))
+	require.NoError(t, model.ActivateMediaWebhookDelivery(context.Background(), badSubKey, now))
+	claimedBad, err := model.ClaimDueMediaWebhookDelivery(model.DB, now)
+	require.NoError(t, err)
+	require.NotNil(t, claimedBad)
+	processMediaWebhookDelivery(context.Background(), claimedBad)
+
+	var afterBad model.MediaWebhookDelivery
+	require.NoError(t, model.DB.First(&afterBad, claimedBad.ID).Error)
+	require.Equal(t, model.MediaWebhookStatusDelivered, afterBad.Status)
+	require.Equal(t, "media.task.failed", afterBad.TerminalEvent)
+	require.Empty(t, afterBad.WebhookSecret)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"media.task.completed", "media.task.failed"}, events)
+	require.Equal(t, directURL, gjson.Get(payloads[0], "data.outputs.0.url").String())
+	require.Equal(t, "direct", gjson.Get(payloads[0], "data.metadata.delivery").String())
+	require.Equal(t, "failed", gjson.Get(payloads[1], "data.status").String())
+	require.Equal(t, "media_delivery_failed", gjson.Get(payloads[1], "data.error.code").String())
+}

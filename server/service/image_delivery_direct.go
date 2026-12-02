@@ -39,24 +39,45 @@ func ImageDeliveryPreference(c *gin.Context) (string, error) {
 	}
 }
 
+// NormalizeImageDeliveryOption validates an optional delivery mode string
+// ("direct" or "managed") supplied via header or JSON options.delivery.
+func NormalizeImageDeliveryOption(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ImageDeliveryPreferenceDirect:
+		return ImageDeliveryPreferenceDirect, nil
+	case ImageDeliveryPreferenceManaged:
+		return ImageDeliveryPreferenceManaged, nil
+	default:
+		return "", errors.New("unsupported image delivery mode; use direct or managed")
+	}
+}
+
 // ValidateImageDeliveryPreference rejects malformed delivery preferences and
-// prevents combining direct URL delivery with managed-media-v1 (/v1/media/tasks).
+// prevents combining direct URL delivery with unmanaged direct-protocol calls
+// outside /v1/media/tasks.
 func ValidateImageDeliveryPreference(c *gin.Context) error {
 	pref, err := ImageDeliveryPreference(c)
 	if err != nil {
 		return err
 	}
-	if pref == ImageDeliveryPreferenceDirect && DirectImageMedia(c) {
-		return errors.New("X-Beeftv-Image-Delivery: direct is only supported on /v1/images/generations and /v1/images/edits, not managed /v1/media/tasks")
+	if pref == ImageDeliveryPreferenceDirect && DirectImageMedia(c) && c.GetString(MediaTaskRefContextKey) == "" {
+		return errors.New("X-Beeftv-Image-Delivery: direct with managed-media-v1 requires /v1/media/tasks")
 	}
 	return nil
 }
 
 // DirectImageDeliveryRequested reports whether the caller opted into direct
-// upstream image URL delivery on a non-managed compatibility image endpoint.
+// upstream image URL delivery on /v1/images/* or a managed /v1/media/tasks
+// image submission.
 func DirectImageDeliveryRequested(c *gin.Context) bool {
 	pref, err := ImageDeliveryPreference(c)
-	return err == nil && pref == ImageDeliveryPreferenceDirect && !DirectImageMedia(c)
+	if err != nil || pref != ImageDeliveryPreferenceDirect {
+		return false
+	}
+	if DirectImageMedia(c) {
+		return c.GetString(MediaTaskRefContextKey) != ""
+	}
+	return true
 }
 
 // IsDirectUpstreamImageURL reports whether raw is a safe public external HTTPS

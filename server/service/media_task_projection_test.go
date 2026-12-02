@@ -566,3 +566,82 @@ func TestDurableSyncImageReservationErrorPooledAndTokenQuota(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, gotDB.StatusCode)
 	require.Equal(t, types.ErrorCodeUpdateDataError, gotDB.GetErrorCode())
 }
+
+func TestManagedMediaProjectionDirectDeliveryAndAntiSpoofing(t *testing.T) {
+	t.Run("server-approved direct delivery returns upstream official URLs without COS transfer", func(t *testing.T) {
+		f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+		url1 := "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/bg.png?X-Tos-Expires=86400"
+		url2 := "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/fg.png?X-Tos-Expires=86400"
+		body := []byte(fmt.Sprintf(`{"created":789,"usage":{"generated_images":2,"total_tokens":16384},"data":[{"url":%q,"size":"1024x1024","z_index":0},{"url":%q,"size":"1024x1024","z_index":1}]}`, url1, url2))
+		putProjectionReceipt(t, f, row, body)
+		task.Status = model.TaskStatusSuccess
+		task.PrivateData.BillingState = model.TaskBillingSettled
+		task.PrivateData.DirectImageDelivery = true
+		require.NoError(t, task.Update())
+
+		got, err := ResolveManagedImageTask(context.Background(), caller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "completed", got.Status)
+		require.Nil(t, got.Error)
+		require.Len(t, got.Outputs, 2)
+		require.Equal(t, url1, got.Outputs[0].URL)
+		require.Equal(t, url2, got.Outputs[1].URL)
+		require.Equal(t, `"1024x1024"`, string(got.Outputs[0].Metadata["size"]))
+		require.Equal(t, "1", string(got.Outputs[1].Metadata["z_index"]))
+		require.Equal(t, `"direct"`, string(got.Metadata["delivery"]))
+		require.Zero(t, f.transfers.Load())
+	})
+
+	t.Run("upstream cannot spoof delivery=direct on a managed task", func(t *testing.T) {
+		f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+		rawURL := "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/spoof.png"
+		body := []byte(fmt.Sprintf(`{"created":789,"delivery":"direct","data":[{"url":%q,"size":"1024x1024"}]}`, rawURL))
+		putProjectionReceipt(t, f, row, body)
+		task.Status = model.TaskStatusSuccess
+		task.PrivateData.DirectImageDelivery = false
+		require.NoError(t, task.Update())
+
+		got, err := ResolveManagedImageTask(context.Background(), caller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "in_progress", got.Status)
+		require.Empty(t, got.Outputs)
+		require.NotContains(t, got.Metadata, "delivery")
+	})
+
+	t.Run("direct delivery fails terminally on immutable unsafe or own-host URLs in receipt", func(t *testing.T) {
+		f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+		body := []byte(`{"created":789,"data":[{"url":"https://127.0.0.1/secret.png","size":"1024x1024"}]}`)
+		putProjectionReceipt(t, f, row, body)
+		task.Status = model.TaskStatusSuccess
+		task.PrivateData.DirectImageDelivery = true
+		require.NoError(t, task.Update())
+
+		got, err := ResolveManagedImageTask(context.Background(), caller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "failed", got.Status)
+		require.NotNil(t, got.Error)
+		require.Equal(t, "media_delivery_failed", got.Error.Code)
+		require.Empty(t, got.Outputs)
+		require.NotContains(t, got.Metadata, "delivery")
+	})
+
+	t.Run("direct-flagged task with managed COS proxy receipt resolves managed without direct metadata", func(t *testing.T) {
+		f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+		token, handled, err := StabilizeOpenAIImageURL(WithImageTransferRequest(context.Background(), row.RequestID), "https://provider.example.invalid/generated.png")
+		require.NoError(t, err)
+		require.True(t, handled)
+		proxyURL := "https://api.example.invalid/v1/images/proxy?t=" + url.QueryEscape(token)
+		body := []byte(fmt.Sprintf(`{"created":789,"data":[{"url":%q,"size":"1024x1024"}]}`, proxyURL))
+		putProjectionReceipt(t, f, row, body)
+		task.Status = model.TaskStatusSubmitting
+		task.PrivateData.DirectImageDelivery = true
+		require.NoError(t, task.Update())
+
+		got, err := ResolveManagedImageTask(context.Background(), caller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "completed", got.Status)
+		require.Len(t, got.Outputs, 1)
+		require.Contains(t, got.Outputs[0].URL, "/v1/images/proxy?t=")
+		require.NotContains(t, got.Metadata, "delivery")
+	})
+}

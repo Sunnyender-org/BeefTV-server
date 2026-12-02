@@ -51,15 +51,28 @@ func TestImageDeliveryPreferenceValidation(t *testing.T) {
 		require.False(t, DirectImageDeliveryRequested(c))
 	}
 
-	managedDirect := newCtx("direct")
-	managedDirect.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
-	require.Error(t, ValidateImageDeliveryPreference(managedDirect))
-	require.False(t, DirectImageDeliveryRequested(managedDirect))
+	managedDirectNoTask := newCtx("direct")
+	managedDirectNoTask.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	require.Error(t, ValidateImageDeliveryPreference(managedDirectNoTask))
+	require.False(t, DirectImageDeliveryRequested(managedDirectNoTask))
+
+	managedDirectTask := newCtx("direct")
+	managedDirectTask.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	managedDirectTask.Set(MediaTaskRefContextKey, "seedream-async-direct-01")
+	require.NoError(t, ValidateImageDeliveryPreference(managedDirectTask))
+	require.True(t, DirectImageDeliveryRequested(managedDirectTask))
 
 	managedExplicit := newCtx("managed")
 	managedExplicit.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	managedExplicit.Set(MediaTaskRefContextKey, "seedream-async-managed-01")
 	require.NoError(t, ValidateImageDeliveryPreference(managedExplicit))
 	require.False(t, DirectImageDeliveryRequested(managedExplicit))
+
+	gotOpt, optErr := NormalizeImageDeliveryOption(" Direct ")
+	require.NoError(t, optErr)
+	require.Equal(t, ImageDeliveryPreferenceDirect, gotOpt)
+	_, optErr = NormalizeImageDeliveryOption("origin")
+	require.Error(t, optErr)
 }
 
 func TestIsDirectImageDeliveryBodyAndStream(t *testing.T) {

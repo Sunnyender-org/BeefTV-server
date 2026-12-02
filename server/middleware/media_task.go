@@ -25,7 +25,8 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 		// Normalize an omitted protocol header so downstream routing, delivery,
 		// and idempotency fingerprints all observe managed-media-v1 uniformly.
 		c.Request.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
-		if err := service.ValidateImageDeliveryPreference(c); err != nil {
+		headerDelivery, err := service.ImageDeliveryPreference(c)
+		if err != nil {
 			mediaTaskIngressError(c, 400, "invalid_image_delivery", err.Error())
 			return
 		}
@@ -43,6 +44,27 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 		if err != nil {
 			mediaTaskIngressError(c, 400, "invalid_media_request", err.Error())
 			return
+		}
+		if req.MediaType != "image" {
+			if headerDelivery == service.ImageDeliveryPreferenceDirect {
+				mediaTaskIngressError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported for image media tasks.")
+				return
+			}
+		} else {
+			optionDelivery := ""
+			if rawDelivery, ok := req.Options["delivery"]; ok {
+				var parsed string
+				if common.Unmarshal(rawDelivery, &parsed) == nil {
+					optionDelivery, _ = service.NormalizeImageDeliveryOption(parsed)
+				}
+			}
+			if headerDelivery != "" && optionDelivery != "" && headerDelivery != optionDelivery {
+				mediaTaskIngressError(c, 400, "invalid_image_delivery", "X-Beeftv-Image-Delivery header must agree with options.delivery.")
+				return
+			}
+			if optionDelivery != "" && headerDelivery == "" {
+				c.Request.Header.Set(service.DirectImageDeliveryHeader, optionDelivery)
+			}
 		}
 		if service.IsManagedAsyncMedia(req.MediaType) && !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {
 			mediaTaskIngressError(c, 503, "media_type_unavailable", "Video tasks require durable task submission.")

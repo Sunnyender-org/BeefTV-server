@@ -403,9 +403,9 @@ function buildImageSpecs(modelId, cap) {
 
   if (cap.directDelivery?.supported) {
     rows.push({
-      field: 'X-Beeftv-Image-Delivery',
+      field: 'options.delivery / X-Beeftv-Image-Delivery',
       values: 'managed（默认）/ direct',
-      note: '可选请求头；传 direct 跳过 COS 转存直出上游临时链接',
+      note: '同步 /v1/images/* 与异步 /v1/media/tasks 均支持；传 direct 跳过 COS 转存直出上游 24h 临时链接',
     });
   }
 

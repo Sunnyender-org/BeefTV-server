@@ -67,7 +67,7 @@
           "统一媒体任务"
         ],
         "summary": "提交统一媒体任务",
-        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如 Seedream 系列、混元等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
+        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存（或官链直出）并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如 Seedream 系列、混元等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **可选生图官链直出（`options.delivery: \"direct\"` 或请求头 `X-Beeftv-Image-Delivery: direct`）**：仅适用于 `media_type: \"image\"`（非图片媒体类型携带 `X-Beeftv-Image-Delivery: direct` 返回 `400 invalid_image_delivery`，传 `options.delivery` 返回 `400 invalid_media_request`）。对 `GET /v1/models` 中 `image_capabilities.directDelivery.supported === true` 的型号（当前覆盖全部 Seedream 系列，含多图层拆解），服务端跳过广州 COS 转存，在完成后的 `GET /v1/media/tasks/{task_ref}` 与 Webhook 回调中直接返回上游官方临时 HTTPS 链接（有效期约 24 小时），并在任务顶层附带 `metadata.delivery: \"direct\"`；非 Seedream 型号自动安全回退广州 COS 交付（不带 `metadata.delivery: \"direct\"`）。同一 `task_ref` 重试时须保持请求体与交付方式不变（否则返回 `409 idempotency_conflict`）。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -78,6 +78,19 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 255
+            }
+          },
+          {
+            "name": "X-Beeftv-Image-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "可选生图交付方式（仅适用于 `media_type: \"image\"`，等价于请求体 `options.delivery`，两者同时传入时须一致）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对支持官链直出的型号（Seedream 系列）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，完成态返回 `metadata.delivery: \"direct\"`），其他型号自动回退广州 COS 交付；对 `video`/`upscale`/`audio` 传 `direct` 返回 `400 invalid_image_delivery`。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "direct"
+              ]
             }
           }
         ],
@@ -101,6 +114,23 @@
                     },
                     "options": {
                       "size": "1K"
+                    }
+                  }
+                },
+                "image_seedream55_async_direct": {
+                  "summary": "Seedream 5.5 异步文生图 + 官链直出（高并发推荐）",
+                  "value": {
+                    "task_ref": "img-direct-01",
+                    "media_type": "image",
+                    "model": "dola-seedream-5-5-261028",
+                    "operation": "generate",
+                    "async": true,
+                    "input": {
+                      "prompt": "一只橙色小猫坐在窗台上，阳光洒落"
+                    },
+                    "options": {
+                      "size": "2K",
+                      "delivery": "direct"
                     }
                   }
                 },
@@ -252,7 +282,7 @@
             }
           },
           "400": {
-            "description": "外层请求 JSON、必填字段、媒体协议头或 `Idempotency-Key` / `task_ref` 校验未通过（`invalid_media_request` / `invalid_idempotency_key`）。任务一旦受理，下游模型参数、参考素材或余额失败将返回 HTTP `202` 且 `status: \"failed\"`。",
+            "description": "外层请求 JSON、必填字段、交付模式、媒体协议头或 `Idempotency-Key` / `task_ref` 校验未通过（`invalid_media_request` / `invalid_image_delivery` / `invalid_idempotency_key`）。任务一旦受理，下游模型参数、参考素材或余额失败将返回 HTTP `202` 且 `status: \"failed\"`。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2864,7 +2894,7 @@
             "name": "X-Beeftv-Image-Delivery",
             "in": "header",
             "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。不支持用于 `POST /v1/media/tasks`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key`。",
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
             "schema": {
               "type": "string",
               "enum": [
@@ -3213,7 +3243,7 @@
             "name": "X-Beeftv-Image-Delivery",
             "in": "header",
             "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。",
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
             "schema": {
               "type": "string",
               "enum": [
@@ -5422,7 +5452,7 @@
           "options": {
             "type": "object",
             "additionalProperties": true,
-            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`layer_decomposition`，视频的 `seconds`/`resolution`/`aspect_ratio`/`generate_audio`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "description": "型号业务参数（如生图的 `size`/`delivery`（可选 `managed` 或 `direct`，仅 Seedream 系列触发官链直出）/`output_format`/`background`/`layer_decomposition`，视频的 `seconds`/`resolution`/`aspect_ratio`/`generate_audio`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -5453,7 +5483,7 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "腾讯云广州 COS 短期签名地址或 `/v1/images/proxy?t=...` 跳转短链；请尽快下载并转存至自有存储。"
+            "description": "默认为腾讯云广州 COS 短期签名地址或 `/v1/images/proxy?t=...` 跳转短链；当生图任务显式启用 `delivery: \"direct\"` 且命中支持型号（Seedream 系列）时，直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，同时顶层附带 `metadata.delivery: \"direct\"`）。请尽快下载并转存至自有存储。"
           },
           "metadata": {
             "type": "object",
@@ -5581,7 +5611,7 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频去字幕的 `subtitles`）。"
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，命中生图官链直出时返回 `delivery: \"direct\"`，视频去字幕返回 `subtitles`）。"
           },
           "usage": {
             "type": "object",

@@ -221,8 +221,28 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 		if readErr == nil {
 			applyMediaResponseMetadata(&out, body)
 			items := gjson.GetBytes(body, "data").Array()
+			allowDirect := task != nil && task.PrivateData.DirectImageDelivery
+			hasTransfers := false
+			if allowDirect {
+				hasTransfers = HasAnyImageTransfers(ctx, row)
+			}
+			allDirect := allowDirect && len(items) > 0
+			hasManagedProxyURL := false
 			for _, item := range items {
-				u := readyManagedImageURL(ctx, row, item.Get("url").String(), expiry)
+				rawURL := strings.TrimSpace(item.Get("url").String())
+				var u string
+				if allowDirect && !hasTransfers && IsDirectUpstreamImageURL(rawURL) {
+					u = rawURL
+				} else {
+					u = readyManagedImageURL(ctx, row, rawURL, expiry)
+					if u != "" {
+						allDirect = false
+					} else if allowDirect && IsDirectUpstreamImageURL(rawURL) {
+						u = rawURL
+					} else if parsed, parseErr := url.Parse(rawURL); parseErr == nil && parsed.Path == "/v1/images/proxy" {
+						hasManagedProxyURL = true
+					}
+				}
 				if u == "" {
 					out.Outputs = []dto.MediaTaskOutput{}
 					break
@@ -230,8 +250,22 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 				out.Outputs = append(out.Outputs, dto.MediaTaskOutput{Kind: "image", URL: u, Metadata: mediaOutputMetadata([]byte(item.Raw))})
 			}
 			if len(items) > 0 && len(out.Outputs) == len(items) {
+				if allDirect {
+					if out.Metadata == nil {
+						out.Metadata = map[string]json.RawMessage{}
+					}
+					out.Metadata["delivery"] = json.RawMessage(`"direct"`)
+				}
 				out.Error = nil
 				out.Status = "completed"
+				return out, nil
+			}
+			// An immutable direct-delivery receipt with invalid/unservable URLs
+			// and no managed proxy or transfer rows can never recover on retry;
+			// fail terminally so polling and webhooks terminate cleanly.
+			if allowDirect && !hasManagedProxyURL && !hasTransfers {
+				out.Status = "failed"
+				out.Error = mediaTaskError("media_delivery_failed", "delivery", "The direct media result URL is invalid and cannot be delivered.")
 				return out, nil
 			}
 		}
@@ -287,6 +321,7 @@ func applyMediaResponseMetadata(out *dto.MediaTaskProjection, body []byte) {
 	delete(fields, "usage")
 	delete(fields, "data")
 	delete(fields, "error")
+	delete(fields, "delivery")
 	out.Metadata = fields
 }
 func mediaOutputMetadata(raw []byte) map[string]json.RawMessage {

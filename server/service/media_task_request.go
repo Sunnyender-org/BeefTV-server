@@ -142,6 +142,16 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 	out := map[string]json.RawMessage{}
 	for key, value := range req.Options {
 		switch key {
+		case "delivery":
+			var rawDelivery string
+			if common.Unmarshal(value, &rawDelivery) != nil {
+				return req, nil, "", errors.New("invalid image delivery option; use direct or managed")
+			}
+			if _, err := NormalizeImageDeliveryOption(rawDelivery); err != nil {
+				return req, nil, "", err
+			}
+			// Delivery preference is gateway-only; never forward it to upstream providers.
+			continue
 		case "n", "size", "quality", "style", "background", "output_format", "output_compression", "moderation", "partial_images", "stream", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation", "sequential_image_generation_options", "optimize_prompt_options", "safety_identifier", "logo_add", "watermark", "input_fidelity", "seed", "revise", "footnote", "complexity", "frame_count", "frame_duration_ms", "svg":
 		default:
 			return req, nil, "", fmt.Errorf("unsupported media option %s", key)

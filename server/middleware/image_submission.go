@@ -189,10 +189,6 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 400, "invalid_image_delivery", "Unsupported X-Beeftv-Image-Delivery value. Use direct or managed.")
 			return
 		}
-		if deliveryPref == service.ImageDeliveryPreferenceDirect && service.DirectImageMedia(c) {
-			imageSubmissionError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported on /v1/images/generations and /v1/images/edits.")
-			return
-		}
 		if service.DirectImageMedia(c) && c.GetString(service.MediaTaskRefContextKey) == "" {
 			imageSubmissionError(c, 400, "invalid_media_entrypoint", "Use /v1/media/tasks for managed media submissions.")
 			return

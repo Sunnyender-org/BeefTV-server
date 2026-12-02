@@ -109,6 +109,7 @@ type TaskPrivateData struct {
 	MediaProtocol                 string              `json:"media_protocol,omitempty"`
 	MediaDispatchStarted          bool                `json:"media_dispatch_started,omitempty"`
 	MediaDispatchStartedAt        int64               `json:"media_dispatch_started_at,omitempty"`
+	DirectImageDelivery           bool                `json:"direct_image_delivery,omitempty"`
 	ImageRecovery                 *ImageRecovery      `json:"image_recovery,omitempty"`
 	VideoFallbackHistory          []VideoFaceFallback `json:"video_fallback_history,omitempty"`
 	VideoSubmitAttempt            int                 `json:"video_submit_attempt,omitempty"`

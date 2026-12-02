@@ -210,31 +210,68 @@ func TestManagedMediaEnvelopeUnavailableVideoUsesUpstreamCategory(t *testing.T) 
 	require.Equal(t, "upstream", gjson.Get(rec.Body.String(), "error.category").String())
 }
 
-func TestManagedMediaEnvelopeRejectsDirectImageDelivery(t *testing.T) {
-	calls := 0
+func TestManagedMediaEnvelopeDirectImageDeliveryContract(t *testing.T) {
+	var seenDelivery []string
+	var seenBodies []string
 	r := gin.New()
 	r.POST("/v1/media/tasks", MediaTaskEnvelope(), func(c *gin.Context) {
-		calls++
+		seenDelivery = append(seenDelivery, c.Request.Header.Get(service.DirectImageDeliveryHeader))
+		raw, _ := c.Get(service.MediaTaskRequestContextKey)
+		if b, ok := raw.([]byte); ok {
+			seenBodies = append(seenBodies, string(b))
+		}
 		c.Status(http.StatusOK)
 	})
 
-	payload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","input":{"prompt":"sun"}}`
-	for _, value := range []string{"direct", "invalid"} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(payload))
+	imgPayload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sun"}}`
+	imgOptDirectPayload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sun"},"options":{"size":"2K","delivery":"direct"}}`
+	imgOptBadPayload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sun"},"options":{"delivery":"origin"}}`
+	videoPayload := `{"media_type":"video","model":"seedance-2.0","operation":"text_to_video","input":{"prompt":"sun"}}`
+
+	// Reject malformed header, conflicting header/option, invalid option value, and direct on video.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		header string
+		code   string
+	}{
+		{"invalid header", imgPayload, "invalid", "invalid_image_delivery"},
+		{"conflict header vs option", imgOptDirectPayload, "managed", "invalid_image_delivery"},
+		{"invalid options.delivery", imgOptBadPayload, "", "invalid_media_request"},
+		{"direct on video", videoPayload, "direct", "invalid_image_delivery"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(service.DirectImageDeliveryHeader, value)
+		if tc.header != "" {
+			req.Header.Set(service.DirectImageDeliveryHeader, tc.header)
+		}
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusBadRequest, rec.Code, value)
-		require.Equal(t, "invalid_image_delivery", gjson.Get(rec.Body.String(), "error.code").String())
+		require.Equal(t, http.StatusBadRequest, rec.Code, tc.name+": "+rec.Body.String())
+		require.Equal(t, tc.code, gjson.Get(rec.Body.String(), "error.code").String(), tc.name)
 	}
-	require.Zero(t, calls)
+	require.Empty(t, seenDelivery)
 
-	managedReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(payload))
-	managedReq.Header.Set("Content-Type", "application/json")
-	managedReq.Header.Set(service.DirectImageDeliveryHeader, "managed")
-	managedRec := httptest.NewRecorder()
-	r.ServeHTTP(managedRec, managedReq)
-	require.Equal(t, http.StatusOK, managedRec.Code)
-	require.Equal(t, 1, calls)
+	// Accept header direct, options.delivery direct (normalizing to header & stripping upstream body), and explicit managed.
+	for _, tc := range []struct {
+		body         string
+		header       string
+		wantDelivery string
+	}{
+		{imgPayload, "direct", "direct"},
+		{imgOptDirectPayload, "", "direct"},
+		{imgOptDirectPayload, "direct", "direct"},
+		{imgPayload, "managed", "managed"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.header != "" {
+			req.Header.Set(service.DirectImageDeliveryHeader, tc.header)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, tc.wantDelivery, seenDelivery[len(seenDelivery)-1])
+		require.False(t, gjson.Get(seenBodies[len(seenBodies)-1], "delivery").Exists(), "gateway-only delivery option must never leak to upstream payload")
+	}
 }

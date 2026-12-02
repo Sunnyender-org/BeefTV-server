@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -41,6 +43,16 @@ func PrepareManagedImageTask(c *gin.Context, info *relaycommon.RelayInfo) error 
 	task.PrivateData.Key = ""
 	task.PrivateData.TokenId = info.TokenId
 	task.PrivateData.MediaProtocol = ManagedMediaProtocolV1
+	upstreamModel := strings.TrimSpace(info.UpstreamModelName)
+	if upstreamModel == "" {
+		upstreamModel = info.OriginModelName
+	}
+	// Persist direct-delivery eligibility atomically with the task claim so a
+	// transient audit-update failure after receipt publication never strands a
+	// settled Seedream direct task in media_delivery_pending.
+	task.PrivateData.DirectImageDelivery = DirectImageDeliveryRequested(c) &&
+		info.ApiType == constant.APITypeVolcEngine &&
+		dto.SeedreamFamily(upstreamModel) != ""
 	task.Quota = info.FinalPreConsumedQuota
 	task.PrivateData.OriginalReservedQuota = int64(info.FinalPreConsumedQuota)
 	task.PrivateData.WalletPreConsumed = info.WalletPreConsumed
@@ -137,6 +149,7 @@ func RecordManagedImageAudit(c *gin.Context, info *relaycommon.RelayInfo, result
 		}
 	}
 	task.PrivateData.BillingShortfallQuota = info.BillingShortfallQuota
+	task.PrivateData.DirectImageDelivery = info.DirectImageDelivery && result.Err == nil
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.UpstreamRequestID = result.UpstreamRequestID
 	if result.UpstreamTaskID != "" || result.UpstreamRequestID != "" || len(result.Attempts) > 0 {

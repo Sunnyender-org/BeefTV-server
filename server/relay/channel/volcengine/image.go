@@ -199,10 +199,17 @@ func seedreamImageResponse(c *gin.Context, resp *http.Response, info *relaycommo
 	if err = common.Unmarshal(body, &response); err != nil {
 		return nil, seedreamResponseError("invalid Seedream response")
 	}
+	directDelivery := service.DirectImageDeliveryRequested(c) && service.IsDirectImageDeliveryBody(body)
 	if service.DirectImageMedia(c) {
-		body, err = service.NormalizeDirectImageResponse(seedreamImageContext(c), info.RequestId, body)
-		if err != nil {
-			return nil, seedreamResponseError(err.Error())
+		if directDelivery {
+			if err = service.ValidateDirectImageResponse(body); err != nil {
+				return nil, seedreamResponseError(err.Error())
+			}
+		} else {
+			body, err = service.NormalizeDirectImageResponse(seedreamImageContext(c), info.RequestId, body)
+			if err != nil {
+				return nil, seedreamResponseError(err.Error())
+			}
 		}
 	}
 	service.CaptureDirectImageAudit(c, body)
@@ -210,7 +217,6 @@ func seedreamImageResponse(c *gin.Context, resp *http.Response, info *relaycommo
 	if err != nil {
 		return nil, seedreamResponseError(err.Error())
 	}
-	directDelivery := service.DirectImageDeliveryRequested(c) && service.IsDirectImageDeliveryBody(body)
 	if directDelivery {
 		info.DirectImageDelivery = true
 		c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)

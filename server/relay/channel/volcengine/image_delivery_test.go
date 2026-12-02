@@ -335,6 +335,26 @@ func TestSeedreamDirectDeliverySkipsCOSAndPreservesBytePlusURLsAndLayers(t *test
 	require.InDelta(t, .04, info.PriceData.ModelPrice*info.PriceData.OtherRatios["n"], 1e-12)
 }
 
+func TestSeedreamManagedMediaDirectDeliverySkipsCOSAndPreservesBytePlusURLsAndLayers(t *testing.T) {
+	c, w, info := seedreamDeliveryTest(t, true)
+	c.Request.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+	c.Set(service.MediaTaskRefContextKey, "seedream-async-direct-layer-01")
+	c.Request.Header.Set(service.DirectImageDeliveryHeader, "direct")
+	info.PriceData.ImagePricing = &types.ImagePricing{
+		Model: "dola-seedream-5-5-261028", Quality: "layers", OutputCount: 30,
+		OutputPrice: .035, OutputTierPrices: map[string]float64{"1K": .02, "2K": .035},
+		ReferenceCount: 1, ReferencePrice: .008,
+	}
+	body := `{"created":789,"data":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/bg.png?X-Tos-Expires=86400","size":"1024x1024","output_format":"png","background":"opaque","z_index":0},{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/fg.png?X-Tos-Expires=86400","size":"1024x1024","output_format":"png","background":"transparent","z_index":1}],"usage":{"input_images":1,"generated_images":2,"output_tokens":16384,"total_tokens":16384}}`
+	resp := seedreamResponse(body, "application/json")
+	usage, failure := seedreamImageResponse(c, resp, info)
+	require.Nil(t, failure)
+	require.Equal(t, 16384, usage.TotalTokens)
+	require.True(t, info.DirectImageDelivery)
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, w.Header().Get(service.DirectImageDeliveryHeader))
+	require.JSONEq(t, body, w.Body.String())
+}
+
 func TestSeedreamDirectDeliveryFallsBackForManagedBase64AndUnsafeURL(t *testing.T) {
 	t.Run("explicit managed still transfers to COS", func(t *testing.T) {
 		c, w, info := seedreamDeliveryTest(t, true)
