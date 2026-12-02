@@ -367,6 +367,20 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		return price, err
 	}
 
+	if c.GetString("platform") == string(constant.TaskPlatformArkSeedAudio) {
+		if (info.ChannelType != constant.ChannelTypeVolcEngine && info.ChannelType != constant.ChannelTypeDoubaoVideo) || info.WalletMarket != model.WalletMarketEnterprise {
+			return types.PriceData{}, fmt.Errorf("Seed Audio 1.5 requires an enterprise BytePlus/Ark channel")
+		}
+		isBytePlus := relaycommon.IsBytePlusArkBaseURL(info.ChannelBaseUrl)
+		if _, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(info.OriginModelName, isBytePlus, operation_setting.USDExchangeRate); err != nil {
+			return types.PriceData{}, err
+		}
+		c.Set("billing_currency", "CNY")
+		c.Set("pricebook_id", "ark_seed_audio_cny")
+		c.Set("pricing_version", "1")
+		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
+	}
+
 	if c.GetString("platform") == string(constant.TaskPlatformFalUpscale) {
 		if info.ChannelType != constant.ChannelTypeFal || info.WalletMarket != model.WalletMarketEnterprise {
 			return types.PriceData{}, fmt.Errorf("Topaz requires the enterprise fal channel")

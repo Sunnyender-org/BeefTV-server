@@ -126,7 +126,7 @@ func GetAdaptor(apiType int) channel.Adaptor {
 }
 
 func GetTaskPlatform(c *gin.Context) constant.TaskPlatform {
-	if p := constant.TaskPlatform(c.GetString("platform")); constant.IsMediaUpscalePlatform(p) || constant.IsMPSTaskPlatform(p) {
+	if p := constant.TaskPlatform(c.GetString("platform")); constant.IsMediaUpscalePlatform(p) || constant.IsMPSTaskPlatform(p) || p == constant.TaskPlatformArkSeedAudio {
 		return p
 	}
 	channelType := c.GetInt("channel_type")
@@ -140,6 +140,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 	switch platform {
 	case constant.TaskPlatformManagedAudio:
 		return &tencent.ManagedAudioTaskAdaptor{}
+	case constant.TaskPlatformArkSeedAudio:
+		return &taskdoubao.SeedAudioAdaptor{}
 	case constant.TaskPlatformFalUpscale:
 		return &taskfal.UpscaleAdaptor{}
 	case constant.TaskPlatformMPSUpscale, constant.TaskPlatformMPSSubtitleErase:

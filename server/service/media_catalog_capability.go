@@ -125,8 +125,102 @@ func ResolveMediaCatalogCapabilities(groups []string) (map[string]map[string]dto
 			}
 			out[row.Model]["video"] = ManagedMPSSmartEraseCapability(row.Model)
 		}
+		if spec, ok := ratio_setting.SeedAudioForModel(row.Model); ok && (row.ChannelType == constant.ChannelTypeVolcEngine || row.ChannelType == constant.ChannelTypeDoubaoVideo) && ratio_setting.IsSeedAudioUpstreamModel(upstream) {
+			if spec.MediaType == "audio" && ManagedAudioTasksEnabled() {
+				if out[row.Model] == nil {
+					out[row.Model] = map[string]dto.MediaTaskCapability{}
+				}
+				out[row.Model]["audio"] = ManagedSeedAudioCapability(spec)
+			} else if spec.MediaType == "video" {
+				if out[row.Model] == nil {
+					out[row.Model] = map[string]dto.MediaTaskCapability{}
+				}
+				out[row.Model]["video"] = ManagedSeedAudioCapability(spec)
+			}
+		}
 	}
 	return out, nil
+}
+
+func ManagedSeedAudioCapability(spec ratio_setting.SeedAudioModel) dto.MediaTaskCapability {
+	formatsAny := make([]any, 0, len(ratio_setting.SeedAudioOutputFormats))
+	for _, f := range ratio_setting.SeedAudioOutputFormats {
+		formatsAny = append(formatsAny, f)
+	}
+	sampleRatesAny := make([]any, 0, len(ratio_setting.SeedAudioSampleRates))
+	for _, sr := range ratio_setting.SeedAudioSampleRates {
+		sampleRatesAny = append(sampleRatesAny, sr)
+	}
+	num := func(minVal, maxVal, def float64) dto.MediaTaskControl {
+		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
+	}
+	commonControls := func() map[string]dto.MediaTaskControl {
+		return map[string]dto.MediaTaskControl{
+			"output_format": {Type: "string", Enum: formatsAny, Default: "mp3"},
+			"sample_rate":   {Type: "number", Enum: sampleRatesAny, Default: 44100},
+		}
+	}
+	switch spec.ID {
+	case ratio_setting.SeedAudio15:
+		controls := commonControls()
+		controls["speed"] = num(0.5, 2.0, 1.0)
+		controls["pitch"] = num(-12, 12, 0)
+		controls["volume"] = num(0.5, 2.0, 1.0)
+		controls["instructions"] = dto.MediaTaskControl{Type: "string"}
+		return dto.MediaTaskCapability{
+			Operations:     []string{"synthesize"},
+			Options:        []string{"output_format", "sample_rate", "speed", "pitch", "volume", "instructions"},
+			ReferenceKinds: []string{"image", "audio"},
+			MaxOutputs:     spec.MaxOutputs,
+			OutputFormats:  append([]string(nil), ratio_setting.SeedAudioOutputFormats...),
+			PromptMaxChars: ratio_setting.SeedAudioMaxPromptChars,
+			Controls:       controls,
+		}
+	case ratio_setting.SeedAudio15StemSeparation:
+		return dto.MediaTaskCapability{
+			Operations:     []string{"stem_separation"},
+			Options:        []string{"output_format", "sample_rate"},
+			ReferenceKinds: []string{"audio"},
+			MaxOutputs:     spec.MaxOutputs,
+			OutputFormats:  append([]string(nil), ratio_setting.SeedAudioOutputFormats...),
+			PromptMaxChars: ratio_setting.SeedAudioMaxPromptChars,
+			Controls:       commonControls(),
+		}
+	case ratio_setting.SeedAudio15VideoDubbing:
+		controls := commonControls()
+		controls["speed"] = num(0.5, 2.0, 1.0)
+		controls["pitch"] = num(-12, 12, 0)
+		controls["volume"] = num(0.5, 2.0, 1.0)
+		return dto.MediaTaskCapability{
+			Operations:     []string{"video_dubbing"},
+			Options:        []string{"output_format", "sample_rate", "speed", "pitch", "volume"},
+			ReferenceKinds: []string{"video", "audio"},
+			MaxOutputs:     spec.MaxOutputs,
+			OutputFormats:  append([]string(nil), ratio_setting.SeedAudioOutputFormats...),
+			PromptMaxChars: ratio_setting.SeedAudioMaxPromptChars,
+			Controls:       controls,
+		}
+	default:
+		langsAny := make([]any, 0, len(ratio_setting.SeedAudioTranslationLanguages))
+		for _, lang := range ratio_setting.SeedAudioTranslationLanguages {
+			langsAny = append(langsAny, lang)
+		}
+		enhanceAny := make([]any, 0, len(ratio_setting.SeedAudioDialogueEnhancements))
+		for _, lv := range ratio_setting.SeedAudioDialogueEnhancements {
+			enhanceAny = append(enhanceAny, lv)
+		}
+		controls := commonControls()
+		controls["target_language"] = dto.MediaTaskControl{Type: "string", Enum: langsAny, Required: true}
+		controls["dialogue_enhancement"] = dto.MediaTaskControl{Type: "string", Enum: enhanceAny, Default: "off"}
+		return dto.MediaTaskCapability{
+			Operations:     []string{"video_translation"},
+			Options:        []string{"target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate"},
+			ReferenceKinds: []string{"video", "subtitle"},
+			MaxOutputs:     spec.MaxOutputs,
+			OutputFormats:  []string{"mp4"},
+			Controls:       controls,
+		}
+	}
 }
 
 func ManagedMPSUpscaleCapability(spec ratio_setting.MPSUpscaleModel) dto.MediaTaskCapability {

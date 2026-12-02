@@ -95,7 +95,7 @@ func isStreamingImageValidationKind(kind string) bool {
 }
 
 func isToolVideoValidationRequest(kind, purpose string) bool {
-	return kind == "video" && purpose == videoReferencePurposeMediaTool
+	return (kind == "video" || kind == "audio") && purpose == videoReferencePurposeMediaTool
 }
 
 func referenceValidatorClientForKind(kind string) *http.Client {
@@ -392,7 +392,7 @@ func NewReferenceValidatorHandler(keys, allowedHost string) (http.Handler, error
 		requestDigest := sha256.Sum256(raw)
 		receipt := referenceValidationReceipt{RequestSHA256: hex.EncodeToString(requestDigest[:]), ExpiresAt: job.ExpiresAt}
 		var validationErr error
-		if job.Kind == "upscale_image" || job.Kind == "upscale_video" || job.Kind == "tool_video_probe" || job.Kind == "media_video" || job.Kind == "media_audio" || job.Kind == "billing_video" {
+		if job.Kind == "upscale_image" || job.Kind == "upscale_video" || job.Kind == "tool_video_probe" || job.Kind == "tool_audio_probe" || job.Kind == "media_video" || job.Kind == "media_audio" || job.Kind == "billing_video" {
 			var inspected referenceValidationReceipt
 			inspected, validationErr = inspectUpscaleValidationSource(ctx, source, job)
 			receipt.Mime, receipt.Video, receipt.Audio, receipt.BillingVideo = inspected.Mime, inspected.Video, inspected.Audio, inspected.BillingVideo
@@ -434,7 +434,7 @@ func validReferenceValidatorHost(host string) bool {
 }
 
 func validReferenceValidationRequest(job referenceValidationRequest, allowedHost string) bool {
-	if job.Kind == "upscale_image" || job.Kind == "upscale_video" || job.Kind == "tool_video_probe" || job.Kind == "media_video" || job.Kind == "media_audio" || job.Kind == "billing_video" {
+	if job.Kind == "upscale_image" || job.Kind == "upscale_video" || job.Kind == "tool_video_probe" || job.Kind == "tool_audio_probe" || job.Kind == "media_video" || job.Kind == "media_audio" || job.Kind == "billing_video" {
 		return validUpscaleValidationRequest(job, allowedHost)
 	}
 	if job.Kind == generatedImageValidationKind {

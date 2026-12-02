@@ -140,7 +140,7 @@ func enqueueVideoDelivery(tx *gorm.DB, task *Task) error {
 	}
 	now := time.Now().Unix()
 	job := VideoDelivery{TaskID: task.ID, SourceURL: task.DirectVideoSource(), ObjectKey: "transient/video/v1/" + strings.ReplaceAll(common.GetUUID(), "-", ""), State: "pending", NextAttempt: now, Deadline: now + 3600}
-	if common.COSPrimaryVideoEnabled() || task.Platform == constant.TaskPlatformManagedAudio || task.PrivateData.MediaProtocol == constant.ManagedMediaProtocolV1 {
+	if common.COSPrimaryVideoEnabled() || task.Platform == constant.TaskPlatformManagedAudio || task.Platform == constant.TaskPlatformArkSeedAudio || task.PrivateData.MediaProtocol == constant.ManagedMediaProtocolV1 {
 		job.ObjectKey = strings.Replace(job.ObjectKey, "transient/video/v1/", common.COSPrimaryVideoPrefix, 1)
 	}
 	if task.PrivateData.ResultObjectKey != "" {

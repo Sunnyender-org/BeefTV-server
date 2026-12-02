@@ -92,8 +92,10 @@ func TestCreateVideoReferenceUploadRejectsInvalidRequests(t *testing.T) {
 		{Kind: "video", Purpose: videoReferencePurposeMediaTool, Bytes: MediaToolVideoMaxBytes + 1, SHA256: hexDigest, Mime: "video/mp4"},
 		{Kind: "video", Purpose: "unknown", Bytes: int64(len(pngBytes)), SHA256: hexDigest, Mime: "video/mp4"},
 		{Kind: "image", Purpose: videoReferencePurposeMediaTool, Bytes: int64(len(pngBytes)), SHA256: hexDigest, Mime: "image/png"},
-		{Kind: "audio", Purpose: videoReferencePurposeMediaTool, Bytes: int64(len(pngBytes)), SHA256: hexDigest, Mime: "audio/wav"},
+		{Kind: "audio", Purpose: videoReferencePurposeMediaTool, Bytes: MediaToolAudioMaxBytes + 1, SHA256: hexDigest, Mime: "audio/wav"},
 		{Kind: "audio", Bytes: VideoReferenceAudioMaxBytes + 1, SHA256: hexDigest, Mime: "audio/wav"},
+		{Kind: "subtitle", Bytes: VideoReferenceSubtitleMaxBytes + 1, SHA256: hexDigest, Mime: "text/plain"},
+		{Kind: "subtitle", Purpose: videoReferencePurposeMediaTool, Bytes: int64(len(pngBytes)), SHA256: hexDigest, Mime: "text/plain"},
 		{Kind: "image", Bytes: int64(len(pngBytes)), SHA256: "zz", Mime: "image/png"},
 		{Kind: "image", Bytes: int64(len(pngBytes)), SHA256: hexDigest, Mime: "text/html"},
 		{Kind: "image", Bytes: 0, SHA256: hexDigest, Mime: "image/png"},
@@ -107,6 +109,14 @@ func TestCreateVideoReferenceUploadRejectsInvalidRequests(t *testing.T) {
 	require.NoError(t, err)
 	_, err = CreateVideoReferenceUpload(context.Background(), 7, 9, VideoReferenceUploadRequest{
 		Kind: "video", Purpose: videoReferencePurposeMediaTool, Bytes: MediaToolVideoMaxBytes, SHA256: hexDigest, Mime: "video/mp4",
+	})
+	require.NoError(t, err)
+	_, err = CreateVideoReferenceUpload(context.Background(), 7, 9, VideoReferenceUploadRequest{
+		Kind: "audio", Purpose: videoReferencePurposeMediaTool, Bytes: MediaToolAudioMaxBytes, SHA256: hexDigest, Mime: "audio/wav",
+	})
+	require.NoError(t, err)
+	_, err = CreateVideoReferenceUpload(context.Background(), 7, 9, VideoReferenceUploadRequest{
+		Kind: "subtitle", Bytes: 128, SHA256: hexDigest, Mime: "application/x-subrip",
 	})
 	require.NoError(t, err)
 	_, err = CreateVideoReferenceUpload(context.Background(), 7, 9, VideoReferenceUploadRequest{

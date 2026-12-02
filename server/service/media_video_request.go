@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 // Convert only transport. The existing selected video adapter owns model
@@ -15,8 +16,13 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 	fail := func(message string) (dto.MediaTaskRequest, []byte, string, error) {
 		return req, nil, "", errors.New(message)
 	}
+	if seedSpec, isSeedAudio := ratio_setting.SeedAudioForModel(req.Model); isSeedAudio {
+		if seedSpec.MediaType != "video" || req.Operation != seedSpec.Operation {
+			return fail("requested operation is not supported by this model")
+		}
+	}
 	switch req.Operation {
-	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase":
+	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase", "video_translation":
 	default:
 		return fail("unsupported video operation")
 	}
@@ -24,6 +30,10 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 	for key, value := range req.Options {
 		switch key {
 		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
+			if req.Operation != "video_translation" {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
 		default:
 			return fail(fmt.Sprintf("unsupported video option %s", key))
 		}
@@ -83,6 +93,60 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		out["video_url"], _ = common.Marshal(ref.URL)
 		body, err := common.Marshal(out)
 		return req, body, "/v1/video-subtitle-erase/tasks", err
+	}
+	if req.Operation == "video_translation" {
+		if spec, ok := ratio_setting.SeedAudioForModel(req.Model); !ok || spec.MediaType != "video" || spec.Operation != "video_translation" {
+			return fail("requested operation is not supported by this model")
+		}
+		if req.Input.Prompt != "" || len(req.Input.References) == 0 || len(req.Input.References) > 2 {
+			return fail("video_translation requires one source video reference and optional subtitle reference")
+		}
+		videoURL := ""
+		subtitleURL := ""
+		for _, ref := range req.Input.References {
+			if !IsDirectImageHTTPS(ref.URL) {
+				return fail("video_translation references require public HTTPS URLs")
+			}
+			switch ref.Kind {
+			case "video":
+				if ref.Role != "" && ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video" {
+					return fail("video_translation requires a valid video reference role")
+				}
+				if videoURL != "" {
+					return fail("video_translation accepts exactly one video reference")
+				}
+				videoURL = ref.URL
+			case "subtitle":
+				if ref.Role != "" && ref.Role != "subtitle" && ref.Role != "reference" {
+					return fail("video_translation requires a valid subtitle reference role")
+				}
+				if subtitleURL != "" {
+					return fail("video_translation accepts at most one subtitle reference")
+				}
+				subtitleURL = ref.URL
+			default:
+				return fail("video_translation only accepts video and subtitle references")
+			}
+		}
+		if videoURL == "" {
+			return fail("video_translation requires a source video reference")
+		}
+		out["model"], _ = common.Marshal(req.Model)
+		out["operation"], _ = common.Marshal(req.Operation)
+		out["video_url"], _ = common.Marshal(videoURL)
+		if subtitleURL != "" {
+			if _, hasOpt := out["subtitle_url"]; hasOpt {
+				return fail("video_translation cannot specify both subtitle reference and subtitle_url option")
+			}
+			out["subtitle_url"], _ = common.Marshal(subtitleURL)
+		} else if rawSubOpt, hasOpt := out["subtitle_url"]; hasOpt && string(rawSubOpt) != "null" {
+			var optURL string
+			if common.Unmarshal(rawSubOpt, &optURL) != nil || !IsDirectImageHTTPS(optURL) {
+				return fail("video_translation subtitle_url must be a public HTTPS URL")
+			}
+		}
+		body, err := common.Marshal(out)
+		return req, body, "/v1/videos", err
 	}
 	content := []map[string]any{}
 	frames := map[string]bool{}

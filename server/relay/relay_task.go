@@ -579,6 +579,9 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 			(platform == constant.TaskPlatformManagedAudio && service.ManagedAudioExplicitlyRejected(resp.StatusCode, responseBody)) {
 			c.Set("video_submission_rejected", true)
 		}
+		if platform == constant.TaskPlatformArkSeedAudio {
+			return nil, service.TaskErrorWrapperLocal(errors.New(service.DescribeArkSeedAudioError(resp.StatusCode, responseBody)), "seed_audio_rejected", resp.StatusCode)
+		}
 		if resp.StatusCode == http.StatusPaymentRequired && responseReadErr == nil && len(responseBody) <= 1<<20 && info.ChannelType == constant.ChannelTypeDoubaoVideo {
 			if code := service.SeedanceBalanceRejectionCode(responseBody); code != "" {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), code, resp.StatusCode)
@@ -1034,6 +1037,10 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 	}
 	secondBilling := model.PublicTaskVideoSecondBilling(task)
 	usage := model.TaskUsageDisplayOf(task)
+	publicPlatform := model.PublicTaskPlatform(task.Platform)
+	if task.Platform == constant.TaskPlatformArkSeedAudio && task.Action == "video_translation" {
+		publicPlatform = "video"
+	}
 	return &dto.TaskDto{
 		VideoSecondBilling: secondBilling,
 		Market:             task.PrivateData.WalletMarket,
@@ -1043,7 +1050,7 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		TaskID:             task.TaskID,
 		OfficialTaskID:     officialTaskID,
 		ModelName:          task.Properties.OriginModelName,
-		Platform:           model.PublicTaskPlatform(task.Platform),
+		Platform:           publicPlatform,
 		UserId:             task.UserId,
 		Group:              task.Group,
 		ChannelId:          task.ChannelId,

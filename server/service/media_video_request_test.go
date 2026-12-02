@@ -85,3 +85,57 @@ func TestManagedVideoDiscoveryRequiresDurableGuard(t *testing.T) {
 	t.Setenv("MANAGED_AUDIO_TASKS_ENABLED", "true")
 	require.Equal(t, []string{"image", "video", "upscale", "audio"}, MediaProtocol().SupportedMediaTypes)
 }
+
+func TestManagedSeedAudio15VideoTranslationEnvelope(t *testing.T) {
+	_, raw, path, err := DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-tr",
+		"media_type":"video",
+		"model":"seed-audio-1.5-video-translation",
+		"operation":"video_translation",
+		"input":{
+			"references":[
+				{"kind":"video","role":"source","url":"https://media.example.invalid/clip.mp4"},
+				{"kind":"subtitle","role":"subtitle","url":"https://media.example.invalid/src.srt"}
+			]
+		},
+		"options":{"target_language":"en","dialogue_enhancement":"medium","output_format":"mp3","sample_rate":44100}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/videos", path)
+	require.Equal(t, "video_translation", gjson.GetBytes(raw, "operation").String())
+	require.Equal(t, "https://media.example.invalid/clip.mp4", gjson.GetBytes(raw, "video_url").String())
+	require.Equal(t, "https://media.example.invalid/src.srt", gjson.GetBytes(raw, "subtitle_url").String())
+	require.Equal(t, "en", gjson.GetBytes(raw, "target_language").String())
+	require.Equal(t, "medium", gjson.GetBytes(raw, "dialogue_enhancement").String())
+
+	// Reject duplicate subtitle reference + subtitle_url option.
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-tr-dup",
+		"media_type":"video",
+		"model":"seed-audio-1.5-video-translation",
+		"operation":"video_translation",
+		"input":{"references":[{"kind":"video","role":"source","url":"https://media.example.invalid/clip.mp4"},{"kind":"subtitle","role":"subtitle","url":"https://media.example.invalid/src.srt"}]},
+		"options":{"target_language":"en","subtitle_url":"https://media.example.invalid/other.srt"}
+	}`))
+	require.Error(t, err)
+
+	// Reject wrong operation for Seed Audio model and unsafe subtitle_url option.
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-bad-op",
+		"media_type":"video",
+		"model":"seed-audio-1.5-video-translation",
+		"operation":"text_to_video",
+		"input":{"prompt":"hi"}
+	}`))
+	require.Error(t, err)
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-bad-sub",
+		"media_type":"video",
+		"model":"seed-audio-1.5-video-translation",
+		"operation":"video_translation",
+		"input":{"references":[{"kind":"video","role":"source","url":"https://media.example.invalid/clip.mp4"}]},
+		"options":{"target_language":"en","subtitle_url":"https://127.0.0.1/evil.srt"}
+	}`))
+	require.Error(t, err)
+}

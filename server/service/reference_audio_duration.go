@@ -33,6 +33,13 @@ type ReferenceAudio struct {
 // It shares the reference-video transport's DNS pinning but always forbids
 // private IPs, even when general administrator-controlled fetching permits them.
 func LoadReferenceAudio(ctx context.Context, rawURL string) (ReferenceAudio, error) {
+	return LoadReferenceAudioWithMaxBytes(ctx, rawURL, MaxUserAudioUploadBytes)
+}
+
+func LoadReferenceAudioWithMaxBytes(ctx context.Context, rawURL string, maxBytes int64) (ReferenceAudio, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxUserAudioUploadBytes
+	}
 	ctx, cancel := context.WithTimeout(ctx, ReferenceAudioProbeTimeout)
 	defer cancel()
 	if strings.HasPrefix(rawURL, "data:") {
@@ -41,12 +48,12 @@ func LoadReferenceAudio(ctx context.Context, rawURL string) (ReferenceAudio, err
 			return ReferenceAudio{}, fmt.Errorf("reference audio must use an audio base64 data URL")
 		}
 		// Bound allocation before decoding; whitespace cannot bypass this bound.
-		if len(encoded) > base64.StdEncoding.EncodedLen(int(MaxUserAudioUploadBytes)) {
-			return ReferenceAudio{}, fmt.Errorf("reference audio must be at most 15 MiB")
+		if len(encoded) > base64.StdEncoding.EncodedLen(int(maxBytes)) {
+			return ReferenceAudio{}, fmt.Errorf("reference audio must be at most %d MiB", maxBytes>>20)
 		}
 		data, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || int64(len(data)) > MaxUserAudioUploadBytes {
-			return ReferenceAudio{}, fmt.Errorf("reference audio base64 is invalid or exceeds 15 MiB")
+		if err != nil || int64(len(data)) > maxBytes {
+			return ReferenceAudio{}, fmt.Errorf("reference audio base64 is invalid or exceeds %d MiB", maxBytes>>20)
 		}
 		return measureReferenceAudioBytes(ctx, data, "", strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"))
 	}
@@ -68,7 +75,7 @@ func LoadReferenceAudio(ctx context.Context, rawURL string) (ReferenceAudio, err
 		}
 		return validateReferenceAudioURL(req.URL.String(), protection)
 	}
-	return loadReferenceAudio(ctx, rawURL, client)
+	return loadReferenceAudioWithMaxBytes(ctx, rawURL, client, maxBytes)
 }
 
 func validateReferenceAudioURL(rawURL string, protection *common.SSRFProtection) error {
@@ -88,6 +95,13 @@ func validateReferenceAudioURL(rawURL string, protection *common.SSRFProtection)
 }
 
 func loadReferenceAudio(ctx context.Context, rawURL string, client *http.Client) (ReferenceAudio, error) {
+	return loadReferenceAudioWithMaxBytes(ctx, rawURL, client, MaxUserAudioUploadBytes)
+}
+
+func loadReferenceAudioWithMaxBytes(ctx context.Context, rawURL string, client *http.Client, maxBytes int64) (ReferenceAudio, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxUserAudioUploadBytes
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return ReferenceAudio{}, fmt.Errorf("invalid reference audio URL")
@@ -100,15 +114,15 @@ func loadReferenceAudio(ctx context.Context, rawURL string, client *http.Client)
 	if resp.StatusCode != http.StatusOK {
 		return ReferenceAudio{}, fmt.Errorf("reference audio download returned HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > MaxUserAudioUploadBytes {
-		return ReferenceAudio{}, fmt.Errorf("reference audio must be at most 15 MiB")
+	if resp.ContentLength > maxBytes {
+		return ReferenceAudio{}, fmt.Errorf("reference audio must be at most %d MiB", maxBytes>>20)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxUserAudioUploadBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return ReferenceAudio{}, fmt.Errorf("reference audio could not be downloaded completely within the allowed time")
 	}
-	if int64(len(data)) > MaxUserAudioUploadBytes {
-		return ReferenceAudio{}, fmt.Errorf("reference audio must be at most 15 MiB")
+	if int64(len(data)) > maxBytes {
+		return ReferenceAudio{}, fmt.Errorf("reference audio must be at most %d MiB", maxBytes>>20)
 	}
 	return measureReferenceAudioBytes(ctx, data, req.URL.Path, resp.Header.Get("Content-Type"))
 }

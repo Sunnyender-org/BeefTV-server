@@ -35,6 +35,8 @@ func PublicTaskPlatform(platform constant.TaskPlatform) string {
 	switch {
 	case p == "mps_upscale" || p == "fal_upscale":
 		return "media_upscale"
+	case p == string(constant.TaskPlatformArkSeedAudio):
+		return "managed_audio"
 	case strings.HasPrefix(p, "mps_"):
 		return "media_processing"
 	case strings.HasPrefix(p, "fal_"):

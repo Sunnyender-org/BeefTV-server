@@ -134,12 +134,13 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 	if err != nil {
 		return out, err
 	}
+	isAudioTask := task.Platform == constant.TaskPlatformManagedAudio || (task.Platform == constant.TaskPlatformArkSeedAudio && task.Action != "video_translation")
 	resolvedKind := kind
 	if resolvedKind == "" {
 		switch {
 		case constant.IsMediaUpscalePlatform(task.Platform):
 			resolvedKind = "upscale"
-		case task.Platform == constant.TaskPlatformManagedAudio:
+		case isAudioTask:
 			resolvedKind = "audio"
 		default:
 			resolvedKind = "video"
@@ -147,7 +148,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.MediaType = resolvedKind
 	}
 	if task.PrivateData.TokenId != caller.TokenID || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
-		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || (task.Platform == constant.TaskPlatformManagedAudio) != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
+		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || isAudioTask != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
 		(row.TaskID > 0 && task.ID != row.TaskID) || (task.PrivateData.VideoSubmissionID != "" && task.PrivateData.VideoSubmissionID != row.ID) ||
 		!modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(&task)) {
 		return out, ErrMediaTaskNotFound
@@ -182,6 +183,25 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.Error = mediaTaskError("media_delivery_pending", "delivery", "The original result is being saved. Query the same task reference.")
 		if task.PrivateData.BillingState != "" && task.PrivateData.BillingState != model.TaskBillingSettled || task.PrivateData.ExternalVideoOutput {
 			return out, nil
+		}
+		if task.Platform == constant.TaskPlatformArkSeedAudio {
+			outputs, extraMeta, deliveryErr := projectSeedAudioOutputs(ctx, &task)
+			if deliveryErr == nil && len(outputs) > 0 {
+				out.Status, out.Error = "completed", nil
+				out.Outputs = outputs
+				if len(extraMeta) > 0 {
+					if out.Metadata == nil {
+						out.Metadata = map[string]json.RawMessage{}
+					}
+					for k, v := range extraMeta {
+						out.Metadata[k] = v
+					}
+				}
+				if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
+					out.Usage = usageJSON
+				}
+			}
+			break
 		}
 		outputKind := "video"
 		var resultURL string
@@ -643,7 +663,7 @@ func extractSafeMeasurementBilling(raw map[string]any) map[string]any {
 	switch rawMode {
 	case "video_tokens":
 		publicMode = "video_tokens"
-	case "video_seconds", "mps_video_seconds":
+	case "video_seconds", "mps_video_seconds", "ark_audio_seconds":
 		publicMode = "video_seconds"
 	case "":
 		if positiveUsageInt(raw["total_tokens"]) > 0 {

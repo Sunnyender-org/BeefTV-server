@@ -325,7 +325,7 @@ func mpsPublicVideoSecondBilling(task *Task) map[string]any {
 	}
 	raw := bc.VideoSecondBilling
 	mode, _ := raw["billing_mode"].(string)
-	if mode != "mps_video_seconds" {
+	if mode != "mps_video_seconds" && mode != "ark_audio_seconds" {
 		return nil
 	}
 	outputSeconds, okSec := anyFloat(raw["output_seconds"])
@@ -334,10 +334,16 @@ func mpsPublicVideoSecondBilling(task *Task) map[string]any {
 		return nil
 	}
 	expectedQuota := common.QuotaFromFloat(totalCNY * common.QuotaPerUnit)
+	if expectedQuota < 1 {
+		expectedQuota = 1
+	}
 	if expectedQuota <= 0 || task.Quota <= 0 || math.Abs(float64(expectedQuota-task.Quota)) > 1 {
 		return nil
 	}
-	billableSeconds := math.Max(1.0, outputSeconds)
+	billableSeconds := outputSeconds
+	if mode == "mps_video_seconds" {
+		billableSeconds = math.Max(1.0, outputSeconds)
+	}
 	unitPrice := roundBillingFloat(totalCNY / billableSeconds)
 	if !finitePositive(unitPrice) {
 		return nil
@@ -391,7 +397,7 @@ func videoTokenPublicBilling(task *Task) map[string]any {
 	if task == nil || task.Status != TaskStatusSuccess || task.PrivateData.BillingShortfallQuota > 0 || len(task.Data) == 0 {
 		return nil
 	}
-	if !IsVideoTaskPlatform(task.Platform) || task.Platform == constant.TaskPlatformManagedAudio {
+	if !IsVideoTaskPlatform(task.Platform) || task.Platform == constant.TaskPlatformManagedAudio || task.Platform == constant.TaskPlatformArkSeedAudio {
 		return nil
 	}
 	bc := task.PrivateData.BillingContext

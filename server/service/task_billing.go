@@ -353,7 +353,7 @@ func attachVideoTokenBilling(task *model.Task, result *relaycommon.TaskInfo, act
 	if task == nil || result == nil || result.TotalTokens <= 0 || task.PrivateData.BillingContext == nil {
 		return
 	}
-	if !model.IsVideoTaskPlatform(task.Platform) || task.Platform == constant.TaskPlatformManagedAudio {
+	if !model.IsVideoTaskPlatform(task.Platform) || task.Platform == constant.TaskPlatformManagedAudio || task.Platform == constant.TaskPlatformArkSeedAudio {
 		return
 	}
 	receipt := model.BuildVideoTokenBilling(

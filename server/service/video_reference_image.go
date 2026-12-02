@@ -244,6 +244,7 @@ func filenameForReferenceContentType(contentType string) string {
 		"image/gif": "file.gif", "image/bmp": "file.bmp", "image/tiff": "file.tiff",
 		"video/mp4": "video.mp4", "video/quicktime": "video.mov",
 		"audio/mpeg": "audio.mp3", "audio/wav": "audio.wav",
+		"text/plain": "subtitle.srt",
 	}[contentType]
 }
 

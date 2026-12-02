@@ -128,9 +128,11 @@ type TaskPrivateData struct {
 	CredentialFingerprint         string              `json:"credential_fingerprint,omitempty"`
 	UpstreamTaskID                string              `json:"upstream_task_id,omitempty"` // 上游真实 task ID
 	UpstreamRequestID             string              `json:"upstream_request_id,omitempty"`
-	ResultURL                     string              `json:"result_url,omitempty"`           // 任务成功后的结果 URL（视频地址等）
-	ResultObjectKey               string              `json:"result_object_key,omitempty"`    // 受管对象存储 key；禁止返回给用户
-	VideoDeliveryState            string              `json:"video_delivery_state,omitempty"` // public delivery projection, updated with its outbox
+	ResultURL                     string                `json:"result_url,omitempty"`           // 任务成功后的结果 URL（视频地址等）
+	ResultObjectKey               string                `json:"result_object_key,omitempty"`    // 受管对象存储 key；禁止返回给用户
+	ResultArtifacts               []ManagedTaskArtifact `json:"result_artifacts,omitempty"`     // 多产物（如分轨多音频、翻译配音视频+音频）的受管对象存储清单
+	Subtitles                     *ManagedTaskSubtitles `json:"subtitles,omitempty"`            // 受管任务的源/目标字幕正文
+	VideoDeliveryState            string                `json:"video_delivery_state,omitempty"` // public delivery projection, updated with its outbox
 	VideoDeliveryErrorCode        string              `json:"video_delivery_error_code,omitempty"`
 	FailureErrorCode              string              `json:"failure_error_code,omitempty"`
 	ExternalVideoOutput           bool                `json:"external_video_output,omitempty"` // 调用方自管存储；不得持久化其预签名 URL
@@ -152,6 +154,22 @@ type TaskPrivateData struct {
 	BillingShortfallQuota       int64               `json:"billing_shortfall_quota,omitempty"`
 	TokenId                     int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
 	BillingContext              *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+}
+
+type ManagedTaskArtifact struct {
+	Kind        string         `json:"kind"`                   // "audio" or "video"
+	ObjectKey   string         `json:"object_key,omitempty"`   // owned COS object key once transferred
+	SourceURL   string         `json:"source_url,omitempty"`   // internal upstream URL; never returned publicly
+	Bytes       int64          `json:"bytes,omitempty"`
+	ContentType string         `json:"content_type,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+}
+
+type ManagedTaskSubtitles struct {
+	Format         string `json:"format,omitempty"`
+	OriginText     string `json:"origin_text,omitempty"`
+	TranslatedText string `json:"translated_text,omitempty"`
+	TargetLang     string `json:"target_lang,omitempty"`
 }
 
 // VideoFaceFallback records why a rejected channel could safely be replaced.

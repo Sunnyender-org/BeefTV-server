@@ -132,16 +132,18 @@ func DispatchReservedVideoSubmit(ctx context.Context, taskID int64) {
 	if taskID <= 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
-	defer cancel()
-	won, plan, task, err := model.ClaimVideoSubmitPlan(ctx, taskID)
+	claimCtx, claimCancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
+	won, plan, task, err := model.ClaimVideoSubmitPlan(claimCtx, taskID)
+	claimCancel()
 	if err != nil || !won || plan == nil || task == nil {
 		return
 	}
 	if task.Status != model.TaskStatusSubmitting || task.PrivateData.VideoDispatchStarted {
 		return
 	}
-	dispatchReservedVideoSubmit(ctx, plan, task)
+	runCtx, runCancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeoutForPlatform(constant.TaskPlatform(plan.Platform)))
+	defer runCancel()
+	dispatchReservedVideoSubmit(runCtx, plan, task)
 }
 
 func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPlan, task *model.Task) {
@@ -299,7 +301,11 @@ func applyVideoSiteLanguage(c *gin.Context, market string) {
 // payload, the channel is the one acceptance fixed, and a timeout that is
 // independent of the original caller connection. It does not keep the original gin.Context.
 func newVideoSubmitRelayContext(ctx context.Context, plan *model.VideoSubmitPlan, submission *model.VideoSubmission, channel *model.Channel, task *model.Task, key string, keyIndex int, keyOK bool) (*gin.Context, context.CancelFunc) {
-	dispatchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
+	platform := constant.TaskPlatform("")
+	if plan != nil {
+		platform = constant.TaskPlatform(plan.Platform)
+	}
+	dispatchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeoutForPlatform(platform))
 	method, path := videoSubmitRequestPath(plan)
 	recorder := httptest.NewRecorder()
 	req, err := http.NewRequestWithContext(dispatchCtx, method, path, bytes.NewReader(plan.Payload))

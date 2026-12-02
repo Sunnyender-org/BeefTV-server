@@ -16,6 +16,7 @@ const ALLOWED_MIMES = new Set([
   'video/quicktime',
   'audio/mpeg',
   'audio/wav',
+  'text/plain',
 ]);
 
 export const activeReferenceBridges = new Set();

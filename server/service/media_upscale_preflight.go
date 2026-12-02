@@ -119,6 +119,9 @@ func validUpscaleValidationRequest(job referenceValidationRequest, allowedHost s
 	case "media_audio":
 		expected = ObjectKindTransientVideo
 		validBytes = job.Bytes == VideoReferenceAudioMaxBytes
+	case "tool_audio_probe":
+		expected = ObjectKindTransientVideo
+		validBytes = job.Bytes > 0 && job.Bytes <= MediaToolAudioMaxBytes
 	}
 	nonce, nonceErr := hex.DecodeString(job.Nonce)
 	now := time.Now().Unix()
@@ -173,7 +176,7 @@ func inspectUpscaleValidationSource(ctx context.Context, source *referenceCapabi
 		video.SizeBytes = size
 		return referenceValidationReceipt{Mime: mime, BillingVideo: &video}, nil
 	}
-	if job.Kind == "media_audio" {
+	if job.Kind == "media_audio" || job.Kind == "tool_audio_probe" {
 		body, _, err := source.Get(ctx, job.Key)
 		if err != nil {
 			return empty, err
@@ -318,10 +321,38 @@ func LoadManagedToolVideo(ctx context.Context, source string) (ReferenceVideoMet
 	}, loadInProcessToolVideo)
 }
 
+func LoadManagedToolVideoWithMaxBytes(ctx context.Context, source string, maxBytes int64) (ReferenceVideoMetadata, error) {
+	if maxBytes <= 0 || maxBytes > MediaToolVideoMaxBytes {
+		maxBytes = MediaToolVideoMaxBytes
+	}
+	return loadManagedReference(ctx, source, "tool_video_probe", maxBytes, func(r referenceValidationReceipt) (*ReferenceVideoMetadata, bool) {
+		if r.Video == nil {
+			return nil, false
+		}
+		video := *r.Video
+		if video.Mime == "" {
+			video.Mime = r.Mime
+		}
+		return &video, true
+	}, func(fallbackCtx context.Context, fallbackSource string) (ReferenceVideoMetadata, error) {
+		return LoadVideoMetadataWithMaxBytes(fallbackCtx, fallbackSource, maxBytes)
+	})
+}
+
 func LoadManagedReferenceAudio(ctx context.Context, source string) (ReferenceAudio, error) {
 	return loadManagedReference(ctx, source, "media_audio", VideoReferenceAudioMaxBytes, func(r referenceValidationReceipt) (*ReferenceAudio, bool) {
 		return r.Audio, r.Audio != nil
 	}, LoadReferenceAudio)
+}
+
+func loadInProcessToolAudio(ctx context.Context, source string) (ReferenceAudio, error) {
+	return LoadReferenceAudioWithMaxBytes(ctx, source, MediaToolAudioMaxBytes)
+}
+
+func LoadManagedToolAudio(ctx context.Context, source string) (ReferenceAudio, error) {
+	return loadManagedReference(ctx, source, "tool_audio_probe", MediaToolAudioMaxBytes, func(r referenceValidationReceipt) (*ReferenceAudio, bool) {
+		return r.Audio, r.Audio != nil
+	}, loadInProcessToolAudio)
 }
 
 func loadInProcessBillingReferenceVideo(ctx context.Context, source string) (ReferenceVideo, error) {

@@ -375,6 +375,9 @@ func videoDeliveryLoop(ctx context.Context) {
 					err = cosVideoStore.Delete(attempt, job.ObjectKey)
 				}
 			}
+			if err == nil {
+				err = deleteSeedAudioExtraObjects(attempt, job.TaskID, job.ObjectKey)
+			}
 			cancel()
 			if err == nil {
 				if cancelErr := withVideoDeliveryFinishContext(func(finishCtx context.Context) error {
@@ -430,6 +433,7 @@ func videoDeliveryLoop(ctx context.Context) {
 				return model.CompleteVideoDelivery(model.DB.WithContext(finishCtx), job, size)
 			})
 			if err == nil {
+				scrubSeedAudioTaskData(job.TaskID)
 				CleanupMPSTransferredTaskStaging(context.Background(), job.TaskID)
 				NotifyMediaWebhookWorker()
 			}
@@ -513,6 +517,9 @@ func transferVideoJob(ctx context.Context, job *model.VideoDelivery) (int64, err
 			return 0, errors.New("audio cloud transfer unavailable")
 		}
 		return transferManagedAudio(ctx, &task, job, cosVideoStore.TransferAudio)
+	}
+	if task.Platform == constant.TaskPlatformArkSeedAudio {
+		return transferSeedAudioJob(ctx, &task, job)
 	}
 	if task.Platform == constant.TaskPlatformFalUpscale {
 		if task.Action != "upscale_video" || !remoteOK {

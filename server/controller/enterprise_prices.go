@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -104,6 +105,17 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.InvoiceBilling = &enterpriseInvoiceBilling{MediaType: spec.MediaType}
 				if price.FixedCNY != nil && *price.FixedCNY > 0 {
 					row.InvoiceBilling.ReservationCNY = price.FixedCNY
+				}
+			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
+				row.Mode = "per_request"
+				row.Unit = "minute"
+				if rate, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(spec.ID, true, operation_setting.USDExchangeRate); err == nil && rate > 0 {
+					row.PerRequest = ptr(rate)
+				}
+				if spec.ID == ratio_setting.SeedAudio15StemSeparation {
+					row.Note = "按实际输出所有分轨总时长精确结算（复合轨按 1 条音轨计费）；提交时按输入时长预估冻结，完成后按实际输出时长即时退差。"
+				} else {
+					row.Note = "按模型实际输出音频时长（毫秒级）精确结算；提交时按上限预估冻结，完成后按实际输出时长即时退差。"
 				}
 			} else if spec, ok := ratio_setting.MPSUpscaleForModel(p.ModelName); ok {
 				row.Mode = "per_request"

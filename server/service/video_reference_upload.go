@@ -17,13 +17,16 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 )
 
 const (
-	VideoReferenceImageMaxBytes int64 = MaxGeneratedImageBytes
-	VideoReferenceAudioMaxBytes       = MaxUserAudioUploadBytes
+	VideoReferenceImageMaxBytes    int64 = MaxGeneratedImageBytes
+	VideoReferenceAudioMaxBytes          = MaxUserAudioUploadBytes
+	MediaToolAudioMaxBytes         int64 = 90 << 20
+	VideoReferenceSubtitleMaxBytes int64 = 2 << 20
 
 	videoReferenceUploadTTL              = 30 * time.Minute
 	previousVideoReferenceUploadTTL      = 15 * time.Minute
@@ -35,6 +38,8 @@ const (
 	videoReferenceKindVideo              = 2
 	videoReferenceKindAudio              = 3
 	videoReferenceKindToolVideo          = 4
+	videoReferenceKindToolAudio          = 5
+	videoReferenceKindSubtitle           = 6
 	videoReferencePurposeMediaTool       = "media_tool"
 	videoReferenceMaxBodyBytes           = 16 << 10
 )
@@ -144,6 +149,8 @@ func VideoReferenceKindMaxBytes(kind string) int64 {
 		return SeedanceReferenceVideoMaxBytes
 	case "audio":
 		return VideoReferenceAudioMaxBytes
+	case "subtitle":
+		return VideoReferenceSubtitleMaxBytes
 	default:
 		return 0
 	}
@@ -157,6 +164,9 @@ func VideoReferenceUploadMaxBytes(kind, purpose string) int64 {
 	}
 	if kind == "video" && purpose == videoReferencePurposeMediaTool {
 		return MediaToolVideoMaxBytes
+	}
+	if kind == "audio" && purpose == videoReferencePurposeMediaTool {
+		return MediaToolAudioMaxBytes
 	}
 	return 0
 }
@@ -527,6 +537,12 @@ func inspectStoredVideoReference(ctx context.Context, store referenceValidationS
 			return "", err
 		}
 		return inspectStoredVideoReferenceBytes(ctx, data, ticket.Kind)
+	case "subtitle":
+		data, err := readStoredVideoReference(ctx, store, key, ticket.Bytes)
+		if err != nil {
+			return "", err
+		}
+		return inspectStoredVideoReferenceBytes(ctx, data, ticket.Kind)
 	default:
 		reader := newByteRangeReader(ctx, func(ctx context.Context, offset, length, _ int64) ([]byte, error) {
 			data, _, err := store.GetRange(ctx, key, offset, length)
@@ -572,6 +588,14 @@ func inspectStoredVideoReferenceBytes(ctx context.Context, data []byte, kind str
 			return "audio/wav", nil
 		}
 		return "audio/mpeg", nil
+	case "subtitle":
+		if len(data) == 0 || int64(len(data)) > VideoReferenceSubtitleMaxBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			return "", errVideoReferenceUploadFormat
+		}
+		if strings.TrimSpace(string(data)) == "" {
+			return "", errVideoReferenceUploadFormat
+		}
+		return "text/plain", nil
 	default:
 		return "", errVideoReferenceUploadFormat
 	}
@@ -746,6 +770,11 @@ func canonicalVideoReferenceMime(kind, raw string) (string, bool) {
 			return "audio/mpeg", true
 		case "audio/wav", "audio/wave", "audio/x-wav":
 			return "audio/wav", true
+		}
+	case "subtitle":
+		switch mime {
+		case "text/plain", "application/x-subrip", "text/srt", "text/x-srt":
+			return "text/plain", true
 		}
 	}
 	return "", false
@@ -922,8 +951,15 @@ func videoReferenceKindCode(kind, purpose string) (byte, bool) {
 			return videoReferenceKindToolVideo, true
 		}
 	case "audio":
-		if purpose == "" {
+		switch purpose {
+		case "":
 			return videoReferenceKindAudio, true
+		case videoReferencePurposeMediaTool:
+			return videoReferenceKindToolAudio, true
+		}
+	case "subtitle":
+		if purpose == "" {
+			return videoReferenceKindSubtitle, true
 		}
 	}
 	return 0, false
@@ -939,6 +975,10 @@ func videoReferenceKindAndPurpose(code byte) (string, string, bool) {
 		return "audio", "", true
 	case videoReferenceKindToolVideo:
 		return "video", videoReferencePurposeMediaTool, true
+	case videoReferenceKindToolAudio:
+		return "audio", videoReferencePurposeMediaTool, true
+	case videoReferenceKindSubtitle:
+		return "subtitle", "", true
 	default:
 		return "", "", false
 	}

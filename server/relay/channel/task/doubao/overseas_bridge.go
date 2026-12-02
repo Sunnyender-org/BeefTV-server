@@ -71,6 +71,20 @@ func collectDoubaoContentRefs(body map[string]any) []doubaoContentRef {
 			ordinal:   kindCounts[kind],
 		})
 	}
+	if dubbing, _ := body["dubbing_config"].(map[string]any); dubbing != nil {
+		if sub, _ := dubbing["custom_subtitle"].(map[string]any); sub != nil {
+			if sourceURL, _ := sub["url"].(string); strings.TrimSpace(sourceURL) != "" {
+				kindCounts["subtitle"]++
+				refs = append(refs, doubaoContentRef{
+					mediaMap:  sub,
+					kind:      "subtitle",
+					assetType: "Subtitle",
+					sourceURL: strings.TrimSpace(sourceURL),
+					ordinal:   kindCounts["subtitle"],
+				})
+			}
+		}
+	}
 	return refs
 }
 
@@ -87,31 +101,23 @@ type restoredReadCloser struct {
 	io.Closer
 }
 
-func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
-	targetURL, urlErr := a.BuildRequestURL(info)
-	if urlErr != nil || requestBody == nil || doubaoIsOverseasEndpoint == nil || !doubaoIsOverseasEndpoint(targetURL) {
-		return channel.DoTaskApiRequest(a, c, info, requestBody)
+func doOverseasBridgeRequest(
+	reqCtx context.Context,
+	targetURL string,
+	rawBytes []byte,
+	logPrefix string,
+	send func(wireBytes []byte) (*http.Response, error),
+) (*http.Response, error) {
+	if doubaoIsOverseasEndpoint == nil || !doubaoIsOverseasEndpoint(targetURL) || len(bytes.TrimSpace(rawBytes)) == 0 {
+		return send(rawBytes)
 	}
-	rawBytes, err := io.ReadAll(requestBody)
-	if err != nil {
-		return nil, err
-	}
-	if len(bytes.TrimSpace(rawBytes)) == 0 {
-		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(rawBytes))
-	}
-
 	var body map[string]any
 	if err := common.Unmarshal(rawBytes, &body); err != nil {
-		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(rawBytes))
+		return send(rawBytes)
 	}
 	refs := collectDoubaoContentRefs(body)
 	if len(refs) == 0 {
-		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(rawBytes))
-	}
-
-	reqCtx := context.Background()
-	if c != nil && c.Request != nil {
-		reqCtx = c.Request.Context()
+		return send(rawBytes)
 	}
 
 	slots := make([]relaycommon.ReferenceMediaSlot, 0, len(refs))
@@ -142,7 +148,7 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 		}
 	}
 
-	resp, err := channel.DoTaskApiRequest(a, c, info, bytes.NewReader(wireBytes))
+	resp, err := send(wireBytes)
 	if err != nil || resp == nil || !isDoubaoPreGenerationBridgeStatus(resp.StatusCode) {
 		return resp, err
 	}
@@ -157,23 +163,23 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 	if len(warmReplacements) > 0 && service.ShouldInvalidateOverseasBridgeFailure(apiErr, warmReplacements) {
 		service.InvalidateOverseasReferenceReplacements(warmReplacements)
 		_ = resp.Body.Close()
-		common.SysLog(fmt.Sprintf("doubao direct task download failed on cached r2 bridge, evicted cache and falling back to cos refs=%d", len(warmReplacements)))
-		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(rawBytes))
+		common.SysLog(fmt.Sprintf("%s download failed on cached r2 bridge, evicted cache and falling back to cos refs=%d", logPrefix, len(warmReplacements)))
+		return send(rawBytes)
 	}
 
 	if arkAssetOverseasBridgeURL != nil && service.ShouldBridgeOverseasReferenceTimeout(apiErr, slots) {
 		if replacements := rewriteDoubaoSignedCOSRefsInPlace(refs, func(rawURL string) string {
 			bridged, bridgeErr := arkAssetOverseasBridgeURL(reqCtx, rawURL)
 			if bridgeErr != nil {
-				common.SysLog(fmt.Sprintf("doubao direct task r2 bridge failed: %v", bridgeErr))
+				common.SysLog(fmt.Sprintf("%s r2 bridge failed: %v", logPrefix, bridgeErr))
 				return ""
 			}
 			return strings.TrimSpace(bridged)
 		}); len(replacements) > 0 {
 			if bridgedBytes, marshalErr := common.Marshal(body); marshalErr == nil {
 				_ = resp.Body.Close()
-				common.SysLog(fmt.Sprintf("doubao direct task download timed out on cos, bridged %d reference(s) to r2 edge", len(replacements)))
-				retryResp, retryErr := channel.DoTaskApiRequest(a, c, info, bytes.NewReader(bridgedBytes))
+				common.SysLog(fmt.Sprintf("%s download timed out on cos, bridged %d reference(s) to r2 edge", logPrefix, len(replacements)))
+				retryResp, retryErr := send(bridgedBytes)
 				if retryErr != nil || retryResp == nil || !isDoubaoPreGenerationBridgeStatus(retryResp.StatusCode) {
 					return retryResp, retryErr
 				}
@@ -201,6 +207,24 @@ func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycom
 		Closer: resp.Body,
 	}
 	return resp, nil
+}
+
+func (a *TaskAdaptor) doDirectOverseasTaskRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	targetURL, urlErr := a.BuildRequestURL(info)
+	if urlErr != nil || requestBody == nil || doubaoIsOverseasEndpoint == nil || !doubaoIsOverseasEndpoint(targetURL) {
+		return channel.DoTaskApiRequest(a, c, info, requestBody)
+	}
+	rawBytes, err := io.ReadAll(requestBody)
+	if err != nil {
+		return nil, err
+	}
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	return doOverseasBridgeRequest(reqCtx, targetURL, rawBytes, "doubao direct task", func(wireBytes []byte) (*http.Response, error) {
+		return channel.DoTaskApiRequest(a, c, info, bytes.NewReader(wireBytes))
+	})
 }
 
 func rewriteDoubaoSignedCOSRefsInPlace(refs []doubaoContentRef, resolver func(rawURL string) string) []service.OverseasReferenceReplacement {

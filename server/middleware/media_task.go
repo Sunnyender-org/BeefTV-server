@@ -144,8 +144,20 @@ func MediaTaskSubmissionGuard(imageDispatcher ...*service.ManagedImageAsyncDispa
 	imageGuard, videoGuard := imageSubmissionGuard(dispatcher), VideoSubmissionGuard()
 	return func(c *gin.Context) {
 		if kind := c.GetString(service.MediaTaskTypeContextKey); service.IsManagedAsyncMedia(kind) {
+			var rawModel struct {
+				Model string `json:"model"`
+			}
+			if body, ok := c.Get(service.MediaTaskRequestContextKey); ok {
+				if data, ok := body.([]byte); ok {
+					_ = common.Unmarshal(data, &rawModel)
+				}
+			}
 			if kind == "audio" {
-				c.Set("platform", string(constant.TaskPlatformManagedAudio))
+				platform := constant.TaskPlatformManagedAudio
+				if spec, known := ratio_setting.SeedAudioForModel(rawModel.Model); known && spec.MediaType == "audio" {
+					platform = constant.TaskPlatformArkSeedAudio
+				}
+				c.Set("platform", string(platform))
 				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
 				c.Set(falUpscaleStorageUnavailableKey, !service.ManagedAudioTasksEnabled() || !service.ManagedAudioStorageReady())
 			}
@@ -154,17 +166,20 @@ func MediaTaskSubmissionGuard(imageDispatcher ...*service.ManagedImageAsyncDispa
 				c.Set("platform", string(constant.TaskPlatformMPSSubtitleErase))
 				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
 			}
+			if kind == "video" && op == "video_translation" {
+				if spec, known := ratio_setting.SeedAudioForModel(rawModel.Model); known && spec.MediaType == "video" && spec.Operation == "video_translation" {
+					c.Set("platform", string(constant.TaskPlatformArkSeedAudio))
+					c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+					c.Set(falUpscaleStorageUnavailableKey, !service.ManagedMediaStorageReady())
+				}
+			}
 			if kind == "upscale" {
 				platform := constant.TaskPlatformFalUpscale
-				var raw struct {
-					Model string `json:"model"`
-				}
-				body, _ := c.Get(service.MediaTaskRequestContextKey)
-				if data, ok := body.([]byte); ok && common.Unmarshal(data, &raw) == nil {
+				if rawModel.Model != "" {
 					c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled())
-					if spec, known := ratio_setting.FalUpscaleForModel(raw.Model); known {
+					if spec, known := ratio_setting.FalUpscaleForModel(rawModel.Model); known {
 						c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled() || !service.FalUpscaleStorageReady(spec.MediaType))
-					} else if _, isMPS := ratio_setting.MPSUpscaleForModel(raw.Model); isMPS {
+					} else if _, isMPS := ratio_setting.MPSUpscaleForModel(rawModel.Model); isMPS {
 						platform = constant.TaskPlatformMPSUpscale
 						c.Set(falUpscaleStorageUnavailableKey, !service.ManagedUpscaleTasksEnabled() || !service.ManagedMediaStorageReady())
 					}

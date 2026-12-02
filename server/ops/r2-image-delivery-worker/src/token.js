@@ -172,6 +172,8 @@ export function filenameForContentType(contentType) {
       return "video.mov";
     case "text/html":
       return "file.html";
+    case "text/plain":
+      return "subtitle.srt";
     case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
       return "file.pptx";
     case "video/mp4":

@@ -60,6 +60,25 @@ func VideoSubmitTimeout() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+const defaultArkSeedAudioSubmitTimeoutSeconds = 720 // BytePlus docs note video dubbing/translation can take ~10 min
+
+// VideoSubmitTimeoutForPlatform returns the bounded timeout for one deferred
+// provider create. Synchronous long-running BytePlus Seed Audio 1.5 calls get
+// a dedicated 12-minute budget while async video creates keep VideoSubmitTimeout.
+func VideoSubmitTimeoutForPlatform(platform constant.TaskPlatform) time.Duration {
+	if platform == constant.TaskPlatformArkSeedAudio {
+		seconds := common.GetEnvOrDefault("ARK_SEED_AUDIO_SUBMIT_TIMEOUT_SECONDS", defaultArkSeedAudioSubmitTimeoutSeconds)
+		if seconds < 60 {
+			seconds = 60
+		}
+		if seconds > 1200 {
+			seconds = 1200
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	return VideoSubmitTimeout()
+}
+
 // WriteVideoSubmitReceipt is the durable local create document: the public task
 // id the caller polls. Generation status is read later; this response does not
 // wait for the provider to accept.

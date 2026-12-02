@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
 	"testing"
@@ -145,4 +146,35 @@ func TestEnterpriseVideoTokenPricingNoteRequiresReferenceRate(t *testing.T) {
 	require.Len(t, rows, 2)
 	require.Equal(t, videoTokenReferencePricingNote, rows[0].Note)
 	require.Empty(t, rows[1].Note)
+}
+
+func TestEnterpriseSeedAudio15OriginalCNYMinutePricing(t *testing.T) {
+	oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	oldFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 6.7814
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate = oldFX
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+	})
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"seed-audio-1.5":{"fixed_cny":1.01721},
+		"seed-audio-1.5-stem-separation":{"fixed_cny":0.33907},
+		"seed-audio-1.5-video-dubbing":{"fixed_cny":6.10326},
+		"seed-audio-1.5-video-translation":{"fixed_cny":4.06884}
+	}`))
+	rows := enterprisePriceRows([]model.Pricing{
+		{ModelName: "seed-audio-1.5"},
+		{ModelName: "seed-audio-1.5-stem-separation"},
+		{ModelName: "seed-audio-1.5-video-dubbing"},
+		{ModelName: "seed-audio-1.5-video-translation"},
+	})
+	require.Len(t, rows, 4)
+	expected := []float64{1.01721, 0.33907, 6.10326, 4.06884}
+	for i, row := range rows {
+		require.Equal(t, "per_request", row.Mode, row.ModelName)
+		require.Equal(t, "minute", row.Unit, row.ModelName)
+		require.Equal(t, "audio", row.DisplayKind, row.ModelName)
+		require.NotNil(t, row.PerRequest, row.ModelName)
+		require.InDelta(t, expected[i], *row.PerRequest, 1e-6, row.ModelName)
+	}
 }

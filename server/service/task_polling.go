@@ -895,6 +895,14 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			ReleaseTaskReferenceVideos(ctx, task)
 			return FinalizeTaskBilling(ctx, task, fromStatus, q, "腾讯云 MPS 实际输出时长按官方单价结算")
 		}
+		if isArkSeedAudioTask(task) {
+			q, err := arkSeedAudioFinalQuota(task, taskResult)
+			if err != nil {
+				return false, err
+			}
+			ReleaseTaskReferenceVideos(ctx, task)
+			return FinalizeTaskBilling(ctx, task, fromStatus, q, "Seed Audio 1.5 按实际输出时长官方原价结算")
+		}
 		if bc != nil && !bc.PerCallBilling && (len(ratio_setting.SeedancePriceTiers(bc.OriginModelName)) > 0 || bc.PricebookID == ratio_setting.VideoCatalogOptionKey || bc.PricebookID == ratio_setting.EnterpriseCNYPricebookID) &&
 			(taskResult == nil || taskResult.TotalTokens <= 0) {
 			return false, errors.New("successful video task is missing billable token usage")

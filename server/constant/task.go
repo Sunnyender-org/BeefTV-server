@@ -5,6 +5,7 @@ type TaskPlatform string
 const (
 	TaskPlatformSuno               TaskPlatform = "suno"
 	TaskPlatformManagedAudio       TaskPlatform = "managed_audio"
+	TaskPlatformArkSeedAudio       TaskPlatform = "ark_seed_audio"
 	TaskPlatformFalUpscale         TaskPlatform = "fal_upscale"
 	TaskPlatformMPSUpscale         TaskPlatform = "mps_upscale"
 	TaskPlatformMPSSubtitleErase   TaskPlatform = "mps_subtitle_erase"

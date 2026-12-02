@@ -42,3 +42,67 @@ func TestManagedAudioEnvelopeKeepsBusinessValuesAndRejectsTransport(t *testing.T
 	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"audio-ref","media_type":"audio","model":"seed-audio-1.0","operation":"synthesize","input":{"prompt":"你好","references":[{"kind":"audio","role":"reference","url":"https://media.example/1.mp3"},{"kind":"audio","role":"reference","url":"https://media.example/2.mp3"},{"kind":"audio","role":"reference","url":"https://media.example/3.mp3"},{"kind":"audio","role":"reference","url":"https://media.example/4.mp3"}]}}`))
 	require.ErrorContains(t, err, "at most 3 audio references")
 }
+
+func TestManagedSeedAudio15AudioOperationsAndLimits(t *testing.T) {
+	// Synthesize supports up to 6 reference audios, output_format, and sample_rate.
+	_, raw, path, err := DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-syn",
+		"media_type":"audio",
+		"model":"seed-audio-1.5",
+		"operation":"synthesize",
+		"input":{
+			"prompt":"@音频1 欢迎来到 BeefTV",
+			"references":[
+				{"kind":"audio","role":"reference","url":"https://media.example/1.mp3"},
+				{"kind":"audio","role":"reference","url":"https://media.example/2.mp3"},
+				{"kind":"audio","role":"reference","url":"https://media.example/3.mp3"},
+				{"kind":"audio","role":"reference","url":"https://media.example/4.mp3"},
+				{"kind":"audio","role":"reference","url":"https://media.example/5.mp3"},
+				{"kind":"audio","role":"reference","url":"https://media.example/6.mp3"}
+			]
+		},
+		"options":{"output_format":"wav","sample_rate":44100,"speed":1.2,"pitch":-2,"volume":1.5}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/audio/speech", path)
+	require.Equal(t, "wav", gjson.GetBytes(raw, "output_format").String())
+	require.Equal(t, int64(44100), gjson.GetBytes(raw, "sample_rate").Int())
+	require.Len(t, gjson.GetBytes(raw, "metadata.references").Array(), 6)
+
+	// Stem separation maps single source audio to audio_url.
+	_, raw, path, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-stem",
+		"media_type":"audio",
+		"model":"seed-audio-1.5-stem-separation",
+		"operation":"stem_separation",
+		"input":{"prompt":"分离人声和背景音乐","references":[{"kind":"audio","role":"source","url":"https://media.example/mix.mp3"}]},
+		"options":{"output_format":"mp3","sample_rate":44100}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/audio/speech", path)
+	require.Equal(t, "https://media.example/mix.mp3", gjson.GetBytes(raw, "audio_url").String())
+
+	// Video dubbing maps source video + reference audio.
+	_, raw, path, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"sa15-dub",
+		"media_type":"audio",
+		"model":"seed-audio-1.5-video-dubbing",
+		"operation":"video_dubbing",
+		"input":{
+			"prompt":"按画面脚步声和风声配音",
+			"references":[
+				{"kind":"video","role":"source","url":"https://media.example/clip.mp4"},
+				{"kind":"audio","role":"reference","url":"https://media.example/voice.mp3"}
+			]
+		},
+		"options":{"output_format":"mp3","speed":1.1}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/audio/speech", path)
+	require.Equal(t, "https://media.example/clip.mp4", gjson.GetBytes(raw, "video_url").String())
+	require.Equal(t, "https://media.example/voice.mp3", gjson.GetBytes(raw, "audio_urls.0").String())
+
+	// Wrong operation for model is rejected.
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"bad","media_type":"audio","model":"seed-audio-1.5","operation":"stem_separation","input":{"references":[{"kind":"audio","role":"source","url":"https://media.example/mix.mp3"}]}}`))
+	require.Error(t, err)
+}

@@ -17,6 +17,10 @@ func validateManagedVideoRoute(info *relaycommon.RelayInfo) error {
 	switch info.ChannelType {
 	case constant.ChannelTypeDoubaoVideo, constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeAli, constant.ChannelTypeKling, constant.ChannelTypeVidu, constant.ChannelTypeJimeng, constant.ChannelTypeGrokBuild:
 		return nil
+	case constant.ChannelTypeVolcEngine:
+		if _, ok := ratio_setting.SeedAudioForModel(info.OriginModelName); ok {
+			return nil
+		}
 	case constant.ChannelTypeOpenAI:
 		// Existing WhatsToken/TokenBox native URL protocols are recognized by the
 		// same route/catalog helpers, not public-model client transport rules.
