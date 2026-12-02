@@ -68,6 +68,9 @@ func reclaimRemoteArkAssets(ctx context.Context, cfg arkAssetClientConfig, group
 			"SortOrder":  "Asc",
 		})
 		if err != nil {
+			if isArkRateLimitError(err) {
+				globalArkAssetRegistry.noteRateLimited(scopeKey, arkAssetNow())
+			}
 			if arkAssetRemoteReclaimCooldown > 0 {
 				globalArkAssetRegistry.setReclaimCooldown(scopeKey, arkAssetNow().Add(arkAssetRemoteReclaimCooldown))
 			}
@@ -97,6 +100,7 @@ func reclaimRemoteArkAssets(ctx context.Context, cfg arkAssetClientConfig, group
 				continue
 			}
 			if isArkRateLimitError(delErr) {
+				globalArkAssetRegistry.noteRateLimited(scopeKey, arkAssetNow())
 				rateLimited = true
 				break
 			}
@@ -159,4 +163,21 @@ func extractReclaimableArkAssetIDs(resp map[string]any, scopeKey, expectedGroupI
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+func deleteArkAssetBestEffort(cfg arkAssetClientConfig, assetID string) {
+	if strings.TrimSpace(assetID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := callArkAssetControlAPI(ctx, cfg, "DeleteAsset", map[string]any{
+		"Id":          assetID,
+		"ProjectName": cfg.projectName,
+	}); err != nil {
+		if isArkRateLimitError(err) {
+			globalArkAssetRegistry.noteRateLimited(cfg.accountScopeKey(), arkAssetNow())
+		}
+		common.SysError(fmt.Sprintf("ark asset cleanup failed id=%s: %v", assetID, err))
+	}
 }

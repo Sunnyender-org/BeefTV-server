@@ -289,6 +289,9 @@ func isArkTransientCreateError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, errArkCreateQueueSaturated) {
+		return false
+	}
 	if isArkModerationSkipError(err) || isArkQuotaExceededError(err) {
 		return false
 	}
@@ -542,4 +545,46 @@ func extractArkAssetFailureDetail(resp map[string]any) string {
 		}
 	}
 	return extractArkResultString(resp, "ErrorCode", "Code", "error_code", "code")
+}
+
+func normalizeArkAssetSourceURL(rawURL string) string {
+	if cosObj, ok := relaycommon.NormalizedManagedCOSObjectIdentity(rawURL); ok {
+		return "https://" + cosObj
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return strings.TrimSpace(rawURL)
+	}
+	if u.RawQuery == "" {
+		return u.String()
+	}
+	q := u.Query()
+	changed := false
+	for k := range q {
+		lower := strings.ToLower(k)
+		if strings.HasPrefix(lower, "q-sign-") ||
+			lower == "q-ak" ||
+			lower == "q-key-time" ||
+			lower == "q-header-list" ||
+			lower == "q-url-param-list" ||
+			lower == "q-signature" ||
+			strings.HasPrefix(lower, "x-amz-") ||
+			strings.HasPrefix(lower, "x-tos-") ||
+			strings.HasPrefix(lower, "x-oss-") ||
+			lower == "ossaccesskeyid" ||
+			lower == "signature" ||
+			lower == "expires" {
+			q.Del(k)
+			changed = true
+		}
+	}
+	if changed {
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func arkAssetName(assetType, identityKey string) string {
+	sum := sha256.Sum256([]byte(identityKey))
+	return fmt.Sprintf("beefapi-%s-%x", strings.ToLower(assetType), sum[:8])
 }

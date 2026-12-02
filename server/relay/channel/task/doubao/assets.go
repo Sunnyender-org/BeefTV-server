@@ -3,7 +3,6 @@ package doubao
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +45,7 @@ var (
 	arkAssetOverseasBridgeURL       = service.BridgeOverseasReferenceMediaURL
 	arkAssetLookupCachedOverseasURL = service.LookupCachedOverseasReferenceMediaURL
 	arkAssetInvalidateOverseasCache = service.InvalidateOverseasReferenceBridgeURL
+	arkAssetHostReferenceImage      = service.HostVideoReferenceImage
 	arkAssetImageDimensionProbe     = relaycommon.ProbeReferenceImageDimensionsWithBounds
 	arkAssetLRUCapacity             = func() int {
 		capVal := common.GetEnvOrDefault("ARK_ASSET_LRU_CAPACITY", defaultArkAssetLRUCapacity)
@@ -69,11 +69,15 @@ type arkAssetAccountState struct {
 	skipPolicy           arkSkipPolicy
 	skipProbeDone        chan struct{}
 	reclaimCooldownUntil time.Time
+	rateLimitedUntil     time.Time
+	nextCreateAt         time.Time
 }
 
 type arkAssetRegistry struct {
 	mu            sync.Mutex
 	accounts      map[string]*arkAssetAccountState
+	flights       map[string]*arkAssetFlight
+	activeFlights sync.WaitGroup
 	assets        *relaycommon.ProviderAssetRegistry
 	groupFlight   singleflight.Group
 	reclaimFlight singleflight.Group
@@ -81,14 +85,8 @@ type arkAssetRegistry struct {
 
 var globalArkAssetRegistry = &arkAssetRegistry{
 	accounts: make(map[string]*arkAssetAccountState),
+	flights:  make(map[string]*arkAssetFlight),
 	assets:   relaycommon.NewProviderAssetRegistry(defaultArkAssetCacheTTL),
-}
-
-func resetArkAssetRegistryForTest() {
-	globalArkAssetRegistry.mu.Lock()
-	globalArkAssetRegistry.accounts = make(map[string]*arkAssetAccountState)
-	globalArkAssetRegistry.mu.Unlock()
-	globalArkAssetRegistry.assets.Reset()
 }
 
 func (r *arkAssetRegistry) ensureAccountLocked(scopeKey string) *arkAssetAccountState {
@@ -229,20 +227,20 @@ func supportsArkAssetLibrary(models ...string) bool {
 	return false
 }
 
-func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader) (io.Reader, error) {
+func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader) (io.Reader, []byte, error) {
 	if reader == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rawBytes, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(bytes.TrimSpace(rawBytes)) == 0 {
-		return bytes.NewReader(rawBytes), nil
+		return bytes.NewReader(rawBytes), nil, nil
 	}
 	var body map[string]any
 	if err := common.Unmarshal(rawBytes, &body); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	bodyModel, _ := body["model"].(string)
 	originModel, upstreamModel := "", ""
@@ -251,16 +249,16 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 		upstreamModel = info.UpstreamModelName
 	}
 	if !supportsArkAssetLibrary(bodyModel, originModel, upstreamModel) {
-		return bytes.NewReader(rawBytes), nil
+		return bytes.NewReader(rawBytes), nil, nil
 	}
 
 	refs := collectDoubaoContentRefs(body)
 	if len(refs) == 0 {
-		return bytes.NewReader(rawBytes), nil
+		return bytes.NewReader(rawBytes), nil, nil
 	}
 	for i := range refs {
 		if strings.HasPrefix(strings.ToLower(refs[i].sourceURL), "asset://") {
-			return nil, &relaycommon.ReferenceAssetPrepError{
+			return nil, nil, &relaycommon.ReferenceAssetPrepError{
 				Kind:    refs[i].kind,
 				Ordinal: refs[i].ordinal,
 				Err:     errors.New("client asset:// reference is not allowed on shared asset channel"),
@@ -278,6 +276,7 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 	// Convert any remaining inline data: URLs to Tencent COS HTTPS URLs so
 	// BytePlus/Volcengine pulls media directly from COS rather than through BeefAPI.
 	hostedData := make(map[string]string)
+	hostedChanged := false
 	for i := range refs {
 		source := refs[i].sourceURL
 		if strings.HasPrefix(source, "data:") {
@@ -286,12 +285,12 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 			if !found {
 				var hostErr error
 				if refs[i].kind == "image" {
-					hosted, hostErr = service.HostVideoReferenceImage(prepCtx, source)
+					hosted, hostErr = arkAssetHostReferenceImage(prepCtx, source)
 				} else {
 					hosted, hostErr = service.HostVideoReferenceMedia(prepCtx, source, refs[i].kind)
 				}
 				if hostErr != nil {
-					return nil, &relaycommon.ReferenceAssetPrepError{
+					return nil, nil, &relaycommon.ReferenceAssetPrepError{
 						Kind:    refs[i].kind,
 						Ordinal: refs[i].ordinal,
 						Err:     fmt.Errorf("reference %s storage unavailable: %w", refs[i].kind, hostErr),
@@ -300,14 +299,28 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 				hostedData[cacheKey] = hosted
 			}
 			refs[i].sourceURL = hosted
+			refs[i].mediaMap["url"] = hosted
+			hostedChanged = true
 		}
 		parsedURL, parseErr := url.Parse(refs[i].sourceURL)
 		if parseErr != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
-			return nil, &relaycommon.ReferenceAssetPrepError{
+			return nil, nil, &relaycommon.ReferenceAssetPrepError{
 				Kind:    refs[i].kind,
 				Ordinal: refs[i].ordinal,
 				Err:     errors.New("invalid reference media URL"),
 			}
+		}
+	}
+
+	allowDirectFallback := !requiresArkAssetLibrary(c, bodyModel, originModel, upstreamModel)
+	var directFallback []byte
+	if allowDirectFallback {
+		if hostedChanged {
+			if marshaled, marshalErr := common.Marshal(body); marshalErr == nil {
+				directFallback = marshaled
+			}
+		} else {
+			directFallback = rawBytes
 		}
 	}
 
@@ -320,9 +333,9 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 
 	assetIDs := make([]string, len(refs))
 	if len(refs) == 1 {
-		assetID, regErr := registerOrReuseArkAsset(prepCtx, cfg, refs[0].assetType, refs[0].sourceURL, imageBounds)
+		assetID, regErr := registerOrReuseArkAsset(prepCtx, cfg, refs[0].assetType, refs[0].sourceURL, imageBounds, allowDirectFallback)
 		if regErr != nil {
-			return nil, &relaycommon.ReferenceAssetPrepError{
+			return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
 				Kind:    refs[0].kind,
 				Ordinal: refs[0].ordinal,
 				Err:     regErr,
@@ -360,7 +373,9 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 		close(workCh)
 
 		workers := len(refs)
-		if workers > defaultArkAssetMaxConcurrency {
+		if globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
+			workers = 1
+		} else if workers > defaultArkAssetMaxConcurrency {
 			workers = defaultArkAssetMaxConcurrency
 		}
 		var wg sync.WaitGroup
@@ -369,7 +384,11 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 			go func() {
 				defer wg.Done()
 				for idx := range workCh {
-					assetID, regErr := registerOrReuseArkAsset(batchCtx, cfg, refs[idx].assetType, refs[idx].sourceURL, imageBounds)
+					if batchCtx.Err() != nil {
+						markDone(idx, "", errors.New("ark asset registration timed out"))
+						continue
+					}
+					assetID, regErr := registerOrReuseArkAsset(batchCtx, cfg, refs[idx].assetType, refs[idx].sourceURL, imageBounds, allowDirectFallback)
 					markDone(idx, assetID, regErr)
 				}
 			}()
@@ -378,10 +397,17 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 
 		for i := range refs {
 			if slotErrs[i] != nil {
-				return nil, &relaycommon.ReferenceAssetPrepError{
+				return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
 					Kind:    refs[i].kind,
 					Ordinal: refs[i].ordinal,
 					Err:     slotErrs[i],
+				}
+			}
+			if !done[i] || strings.TrimSpace(assetIDs[i]) == "" {
+				return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
+					Kind:    refs[i].kind,
+					Ordinal: refs[i].ordinal,
+					Err:     errors.New("ark asset registration timed out"),
 				}
 			}
 		}
@@ -393,29 +419,30 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 
 	updated, err := common.Marshal(body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return bytes.NewReader(updated), nil
+	return bytes.NewReader(updated), nil, nil
 }
 
-func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, assetType, sourceURL string, imageBounds relaycommon.ReferenceImageBounds) (string, error) {
+func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, assetType, sourceURL string, imageBounds relaycommon.ReferenceImageBounds, allowDirectFallback bool) (string, error) {
 	scopeKey := cfg.accountScopeKey()
 	identityKey := assetType + "\x00" + normalizeArkAssetSourceURL(sourceURL)
 	if cachedID, ok := globalArkAssetRegistry.getAsset(scopeKey, identityKey, arkAssetNow()); ok {
 		return cachedID, nil
 	}
+	if ctx.Err() != nil {
+		return "", errors.New("ark asset registration timed out")
+	}
 
-	flightKey := scopeKey + "\x00" + identityKey
-	entry, err := globalArkAssetRegistry.assets.DoSingleflightContext(ctx, flightKey, func() (relaycommon.ProviderAssetEntry, error) {
+	flightKey := fmt.Sprintf("%s\x00%s\x00%t", scopeKey, identityKey, allowDirectFallback)
+	return globalArkAssetRegistry.doFlight(ctx, flightKey, func(flightCtx context.Context) (string, error) {
 		if cachedID, ok := globalArkAssetRegistry.getAsset(scopeKey, identityKey, arkAssetNow()); ok {
-			return relaycommon.ProviderAssetEntry{ScopeKey: scopeKey, IdentityKey: identityKey, AssetID: cachedID}, nil
+			return cachedID, nil
 		}
-		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), arkAssetPrepTimeout)
-		defer cancel()
 
 		groupID, err := ensureArkAssetGroup(flightCtx, cfg)
 		if err != nil {
-			return relaycommon.ProviderAssetEntry{}, err
+			return "", err
 		}
 
 		currentURL := sourceURL
@@ -430,7 +457,7 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 		}
 
 		for pollAttempt := 0; pollAttempt < 2; pollAttempt++ {
-			assetID, usedURL, usedBridge, err := createArkAssetWithFallback(flightCtx, cfg, groupID, assetType, currentURL, bridged, identityKey)
+			assetID, usedURL, usedBridge, err := createArkAssetWithFallback(flightCtx, cfg, groupID, assetType, currentURL, bridged, identityKey, allowDirectFallback)
 			currentURL, bridged = usedURL, usedBridge
 			usedBridgedURL := currentURL != sourceURL
 			if err != nil {
@@ -446,7 +473,7 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 						continue
 					}
 				}
-				return relaycommon.ProviderAssetEntry{}, err
+				return "", err
 			}
 			pollErr := awaitArkAssetActive(flightCtx, cfg, assetID)
 			if pollErr == nil {
@@ -454,7 +481,7 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 				for _, oldID := range evicted {
 					deleteArkAssetBestEffort(cfg, oldID)
 				}
-				return relaycommon.ProviderAssetEntry{ScopeKey: scopeKey, IdentityKey: identityKey, AssetID: assetID}, nil
+				return assetID, nil
 			}
 			deleteArkAssetBestEffort(cfg, assetID)
 			if usedBridgedURL && isArkDownloadFailureError(pollErr) {
@@ -470,7 +497,7 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 					select {
 					case <-flightCtx.Done():
 						timer.Stop()
-						return relaycommon.ProviderAssetEntry{}, pollErr
+						return "", pollErr
 					case <-timer.C:
 					}
 					continue
@@ -490,7 +517,7 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 				select {
 				case <-flightCtx.Done():
 					timer.Stop()
-					return relaycommon.ProviderAssetEntry{}, pollErr
+					return "", pollErr
 				case <-timer.C:
 				}
 				continue
@@ -500,14 +527,10 @@ func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, asse
 					pollErr = fmt.Errorf("ark asset registration failed: %s", dimDetail)
 				}
 			}
-			return relaycommon.ProviderAssetEntry{}, pollErr
+			return "", pollErr
 		}
-		return relaycommon.ProviderAssetEntry{}, errors.New("ark asset registration failed")
+		return "", errors.New("ark asset registration failed")
 	})
-	if err != nil {
-		return "", err
-	}
-	return entry.AssetID, nil
 }
 
 func ensureArkAssetGroup(ctx context.Context, cfg arkAssetClientConfig) (string, error) {
@@ -587,7 +610,7 @@ func pickExistingArkAssetGroupID(resp map[string]any) string {
 	return fallback
 }
 
-func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, groupID, assetType, sourceURL string, bridged bool, identityKey string) (string, string, bool, error) {
+func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, groupID, assetType, sourceURL string, bridged bool, identityKey string, allowDirectFallback bool) (string, string, bool, error) {
 	scopeKey := cfg.accountScopeKey()
 	assetName := arkAssetName(assetType, identityKey)
 	currentURL := sourceURL
@@ -605,13 +628,20 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 		return m
 	}
 
+	maxRateLimitRetries := defaultArkAssetRateLimitRetries
+	maxWait := arkAssetQPMMaxWaitFallback
+	if !allowDirectFallback {
+		maxRateLimitRetries = defaultArkAssetPortraitQPMRetries
+		maxWait = arkAssetQPMMaxWaitPortrait
+	}
+
 	tryCreate := func(includeSkip bool) (string, error) {
 		var lastErr error
-		for attempt := 0; attempt <= defaultArkAssetCreateRetries; attempt++ {
+		for attempt := 0; ; attempt++ {
 			if attempt > 0 {
 				wait := arkAssetRetryInterval
 				if isArkRateLimitError(lastErr) {
-					wait = arkAssetRetryInterval * time.Duration(1<<uint(attempt))
+					wait = arkAssetRateLimitRetryDelay(attempt)
 				}
 				timer := time.NewTimer(wait)
 				select {
@@ -624,10 +654,23 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 				case <-timer.C:
 				}
 			}
+			if slotErr := globalArkAssetRegistry.reserveCreateSlot(ctx, scopeKey, maxWait); slotErr != nil {
+				if ctx.Err() != nil && lastErr != nil {
+					return "", lastErr
+				}
+				return "", slotErr
+			}
 			resp, err := callArkAssetControlAPI(ctx, cfg, "CreateAsset", basePayload(includeSkip))
 			if err != nil {
 				lastErr = err
-				if ctx.Err() == nil && isArkTransientCreateError(err) {
+				if isArkRateLimitError(err) {
+					globalArkAssetRegistry.noteRateLimited(scopeKey, arkAssetNow())
+				}
+				retryLimit := defaultArkAssetCreateRetries
+				if isArkRateLimitError(err) {
+					retryLimit = maxRateLimitRetries
+				}
+				if attempt < retryLimit && ctx.Err() == nil && isArkTransientCreateError(err) {
 					if !bridged && cfg.region == "ap-southeast-1" && (isArkTransientDownloadError(err) || isArkRPCTimeoutError(err)) && arkAssetOverseasBridgeURL != nil {
 						bridged = true
 						if bridgedURL, bridgeErr := arkAssetOverseasBridgeURL(ctx, currentURL); bridgeErr == nil && strings.TrimSpace(bridgedURL) != "" {
@@ -647,7 +690,6 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 			}
 			return id, nil
 		}
-		return "", lastErr
 	}
 
 	recoverQuota := func(includeSkip bool, createErr error) (string, error) {
@@ -735,60 +777,4 @@ func awaitArkAssetActive(ctx context.Context, cfg arkAssetClientConfig, assetID 
 			return errors.New("ark asset registration timed out")
 		}
 	}
-}
-
-func deleteArkAssetBestEffort(cfg arkAssetClientConfig, assetID string) {
-	if strings.TrimSpace(assetID) == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := callArkAssetControlAPI(ctx, cfg, "DeleteAsset", map[string]any{
-		"Id":          assetID,
-		"ProjectName": cfg.projectName,
-	}); err != nil {
-		common.SysError(fmt.Sprintf("ark asset cleanup failed id=%s: %v", assetID, err))
-	}
-}
-
-func normalizeArkAssetSourceURL(rawURL string) string {
-	if cosObj, ok := relaycommon.NormalizedManagedCOSObjectIdentity(rawURL); ok {
-		return "https://" + cosObj
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
-		return strings.TrimSpace(rawURL)
-	}
-	if u.RawQuery == "" {
-		return u.String()
-	}
-	q := u.Query()
-	changed := false
-	for k := range q {
-		lower := strings.ToLower(k)
-		if strings.HasPrefix(lower, "q-sign-") ||
-			lower == "q-ak" ||
-			lower == "q-key-time" ||
-			lower == "q-header-list" ||
-			lower == "q-url-param-list" ||
-			lower == "q-signature" ||
-			strings.HasPrefix(lower, "x-amz-") ||
-			strings.HasPrefix(lower, "x-tos-") ||
-			strings.HasPrefix(lower, "x-oss-") ||
-			lower == "ossaccesskeyid" ||
-			lower == "signature" ||
-			lower == "expires" {
-			q.Del(k)
-			changed = true
-		}
-	}
-	if changed {
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
-}
-
-func arkAssetName(assetType, identityKey string) string {
-	sum := sha256.Sum256([]byte(identityKey))
-	return fmt.Sprintf("beefapi-%s-%x", strings.ToLower(assetType), sum[:8])
 }

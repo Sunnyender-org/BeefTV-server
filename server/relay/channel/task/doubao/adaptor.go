@@ -307,11 +307,15 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 // or bridges COS reference URLs to R2 edge on direct overseas download timeouts.
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	if cfg, ok := a.resolveArkAssetConfig(info); ok {
-		body, err := a.prepareArkAssets(c, info, cfg, requestBody)
+		body, fallbackBody, err := a.prepareArkAssets(c, info, cfg, requestBody)
 		if err != nil {
 			publicTaskID := ""
 			if info != nil && info.TaskRelayInfo != nil {
 				publicTaskID = info.PublicTaskID
+			}
+			if len(fallbackBody) > 0 && isArkDirectURLFallbackError(err) {
+				common.SysLog(fmt.Sprintf("doubao asset preparation throttled owner=%s, falling back to direct reference URLs: %v", publicTaskID, err))
+				return a.doDirectOverseasTaskRequest(c, info, bytes.NewReader(fallbackBody))
 			}
 			if c != nil {
 				c.Set(service.VideoProviderDiagnosticKey, err.Error())

@@ -1466,6 +1466,10 @@ func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
 	})
 
 	t.Run("QuotaWriteQPMExceeded retries with backoff without evicting LRU or calling DeleteAsset and surfaces crowded copy on exhaustion", func(t *testing.T) {
+		oldSpacing := arkAssetQPMMinSpacing
+		arkAssetQPMMinSpacing = time.Millisecond
+		t.Cleanup(func() { arkAssetQPMMinSpacing = oldSpacing })
+
 		var createAttempts, deleteCalls, listAssetsCalls atomic.Int32
 		var failAlways atomic.Bool
 
@@ -1517,9 +1521,11 @@ func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "asset-keep-me", cachedID)
 
-		// 2. Persistent QPM exhaustion surfaces channel-busy copy instead of blaming @图片1.
+		// 2. Persistent QPM exhaustion on portrait models (no direct-URL fallback)
+		// surfaces channel-busy copy instead of blaming @图片1.
 		failAlways.Store(true)
 		c2, info2, adaptor2 := newArkAssetTestContext(t, server.URL)
+		info2.OriginModelName = "seedance-2.0-portrait"
 		wire2 := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/qpm2.png"}}]}`
 		resp2, err2 := adaptor2.DoRequest(c2, info2, strings.NewReader(wire2))
 		require.Nil(t, resp2)
@@ -1533,11 +1539,14 @@ func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
 	t.Run("remote reclaim stops on DeleteAsset rate limit or consecutive errors and enforces cooldown", func(t *testing.T) {
 		oldBatch := arkAssetRemoteReclaimBatch
 		oldCool := arkAssetRemoteReclaimCooldown
+		oldSpacing := arkAssetQPMMinSpacing
 		arkAssetRemoteReclaimBatch = 5
 		arkAssetRemoteReclaimCooldown = time.Minute
+		arkAssetQPMMinSpacing = time.Millisecond
 		t.Cleanup(func() {
 			arkAssetRemoteReclaimBatch = oldBatch
 			arkAssetRemoteReclaimCooldown = oldCool
+			arkAssetQPMMinSpacing = oldSpacing
 		})
 
 		var listAssetsCalls, deleteCalls atomic.Int32
@@ -1566,6 +1575,7 @@ func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
 		defer server.Close()
 
 		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		info.OriginModelName = "seedance-2.0-portrait"
 		wire := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/rl1.png"}}]}`
 		_, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
 		require.Error(t, err)
@@ -1610,6 +1620,7 @@ func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
 		defer errServer.Close()
 
 		c3, info3, adaptor3 := newArkAssetTestContext(t, errServer.URL)
+		info3.OriginModelName = "seedance-2.0-portrait"
 		_, err3 := adaptor3.DoRequest(c3, info3, strings.NewReader(wire))
 		require.Error(t, err3)
 		require.Equal(t, int32(1), errListCalls.Load())
