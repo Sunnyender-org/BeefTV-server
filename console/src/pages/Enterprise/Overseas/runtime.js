@@ -1,6 +1,7 @@
 import {
   enterpriseRequest,
   enterpriseFetch,
+  parseJsonResponse,
   verifyEnterpriseBackend,
 } from '../enterprise-api';
 import { refreshAPI } from '../../../helpers/api-instance';
@@ -35,7 +36,9 @@ async function request(method, path, body) {
     return { data: { success: true, data: await verifyEnterpriseBackend() } };
   if (url.pathname === '/api/usage/self') {
     const response = await enterpriseFetch(url.pathname + url.search);
-    const data = await response.json();
+    const data = await parseJsonResponse(response, {
+      fallbackMessage: '无法读取用量，请稍后重试。',
+    });
     if (!response.ok) {
       const error = new Error(data.error?.message || '无法读取用量');
       error.status = response.status;

@@ -23,7 +23,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { API, renderQuota } from './runtime';
 import { isBeefTVSite } from '../../../helpers/site-brand';
 import { normalizePageItems } from './global-console-state';
-import { enterpriseRequest, enterpriseFetch } from '../enterprise-api';
+import {
+  enterpriseRequest,
+  enterpriseFetch,
+  parseJsonResponse,
+} from '../enterprise-api';
 import '../../GlobalConsole/global-console.css';
 import {
   openPaymentWindow,
@@ -42,20 +46,30 @@ async function epay(path, body) {
     method: 'POST',
     body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok || result.message !== 'success')
-    throw Error(
+  const result = await parseJsonResponse(response, {
+    fallbackMessage: '付款请求未完成，请稍后重试。',
+  });
+  if (!response.ok || result.message !== 'success') {
+    const error = new Error(
       typeof result.data === 'string'
         ? result.data
         : result.message || '付款请求未完成',
     );
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 export default function EnterpriseWallet() {
   const { t } = useTranslation();
   const [user, setUser] = useState(null),
     [info, setInfo] = useState(null),
+    [infoLoading, setInfoLoading] = useState(true),
+    [infoError, setInfoError] = useState(''),
     [orders, setOrders] = useState([]),
+    [ordersLoading, setOrdersLoading] = useState(true),
+    [ordersLoaded, setOrdersLoaded] = useState(false),
+    [ordersError, setOrdersError] = useState(''),
     [amount, setAmount] = useState('50'),
     [cardAmount, setCardAmount] = useState('10'),
     [method, setMethod] = useState(''),
@@ -65,14 +79,50 @@ export default function EnterpriseWallet() {
     [notice, setNotice] = useState('');
   const mounted = useRef(false),
     refreshing = useRef(null),
-    paying = useRef(false);
+    paying = useRef(false),
+    infoLoadSeq = useRef(0),
+    ordersLoadedRef = useRef(false);
   const [activeMethod, setActiveMethod] = useState('');
   const [cardRetry, setCardRetry] = useState(null);
   const [checkoutAttempt, setCheckoutAttempt] = useState(0);
   const [activeOrder, setActiveOrder] = useState('');
   const returnOrder = useRef(new URLSearchParams(location.search).get('order_id') || '');
+  async function loadInfo({ forceRefresh = false } = {}) {
+    const seq = ++infoLoadSeq.current;
+    setInfoLoading(true);
+    setInfoError('');
+    try {
+      const { data } = await API.get(
+        '/api/user/topup/info',
+        forceRefresh ? { forceRefresh: true } : undefined,
+      );
+      if (!mounted.current || seq !== infoLoadSeq.current) return;
+      const walletInfo = data?.data;
+      if (!walletInfo || typeof walletInfo !== 'object') {
+        throw new Error('读取钱包失败，请稍后重试。');
+      }
+      setInfo(walletInfo);
+      setMethod(
+        (prev) =>
+          prev ||
+          (walletInfo.enable_online_topup && walletInfo.pay_methods?.[0]?.type) ||
+          (walletInfo.enable_anyway_topup ? 'card' : ''),
+      );
+    } catch (e) {
+      if (!mounted.current || seq !== infoLoadSeq.current) return;
+      setInfoError(e?.message || '读取钱包失败，请稍后重试。');
+    } finally {
+      if (mounted.current && seq === infoLoadSeq.current) {
+        setInfoLoading(false);
+      }
+    }
+  }
   async function refresh() {
     if (refreshing.current) return refreshing.current;
+    if (!ordersLoadedRef.current) {
+      setOrdersLoading(true);
+      setOrdersError('');
+    }
     refreshing.current = (async () => {
       // Read the committed order before reading its resulting wallet balance.
       const o = await API.get('/api/user/topup/self?p=1&page_size=30', {
@@ -82,6 +132,9 @@ export default function EnterpriseWallet() {
       if (!mounted.current) return;
       const freshOrders = normalizePageItems(o.data.data);
       setOrders(freshOrders);
+      ordersLoadedRef.current = true;
+      setOrdersLoaded(true);
+      setOrdersError('');
       if (returnOrder.current) {
         const returned = freshOrders.find(order => order.trade_no === returnOrder.current);
         if (returned) {
@@ -91,21 +144,28 @@ export default function EnterpriseWallet() {
         }
       }
       setUser(u.data.data);
-    })().finally(() => {
-      refreshing.current = null;
-    });
+    })()
+      .catch((e) => {
+        if (mounted.current && !ordersLoadedRef.current) {
+          setOrdersError(e?.message || '读取订单明细失败，请稍后重试。');
+        }
+        throw e;
+      })
+      .finally(() => {
+        refreshing.current = null;
+        if (mounted.current) setOrdersLoading(false);
+      });
     return refreshing.current;
+  }
+  function reloadWallet() {
+    setError('');
+    loadInfo({ forceRefresh: true });
+    refresh().catch(() => {});
   }
   useEffect(() => {
     mounted.current = true;
-    refresh().catch((e) => mounted.current && setError(e.message));
-    API.get('/api/user/topup/info')
-      .then(({ data }) => {
-        if (!mounted.current) return;
-        setInfo(data.data);
-        setMethod((prev) => prev || (data.data.enable_online_topup && data.data.pay_methods?.[0]?.type) || (data.data.enable_anyway_topup ? 'card' : ''));
-      })
-      .catch((e) => mounted.current && setError(e.message));
+    refresh().catch(() => {});
+    loadInfo();
     return () => {
       mounted.current = false;
     };
@@ -120,7 +180,9 @@ export default function EnterpriseWallet() {
     let attempts = 0;
     const check = () => {
       if (document.visibilityState === 'hidden') return;
-      refresh().catch((e) => mounted.current && setError(e.message));
+      refresh().catch((e) => {
+        if (mounted.current && ordersLoadedRef.current) setError(e.message);
+      });
     };
     const resume = () => {
       attempts = 0;
@@ -273,7 +335,9 @@ export default function EnterpriseWallet() {
       paying.current = false;
       if (mounted.current) {
         setBusy(false);
-        refresh().catch((e) => mounted.current && setError(e.message));
+        refresh().catch((e) => {
+          if (mounted.current && ordersLoadedRef.current) setError(e.message);
+        });
       }
     }
   }
@@ -301,7 +365,7 @@ export default function EnterpriseWallet() {
                 {notice}
               </p>
             )}
-            {error && (
+            {error && !(!info && infoError && error === infoError) && (
               <FeedbackState kind='error' title={error} inline />
             )}
             {methods.length ? (
@@ -442,9 +506,21 @@ export default function EnterpriseWallet() {
                   </aside>
                 </div>
               </section>
+            ) : infoLoading ? (
+              <FeedbackState kind='loading' title='正在读取钱包…' />
+            ) : !info && infoError ? (
+              <FeedbackState
+                kind='error'
+                title={infoError}
+                onRetry={reloadWallet}
+              />
             ) : (
-              <FeedbackState kind={info ? 'empty' : 'loading'} title={info ? '充值暂未开放，请联系客户支持。' : '正在读取钱包…'} />
+              <FeedbackState
+                kind='empty'
+                title='充值暂未开放，请联系客户支持。'
+              />
             )}
+            {(!info && infoError && !orders.length && !ordersLoaded) ? null : (
             <section className='global-data-surface'>
               <div className='global-section-head global-section-head--padded'>
                 <h2>{t('订单明细')}</h2>
@@ -496,10 +572,19 @@ export default function EnterpriseWallet() {
                     })}</tbody>
                   </table>
                 </div>
+              ) : ordersLoading && !ordersLoaded ? (
+                <FeedbackState kind='loading' title={t('正在读取订单…')} />
+              ) : ordersError ? (
+                <FeedbackState
+                  kind='error'
+                  title={ordersError}
+                  onRetry={() => refresh().catch(() => {})}
+                />
               ) : (
                 <FeedbackState title={t('暂无充值记录')}>{t('付款确认后，订单会显示在这里。')}</FeedbackState>
               )}
             </section>
+            )}
           </div>
         </section>
       </div>

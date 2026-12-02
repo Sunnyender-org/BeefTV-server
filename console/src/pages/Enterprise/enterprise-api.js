@@ -1,15 +1,79 @@
 import { readCachedUser, expireUserSession } from '../../helpers/user-session';
 import { isBeefTVSite } from '../../helpers/site-brand';
 import { rateLimitMessage } from '../../helpers/rate-limit-toast';
+const HTML_CONTENT_TYPE_RE = /\b(?:text\/html|application\/xhtml\+xml)\b/i;
 let siteCheck;
 export function resetEnterpriseSiteCheck() {
   siteCheck = null;
 }
+function readHeader(response, name) {
+  if (!response?.headers) return null;
+  if (typeof response.headers.get === 'function') {
+    return response.headers.get(name);
+  }
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(response.headers)) {
+    if (key.toLowerCase() === lower) return value;
+  }
+  return null;
+}
+function createResponseError(response, message, { retryAfter, data } = {}) {
+  const error = new Error(message);
+  if (typeof response?.status === 'number') error.status = response.status;
+  if (data !== undefined) error.data = data;
+  if (retryAfter) error.retryAfter = retryAfter;
+  return error;
+}
+function buildNonJsonResponseError(response, fallbackMessage) {
+  const status = typeof response?.status === 'number' ? response.status : 0;
+  const retryAfter = readHeader(response, 'Retry-After');
+  let message;
+  if (status === 429) {
+    message = rateLimitMessage(retryAfter, false);
+  } else if (status >= 500) {
+    message = `服务暂时不可用（HTTP ${status}），请稍后重试。`;
+  } else if (status >= 400) {
+    message = `请求暂时无法完成（HTTP ${status}），请稍后重试。`;
+  } else {
+    message = fallbackMessage || '服务响应异常，请稍后重试。';
+  }
+  return createResponseError(response, message, { retryAfter });
+}
+export async function parseJsonResponse(response, options = {}) {
+  const { fallbackMessage } = options;
+  const contentType = readHeader(response, 'Content-Type');
+  if (HTML_CONTENT_TYPE_RE.test(String(contentType || ''))) {
+    throw buildNonJsonResponseError(response, fallbackMessage);
+  }
+  let payload;
+  try {
+    if (typeof response?.text === 'function') {
+      const raw = await response.text();
+      if (!raw || !raw.trim()) {
+        throw new SyntaxError('Empty JSON response');
+      }
+      payload = JSON.parse(raw);
+    } else if (typeof response?.json === 'function') {
+      payload = await response.json();
+    } else {
+      throw new SyntaxError('Missing JSON reader');
+    }
+  } catch {
+    throw buildNonJsonResponseError(response, fallbackMessage);
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw buildNonJsonResponseError(response, fallbackMessage);
+  }
+  return payload;
+}
 export async function verifyEnterpriseBackend() {
   if (!siteCheck)
-    siteCheck = fetch('/api/status', { credentials: 'same-origin' })
+    siteCheck = fetch('/api/status', {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
       .then(async (response) => {
-        const payload = await response.json();
+        const payload = await parseJsonResponse(response);
         if (
           !response.ok ||
           !payload.success ||
@@ -17,11 +81,16 @@ export async function verifyEnterpriseBackend() {
           (isBeefTVSite() &&
             payload.data?.site_context?.site_variant !== 'beeftv')
         )
-          throw new Error(
+          throw createResponseError(
+            response,
             payload.message ||
               (isBeefTVSite()
                 ? 'BeefTV 服务尚未就绪，请稍后重试。'
                 : '企业服务尚未就绪，请稍后重试。'),
+            {
+              retryAfter: readHeader(response, 'Retry-After'),
+              data: payload.data,
+            },
           );
         if (payload.data.quota_per_unit)
           sessionStorage.setItem(
@@ -44,6 +113,7 @@ export async function enterpriseFetch(path, options = {}) {
     credentials: 'same-origin',
     ...fetchOptions,
     headers: {
+      Accept: 'application/json',
       'Content-Type': 'application/json',
       ...(id ? { 'New-Api-User': id } : {}),
       ...fetchOptions.headers,
@@ -54,29 +124,18 @@ export async function enterpriseFetch(path, options = {}) {
 }
 export async function enterpriseRequest(path, options = {}) {
   const response = await enterpriseFetch(path, options);
-  const retryAfter =
-    response.headers?.get?.('Retry-After') ??
-    response.headers?.['retry-after'] ??
-    response.headers?.['Retry-After'] ??
-    null;
-  const payload = await response.json().catch(() => ({
-    success: false,
-    message:
-      response.status === 429
-        ? rateLimitMessage(retryAfter, false)
-        : '服务暂时不可用，请稍后重试。',
-  }));
+  const retryAfter = readHeader(response, 'Retry-After');
+  const payload = await parseJsonResponse(response);
   if (!response.ok || !payload.success) {
     const message =
       payload.message ||
       (response.status === 429
         ? rateLimitMessage(retryAfter, false)
         : '请求未完成，请重试');
-    const error = new Error(message);
-    error.status = response.status;
-    error.data = payload.data;
-    if (retryAfter) error.retryAfter = retryAfter;
-    throw error;
+    throw createResponseError(response, message, {
+      retryAfter,
+      data: payload.data,
+    });
   }
   return payload.data;
 }

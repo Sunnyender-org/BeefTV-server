@@ -204,3 +204,218 @@ test('enterpriseRequest surfaces Retry-After countdown and metadata on HTTP 429'
     Object.assign(globalThis, previous);
   }
 });
+
+test('verifyEnterpriseBackend and enterpriseRequest guard HTML 502/504/200 responses without poisoning retry', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    window: globalThis.window,
+  };
+  globalThis.localStorage = { getItem: () => '{"id":9}', removeItem: () => {} };
+  const session = new Map();
+  globalThis.sessionStorage = {
+    getItem: (key) => session.get(key) || null,
+    setItem: (key, value) => session.set(key, String(value)),
+    removeItem: (key) => session.delete(key),
+  };
+  globalThis.window = {
+    location: {
+      origin: 'https://beeftv.app',
+      hostname: 'beeftv.app',
+      assign: () => {},
+      pathname: '/console/topup',
+      search: '',
+      hash: '',
+    },
+    sessionStorage: globalThis.sessionStorage,
+  };
+
+  let statusMode = 'html502';
+  let statusCalls = 0;
+  let infoMode = 'html502';
+  let usageMode = 'html502';
+
+  globalThis.fetch = async (path) => {
+    if (path === '/api/status') {
+      statusCalls += 1;
+      if (statusMode === 'html502') {
+        return new Response(
+          '<!doctype html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>',
+          { status: 502, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (statusMode === 'html200') {
+        return new Response(
+          '<!doctype html><html><body><div id="root"></div></body></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return Response.json({
+        success: true,
+        data: {
+          site_context: { market: 'enterprise', site_variant: 'beeftv' },
+          quota_per_unit: 500000,
+        },
+      });
+    }
+    if (path === '/api/user/topup/info') {
+      if (infoMode === 'html502') {
+        return new Response('<html><body>502 Bad Gateway</body></html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (infoMode === 'html504') {
+        return new Response('<html><body>504 Gateway Time-out</body></html>', {
+          status: 504,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (infoMode === 'html200') {
+        return new Response('<!doctype html><html><body>fallback</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (infoMode === 'nullJson') {
+        return new Response('null', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return Response.json({
+        success: true,
+        data: { enable_online_topup: true, pay_methods: [{ type: 'wxpay', name: '微信支付' }] },
+      });
+    }
+    if (path.startsWith('/api/usage/self')) {
+      if (usageMode === 'html502') {
+        return new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return Response.json({ currency: 'CNY', items: [] });
+    }
+    return Response.json({ success: true, data: {} });
+  };
+
+  try {
+    const {
+      enterpriseRequest,
+      parseJsonResponse,
+      resetEnterpriseSiteCheck,
+      verifyEnterpriseBackend,
+    } = await import('./enterprise-api.js');
+    const { API } = await import('./Overseas/runtime.js');
+    resetEnterpriseSiteCheck();
+
+    // 1. /api/status returns 502 HTML -> friendly error with HTTP 502, zero Unexpected token '<'
+    let caught = null;
+    try {
+      await verifyEnterpriseBackend();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(502);
+    expect(caught?.message).toBe('服务暂时不可用（HTTP 502），请稍后重试。');
+    expect(caught?.message).not.toContain('Unexpected token');
+    expect(caught?.message).not.toContain('<');
+
+    // 2. /api/status returns 200 text/html (SPA fallback) -> friendly error with status 200, still not poisoned
+    statusMode = 'html200';
+    caught = null;
+    try {
+      await enterpriseRequest('/api/user/topup/info');
+    } catch (err) {
+      caught = err;
+    }
+    expect(statusCalls).toBe(2);
+    expect(caught?.status).toBe(200);
+    expect(caught?.message).toBe('服务响应异常，请稍后重试。');
+    expect(caught?.message).not.toContain('Unexpected token');
+    expect(caught?.message).not.toContain('<');
+
+    // 3. /api/status recovers on retry -> subsequent requests succeed against /api/status
+    statusMode = 'ok';
+    caught = null;
+    try {
+      await enterpriseRequest('/api/user/topup/info');
+    } catch (err) {
+      caught = err;
+    }
+    expect(statusCalls).toBe(3);
+    expect(caught?.status).toBe(502);
+    expect(caught?.message).toBe('服务暂时不可用（HTTP 502），请稍后重试。');
+
+    // 4. Wallet info 504 HTML
+    infoMode = 'html504';
+    caught = null;
+    try {
+      await enterpriseRequest('/api/user/topup/info');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(504);
+    expect(caught?.message).toBe('服务暂时不可用（HTTP 504），请稍后重试。');
+
+    // 5. Wallet info 200 text/html
+    infoMode = 'html200';
+    caught = null;
+    try {
+      await enterpriseRequest('/api/user/topup/info');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(200);
+    expect(caught?.message).toBe('服务响应异常，请稍后重试。');
+
+    // 6. Wallet info JSON null -> rejected cleanly instead of TypeError
+    infoMode = 'nullJson';
+    caught = null;
+    try {
+      await enterpriseRequest('/api/user/topup/info');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(200);
+    expect(caught?.message).toBe('服务响应异常，请稍后重试。');
+
+    // 7. Wallet info recovers cleanly
+    infoMode = 'ok';
+    const info = await enterpriseRequest('/api/user/topup/info');
+    expect(info.enable_online_topup).toBe(true);
+    expect(statusCalls).toBe(3);
+
+    // 8. runtime.js /api/usage/self HTML 502 -> friendly error without Unexpected token '<'
+    caught = null;
+    try {
+      await API.get('/api/usage/self?p=1', { forceRefresh: true });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(502);
+    expect(caught?.message).toBe('服务暂时不可用（HTTP 502），请稍后重试。');
+    expect(caught?.message).not.toContain('Unexpected token');
+
+    // 9. parseJsonResponse guards text/plain proxy 503 messages directly
+    caught = null;
+    try {
+      await parseJsonResponse(
+        new Response('服务暂时无法连接，请稍后重试。', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        }),
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.status).toBe(503);
+    expect(caught?.message).toBe('服务暂时不可用（HTTP 503），请稍后重试。');
+  } finally {
+    const { resetEnterpriseSiteCheck } = await import('./enterprise-api.js');
+    resetEnterpriseSiteCheck();
+    Object.assign(globalThis, previous);
+  }
+});
