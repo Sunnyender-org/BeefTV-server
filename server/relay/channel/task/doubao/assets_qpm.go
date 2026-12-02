@@ -15,9 +15,9 @@ import (
 const (
 	defaultArkAssetQPMThrottleWindow  = 90 * time.Second
 	defaultArkAssetQPMMinSpacing      = 2 * time.Second
-	defaultArkAssetQPMMaxWaitFallback = 10 * time.Second
-	defaultArkAssetQPMMaxWaitPortrait = 25 * time.Second
-	defaultArkAssetRateLimitRetries   = 2
+	defaultArkAssetQPMMaxWaitFallback = 25 * time.Second
+	defaultArkAssetQPMMaxWaitPortrait = 35 * time.Second
+	defaultArkAssetRateLimitRetries   = 4
 	defaultArkAssetPortraitQPMRetries = 4
 )
 
@@ -37,12 +37,15 @@ var (
 	}
 )
 
+type arkFlightContextKey struct{}
+
 type arkAssetFlight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	assetID string
-	err     error
+	done         chan struct{}
+	cancel       context.CancelFunc
+	waiters      int
+	assetID      string
+	err          error
+	rateLimitErr error
 }
 
 func isArkPortraitModel(models ...string) bool {
@@ -100,6 +103,7 @@ func (r *arkAssetRegistry) doFlight(ctx context.Context, key string, fn func(fli
 			cancel:  cancel,
 			waiters: 1,
 		}
+		flightCtx = context.WithValue(flightCtx, arkFlightContextKey{}, f)
 		r.flights[key] = f
 		r.activeFlights.Add(1)
 		go func() {
@@ -130,6 +134,7 @@ func (r *arkAssetRegistry) doFlight(ctx context.Context, key string, fn func(fli
 	case <-ctx.Done():
 		r.mu.Lock()
 		f.waiters--
+		rlErr := f.rateLimitErr
 		shouldCancel := f.waiters == 0
 		if shouldCancel && r.flights[key] == f {
 			delete(r.flights, key)
@@ -138,8 +143,37 @@ func (r *arkAssetRegistry) doFlight(ctx context.Context, key string, fn func(fli
 		if shouldCancel {
 			f.cancel()
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && rlErr != nil {
+			return "", rlErr
+		}
 		return "", errors.New("ark asset registration timed out")
 	}
+}
+
+func (r *arkAssetRegistry) noteFlightRateLimit(ctx context.Context, err error) {
+	if err == nil || ctx == nil {
+		return
+	}
+	f, ok := ctx.Value(arkFlightContextKey{}).(*arkAssetFlight)
+	if !ok || f == nil {
+		return
+	}
+	r.mu.Lock()
+	f.rateLimitErr = err
+	r.mu.Unlock()
+}
+
+func (r *arkAssetRegistry) clearFlightRateLimit(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	f, ok := ctx.Value(arkFlightContextKey{}).(*arkAssetFlight)
+	if !ok || f == nil {
+		return
+	}
+	r.mu.Lock()
+	f.rateLimitErr = nil
+	r.mu.Unlock()
 }
 
 func (r *arkAssetRegistry) noteRateLimited(scopeKey string, now time.Time) {
@@ -170,41 +204,51 @@ func (r *arkAssetRegistry) isRateLimited(scopeKey string, now time.Time) bool {
 
 // reserveCreateSlot spaces CreateAsset RPCs per account while a rate-limit
 // window is active. Healthy (non-throttled) accounts return immediately with
-// zero overhead. If ctx is already cancelled or the queued wait exceeds
-// maxWait, the slot is NOT reserved so nextCreateAt is never polluted.
-func (r *arkAssetRegistry) reserveCreateSlot(ctx context.Context, scopeKey string, maxWait time.Duration) error {
+// zero overhead. If ctx is already cancelled, or the queued wait exceeds
+// maxWait or ctx's remaining deadline, the slot is NOT reserved so nextCreateAt
+// is never polluted.
+func (r *arkAssetRegistry) reserveCreateSlot(ctx context.Context, scopeKey string, maxWait time.Duration) (time.Duration, error) {
 	if ctx.Err() != nil {
-		return errors.New("ark asset registration timed out")
+		return 0, errors.New("ark asset registration timed out")
 	}
 	r.mu.Lock()
 	state, ok := r.accounts[scopeKey]
 	now := arkAssetNow()
 	if !ok || state.rateLimitedUntil.IsZero() || !now.Before(state.rateLimitedUntil) || arkAssetQPMMinSpacing <= 0 {
 		r.mu.Unlock()
-		return nil
+		return 0, nil
 	}
 	slot := state.nextCreateAt
 	if slot.Before(now) {
 		slot = now
 	}
 	wait := slot.Sub(now)
-	if maxWait > 0 && wait > maxWait {
+	if maxWait >= 0 && wait > maxWait {
 		r.mu.Unlock()
-		return errArkCreateQueueSaturated
+		return 0, errArkCreateQueueSaturated
+	}
+	if wait > 0 {
+		if deadline, ok := ctx.Deadline(); ok && wait > time.Until(deadline) {
+			r.mu.Unlock()
+			return 0, errArkCreateQueueSaturated
+		}
+		if f, ok := ctx.Value(arkFlightContextKey{}).(*arkAssetFlight); ok && f != nil && f.rateLimitErr == nil {
+			f.rateLimitErr = errArkCreateQueueSaturated
+		}
 	}
 	state.nextCreateAt = slot.Add(arkAssetQPMMinSpacing)
 	r.mu.Unlock()
 
 	if wait <= 0 {
-		return nil
+		return 0, nil
 	}
 	timer := time.NewTimer(wait)
 	select {
 	case <-ctx.Done():
 		timer.Stop()
-		return errors.New("ark asset registration timed out")
+		return 0, errors.New("ark asset registration timed out")
 	case <-timer.C:
-		return nil
+		return wait, nil
 	}
 }
 

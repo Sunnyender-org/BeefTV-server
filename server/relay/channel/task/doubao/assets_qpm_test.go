@@ -34,6 +34,7 @@ func withFastArkQPMTimings(t *testing.T, spacing, fallbackMaxWait, portraitMaxWa
 	arkAssetQPMMaxWaitFallback = fallbackMaxWait
 	arkAssetQPMMaxWaitPortrait = portraitMaxWait
 	t.Cleanup(func() {
+		resetArkAssetRegistryForTest()
 		arkAssetRetryInterval = oldRetry
 		arkAssetPollInterval = oldPoll
 		arkAssetQPMMinSpacing = oldSpacing
@@ -91,8 +92,76 @@ func TestDoubaoArkNonPortraitFallsBackToDirectURLOnQPM(t *testing.T) {
 	if strings.Contains(bodyStr, "asset://") {
 		t.Fatalf("fallback submission must not contain partial asset:// URLs, got %s", bodyStr)
 	}
-	if got := createCalls.Load(); got < 3 {
-		t.Fatalf("expected CreateAsset retries before fallback, got %d calls", got)
+	if got := createCalls.Load(); got < 1+defaultArkAssetRateLimitRetries {
+		t.Fatalf("expected at least %d CreateAsset attempts before fallback, got %d calls", 1+defaultArkAssetRateLimitRetries, got)
+	}
+}
+
+func TestDoubaoArkNonPortraitWaitsThroughFourQPMRetriesForAsset(t *testing.T) {
+	if defaultArkAssetRateLimitRetries != 4 {
+		t.Fatalf("expected defaultArkAssetRateLimitRetries == 4, got %d", defaultArkAssetRateLimitRetries)
+	}
+	if defaultArkAssetQPMMaxWaitFallback != 25*time.Second {
+		t.Fatalf("expected defaultArkAssetQPMMaxWaitFallback == 25s, got %v", defaultArkAssetQPMMaxWaitFallback)
+	}
+	if defaultArkAssetQPMMaxWaitPortrait != 35*time.Second {
+		t.Fatalf("expected defaultArkAssetQPMMaxWaitPortrait == 35s (> fallback for portrait headroom), got %v", defaultArkAssetQPMMaxWaitPortrait)
+	}
+
+	resetArkAssetRegistryForTest()
+	withFastArkQPMTimings(t, time.Millisecond, 200*time.Millisecond, 200*time.Millisecond)
+
+	var createCalls atomic.Int32
+	var capturedTaskBody string
+	var mu sync.Mutex
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("Action") {
+		case "ListAssetGroups":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Result":{"Items":[{"Id":"grp-qpm-wait","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`))
+		case "CreateAsset":
+			n := createCalls.Add(1)
+			if n <= 4 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"ResponseMetadata":{"Error":{"Code":"QuotaWriteQPMExceeded","Message":"Create asset rate limit exceeded, please retry later"}}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Result":{"Id":"asset-nonportrait-waited-ok"}}`))
+		case "GetAsset":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Result":{"Id":"asset-nonportrait-waited-ok","Status":"Active"}}`))
+		default:
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			capturedTaskBody = string(raw)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"cgt-nonportrait-waited-ok"}`))
+		}
+	}))
+	defer server.Close()
+
+	c, info, adaptor := newArkAssetTestContext(t, server.URL)
+	info.OriginModelName = "seedance-2.0-fast"
+	info.UpstreamModelName = "dreamina-seedance-2-0-fast-260128"
+
+	wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/person-scene.png"}}]}`
+	resp, err := adaptor.DoRequest(c, info, bytes.NewBufferString(wire))
+	if err != nil {
+		t.Fatalf("expected non-portrait model to wait through 4 QPM retries and acquire asset://, got err=%v", err)
+	}
+	defer resp.Body.Close()
+
+	if got := createCalls.Load(); got != 5 {
+		t.Fatalf("expected 5 CreateAsset calls (initial + 4 retries), got %d", got)
+	}
+	mu.Lock()
+	bodyStr := capturedTaskBody
+	mu.Unlock()
+	if !strings.Contains(bodyStr, "asset://asset-nonportrait-waited-ok") {
+		t.Fatalf("expected asset:// URL after waiting through QPM retries, got %s", bodyStr)
 	}
 }
 
@@ -729,8 +798,8 @@ func TestDoubaoArkReserveCreateSlotBehavior(t *testing.T) {
 
 	// 1. Healthy (non-throttled) account returns immediately with zero delay.
 	startHealthy := time.Now()
-	if err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil {
-		t.Fatalf("healthy slot failed: %v", err)
+	if waited, err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil || waited != 0 {
+		t.Fatalf("healthy slot failed: waited=%v err=%v", waited, err)
 	}
 	if time.Since(startHealthy) >= 15*time.Millisecond {
 		t.Fatalf("expected healthy account to incur zero pacing delay")
@@ -745,7 +814,7 @@ func TestDoubaoArkReserveCreateSlotBehavior(t *testing.T) {
 
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := globalArkAssetRegistry.reserveCreateSlot(cancelledCtx, scopeKey, 500*time.Millisecond); err == nil {
+	if _, err := globalArkAssetRegistry.reserveCreateSlot(cancelledCtx, scopeKey, 500*time.Millisecond); err == nil {
 		t.Fatalf("expected cancelled ctx to fail reserveCreateSlot")
 	}
 	globalArkAssetRegistry.mu.Lock()
@@ -755,12 +824,32 @@ func TestDoubaoArkReserveCreateSlotBehavior(t *testing.T) {
 		t.Fatalf("cancelled ctx must not advance nextCreateAt")
 	}
 
+	// 2b. Queue wait exceeding ctx remaining deadline fails fast with saturation
+	// without advancing nextCreateAt.
+	globalArkAssetRegistry.mu.Lock()
+	deadlineNext := arkAssetNow().Add(80 * time.Millisecond)
+	globalArkAssetRegistry.accounts[scopeKey].nextCreateAt = deadlineNext
+	globalArkAssetRegistry.mu.Unlock()
+
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	if _, err := globalArkAssetRegistry.reserveCreateSlot(shortCtx, scopeKey, 500*time.Millisecond); !errors.Is(err, errArkCreateQueueSaturated) {
+		t.Fatalf("expected errArkCreateQueueSaturated when wait exceeds ctx deadline, got %v", err)
+	}
+	globalArkAssetRegistry.mu.Lock()
+	afterDeadlineNext := globalArkAssetRegistry.accounts[scopeKey].nextCreateAt
+	globalArkAssetRegistry.accounts[scopeKey].nextCreateAt = arkAssetNow().Add(arkAssetQPMMinSpacing)
+	globalArkAssetRegistry.mu.Unlock()
+	if !afterDeadlineNext.Equal(deadlineNext) {
+		t.Fatalf("ctx deadline saturation must not advance nextCreateAt")
+	}
+
 	// 3. Throttled calls are spaced by arkAssetQPMMinSpacing.
 	start := time.Now()
-	if err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil {
+	if _, err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil {
 		t.Fatalf("first slot failed: %v", err)
 	}
-	if err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil {
+	if _, err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 500*time.Millisecond); err != nil {
 		t.Fatalf("second slot failed: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
@@ -774,10 +863,157 @@ func TestDoubaoArkReserveCreateSlotBehavior(t *testing.T) {
 	globalArkAssetRegistry.mu.Unlock()
 
 	startExpired := time.Now()
-	if err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 10*time.Millisecond); err != nil {
+	if _, err := globalArkAssetRegistry.reserveCreateSlot(context.Background(), scopeKey, 10*time.Millisecond); err != nil {
 		t.Fatalf("expired window should not wait or fail, got %v", err)
 	}
 	if time.Since(startExpired) >= 15*time.Millisecond {
 		t.Fatalf("expected expired throttle window to incur zero delay")
 	}
+}
+
+func TestDoubaoArkCumulativeQPMWaitAndPrepDeadlineFallback(t *testing.T) {
+	t.Run("cumulative queue wait is bounded across retries instead of resetting per attempt", func(t *testing.T) {
+		resetArkAssetRegistryForTest()
+		withFastArkQPMTimings(t, 10*time.Millisecond, 30*time.Millisecond, 50*time.Millisecond)
+
+		var createCalls atomic.Int32
+		var directSubmits atomic.Int32
+		var scopeKey string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"Result":{"Items":[{"Id":"grp-cumul","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`))
+			case "CreateAsset":
+				createCalls.Add(1)
+				// Simulate competing traffic keeping queue wait at ~20ms before the next retry.
+				globalArkAssetRegistry.mu.Lock()
+				if st := globalArkAssetRegistry.accounts[scopeKey]; st != nil {
+					st.nextCreateAt = arkAssetNow().Add(20 * time.Millisecond)
+				}
+				globalArkAssetRegistry.mu.Unlock()
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"ResponseMetadata":{"Error":{"Code":"QuotaWriteQPMExceeded","Message":"Create asset rate limit exceeded, please retry later"}}}`))
+			default:
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), "https://cos.example.com/cumul-ref.png") {
+					directSubmits.Add(1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"cgt-cumul-direct"}`))
+			}
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		info.OriginModelName = "seedance-2.0-fast"
+		cfg, ok := adaptor.resolveArkAssetConfig(info)
+		if !ok {
+			t.Fatalf("expected ark asset config")
+		}
+		scopeKey = cfg.accountScopeKey()
+		now := arkAssetNow()
+		globalArkAssetRegistry.noteRateLimited(scopeKey, now)
+		globalArkAssetRegistry.mu.Lock()
+		globalArkAssetRegistry.accounts[scopeKey].nextCreateAt = now.Add(22 * time.Millisecond)
+		globalArkAssetRegistry.mu.Unlock()
+
+		wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/cumul-ref.png"}}]}`
+		resp, err := adaptor.DoRequest(c, info, bytes.NewBufferString(wire))
+		if err != nil {
+			t.Fatalf("expected cumulative queue budget exhaustion to fall back cleanly to direct URL, got %v", err)
+		}
+		defer resp.Body.Close()
+
+		if directSubmits.Load() != 1 {
+			t.Fatalf("expected 1 direct URL fallback submit, got %d", directSubmits.Load())
+		}
+		// Attempt 0 consumes ~22ms of the 30ms cumulative budget; attempt 1 sees ~20ms > ~8ms
+		// remaining and stops immediately rather than executing all 5 attempts.
+		if got := createCalls.Load(); got != 1 {
+			t.Fatalf("expected cumulative queue budget to stop after 1 CreateAsset attempt, got %d", got)
+		}
+	})
+
+	t.Run("prep deadline during QPM retry falls back cleanly for non-portrait and surfaces crowded error for portrait", func(t *testing.T) {
+		resetArkAssetRegistryForTest()
+		withFastArkQPMTimings(t, time.Millisecond, 200*time.Millisecond, 200*time.Millisecond)
+		oldPrep := arkAssetPrepTimeout
+		arkAssetPrepTimeout = 30 * time.Millisecond
+		t.Cleanup(func() {
+			resetArkAssetRegistryForTest()
+			arkAssetPrepTimeout = oldPrep
+		})
+
+		var directSubmits atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"Result":{"Items":[{"Id":"grp-prep-qpm","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`))
+			case "CreateAsset":
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"ResponseMetadata":{"Error":{"Code":"QuotaWriteQPMExceeded","Message":"Create asset rate limit exceeded, please retry later"}}}`))
+			default:
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), "https://cos.example.com/") {
+					directSubmits.Add(1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"cgt-prep-qpm-direct"}`))
+			}
+		}))
+		defer server.Close()
+
+		// Non-portrait: retry backoff (4*15ms = 60ms) exceeds prepCtx (30ms) while
+		// client request context stays alive -> must fall back cleanly to direct URL.
+		c1, info1, adaptor1 := newArkAssetTestContext(t, server.URL)
+		arkAssetRetryInterval = 15 * time.Millisecond
+		info1.OriginModelName = "seedance-2.0-fast"
+		wire1 := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/prep-qpm-1.png"}}]}`
+		resp1, err := adaptor1.DoRequest(c1, info1, bytes.NewBufferString(wire1))
+		if err != nil {
+			t.Fatalf("expected non-portrait QPM prep deadline to fall back cleanly to direct URL, got %v", err)
+		}
+		_ = resp1.Body.Close()
+		if directSubmits.Load() != 1 {
+			t.Fatalf("expected 1 direct fallback submit for non-portrait, got %d", directSubmits.Load())
+		}
+
+		// Portrait: prep deadline during QPM retry must surface CrowdedTaskPublicMessage
+		// and never submit raw URLs.
+		c2, info2, adaptor2 := newArkAssetTestContext(t, server.URL)
+		arkAssetRetryInterval = 15 * time.Millisecond
+		info2.OriginModelName = "seedance-2.0-portrait"
+		wire2 := `{"model":"dreamina-seedance-2-0-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/prep-qpm-portrait.png"}}]}`
+		_, err = adaptor2.DoRequest(c2, info2, bytes.NewBufferString(wire2))
+		if err == nil {
+			t.Fatalf("expected portrait QPM prep deadline to fail without direct fallback")
+		}
+		if err.Error() != relaycommon.CrowdedTaskPublicMessage {
+			t.Fatalf("expected CrowdedTaskPublicMessage for portrait QPM prep deadline, got %q", err.Error())
+		}
+		if directSubmits.Load() != 1 {
+			t.Fatalf("portrait must never trigger direct fallback, got %d submits", directSubmits.Load())
+		}
+
+		// Client disconnect (reqCtx cancelled) during QPM retry must NEVER fall back.
+		c3, info3, adaptor3 := newArkAssetTestContext(t, server.URL)
+		arkAssetRetryInterval = 15 * time.Millisecond
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		c3.Request = c3.Request.WithContext(reqCtx)
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			cancelReq()
+		}()
+		info3.OriginModelName = "seedance-2.0-fast"
+		wire3 := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/prep-qpm-cancel.png"}}]}`
+		_, err = adaptor3.DoRequest(c3, info3, bytes.NewBufferString(wire3))
+		if err == nil {
+			t.Fatalf("expected cancelled client request to fail without direct fallback")
+		}
+		if directSubmits.Load() != 1 {
+			t.Fatalf("cancelled client request must never submit direct fallback, got %d submits", directSubmits.Load())
+		}
+	})
 }

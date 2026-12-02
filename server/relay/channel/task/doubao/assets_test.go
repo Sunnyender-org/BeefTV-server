@@ -32,9 +32,9 @@ func newArkAssetTestContext(t *testing.T, baseURL string) (*gin.Context, *relayc
 	arkAssetPollInterval = time.Millisecond
 	arkAssetRetryInterval = time.Millisecond
 	t.Cleanup(func() {
+		resetArkAssetRegistryForTest()
 		arkAssetPollInterval = oldInterval
 		arkAssetRetryInterval = oldRetryInterval
-		resetArkAssetRegistryForTest()
 	})
 
 	rec := httptest.NewRecorder()

@@ -313,7 +313,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 			if info != nil && info.TaskRelayInfo != nil {
 				publicTaskID = info.PublicTaskID
 			}
-			if len(fallbackBody) > 0 && isArkDirectURLFallbackError(err) {
+			if len(fallbackBody) > 0 && isArkDirectURLFallbackError(err) && (c == nil || c.Request == nil || c.Request.Context().Err() == nil) {
 				common.SysLog(fmt.Sprintf("doubao asset preparation throttled owner=%s, falling back to direct reference URLs: %v", publicTaskID, err))
 				return a.doDirectOverseasTaskRequest(c, info, bytes.NewReader(fallbackBody))
 			}

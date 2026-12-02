@@ -385,6 +385,10 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 				defer wg.Done()
 				for idx := range workCh {
 					if batchCtx.Err() != nil {
+						if errors.Is(batchCtx.Err(), context.DeadlineExceeded) && globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
+							markDone(idx, "", errArkCreateQueueSaturated)
+							continue
+						}
 						markDone(idx, "", errors.New("ark asset registration timed out"))
 						continue
 					}
@@ -637,6 +641,7 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 
 	tryCreate := func(includeSkip bool) (string, error) {
 		var lastErr error
+		remainingQueueWait := maxWait
 		for attempt := 0; ; attempt++ {
 			if attempt > 0 {
 				wait := arkAssetRetryInterval
@@ -654,17 +659,27 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 				case <-timer.C:
 				}
 			}
-			if slotErr := globalArkAssetRegistry.reserveCreateSlot(ctx, scopeKey, maxWait); slotErr != nil {
+			waited, slotErr := globalArkAssetRegistry.reserveCreateSlot(ctx, scopeKey, remainingQueueWait)
+			if slotErr != nil {
 				if ctx.Err() != nil && lastErr != nil {
 					return "", lastErr
 				}
 				return "", slotErr
+			}
+			if remainingQueueWait >= 0 {
+				remainingQueueWait -= waited
+				if remainingQueueWait < 0 {
+					remainingQueueWait = 0
+				}
 			}
 			resp, err := callArkAssetControlAPI(ctx, cfg, "CreateAsset", basePayload(includeSkip))
 			if err != nil {
 				lastErr = err
 				if isArkRateLimitError(err) {
 					globalArkAssetRegistry.noteRateLimited(scopeKey, arkAssetNow())
+					globalArkAssetRegistry.noteFlightRateLimit(ctx, err)
+				} else {
+					globalArkAssetRegistry.clearFlightRateLimit(ctx)
 				}
 				retryLimit := defaultArkAssetCreateRetries
 				if isArkRateLimitError(err) {
@@ -684,6 +699,7 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 				}
 				return "", err
 			}
+			globalArkAssetRegistry.clearFlightRateLimit(ctx)
 			id := extractArkResultString(resp, "Id", "AssetId", "AssetID", "id")
 			if id == "" {
 				return "", errors.New("ark asset registration omitted Id")
