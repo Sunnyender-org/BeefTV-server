@@ -186,7 +186,44 @@ func isArkModerationSkipError(err error) bool {
 	return strings.Contains(combined, "moderation")
 }
 
+func isArkRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ctrlErr *arkControlError
+	if errors.As(err, &ctrlErr) {
+		code := strings.ToLower(strings.TrimSpace(ctrlErr.Code))
+		if strings.Contains(code, "downloadfailed") {
+			return false
+		}
+		msg := strings.ToLower(strings.TrimSpace(ctrlErr.Message))
+		for _, codeMarker := range []string{
+			"ratelimit",
+			"rate_limit",
+			"throttl",
+			"concurrencylimit",
+			"concurrency_limit",
+			"requestlimit",
+			"toomanyrequests",
+			"qps",
+			"qpm",
+			"rpm",
+		} {
+			if strings.Contains(code, codeMarker) {
+				return true
+			}
+		}
+		return strings.Contains(msg, "rate limit") ||
+			strings.Contains(msg, "too many requests") ||
+			strings.Contains(msg, "throttl")
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "ark asset api status 429")
+}
+
 func isArkQuotaExceededError(err error) bool {
+	if isArkRateLimitError(err) {
+		return false
+	}
 	var ctrlErr *arkControlError
 	if !errors.As(err, &ctrlErr) {
 		return false
@@ -195,13 +232,6 @@ func isArkQuotaExceededError(err error) bool {
 	combined := strings.ToLower(ctrlErr.Code + " " + ctrlErr.Message)
 	for _, nonQuota := range []string{
 		"downloadfailed",
-		"ratelimit",
-		"rate_limit",
-		"throttl",
-		"concurrencylimit",
-		"concurrency_limit",
-		"requestlimit",
-		"qps",
 		"timeout",
 		"deadline",
 		"internal",
@@ -226,7 +256,7 @@ func isArkRPCTimeoutError(err error) bool {
 }
 
 func isArkTransientDownloadError(err error) bool {
-	if err == nil || isArkModerationSkipError(err) || isArkQuotaExceededError(err) {
+	if err == nil || isArkModerationSkipError(err) || isArkRateLimitError(err) || isArkQuotaExceededError(err) {
 		return false
 	}
 	var ctrlErr *arkControlError
@@ -240,7 +270,7 @@ func isArkTransientDownloadError(err error) bool {
 }
 
 func isArkDownloadFailureError(err error) bool {
-	if err == nil || isArkModerationSkipError(err) || isArkQuotaExceededError(err) {
+	if err == nil || isArkModerationSkipError(err) || isArkRateLimitError(err) || isArkQuotaExceededError(err) {
 		return false
 	}
 	if isArkTransientDownloadError(err) {
@@ -262,7 +292,7 @@ func isArkTransientCreateError(err error) bool {
 	if isArkModerationSkipError(err) || isArkQuotaExceededError(err) {
 		return false
 	}
-	if isArkRPCTimeoutError(err) {
+	if isArkRateLimitError(err) || isArkRPCTimeoutError(err) {
 		return true
 	}
 	var ctrlErr *arkControlError
@@ -276,12 +306,7 @@ func isArkTransientCreateError(err error) bool {
 				strings.Contains(msg, "connection reset") ||
 				strings.Contains(msg, "eof")
 		}
-		if strings.Contains(code, "ratelimit") ||
-			strings.Contains(code, "rate_limit") ||
-			strings.Contains(code, "throttl") ||
-			strings.Contains(code, "concurrencylimit") ||
-			strings.Contains(code, "toomanyrequests") ||
-			strings.Contains(code, "internal") ||
+		if strings.Contains(code, "internal") ||
 			strings.Contains(code, "unavailable") ||
 			strings.Contains(code, "timeout") ||
 			strings.Contains(code, "deadline") ||
@@ -297,8 +322,7 @@ func isArkTransientCreateError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "ark asset api status 502") ||
 		strings.Contains(msg, "ark asset api status 503") ||
-		strings.Contains(msg, "ark asset api status 504") ||
-		strings.Contains(msg, "ark asset api status 429")
+		strings.Contains(msg, "ark asset api status 504")
 }
 
 func callArkAssetControlAPI(ctx context.Context, cfg arkAssetClientConfig, action string, params map[string]any) (map[string]any, error) {

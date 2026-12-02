@@ -765,6 +765,75 @@ func isSupplierInternalMaterialError(rawLower string) bool {
 	return false
 }
 
+func isReferenceAssetDownloadError(rawLower string) bool {
+	return strings.Contains(rawLower, "downloadfailed") ||
+		strings.Contains(rawLower, "failed to download media") ||
+		strings.Contains(rawLower, "failed to download image") ||
+		strings.Contains(rawLower, "failed to download mask")
+}
+
+func isArkAssetQuotaOrRateLimitReason(lower string) bool {
+	for _, marker := range []string{
+		"quotawriteqpmexceeded",
+		"quotareadqpmexceeded",
+		"quotasharedpoolexceeded",
+		"assetquotaexceeded",
+		"asset quota exceeded",
+		"shared pool for projects",
+		"create asset rate limit",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUpstreamAssetCapacityOrRateLimitError(rawLower string) bool {
+	if isReferenceAssetDownloadError(rawLower) {
+		return false
+	}
+	if isArkAssetQuotaOrRateLimitReason(rawLower) {
+		return true
+	}
+	for _, marker := range []string{
+		"ratelimitexceeded",
+		"rate_limit_exceeded",
+		"rate limit exceeded",
+		"requestlimitexceeded",
+		"toomanyrequests",
+		"too many requests",
+		"concurrencylimit",
+		"concurrency_limit",
+		"account_queue_full",
+		"ark asset api status 429",
+	} {
+		if strings.Contains(rawLower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUpstreamAssetInternalError(rawLower string) bool {
+	if isReferenceAssetDownloadError(rawLower) {
+		return false
+	}
+	for _, marker := range []string{
+		"ark asset api status 500",
+		"ark asset api status 502",
+		"ark asset api status 503",
+		"ark asset api status 504",
+		"internalserviceerror",
+		"serviceunavailable",
+	} {
+		if strings.Contains(rawLower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // FormatReferenceAssetPrepError converts a pre-send reference media preparation
 // error from ANY channel into a localized, actionable message that names the
 // exact 1-based media slot (@图片N / @视频N / @音频N) and real failure reason.
@@ -805,6 +874,20 @@ func FormatReferenceAssetPrepError(c *gin.Context, info *RelayInfo, err error) s
 	// media slot stay neutral so channel internals never leak to end users.
 	if !hasRefSlot && isSupplierInternalMaterialError(rawLower) {
 		return "reference image could not be prepared; no video generation was submitted"
+	}
+
+	if isUpstreamAssetCapacityOrRateLimitError(rawLower) {
+		if zh {
+			return CrowdedTaskPublicMessage
+		}
+		return "The video generation channel is currently busy; no video generation was submitted, please retry later"
+	}
+
+	if isUpstreamAssetInternalError(rawLower) {
+		if zh {
+			return InternalTaskPublicMessage
+		}
+		return "Upstream generation service encountered an internal error; no video generation was submitted, please retry later"
 	}
 
 	subject := ReferenceAssetSlotLabel(kind, ordinal, zh)
@@ -1065,8 +1148,12 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 			return true
 		}
 	}
+	if !isReferenceAssetDownloadError(lower) && isArkAssetQuotaOrRateLimitReason(lower) {
+		return true
+	}
 	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
 	return strings.Contains(lowerCode, "requestlimitexceeded") ||
+		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
 		strings.Contains(lowerCode, "downloadfailed") ||
 		lowerCode == "internalserviceerror" ||
 		lowerCode == "content_moderation_rejected" ||
@@ -1098,6 +1185,8 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 	}
 	if msg == CrowdedTaskPublicMessage || strings.Contains(msg, "当前余额较低") || strings.Contains(msg, "请充值") ||
 		strings.Contains(lowerCode, "requestlimitexceeded") ||
+		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
+		(!isReferenceAssetDownloadError(lowerMsg) && isArkAssetQuotaOrRateLimitReason(lowerMsg)) ||
 		strings.Contains(lowerMsg, "reached the maximum concurrency") ||
 		strings.Contains(lowerMsg, "reached the account concurrency limit") ||
 		strings.Contains(lowerMsg, "account_queue_full") ||

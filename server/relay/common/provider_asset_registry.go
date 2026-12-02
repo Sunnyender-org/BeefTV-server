@@ -284,6 +284,24 @@ func (r *ProviderAssetRegistry) Delete(scopeKey, identityKey string) {
 	}
 }
 
+func (r *ProviderAssetRegistry) ContainsAssetID(scopeKey, assetID string) bool {
+	if scopeKey == "" || assetID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	scope, ok := r.scopes[scopeKey]
+	if !ok {
+		return false
+	}
+	for elem := scope.lru.Front(); elem != nil; elem = elem.Next() {
+		if entry := elem.Value.(*ProviderAssetEntry); entry.AssetID == assetID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *ProviderAssetRegistry) EvictOldest(scopeKey string) (ProviderAssetEntry, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

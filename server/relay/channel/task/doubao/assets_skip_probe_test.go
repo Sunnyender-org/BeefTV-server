@@ -38,6 +38,8 @@ func TestArkAssetsColdAccountQuotaFallbackFinalizesSkipProbe(t *testing.T) {
 			case "ListAssetGroups":
 				listCalls.Add(1)
 				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-quota-1","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[]}}`)
 			case "CreateAssetGroup":
 				createGroupCalls.Add(1)
 				_, _ = io.WriteString(w, `{"Result":{"Id":"group-quota-1"}}`)
@@ -116,6 +118,8 @@ func TestArkAssetsColdAccountQuotaFallbackFinalizesSkipProbe(t *testing.T) {
 			case "ListAssetGroups":
 				listCalls.Add(1)
 				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-quota-2","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[]}}`)
 			case "DeleteAsset":
 				deleteCalls.Add(1)
 				require.Equal(t, "asset-lru-old-2", body["Id"])

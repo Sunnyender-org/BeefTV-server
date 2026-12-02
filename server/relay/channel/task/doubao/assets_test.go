@@ -571,6 +571,29 @@ func TestArkAssetErrorClassifiers(t *testing.T) {
 			wantQuota: true,
 		},
 		{
+			name: "prod_quota_shared_pool_exceeded_is_quota_not_transient",
+			err: &arkControlError{
+				Code:    "QuotaSharedPoolExceeded",
+				Message: "Asset quota exceeded: the shared pool for projects without explicit allocation is full.",
+			},
+			wantQuota: true,
+		},
+		{
+			name: "prod_quota_write_qpm_exceeded_is_transient_not_quota",
+			err: &arkControlError{
+				Code:    "QuotaWriteQPMExceeded",
+				Message: "Create asset rate limit exceeded, please retry later.",
+			},
+			wantTransient: true,
+		},
+		{
+			name: "download_failed_with_qpm_in_url_is_not_rate_limit_or_quota",
+			err: &arkControlError{
+				Code:    "InvalidParameter.DownloadFailed",
+				Message: "status 404 Not Found for https://example.com/qpm-rate-limit-chart.png",
+			},
+		},
+		{
 			name: "moderation_skip_unsupported",
 			err: &arkControlError{
 				Code:    "InvalidParameter.Moderation",
@@ -1260,5 +1283,336 @@ func TestArkAssetsWarmR2CacheAndPerSlotAndRPCTimeoutRecovery(t *testing.T) {
 		require.ErrorAs(t, err, &preSend)
 		require.False(t, videoSubmitted.Load())
 		require.Less(t, elapsed, 250*time.Millisecond, "5 slow refs must respect unified prep deadline rather than stacking per-slot timeouts")
+	})
+}
+
+func TestArkAssetsRemoteOrphanReclaimAndWriteQPMHandling(t *testing.T) {
+	t.Run("concurrent QuotaSharedPoolExceeded reclaims oldest remote beefapi orphans via singleflight and skips foreign/processing assets", func(t *testing.T) {
+		oldBatch := arkAssetRemoteReclaimBatch
+		oldCool := arkAssetRemoteReclaimCooldown
+		arkAssetRemoteReclaimBatch = 2
+		arkAssetRemoteReclaimCooldown = time.Minute
+		t.Cleanup(func() {
+			arkAssetRemoteReclaimBatch = oldBatch
+			arkAssetRemoteReclaimCooldown = oldCool
+		})
+
+		var mu sync.Mutex
+		var listAssetsCalls int
+		var deletedIDs []string
+		var quotaHits atomic.Int32
+		var poolFreed atomic.Bool
+		bothHitQuota := make(chan struct{})
+		var closeOnce sync.Once
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/contents/generations/tasks" {
+				_, _ = io.WriteString(w, `{"id":"cgt-reclaimed-ok"}`)
+				return
+			}
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-shared-1","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				require.Equal(t, "CreateTime", body["SortBy"])
+				require.Equal(t, "Asc", body["SortOrder"])
+				filter, _ := body["Filter"].(map[string]any)
+				require.Nil(t, filter["GroupId"], "ListAssets must use plural Filter.GroupIds instead of ignored singular Filter.GroupId")
+				require.Equal(t, []any{"group-shared-1"}, filter["GroupIds"])
+				require.Equal(t, "AIGC", filter["GroupType"])
+				mu.Lock()
+				listAssetsCalls++
+				mu.Unlock()
+				// Wait briefly so both workers hit QuotaSharedPoolExceeded and join the same singleflight.
+				select {
+				case <-bothHitQuota:
+				case <-time.After(150 * time.Millisecond):
+				}
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"Result":{"TotalCount":4273,"Items":[`+
+					`{"Id":"asset-processing-skip","GroupId":"group-shared-1","Name":"beefapi-image-0001","Status":"Processing","CreateTime":"2026-11-01T01:00:00Z"},`+
+					`{"Id":"asset-other-group-skip","GroupId":"group-other","Name":"beefapi-image-0002","Status":"Active","CreateTime":"2026-11-01T01:10:00Z"},`+
+					`{"Id":"asset-foreign-name-skip","GroupId":"group-shared-1","Name":"manual-console-asset","Status":"Active","CreateTime":"2026-11-01T01:20:00Z"},`+
+					`{"Id":"asset-unnamed-skip","GroupId":"group-shared-1","Status":"Active","CreateTime":"2026-11-01T01:30:00Z"},`+
+					`{"Id":"asset-orphan-1","GroupId":"group-shared-1","Name":"beefapi-image-0003","Status":"Active","CreateTime":"2026-11-01T02:00:00Z"},`+
+					`{"Id":"asset-orphan-2","GroupId":"group-shared-1","Name":"beefapi-image-0004","Status":"Active","CreateTime":"2026-11-01T03:00:00Z"},`+
+					`{"Id":"asset-orphan-3","GroupId":"group-shared-1","Name":"beefapi-image-0005","Status":"Active","CreateTime":"2026-11-01T04:00:00Z"}`+
+					`]}}`)
+			case "DeleteAsset":
+				id := body["Id"].(string)
+				mu.Lock()
+				deletedIDs = append(deletedIDs, id)
+				if len(deletedIDs) >= 2 {
+					poolFreed.Store(true)
+				}
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"Result":{}}`)
+			case "CreateAsset":
+				if !poolFreed.Load() {
+					if quotaHits.Add(1) >= 2 {
+						closeOnce.Do(func() { close(bothHitQuota) })
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaSharedPoolExceeded","Message":"Asset quota exceeded: the shared pool for projects without explicit allocation is full."}}}`)
+					return
+				}
+				u := body["URL"].(string)
+				id := "asset-" + u[strings.LastIndex(u, "/")+1:]
+				_, _ = io.WriteString(w, `{"Result":{"Id":"`+id+`"}}`)
+			case "GetAsset":
+				_, _ = io.WriteString(w, `{"Result":{"Id":"`+body["Id"].(string)+`","Status":"Active"}}`)
+			default:
+				t.Fatalf("unexpected action %s", r.URL.Query().Get("Action"))
+			}
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		cfg, ok := adaptor.resolveArkAssetConfig(info)
+		require.True(t, ok)
+		// Pre-resolve Skip policy so both workers hit CreateAsset concurrently rather than serializing on acquireSkipProbe.
+		globalArkAssetRegistry.mu.Lock()
+		globalArkAssetRegistry.ensureAccountLocked(cfg.accountScopeKey()).skipPolicy = arkSkipSupported
+		globalArkAssetRegistry.mu.Unlock()
+
+		wire := `{"model":"dreamina-seedance-2-0-mini-260615","content":[` +
+			`{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/new1.png"}},` +
+			`{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/new2.png"}}` +
+			`]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+
+		mu.Lock()
+		gotListCalls := listAssetsCalls
+		gotDeleted := append([]string(nil), deletedIDs...)
+		mu.Unlock()
+		require.GreaterOrEqual(t, quotaHits.Load(), int32(2), "both concurrent workers must hit QuotaSharedPoolExceeded")
+		require.Equal(t, 1, gotListCalls, "concurrent workers hitting QuotaSharedPoolExceeded must deduplicate ListAssets via singleflight")
+		require.Equal(t, []string{"asset-orphan-1", "asset-orphan-2"}, gotDeleted, "must skip Processing, wrong-group, foreign-named, and unnamed assets")
+	})
+
+	t.Run("warm LRU reclaims remote orphans first without evicting hot cached assets and falls back to local LRU only when remote has none", func(t *testing.T) {
+		oldBatch := arkAssetRemoteReclaimBatch
+		arkAssetRemoteReclaimBatch = 2
+		t.Cleanup(func() { arkAssetRemoteReclaimBatch = oldBatch })
+
+		var mu sync.Mutex
+		var deletedIDs []string
+		var remoteFreed atomic.Bool
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/contents/generations/tasks" {
+				_, _ = io.WriteString(w, `{"id":"cgt-warm-reclaimed-ok"}`)
+				return
+			}
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-warm-1","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				_, _ = io.WriteString(w, `{"Result":{"TotalCount":4273,"Items":[`+
+					`{"Id":"asset-live-hot","GroupId":"group-warm-1","Name":"beefapi-image-hot1","Status":"Active","CreateTime":"2026-12-02T01:00:00Z"},`+
+					`{"Id":"asset-local-oldest","GroupId":"group-warm-1","Name":"beefapi-image-hot0","Status":"Active","CreateTime":"2026-12-02T00:50:00Z"},`+
+					`{"Id":"asset-remote-old-1","GroupId":"group-warm-1","Name":"beefapi-image-old1","Status":"Active","CreateTime":"2026-11-01T02:00:00Z"}`+
+					`]}}`)
+			case "DeleteAsset":
+				id := body["Id"].(string)
+				mu.Lock()
+				deletedIDs = append(deletedIDs, id)
+				mu.Unlock()
+				if id == "asset-remote-old-1" {
+					remoteFreed.Store(true)
+				}
+				_, _ = io.WriteString(w, `{"Result":{}}`)
+			case "CreateAsset":
+				if !remoteFreed.Load() {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaSharedPoolExceeded","Message":"Asset quota exceeded: the shared pool for projects without explicit allocation is full."}}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"Result":{"Id":"asset-created-after-remote"}}`)
+			case "GetAsset":
+				_, _ = io.WriteString(w, `{"Result":{"Id":"`+body["Id"].(string)+`","Status":"Active"}}`)
+			default:
+				t.Fatalf("unexpected action %s", r.URL.Query().Get("Action"))
+			}
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		cfg, ok := adaptor.resolveArkAssetConfig(info)
+		require.True(t, ok)
+		scopeKey := cfg.accountScopeKey()
+		globalArkAssetRegistry.putAsset(scopeKey, "Image\x00https://cos.example.com/lru-oldest.png", "asset-local-oldest", 10, arkAssetNow())
+		globalArkAssetRegistry.putAsset(scopeKey, "Image\x00https://cos.example.com/live-hot.png", "asset-live-hot", 10, arkAssetNow())
+
+		wire := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/brand-new.png"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+
+		mu.Lock()
+		gotDeleted := append([]string(nil), deletedIDs...)
+		mu.Unlock()
+		require.Equal(t, []string{"asset-remote-old-1"}, gotDeleted, "must reclaim remote orphan first without evicting hot local LRU entries")
+		_, stillCachedOldest := globalArkAssetRegistry.getAsset(scopeKey, "Image\x00https://cos.example.com/lru-oldest.png", arkAssetNow())
+		_, stillCachedHot := globalArkAssetRegistry.getAsset(scopeKey, "Image\x00https://cos.example.com/live-hot.png", arkAssetNow())
+		require.True(t, stillCachedOldest)
+		require.True(t, stillCachedHot)
+	})
+
+	t.Run("QuotaWriteQPMExceeded retries with backoff without evicting LRU or calling DeleteAsset and surfaces crowded copy on exhaustion", func(t *testing.T) {
+		var createAttempts, deleteCalls, listAssetsCalls atomic.Int32
+		var failAlways atomic.Bool
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v3/contents/generations/tasks" {
+				_, _ = io.WriteString(w, `{"id":"cgt-qpm-recovered"}`)
+				return
+			}
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-qpm","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				listAssetsCalls.Add(1)
+				_, _ = io.WriteString(w, `{"Result":{"Items":[]}}`)
+			case "DeleteAsset":
+				deleteCalls.Add(1)
+				_, _ = io.WriteString(w, `{"Result":{}}`)
+			case "CreateAsset":
+				attempt := createAttempts.Add(1)
+				if failAlways.Load() || attempt <= 2 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaWriteQPMExceeded","Message":"Create asset rate limit exceeded, please retry later."}}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"Result":{"Id":"asset-qpm-ok"}}`)
+			case "GetAsset":
+				_, _ = io.WriteString(w, `{"Result":{"Id":"`+body["Id"].(string)+`","Status":"Active"}}`)
+			}
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		cfg, ok := adaptor.resolveArkAssetConfig(info)
+		require.True(t, ok)
+		scopeKey := cfg.accountScopeKey()
+		globalArkAssetRegistry.putAsset(scopeKey, "Image\x00https://cos.example.com/keep-me.png", "asset-keep-me", 10, arkAssetNow())
+
+		// 1. Transient QPM succeeds on 3rd attempt without touching local LRU or remote cleanup.
+		wire1 := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/qpm1.png"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire1))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, int32(3), createAttempts.Load())
+		require.Equal(t, int32(0), deleteCalls.Load(), "QuotaWriteQPMExceeded must never trigger DeleteAsset")
+		require.Equal(t, int32(0), listAssetsCalls.Load(), "QuotaWriteQPMExceeded must never trigger ListAssets")
+		cachedID, ok := globalArkAssetRegistry.getAsset(scopeKey, "Image\x00https://cos.example.com/keep-me.png", arkAssetNow())
+		require.True(t, ok)
+		require.Equal(t, "asset-keep-me", cachedID)
+
+		// 2. Persistent QPM exhaustion surfaces channel-busy copy instead of blaming @图片1.
+		failAlways.Store(true)
+		c2, info2, adaptor2 := newArkAssetTestContext(t, server.URL)
+		wire2 := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/qpm2.png"}}]}`
+		resp2, err2 := adaptor2.DoRequest(c2, info2, strings.NewReader(wire2))
+		require.Nil(t, resp2)
+		var preSend *service.VideoSubmitPreSendError
+		require.ErrorAs(t, err2, &preSend)
+		require.Equal(t, relaycommon.CrowdedTaskPublicMessage, err2.Error())
+		require.NotContains(t, err2.Error(), "@图片1")
+		require.Contains(t, c2.GetString(service.VideoProviderDiagnosticKey), "QuotaWriteQPMExceeded")
+	})
+
+	t.Run("remote reclaim stops on DeleteAsset rate limit or consecutive errors and enforces cooldown", func(t *testing.T) {
+		oldBatch := arkAssetRemoteReclaimBatch
+		oldCool := arkAssetRemoteReclaimCooldown
+		arkAssetRemoteReclaimBatch = 5
+		arkAssetRemoteReclaimCooldown = time.Minute
+		t.Cleanup(func() {
+			arkAssetRemoteReclaimBatch = oldBatch
+			arkAssetRemoteReclaimCooldown = oldCool
+		})
+
+		var listAssetsCalls, deleteCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-rl","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				listAssetsCalls.Add(1)
+				_, _ = io.WriteString(w, `{"Result":{"TotalCount":4273,"Items":[`+
+					`{"Id":"a1","GroupId":"group-rl","Name":"beefapi-image-1","Status":"Active"},`+
+					`{"Id":"a2","GroupId":"group-rl","Name":"beefapi-image-2","Status":"Active"},`+
+					`{"Id":"a3","GroupId":"group-rl","Name":"beefapi-image-3","Status":"Active"}`+
+					`]}}`)
+			case "DeleteAsset":
+				deleteCalls.Add(1)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaWriteQPMExceeded","Message":"Delete asset rate limit exceeded, please retry later."}}}`)
+			case "CreateAsset":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaSharedPoolExceeded","Message":"Asset quota exceeded: the shared pool for projects without explicit allocation is full."}}}`)
+			}
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newArkAssetTestContext(t, server.URL)
+		wire := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/rl1.png"}}]}`
+		_, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.Error(t, err)
+		require.Equal(t, relaycommon.CrowdedTaskPublicMessage, err.Error())
+		require.Equal(t, int32(1), listAssetsCalls.Load())
+		require.Equal(t, int32(1), deleteCalls.Load(), "must abort reclaim batch immediately on first DeleteAsset rate limit")
+
+		// Second request inside cooldown window must skip ListAssets/DeleteAsset completely.
+		wire2 := `{"model":"dreamina-seedance-2-0-mini-260615","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cos.example.com/rl2.png"}}]}`
+		_, err2 := adaptor.DoRequest(c, info, strings.NewReader(wire2))
+		require.Error(t, err2)
+		require.Equal(t, relaycommon.CrowdedTaskPublicMessage, err2.Error())
+		require.Equal(t, int32(1), listAssetsCalls.Load(), "cooldown must suppress repeated ListAssets calls")
+		require.Equal(t, int32(1), deleteCalls.Load())
+
+		// Non-rate-limit consecutive DeleteAsset errors also cap at defaultArkAssetRemoteReclaimMaxErrors (3).
+		var errListCalls, errDelCalls atomic.Int32
+		errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			switch r.URL.Query().Get("Action") {
+			case "ListAssetGroups":
+				_, _ = io.WriteString(w, `{"Result":{"Items":[{"Id":"group-err","Name":"beefapi-shared-aigc","GroupType":"AIGC"}]}}`)
+			case "ListAssets":
+				errListCalls.Add(1)
+				_, _ = io.WriteString(w, `{"Result":{"TotalCount":50,"Items":[`+
+					`{"Id":"e1","GroupId":"group-err","Name":"beefapi-image-1","Status":"Active"},`+
+					`{"Id":"e2","GroupId":"group-err","Name":"beefapi-image-2","Status":"Active"},`+
+					`{"Id":"e3","GroupId":"group-err","Name":"beefapi-image-3","Status":"Active"},`+
+					`{"Id":"e4","GroupId":"group-err","Name":"beefapi-image-4","Status":"Active"},`+
+					`{"Id":"e5","GroupId":"group-err","Name":"beefapi-image-5","Status":"Active"}`+
+					`]}}`)
+			case "DeleteAsset":
+				errDelCalls.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"DeleteAsset denied"}}}`)
+			case "CreateAsset":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"ResponseMetadata":{"Error":{"Code":"QuotaSharedPoolExceeded","Message":"Asset quota exceeded: the shared pool for projects without explicit allocation is full."}}}`)
+			}
+		}))
+		defer errServer.Close()
+
+		c3, info3, adaptor3 := newArkAssetTestContext(t, errServer.URL)
+		_, err3 := adaptor3.DoRequest(c3, info3, strings.NewReader(wire))
+		require.Error(t, err3)
+		require.Equal(t, int32(1), errListCalls.Load())
+		require.Equal(t, int32(defaultArkAssetRemoteReclaimMaxErrors), errDelCalls.Load(), "must abort after 3 consecutive DeleteAsset errors")
 	})
 }

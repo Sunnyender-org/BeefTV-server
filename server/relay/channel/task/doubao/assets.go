@@ -65,16 +65,18 @@ const (
 )
 
 type arkAssetAccountState struct {
-	groupID       string
-	skipPolicy    arkSkipPolicy
-	skipProbeDone chan struct{}
+	groupID              string
+	skipPolicy           arkSkipPolicy
+	skipProbeDone        chan struct{}
+	reclaimCooldownUntil time.Time
 }
 
 type arkAssetRegistry struct {
-	mu          sync.Mutex
-	accounts    map[string]*arkAssetAccountState
-	assets      *relaycommon.ProviderAssetRegistry
-	groupFlight singleflight.Group
+	mu            sync.Mutex
+	accounts      map[string]*arkAssetAccountState
+	assets        *relaycommon.ProviderAssetRegistry
+	groupFlight   singleflight.Group
+	reclaimFlight singleflight.Group
 }
 
 var globalArkAssetRegistry = &arkAssetRegistry{
@@ -607,7 +609,11 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 		var lastErr error
 		for attempt := 0; attempt <= defaultArkAssetCreateRetries; attempt++ {
 			if attempt > 0 {
-				timer := time.NewTimer(arkAssetRetryInterval)
+				wait := arkAssetRetryInterval
+				if isArkRateLimitError(lastErr) {
+					wait = arkAssetRetryInterval * time.Duration(1<<uint(attempt))
+				}
+				timer := time.NewTimer(wait)
 				select {
 				case <-ctx.Done():
 					timer.Stop()
@@ -644,6 +650,27 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 		return "", lastErr
 	}
 
+	recoverQuota := func(includeSkip bool, createErr error) (string, error) {
+		if createErr == nil || !isArkQuotaExceededError(createErr) {
+			return "", createErr
+		}
+		// Reclaim oldest orphaned remote BeefAPI assets first so hot in-memory
+		// LRU entries stay cached and restarted processes drain legacy orphans
+		// instead of thrashing local eviction on every cache miss.
+		if reclaimed := reclaimRemoteArkAssets(ctx, cfg, groupID); reclaimed > 0 {
+			id, err := tryCreate(includeSkip)
+			if err == nil || !isArkQuotaExceededError(err) {
+				return id, err
+			}
+			createErr = err
+		}
+		if evictedID := globalArkAssetRegistry.evictOldest(scopeKey); evictedID != "" {
+			deleteArkAssetBestEffort(cfg, evictedID)
+			return tryCreate(includeSkip)
+		}
+		return "", createErr
+	}
+
 	useSkip, finishSkipProbe, err := globalArkAssetRegistry.acquireSkipProbe(ctx, scopeKey)
 	if err != nil {
 		return "", currentURL, bridged, err
@@ -653,10 +680,7 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 	}
 	id, err := tryCreate(useSkip)
 	if err != nil && isArkQuotaExceededError(err) {
-		if evictedID := globalArkAssetRegistry.evictOldest(scopeKey); evictedID != "" {
-			deleteArkAssetBestEffort(cfg, evictedID)
-			id, err = tryCreate(useSkip)
-		}
+		id, err = recoverQuota(useSkip, err)
 	}
 	if err == nil {
 		if finishSkipProbe != nil {
@@ -672,10 +696,7 @@ func createArkAssetWithFallback(ctx context.Context, cfg arkAssetClientConfig, g
 		}
 		id, err = tryCreate(false)
 		if err != nil && isArkQuotaExceededError(err) {
-			if evictedID := globalArkAssetRegistry.evictOldest(scopeKey); evictedID != "" {
-				deleteArkAssetBestEffort(cfg, evictedID)
-				id, err = tryCreate(false)
-			}
+			id, err = recoverQuota(false, err)
 		}
 	}
 	return id, currentURL, bridged, err

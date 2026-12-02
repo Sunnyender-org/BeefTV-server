@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -433,4 +434,74 @@ func TestNormalizeTaskPublicErrorAlignsVODAuditBlocksAndProviderFallbacks(t *tes
 	// Negative draft_task_id wording must not be inverted into "only supports 480p".
 	negDraft, _ := NormalizeTaskPublicError(`AdditionalParameters.draft_task_id does not support ExtraParameters.Resolution "480P"`, "InvalidParameter")
 	require.NotContains(t, negDraft, "仅支持 480p")
+}
+
+func TestFormatReferenceAssetPrepErrorMasksUpstreamQuotaAndRateLimit(t *testing.T) {
+	zhInfo := &RelayInfo{WalletMarket: "enterprise"}
+	enInfo := &RelayInfo{WalletMarket: "global"}
+
+	for _, tc := range []struct {
+		name   string
+		rawErr string
+		wantZH string
+		wantEN string
+	}{
+		{
+			name:   "byteplus_write_qpm_exceeded",
+			rawErr: "QuotaWriteQPMExceeded: Create asset rate limit exceeded, please retry later.",
+			wantZH: CrowdedTaskPublicMessage,
+			wantEN: "The video generation channel is currently busy; no video generation was submitted, please retry later",
+		},
+		{
+			name:   "byteplus_shared_pool_exceeded",
+			rawErr: "QuotaSharedPoolExceeded: Asset quota exceeded: the shared pool for projects without explicit allocation is full.",
+			wantZH: CrowdedTaskPublicMessage,
+			wantEN: "The video generation channel is currently busy; no video generation was submitted, please retry later",
+		},
+		{
+			name:   "ark_asset_api_502",
+			rawErr: "ark asset API status 502",
+			wantZH: InternalTaskPublicMessage,
+			wantEN: "Upstream generation service encountered an internal error; no video generation was submitted, please retry later",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepErr := &ReferenceAssetPrepError{Kind: "image", Ordinal: 1, Err: errors.New(tc.rawErr)}
+			gotZH := FormatReferenceAssetPrepError(nil, zhInfo, prepErr)
+			require.Equal(t, tc.wantZH, gotZH)
+			require.NotContains(t, gotZH, "@图片1")
+			require.NotContains(t, gotZH, "Quota")
+
+			gotEN := FormatReferenceAssetPrepError(nil, enInfo, prepErr)
+			require.Equal(t, tc.wantEN, gotEN)
+			require.NotContains(t, gotEN, "@image1")
+			require.NotContains(t, gotEN, "Quota")
+		})
+	}
+
+	// Historical or raw task fail_reason carrying Ark asset quota/QPM errors also normalizes idempotently.
+	for _, raw := range []string{
+		"第 1 张参考图（@图片1）未通过上游素材校验（QuotaWriteQPMExceeded: Create asset rate limit exceeded, please retry later），本次未扣费，请检查或更换该素材后重试",
+		"第 1 张参考图（@图片1）未通过上游素材校验（QuotaSharedPoolExceeded: Asset quota exceeded: the shared pool for projects without explicit allocation is full），本次未扣费，请检查或更换该素材后重试",
+	} {
+		require.True(t, ShouldNormalizeTaskPublicError("", raw))
+		msg, code := NormalizeTaskPublicError(raw, "")
+		require.Equal(t, CrowdedTaskPublicMessage, msg)
+		require.Equal(t, "upstream_crowded", code)
+		againMsg, againCode := NormalizeTaskPublicError(msg, "")
+		require.Equal(t, CrowdedTaskPublicMessage, againMsg)
+		require.Equal(t, "upstream_crowded", againCode)
+	}
+
+	// User-supplied URL returning 429/503 during upstream download must stay attributed to the slot, never masked as crowded/internal.
+	for _, downloadRaw := range []string{
+		"InvalidParameter.DownloadFailed: [Failed to download media from the provided URL.] status 429 Too Many Requests",
+		"InvalidParameter.DownloadFailed: [Failed to download media from the provided URL.] status 503 ServiceUnavailable",
+	} {
+		prepErr := &ReferenceAssetPrepError{Kind: "image", Ordinal: 2, Err: errors.New(downloadRaw)}
+		gotZH := FormatReferenceAssetPrepError(nil, zhInfo, prepErr)
+		require.Equal(t, "第 2 张参考图（@图片2）无法被上游读取或链接已失效，本次未扣费，请重新上传该素材后重试", gotZH)
+		gotEN := FormatReferenceAssetPrepError(nil, enInfo, prepErr)
+		require.Equal(t, "Reference image #2 (@image2) could not be fetched by upstream; no video generation was submitted, please re-upload and retry", gotEN)
+	}
 }
