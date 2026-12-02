@@ -10,7 +10,19 @@ import {
   readCachedUser,
 } from '../../../helpers/user-session';
 import { createGetRequestCache } from '../../../helpers/get-request-cache';
+import {
+  EMAIL_BIND_CONFIRM_URL,
+  EMAIL_BIND_RESEND_URL,
+  EMAIL_BIND_START_URL,
+} from '../../../helpers/email-bind-flow';
+import { rateLimitMessage } from '../../../helpers/rate-limit-toast';
 export { setUserData } from '../../../helpers/data';
+
+const EMAIL_BIND_PATHS = new Set([
+  EMAIL_BIND_START_URL,
+  EMAIL_BIND_RESEND_URL,
+  EMAIL_BIND_CONFIRM_URL,
+]);
 export const getQuotaPerUnit = () =>
   Number(sessionStorage.getItem('enterprise-quota-unit') || 500000);
 export const renderQuota = (value, decimals = 2) =>
@@ -54,6 +66,28 @@ async function request(method, path, body) {
     return {
       data: { success: true, data: workspace.models.map((m) => m.model_name) },
     };
+  }
+  if (EMAIL_BIND_PATHS.has(url.pathname)) {
+    const response = await enterpriseFetch(url.pathname + url.search, {
+      method,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const retryAfter = response.headers?.get?.('Retry-After');
+    const payload = await parseJsonResponse(response, {
+      fallbackMessage: '绑定请求失败，请稍后重试。',
+    });
+    if (!response.ok) {
+      const message =
+        payload.message ||
+        (response.status === 429
+          ? rateLimitMessage(retryAfter, false)
+          : '请求暂时无法完成，请稍后重试。');
+      const error = new Error(message);
+      error.status = response.status;
+      if (retryAfter) error.retryAfter = retryAfter;
+      throw error;
+    }
+    return { data: payload };
   }
 
   const data = await enterpriseRequest(url.pathname + url.search, {

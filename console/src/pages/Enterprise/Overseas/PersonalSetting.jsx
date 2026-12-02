@@ -33,6 +33,7 @@ import { UserContext } from '../../../context/User';
 import { Modal } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import {
+  EMPTY_EMAIL_BIND_FLOW,
   applyEmailBindConfirmResponse,
   applyEmailBindSendResponse,
   buildEmailBindConfirmRequest,
@@ -86,12 +87,7 @@ const PersonalSetting = () => {
   const [showEmailBindModal, setShowEmailBindModal] = useState(false);
   // Handle of the server-side email-bind flow: the address is resolved from it
   // at confirm time, so the code and the address cannot drift apart client-side.
-  const [emailBindFlow, setEmailBindFlow] = useState({
-    token: '',
-    email: '',
-    oldRequired: false,
-    currentEmail: '',
-  });
+  const [emailBindFlow, setEmailBindFlow] = useState(EMPTY_EMAIL_BIND_FLOW);
   const [showAccountDeleteModal, setShowAccountDeleteModal] = useState(false);
   const [turnstileEnabled, setTurnstileEnabled] = useState(false);
   const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
@@ -165,9 +161,9 @@ const PersonalSetting = () => {
     let countdownInterval = null;
     if (disableButton && countdown > 0) {
       countdownInterval = setInterval(() => {
-        setCountdown(countdown - 1);
+        setCountdown((prev) => prev - 1);
       }, 1000);
-    } else if (countdown === 0) {
+    } else if (countdown <= 0) {
       setDisableButton(false);
       setCountdown(30);
     }
@@ -316,8 +312,8 @@ const PersonalSetting = () => {
     }
   };
 
-  const getUserData = async () => {
-    let res = await API.get(`/api/user/self`);
+  const getUserData = async (options) => {
+    let res = await API.get(`/api/user/self`, options);
     const { success, message, data } = res.data;
     if (success) {
       userDispatch({ type: 'login', payload: data });
@@ -403,7 +399,7 @@ const PersonalSetting = () => {
   };
 
   const sendVerificationCode = async () => {
-    if (inputs.email === '') {
+    if (inputs.email.trim() === '') {
       showError(t('请输入邮箱！'));
       return;
     }
@@ -418,63 +414,107 @@ const PersonalSetting = () => {
       });
       const res = await API.post(request.url, request.body);
       const applied = applyEmailBindSendResponse(res.data, emailBindFlow);
+      const retryAfterSeconds = Math.ceil(Number(applied.retryAfter) || 0);
       if (applied.success) {
+        if (retryAfterSeconds > 0) {
+          setCountdown(retryAfterSeconds);
+        }
         setDisableButton(true);
         setEmailBindFlow(applied.flow);
-        showSuccess(t('验证码发送成功，请检查邮箱！'));
+        showSuccess(
+          applied.flow.oldRequired
+            ? t('验证码已发送至新邮箱和当前邮箱，请分别查收！')
+            : t('验证码发送成功，请检查邮箱！'),
+        );
       } else {
+        if (retryAfterSeconds > 0) {
+          setCountdown(retryAfterSeconds);
+          setDisableButton(true);
+        }
         setEmailBindFlow(applied.flow);
-        showError(applied.message);
+        showError(applied.message || t('发送验证码失败，请重试'));
       }
-    } catch (_err) {
-      showError(t('发送验证码失败，请重试'));
+    } catch (err) {
+      showError(
+        err?.status && err?.message
+          ? err.message
+          : t('发送验证码失败，请重试'),
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const bindEmail = async () => {
-    if (inputs.email_verification_code === '') {
+    if (inputs.email.trim() === '') {
+      showError(t('请输入邮箱！'));
+      return;
+    }
+    if (inputs.email_verification_code.trim() === '') {
       showError(t('请输入邮箱验证码！'));
       return;
     }
-    setLoading(true);
     if (
       emailBindFlow.oldRequired &&
-      inputs.email_verification_code_old === ''
+      inputs.email_verification_code_old.trim() === ''
     ) {
       showError(t('更换邮箱需要验证当前邮箱，请输入当前邮箱收到的验证码！'));
       return;
     }
-    const request = buildEmailBindConfirmRequest({
-      flow: emailBindFlow,
-      email: inputs.email,
-      code: inputs.email_verification_code,
-      oldCode: inputs.email_verification_code_old,
-    });
-    const res = await API.post(request.url, request.body);
-    const applied = applyEmailBindConfirmResponse(res.data);
-    // A wrong code keeps the flow so the user can retry inside its attempt
-    // budget; an expired/locked/spent proof drops it so the next send starts over.
-    // A demanded replacement code keeps the flow AND reveals the second input,
-    // because the new-address code was deliberately left unconsumed.
-    if (applied.flow !== undefined) {
-      setEmailBindFlow(applied.flow);
-    } else if (applied.oldRequired) {
-      setEmailBindFlow((previous) => ({
-        ...previous,
-        oldRequired: true,
-        currentEmail: applied.currentEmail,
-      }));
+    setLoading(true);
+    try {
+      const request = buildEmailBindConfirmRequest({
+        flow: emailBindFlow,
+        email: inputs.email,
+        code: inputs.email_verification_code,
+        oldCode: inputs.email_verification_code_old,
+      });
+      const res = await API.post(request.url, request.body);
+      const applied = applyEmailBindConfirmResponse(res.data);
+      // A wrong code keeps the flow so the user can retry inside its attempt
+      // budget; an expired/locked/spent proof drops it so the next send starts over.
+      // A demanded replacement code keeps the flow AND reveals the second input,
+      // because the new-address code was deliberately left unconsumed.
+      if (applied.flow !== undefined) {
+        setEmailBindFlow(applied.flow);
+      } else if (applied.oldRequired) {
+        setEmailBindFlow((previous) => ({
+          ...previous,
+          oldRequired: true,
+          currentEmail: applied.currentEmail,
+        }));
+      }
+      if (applied.success) {
+        const boundEmail = emailBindFlow.email || inputs.email.trim();
+        showSuccess(t('邮箱账户绑定成功！'));
+        setShowEmailBindModal(false);
+        setDisableButton(false);
+        setCountdown(30);
+        setInputs((prev) => ({
+          ...prev,
+          email: '',
+          email_verification_code: '',
+          email_verification_code_old: '',
+        }));
+        try {
+          await getUserData({ forceRefresh: true });
+        } catch {
+          if (boundEmail && userState?.user) {
+            const nextUser = { ...userState.user, email: boundEmail };
+            userDispatch({ type: 'login', payload: nextUser });
+            setUserData(nextUser);
+          }
+        }
+      } else {
+        showError(applied.message || t('绑定失败，请重试'));
+      }
+    } catch (err) {
+      showError(
+        err?.status && err?.message ? err.message : t('绑定失败，请重试'),
+      );
+    } finally {
+      setLoading(false);
     }
-    if (applied.success) {
-      showSuccess(t('邮箱账户绑定成功！'));
-      setShowEmailBindModal(false);
-      await getUserData();
-    } else {
-      showError(applied.message);
-    }
-    setLoading(false);
   };
 
   const copyText = async (text) => {

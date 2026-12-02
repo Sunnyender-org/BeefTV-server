@@ -45,6 +45,7 @@ const EmailBindModal = ({
       visible={showEmailBindModal}
       onCancel={() => setShowEmailBindModal(false)}
       onOk={bindEmail}
+      confirmLoading={loading}
       size={'small'}
       centered={true}
       maskClosable={false}
@@ -54,6 +55,7 @@ const EmailBindModal = ({
         <div className='flex gap-3'>
           <Input
             placeholder={t('输入邮箱地址')}
+            value={inputs.email}
             onChange={(value) => handleInputChange('email', value)}
             name='email'
             type='email'
@@ -76,7 +78,9 @@ const EmailBindModal = ({
         </div>
 
         <Input
-          placeholder={t('验证码')}
+          placeholder={
+            emailBindFlow?.oldRequired ? t('新邮箱验证码') : t('验证码')
+          }
           name='email_verification_code'
           value={inputs.email_verification_code}
           onChange={(value) =>
