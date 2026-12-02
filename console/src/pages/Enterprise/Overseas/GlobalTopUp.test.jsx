@@ -303,4 +303,495 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       await env.cleanup();
     }
   });
+
+  it('supports allowlisted wechat_native 1 CNY flow with inline QR (no popup), manual reconcile, order label, and close on settlement', async () => {
+    const amountRequests = [];
+    const nativeRequests = [];
+    const reconcileRequests = [];
+    let orderSettled = false;
+    let openCalls = 0;
+
+    const fakeFetch = async (input, init) => {
+      const url = new URL(String(input), 'https://beeftv.app');
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              { type: 'alipay', name: '支付宝' },
+              {
+                type: 'wechat_native',
+                name: '微信支付（自建）',
+                color: 'rgba(var(--semi-green-5), 1)',
+                min_topup: '1',
+              },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        const items = nativeRequests.length
+          ? [
+              {
+                id: 501,
+                money: 1,
+                payment_currency: 'CNY',
+                payment_method: 'wechat_native',
+                trade_no: 'WXT1234567890ABCDEFtpf1q0',
+                status: orderSettled ? 'success' : 'pending',
+                create_time: 1_764_640_100,
+              },
+            ]
+          : [];
+        return Response.json({ success: true, data: { items } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({
+          success: true,
+          data: { id: 7, quota: orderSettled ? 1 * 500000 : 0 },
+        });
+      }
+      if (url.pathname === '/api/user/amount') {
+        amountRequests.push(body);
+        return Response.json({
+          message: 'success',
+          data: Number(body.amount).toFixed(2),
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/native') {
+        nativeRequests.push(body);
+        return Response.json({
+          success: true,
+          data: {
+            trade_no: 'WXT1234567890ABCDEFtpf1q0',
+            code_url: 'weixin://wxpay/bizpayurl?pr=unitTestCode123',
+            amount_cny: '1.00',
+            expires_at: '2026-12-02T15:00:00+08:00',
+            payment_method: 'wechat_native',
+          },
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/reconcile') {
+        reconcileRequests.push(body);
+        orderSettled = true;
+        return Response.json({
+          success: true,
+          data: {
+            status: 'success',
+            credited: true,
+            trade_state: 'SUCCESS',
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    env.dom.window.open = () => {
+      openCalls++;
+      return { close() {}, location: { href: '' } };
+    };
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      // Select wechat_native payment method
+      const wechatBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button[role="radio"]'),
+      ).find((btn) => btn.textContent?.includes('微信支付（自建）'));
+      expect(wechatBtn).toBeTruthy();
+      expect(
+        wechatBtn.querySelector('.workspace-payment-icon--wechat'),
+      ).toBeTruthy();
+
+      await act(async () => {
+        wechatBtn.click();
+      });
+
+      // Enter 1 CNY (allowed by wechat_native min_topup="1")
+      const amountInput = env.dom.window.document.querySelector(
+        'input[aria-label="充值金额（元）"]',
+      );
+      expect(amountInput).toBeTruthy();
+      expect(amountInput.getAttribute('placeholder')).toContain('最低 1 元');
+
+      const propsKey = Object.keys(amountInput).find((k) =>
+        k.startsWith('__reactProps$'),
+      );
+      expect(propsKey).toBeTruthy();
+      await act(async () => {
+        amountInput.value = '1';
+        amountInput[propsKey].onChange({ target: amountInput });
+      });
+      await flushTimersAndMicrotasks(320);
+
+      expect(
+        amountRequests.some(
+          (req) => req?.amount === 1 && req?.payment_method === 'wechat_native',
+        ),
+      ).toBe(true);
+
+      // Click 前往付款
+      const payBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button'),
+      ).find((btn) => btn.textContent?.trim() === '前往付款');
+      expect(payBtn).toBeTruthy();
+      expect(payBtn.disabled).toBe(false);
+
+      await act(async () => {
+        payBtn.click();
+      });
+      await flushTimersAndMicrotasks(60);
+
+      expect(openCalls).toBe(0);
+      expect(nativeRequests).toEqual([{ amount: 1 }]);
+
+      const qrSection = env.dom.window.document.querySelector(
+        '.enterprise-wechat-qr',
+      );
+      expect(qrSection).toBeTruthy();
+      expect(qrSection.querySelector('.enterprise-wechat-qr-code svg')).toBeTruthy();
+      expect(qrSection.textContent).toContain('¥1.00');
+      expect(qrSection.textContent).toContain('WXT1234567890ABCDEFtpf1q0');
+      expect(qrSection.textContent).toContain('有效期至');
+      expect(qrSection.textContent).toContain('我已付款，立即查单');
+      expect(qrSection.textContent).toContain('关闭二维码');
+
+      // Do NOT burn the 20s EpayReconcileRateLimit slot 1s after QR generation:
+      // wait > 1.1s and verify zero automatic /reconcile requests were fired yet.
+      await flushTimersAndMicrotasks(1150);
+      expect(reconcileRequests).toHaveLength(0);
+
+      // Click 我已付款，立即查单 -> settles, closes QR, refreshes balance & orders
+      const checkBtn = Array.from(qrSection.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.includes('我已付款，立即查单'),
+      );
+      expect(checkBtn).toBeTruthy();
+      await act(async () => {
+        checkBtn.click();
+      });
+      await flushTimersAndMicrotasks(60);
+
+      expect(reconcileRequests).toEqual([
+        { trade_no: 'WXT1234567890ABCDEFtpf1q0' },
+      ]);
+      expect(
+        env.dom.window.document.querySelector('.enterprise-wechat-qr'),
+      ).toBeNull();
+      const bodyText = env.dom.window.document.body.textContent;
+      expect(bodyText).toContain('充值已到账');
+      expect(bodyText).toContain('微信支付（自建）');
+      expect(bodyText).toContain('已到账');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('closes wechat_native QR card with error when reconcile reports expired order and supports manual close', async () => {
+    let reconcileMode = 'expired';
+    const fakeFetch = async (input) => {
+      const url = new URL(String(input), 'https://beeftv.app');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              {
+                type: 'wechat_native',
+                name: '微信支付（自建）',
+                min_topup: '1',
+              },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({ success: true, data: { items: [] } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({ success: true, data: { id: 7, quota: 0 } });
+      }
+      if (url.pathname === '/api/user/amount') {
+        return Response.json({ message: 'success', data: '50.00' });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/native') {
+        return Response.json({
+          success: true,
+          data: {
+            trade_no: 'WXT9876543210ABCDEFtpf1q0',
+            code_url: 'weixin://wxpay/bizpayurl?pr=expireTest123',
+            amount_cny: '50.00',
+            expires_at: '2026-12-02T15:00:00+08:00',
+            payment_method: 'wechat_native',
+          },
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/reconcile') {
+        return Response.json({
+          success: true,
+          data: {
+            status: reconcileMode,
+            credited: false,
+            trade_state: 'CLOSED',
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const payBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button'),
+      ).find((btn) => btn.textContent?.trim() === '前往付款');
+      await act(async () => {
+        payBtn.click();
+      });
+      await flushTimersAndMicrotasks(50);
+
+      let qrSection = env.dom.window.document.querySelector('.enterprise-wechat-qr');
+      expect(qrSection).toBeTruthy();
+
+      // Clicking 关闭二维码 hides the QR card cleanly.
+      const closeBtn = Array.from(qrSection.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === '关闭二维码',
+      );
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+
+      // Re-open QR and trigger reconcile returning expired -> auto-closes with error
+      await act(async () => {
+        payBtn.click();
+      });
+      await flushTimersAndMicrotasks(50);
+      qrSection = env.dom.window.document.querySelector('.enterprise-wechat-qr');
+      expect(qrSection).toBeTruthy();
+      const checkBtn = Array.from(qrSection.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.includes('我已付款，立即查单'),
+      );
+      await act(async () => {
+        checkBtn.click();
+      });
+      await flushTimersAndMicrotasks(50);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+      expect(env.dom.window.document.body.textContent).toContain('已过期或已关闭');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('rejects non-weixin code_url without rendering QR card or opening popup', async () => {
+    let openCalls = 0;
+    const fakeFetch = async (input) => {
+      const url = new URL(String(input), 'https://beeftv.app');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              { type: 'wechat_native', name: '微信支付（自建）', min_topup: '1' },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({ success: true, data: { items: [] } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({ success: true, data: { id: 7, quota: 0 } });
+      }
+      if (url.pathname === '/api/user/amount') {
+        return Response.json({ message: 'success', data: '50.00' });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/native') {
+        return Response.json({
+          success: true,
+          data: {
+            trade_no: 'WXT0000000000BADURLtpf1q0',
+            code_url: 'https://evil.example/phish',
+            amount_cny: '50.00',
+            payment_method: 'wechat_native',
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    env.dom.window.open = () => {
+      openCalls++;
+      return { close() {}, location: { href: '' } };
+    };
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const payBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button'),
+      ).find((btn) => btn.textContent?.trim() === '前往付款');
+      await act(async () => {
+        payBtn.click();
+      });
+      await flushTimersAndMicrotasks(50);
+
+      expect(openCalls).toBe(0);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+      expect(env.dom.window.document.body.textContent).toContain('微信支付二维码获取失败');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('clears stale QR on method switch and failed retry, strictly validates amount_cny, and keeps Epay min_topup unchanged', async () => {
+    let nativeCall = 0;
+    const fakeFetch = async (input) => {
+      const url = new URL(String(input), 'https://beeftv.app');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              // Even if an Epay method carries a method-level min_topup, only
+              // wechat_native uses method-level min_topup.
+              { type: 'alipay', name: '支付宝', min_topup: '1' },
+              { type: 'wechat_native', name: '微信支付（自建）', min_topup: '1' },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({ success: true, data: { items: [] } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({ success: true, data: { id: 7, quota: 0 } });
+      }
+      if (url.pathname === '/api/user/amount') {
+        return Response.json({ message: 'success', data: '50.00' });
+      }
+      if (url.pathname === '/api/payments/enterprise/wechat/native') {
+        nativeCall++;
+        if (nativeCall === 1 || nativeCall === 2) {
+          return Response.json({
+            success: true,
+            data: {
+              trade_no: `WXTSTALE00000000000${nativeCall}tpf1q0`,
+              code_url: `weixin://wxpay/bizpayurl?pr=ok${nativeCall}`,
+              amount_cny: '50.00',
+              expires_at: '2026-12-02T15:00:00+08:00',
+              payment_method: 'wechat_native',
+            },
+          });
+        }
+        if (nativeCall === 3) {
+          // Mismatched / invalid amount_cny must fail without falling back to local amount
+          return Response.json({
+            success: true,
+            data: {
+              trade_no: 'WXTMISMATCH00000000tpf1q0',
+              code_url: 'weixin://wxpay/bizpayurl?pr=mismatch',
+              amount_cny: '49.99',
+              payment_method: 'wechat_native',
+            },
+          });
+        }
+        return Response.json(
+          { success: false, message: '创建微信支付二维码失败，请稍后重试' },
+          { status: 502 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      // Default method is alipay: must keep global min_topup=20 (not 1).
+      const amountInput = env.dom.window.document.querySelector(
+        'input[aria-label="充值金额（元）"]',
+      );
+      expect(amountInput.getAttribute('placeholder')).toContain('最低 20 元');
+
+      // Switch to wechat_native and open QR #1
+      const radios = Array.from(
+        env.dom.window.document.querySelectorAll('button[role="radio"]'),
+      );
+      const alipayBtn = radios.find((b) => b.textContent?.includes('支付宝'));
+      const wechatBtn = radios.find((b) =>
+        b.textContent?.includes('微信支付（自建）'),
+      );
+      await act(async () => {
+        wechatBtn.click();
+      });
+      await flushTimersAndMicrotasks(320);
+      expect(amountInput.getAttribute('placeholder')).toContain('最低 1 元');
+
+      const payBtn = () =>
+        Array.from(env.dom.window.document.querySelectorAll('button')).find(
+          (b) => b.textContent?.trim() === '前往付款',
+        );
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(50);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeTruthy();
+
+      // Switching away to alipay immediately clears the QR card.
+      await act(async () => {
+        alipayBtn.click();
+      });
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+
+      // Switch back to wechat_native, open QR #2, then click 前往付款 again when server returns mismatched amount_cny -> old QR #2 cleared and error shown!
+      await act(async () => {
+        wechatBtn.click();
+      });
+      await flushTimersAndMicrotasks(320);
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(50);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')?.textContent).toContain('WXTSTALE000000000002tpf1q0');
+
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(50);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+      expect(env.dom.window.document.body.textContent).toContain('微信支付二维码获取失败');
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

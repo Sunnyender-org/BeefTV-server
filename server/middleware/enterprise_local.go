@@ -41,7 +41,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/v1/beeftv/topup/info" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
-				(c.Request.Method == http.MethodPost && (path == "/api/user/pay" || path == "/api/user/amount" || path == "/api/user/topup/reconcile" || path == "/api/user/topup/resume" || path == "/api/user/epay/notify" || path == "/api/payments/enterprise/checkout" || path == "/api/payments/enterprise/reconcile" || path == "/api/payments/anyway/webhook" || path == "/v1/beeftv/topup/checkout" || path == "/v1/beeftv/topup/reconcile"))
+				(c.Request.Method == http.MethodPost && (path == "/api/user/pay" || path == "/api/user/amount" || path == "/api/user/topup/reconcile" || path == "/api/user/topup/resume" || path == "/api/user/epay/notify" || path == "/api/payments/enterprise/checkout" || path == "/api/payments/enterprise/reconcile" || path == "/api/payments/enterprise/wechat/native" || path == "/api/payments/enterprise/wechat/reconcile" || path == "/api/payments/wechat/notify" || path == "/api/payments/anyway/webhook" || path == "/v1/beeftv/topup/checkout" || path == "/v1/beeftv/topup/reconcile"))
 		}
 		if service.EnterpriseRelayEnabled() && enterpriseHTTPRelayRoute(c.Request.Method, path) && !strings.EqualFold(c.GetHeader("Upgrade"), "websocket") {
 			allowed = true

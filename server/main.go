@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -444,6 +445,9 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	if _, wechatErr := operation_setting.InitWeChatPayNativeFromEnv(); wechatErr != nil {
+		common.SysError("[WARNING] WeChat Pay Native config error: " + wechatErr.Error())
+	}
 
 	if err = service.InitObjectStorage(); err != nil {
 		return err

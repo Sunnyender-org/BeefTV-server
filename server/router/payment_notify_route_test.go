@@ -25,9 +25,15 @@ func TestEpayNotifyRoutesSupportGetAndPost(t *testing.T) {
 		"POST /api/subscription/epay/notify",
 		"GET /api/subscription/epay/return",
 		"POST /api/subscription/epay/return",
+		"POST /api/payments/wechat/notify",
+		"POST /api/payments/enterprise/wechat/native",
+		"POST /api/payments/enterprise/wechat/reconcile",
 	} {
 		if !routes[route] {
 			t.Fatalf("expected route to remain registered: %s", route)
 		}
+	}
+	if routes["GET /api/payments/wechat/notify"] {
+		t.Fatalf("GET /api/payments/wechat/notify must not be registered")
 	}
 }

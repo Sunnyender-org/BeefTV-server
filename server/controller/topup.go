@@ -161,7 +161,26 @@ func GetTopUpInfo(c *gin.Context) {
 	if middleware.GetSiteContext(c).Market == service.SiteMarketEnterprise {
 		// Reuse domestic Epay methods, not unrelated USD processors or domestic promotions.
 		// WeChat on this site is ZPAY when that checkout is open for the account.
-		data["pay_methods"] = withZpayMethods(c, operation_setting.GetEpayTopupPayMethods(userId), false)
+		enterprisePayMethods := withZpayMethods(c, operation_setting.GetEpayTopupPayMethods(userId), false)
+		if operation_setting.AllowsWeChatNative(userId) {
+			hasWeChatNative := false
+			for _, existing := range enterprisePayMethods {
+				if existing["type"] == PaymentMethodWeChatNative {
+					hasWeChatNative = true
+					break
+				}
+			}
+			if !hasWeChatNative {
+				enterprisePayMethods = append(enterprisePayMethods, map[string]string{
+					"name":      "微信支付（自建）",
+					"type":      PaymentMethodWeChatNative,
+					"color":     "rgba(var(--semi-green-5), 1)",
+					"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
+				})
+			}
+			data["enable_online_topup"] = true
+		}
+		data["pay_methods"] = enterprisePayMethods
 		for _, key := range []string{"enable_stripe_topup", "enable_infini_topup", "enable_creem_topup", "enable_paypal_topup", "enable_paypal_subscription", "enable_waffo_topup"} {
 			data[key] = false
 		}
@@ -250,9 +269,10 @@ type EpayRequest struct {
 }
 
 type AmountRequest struct {
-	Amount      int64 `json:"amount"`
-	SupplyPack  bool  `json:"supply_pack"`
-	NewUserPack bool  `json:"new_user_pack"`
+	Amount        int64  `json:"amount"`
+	PaymentMethod string `json:"payment_method"`
+	SupplyPack    bool   `json:"supply_pack"`
+	NewUserPack   bool   `json:"new_user_pack"`
 }
 
 func GetEpayClient() *epay.Client {
@@ -688,11 +708,14 @@ func RequestAmount(c *gin.Context) {
 		c.JSON(200, gin.H{"message": "error", "data": "企业钱包不支持个人充值礼包"})
 		return
 	}
+	id := c.GetInt("id")
 	minimum := getMinTopup()
 	if enterprise {
 		minimum = int64(operation_setting.MinTopUp)
+		if req.PaymentMethod == PaymentMethodWeChatNative && operation_setting.AllowsWeChatNative(id) {
+			minimum = int64(operation_setting.GetWeChatPayNativeMinTopUp())
+		}
 	}
-	id := c.GetInt("id")
 	chargeAmount := req.Amount
 	if req.SupplyPack || req.NewUserPack {
 		order, msg := resolveRequestedTopUpPackOrder(id, req.SupplyPack, req.NewUserPack)

@@ -1,4 +1,5 @@
 import { RiWechatPayFill, RiAlipayFill, RiBankCardLine } from 'react-icons/ri';
+import { QRCodeSVG } from 'qrcode.react';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 /*
 Copyright (C) 2025 QuantumNous
@@ -39,6 +40,10 @@ import {
 } from '../../../components/topup/paymentReconcile';
 import './enterprise-wallet.css';
 import { useTranslation } from 'react-i18next';
+
+const WECHAT_NATIVE_RECONCILE_INITIAL_DELAY_MS = 20000;
+const WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC = 20;
+const WECHAT_NATIVE_MAX_POLL_MS = 30 * 60 * 1000;
 
 // The gateway's domestic Epay API returns its legacy signed form envelope.
 async function epay(path, body) {
@@ -86,6 +91,9 @@ export default function EnterpriseWallet() {
   const [cardRetry, setCardRetry] = useState(null);
   const [checkoutAttempt, setCheckoutAttempt] = useState(0);
   const [activeOrder, setActiveOrder] = useState('');
+  const [wechatQr, setWechatQr] = useState(null);
+  const [wechatReconciling, setWechatReconciling] = useState(false);
+  const wechatQrExpiryRef = useRef(0);
   const returnOrder = useRef(new URLSearchParams(location.search).get('order_id') || '');
   async function loadInfo({ forceRefresh = false } = {}) {
     const seq = ++infoLoadSeq.current;
@@ -171,11 +179,51 @@ export default function EnterpriseWallet() {
     };
   }, []);
   const card = method === 'card';
+  const wechatNative = method === 'wechat_native';
   const methods = [
     ...(info?.enable_online_topup ? info.pay_methods || [] : []),
     ...(info?.enable_anyway_topup ? [{ type: 'card', name: '国际银行卡' }] : []),
   ];
+  const selectedMethodInfo = methods.find((item) => item.type === method);
+  const wechatMethodMinTopUp = wechatNative ? Number(selectedMethodInfo?.min_topup) : NaN;
   const hasPending = orders.some((o) => o.status === 'pending');
+
+  function applyWeChatOrderTerminalState(tradeNo, status) {
+    if (!tradeNo) return false;
+    if (status === 'success') {
+      setWechatQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
+      wechatQrExpiryRef.current = 0;
+      setError('');
+      setNotice('充值已到账');
+      return true;
+    }
+    if (status === 'expired' || status === 'failed') {
+      setWechatQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
+      wechatQrExpiryRef.current = 0;
+      setNotice('');
+      setError('微信支付订单已过期或已关闭，请重新发起充值。');
+      return true;
+    }
+    return false;
+  }
+
+  function closeWeChatQr() {
+    const closedTradeNo = wechatQr?.tradeNo;
+    setWechatQr(null);
+    wechatQrExpiryRef.current = 0;
+    if (closedTradeNo) {
+      setActiveOrder((prev) => (prev === closedTradeNo ? '' : prev));
+    }
+  }
+
+  useEffect(() => {
+    if (!wechatQr?.tradeNo) return;
+    const matched = orders.find((o) => o.trade_no === wechatQr.tradeNo);
+    if (!matched) return;
+    applyWeChatOrderTerminalState(wechatQr.tradeNo, matched.status);
+  }, [orders, wechatQr]);
   useEffect(() => {
     let attempts = 0;
     const check = () => {
@@ -206,6 +254,55 @@ export default function EnterpriseWallet() {
     let cancelled = false,
       timer,
       attempts = 0;
+    if (activeMethod === 'wechat_native') {
+      const deadlineMs =
+        wechatQrExpiryRef.current > Date.now()
+          ? wechatQrExpiryRef.current
+          : Date.now() + WECHAT_NATIVE_MAX_POLL_MS;
+      const reconcileWeChat = async () => {
+        if (document.visibilityState === 'hidden') {
+          if (Date.now() < deadlineMs) {
+            timer = setTimeout(reconcileWeChat, 5000);
+          }
+          return;
+        }
+        const expiredBeforeCall = Date.now() >= deadlineMs;
+        let retrySec = WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC;
+        try {
+          const data = await enterpriseRequest('/api/payments/enterprise/wechat/reconcile', {
+            method: 'POST',
+            body: JSON.stringify({ trade_no: activeOrder }),
+          });
+          if (cancelled) return;
+          if (applyWeChatOrderTerminalState(activeOrder, data?.status)) {
+            refresh().catch(() => {});
+            return;
+          }
+          retrySec = Math.max(
+            WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+            Number(data?.retry_after) || WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+          );
+          refresh().catch(() => {});
+        } catch (err) {
+          if (cancelled) return;
+          const headerRetry = Number.parseInt(err?.retryAfter, 10);
+          retrySec = Math.max(
+            WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+            Number.isFinite(headerRetry) ? headerRetry : WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+          );
+        }
+        if (cancelled || expiredBeforeCall) return;
+        timer = setTimeout(reconcileWeChat, (retrySec + 1) * 1000);
+      };
+      // Leave the initial 20s EpayReconcileRateLimit window free for manual
+      // "我已付款，立即查单" clicks; normal webhook settlement is already caught
+      // every 5s by the hasPending refresh loop.
+      timer = setTimeout(reconcileWeChat, WECHAT_NATIVE_RECONCILE_INITIAL_DELAY_MS);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
     const reconcile = async () => {
       if (document.visibilityState === 'hidden') {
         timer = setTimeout(reconcile, 5000);
@@ -213,10 +310,15 @@ export default function EnterpriseWallet() {
       }
       let outcome;
       try {
-        const data = await enterpriseRequest(activeMethod === 'anyway' ? '/api/payments/enterprise/reconcile' : '/api/user/topup/reconcile', {
-          method: 'POST',
-          body: JSON.stringify({ trade_no: activeOrder }),
-        });
+        const data = await enterpriseRequest(
+          activeMethod === 'anyway'
+            ? '/api/payments/enterprise/reconcile'
+            : '/api/user/topup/reconcile',
+          {
+            method: 'POST',
+            body: JSON.stringify({ trade_no: activeOrder }),
+          },
+        );
         outcome = resolveTopupReconcileResponse({ success: true, data });
         await refresh();
       } catch {
@@ -232,7 +334,11 @@ export default function EnterpriseWallet() {
       clearTimeout(timer);
     };
   }, [activeOrder, activeMethod, checkoutAttempt]);
-  const min = card ? Number(info?.anyway_card?.min_amount || 5) : Number(info?.min_topup || 20),
+  const min = card
+      ? Number(info?.anyway_card?.min_amount || 5)
+      : wechatNative && Number.isFinite(wechatMethodMinTopUp) && wechatMethodMinTopUp > 0
+        ? wechatMethodMinTopUp
+        : Number(info?.min_topup || 20),
     max = card ? Number(info?.anyway_card?.max_amount || 10000) : 100000,
     selectedAmount = card ? cardAmount : amount,
     setSelectedAmount = card ? setCardAmount : setAmount,
@@ -272,10 +378,10 @@ export default function EnterpriseWallet() {
   useEffect(() => {
     let active = true;
     setQuote('');
-    if (!info || !valid || card) return;
+    if (!info || !valid || card || !method) return;
     const timer = setTimeout(
       () =>
-        epay('/api/user/amount', { amount: Number(amount) })
+        epay('/api/user/amount', { amount: Number(amount), payment_method: method })
           .then((r) => active && setQuote(r.data))
           .catch((e) => active && setError(e.message)),
       250,
@@ -284,15 +390,75 @@ export default function EnterpriseWallet() {
       active = false;
       clearTimeout(timer);
     };
-  }, [amount, info, valid, card]);
+  }, [amount, info, valid, card, method]);
+  async function checkWeChatPaymentNow() {
+    if (!wechatQr?.tradeNo || wechatReconciling) return;
+    const targetTradeNo = wechatQr.tradeNo;
+    setWechatReconciling(true);
+    setError('');
+    try {
+      const data = await enterpriseRequest('/api/payments/enterprise/wechat/reconcile', {
+        method: 'POST',
+        body: JSON.stringify({ trade_no: targetTradeNo }),
+      });
+      if (!mounted.current) return;
+      if (applyWeChatOrderTerminalState(targetTradeNo, data?.status)) {
+        refresh().catch(() => {});
+        return;
+      }
+      setNotice(
+        typeof data?.message === 'string' && data.message.trim()
+          ? data.message.trim()
+          : '暂未查询到付款完成记录，若刚完成支付请稍后再试。',
+      );
+      refresh().catch(() => {});
+    } catch (e) {
+      if (mounted.current) setError(e?.message || '查询支付状态失败，请稍后重试。');
+    } finally {
+      if (mounted.current) setWechatReconciling(false);
+    }
+  }
   async function pay() {
     if (paying.current) return;
     paying.current = true;
+    closeWeChatQr();
     setBusy(true);
     setError('');
     setNotice('');
     let popup;
     try {
+      if (wechatNative) {
+        const res = await enterpriseRequest('/api/payments/enterprise/wechat/native', {
+          method: 'POST',
+          body: JSON.stringify({ amount: Number(amount) }),
+        });
+        const serverAmountCny =
+          typeof res?.amount_cny === 'string' ? res.amount_cny.trim() : '';
+        if (
+          typeof res?.trade_no !== 'string' ||
+          !res.trade_no ||
+          typeof res?.code_url !== 'string' ||
+          !res.code_url.startsWith('weixin://wxpay/') ||
+          !/^\d+\.\d{2}$/.test(serverAmountCny) ||
+          (quote && serverAmountCny !== String(quote).trim())
+        ) {
+          throw new Error('微信支付二维码获取失败，请稍后重试');
+        }
+        const parsedExpiry = res.expires_at ? Date.parse(res.expires_at) : NaN;
+        wechatQrExpiryRef.current = Number.isFinite(parsedExpiry)
+          ? parsedExpiry
+          : Date.now() + WECHAT_NATIVE_MAX_POLL_MS;
+        setWechatQr({
+          tradeNo: res.trade_no,
+          codeUrl: res.code_url,
+          amountCny: serverAmountCny,
+          expiresAt: typeof res.expires_at === 'string' ? res.expires_at : '',
+        });
+        setActiveMethod('wechat_native');
+        setActiveOrder(res.trade_no);
+        setCheckoutAttempt((value) => value + 1);
+        return;
+      }
       // Reserve the tab during the click, before awaiting the signed checkout.
       popup = openPaymentWindow();
       if (card) {
@@ -390,9 +556,14 @@ export default function EnterpriseWallet() {
                             'global-pay-method' +
                             (method === m.type ? ' selected' : '')
                           }
-                          onClick={() => setMethod(m.type)}
+                          onClick={() => {
+                            if (m.type !== method) {
+                              closeWeChatQr();
+                            }
+                            setMethod(m.type);
+                          }}
                         >
-                          {m.type === 'wxpay' ? (
+                          {m.type === 'wxpay' || m.type === 'wechat_native' ? (
                             <RiWechatPayFill className='workspace-payment-icon workspace-payment-icon--wechat' aria-hidden='true' focusable='false' />
                           ) : m.type === 'alipay' ? (
                             <RiAlipayFill className='workspace-payment-icon workspace-payment-icon--alipay' aria-hidden='true' focusable='false' />
@@ -500,7 +671,13 @@ export default function EnterpriseWallet() {
                       disabled={busy || !valid || !method || !readyQuote}
                       onClick={() => pay()}
                     >
-                      {busy ? '正在打开…' : card && cardRetry?.amount === cardAmount ? '重新打开付款页' : '前往付款'}
+                      {busy
+                        ? wechatNative
+                          ? '正在生成二维码…'
+                          : '正在打开…'
+                        : card && cardRetry?.amount === cardAmount
+                          ? '重新打开付款页'
+                          : '前往付款'}
                     </button>
 
                   </aside>
@@ -520,6 +697,82 @@ export default function EnterpriseWallet() {
                 title='充值暂未开放，请联系客户支持。'
               />
             )}
+            {wechatQr && (() => {
+              const expiryDate = wechatQr.expiresAt ? new Date(wechatQr.expiresAt) : null;
+              const expiryValid =
+                expiryDate instanceof Date && !Number.isNaN(expiryDate.getTime());
+              return (
+              <section
+                className='enterprise-wechat-qr'
+                aria-label={t('微信扫码支付')}
+              >
+                <div className='enterprise-wechat-qr-code'>
+                  <QRCodeSVG
+                    value={wechatQr.codeUrl}
+                    size={192}
+                    bgColor='#ffffff'
+                    fgColor='#111111'
+                    level='M'
+                  />
+                </div>
+                <div className='enterprise-wechat-qr-body'>
+                  <div className='enterprise-wechat-qr-head'>
+                    <RiWechatPayFill
+                      className='workspace-payment-icon workspace-payment-icon--wechat'
+                      aria-hidden='true'
+                      focusable='false'
+                    />
+                    <h2>{t('微信扫码支付')}</h2>
+                  </div>
+                  <p className='enterprise-wechat-qr-amount'>
+                    ¥{wechatQr.amountCny}
+                  </p>
+                  <p className='enterprise-wechat-qr-guide'>
+                    {t('请使用微信扫一扫完成付款，付款成功后余额将自动到账。')}
+                  </p>
+                  <dl className='enterprise-wechat-qr-meta'>
+                    <div>
+                      <dt>{t('订单号')}</dt>
+                      <dd className='enterprise-wechat-qr-trade-no'>
+                        {wechatQr.tradeNo}
+                      </dd>
+                    </div>
+                    {expiryValid && (
+                      <div>
+                        <dt>{t('有效期至')}</dt>
+                        <dd>
+                          <time dateTime={expiryDate.toISOString()}>
+                            {expiryDate.toLocaleTimeString('zh-CN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: false,
+                            })}
+                          </time>
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                  <div className='enterprise-wechat-qr-actions'>
+                    <button
+                      type='button'
+                      className='global-button enterprise-wechat-qr-check'
+                      disabled={wechatReconciling}
+                      onClick={() => checkWeChatPaymentNow()}
+                    >
+                      {wechatReconciling ? t('正在查单…') : t('我已付款，立即查单')}
+                    </button>
+                    <button
+                      type='button'
+                      className='enterprise-wechat-qr-close'
+                      onClick={() => closeWeChatQr()}
+                    >
+                      {t('关闭二维码')}
+                    </button>
+                  </div>
+                </div>
+              </section>
+              );
+            })()}
             {(!info && infoError && !orders.length && !ordersLoaded) ? null : (
             <section className='global-data-surface'>
               <div className='global-section-head global-section-head--padded'>
@@ -552,11 +805,12 @@ export default function EnterpriseWallet() {
                           <td><time dateTime={validDate ? date.toISOString() : undefined}>
                             {validDate ? date.toLocaleString('zh-CN', { hour12: false }) : '—'}
                           </time></td>
-                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
+                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付（自建）'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
                           <td className='workspace-order-number'>{order.trade_no || '—'}
                             {order.status === 'pending' && order.payment_method === 'anyway' && <button
                               type='button' className='workspace-order-resume' disabled={busy}
                               onClick={() => {
+                                closeWeChatQr();
                                 setMethod('card');
                                 setCardAmount(String(order.money));
                                 setCardRetry({ tradeNo: order.trade_no, amount: String(order.money) });

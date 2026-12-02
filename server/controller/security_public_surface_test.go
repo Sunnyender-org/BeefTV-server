@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -121,4 +124,50 @@ func netParseIPForTest(t *testing.T, raw string) net.IP {
 		t.Fatalf("invalid test IP: %s", raw)
 	}
 	return ip
+}
+
+func TestWeChatPayNativeNotifyRejectsUnconfiguredAndUnsignedRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	restoreEmpty := operation_setting.SetWeChatPayNativeConfigForTest(operation_setting.WeChatPayNativeConfig{})
+	defer restoreEmpty()
+
+	recUnconf := httptest.NewRecorder()
+	ctxUnconf, _ := gin.CreateTestContext(recUnconf)
+	ctxUnconf.Request = httptest.NewRequest(http.MethodPost, "/api/payments/wechat/notify", strings.NewReader(`{"event_type":"TRANSACTION.SUCCESS"}`))
+	ctxUnconf.Request.RemoteAddr = "203.0.113.10:1234"
+	WeChatPayNativeNotify(ctxUnconf)
+	if recUnconf.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when unconfigured, got %d (%s)", recUnconf.Code, recUnconf.Body.String())
+	}
+
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	pubPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate pub rsa key: %v", err)
+	}
+	restoreConf := operation_setting.SetWeChatPayNativeConfigForTest(operation_setting.WeChatPayNativeConfig{
+		MchID:            "1600000001",
+		AppID:            "wx1234567890abcdef",
+		MerchantSerialNo: "SERIAL123456",
+		PrivateKey:       priv,
+		APIV3Key:         []byte("0123456789abcdef0123456789abcdef"),
+		PublicKey:        &pubPriv.PublicKey,
+		PublicKeyID:      "PUB_KEY_ID_TEST",
+		Mode:             operation_setting.WeChatPayNativeModeCanary,
+		AllowlistUserIDs: []int{1},
+	})
+	defer restoreConf()
+
+	recUnsigned := httptest.NewRecorder()
+	ctxUnsigned, _ := gin.CreateTestContext(recUnsigned)
+	ctxUnsigned.Request = httptest.NewRequest(http.MethodPost, "/api/payments/wechat/notify", strings.NewReader(`{"event_type":"TRANSACTION.SUCCESS"}`))
+	ctxUnsigned.Request.RemoteAddr = "203.0.113.10:1234"
+	WeChatPayNativeNotify(ctxUnsigned)
+	if recUnsigned.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unsigned, got %d (%s)", recUnsigned.Code, recUnsigned.Body.String())
+	}
 }
