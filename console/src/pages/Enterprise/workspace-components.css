@@ -199,6 +199,11 @@ body.beeftv-workspace-active .semi-modal-footer {
 .beeftv-workspace .workspace-feedback-detail { display: grid; justify-items: start; gap: 12px; }
 .beeftv-workspace .global-usage-row[data-expanded='true'] { background: var(--workspace-hover); }
 
+/* Keep workspaces on the same horizontal baseline, including flex pages. */
+.beeftv-site-app .beeftv-workspace .global-console-page > .global-console-shell {
+  max-inline-size: 1080px;
+}
+
 /* Page rhythm follows Overview: one owner for title-to-content spacing. */
 .beeftv-workspace {
   --workspace-page-content-gap: 32px;
@@ -217,6 +222,7 @@ body.beeftv-workspace-active .semi-modal-footer {
 }
 @media (max-width: 767px) {
   .beeftv-workspace { --workspace-page-content-gap: 16px; }
+  .beeftv-site-app .enterprise-main .global-console-page { padding-top: 16px; }
 }
 
 /* Record pages share one outer baseline with headings, chart and filters. */
@@ -368,7 +374,7 @@ body.sidebar-collapsed .beeftv-workspace :is(.ent-sidebar-contact, .global-sideb
 }
 
 .beeftv-workspace .global-task-page .workspace-task-detail { margin: 0 0 12px; padding: 20px; border: 0; border-radius: 0 0 8px 8px; background: var(--workspace-hover); text-align: left; }
-.workspace-task-detail-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) minmax(0, .7fr); gap: 32px; }
+.workspace-task-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
 .beeftv-workspace .workspace-task-detail-group h3 { margin: 0 0 12px; font-size: 13px; line-height: 20px; font-weight: 500; }
 .workspace-task-detail-note { margin: 0 0 12px; color: var(--global-soft); }
 .workspace-task-detail-fields { display: grid; gap: 10px; margin: 0; }
@@ -388,16 +394,6 @@ body.sidebar-collapsed .beeftv-workspace :is(.ent-sidebar-contact, .global-sideb
   .workspace-task-detail-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .workspace-task-detail-id { flex-wrap: wrap; gap: 4px 12px; }
   .beeftv-workspace .global-task-page .workspace-task-detail { padding: 16px; }
-}
-
-@container (min-width: 701px) and (max-width: 850px) {
-  .workspace-task-detail-grid { grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr); }
-  .workspace-task-detail-runtime { grid-column: 1 / -1; }
-  .workspace-task-detail-runtime .workspace-task-detail-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@container (min-width: 851px) and (max-width: 960px) {
-  .workspace-task-detail-grid { grid-template-columns: minmax(196px, .85fr) minmax(0, 1.3fr) minmax(0, .75fr); gap: 24px; }
 }
 
 .beeftv-workspace .workspace-balance-metric-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; position: relative; padding-right: 64px; }

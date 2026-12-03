@@ -36,15 +36,15 @@ export default function GlobalDocsLink({ onNavigate, hostname }) {
           onClick={onNavigate}
         >
           <BookOpen size={22} aria-hidden='true' />
-          <span>使用指南</span>
+          <span>官方文档</span>
         </a>
         <a
           className='global-sidebar-docs'
-          href='/help'
+          href='/help/videos/'
           onClick={onNavigate}
         >
           <CircleHelp size={22} aria-hidden='true' />
-          <span>使用帮助</span>
+          <span>使用教程</span>
         </a>
       </>
     );

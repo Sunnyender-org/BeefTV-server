@@ -112,7 +112,7 @@ const GLOBAL_SIDEBAR_COPY = {
   status: '服务状态',
   signOut: '退出登录',
   task: '任务日志',
-  compute: 'GPU 实况',
+  compute: '自部署模型',
 };
 
 // Console-hosted copies of the public pages so the sidebar stays in place.
@@ -123,6 +123,10 @@ const GLOBAL_CONSOLE_ROUTES = {
   compute: '/console/compute',
   docs: '/console/docs',
 };
+
+const BEEFTV_WORKSPACE_ORDER = [
+  'detail', 'topup', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
+];
 
 const GLOBAL_AVATAR_COLORS = [
   '#1D2430',
@@ -161,7 +165,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
   const workspaceItems = useMemo(() => {
     const items = [
       {
-        text: globalSite ? GLOBAL_SIDEBAR_COPY.dashboard : t('数据看板'),
+        text: fixedExpanded ? '账户概览' : globalSite ? GLOBAL_SIDEBAR_COPY.dashboard : t('数据看板'),
         itemKey: 'detail',
         to: '/detail',
         className:
@@ -182,7 +186,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
               to: GLOBAL_CONSOLE_ROUTES.topup,
             },
             {
-              text: GLOBAL_SIDEBAR_COPY.invite,
+              text: fixedExpanded ? '邀请有礼' : GLOBAL_SIDEBAR_COPY.invite,
               itemKey: 'invitation',
               to: GLOBAL_CONSOLE_ROUTES.invitation,
             },
@@ -225,7 +229,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     });
 
     if (!globalSite) return filteredItems;
-    return [
+    const globalItems = [
       ...visibleBrandNavigation(
         appendGlobalStatusWorkspaceItem(filteredItems),
       ).map((item) =>
@@ -239,7 +243,14 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         to: GLOBAL_CONSOLE_ROUTES.pricing,
       },
     ];
+    if (!fixedExpanded) return globalItems;
+
+    return [
+      ...BEEFTV_WORKSPACE_ORDER.flatMap(key => globalItems.filter(item => item.itemKey === key)),
+      ...globalItems.filter(item => !BEEFTV_WORKSPACE_ORDER.includes(item.itemKey)),
+    ];
   }, [
+    fixedExpanded,
     localStorage.getItem('enable_data_export'),
     localStorage.getItem('enable_drawing'),
     t,

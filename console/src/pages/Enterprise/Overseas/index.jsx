@@ -309,7 +309,7 @@ const GlobalConsole = () => {
         <section className='global-workspace' aria-labelledby='dashboard-title'>
           <header className='global-workspace-header'>
             <div className='global-workspace-title'>
-              <h1 id='dashboard-title'>{COPY.title}</h1>
+              <h1 id='dashboard-title'>{beefTV ? '账户概览' : COPY.title}</h1>
             </div>
             <Link className='global-button' to='/console/token'><KeyRound aria-hidden='true' />API Key</Link>
           </header>

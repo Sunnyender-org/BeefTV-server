@@ -19,14 +19,17 @@ import React, { useCallback, useContext, useEffect, useRef, useState } from 'rea
 import { RefreshCw } from 'lucide-react';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import { UserContext } from '../../../context/User';
-import { API } from './runtime';
+import { API, formatCNY } from './runtime';
+import { parseVideoResolution } from './model-parameters.mjs';
 import '../../GlobalConsole/global-console.css';
 import './enterprise-compute.css';
 
 const POLL_INTERVAL_MS = 5000;
+const SELF_HOSTED_MODEL_ID = 'minimax-h3-beeftv';
 
 const COPY = {
-  title: 'GPU 实况',
+  title: '自部署模型',
+  statusTitle: 'GPU 实况',
   brand: 'BeefTV 自建集群',
   refresh: '刷新状态',
   loading: '正在读取算力状态…',
@@ -75,17 +78,17 @@ export function formatComputeUpdatedTime(unixSeconds) {
 
 function clusterStateLabel(cluster, queue) {
   const status = String(cluster?.status || 'idle');
-  const active = Number(queue?.active_jobs || 0);
-  const total = Number(cluster?.gpu_count || 0);
+  const active = queue?.active_jobs;
+  const running = Number.isInteger(active) && active >= 0 ? ` · 并发 ${active} 个任务` : '';
   switch (status) {
     case 'offline':
       return COPY.offline;
     case 'queuing':
-      return total > 0 ? `排队中 · ${active}/${total}` : '排队中';
+      return `排队中${running}`;
     case 'saturated':
-      return total > 0 ? `满载 · ${active}/${total}` : '满载';
+      return `满载${running}`;
     case 'running':
-      return total > 0 ? `运行中 · ${active}/${total}` : '运行中';
+      return `运行中${running}`;
     case 'idle':
       return COPY.idle;
     default:
@@ -106,8 +109,77 @@ function formatMoneyCNY(value) {
   return `¥${num.toFixed(2)}`;
 }
 
+function ComputeModelSummary({ catalog }) {
+  const prices = Object.entries(catalog?.price?.per_second_cny || {})
+    .filter(([, amount]) => Number.isFinite(amount) && amount >= 0)
+    .flatMap(([resolution, amount]) => {
+      const tier = parseVideoResolution(resolution);
+      return tier ? [{ ...tier, amount }] : [];
+    })
+    .sort((a, b) => a.rank - b.rank);
+  const capability = catalog?.capability;
+  const resolutions = (capability?.resolutions || []).map(parseVideoResolution).filter(Boolean);
+  const highestResolution = resolutions.sort((a, b) => b.rank - a.rank)[0]?.label;
+  const duration = capability?.duration;
+  const maxDuration = Math.max(0, ...[duration?.max, ...(duration?.values || [])].filter(Number.isFinite));
+  const referenceParts = [
+    [capability?.references?.maxImages, '张图'],
+    [capability?.references?.maxVideos, '段视频'],
+    [capability?.references?.maxAudios, '段音频'],
+  ].filter(([count]) => Number.isInteger(count) && count > 0)
+    .map(([count, unit]) => `${count} ${unit}`);
+  const specs = [
+    ['最长生成时长', maxDuration > 0 ? `${maxDuration} 秒` : ''],
+    ['最高分辨率', highestResolution],
+    ['全能参考', referenceParts.length > 0 ? `最多 ${referenceParts.join(' / ')}` : ''],
+  ].filter(([, value]) => value);
+
+  return (
+    <section className='compute-panel compute-model-panel' aria-labelledby='compute-model-title'>
+      <header className='compute-model-head'>
+        <div>
+          <h2 id='compute-model-title'>BeefTV 自部署 MiniMax H3</h2>
+          <code>{SELF_HOSTED_MODEL_ID}</code>
+        </div>
+      </header>
+      {catalog === null ? (
+        <p className='compute-model-status' role='status'>正在读取模型信息…</p>
+      ) : catalog?.error ? (
+        <p className='compute-model-status' role='alert'>模型价格与规格读取失败，请点击右上角刷新重试。</p>
+      ) : (
+        <div className='compute-model-grid'>
+          <div>
+            <h3>视频价格</h3>
+            {prices.length ? (
+              <dl className='compute-model-prices'>
+                {prices.map(({ label, amount }) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{formatCNY(amount)} <span>/ 秒</span></dd>
+                  </div>
+                ))}
+              </dl>
+            ) : <p className='compute-model-status'>暂无可用秒价</p>}
+          </div>
+          <div>
+            <h3>生成规格</h3>
+            {specs.length ? (
+              <dl className='compute-model-specs'>
+                {specs.map(([label, value]) => (
+                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                ))}
+              </dl>
+            ) : <p className='compute-model-status'>暂无可用规格</p>}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export const GlobalComputeView = ({
   data = null,
+  modelCatalog = null,
   loading = false,
   refreshing = false,
   error = '',
@@ -158,6 +230,7 @@ export const GlobalComputeView = ({
           </header>
 
           <div className='global-workspace-content'>
+            <ComputeModelSummary catalog={modelCatalog} />
             {loading && !hasSnapshot ? (
               <section className='global-data-surface'>
                 <FeedbackState kind='loading' title={COPY.loading} />
@@ -188,11 +261,7 @@ export const GlobalComputeView = ({
                         className={`compute-dot is-${status}`}
                         aria-hidden='true'
                       />
-                      <span className='compute-cluster-brand'>{COPY.brand}</span>
-                      <span className='compute-sep' aria-hidden='true'>·</span>
-                      <span className='compute-cluster-model'>
-                        {cluster.name || 'MiniMax H3'}
-                      </span>
+                      <h2 className='compute-cluster-brand'>{COPY.statusTitle}</h2>
                       <span className='compute-sep compute-state-sep' aria-hidden='true'>·</span>
                       <span className={`compute-state-label is-${status}`}>
                         {clusterStateLabel(cluster, queue)}
@@ -202,7 +271,7 @@ export const GlobalComputeView = ({
                     <div className='compute-cluster-meta'>
                       {cluster.gpu_model ? (
                         <>
-                          <span>{cluster.gpu_model}</span>
+                          <span>{cluster.gpu_count > 0 ? `${cluster.gpu_count} 张 ` : ''}{cluster.gpu_model}</span>
                           <span className='compute-sep compute-meta-sep' aria-hidden='true'>·</span>
                         </>
                       ) : null}
@@ -374,6 +443,7 @@ const GlobalCompute = () => {
   const endpoint = hasAdminRole ? '/api/compute/h3/internal' : '/api/compute/h3';
 
   const [data, setData] = useState(null);
+  const [modelCatalog, setModelCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -425,6 +495,33 @@ const GlobalCompute = () => {
     [endpoint],
   );
 
+  const catalogSeq = useRef(0);
+  const modelCatalogRef = useRef(null);
+  modelCatalogRef.current = modelCatalog;
+
+  const fetchModelCatalog = useCallback(async ({ forceRefresh = false } = {}) => {
+    const seq = ++catalogSeq.current;
+    try {
+      const { data: catalog } = await API.get('/api/enterprise/prices', {
+        skipErrorHandler: true,
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      });
+      if (seq !== catalogSeq.current) return;
+      const price = catalog?.models?.find(row => row.model_name === SELF_HOSTED_MODEL_ID);
+      const capability = catalog?.capabilities?.[SELF_HOSTED_MODEL_ID]?.video_capabilities;
+      setModelCatalog({ price, capability });
+    } catch {
+      if (seq === catalogSeq.current) {
+        setModelCatalog(prev => (prev && !prev.error ? prev : { error: true }));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchModelCatalog();
+    return () => { catalogSeq.current += 1; };
+  }, [fetchModelCatalog]);
+
   useEffect(() => {
     dataRef.current = null;
     setData(null);
@@ -455,11 +552,17 @@ const GlobalCompute = () => {
   return (
     <GlobalComputeView
       data={data}
+      modelCatalog={modelCatalog}
       loading={loading}
       refreshing={refreshing}
       error={error}
       stale={stale}
-      onRefresh={() => fetchStatus({ manual: true })}
+      onRefresh={() => {
+        fetchStatus({ manual: true });
+        if (!modelCatalogRef.current || modelCatalogRef.current.error) {
+          fetchModelCatalog({ forceRefresh: true });
+        }
+      }}
     />
   );
 };

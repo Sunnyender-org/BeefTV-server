@@ -61,7 +61,6 @@ const COPY = {
   awaiting: '待结算',
   pendingNote: '生成中 · 等待结算',
   failedNote: '失败 · 预扣已退回',
-  settledNote: '已结算',
   resolution: '分辨率',
   unitPrice: '计费单价',
   outputDuration: '生成时长',
@@ -82,8 +81,8 @@ const COPY = {
   pagination: '任务分页',
   previous: '上一页',
   next: '下一页',
-  show: '查看费用明细',
-  hide: '收起费用明细',
+  show: '查看详情',
+  hide: '收起详情',
   loadError: '读取任务失败，请刷新重试。',
   pageLabel: (total, page, pages) =>
     `共 ${total} 条 · 第 ${page} / ${pages} 页`,
@@ -152,9 +151,11 @@ export const GlobalTaskReceipt = ({ record, id }) => {
       <div className='workspace-task-detail-grid'>
         <div className='workspace-task-detail-group workspace-task-detail-billing'>
           <h3>费用明细</h3>
-          <p className='workspace-task-detail-note'>
-            {usage.state === TASK_USAGE_PENDING ? COPY.pendingNote : usage.state === TASK_USAGE_FAILED ? COPY.failedNote : COPY.settledNote}
-          </p>
+          {usage.state !== TASK_USAGE_COMPLETED && (
+            <p className='workspace-task-detail-note'>
+              {usage.state === TASK_USAGE_PENDING ? COPY.pendingNote : COPY.failedNote}
+            </p>
+          )}
           <dl className='workspace-task-detail-fields'>
             {secondBilling && (
               <>
@@ -250,11 +251,6 @@ export const GlobalTaskReceipt = ({ record, id }) => {
                 {taskId && <button type='button' className='global-row-action' aria-label={`复制${COPY.taskId}`} onClick={async () => { if (await copy(taskId)) showSuccess('任务编号已复制'); }}>{COPY.copy}</button>}
               </dd>
             </div>
-          </dl>
-        </div>
-        <div className='workspace-task-detail-group workspace-task-detail-runtime'>
-          <h3>运行信息</h3>
-          <dl className='workspace-task-detail-fields'>
             {taskLogDurationSeconds(record) != null && <div><dt>{COPY.duration}</dt><dd>{taskLogDurationSeconds(record)} s</dd></div>}
             {resultUrl && (
               <div>

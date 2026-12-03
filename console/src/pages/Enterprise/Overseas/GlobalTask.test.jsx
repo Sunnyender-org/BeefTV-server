@@ -67,7 +67,7 @@ test('enterprise task receipt keeps original reserve after settlement', () => {
     <GlobalTaskReceipt record={settled} id='receipt' />,
   );
   expect(formatEnterpriseTaskCost(1000)).toContain('0.002');
-  expect(html).toContain('已结算');
+  expect(html).not.toContain('已结算');
   expect(html).toContain('预扣');
   expect(html).toContain('退回');
   expect(html).toContain('最终费用');

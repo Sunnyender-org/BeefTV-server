@@ -3,7 +3,6 @@
   --invite-space: var(--workspace-space-panel);
   container-type: inline-size;
 }
-.beeftv-workspace .invitation-page--enterprise .global-console-shell { max-width: none; }
 .beeftv-workspace .invitation-page--enterprise .global-workspace-title h1 {
   font-size: var(--workspace-text-page);
   line-height: var(--workspace-leading-page);

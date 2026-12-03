@@ -33,6 +33,102 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
   overflow: hidden;
 }
 
+.global-compute-page .compute-model-panel {
+  margin-bottom: 16px;
+  padding: 16px 20px;
+}
+
+.global-compute-page .compute-model-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-model-head h2 {
+  margin: 0;
+  font-size: var(--workspace-text-section);
+  line-height: var(--workspace-leading-section);
+  font-weight: 600;
+  color: var(--global-ink);
+}
+
+.global-compute-page .compute-model-head code {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--global-dim);
+  overflow-wrap: anywhere;
+}
+
+.global-compute-page .compute-model-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  margin-top: 12px;
+}
+
+.global-compute-page .compute-model-grid > :first-child {
+  padding-inline-end: 16px;
+}
+
+.global-compute-page .compute-model-grid > :last-child {
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-model-grid h3 {
+  margin: 0 0 8px;
+  font-size: var(--workspace-text-body);
+  line-height: var(--workspace-leading-body);
+  font-weight: 600;
+  color: var(--global-ink);
+}
+
+.global-compute-page :is(.compute-model-prices, .compute-model-specs) {
+  display: grid;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.global-compute-page .compute-model-prices {
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+}
+
+.global-compute-page .compute-model-specs > div {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.global-compute-page .compute-model-grid dt,
+.global-compute-page .compute-model-prices dd span,
+.global-compute-page .compute-model-status {
+  color: var(--global-dim);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.global-compute-page .compute-model-grid dd {
+  margin: 0;
+  color: var(--global-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-model-prices dd {
+  margin-top: 3px;
+  font-weight: 600;
+}
+
+.global-compute-page .compute-model-prices dd span {
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.global-compute-page .compute-model-status {
+  margin: 0;
+}
+
+.global-compute-page .compute-model-head + .compute-model-status {
+  margin-top: 12px;
+}
+
 .global-compute-page .compute-panel-head {
   display: flex;
   align-items: center;
@@ -52,16 +148,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 }
 
 .global-compute-page .compute-cluster-brand {
+  margin: 0;
   font-size: var(--global-text-md);
   font-weight: 600;
   color: var(--global-ink);
-  letter-spacing: -0.01em;
-}
-
-.global-compute-page .compute-cluster-model {
-  font-size: var(--global-text-base);
-  font-weight: 500;
-  color: var(--global-soft);
+  letter-spacing: 0;
 }
 
 .global-compute-page .compute-sep {
@@ -345,6 +436,42 @@ html.dark .global-compute-page .compute-queue-text.is-queuing {
 }
 
 @media (max-width: 767px) {
+  .global-compute-page .global-workspace-header {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+  }
+
+  .global-compute-page .global-workspace-title h1 {
+    white-space: nowrap;
+  }
+
+  .global-compute-page .global-workspace-actions {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .global-compute-page .compute-model-panel {
+    padding-inline: 16px;
+  }
+
+  .global-compute-page .compute-model-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .global-compute-page .compute-model-grid > :first-child {
+    padding-inline-end: 0;
+    padding-bottom: 12px;
+  }
+
+  .global-compute-page .compute-model-grid > :last-child {
+    padding-inline-start: 0;
+    padding-top: 12px;
+    border-inline-start: 0;
+    border-top: 1px solid var(--global-line);
+  }
+
   .global-compute-page .compute-panel-head,
   .global-compute-page .compute-gpu-row-item,
   .global-compute-page .compute-admin-head,

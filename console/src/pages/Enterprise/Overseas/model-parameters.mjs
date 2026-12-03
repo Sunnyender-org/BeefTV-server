@@ -77,7 +77,7 @@ function formatControlValues(control) {
   return parts.join(' · ') || '—';
 }
 
-function parseVideoResolution(raw) {
+export function parseVideoResolution(raw) {
   const trimmed = String(raw || '').trim();
   const pMatch = trimmed.match(/^(\d+)p$/i);
   if (pMatch) {

@@ -126,9 +126,9 @@ describe('GlobalPricing', () => {
         low: { '1K': 0.35, '2K': 0.35, '4K': 0.35 },
         medium: { '1K': 0.6, '2K': 1.1, '4K': 1.9 } },
     } });
-    expect(table.querySelector('tbody > tr').textContent).toContain('默认 low · 1K图像生成¥0.35张');
+    expect(table.querySelector('tbody > tr').textContent).toContain('¥0.35张默认 low · 1K图像生成');
     expect(table.textContent).not.toContain('¥99');
-    expect(table.textContent).toContain('参考图或蒙版¥0.15张');
+    expect(table.textContent).toContain('¥0.15张每张另计参考图或蒙版');
     const details = table.querySelector('details');
     expect(details.querySelector('summary').getAttribute('aria-label')).toBe('gpt-image-2 质量与尺寸价格');
     expect([...details.querySelectorAll('.workspace-image-tier-table > tbody > tr > th')].map(node => node.textContent)).toEqual(['低 low', '中 medium', '高 high']);
@@ -140,8 +140,8 @@ describe('GlobalPricing', () => {
       default_quality: 'auto', auto_quality: 'medium', default_size: '2K', reference: 0,
       output: { low: { '2K': 9 }, medium: { '2K': 0 } },
     } });
-    expect(table.querySelector('tbody > tr').textContent).toContain('默认 auto · 2K按 medium 计费图像生成¥0张');
-    expect(table.textContent).toContain('参考图或蒙版¥0张');
+    expect(table.querySelector('tbody > tr').textContent).toContain('¥0张默认 auto · 2K按 medium 计费图像生成');
+    expect(table.textContent).toContain('¥0张每张另计参考图或蒙版');
     expect(table.textContent).not.toContain('¥99');
   });
 
@@ -149,7 +149,7 @@ describe('GlobalPricing', () => {
     const table = imageTable({ image_price_table: {
       default_quality: 'high', default_size: '4K', output: { high: { '1K': 2.2 } },
     } });
-    expect(table.querySelector('tbody > tr').textContent).toContain('默认 high · 4K图像生成未开放张');
+    expect(table.querySelector('tbody > tr').textContent).toContain('未开放张默认 high · 4K图像生成');
     expect(table.textContent).not.toContain('¥99');
     expect(table.querySelector('.workspace-pricing-table').tBodies[0].rows).toHaveLength(2);
     expect(table.querySelector('.workspace-image-tier-table').tBodies[0].rows[0].cells[3].textContent).toBe('未开放');
@@ -157,18 +157,18 @@ describe('GlobalPricing', () => {
 
   test('keeps non-tiered image request units and prices unchanged', () => {
     const table = imageTable({ model_name: 'fixed-image-request', unit: 'request', per_request_cny: 1.62 });
-    expect(table.textContent).toContain('图像生成¥1.62次');
+    expect(table.textContent).toContain('¥1.62次图像生成');
     expect(table.querySelector('.workspace-image-pricing-details')).toBeNull();
   });
 
   test('shows Midjourney as one fixed four-image batch using the unrounded catalog price', () => {
     const table = imageTable({ model_name: 'midjourney-v8.2', per_request_cny: .405 });
     expect(table.querySelector('.workspace-pricing-model').textContent).toBe('midjourney-v8.2');
-    expect(table.textContent).toContain('图像生成（4 张）¥1.62次');
+    expect(table.textContent).toContain('¥1.62次图像生成（4 张）');
     expect(table.textContent).not.toContain('¥0.41');
     expect(table.textContent).not.toContain('张起');
-    expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: .5 }).textContent).toContain('图像生成（4 张）¥2次');
-    expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: null }).textContent).toContain('图像生成（4 张）—次');
+    expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: .5 }).textContent).toContain('¥2次图像生成（4 张）');
+    expect(imageTable({ model_name: 'midjourney-v8.2', per_request_cny: null }).textContent).toContain('—次图像生成（4 张）');
     const tieredMj = imageTable({
       model_name: 'midjourney-v8.2',
       per_request_cny: .405,
@@ -214,11 +214,11 @@ describe('GlobalPricing', () => {
     expect(moneyCells[1].getAttribute('title')).toBe('精确单价：¥0.0237349（实际按精确小数结算）');
     expect(moneyCells[4].getAttribute('title')).toBe('精确单价：¥0.00542512（实际按精确小数结算）');
     expect(itemCells(table)).toEqual([
-      ['≤260.11万像素', '图像生成', '¥0.01', '张'],
-      ['超过260.11万像素默认 2K', '图像生成', '¥0.02', '张'],
-      ['≤260.11万像素', '图层输出', '¥0.01', '张'],
-      ['超过260.11万像素', '图层输出', '¥0.02', '张'],
-      ['每张', '参考图', '<¥0.01', '张'],
+      ['¥0.01', '张', '≤260.11万像素', '图像生成'],
+      ['¥0.02', '张', '超过260.11万像素默认 2K', '图像生成'],
+      ['¥0.01', '张', '≤260.11万像素', '图层输出'],
+      ['¥0.02', '张', '超过260.11万像素', '图层输出'],
+      ['<¥0.01', '张', '每张', '参考图'],
     ]);
     expect(table.textContent).toContain('官方 1 折');
     expect(table.textContent).not.toContain('首张免费');
@@ -234,9 +234,9 @@ describe('GlobalPricing', () => {
 
     const base55 = seedreamRows().find(item => item.model_name === 'dola-seedream-5-5-261028');
     const rowFallback = { ...base55, free_reference_images: 2, image_price_table: { ...base55.image_price_table, free_reference_images: undefined } };
-    expect(itemCells(imageTable(rowFallback)).at(-1)).toEqual(['前2张免费，第3张起', '参考图', '<¥0.01', '张']);
+    expect(itemCells(imageTable(rowFallback)).at(-1)).toEqual(['<¥0.01', '张', '前2张免费，第3张起', '参考图']);
     const tablePrecedence = { ...base55, free_reference_images: 1, image_price_table: { ...base55.image_price_table, free_reference_images: 0 } };
-    expect(itemCells(imageTable(tablePrecedence)).at(-1)).toEqual(['每张', '参考图', '<¥0.01', '张']);
+    expect(itemCells(imageTable(tablePrecedence)).at(-1)).toEqual(['<¥0.01', '张', '每张', '参考图']);
   });
 
   test('shows Pro pixel tiers and per-layer prices with only extra reference images charged', () => {
@@ -245,11 +245,11 @@ describe('GlobalPricing', () => {
     expect(table.querySelector('.workspace-pricing-model strong').textContent).toBe('Seedream 5.0 Pro');
     expect(table.querySelector('.workspace-pricing-model-id')?.textContent).toBe('dola-seedream-5-0-pro-260628');
     expect(itemCells(table)).toEqual([
-      ['≤261万像素', '图像生成', '¥0.09', '张'],
-      ['超过261万像素默认 2K', '图像生成', '¥0.18', '张'],
-      ['≤261万像素', '图层输出', '¥0.05', '张'],
-      ['超过261万像素', '图层输出', '¥0.09', '张'],
-      ['首张免费，第2张起', '参考图', '<¥0.01', '张'],
+      ['¥0.09', '张', '≤261万像素', '图像生成'],
+      ['¥0.18', '张', '超过261万像素默认 2K', '图像生成'],
+      ['¥0.05', '张', '≤261万像素', '图层输出'],
+      ['¥0.09', '张', '超过261万像素', '图层输出'],
+      ['<¥0.01', '张', '首张免费，第2张起', '参考图'],
     ]);
     expect(table.textContent).toContain('官方 3 折');
     expect(table.textContent).not.toContain('蒙版');
@@ -267,9 +267,9 @@ describe('GlobalPricing', () => {
       expect(table.querySelector('.workspace-pricing-model strong').textContent).toBe(name);
       expect(table.querySelector('.workspace-pricing-model-id')?.textContent).toBe(id);
       expect(itemCells(table)).toEqual([
-        [sizes, '图像生成', price, '张'],
-        ...(layers ? [[sizes, '图层输出', price, '张']] : []),
-        ['每张', '参考图', '免费', '张'],
+        [price, '张', sizes, '图像生成'],
+        ...(layers ? [[price, '张', sizes, '图层输出']] : []),
+        ['免费', '张', '每张', '参考图'],
       ]);
       expect(table.textContent).toContain('官方 3 折');
       expect(table.textContent).not.toContain('蒙版');
@@ -285,8 +285,8 @@ describe('GlobalPricing', () => {
       image_price_table: { ...row.image_price_table, reference: .12, output: { standard: { '1K': 15, '2K': .27 } } },
     });
     expect(itemCells(table)).toEqual([
-      ['2K / 3K / 4K', '图像生成', '¥0.27', '张'],
-      ['每张', '参考图', '¥0.12', '张'],
+      ['¥0.27', '张', '2K / 3K / 4K', '图像生成'],
+      ['¥0.12', '张', '每张', '参考图'],
     ]);
     expect(table.textContent).not.toContain('¥99');
     expect(table.textContent).not.toContain('¥15');
@@ -300,12 +300,12 @@ describe('GlobalPricing', () => {
       const table = imageTable({ model_name: 'dola-seedream-5-0-pro-260628',
         image_price_table: { output: { standard: { '1K': 0, '2K': invalid }, layers: {} } },
       });
-      expect(itemCells(table).map(cells => cells[2])).toEqual(['免费', '未开放', '未开放', '未开放']);
+      expect(itemCells(table).map(cells => cells[0])).toEqual(['免费', '未开放', '未开放', '未开放']);
       expect(table.textContent).not.toContain('参考图');
       expect(table.textContent).not.toContain('¥99');
     }
     const missingTable = imageTable({ model_name: 'seedream-5-0-260128' });
-    expect(itemCells(missingTable)).toEqual([['2K / 3K / 4K', '图像生成', '未开放', '张']]);
+    expect(itemCells(missingTable)).toEqual([['未开放', '张', '2K / 3K / 4K', '图像生成']]);
     expect(missingTable.textContent).not.toContain('免费');
     expect(missingTable.textContent).not.toContain('官方 3 折');
   });
@@ -474,16 +474,16 @@ describe('GlobalPricing', () => {
         .map(td => td.textContent),
     );
     expect(rowsText).toEqual([
-      ['480p', '无参考视频', '¥0.12', '秒'],
-      ['480p', '有参考视频', '¥0.08', '秒'],
-      ['720p', '无参考视频', '¥0.26', '秒'],
-      ['720p', '有参考视频', '¥0.17', '秒'],
-      ['720p', '无参考视频', '¥0.99', '秒'],
-      ['720p', '有参考视频', '¥0.6', '秒'],
-      ['1080p', '无参考视频', '¥2.48', '秒'],
-      ['1080p', '有参考视频', '¥1.51', '秒'],
-      ['4k', '无参考视频', '¥5.05', '秒'],
-      ['4k', '有参考视频', '¥3.11', '秒'],
+      ['¥0.12', '秒', '480p', '无参考视频'],
+      ['¥0.08', '秒', '480p', '有参考视频'],
+      ['¥0.26', '秒', '720p', '无参考视频'],
+      ['¥0.17', '秒', '720p', '有参考视频'],
+      ['¥0.99', '秒', '720p', '无参考视频'],
+      ['¥0.6', '秒', '720p', '有参考视频'],
+      ['¥2.48', '秒', '1080p', '无参考视频'],
+      ['¥1.51', '秒', '1080p', '有参考视频'],
+      ['¥5.05', '秒', '4k', '无参考视频'],
+      ['¥3.11', '秒', '4k', '有参考视频'],
     ]);
     expect(videoTable.textContent).not.toContain('百万 Token');
     const moneyCells = [...videoTable.querySelectorAll('.workspace-pricing-money')];
@@ -542,8 +542,8 @@ describe('GlobalPricing', () => {
         .map(td => td.textContent),
     );
     expect(unknownCells).toEqual([
-      ['2k', '无参考视频', '—', '秒'],
-      ['2k', '有参考视频', '—', '秒'],
+      ['—', '秒', '2k', '无参考视频'],
+      ['—', '秒', '2k', '有参考视频'],
     ]);
   });
 
@@ -632,10 +632,10 @@ describe('GlobalPricing', () => {
     const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
     expect([...mediaTable.querySelectorAll('thead th')].map(th => th.textContent)).toEqual([
       '功能',
-      '分辨率',
-      '计费项目',
       '单价',
       '单位',
+      '分辨率',
+      '计费项目',
       '相对官方价格',
     ]);
     expect([...mediaTable.querySelectorAll('tbody th strong')].map(el => el.textContent)).toEqual([
@@ -727,9 +727,9 @@ describe('GlobalPricing', () => {
     expect(webTable).toBeTruthy();
     expect([...webTable.querySelectorAll('thead th')].map(th => th.textContent)).toEqual([
       '功能',
-      '计费项目',
       '单价',
       '单位',
+      '计费项目',
       '相对官方价格',
     ]);
     expect([...webTable.querySelectorAll('tbody th strong')].map(el => el.textContent)).toEqual([
@@ -737,8 +737,8 @@ describe('GlobalPricing', () => {
       '网页读取',
     ]);
     const rows = [...webTable.querySelectorAll('tbody tr')].map(tr => tr.textContent);
-    expect(rows[0]).toContain('联网搜索实时网页搜索与摘要¥0.2次—');
-    expect(rows[1]).toContain('网页读取公开网页正文提取¥0.05次—');
+    expect(rows[0]).toContain('联网搜索¥0.2次实时网页搜索与摘要—');
+    expect(rows[1]).toContain('网页读取¥0.05次公开网页正文提取—');
     expect(webTable.innerHTML).not.toContain('beeftv-web-search');
     expect(webTable.innerHTML).not.toContain('beeftv-web-fetch');
   });
@@ -799,7 +799,7 @@ describe('GlobalPricing', () => {
     expect(textPrices[1].getAttribute('title')).toBe('精确单价：¥2.3456（实际按精确小数结算）');
   });
 
-  test('renders model parameter inspector derived from live capabilities and omits layer_decomposition_options on 5.0 Pro', () => {
+  test('keeps model prices visible without an API parameters drawer', () => {
     const capabilities = {
       'dola-seedream-5-5-261028': {
         image_capabilities: {
@@ -934,27 +934,12 @@ describe('GlobalPricing', () => {
     );
 
     const imgTable = dom.window.document.querySelector('[aria-label="图像模型价格"]');
-    const imgSummaries = [...imgTable.querySelectorAll('details.workspace-model-params-details > summary')].map(
-      (node) => node.getAttribute('aria-label'),
-    );
-    expect(imgSummaries).toEqual([
-      'dola-seedream-5-5-261028 接口参数',
-      'dola-seedream-5-0-pro-260628 接口参数',
-    ]);
-    expect(imgTable.textContent).toContain('仅当 layer_decomposition = true 时生效');
-    expect(imgTable.textContent).toContain('不支持传 layer_decomposition_options');
-    expect(imgTable.textContent).toContain('复制拆层 JSON（含 options）');
-    expect(imgTable.textContent).toContain('复制拆层 JSON');
+    expect(imgTable.textContent).toContain('dola-seedream-5-5-261028');
+    expect(imgTable.textContent).not.toContain('接口参数');
 
     const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
-    expect(videoTable.querySelector('details.workspace-model-params-details > summary')?.getAttribute('aria-label')).toBe(
-      'seedance-2.0 接口参数',
-    );
-    expect(videoTable.textContent).toContain('options.resolution');
-    expect(videoTable.textContent).toContain('options.ratio');
-    expect(videoTable.textContent).toContain('options.duration');
-    expect(videoTable.textContent).toContain('options.generate_audio');
-    expect(videoTable.textContent).toContain('4–15 秒 · -1（自动） · 默认 5 秒');
+    expect(videoTable.textContent).toContain('seedance-2.0');
+    expect(videoTable.querySelector('.workspace-pricing-details-row')).toBeNull();
 
     const upscaleSpecs = buildModelParameterSpecs('topaz-standard-v2', {
       media_capabilities: {
@@ -984,10 +969,8 @@ describe('GlobalPricing', () => {
     ]);
 
     const audioTable = dom.window.document.querySelector('[aria-label="音频模型价格"]');
-    expect(audioTable.querySelector('details.workspace-model-params-details > summary')?.getAttribute('aria-label')).toBe(
-      'speech-demo-tts 接口参数',
-    );
-    expect(audioTable.textContent).toContain('options.voice');
+    expect(audioTable.textContent).toContain('speech-demo-tts');
+    expect(audioTable.querySelector('.workspace-pricing-details-row')).toBeNull();
 
     // Media processing keeps Chinese feature names only and never exposes internal model IDs or API drawers.
     const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
@@ -1080,13 +1063,14 @@ describe('GlobalPricing', () => {
       ...PREVIEW_IMAGE_PRICES.filter((r) => ['dola-seedream-5-5-261028', 'seedream-5-0-260128', 'gpt-image-2.5'].includes(r.model_name)),
       { model_name: 'hy-image-v3', display_kind: 'image', mode: 'per_request', unit: 'image', per_request_cny: 0.25 },
       { model_name: 'seedance-2.0', display_kind: 'video', mode: 'video_tokens', video_token_rates: [{ resolution: '1080p', output_cny: 51 }] },
+      { model_name: 'video-watermark-erase', display_kind: 'video', mode: 'per_request', per_second_cny: { '720p': 0.025 } },
     ];
 
     const allDom = new JSDOM(renderToStaticMarkup(
       <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} />,
     ));
     const filterButtons = [...allDom.window.document.querySelectorAll('.workspace-pricing-filter-btn')].map((btn) => btn.textContent);
-    expect(filterButtons).toEqual(['全部', '图像 4K2', '图层拆解1', '透明底2', '视频 1080p+1', '参考视频1']);
+    expect(filterButtons).toEqual(['图像模型4', '视频模型1', '音频模型0', '文本模型0', '4K 图像2', '1080P+ 视频1', '超分模型0', '媒体处理模型1']);
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 4K');
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 2K');
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 1K');
@@ -1205,14 +1189,24 @@ describe('GlobalPricing', () => {
     const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
     const videoFirstModel = videoTable.querySelector('tbody th strong').textContent;
     expect(videoFirstModel).toBe('minimax-h3-beeftv');
-    const h3BeefSpecs = [...videoTable.querySelectorAll('tbody:first-of-type tr')].map((tr) => tr.querySelector('td')?.textContent);
+    const h3BeefSpecs = [...videoTable.querySelectorAll('tbody:first-of-type tr')].map((tr) => tr.querySelectorAll('td')[2]?.textContent);
     expect(h3BeefSpecs).toEqual(['480p', '768p', '1080p']);
+    const h3BeefPrices = [...videoTable.querySelectorAll('tbody:first-of-type tr')].map((tr) => tr.querySelectorAll('td')[0]?.textContent);
+    expect(h3BeefPrices).toEqual(['¥0.05', '¥0.08', '¥0.3']);
     const h3BeefComparison = videoTable.querySelector('tbody .workspace-pricing-comparison');
     expect(h3BeefComparison.textContent).toBe('官方 1.5–2 折');
     expect(h3BeefComparison.getAttribute('title')).toBe('480p: 官方 1.5 折; 768p: 官方 2 折');
     expect(videoTable.textContent).not.toContain('flashvsr-plus-beeftv');
 
     const upscaleTable = dom.window.document.querySelector('[aria-label="超分模型价格"]');
+    expect([...upscaleTable.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual([
+      '模型',
+      '单价',
+      '单位',
+      '规格',
+      '计费项目',
+      '相对官方价格',
+    ]);
     expect(upscaleTable.textContent).toContain('FlashVSR+ 视频超分');
     expect(upscaleTable.textContent).toContain('flashvsr-plus-beeftv');
     expect(upscaleTable.textContent).toContain('官方 2.3–3 折');

@@ -1,7 +1,6 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Modal } from '@douyinfe/semi-ui';
-import { Plus, RefreshCw, Copy, Eye, EyeOff } from 'lucide-react';
+import { Dropdown, Modal } from '@douyinfe/semi-ui';
+import { Plus, RefreshCw, Copy, Eye, EyeOff, Ellipsis } from 'lucide-react';
 import { StatusContext } from '../../../context/Status';
 import { API, getQuotaPerUnit, renderQuota } from './runtime';
 import { showSuccess } from '../../../helpers/utils.jsx';
@@ -9,8 +8,6 @@ import { formatRevealedApiKey } from './global-console-state';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import AgentSetupCard from './AgentSetupCard';
 import {
-  DEFAULT_AGENT_AUTO_KEY_NAME,
-  buildAgentEnvSnippet,
   buildAgentSetupPrompt,
 } from './agent-setup-prompt.mjs';
 import {
@@ -207,92 +204,32 @@ export default function GlobalApiKeys({ initialItems } = {}) {
     throw new Error('无法自动写入剪贴板，已为你展开密钥，请直接选中复制。');
   }
 
+  function toggleKeyVisibility(item) {
+    return action(async () => {
+      if (revealed?.id === item.id) {
+        setRevealed(null);
+        return;
+      }
+      const key = await readKey(item);
+      if (!document.hidden) setRevealed({ id: item.id, key });
+    });
+  }
+
   async function resolvePlainKey(item) {
     return revealed?.id === item.id && revealed.key ? revealed.key : await readKey(item);
   }
 
-  async function copyAgentPrompt({ mode, includeKey, autoCreate = false, keyItem }) {
+  async function copyAgentPrompt({ mode, includeKey, keyItem }) {
     return action(async () => {
-      let apiKey = '';
-      let createdId = null;
-      if (includeKey) {
-        if (keyItem) {
-          apiKey = await resolvePlainKey(keyItem);
-        } else if (autoCreate && !loading && !loadError) {
-          const { payload } = buildApiKeyPayload(
-            { ...createInitialApiKeyForm(null, quotaPerUnit), name: DEFAULT_AGENT_AUTO_KEY_NAME },
-            { quotaPerUnit },
-          );
-          const createRes = await API.post('/api/token/', payload);
-          createdId = createRes?.data?.data?.id ?? null;
-          if (createdId == null) {
-            throw new Error('自动创建 API Key 失败，请点击自定义创建后重试。');
-          }
-          try {
-            apiKey = await readKey({ id: createdId });
-          } catch {
-            const refreshed = await load();
-            if (Array.isArray(refreshed)) {
-              setSelectedAgentKeyId(String(createdId));
-              setAgentCollapsed(false);
-            }
-            throw new Error(
-              `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但读取完整密钥失败，请刷新或再点一次「复制 Agent 提示词」。`,
-            );
-          }
-        }
+      if (includeKey && !keyItem) throw new Error('请先新建或选择可用密钥。');
+      const apiKey = includeKey ? await resolvePlainKey(keyItem) : '';
+      const prompt = buildAgentSetupPrompt({ mode, apiBase, originUrl, apiKey });
+      if (!(await writeClipboardText(prompt))) {
+        throw new Error(includeKey
+          ? '无法自动写入剪贴板，请先取消勾选带入密钥或手动复制密钥。'
+          : '无法访问剪贴板，请直接在预览框中选中提示词复制。');
       }
-      const prompt = buildAgentSetupPrompt({
-        mode,
-        apiBase,
-        originUrl,
-        apiKey,
-        maskKey: false,
-      });
-      const copiedOk = await writeClipboardText(prompt);
-      let refreshedAfterCreate = true;
-      if (createdId != null) {
-        const refreshed = await load();
-        refreshedAfterCreate = Array.isArray(refreshed);
-        if (refreshedAfterCreate) {
-          setSelectedAgentKeyId(String(createdId));
-          setAgentCollapsed(false);
-        }
-      }
-      if (!copiedOk) {
-        throw new Error(
-          createdId != null
-            ? refreshedAfterCreate
-              ? `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但浏览器拦截了自动写入剪贴板，请再点一次「复制 Agent 提示词」。`
-              : `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」密钥，但浏览器拦截了写入剪贴板且列表刷新失败，请先刷新列表后再复制。`
-            : includeKey
-              ? '无法自动写入剪贴板，请先取消勾选带入密钥或手动复制密钥。'
-              : '无法访问剪贴板，请直接在预览框中选中提示词复制。',
-        );
-      }
-      showSuccess(
-        createdId != null
-          ? `已自动创建「${DEFAULT_AGENT_AUTO_KEY_NAME}」并复制提示词`
-          : includeKey
-            ? '已复制含密钥的 Agent 提示词'
-            : '已复制 Agent 提示词',
-      );
-    });
-  }
-
-  async function copyAgentEnv({ keyItem, format }) {
-    return action(async () => {
-      const apiKey = await resolvePlainKey(keyItem);
-      const snippet = buildAgentEnvSnippet({
-        apiBase,
-        originUrl,
-        apiKey,
-        format,
-      });
-      if (!(await writeClipboardText(snippet))) {
-        throw new Error('无法自动写入剪贴板，请先在下方列表展开并复制密钥。');
-      }
-      showSuccess(format === 'export' ? '已复制 export 命令' : '已复制 .env 配置');
+      showSuccess(includeKey ? '已复制含密钥的 Agent 提示词' : '已复制提示词');
     });
   }
 
@@ -388,9 +325,6 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               <h1 id='api-keys-title'>API Key</h1>
             </div>
             <div className='api-key-actions'>
-              <Link className='global-button secondary' to='/console'>
-                返回概览
-              </Link>
               <button
                 className='global-button'
                 disabled={busy}
@@ -402,27 +336,26 @@ export default function GlobalApiKeys({ initialItems } = {}) {
             </div>
           </header>
           <div className='global-workspace-content'>
-            <div className='api-key-endpoint'>
-              <span>Base URL</span>
-              <code>{apiBase}</code>
-              <button
-                className='global-row-action'
-                aria-label='复制 Base URL'
-                disabled={busy}
-                onClick={() => action(() => copyEndpoint(apiBase))}
-              >
-                <Copy aria-hidden='true' />
-              </button>
+            <div className='api-key-connection'>
+              <div className='api-key-endpoint'>
+                <span>Base URL</span>
+                <code>{apiBase}</code>
+                <button
+                  type='button'
+                  className='global-row-action api-key-copy-url'
+                  aria-label='复制 Base URL'
+                  title='复制 Base URL'
+                  disabled={busy}
+                  onClick={() => action(() => copyEndpoint(apiBase))}
+                >
+                  <Copy aria-hidden='true' />
+                </button>
+              </div>
             </div>
-            <p className='api-key-help'>
-              使用账户余额计费。若客户端会自动补全 <code>/v1</code>（或使用 Anthropic 协议），请填写{' '}
-              <code>{originUrl}</code>。
-            </p>
             <AgentSetupCard
               apiBase={apiBase}
               originUrl={originUrl}
               usableKeys={usableAgentKeys}
-              allItems={items}
               loading={loading}
               loadError={loadError}
               busy={busy}
@@ -432,7 +365,6 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               onSelectKey={setSelectedAgentKeyId}
               onOpenCreateModal={openCreateModal}
               onCopyPrompt={copyAgentPrompt}
-              onCopyEnv={copyAgentEnv}
             />
             {error && !dialogMode && !deleting && <FeedbackState kind='error' inline title={error} />}
             <section className='global-dashboard-panel'>
@@ -451,7 +383,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                 <FeedbackState title='暂无 API Key'>创建密钥后，即可在其他工具中使用 BeefTV 模型。</FeedbackState>
               ) : (
                 <div className='api-key-table-scroll' tabIndex={0} role='region' aria-label='API Key 列表'>
-                  <table className='api-key-table'>
+                  <table className='api-key-table' role='table'>
                     <colgroup>
                       <col className='api-key-col-name' />
                       <col className='api-key-col-date' />
@@ -470,7 +402,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                         <th scope='col'>操作</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role='rowgroup'>
                       {items.map(item => {
                         const status = effectiveApiKeyStatus(item, nowSeconds);
                         const toggleable = canToggleApiKeyStatus(item, nowSeconds);
@@ -479,9 +411,34 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                         const allowIps = getApiKeyAllowIps(item);
                         const expiredTime = Number(item.expired_time ?? -1);
                         const hasExpiry = Number.isFinite(expiredTime) && expiredTime !== -1 && expiredTime > 0;
+                        const manageActions = [
+                          ...(!item.managed ? [{ label: '编辑', name: `编辑 ${displayName} 设置`, run: () => openEditModal(item) }] : []),
+                          ...(toggleable ? [{
+                            label: status === 1 ? '停用' : '启用',
+                            run: () => action(async () => {
+                              await API.put('/api/token/?status_only=true', { id: item.id, status: status === 1 ? 2 : 1 });
+                              await load();
+                            }),
+                          }] : []),
+                          {
+                            label: '删除',
+                            danger: true,
+                            run: () => {
+                              setError('');
+                              setDeleting(item);
+                            },
+                          },
+                        ];
+                        const mobileActions = [
+                          ...(!item.managed ? [
+                            { label: isRevealed ? '隐藏密钥' : '显示密钥', run: () => toggleKeyVisibility(item) },
+                            { label: '复制密钥', run: () => action(() => copyItemKey(item)) },
+                          ] : []),
+                          ...manageActions,
+                        ];
                         return (
-                          <tr key={item.id}>
-                            <td className='api-key-name'>
+                          <tr key={item.id} role='row'>
+                            <td className='api-key-name' role='cell'>
                               <div className='api-key-name-cell'>
                                 <span>{displayName}</span>
                                 {item.managed && <span className='api-key-tag'>桌面端连接</span>}
@@ -495,14 +452,15 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                                 )}
                               </div>
                             </td>
-                            <td>
+                            <td className='api-key-created-cell' role='cell'>
+                              <span className='api-key-mobile-label'>创建日期</span>
                               {item.created_time
                                 ? new Date(item.created_time * 1000).toLocaleString('zh-CN', {
                                     hour12: false,
                                   })
                                 : '—'}
                             </td>
-                            <td>
+                            <td className='api-key-secret-cell' role='cell'>
                               {item.managed ? (
                                 <div className='api-key-secret'>
                                   <code className='is-masked'>{maskKey(item.key)}</code>
@@ -517,16 +475,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                                     className='global-row-action'
                                     aria-label={`${isRevealed ? '隐藏' : '显示'} ${displayName} 密钥`}
                                     disabled={busy}
-                                    onClick={() =>
-                                      action(async () => {
-                                        if (isRevealed) {
-                                          setRevealed(null);
-                                          return;
-                                        }
-                                        const key = await readKey(item);
-                                        if (!document.hidden) setRevealed({ id: item.id, key });
-                                      })
-                                    }
+                                    onClick={() => toggleKeyVisibility(item)}
                                   >
                                     {isRevealed ? <EyeOff /> : <Eye />}
                                   </button>
@@ -541,13 +490,13 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                                 </div>
                               )}
                             </td>
-                            <td>
-                              <div>{item.used_quota == null ? '—' : renderQuota(item.used_quota)}</div>
+                            <td className='api-key-usage-cell' role='cell'>
+                              <div><span className='api-key-mobile-label'>累计消耗</span>{item.used_quota == null ? '—' : renderQuota(item.used_quota)}</div>
                               {item.unlimited_quota === false && (
                                 <div className='api-key-meta'>剩余额度 {renderQuota(item.remain_quota)}</div>
                               )}
                             </td>
-                            <td>
+                            <td className='api-key-status-cell' role='cell'>
                               <span className={status === 1 ? 'api-key-enabled' : ''}>{statusLabel(status)}</span>
                               {hasExpiry && (
                                 <div className='api-key-meta'>
@@ -557,45 +506,46 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                                 </div>
                               )}
                             </td>
-                            <td>
+                            <td className='api-key-row-action-cell' role='cell'>
                               <div className='api-key-actions api-key-row-actions'>
-                                {!item.managed && (
+                                {manageActions.map(entry => (
                                   <button
-                                    className='global-row-action'
-                                    aria-label={`编辑 ${displayName} 设置`}
+                                    key={entry.label}
+                                    type='button'
+                                    className={`global-row-action${entry.danger ? ' api-key-danger' : ''}`}
+                                    aria-label={entry.name}
                                     disabled={busy}
-                                    onClick={() => openEditModal(item)}
+                                    onClick={entry.run}
                                   >
-                                    编辑
+                                    {entry.label}
                                   </button>
-                                )}
-                                {toggleable && (
-                                  <button
-                                    className='global-row-action'
-                                    disabled={busy}
-                                    onClick={() =>
-                                      action(async () => {
-                                        await API.put('/api/token/?status_only=true', {
-                                          id: item.id,
-                                          status: status === 1 ? 2 : 1,
-                                        });
-                                        await load();
-                                      })
-                                    }
-                                  >
-                                    {status === 1 ? '停用' : '启用'}
-                                  </button>
-                                )}
-                                <button
-                                  className='global-row-action api-key-danger'
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setError('');
-                                    setDeleting(item);
-                                  }}
+                                ))}
+                              </div>
+                              <div className='api-key-mobile-actions'>
+                                <Dropdown
+                                  trigger='click'
+                                  position='bottomRight'
+                                  motion={false}
+                                  clickToHide
+                                  render={(
+                                    <Dropdown.Menu>
+                                      {mobileActions.map(entry => (
+                                        <Dropdown.Item
+                                          key={entry.label}
+                                          type={entry.danger ? 'danger' : undefined}
+                                          disabled={busy}
+                                          onClick={entry.run}
+                                        >
+                                          {entry.label}
+                                        </Dropdown.Item>
+                                      ))}
+                                    </Dropdown.Menu>
+                                  )}
                                 >
-                                  删除
-                                </button>
+                                  <button type='button' className='global-row-action' aria-label={`${displayName} 操作`} disabled={busy}>
+                                    <Ellipsis aria-hidden='true' />
+                                  </button>
+                                </Dropdown>
                               </div>
                             </td>
                           </tr>

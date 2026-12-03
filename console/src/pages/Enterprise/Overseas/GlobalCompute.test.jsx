@@ -111,7 +111,8 @@ describe('GlobalComputeView', () => {
     expect(html).toContain('MiniMax H3');
     expect(html).toContain('RTX PRO 5000 72GB');
     expect(html).toContain('0 排队');
-    expect(html).toContain('运行中 · 2/4');
+    expect(html).toContain('运行中 · 并发 2 个任务');
+    expect(html).toContain('4 张 RTX PRO 5000 72GB');
     expect(html).toContain('GPU 01');
     expect(html).toContain('全能参考');
     expect(html).toContain('768p · 5s');
@@ -134,6 +135,34 @@ describe('GlobalComputeView', () => {
     ]) {
       expect(html).not.toContain(banned);
     }
+  });
+
+  test('uses catalog rates and model limits independently of the GPU snapshot', () => {
+    const modelCatalog = {
+      price: { per_second_cny: { '1080p': 0.3, '480p': 0.05, '768p': 0.08 } },
+      capability: {
+        resolutions: ['768p', '480p', '1080p'],
+        duration: { min: 5, max: 15 },
+        references: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
+      },
+    };
+    const html = renderToStaticMarkup(<GlobalComputeView modelCatalog={modelCatalog} />);
+    expect(html).toContain('minimax-h3-beeftv');
+    expect(html.indexOf('¥0.05')).toBeLessThan(html.indexOf('¥0.08'));
+    expect(html.indexOf('¥0.08')).toBeLessThan(html.indexOf('¥0.3'));
+    expect(html).toContain('最高分辨率</dt><dd>1080p');
+    expect(html).toContain('最长生成时长</dt><dd>15 秒');
+    expect(html).toContain('最多 9 张图 / 3 段视频 / 3 段音频');
+
+    const empty = renderToStaticMarkup(<GlobalComputeView data={samplePublicData} modelCatalog={{}} />);
+    expect(empty).toContain('暂无可用秒价');
+    expect(empty).toContain('暂无可用规格');
+    expect(empty).toContain('72%');
+
+    const failedCatalog = renderToStaticMarkup(<GlobalComputeView data={samplePublicData} modelCatalog={{ error: true }} />);
+    expect(failedCatalog).toContain('模型价格与规格读取失败');
+    expect(failedCatalog).not.toContain('暂无可用秒价');
+    expect(failedCatalog).toContain('72%');
   });
 
   test('renders admin daily summary only when admin payload is provided', () => {

@@ -42,7 +42,7 @@ describe('GlobalApiKeys page', () => {
   beforeEach(() => {
     globalThis.sessionStorage?.clear?.();
   });
-  it('renders dynamic OpenAI-compatible /v1 Base URL and origin guidance', () => {
+  it('renders dynamic OpenAI-compatible /v1 Base URL', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/console/token']}>
         <StatusContext.Provider
@@ -65,9 +65,9 @@ describe('GlobalApiKeys page', () => {
 
     expect(html).toContain('API Key');
     expect(html).toContain('创建 API Key');
-    expect(html).toContain('返回概览');
+    expect(html).not.toContain('返回概览');
     expect(html).toContain('<code>https://beeftv.app/v1</code>');
-    expect(html).toContain('<code>https://beeftv.app</code>');
+    expect(html).not.toContain('<code>https://beeftv.app</code>');
   });
 
   it('distinguishes desktop managed connections from manual keys and respects server can_enable', () => {
@@ -504,7 +504,7 @@ describe('GlobalApiKeys page', () => {
     }
   });
 
-  it('supports one-click Agent prompt copy, opt-in key injection, and .env/export copy without leaking plaintext to DOM', async () => {
+  it('supports one-click Agent prompt copy, optional key injection without leaking plaintext to DOM', async () => {
     const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/token' });
     const keys = ['window', 'document', 'navigator', 'HTMLElement', 'localStorage', 'sessionStorage', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
     const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
@@ -638,7 +638,7 @@ describe('GlobalApiKeys page', () => {
 
       const select = dom.window.document.querySelector('#api-key-agent-select');
       expect(select).not.toBeNull();
-      expect([...select.options].map(opt => opt.value)).toEqual(['31']);
+      expect(select.textContent).toContain('Agent 研发密钥');
 
       // Default checked: on-screen preview stays masked, copy fetches plaintext on demand
       const includeCheckbox = dom.window.document.querySelector('.api-key-agent-include-toggle input');
@@ -649,7 +649,7 @@ describe('GlobalApiKeys page', () => {
       expect(initialPreview).not.toContain('beeftv-live-secret-3131');
 
       const copyPromptBtn = [...dom.window.document.querySelectorAll('button')].find(
-        node => node.textContent?.includes('复制 Agent 提示词'),
+        node => node.textContent?.includes('复制提示词'),
       );
       expect(copyPromptBtn).toBeDefined();
       await act(async () => {
@@ -683,25 +683,6 @@ describe('GlobalApiKeys page', () => {
       expect(requests.filter(r => r.path === '/api/token/31/key').length).toBe(1);
       expect(copied[1]).not.toContain('beeftv-live-secret-3131');
       expect(copied[1]).toContain('迁移到 BeefTV 云端 API');
-
-      // Copy .env & export snippets
-      const copyDotEnvBtn = [...dom.window.document.querySelectorAll('button')].find(
-        node => node.textContent?.includes('复制 .env'),
-      );
-      const copyExportBtn = [...dom.window.document.querySelectorAll('button')].find(
-        node => node.textContent?.includes('复制 export'),
-      );
-      await act(async () => {
-        copyDotEnvBtn.click();
-        await new Promise(resolve => setTimeout(resolve, 15));
-      });
-      expect(copied[2]).toBe('BEEFTV_BASE_URL=https://beeftv.cn/v1\nBEEFTV_API_KEY=sk-beeftv-live-secret-3131');
-
-      await act(async () => {
-        copyExportBtn.click();
-        await new Promise(resolve => setTimeout(resolve, 15));
-      });
-      expect(copied[3]).toBe('export BEEFTV_BASE_URL="https://beeftv.cn/v1"\nexport BEEFTV_API_KEY="sk-beeftv-live-secret-3131"');
     } finally {
       await act(async () => {
         root.unmount();
@@ -809,11 +790,11 @@ describe('GlobalApiKeys page', () => {
       });
 
       const step2Text = dom.window.document.querySelector('.api-key-agent-step--key')?.textContent || '';
-      expect(step2Text).toContain('密钥列表读取失败，请在下方重试后选用密钥。');
+      expect(step2Text).toContain('密钥读取失败，请刷新列表');
       expect(step2Text).not.toContain('尚无可用普通密钥');
       const copyBtnOnError = dom.window.document.querySelector('.api-key-agent-copy-btn');
-      expect(copyBtnOnError?.textContent).toContain('复制 Agent 提示词');
-      expect(copyBtnOnError?.textContent).not.toContain('一键生成密钥并复制');
+      expect(copyBtnOnError?.textContent).toContain('复制提示词');
+      expect(copyBtnOnError?.disabled).toBe(true);
 
       // Recover list, collapse panel, then create a new key -> auto-expands and selects key 42
       failTokenList = false;
@@ -858,7 +839,7 @@ describe('GlobalApiKeys page', () => {
 
       expect(dom.window.document.querySelector('#api-key-agent-body')).not.toBeNull();
       const select = dom.window.document.querySelector('#api-key-agent-select');
-      expect(select?.value).toBe('42');
+      expect(select?.textContent).toContain('新建 Agent 密钥');
     } finally {
       await act(async () => {
         root.unmount();
@@ -872,7 +853,7 @@ describe('GlobalApiKeys page', () => {
     }
   });
 
-  it('auto-creates a default Agent key on first copy when user has no usable non-managed key', async () => {
+  it('keeps the selector in place and requires explicit creation when no usable key exists', async () => {
     const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/token' });
     const keys = ['window', 'document', 'navigator', 'HTMLElement', 'localStorage', 'sessionStorage', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'];
     const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
@@ -917,26 +898,6 @@ describe('GlobalApiKeys page', () => {
         return Response.json({
           success: true,
           data: { total: tokenList.length, items: tokenList },
-        });
-      }
-      if (method === 'POST' && url.pathname === '/api/token/') {
-        tokenList.unshift({
-          id: 52,
-          name: body.name,
-          key: 'beef**********5252',
-          status: 1,
-          can_enable: true,
-          unlimited_quota: true,
-          expired_time: -1,
-          used_quota: 0,
-          created_time: 1_800_000_200,
-        });
-        return Response.json({ success: true, data: { id: 52 } });
-      }
-      if (method === 'POST' && url.pathname === '/api/token/52/key') {
-        return Response.json({
-          success: true,
-          data: { key: 'beeftv-auto-created-5252' },
         });
       }
       throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
@@ -995,24 +956,27 @@ describe('GlobalApiKeys page', () => {
         await new Promise(resolve => setTimeout(resolve, 20));
       });
 
-      const autoBtn = [...dom.window.document.querySelectorAll('button')].find(
-        node => node.textContent?.includes('一键生成密钥并复制'),
-      );
-      expect(autoBtn).toBeDefined();
-      const previewBefore = dom.window.document.querySelector('.api-key-agent-preview')?.textContent || '';
-      expect(previewBefore).toContain('sk-点击复制时自动生成完整密钥');
-
-      await act(async () => {
-        autoBtn.click();
-        await new Promise(resolve => setTimeout(resolve, 25));
-      });
-
-      const createReq = requests.find(r => r.method === 'POST' && r.path === '/api/token/');
-      expect(createReq?.body?.name).toBe('Agent 快捷接入');
-      expect(copied[0]).toContain('BEEFTV_API_KEY=sk-beeftv-auto-created-5252');
-      expect(dom.window.document.body.textContent).not.toContain('beeftv-auto-created-5252');
       const select = dom.window.document.querySelector('#api-key-agent-select');
-      expect(select?.value).toBe('52');
+      expect(select?.textContent).toContain('暂无可用密钥，请先新建');
+      expect(select?.getAttribute('aria-disabled')).toBe('true');
+      const createBtn = dom.window.document.querySelector('.api-key-agent-new-inline');
+      expect(createBtn?.textContent).toBe('新建');
+      expect(createBtn?.disabled).toBe(false);
+
+      const copyBtn = dom.window.document.querySelector('.api-key-agent-copy-btn');
+      expect(copyBtn?.disabled).toBe(true);
+      await act(async () => { copyBtn.click(); });
+      expect(copied).toHaveLength(0);
+
+      const includeKey = dom.window.document.querySelector('.api-key-agent-include-toggle input');
+      await act(async () => { includeKey.click(); });
+      expect(copyBtn?.disabled).toBe(false);
+      await act(async () => {
+        copyBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+      expect(copied[0]).toContain('若当前环境尚无');
+      expect(requests.some(request => request.method === 'POST')).toBe(false);
     } finally {
       await act(async () => {
         root.unmount();

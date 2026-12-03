@@ -14,9 +14,7 @@ import './enterprise-video-pricing.css';
 import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
 import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
 import {
-  buildModelParameterSpecs,
-  hasModelParameters,
-  summarizeModelCapabilities,
+  parseVideoResolution, summarizeModelCapabilities,
 } from './model-parameters.mjs';
 
 export const GLOBAL_PRICING_COPY = {
@@ -61,8 +59,6 @@ const FAMILY_ORDER = [
   'Other',
 ];
 
-const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '768p', '1080p', '2k', '4k'];
-
 export function videoPricingResolutions(rows = []) {
   const resolutions = new Set();
   for (const row of rows) {
@@ -76,10 +72,7 @@ export function videoPricingResolutions(rows = []) {
       }
     }
   }
-  const rank = (resolution) => {
-    const known = VIDEO_RESOLUTION_ORDER.indexOf(resolution.toLowerCase());
-    return known < 0 ? VIDEO_RESOLUTION_ORDER.length : known;
-  };
+  const rank = resolution => parseVideoResolution(resolution)?.rank ?? Infinity;
   return [...resolutions].sort(
     (a, b) =>
       rank(a) - rank(b) || a.localeCompare(b, undefined, { numeric: true }),
@@ -601,10 +594,7 @@ function Price({ value, title }) {
 }
 
 function formatVideoOfficialTitle(row) {
-  const rank = (res) => {
-    const idx = VIDEO_RESOLUTION_ORDER.indexOf(String(res || '').toLowerCase());
-    return idx < 0 ? VIDEO_RESOLUTION_ORDER.length : idx;
-  };
+  const rank = (res) => parseVideoResolution(res)?.rank ?? Infinity;
   const ordered = [...(row?.video_official || [])].sort(
     (a, b) =>
       rank(a?.resolution) - rank(b?.resolution) ||
@@ -702,14 +692,23 @@ function ModelName({ row, video = false, fallbackName = '' }) {
 function PriceTable({ label, columns, children, text = false, specs = false }) {
   const allColumns = [...columns, GLOBAL_PRICING_COPY.columns.vsOfficial];
   const middleCount = allColumns.length - 2;
+  const hasUnitPrice = columns[1] === '单价';
   return (
-    <div className='workspace-pricing-scroll' role='region' aria-label={label} tabIndex={0}>
-      <table className={`workspace-pricing-table${text ? ' workspace-pricing-table--text' : ''}${specs ? ' workspace-pricing-table--specs' : ''}`}
-        style={{ '--pricing-middle-width': `calc((100% - var(--pricing-model-width) - var(--pricing-comparison-width)) / ${middleCount})` }}>
-        <colgroup>{allColumns.map((column, index) => <col key={column} className={index === 0 ? 'workspace-pricing-col-model' : index === allColumns.length - 1 ? 'workspace-pricing-col-comparison' : 'workspace-pricing-col-middle'} />)}</colgroup>
-        <thead><tr>{allColumns.map(column => <th scope='col' key={column}>{column}</th>)}</tr></thead>
-        {children}
-      </table>
+    <div className='workspace-pricing-table-block'>
+      <p className='workspace-pricing-scroll-hint'>横滑查看其余列 <span aria-hidden='true'>→</span></p>
+      <div className='workspace-pricing-scroll' role='region' aria-label={label} tabIndex={0}>
+        <table className={`workspace-pricing-table${text ? ' workspace-pricing-table--text' : ''}${specs ? ' workspace-pricing-table--specs' : ''}${hasUnitPrice ? ' workspace-pricing-table--unit-price' : ''}`}
+          style={{ '--pricing-middle-count': middleCount, '--pricing-detail-count': middleCount - 2 }}>
+          <colgroup>{allColumns.map((column, index) => (
+            <col key={column} className={index === 0 ? 'workspace-pricing-col-model'
+              : index === allColumns.length - 1 ? 'workspace-pricing-col-comparison'
+                : hasUnitPrice && index === 1 ? 'workspace-pricing-col-price'
+                  : hasUnitPrice && index === 2 ? 'workspace-pricing-col-unit' : 'workspace-pricing-col-middle'} />
+          ))}</colgroup>
+          <thead><tr>{allColumns.map(column => <th scope='col' key={column}>{column}</th>)}</tr></thead>
+          {children}
+        </table>
+      </div>
     </div>
   );
 }
@@ -833,107 +832,20 @@ function ModelCapabilityTags({ capability }) {
   );
 }
 
-function ModelParametersDetails({ modelId, capability }) {
-  const specs = useMemo(
-    () => buildModelParameterSpecs(modelId, capability),
-    [modelId, capability],
-  );
-  const [copiedId, setCopiedId] = useState(null);
-  const timerRef = useRef(null);
-
-  useEffect(() => () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-  }, []);
-
-  if (specs.rows.length === 0) return null;
-
-  const handleCopyExample = async (example) => {
-    const text = JSON.stringify(example.payload, null, 2);
-    const ok = await copyModelIdText(text);
-    if (!ok) return;
-    setCopiedId(example.id);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopiedId(null), 1600);
-  };
-
-  return (
-    <details className='workspace-pricing-details workspace-model-params-details'>
-      <summary aria-label={`${modelId} 接口参数`}>接口参数</summary>
-      <div>
-        <table className='workspace-model-params-table'>
-          <colgroup>
-            <col className='workspace-model-params-col-field' />
-            <col className='workspace-model-params-col-values' />
-            <col className='workspace-model-params-col-note' />
-          </colgroup>
-          <thead>
-            <tr>
-              <th scope='col'>参数字段</th>
-              <th scope='col'>可选值与默认</th>
-              <th scope='col'>说明与生效条件</th>
-            </tr>
-          </thead>
-          <tbody>
-            {specs.rows.map((item) => (
-              <tr key={item.field}>
-                <th scope='row'><code>{item.field}</code></th>
-                <td>{item.values}</td>
-                <td>{item.note}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className='workspace-model-params-footer'>
-          <span className='workspace-model-params-source'>
-            {specs.asyncEndpoint ? (
-              <>
-                同步 <code>{specs.endpoint}</code> · 异步 <code>{specs.asyncEndpoint}</code>（传 <code>async: true</code>） · 与 <code>GET /v1/models</code> 实时同步
-              </>
-            ) : (
-              <>
-                入口 <code>{specs.endpoint}</code> · 与 <code>GET /v1/models</code> 实时同步
-              </>
-            )}
-          </span>
-          {specs.examples.length > 0 && (
-            <div className='workspace-model-params-actions'>
-              {specs.examples.map((example) => {
-                const isCopied = copiedId === example.id;
-                return (
-                  <button
-                    key={example.id}
-                    type='button'
-                    className={`workspace-model-params-copy-btn${isCopied ? ' is-copied' : ''}`}
-                    onClick={() => handleCopyExample(example)}
-                  >
-                    {isCopied ? <Check size={12} strokeWidth={2} aria-hidden='true' /> : <Copy size={12} strokeWidth={1.75} aria-hidden='true' />}
-                    <span>{isCopied ? '已复制 JSON' : example.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </details>
-  );
-}
-
 function VideoTable({ rows, capabilities }) {
   const hasTokenVideoRef = rows.some(row =>
     (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
   );
   return <>
-    <PriceTable label='视频模型价格' columns={['模型', '分辨率', '计费项目', '单价', '单位']} specs>
+    <PriceTable label='视频模型价格' columns={['模型', '单价', '单位', '分辨率', '计费项目']} specs>
       {rows.map(row => {
         const items = videoPriceItems(row);
         const cap = capabilities?.[row.model_name];
-        const hasParams = hasModelParameters(row.model_name, cap);
         return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
           {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /><ModelCapabilityTags capability={cap} /></th>}
-          <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td>
+          <td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
           {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
-        </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={row.model_name} capability={cap} /></td></tr>}</tbody>;
+        </tr>)}</tbody>;
       })}
     </PriceTable>
     {hasTokenVideoRef && <p className='workspace-pricing-section-note'>{VIDEO_TOKEN_REFERENCE_NOTE}</p>}
@@ -941,46 +853,41 @@ function VideoTable({ rows, capabilities }) {
 }
 
 function UpscaleTable({ rows, capabilities }) {
-  return <PriceTable label='超分模型价格' columns={['模型', '规格', '计费项目', '单价', '单位']} specs>
+  return <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
     {rows.map(row => {
       const items = upscalePriceItems(row);
       const key = String(row.model_name || '').trim().toLowerCase();
       const fallbackName = UPSCALE_MODELS[key]?.name || '';
       const cap = capabilities?.[row.model_name];
-      const hasParams = hasModelParameters(row.model_name, cap);
       return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
-        <td>{item.spec}</td>
-        <td>{item.project}</td>
         <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
         <td>{item.unit}</td>
+        <td>{item.spec}</td>
+        <td>{item.project}</td>
         {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
-      </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={row.model_name} capability={cap} /></td></tr>}</tbody>;
+      </tr>)}</tbody>;
     })}
   </PriceTable>;
 }
 
-function MediaProcessingTable({ entries, capabilities }) {
-  return <PriceTable label='媒体处理价格' columns={['功能', '分辨率', '计费项目', '单价', '单位']} specs>
-    {entries.map(entry => {
-      const cap = entry.showModelId ? capabilities?.[entry.row.model_name] : null;
-      const hasParams = Boolean(entry.showModelId && hasModelParameters(entry.row.model_name, cap));
-      return <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
-        <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} /></td><td>{item.unit}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
-      </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={entry.row.model_name} capability={cap} /></td></tr>}</tbody>;
-    })}
+function MediaProcessingTable({ entries }) {
+  return <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
+    {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
+      {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
+      <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
+      {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
+    </tr>)}</tbody>)}
   </PriceTable>;
 }
 
 function WebToolsTable({ entries }) {
-  return <PriceTable label='联网搜索价格' columns={['功能', '计费项目', '单价', '单位']}>
+  return <PriceTable label='联网搜索价格' columns={['功能', '单价', '单位', '计费项目']}>
     <tbody>{entries.map(entry => <tr key={entry.key}>
       <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
-      <td>{entry.project}</td>
       <td><Price value={entry.value} /></td>
       <td>{entry.unit}</td>
+      <td>{entry.project}</td>
       <td className='workspace-pricing-comparison-cell'><OfficialComparison row={entry.row} /></td>
     </tr>)}</tbody>
   </PriceTable>;
@@ -1118,24 +1025,21 @@ function itemPrices(row, kind) {
 
 function ItemTable({ rows, kind, capabilities }) {
   const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
-  const columns = ['模型', ...(hasSpecs ? ['规格'] : []), '计费项目', '单价', '单位'];
+  const columns = ['模型', '单价', '单位', ...(hasSpecs ? ['规格'] : []), '计费项目'];
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
       const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && Boolean(defaultImageTier(row.image_price_table));
       const cap = capabilities?.[row.model_name];
-      const hasParams = hasModelParameters(row.model_name, cap);
       return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} /><ModelCapabilityTags capability={cap} />
         </th>}
+        <td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
         {hasSpecs && <td>{item.spec || [row.resolution, row.quality].filter(Boolean).join(' / ') || '—'}{item.autoQuality && <small className='workspace-image-auto-note'>按 {item.autoQuality} 计费</small>}{item.defaultNote && <small className='workspace-image-auto-note'>{item.defaultNote}</small>}</td>}
-        <td>{item.project}</td><td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
+        <td>{item.project}</td>
         {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} /></td>}
-      </tr>)}{(hasTiers || hasParams) && <tr className='workspace-pricing-details-row'><td colSpan={columns.length + 1}>
-        <div className='workspace-pricing-details-stack'>
-          {hasTiers && <ImageBillingDetails row={row} />}
-          {hasParams && <ModelParametersDetails modelId={row.model_name} capability={cap} />}
-        </div>
+      </tr>)}{hasTiers && <tr className='workspace-pricing-details-row'><td colSpan={columns.length + 1}>
+        <ImageBillingDetails row={row} />
       </td></tr>}</tbody>;
     })}
   </PriceTable>;
@@ -1158,13 +1062,15 @@ function TextTable({ groups }) {
   </>;
 }
 
-const PRICING_CAPABILITY_FILTERS = [
-  { id: 'all', label: '全部', match: null },
-  { id: 'image4k', label: '图像 4K', match: (summary) => summary.flags.image4k },
-  { id: 'imageLayers', label: '图层拆解', match: (summary) => summary.flags.imageLayers },
-  { id: 'imageTransparent', label: '透明底', match: (summary) => summary.flags.imageTransparent },
-  { id: 'video1080pPlus', label: '视频 1080p+', match: (summary) => summary.flags.video1080pPlus },
-  { id: 'videoRefVideo', label: '参考视频', match: (summary) => summary.flags.videoRefVideo },
+const PRICING_FILTERS = [
+  { id: 'image', label: '图像模型', kind: 'image' },
+  { id: 'video', label: '视频模型', kind: 'video' },
+  { id: 'audio', label: '音频模型', kind: 'audio' },
+  { id: 'text', label: '文本模型', kind: 'text' },
+  { id: 'image4k', label: '4K 图像', kind: 'image', flag: 'image4k' },
+  { id: 'video1080pPlus', label: '1080P+ 视频', kind: 'video', flag: 'video1080pPlus' },
+  { id: 'upscale', label: '超分模型', kind: 'upscale' },
+  { id: 'mediaProcessing', label: '媒体处理模型', kind: 'mediaProcessing' },
 ];
 
 export function GlobalPricingView({
@@ -1177,42 +1083,16 @@ export function GlobalPricingView({
 }) {
   const [activeFilter, setActiveFilter] = useState(initialFilter);
   const visibleRows = useMemo(() => visibleSeedanceModels(rows), [rows]);
-  const summaryByModel = useMemo(() => {
-    const map = new Map();
-    for (const row of visibleRows) {
-      if (pricingKind(row) === 'mediaProcessing' || pricingKind(row) === 'webTools') continue;
-      map.set(row.model_name, summarizeModelCapabilities(capabilities?.[row.model_name]));
-    }
-    return map;
-  }, [visibleRows, capabilities]);
+  const filterChips = useMemo(() => PRICING_FILTERS.map(filter => {
+    const matches = visibleRows.filter(row =>
+      pricingKind(row) === filter.kind &&
+      (!filter.flag || summarizeModelCapabilities(capabilities?.[row.model_name]).flags[filter.flag]),
+    );
+    return { ...filter, matches };
+  }), [visibleRows, capabilities]);
 
-  const filterChips = useMemo(() => {
-    const chips = [];
-    for (const filter of PRICING_CAPABILITY_FILTERS) {
-      if (!filter.match) continue;
-      let count = 0;
-      for (const row of visibleRows) {
-        const summary = summaryByModel.get(row.model_name);
-        if (summary && filter.match(summary)) count += 1;
-      }
-      if (count > 0) chips.push({ ...filter, count });
-    }
-    return chips.length > 0 ? [{ id: 'all', label: '全部', count: null }, ...chips] : [];
-  }, [visibleRows, summaryByModel]);
-
-  const effectiveFilter = filterChips.some((chip) => chip.id === activeFilter)
-    ? activeFilter
-    : 'all';
-
-  const filteredRows = useMemo(() => {
-    if (effectiveFilter === 'all') return visibleRows;
-    const active = PRICING_CAPABILITY_FILTERS.find((item) => item.id === effectiveFilter);
-    if (!active?.match) return visibleRows;
-    return visibleRows.filter((row) => {
-      const summary = summaryByModel.get(row.model_name);
-      return Boolean(summary && active.match(summary));
-    });
-  }, [visibleRows, summaryByModel, effectiveFilter]);
+  const activeChip = filterChips.find(chip => chip.id === activeFilter && chip.matches.length > 0);
+  const filteredRows = activeChip?.matches ?? visibleRows;
 
   const sections = useMemo(() => splitPricingRows(filteredRows), [filteredRows]);
   const kinds = ['video', 'image', 'audio', 'text', 'upscale', 'mediaProcessing', 'webTools'];
@@ -1235,41 +1115,42 @@ export function GlobalPricingView({
                 <FeedbackState title={isBeefTVSite() ? '暂时没有可展示的模型价格，请稍后再试。' : GLOBAL_PRICING_COPY.empty} />
               ) : <div className='workspace-pricing-sections'>
                 {hasDemoPrices && <p className='workspace-pricing-preview-note'>虚拟演示价格</p>}
-                {filterChips.length > 0 && (
-                  <div className='workspace-pricing-toolbar'>
-                    <div className='workspace-pricing-filters' role='toolbar' aria-label='按能力筛选模型'>
-                      {filterChips.map((chip) => {
-                        const isActive = effectiveFilter === chip.id;
-                        return (
-                          <button
-                            key={chip.id}
-                            type='button'
-                            className={`workspace-pricing-filter-btn${isActive ? ' is-active' : ''}`}
-                            aria-pressed={isActive}
-                            onClick={() => setActiveFilter(chip.id)}
-                          >
-                            <span>{chip.label}</span>
-                            {chip.count != null && (
-                              <span className='workspace-pricing-filter-count'>{chip.count}</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <span className='workspace-pricing-api-note'>
-                      能力标签与 <code>GET /v1/models</code> 实时同步 ·{' '}
-                      <a href={docsSpecHref} target='_blank' rel='noopener noreferrer'>
-                        完整参数规格
-                      </a>
-                    </span>
+                <div className='workspace-pricing-toolbar'>
+                  <div className='workspace-pricing-filters' role='group' aria-label='筛选模型'>
+                    {filterChips.map((chip) => {
+                      const isActive = activeChip?.id === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type='button'
+                          className={`workspace-pricing-filter-btn${isActive ? ' is-active' : ''}`}
+                          aria-pressed={isActive}
+                          disabled={chip.matches.length === 0}
+                          onClick={() => setActiveFilter(isActive ? 'all' : chip.id)}
+                        >
+                          <span>{chip.label}</span>
+                          <span className='workspace-pricing-filter-count'>{chip.matches.length}</span>
+                        </button>
+                      );
+                    })}
+                    {activeChip && (
+                      <button type='button' className='workspace-pricing-filter-btn' onClick={() => setActiveFilter('all')}>
+                        清除筛选
+                      </button>
+                    )}
                   </div>
-                )}
+                  <span className='workspace-pricing-api-note'>
+                    <a href={docsSpecHref} target='_blank' rel='noopener noreferrer'>
+                      完整参数规格
+                    </a>
+                  </span>
+                </div>
                 {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
                   <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
                   {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} /> : kind === 'upscale' ? (
                     <UpscaleTable rows={sections.upscale} capabilities={capabilities} />
                   ) : kind === 'mediaProcessing' ? (
-                    <MediaProcessingTable entries={sections.mediaProcessing} capabilities={capabilities} />
+                    <MediaProcessingTable entries={sections.mediaProcessing} />
                   ) : kind === 'webTools' ? (
                     <WebToolsTable entries={sections.webTools} />
                   ) : kind === 'text' ? (

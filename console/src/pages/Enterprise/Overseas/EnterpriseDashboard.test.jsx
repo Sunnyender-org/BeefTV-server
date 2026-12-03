@@ -42,8 +42,9 @@ describe('enterprise dashboard', () => {
       expect(html).toContain('用户使用指南');
       expect(html).toContain('https://docs.beeftv.app/docs/overview/user-guide');
       expect(sidebarDocs).toContain('https://docs.beeftv.app/docs/overview/user-guide');
-      expect(sidebarDocs).toContain('使用指南');
-      expect(sidebarDocs).toContain('使用帮助');
+      expect(sidebarDocs).toContain('官方文档');
+      expect(sidebarDocs).toContain('使用教程');
+      expect(sidebarDocs).toContain('href="/help/videos/"');
       expect(html).toContain('API Key');
       expect(html).toContain('/console/token');
       expect(html).not.toContain('curl');
