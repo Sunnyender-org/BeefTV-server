@@ -70,6 +70,7 @@ import { useActualTheme } from '../../context/Theme';
 import BusinessUserAnalytics from './BusinessUserAnalytics';
 import BusinessRenewalAnalytics from './BusinessRenewalAnalytics';
 import BusinessJourneyAnalytics from './BusinessJourneyAnalytics';
+import BusinessUpstreamMargin from './BusinessUpstreamMargin';
 import GEOObservationModal from './GEOObservationModal';
 import {
   BUSINESS_TIMEZONE,
@@ -91,6 +92,7 @@ const BUSINESS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const BUSINESS_PAGE_PATHS = {
   overview: '/console/business',
+  upstream: '/console/business/upstream',
   users: '/console/business/users',
   acquisition: '/console/business/acquisition',
   activities: '/console/business/activities',
@@ -99,6 +101,7 @@ const BUSINESS_PAGE_PATHS = {
 };
 
 function businessPageFromPath(pathname) {
+  if (pathname.endsWith('/upstream')) return 'upstream';
   if (pathname.endsWith('/users')) return 'users';
   if (pathname.endsWith('/acquisition')) return 'acquisition';
   if (pathname.endsWith('/activities')) return 'activities';
@@ -867,6 +870,8 @@ const Business = () => {
   const [renewalAnalytics, setRenewalAnalytics] = useState(null);
   const [journeyData, setJourneyData] = useState(null);
   const [journeyReloadToken, setJourneyReloadToken] = useState(0);
+  const [upstreamData, setUpstreamData] = useState(null);
+  const [upstreamReloadToken, setUpstreamReloadToken] = useState(0);
   const [selectedActivityKey, setSelectedActivityKey] = useState('all');
   const [costs, setCosts] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -1070,6 +1075,9 @@ const Business = () => {
           // 用户旅程的取数在 BusinessJourneyAnalytics 内部（分段/搜索/分页），
           // 这里只把顶部「刷新」转成一次强制刷新信号
           if (forceRefresh) setJourneyReloadToken((token) => token + 1);
+        } else if (activeTab === 'upstream') {
+          // 上游毛利按月账期独立取数，顶部「刷新」触发强制拉取最新云账单
+          if (forceRefresh) setUpstreamReloadToken((token) => token + 1);
         } else if (activeTab === 'acquisition') {
           const funnelRes = await API.get(
             '/api/business/funnel',
@@ -2484,13 +2492,14 @@ const Business = () => {
 
   const pageHasData =
     (activeTab === 'overview' && Boolean(summary && userAnalytics)) ||
+    (activeTab === 'upstream' && Boolean(upstreamData)) ||
     (activeTab === 'users' && Boolean(userAnalytics)) ||
     (activeTab === 'renewals' && Boolean(renewalAnalytics)) ||
     (activeTab === 'acquisition' && Boolean(funnel)) ||
     (activeTab === 'activities' && Boolean(activityData)) ||
     (activeTab === 'journey' && Boolean(journeyData));
   const visibleRange =
-    activeTab === 'renewals'
+    activeTab === 'renewals' || activeTab === 'upstream'
       ? null
       : (activeTab === 'journey' ? journeyData?.range : null) ||
         summary?.range ||
@@ -2519,9 +2528,13 @@ const Business = () => {
           <Text type='secondary' className='tabular-nums'>
             {activeTab === 'renewals'
               ? t('全部成熟到期周期 · 北京时间')
-              : `${visibleRange?.start_date || startDate} ${t('至')} ${visibleRange?.end_date || endDate} · ${t('北京时间')}`}
+              : activeTab === 'upstream'
+                ? `${upstreamData?.month || t('按月账期')} · ${t('北京时间')}`
+                : `${visibleRange?.start_date || startDate} ${t('至')} ${visibleRange?.end_date || endDate} · ${t('北京时间')}`}
             {loadedAtLabel ? ` · ${t('载入于')} ${loadedAtLabel}` : ''}
-            {activeTab !== 'journey' && ` · ${t('5 分钟内返回页面复用缓存')}`}
+            {activeTab !== 'journey' &&
+              activeTab !== 'upstream' &&
+              ` · ${t('5 分钟内返回页面复用缓存')}`}
           </Text>
         </div>
         <Space wrap align='start'>
@@ -2544,7 +2557,7 @@ const Business = () => {
               </RadioGroup>
             </div>
           )}
-          {activeTab !== 'renewals' && (
+          {activeTab !== 'renewals' && activeTab !== 'upstream' && (
             <div className='rounded-lg bg-semi-color-fill-0 p-1'>
               <RadioGroup
                 type='button'
@@ -2557,7 +2570,9 @@ const Business = () => {
               </RadioGroup>
             </div>
           )}
-          {activeTab !== 'renewals' && rangeMode === 'custom' && (
+          {activeTab !== 'renewals' &&
+            activeTab !== 'upstream' &&
+            rangeMode === 'custom' && (
             <div>
               <div className='flex flex-wrap items-center gap-2'>
                 <Input
@@ -2628,6 +2643,7 @@ const Business = () => {
         style={{ marginBottom: 16 }}
       >
         <TabPane tab={t('经营总览')} itemKey='overview' />
+        <TabPane tab={t('上游毛利')} itemKey='upstream' />
         <TabPane tab={t('用户分析')} itemKey='users' />
         <TabPane tab={t('会员续购')} itemKey='renewals' />
         <TabPane tab={t('增长归因')} itemKey='acquisition' />
@@ -2869,6 +2885,11 @@ const Business = () => {
               </Card>
             </div>
           </>
+        ) : activeTab === 'upstream' ? (
+          <BusinessUpstreamMargin
+            reloadToken={upstreamReloadToken}
+            onDataChange={setUpstreamData}
+          />
         ) : activeTab === 'renewals' ? (
           <BusinessRenewalAnalytics
             data={renewalAnalytics}

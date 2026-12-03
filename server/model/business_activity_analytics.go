@@ -578,8 +578,8 @@ func sumBusinessConsumedQuotaForUser(userID int, startTimestamp int64, endTimest
 	}
 	var total int64
 	err := LOG_DB.Model(&Log{}).
-		Where("user_id = ? AND type = ? AND created_at >= ? AND created_at <= ?", userID, LogTypeConsume, startTimestamp, endTimestamp).
-		Select("COALESCE(SUM(quota), 0)").
+		Where("user_id = ? AND type IN ? AND created_at >= ? AND created_at <= ?", userID, []int{LogTypeConsume, LogTypeRefund}, startTimestamp, endTimestamp).
+		Select(businessNetQuotaExpr()).
 		Scan(&total).Error
 	return total, err
 }

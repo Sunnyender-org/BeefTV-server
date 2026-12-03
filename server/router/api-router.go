@@ -342,6 +342,7 @@ func SetApiRouter(router *gin.Engine) {
 			businessRoute.PUT("/costs/:id", controller.UpdateBusinessCost)
 			businessRoute.DELETE("/costs/:id", controller.DeleteBusinessCost)
 			businessRoute.POST("/lark/sync", controller.SyncBusinessLark)
+			businessRoute.GET("/upstream-margin", controller.GetBusinessUpstreamMargin)
 		}
 
 		// Subscription payment callbacks (no auth)

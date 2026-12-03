@@ -1106,29 +1106,46 @@ func quotaToUSD(quota int64) float64 {
 
 func businessUsageBetween(start, end int64, internalUserIDs map[int]struct{}, scope string) (businessUsageAggregate, error) {
 	rows := []struct {
+		Type   int
 		Market string
 		UserID int
 		Quota  int64
 		Other  string
 	}{}
-	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type = ?", LogTypeConsume), scope)
+	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}), scope)
 	if start > 0 {
 		query = query.Where("created_at >= ?", start)
 	}
 	if end > 0 {
 		query = query.Where("created_at <= ?", end)
 	}
-	if err := query.Select("user_id, quota, other, market").Scan(&rows).Error; err != nil {
+	if err := query.Select("type, user_id, quota, other, market").Scan(&rows).Error; err != nil {
 		return businessUsageAggregate{}, err
 	}
-	usage := businessUsageAggregate{RequestCount: int64(len(rows))}
+	usage := businessUsageAggregate{}
 	customerActiveUsers := map[int]struct{}{}
 	internalActiveUsers := map[int]struct{}{}
 	for _, row := range rows {
-		usage.ConsumedQuota += row.Quota
 		if row.Market == BusinessMarketEnterprise {
 			usage.HasEnterpriseUsage = true
 		}
+		if row.Type == LogTypeRefund {
+			usage.ConsumedQuota -= row.Quota
+			if businessUserIsInternal(row.UserID, internalUserIDs) {
+				usage.InternalQuota -= row.Quota
+				continue
+			}
+			subscriptionQuota, walletQuota, shortfallQuota, classified := classifyBusinessLogQuota(row.Quota, row.Other)
+			usage.SubscriptionQuota -= subscriptionQuota
+			usage.WalletQuota -= walletQuota
+			usage.ShortfallQuota -= shortfallQuota
+			if classified < row.Quota {
+				usage.UnclassifiedQuota -= row.Quota - classified
+			}
+			continue
+		}
+		usage.RequestCount++
+		usage.ConsumedQuota += row.Quota
 		if businessUserIsInternal(row.UserID, internalUserIDs) {
 			usage.InternalRequestCount++
 			usage.InternalQuota += row.Quota
@@ -1416,22 +1433,32 @@ func businessNegativeWalletBreakdown(scope string, internalUserIDs map[int]struc
 	return items, nil
 }
 
+func businessNetQuotaExpr() string {
+	return fmt.Sprintf("COALESCE(SUM(CASE WHEN type = %d THEN quota WHEN type = %d THEN -quota ELSE 0 END), 0)", LogTypeConsume, LogTypeRefund)
+}
+
+func businessConsumeCountExpr() string {
+	return fmt.Sprintf("COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0)", LogTypeConsume)
+}
+
 func businessModelBreakdown(start, end int64, scope string) ([]BusinessBreakdownItem, error) {
 	rows := []struct {
 		Key   string
 		Count int64
 		Quota int64
 	}{}
-	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type = ?", LogTypeConsume), scope)
+	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}), scope)
 	if start > 0 {
 		query = query.Where("created_at >= ?", start)
 	}
 	if end > 0 {
 		query = query.Where("created_at <= ?", end)
 	}
-	if err := query.Select("model_name AS key, COUNT(*) AS count, COALESCE(SUM(quota), 0) AS quota").
+	netExpr := businessNetQuotaExpr()
+	countExpr := businessConsumeCountExpr()
+	if err := query.Select("model_name AS key, " + countExpr + " AS count, " + netExpr + " AS quota").
 		Group("model_name").
-		Order("COALESCE(SUM(quota), 0) DESC").
+		Order(netExpr + " DESC").
 		Limit(10).
 		Scan(&rows).Error; err != nil {
 		return nil, err
@@ -1458,16 +1485,18 @@ func businessChannelBreakdown(start, end int64, scope string) ([]BusinessBreakdo
 		Count int64
 		Quota int64
 	}{}
-	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type = ?", LogTypeConsume), scope)
+	query := applyBusinessLogMarketScope(LOG_DB.Model(&Log{}).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}), scope)
 	if start > 0 {
 		query = query.Where("created_at >= ?", start)
 	}
 	if end > 0 {
 		query = query.Where("created_at <= ?", end)
 	}
-	if err := query.Select("channel_id AS key, COUNT(*) AS count, COALESCE(SUM(quota), 0) AS quota").
+	netExpr := businessNetQuotaExpr()
+	countExpr := businessConsumeCountExpr()
+	if err := query.Select("channel_id AS key, " + countExpr + " AS count, " + netExpr + " AS quota").
 		Group("channel_id").
-		Order("COALESCE(SUM(quota), 0) DESC").
+		Order(netExpr + " DESC").
 		Limit(10).
 		Scan(&rows).Error; err != nil {
 		return nil, err
