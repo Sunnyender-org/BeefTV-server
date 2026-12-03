@@ -166,13 +166,14 @@ func TestFalH3BeefTVRoutesAndPricing(t *testing.T) {
 			"videos": {"max": 3, "min": 0, "maxBytes": 52428800, "maxTotalSeconds": 15},
 			"audios": {"max": 3, "min": 0, "maxBytes": 15000000, "maxTotalSeconds": 15},
 			"seconds": {"min": 5, "max": 10, "fallback": 5},
-			"resolutions": ["768p", "480p"],
+			"resolutions": ["768p", "480p", "1080p"],
 			"ratios": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4", "adaptive"],
 			"sizes": [],
 			"audio": true,
 			"pricing": {
 				"mode": "seconds",
 				"rates": {
+					"1080p": {"output": 0.30, "reference_video": 0},
 					"768p": {"output": 0.15, "reference_video": 0},
 					"480p": {"output": 0.10, "reference_video": 0}
 				},
@@ -186,16 +187,19 @@ func TestFalH3BeefTVRoutesAndPricing(t *testing.T) {
 	require.Contains(t, (&TaskAdaptor{}).GetModelList(), ratio_setting.FalH3BeefTVModel)
 
 	for _, tc := range []struct {
-		name, extra, path string
-		cost              float64
-		refMode           bool
+		name, extra, path, expectedRes string
+		cost                           float64
+		refMode                        bool
 	}{
-		{"t2v", `,"seconds":"5","resolution":"768p"`, "minimax/h3/text-to-video", 0.75, false},
-		{"i2v", `,"seconds":"6","resolution":"480p","first_frame_url":"https://8.8.8.8/a.png"`, "minimax/h3/image-to-video", 0.60, false},
-		{"i2v two frames", `,"seconds":"5","resolution":"768p","first_frame_url":"https://8.8.8.8/a.png","last_frame_url":"https://8.8.8.8/b.png"`, "minimax/h3/image-to-video", 0.75, false},
-		{"audio2v", `,"seconds":"5","resolution":"768p","target_audio_url":"https://8.8.8.8/a.wav"`, "minimax/h3/text-to-video", 0.75, false},
-		{"ref2v content omni", `,"seconds":"5","resolution":"768p","metadata":{"operation":"reference_to_video"},"content":[{"type":"image_url","role":"reference_image","url":"https://8.8.8.8/1.png"},{"type":"video_url","role":"reference_video","url":"https://8.8.8.8/v.mp4"},{"type":"audio_url","role":"reference_audio","url":"https://8.8.8.8/a.wav"}]}`, "minimax/h3/reference-to-video", 0.75, true},
-		{"ref2v 6 images free", `,"seconds":"5","resolution":"768p","reference_image_urls":["https://8.8.8.8/1.png","https://8.8.8.8/2.png","https://8.8.8.8/3.png","https://8.8.8.8/4.png","https://8.8.8.8/5.png","https://8.8.8.8/6.png"]`, "minimax/h3/reference-to-video", 0.75, true},
+		{"t2v", `,"seconds":"5","resolution":"768p"`, "minimax/h3/text-to-video", "768P", 0.75, false},
+		{"t2v 1080p", `,"seconds":"5","resolution":"1080p"`, "minimax/h3/text-to-video", "1080P", 1.50, false},
+		{"t2v 1080p 10s", `,"seconds":"10","resolution":"1080p"`, "minimax/h3/text-to-video", "1080P", 3.00, false},
+		{"i2v", `,"seconds":"6","resolution":"480p","first_frame_url":"https://8.8.8.8/a.png"`, "minimax/h3/image-to-video", "480P", 0.60, false},
+		{"i2v two frames", `,"seconds":"5","resolution":"768p","first_frame_url":"https://8.8.8.8/a.png","last_frame_url":"https://8.8.8.8/b.png"`, "minimax/h3/image-to-video", "768P", 0.75, false},
+		{"audio2v", `,"seconds":"5","resolution":"768p","target_audio_url":"https://8.8.8.8/a.wav"`, "minimax/h3/text-to-video", "768P", 0.75, false},
+		{"ref2v content omni", `,"seconds":"5","resolution":"768p","metadata":{"operation":"reference_to_video"},"content":[{"type":"image_url","role":"reference_image","url":"https://8.8.8.8/1.png"},{"type":"video_url","role":"reference_video","url":"https://8.8.8.8/v.mp4"},{"type":"audio_url","role":"reference_audio","url":"https://8.8.8.8/a.wav"}]}`, "minimax/h3/reference-to-video", "768P", 0.75, true},
+		{"ref2v 1080p", `,"seconds":"5","resolution":"1080p","reference_image_urls":["https://8.8.8.8/1.png"]`, "minimax/h3/reference-to-video", "1080P", 1.50, true},
+		{"ref2v 6 images free", `,"seconds":"5","resolution":"768p","reference_image_urls":["https://8.8.8.8/1.png","https://8.8.8.8/2.png","https://8.8.8.8/3.png","https://8.8.8.8/4.png","https://8.8.8.8/5.png","https://8.8.8.8/6.png"]`, "minimax/h3/reference-to-video", "768P", 0.75, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rawJSON := `{"prompt":"test"` + tc.extra
@@ -221,6 +225,7 @@ func TestFalH3BeefTVRoutesAndPricing(t *testing.T) {
 			require.NoError(t, err)
 			var body map[string]any
 			require.NoError(t, common.Unmarshal(data, &body))
+			require.Equal(t, tc.expectedRes, body["resolution"])
 			if tc.refMode {
 				require.NotContains(t, body, "reference_conditions")
 				require.NotEmpty(t, body["reference_image_urls"])
@@ -253,7 +258,7 @@ func TestFalH3BeefTVRoutesAndPricing(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{`,"resolution":"2k"`, `,"resolution":"1080p"`, `,"seconds":11`, `,"seconds":4`, `,"seconds":5.5`} {
+	for _, bad := range []string{`,"resolution":"2k"`, `,"resolution":"4k"`, `,"seconds":11`, `,"seconds":4`, `,"seconds":5.5`} {
 		c, info := requestContext(`{"prompt":"test"` + bad + `}`)
 		info.OriginModelName, info.UpstreamModelName = ratio_setting.FalH3BeefTVModel, ratio_setting.FalH3BeefTVModel
 		info.ChannelBaseUrl = "https://h3-gateway.example.test"

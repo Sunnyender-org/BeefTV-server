@@ -42,7 +42,7 @@ func FalH3AllowedResolutions(id string) []string {
 	case FalH3BaseModel:
 		return []string{"480p", "768p", "2k", "4k"}
 	case FalH3BeefTVModel:
-		return []string{"480p", "768p"}
+		return []string{"480p", "768p", "1080p"}
 	default:
 		return []string{"480p", "768p", "1080p"}
 	}

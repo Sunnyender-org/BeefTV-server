@@ -37,13 +37,14 @@ func TestFalH3BeefTVModelCatalogValidationAndPricing(t *testing.T) {
 			"videos": {"max": 3, "min": 0, "maxBytes": 52428800, "maxTotalSeconds": 15},
 			"audios": {"max": 3, "min": 0, "maxBytes": 15000000, "maxTotalSeconds": 15},
 			"seconds": {"min": 5, "max": 10, "fallback": 5},
-			"resolutions": ["768p", "480p"],
+			"resolutions": ["768p", "480p", "1080p"],
 			"ratios": ["16:9", "9:16", "1:1", "21:9", "4:3", "3:4", "adaptive"],
 			"sizes": [],
 			"audio": true,
 			"pricing": {
 				"mode": "seconds",
 				"rates": {
+					"1080p": {"output": 0.30, "reference_video": 0},
 					"768p": {"output": 0.15, "reference_video": 0},
 					"480p": {"output": 0.10, "reference_video": 0}
 				},
@@ -62,6 +63,9 @@ func TestFalH3BeefTVModelCatalogValidationAndPricing(t *testing.T) {
 		cost, err := spec.Pricing.Cost("768p", 5, 0, count)
 		require.NoError(t, err)
 		require.InDelta(t, 0.75, cost, 1e-12)
+		cost1080, err := spec.Pricing.Cost("1080p", 5, 0, count)
+		require.NoError(t, err)
+		require.InDelta(t, 1.50, cost1080, 1e-12)
 	}
 
 	withInvoice := `{
@@ -86,26 +90,33 @@ func TestFalH3BeefTVModelCatalogValidationAndPricing(t *testing.T) {
 	_, err = ParseVideoCatalog(withInvoice)
 	require.Error(t, err)
 
-	with2k := `{
-		"minimax-h3-beeftv": {
-			"id": "minimax-h3-beeftv",
-			"label": "MiniMax H3 BeefTV",
-			"family": "minimax",
-			"payload": "fal-h3",
-			"source_group": "企业",
-			"images": {"max": 9, "min": 0, "maxBytes": 31457280},
-			"seconds": {"min": 5, "max": 10, "fallback": 5},
-			"resolutions": ["768p", "2k"],
-			"ratios": ["16:9"],
-			"audio": true,
-			"pricing": {
-				"mode": "seconds",
-				"rates": {"768p": {"output": 0.15}, "2k": {"output": 0.50}}
+	require.Equal(t, []string{"480p", "768p", "1080p"}, FalH3AllowedResolutions(FalH3BeefTVModel))
+	require.Equal(t, []string{"480p", "768p", "2k", "4k"}, FalH3AllowedResolutions(FalH3BaseModel))
+	require.Equal(t, []string{"480p", "768p", "1080p"}, FalH3AllowedResolutions(FalH3Model))
+	require.Equal(t, []string{"480p", "768p", "1080p"}, FalH3AllowedResolutions(FalH3MaxModel))
+
+	for _, disallowed := range []string{"2k", "4k"} {
+		badCatalog := `{
+			"minimax-h3-beeftv": {
+				"id": "minimax-h3-beeftv",
+				"label": "MiniMax H3 BeefTV",
+				"family": "minimax",
+				"payload": "fal-h3",
+				"source_group": "企业",
+				"images": {"max": 9, "min": 0, "maxBytes": 31457280},
+				"seconds": {"min": 5, "max": 10, "fallback": 5},
+				"resolutions": ["768p", "` + disallowed + `"],
+				"ratios": ["16:9"],
+				"audio": true,
+				"pricing": {
+					"mode": "seconds",
+					"rates": {"768p": {"output": 0.15}, "` + disallowed + `": {"output": 0.50}}
+				}
 			}
-		}
-	}`
-	_, err = ParseVideoCatalog(with2k)
-	require.Error(t, err)
+		}`
+		_, err = ParseVideoCatalog(badCatalog)
+		require.Error(t, err, disallowed)
+	}
 
 	shortMin := `{
 		"minimax-h3-beeftv": {
@@ -149,7 +160,7 @@ func TestFalH3BeefTVModelCatalogValidationAndPricing(t *testing.T) {
 	})
 	require.False(t, ok)
 
-	resolved, ok := ResolveEnterpriseVideoModelFromPrice(FalH3BeefTVModel, EnterpriseCNYModelPrice{
+	_, ok = ResolveEnterpriseVideoModelFromPrice(FalH3BeefTVModel, EnterpriseCNYModelPrice{
 		VideoPricing: &VideoPricing{
 			Mode:                "seconds",
 			Rates:               map[string]VideoRate{"768p": {Output: 0.15}, "480p": {Output: 0.10}},
@@ -157,7 +168,18 @@ func TestFalH3BeefTVModelCatalogValidationAndPricing(t *testing.T) {
 			FreeReferenceImages: 9,
 		},
 	})
+	require.False(t, ok)
+
+	resolved, ok := ResolveEnterpriseVideoModelFromPrice(FalH3BeefTVModel, EnterpriseCNYModelPrice{
+		VideoPricing: &VideoPricing{
+			Mode:                "seconds",
+			Rates:               map[string]VideoRate{"1080p": {Output: 0.30}, "768p": {Output: 0.15}, "480p": {Output: 0.10}},
+			ReferenceImage:      0,
+			FreeReferenceImages: 9,
+		},
+	})
 	require.True(t, ok)
+	require.Equal(t, 0.30, resolved.Pricing.Rates["1080p"].Output)
 	require.Equal(t, 0.15, resolved.Pricing.Rates["768p"].Output)
 	require.Nil(t, resolved.Pricing.FalReference)
 }

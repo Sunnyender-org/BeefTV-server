@@ -75,15 +75,16 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		spec.Videos = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 50 * 1024 * 1024, MaxTotalSeconds: 15}
 		spec.Audios = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
 		spec.Seconds = &ratio_setting.VideoSeconds{Min: 5, Max: 10, Default: 5}
-		spec.Resolutions = []string{"768p", "480p"}
+		spec.Resolutions = []string{"768p", "480p", "1080p"}
 		spec.Ratios = []string{"16:9", "9:16", "1:1", "21:9", "4:3", "3:4", "adaptive"}
 		spec.Pricing = ratio_setting.VideoPricing{
 			Mode:                "seconds",
 			FreeReferenceImages: 9,
 			ReferenceImage:      0,
 			Rates: map[string]ratio_setting.VideoRate{
-				"768p": {Output: 0.15},
-				"480p": {Output: 0.10},
+				"1080p": {Output: 0.30},
+				"768p":  {Output: 0.15},
+				"480p":  {Output: 0.10},
 			},
 		}
 		entry := dto.OpenAIModels{Id: spec.ID}
@@ -97,6 +98,7 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		require.Equal(t, []string{
 			"480p：¥0.1 / 秒",
 			"768p：¥0.15 / 秒",
+			"1080p：¥0.3 / 秒",
 		}, entry.VideoPricing["display_lines"])
 		require.NotContains(t, entry.VideoPricing, "reference_invoice")
 		require.NotContains(t, entry.VideoPricing, "reference_image")
@@ -123,7 +125,7 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		require.Equal(t, "MiniMax H3 BeefTV", enterpriseEntry.DisplayName)
 		require.NotEmpty(t, enterpriseEntry.VideoCapabilitiesVersion)
 		require.Contains(t, enterpriseEntry.VideoCapabilities["operations"], "reference_to_video")
-		require.Equal(t, []string{"480p：¥0.1 / 秒", "768p：¥0.15 / 秒"}, enterpriseEntry.VideoPricing["display_lines"])
+		require.Equal(t, []string{"480p：¥0.1 / 秒", "768p：¥0.15 / 秒", "1080p：¥0.3 / 秒"}, enterpriseEntry.VideoPricing["display_lines"])
 	})
 
 	t.Run("minimax-h3-max with and without reference invoice", func(t *testing.T) {
