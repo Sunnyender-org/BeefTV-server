@@ -30,6 +30,7 @@ export const GLOBAL_PRICING_COPY = {
     image: { title: '图像模型' },
     audio: { title: '音频模型' },
     video: { title: '视频模型' },
+    upscale: { title: '超分模型' },
     mediaProcessing: { title: '媒体处理' },
     webTools: { title: '联网搜索' },
   },
@@ -60,7 +61,7 @@ const FAMILY_ORDER = [
   'Other',
 ];
 
-const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '1080p', '2k', '4k'];
+const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '768p', '1080p', '2k', '4k'];
 
 export function videoPricingResolutions(rows = []) {
   const resolutions = new Set();
@@ -137,18 +138,24 @@ export function formatOfficialComparison(row) {
   if (!text) {
     return { text: '—', title: GLOBAL_PRICING_COPY.noReference };
   }
-  const parts = [
+  const preferredOrder = [
     '输入',
     '输出',
     '缓存读取',
     '缓存写入',
     '每张图像',
+    '每首',
+    '每分钟',
+    '每次',
     'Per second',
-  ]
-    .filter((label) => label in ratios)
-    .map(
-      (label) => `${label}: ${formatOfficialDiscountRange([ratios[label]]) || '—'}`,
-    );
+  ];
+  const labels = [
+    ...preferredOrder.filter((label) => label in ratios),
+    ...Object.keys(ratios).filter((label) => !preferredOrder.includes(label)),
+  ];
+  const parts = labels.map(
+    (label) => `${label}: ${formatOfficialDiscountRange([ratios[label]]) || '—'}`,
+  );
   if (row.official_comparison_note) {
     parts.push(row.official_comparison_note);
   }
@@ -156,6 +163,51 @@ export function formatOfficialComparison(row) {
     text: row.official_comparison_note ? `${text}*` : text,
     title: parts.join('; '),
   };
+}
+
+const DISPLAY_KIND_TO_SECTION = {
+  video: 'video',
+  image: 'image',
+  audio: 'audio',
+  text: 'text',
+  upscale: 'upscale',
+  media_processing: 'mediaProcessing',
+  web_tools: 'webTools',
+};
+
+const UPSCALE_MODELS = {
+  'flashvsr-plus-beeftv': { order: 1, name: 'FlashVSR+ 视频超分', project: '视频超分' },
+  'seedvr2-beeftv': { order: 2, name: 'SeedVR2 图片超分', project: '图片超分' },
+  'topaz-proteus': { order: 3, name: 'Topaz Proteus', project: '视频超分' },
+  'topaz-starlight-fast-2': { order: 4, name: 'Topaz Starlight Fast 2', project: '视频超分' },
+  'topaz-standard-v2': { order: 5, name: 'Topaz Standard v2', project: '图片超分' },
+  'topaz-wonder-3.5': { order: 6, name: 'Topaz Wonder 3.5', project: '图片超分' },
+};
+
+const AUDIO_MODEL_PROJECTS = {
+  'seed-audio-1.5': '语音与音效合成',
+  'seed-audio-1.5-stem-separation': '音频分轨',
+  'seed-audio-1.5-video-dubbing': '视频配音',
+  'seed-audio-1.5-video-translation': '视频翻译配音',
+};
+
+function customSortRank(row) {
+  const value = row?.sort_order;
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function compareWithCustomOrder(a, b, fallbackCompare) {
+  const sa = customSortRank(a);
+  const sb = customSortRank(b);
+  if (sa !== null && sb !== null) {
+    if (sa !== sb) return sa - sb;
+    return fallbackCompare(a, b);
+  }
+  if (sa !== null) return -1;
+  if (sb !== null) return 1;
+  return fallbackCompare(a, b);
 }
 
 const MEDIA_PROCESSING_FEATURES = {
@@ -208,16 +260,32 @@ const MEDIA_PROCESSING_FEATURES = {
     featureName: '老片画质修复',
     project: '画质去噪修复',
   },
+  'birefnet-beeftv': {
+    order: 9,
+    featureName: 'BiRefNet 图片抠图',
+    project: '透明底去背景',
+    showModelId: true,
+  },
 };
 
 export function mediaProcessingSpec(row) {
   const key = String(row?.model_name || '').trim().toLowerCase();
-  if (MEDIA_PROCESSING_FEATURES[key]) return MEDIA_PROCESSING_FEATURES[key];
+  const customDisplayName = typeof row?.display_name === 'string' ? row.display_name.trim() : '';
+  const customProject = typeof row?.feature_project === 'string' ? row.feature_project.trim() : '';
+  if (MEDIA_PROCESSING_FEATURES[key]) {
+    const base = MEDIA_PROCESSING_FEATURES[key];
+    return {
+      ...base,
+      featureName: customDisplayName || base.featureName,
+      project: customProject || base.project,
+    };
+  }
   if (row?.display_kind === 'media_processing') {
     return {
       order: 99,
-      featureName: row?.feature_name || '媒体处理',
-      project: row?.feature_project || '按时长处理',
+      featureName: customDisplayName || row?.feature_name || row?.model_name || '媒体处理',
+      project: customProject || row?.feature_project || (videoPricingResolutions([row]).length > 0 ? '按时长处理' : '媒体处理'),
+      showModelId: Boolean(row?.display_kind_override),
     };
   }
   return null;
@@ -238,31 +306,46 @@ const WEB_TOOL_FEATURES = {
 
 export function webToolSpec(row) {
   const key = String(row?.model_name || '').trim().toLowerCase();
-  if (WEB_TOOL_FEATURES[key]) return WEB_TOOL_FEATURES[key];
+  const customDisplayName = typeof row?.display_name === 'string' ? row.display_name.trim() : '';
+  const customProject = typeof row?.feature_project === 'string' ? row.feature_project.trim() : '';
+  if (WEB_TOOL_FEATURES[key]) {
+    const base = WEB_TOOL_FEATURES[key];
+    return {
+      ...base,
+      featureName: customDisplayName || base.featureName,
+      project: customProject || base.project,
+    };
+  }
   if (row?.display_kind === 'web_tools') {
     return {
       order: 99,
-      featureName: row?.feature_name || '联网搜索',
-      project: row?.feature_project || '按次调用',
+      featureName: customDisplayName || row?.feature_name || row?.model_name || '联网搜索',
+      project: customProject || row?.feature_project || '按次调用',
     };
   }
   return null;
 }
 
 export function pricingKind(row) {
+  if (row?.display_kind_override) {
+    const overridden = DISPLAY_KIND_TO_SECTION[row.display_kind];
+    if (overridden) return overridden;
+  }
+  const key = String(row?.model_name || '').trim().toLowerCase();
+  if (
+    row?.display_kind === 'upscale' ||
+    row?.invoice_billing != null ||
+    Boolean(UPSCALE_MODELS[key])
+  ) {
+    return 'upscale';
+  }
   if (mediaProcessingSpec(row)) return 'mediaProcessing';
   if (webToolSpec(row)) return 'webTools';
-  if (
-    row?.display_kind === 'video' ||
-    row?.display_kind === 'image' ||
-    row?.display_kind === 'audio' ||
-    row?.display_kind === 'text'
-  ) {
-    return row.display_kind;
+  if (DISPLAY_KIND_TO_SECTION[row?.display_kind]) {
+    return DISPLAY_KIND_TO_SECTION[row.display_kind];
   }
   if (row?.video_token_rates?.length) return 'video';
-  const name = String(row?.model_name || '').toLowerCase();
-  if (/music|speech|asr|-tts/.test(name)) return 'audio';
+  if (/music|speech|asr|-tts/.test(key)) return 'audio';
   if (row?.mode !== 'per_request') return 'text';
   const perSecond = row.per_second_cny;
   return perSecond && Object.keys(perSecond).length ? 'video' : 'image';
@@ -271,13 +354,14 @@ export function pricingKind(row) {
 // Text rows keep the family grouping; image and video rows are flat lists
 // because each of those sections is short and has its own unit.
 export function groupPricingRows(rows = []) {
+  const defaultTextCompare = (a, b) => {
+    const fa = FAMILY_ORDER.indexOf(pricingFamily(a.model_name));
+    const fb = FAMILY_ORDER.indexOf(pricingFamily(b.model_name));
+    if (fa !== fb) return fa - fb;
+    return String(a.model_name).localeCompare(String(b.model_name));
+  };
   const sorted = [...rows.filter((row) => pricingKind(row) === 'text')].sort(
-    (a, b) => {
-      const fa = FAMILY_ORDER.indexOf(pricingFamily(a.model_name));
-      const fb = FAMILY_ORDER.indexOf(pricingFamily(b.model_name));
-      if (fa !== fb) return fa - fb;
-      return String(a.model_name).localeCompare(String(b.model_name));
-    },
+    (a, b) => compareWithCustomOrder(a, b, defaultTextCompare),
   );
   const groups = [];
   for (const row of sorted) {
@@ -290,6 +374,7 @@ export function groupPricingRows(rows = []) {
 }
 
 const VIDEO_MODEL_PRIORITY = [
+  'minimax-h3-beeftv',
   'seedance-2.0-fast',
   'seedance-2.0-mini',
   'seedance-2.0',
@@ -309,6 +394,11 @@ export function videoModelRank(modelName = '') {
   return VIDEO_MODEL_PRIORITY.length + 3;
 }
 
+export function upscaleModelRank(modelName = '') {
+  const name = String(modelName).trim().toLowerCase();
+  return UPSCALE_MODELS[name]?.order ?? 99;
+}
+
 function mediaProcessingRateKey(row) {
   const resolutions = videoPricingResolutions([row]);
   const rates = resolutions.map((res) => `${res}:${Number(row?.per_second_cny?.[res] ?? NaN)}`);
@@ -320,12 +410,25 @@ export function buildMediaProcessingEntries(rows = []) {
   const candidates = rows
     .filter((row) => pricingKind(row) === 'mediaProcessing')
     .map((row) => ({ row, spec: mediaProcessingSpec(row) }))
-    .sort((a, b) => a.spec.order - b.spec.order);
+    .sort((a, b) =>
+      compareWithCustomOrder(
+        a.row,
+        b.row,
+        () =>
+          a.spec.order - b.spec.order ||
+          String(a.row.model_name).localeCompare(String(b.row.model_name)),
+      ),
+    );
 
   const grouped = [];
   const mergeBuckets = new Map();
   for (const item of candidates) {
-    if (item.spec.mergeGroup) {
+    const hasCustomPresentation = Boolean(
+      item.row?.display_name?.trim() ||
+        item.row?.feature_project?.trim() ||
+        customSortRank(item.row) !== null,
+    );
+    if (item.spec.mergeGroup && !hasCustomPresentation) {
       const sig = `${item.spec.mergeGroup}::${mediaProcessingRateKey(item.row)}`;
       let bucket = mergeBuckets.get(sig);
       if (!bucket) {
@@ -365,6 +468,7 @@ export function buildMediaProcessingEntries(rows = []) {
     return {
       key: items.map((entry) => entry.row.model_name).join('+'),
       featureName,
+      showModelId: Boolean(!merged && first.spec.showModelId),
       row: first.row,
       items: priceItems,
     };
@@ -375,10 +479,14 @@ export function buildWebToolEntries(rows = []) {
   return rows
     .filter((row) => pricingKind(row) === 'webTools')
     .map((row) => ({ row, spec: webToolSpec(row) }))
-    .sort(
-      (a, b) =>
-        a.spec.order - b.spec.order ||
-        String(a.row.model_name).localeCompare(String(b.row.model_name)),
+    .sort((a, b) =>
+      compareWithCustomOrder(
+        a.row,
+        b.row,
+        () =>
+          a.spec.order - b.spec.order ||
+          String(a.row.model_name).localeCompare(String(b.row.model_name)),
+      ),
     )
     .map(({ row, spec }) => ({
       key: row.model_name,
@@ -399,18 +507,29 @@ export function splitPricingRows(rows = []) {
     const rank = imagePriority.indexOf(row.model_name);
     return rank < 0 ? imagePriority.length : rank;
   };
-  const byImageOrder = (a, b) => imageRank(a) - imageRank(b) || byName(a, b);
-  const byVideoOrder = (a, b) => {
-    const ra = videoModelRank(a.model_name);
-    const rb = videoModelRank(b.model_name);
-    if (ra !== rb) return ra - rb;
-    return byName(a, b);
-  };
+  const byImageOrder = (a, b) =>
+    compareWithCustomOrder(a, b, (ra, rb) => imageRank(ra) - imageRank(rb) || byName(ra, rb));
+  const byAudioOrder = (a, b) => compareWithCustomOrder(a, b, byName);
+  const byVideoOrder = (a, b) =>
+    compareWithCustomOrder(a, b, (ra, rb) => {
+      const rankA = videoModelRank(ra.model_name);
+      const rankB = videoModelRank(rb.model_name);
+      if (rankA !== rankB) return rankA - rankB;
+      return byName(ra, rb);
+    });
+  const byUpscaleOrder = (a, b) =>
+    compareWithCustomOrder(
+      a,
+      b,
+      (ra, rb) =>
+        upscaleModelRank(ra.model_name) - upscaleModelRank(rb.model_name) || byName(ra, rb),
+    );
   return {
     text: groupPricingRows(rows),
     image: rows.filter((row) => pricingKind(row) === 'image').sort(byImageOrder),
-    audio: rows.filter((row) => pricingKind(row) === 'audio').sort(byName),
+    audio: rows.filter((row) => pricingKind(row) === 'audio').sort(byAudioOrder),
     video: rows.filter((row) => pricingKind(row) === 'video').sort(byVideoOrder),
+    upscale: rows.filter((row) => pricingKind(row) === 'upscale').sort(byUpscaleOrder),
     mediaProcessing: buildMediaProcessingEntries(rows),
     webTools: buildWebToolEntries(rows),
   };
@@ -481,11 +600,36 @@ function Price({ value, title }) {
   return <span className='workspace-pricing-money' title={resolvedTitle}>{priceText(value)}</span>;
 }
 
+function formatVideoOfficialTitle(row) {
+  const rank = (res) => {
+    const idx = VIDEO_RESOLUTION_ORDER.indexOf(String(res || '').toLowerCase());
+    return idx < 0 ? VIDEO_RESOLUTION_ORDER.length : idx;
+  };
+  const ordered = [...(row?.video_official || [])].sort(
+    (a, b) =>
+      rank(a?.resolution) - rank(b?.resolution) ||
+      String(a?.resolution || '').localeCompare(String(b?.resolution || ''), undefined, { numeric: true }),
+  );
+  const parts = [];
+  for (const item of ordered) {
+    const out = Number(item?.output_ratio);
+    const inp = Number(item?.input_ratio);
+    const values = [];
+    if (Number.isFinite(out) && out > 0) values.push(out);
+    if (Number.isFinite(inp) && inp > 0) values.push(inp);
+    if (values.length > 0 && item?.resolution) {
+      parts.push(`${item.resolution}: ${formatOfficialDiscountRange(values) || '—'}`);
+    }
+  }
+  return parts.length > 0 ? parts.join('; ') : '按该模型已配置的同口径官方价格对比展示。';
+}
+
 function OfficialComparison({ row, video = false }) {
+  const videoDiscount = video ? formatVideoModelDiscount(row) : null;
   const comparison = formatOfficialComparison(row);
-  const text = (video && formatVideoModelDiscount(row)) || comparison.text;
+  const text = videoDiscount || comparison.text;
   const title = text === '—' ? GLOBAL_PRICING_COPY.noReference :
-    video ? '按该模型已配置的同口径官方价格对比展示。' : comparison.title;
+    videoDiscount ? formatVideoOfficialTitle(row) : comparison.title;
   return <span className='workspace-pricing-comparison' title={title}>
     {text !== '—' && row.official_source ? (
       <a href={row.official_source} target='_blank' rel='noopener noreferrer'>{text}</a>
@@ -493,9 +637,13 @@ function OfficialComparison({ row, video = false }) {
   </span>;
 }
 
-function ModelName({ row, video = false }) {
+function ModelName({ row, video = false, fallbackName = '' }) {
   const modelId = typeof row?.model_name === 'string' ? row.model_name.trim() : '';
-  const name = video ? seedanceDisplayName(modelId) : SEEDREAM_MODELS[modelId]?.name || modelId;
+  const customDisplayName = typeof row?.display_name === 'string' ? row.display_name.trim() : '';
+  const defaultName = video
+    ? seedanceDisplayName(modelId)
+    : SEEDREAM_MODELS[modelId]?.name || fallbackName || modelId;
+  const name = customDisplayName || defaultName;
   const showDistinctId = Boolean(modelId && name && name !== modelId);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef(null);
@@ -604,15 +752,68 @@ export function videoPriceItems(row) {
         });
       }
     } else {
-      items.push({ spec: resolution, project: '视频生成', value: row.per_second_cny?.[resolution], unit: '秒' });
+      const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
+      items.push({ spec: resolution, project: customProject || '视频生成', value: row.per_second_cny?.[resolution], unit: '秒' });
       if (isPositivePrice(row.video_input_per_second_cny?.[resolution])) items.push({
         spec: resolution, project: '参考视频输入', value: row.video_input_per_second_cny[resolution], unit: '秒',
       });
     }
   }
-  if (items.length === 0) items.push({ spec: '—', project: '视频生成', value: row.per_request_cny, unit: unitLabel(row.unit, row.mode === 'per_request' ? '次' : '—') });
+  if (items.length === 0) {
+    const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
+    items.push({ spec: '—', project: customProject || '视频生成', value: row.per_request_cny, unit: unitLabel(row.unit, row.mode === 'per_request' ? '次' : '—') });
+  }
   if (isPositivePrice(row.reference_image_cny)) items.push({ spec: '—', project: '参考图片', value: row.reference_image_cny, unit: '张' });
   return items;
+}
+
+export function upscalePriceItems(row) {
+  const key = String(row?.model_name || '').trim().toLowerCase();
+  const specMeta = UPSCALE_MODELS[key];
+  const customProject = typeof row?.feature_project === 'string' ? row.feature_project.trim() : '';
+  if (row?.invoice_billing != null) {
+    const mediaType = String(row.invoice_billing.media_type || '').toLowerCase();
+    const defaultProject = specMeta?.project || (mediaType === 'video' ? '视频超分' : '图片超分');
+    const reservation = row.invoice_billing.reservation_cny;
+    return [{
+      spec: '按上游实账',
+      project: customProject || defaultProject,
+      invoiceBilling: true,
+      title: isPositivePrice(reservation)
+        ? `提交时预扣上限 ${priceText(reservation)}，完成后按上游实际账单多退少补`
+        : '完成后按上游实际账单结算',
+      unit: '次',
+    }];
+  }
+  const resolutions = videoPricingResolutions([row]);
+  if (resolutions.length > 0) {
+    const project = customProject || specMeta?.project || '视频超分';
+    return resolutions.map((resolution) => ({
+      spec: resolution,
+      project,
+      value: row.per_second_cny?.[resolution],
+      unit: '秒',
+    }));
+  }
+  if (row.mode !== 'per_request' && (TOKEN_PROJECTS.some(([field]) => field in row) || !('per_request_cny' in row))) {
+    const positive = TOKEN_PROJECTS.filter(([field]) => isPositivePrice(row[field]));
+    const selected = positive.length > 0
+      ? positive
+      : TOKEN_PROJECTS.filter(([field], index) => index < 2 || row[field] != null);
+    return selected.map(([field, project]) => ({
+      spec: '—',
+      project,
+      value: row[field],
+      unit: TOKEN_UNIT,
+    }));
+  }
+  const defaultProject = specMeta?.project || (row.unit === 'image' ? '图片超分' : '超分处理');
+  return [{
+    spec: '—',
+    project: customProject || defaultProject,
+    value: row.per_request_cny,
+    unit: unitLabel(row.unit, row.unit === 'image' ? '张' : '次'),
+  }];
 }
 
 function ModelCapabilityTags({ capability }) {
@@ -739,13 +940,37 @@ function VideoTable({ rows, capabilities }) {
   </>;
 }
 
-function MediaProcessingTable({ entries }) {
+function UpscaleTable({ rows, capabilities }) {
+  return <PriceTable label='超分模型价格' columns={['模型', '规格', '计费项目', '单价', '单位']} specs>
+    {rows.map(row => {
+      const items = upscalePriceItems(row);
+      const key = String(row.model_name || '').trim().toLowerCase();
+      const fallbackName = UPSCALE_MODELS[key]?.name || '';
+      const cap = capabilities?.[row.model_name];
+      const hasParams = hasModelParameters(row.model_name, cap);
+      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
+        <td>{item.spec}</td>
+        <td>{item.project}</td>
+        <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
+        <td>{item.unit}</td>
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
+      </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={row.model_name} capability={cap} /></td></tr>}</tbody>;
+    })}
+  </PriceTable>;
+}
+
+function MediaProcessingTable({ entries, capabilities }) {
   return <PriceTable label='媒体处理价格' columns={['功能', '分辨率', '计费项目', '单价', '单位']} specs>
-    {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
-      {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>}
-      <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} /></td><td>{item.unit}</td>
-      {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
-    </tr>)}</tbody>)}
+    {entries.map(entry => {
+      const cap = entry.showModelId ? capabilities?.[entry.row.model_name] : null;
+      const hasParams = Boolean(entry.showModelId && hasModelParameters(entry.row.model_name, cap));
+      return <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
+        <td>{item.spec}</td><td>{item.project}</td><td><Price value={item.value} /></td><td>{item.unit}</td>
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
+      </tr>)}{hasParams && <tr className='workspace-pricing-details-row'><td colSpan={6}><ModelParametersDetails modelId={entry.row.model_name} capability={cap} /></td></tr>}</tbody>;
+    })}
   </PriceTable>;
 }
 
@@ -877,8 +1102,18 @@ function itemPrices(row, kind) {
     }));
   }
   const fallbackUnit = kind === 'image' ? '张' : /music/i.test(row.model_name) ? '首' : '次';
-  return [{ project: kind === 'image' ? '图像生成' : row.unit === 'song' || /music/i.test(row.model_name) ? '音乐生成' : kind === 'audio' ? '音频处理' : '模型调用',
-    value: row.per_request_cny, unit: unitLabel(row.unit, fallbackUnit) }];
+  const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
+  const audioProject = AUDIO_MODEL_PROJECTS[String(row.model_name || '').trim().toLowerCase()];
+  const defaultProject = kind === 'image'
+    ? '图像生成'
+    : row.unit === 'song' || /music/i.test(row.model_name)
+      ? '音乐生成'
+      : audioProject || (kind === 'audio' ? '音频处理' : '模型调用');
+  return [{
+    project: customProject || defaultProject,
+    value: row.per_request_cny,
+    unit: unitLabel(row.unit, fallbackUnit),
+  }];
 }
 
 function ItemTable({ rows, kind, capabilities }) {
@@ -980,7 +1215,7 @@ export function GlobalPricingView({
   }, [visibleRows, summaryByModel, effectiveFilter]);
 
   const sections = useMemo(() => splitPricingRows(filteredRows), [filteredRows]);
-  const kinds = ['video', 'image', 'audio', 'text', 'mediaProcessing', 'webTools'];
+  const kinds = ['video', 'image', 'audio', 'text', 'upscale', 'mediaProcessing', 'webTools'];
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
   const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
   const docsSpecHref = `${beefTVDocsOrigin()}/docs/api/model-specs`;
@@ -1031,8 +1266,10 @@ export function GlobalPricingView({
                 )}
                 {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
                   <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
-                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} /> : kind === 'mediaProcessing' ? (
-                    <MediaProcessingTable entries={sections.mediaProcessing} />
+                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} /> : kind === 'upscale' ? (
+                    <UpscaleTable rows={sections.upscale} capabilities={capabilities} />
+                  ) : kind === 'mediaProcessing' ? (
+                    <MediaProcessingTable entries={sections.mediaProcessing} capabilities={capabilities} />
                   ) : kind === 'webTools' ? (
                     <WebToolsTable entries={sections.webTools} />
                   ) : kind === 'text' ? (

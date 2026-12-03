@@ -27,8 +27,10 @@ type OfficialVideoTokenRate struct {
 }
 
 type OfficialModelPrice struct {
-	Input           float64                  `json:"input"`
+	Input           float64                  `json:"input,omitempty"`
 	Output          float64                  `json:"output,omitempty"`
+	PerRequest      float64                  `json:"per_request,omitempty"`
+	PerSecond       map[string]float64       `json:"per_second,omitempty"`
 	Source          string                   `json:"source,omitempty"`
 	UpdatedAt       string                   `json:"updated_at,omitempty"`
 	VideoTokenRates []OfficialVideoTokenRate `json:"video_token_rates,omitempty"`
@@ -265,6 +267,49 @@ func DefaultOfficialModelPricesJSONString() string {
 	return string(data)
 }
 
+func roundOfficialFinePrice(value float64) float64 {
+	return math.Round(value*1e6) / 1e6
+}
+
+func validateOfficialPerSecondRates(modelName string, rates map[string]float64) error {
+	if len(rates) > 16 {
+		return fmt.Errorf("模型 %s 的官方按秒价档位不能超过 16 个", modelName)
+	}
+	seen := make(map[string]struct{}, len(rates))
+	for resolution, price := range rates {
+		normalized := strings.ToLower(strings.TrimSpace(resolution))
+		if normalized == "" || len(normalized) > 32 {
+			return fmt.Errorf("模型 %s 的官方按秒价包含无效分辨率 %q", modelName, resolution)
+		}
+		if _, dup := seen[normalized]; dup {
+			return fmt.Errorf("模型 %s 的官方按秒价包含重复分辨率 %q", modelName, resolution)
+		}
+		seen[normalized] = struct{}{}
+		if !finiteNonNegativePrice(price) || price <= 0 {
+			return fmt.Errorf("模型 %s 的 %s 官方按秒价必须为正数", modelName, resolution)
+		}
+	}
+	return nil
+}
+
+func sanitizeOfficialPerSecondRates(rates map[string]float64) map[string]float64 {
+	if len(rates) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(rates))
+	for resolution, price := range rates {
+		normalized := strings.ToLower(strings.TrimSpace(resolution))
+		if normalized == "" || len(normalized) > 32 || !finiteNonNegativePrice(price) || price <= 0 {
+			continue
+		}
+		out[normalized] = roundOfficialFinePrice(price)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func ValidateOfficialModelPricesJSON(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -279,14 +324,17 @@ func ValidateOfficialModelPricesJSON(raw string) error {
 		if strings.TrimSpace(modelName) == "" {
 			return fmt.Errorf("官方模型价格里存在空模型名")
 		}
-		if price.Input < 0 || price.Output < 0 {
-			return fmt.Errorf("模型 %s 的官方价格不能为负数", modelName)
+		if !finiteNonNegativePrice(price.Input) || !finiteNonNegativePrice(price.Output) || !finiteNonNegativePrice(price.PerRequest) {
+			return fmt.Errorf("模型 %s 的官方价格不能为负数或非法数字", modelName)
+		}
+		if err := validateOfficialPerSecondRates(modelName, price.PerSecond); err != nil {
+			return err
 		}
 		if err := validateOfficialVideoTokenRates(modelName, price.VideoTokenRates); err != nil {
 			return err
 		}
-		if price.Input == 0 && price.Output == 0 && len(price.VideoTokenRates) == 0 {
-			return fmt.Errorf("模型 %s 至少需要填写输入价、输出价或视频 token 价", modelName)
+		if price.Input == 0 && price.Output == 0 && price.PerRequest == 0 && len(price.PerSecond) == 0 && len(price.VideoTokenRates) == 0 {
+			return fmt.Errorf("模型 %s 至少需要填写输入价、输出价、单次价、按秒价或视频 token 价", modelName)
 		}
 	}
 	return nil
@@ -306,15 +354,18 @@ func parseOfficialModelPrices(raw string) map[string]OfficialModelPrice {
 	for modelName, price := range parsed {
 		normalized := normalizeOfficialModelName(modelName)
 		rates := sanitizeOfficialVideoTokenRates(price.VideoTokenRates)
-		if normalized == "" || (price.Input <= 0 && price.Output <= 0 && len(rates) == 0) {
+		perSecond := sanitizeOfficialPerSecondRates(price.PerSecond)
+		if !finiteNonNegativePrice(price.Input) || !finiteNonNegativePrice(price.Output) || !finiteNonNegativePrice(price.PerRequest) {
 			continue
 		}
-		if price.Input < 0 || price.Output < 0 {
+		if normalized == "" || (price.Input <= 0 && price.Output <= 0 && price.PerRequest <= 0 && len(perSecond) == 0 && len(rates) == 0) {
 			continue
 		}
 		prices[normalized] = OfficialModelPrice{
 			Input:           roundOfficialPrice(price.Input),
 			Output:          roundOfficialPrice(price.Output),
+			PerRequest:      roundOfficialFinePrice(price.PerRequest),
+			PerSecond:       perSecond,
 			Source:          strings.TrimSpace(price.Source),
 			UpdatedAt:       strings.TrimSpace(price.UpdatedAt),
 			VideoTokenRates: rates,
@@ -338,6 +389,7 @@ func GetOfficialModelPrices() map[string]OfficialModelPrice {
 // Volcengine Seedance list recorded in docs/runbooks/tokenbox-seedance.md.
 // Display only: they never change settlement.
 func defaultOfficialVideoTokenPrices() map[string]OfficialModelPrice {
+	const volcSource = "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh"
 	seedance20 := []OfficialVideoTokenRate{
 		{Resolution: "480p", Output: 46, Input: 28},
 		{Resolution: "720p", Output: 46, Input: 28},
@@ -358,15 +410,230 @@ func defaultOfficialVideoTokenPrices() map[string]OfficialModelPrice {
 		{Resolution: "1080p", Output: 77, Input: 46},
 	}
 	return map[string]OfficialModelPrice{
-		"doubao-seedance-2-0-260128":      {VideoTokenRates: seedance20},
-		"seedance-2.0":                    {VideoTokenRates: seedance20},
-		"doubao-seedance-2-0-fast-260128": {VideoTokenRates: seedance20Fast},
-		"seedance-2.0-fast":               {VideoTokenRates: seedance20Fast},
-		"doubao-seedance-2-0-mini-260615": {VideoTokenRates: seedance20Mini},
-		"seedance-2.0-mini":               {VideoTokenRates: seedance20Mini},
-		"doubao-seedance-2-5-260628":      {VideoTokenRates: seedance25},
-		"seedance-2.5":                    {VideoTokenRates: seedance25},
+		"doubao-seedance-2-0-260128":      {VideoTokenRates: seedance20, Source: volcSource},
+		"seedance-2.0":                    {VideoTokenRates: seedance20, Source: volcSource},
+		"doubao-seedance-2-0-fast-260128": {VideoTokenRates: seedance20Fast, Source: volcSource},
+		"seedance-2.0-fast":               {VideoTokenRates: seedance20Fast, Source: volcSource},
+		"doubao-seedance-2-0-mini-260615": {VideoTokenRates: seedance20Mini, Source: volcSource},
+		"seedance-2.0-mini":               {VideoTokenRates: seedance20Mini, Source: volcSource},
+		"doubao-seedance-2-5-260628":      {VideoTokenRates: seedance25, Source: volcSource},
+		"seedance-2.5":                    {VideoTokenRates: seedance25, Source: volcSource},
 	}
+}
+
+// DefaultOfficialDisplayPrices returns verified same-basis official CNY reference
+// prices used for pricing page display whenever an admin has not saved an explicit
+// override in OfficialModelPrices. Display-only: never alters settlement.
+func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
+	fx := officialModelPriceExchangeRate()
+	out := defaultOfficialVideoTokenPrices()
+
+	const (
+		falH3Source       = "https://fal.ai/models/minimax/h3/text-to-video"
+		falFlashVSRSource = "https://fal.ai/models/openimaginglab/flashvsr-plus"
+		aliyunSource      = "https://help.aliyun.com/zh/model-studio/model-pricing"
+		tencentMaaSSource = "https://cloud.tencent.com/document/product/1729"
+		tencentHunyuanImg = "https://cloud.tencent.com/document/product/1729/97731"
+		tencentVODSource  = "https://cloud.tencent.com/document/product/266"
+		tencentMPSSource  = "https://cloud.tencent.com/document/product/862/34173"
+		minimaxSource     = "https://platform.minimaxi.com/document/Price"
+		byteplusSource    = "https://docs.byteplus.com/en/docs/ModelArk/model-pricing"
+	)
+
+	flashVSR1080pCNY := roundOfficialFinePrice(1920.0 * 1080.0 * 24.0 / 1_000_000.0 * 0.0005 * fx)
+
+	// Video models (CNY / second)
+	// Self-hosted H3 1080p runs H3 768p + FlashVSR+ 1080p locally, so the same-pipeline
+	// external benchmark is fal H3 768p ($0.06/s) + FlashVSR+ 1080p (~$0.0249/s) ≈ ¥0.58/s
+	// (matching fal H3 Max Turbo / Hailuo-02 Pro 1080p ~$0.08/s; editable in admin anytime).
+	out[ratio_setting.FalH3BeefTVModel] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"480p":  roundOfficialFinePrice(0.05 * fx),
+			"768p":  roundOfficialFinePrice(0.06 * fx),
+			"1080p": roundOfficialFinePrice(0.06*fx + flashVSR1080pCNY),
+		},
+		Source: falH3Source,
+	}
+	out[ratio_setting.FalH3BaseModel] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"480p": roundOfficialFinePrice(0.05 * fx),
+			"768p": roundOfficialFinePrice(0.06 * fx),
+			"2k":   roundOfficialFinePrice(0.13 * fx),
+			"4k":   roundOfficialFinePrice(0.16 * fx),
+		},
+		Source: falH3Source,
+	}
+	out["kling-video-v3"] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"720p":  0.90,
+			"1080p": 1.20,
+		},
+		Source: tencentMaaSSource,
+	}
+	out[ratio_setting.Wan3VideoModel] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"480p":  0.30,
+			"720p":  0.60,
+			"1080p": 1.20,
+		},
+		Source: aliyunSource,
+	}
+
+	// Self-hosted video upscale: compared against fal.ai openimaginglab/flashvsr-plus
+	// ($0.0005 / output megapixel, converted at 16:9 24fps).
+	out[ratio_setting.FlashVSRPlusBeefTV] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"1080p": flashVSR1080pCNY,
+			"2k":    roundOfficialFinePrice(2560.0 * 1440.0 * 24.0 / 1_000_000.0 * 0.0005 * fx),
+			"4k":    roundOfficialFinePrice(3840.0 * 2160.0 * 24.0 / 1_000_000.0 * 0.0005 * fx),
+		},
+		Source: falFlashVSRSource,
+	}
+
+	// Image models (CNY / image)
+	out["hy-image-v3"] = OfficialModelPrice{
+		PerRequest: 0.20,
+		Source:     tencentHunyuanImg,
+	}
+	out["midjourney-v8.2"] = OfficialModelPrice{
+		PerRequest: 0.30,
+		Source:     tencentVODSource,
+	}
+
+	// Audio models (CNY / 1M chars or tokens, CNY / song, CNY / minute)
+	out["qwen3-tts-beeftv"] = OfficialModelPrice{
+		Input:  80,
+		Source: aliyunSource,
+	}
+	out["minimax-speech-2.8-hd"] = OfficialModelPrice{
+		Input:  350,
+		Source: minimaxSource,
+	}
+	out["minimax-speech-2.8-turbo"] = OfficialModelPrice{
+		Input:  200,
+		Source: minimaxSource,
+	}
+	out["hy-asr-3.0-preview"] = OfficialModelPrice{
+		Input:  13.2,
+		Source: tencentMaaSSource,
+	}
+	out["minimax-music-v2.6"] = OfficialModelPrice{
+		PerRequest: 1.0,
+		Source:     minimaxSource,
+	}
+	out["minimax-music-v3.0"] = OfficialModelPrice{
+		PerRequest: 1.0,
+		Source:     minimaxSource,
+	}
+	out["mureka-music-v8"] = OfficialModelPrice{
+		PerRequest: 0.33,
+		Source:     tencentVODSource,
+	}
+	for _, spec := range ratio_setting.SeedAudioModels() {
+		if spec.BytePlusUSDPerMin > 0 {
+			out[spec.ID] = OfficialModelPrice{
+				PerRequest: roundOfficialFinePrice(spec.BytePlusUSDPerMin * fx),
+				Source:     byteplusSource,
+			}
+		}
+	}
+
+	// Vision-Language / Text models (CNY / 1M tokens)
+	out["wand-vega-vl-1.0-lite"] = OfficialModelPrice{
+		Input:  0.70,
+		Output: 2.60,
+		Source: tencentVODSource,
+	}
+	out["wand-vega-vl-1.0-flash"] = OfficialModelPrice{
+		Input:  3.00,
+		Output: 15.00,
+		Source: tencentVODSource,
+	}
+	out["wand-vega-vl-1.0-pro"] = OfficialModelPrice{
+		Input:  8.00,
+		Output: 40.00,
+		Source: tencentVODSource,
+	}
+
+	// Tencent MPS media processing (official list CNY / second from ratio_setting single source)
+	for _, spec := range ratio_setting.MPSUpscaleModels() {
+		rates := map[string]float64{}
+		for _, tier := range []struct {
+			key       string
+			shortEdge int
+		}{
+			{"720p", 720},
+			{"1080p", 1080},
+			{"2k", 1440},
+			{"4k", 2160},
+		} {
+			if perMin, err := ratio_setting.MPSUpscaleRate(spec.ID, tier.shortEdge, 30); err == nil && perMin > 0 {
+				rates[tier.key] = roundOfficialFinePrice(perMin / 60.0)
+			}
+		}
+		if len(rates) > 0 {
+			out[spec.ID] = OfficialModelPrice{
+				PerSecond: rates,
+				Source:    tencentMPSSource,
+			}
+		}
+	}
+	for _, id := range ratio_setting.MPSSmartEraseModels() {
+		eraseType, subModel := ratio_setting.DefaultMPSSmartEraseDefaults(id)
+		eraseSpec := ratio_setting.MPSSmartErasePricingSpec{
+			EraseType:     eraseType,
+			SubtitleModel: subModel,
+		}
+		rates := map[string]float64{}
+		for _, tier := range []struct {
+			key string
+			w   int
+			h   int
+		}{
+			{"720p", 1280, 720},
+			{"1080p", 1920, 1080},
+			{"2k", 2560, 1440},
+			{"4k", 3840, 2160},
+		} {
+			if perMin, _, _, err := ratio_setting.MPSSmartEraseRate(tier.w, tier.h, eraseSpec); err == nil && perMin > 0 {
+				rates[tier.key] = roundOfficialFinePrice(perMin / 60.0)
+			}
+		}
+		if len(rates) > 0 {
+			out[id] = OfficialModelPrice{
+				PerSecond: rates,
+				Source:    tencentMPSSource,
+			}
+		}
+	}
+
+	// Seedream per-image official list CNY (single source: OfficialImagePriceCNY)
+	for _, name := range []string{
+		"dola-seedream-5-5-261028",
+		"dola-seedream-5-0-pro-260628",
+		"dola-seedream-5-0-flash-260915",
+		"seedream-5-0-260128",
+		"seedream-5-0-lite-260128",
+		"seedream-4-5-251128",
+		"seedream-4-0-250828",
+	} {
+		if amount, source, ok := OfficialImagePriceCNY(name); ok && amount > 0 {
+			out[name] = OfficialModelPrice{
+				PerRequest: amount,
+				Source:     source,
+			}
+		}
+	}
+
+	return out
+}
+
+func DefaultOfficialDisplayPricesJSONString() string {
+	data, err := common.Marshal(DefaultOfficialDisplayPrices())
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
 }
 
 func validateOfficialVideoTokenRates(modelName string, rates []OfficialVideoTokenRate) error {
@@ -406,32 +673,61 @@ func sanitizeOfficialVideoTokenRates(rates []OfficialVideoTokenRate) []OfficialV
 	return out
 }
 
+func copyOfficialPerSecondMap(rates map[string]float64) map[string]float64 {
+	if len(rates) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(rates))
+	for k, v := range rates {
+		out[k] = v
+	}
+	return out
+}
+
 func copyOfficialModelPrice(price OfficialModelPrice) OfficialModelPrice {
 	copied := price
 	if len(price.VideoTokenRates) > 0 {
 		copied.VideoTokenRates = append([]OfficialVideoTokenRate(nil), price.VideoTokenRates...)
 	}
+	if len(price.PerSecond) > 0 {
+		copied.PerSecond = copyOfficialPerSecondMap(price.PerSecond)
+	}
 	return copied
 }
 
-// OfficialPricesForDisplay returns saved official prices plus default Seedance
-// video token rates when a model has none. Billing still uses GetOfficialModelPrices.
+// OfficialPricesForDisplay returns saved official prices plus built-in display
+// defaults for models not overridden in OfficialModelPrices. Billing still uses
+// GetOfficialModelPrices.
 func OfficialPricesForDisplay() map[string]OfficialModelPrice {
 	base := GetOfficialModelPrices()
-	out := make(map[string]OfficialModelPrice, len(base)+8)
+	defaults := DefaultOfficialDisplayPrices()
+	out := make(map[string]OfficialModelPrice, len(base)+len(defaults))
 	for name, price := range base {
 		out[name] = copyOfficialModelPrice(price)
 	}
-	for name, def := range defaultOfficialVideoTokenPrices() {
+	for name, def := range defaults {
 		existing, ok := out[name]
 		if !ok {
 			out[name] = copyOfficialModelPrice(def)
 			continue
 		}
-		if len(existing.VideoTokenRates) == 0 {
+		if len(existing.VideoTokenRates) == 0 && len(def.VideoTokenRates) > 0 {
 			existing.VideoTokenRates = append([]OfficialVideoTokenRate(nil), def.VideoTokenRates...)
-			out[name] = existing
 		}
+		if len(existing.PerSecond) == 0 && len(def.PerSecond) > 0 {
+			existing.PerSecond = copyOfficialPerSecondMap(def.PerSecond)
+		}
+		if existing.PerRequest <= 0 && def.PerRequest > 0 {
+			existing.PerRequest = def.PerRequest
+		}
+		if existing.Input <= 0 && existing.Output <= 0 && (def.Input > 0 || def.Output > 0) {
+			existing.Input = def.Input
+			existing.Output = def.Output
+		}
+		if existing.Source == "" && def.Source != "" {
+			existing.Source = def.Source
+		}
+		out[name] = existing
 	}
 	return out
 }

@@ -81,6 +81,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 		ownedBy = "beeftv"
 	}
 	out := make([]dto.OpenAIModels, 0, len(filtered))
+	displayOverrides := model.GetEnterprisePricingDisplayOverrides()
 	groupResolvers := map[string]func(string) []constant.EndpointType{}
 	for _, p := range filtered {
 		source, _ := ratio_setting.EnterprisePricedModelSourceGroup(p.ModelName)
@@ -106,7 +107,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 		}
 		applyImageModelCapabilities(c, &entry, []string{source})
 		applyDeclaredModelContextWindow(&entry)
-		applyEnterpriseModelDisplayName(&entry)
+		applyEnterpriseModelDisplayNameWithOverrides(&entry, displayOverrides)
 		out = append(out, entry)
 	}
 	return out
@@ -134,15 +135,30 @@ var enterpriseModelDisplayNames = map[string]string{
 	"tencent-video-enhance-anime":     "动漫短剧增强",
 	"tencent-video-enhance-seedance2": "AI 生成视频增强",
 	"tencent-video-restore":           "老片画质修复",
+	"flashvsr-plus-beeftv":            "FlashVSR+ 视频超分",
+	"seedvr2-beeftv":                  "SeedVR2 图片超分",
+	"birefnet-beeftv":                 "BiRefNet 图片抠图",
 	"beeftv-web-search":               "联网搜索",
 	"beeftv-web-fetch":                "网页读取",
 }
 
 func applyEnterpriseModelDisplayName(entry *dto.OpenAIModels) {
-	if entry == nil || strings.TrimSpace(entry.DisplayName) != "" {
+	applyEnterpriseModelDisplayNameWithOverrides(entry, model.GetEnterprisePricingDisplayOverrides())
+}
+
+func applyEnterpriseModelDisplayNameWithOverrides(entry *dto.OpenAIModels, overrides map[string]model.EnterprisePricingDisplayOverride) {
+	if entry == nil {
 		return
 	}
-	if label, ok := enterpriseModelDisplayNames[strings.ToLower(strings.TrimSpace(entry.Id))]; ok {
+	key := strings.ToLower(strings.TrimSpace(entry.Id))
+	if ov, ok := overrides[key]; ok && ov.DisplayName != "" {
+		entry.DisplayName = ov.DisplayName
+		return
+	}
+	if strings.TrimSpace(entry.DisplayName) != "" {
+		return
+	}
+	if label, ok := enterpriseModelDisplayNames[key]; ok {
 		entry.DisplayName = label
 	}
 }

@@ -1103,4 +1103,181 @@ describe('GlobalPricing', () => {
     expect(filteredImgText).not.toContain('dola-seedream-5-5-261028');
     expect(filteredImgText).not.toContain('hy-image-v3');
   });
+
+  test('puts minimax-h3-beeftv first in video models, groups upscale models under 超分模型, and moves birefnet-beeftv to 媒体处理', () => {
+    const rows = [
+      {
+        model_name: 'seedance-2.0-fast',
+        display_kind: 'video',
+        mode: 'video_tokens',
+        video_token_rates: [{ resolution: '720p', output_cny: 36 }],
+      },
+      {
+        model_name: 'minimax-h3',
+        display_kind: 'video',
+        mode: 'per_request',
+        per_second_cny: { '480p': 0.508605, '768p': 0.610326 },
+        video_official: [
+          { resolution: '480p', output_ratio: 1.5 },
+          { resolution: '768p', output_ratio: 1.5 },
+        ],
+        official_source: 'https://fal.ai/models/fal-ai/minimax/hailuo-02/standard/image-to-video',
+      },
+      {
+        model_name: 'minimax-h3-beeftv',
+        display_kind: 'video',
+        mode: 'per_request',
+        per_second_cny: { '480p': 0.05, '768p': 0.08, '1080p': 0.3 },
+        video_official: [
+          { resolution: '768p', output_ratio: 0.19661 },
+          { resolution: '480p', output_ratio: 0.14746 },
+        ],
+        official_source: 'https://fal.ai/models/fal-ai/minimax/hailuo-02/standard/image-to-video',
+      },
+      {
+        model_name: 'flashvsr-plus-beeftv',
+        display_kind: 'upscale',
+        mode: 'per_request',
+        per_second_cny: { '1080p': 0.05, '2k': 0.08, '4k': 0.15 },
+        video_official: [
+          { resolution: '1080p', output_ratio: 0.2963 },
+          { resolution: '2k', output_ratio: 0.2666 },
+          { resolution: '4k', output_ratio: 0.2222 },
+        ],
+        official_source: 'https://fal.ai/models/fal-ai/flashvsr/upscale/video',
+      },
+      {
+        model_name: 'seedvr2-beeftv',
+        display_kind: 'upscale',
+        mode: 'per_request',
+        unit: 'image',
+        per_request_cny: 0.03,
+      },
+      {
+        model_name: 'topaz-proteus',
+        display_kind: 'upscale',
+        mode: 'per_request',
+        invoice_billing: { media_type: 'video', reservation_cny: 27.13 },
+      },
+      {
+        model_name: 'topaz-standard-v2',
+        display_kind: 'upscale',
+        mode: 'per_request',
+        invoice_billing: { media_type: 'image', reservation_cny: 0.81 },
+      },
+      {
+        model_name: 'birefnet-beeftv',
+        display_kind: 'media_processing',
+        mode: 'per_request',
+        unit: 'image',
+        per_request_cny: 0.02,
+      },
+      {
+        model_name: 'seed-audio-1.5',
+        display_kind: 'audio',
+        mode: 'per_request',
+        unit: 'minute',
+        per_request_cny: 1.01721,
+        official_price_ratios: { 每分钟: 1 },
+      },
+    ];
+
+    const split = splitPricingRows(rows);
+    expect(split.video.map((r) => r.model_name)).toEqual([
+      'minimax-h3-beeftv',
+      'seedance-2.0-fast',
+      'minimax-h3',
+    ]);
+    expect(split.upscale.map((r) => r.model_name)).toEqual([
+      'flashvsr-plus-beeftv',
+      'seedvr2-beeftv',
+      'topaz-proteus',
+      'topaz-standard-v2',
+    ]);
+    expect(split.mediaProcessing.map((e) => e.key)).toEqual(['birefnet-beeftv']);
+
+    const dom = new JSDOM(renderToStaticMarkup(
+      <GlobalPricingView loading={false} error={false} rows={rows} />,
+    ));
+    const headings = [...dom.window.document.querySelectorAll('.workspace-pricing-heading')].map((el) => el.textContent);
+    expect(headings).toEqual(['视频模型', '音频模型', '超分模型', '媒体处理']);
+
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    const videoFirstModel = videoTable.querySelector('tbody th strong').textContent;
+    expect(videoFirstModel).toBe('minimax-h3-beeftv');
+    const h3BeefSpecs = [...videoTable.querySelectorAll('tbody:first-of-type tr')].map((tr) => tr.querySelector('td')?.textContent);
+    expect(h3BeefSpecs).toEqual(['480p', '768p', '1080p']);
+    const h3BeefComparison = videoTable.querySelector('tbody .workspace-pricing-comparison');
+    expect(h3BeefComparison.textContent).toBe('官方 1.5–2 折');
+    expect(h3BeefComparison.getAttribute('title')).toBe('480p: 官方 1.5 折; 768p: 官方 2 折');
+    expect(videoTable.textContent).not.toContain('flashvsr-plus-beeftv');
+
+    const upscaleTable = dom.window.document.querySelector('[aria-label="超分模型价格"]');
+    expect(upscaleTable.textContent).toContain('FlashVSR+ 视频超分');
+    expect(upscaleTable.textContent).toContain('flashvsr-plus-beeftv');
+    expect(upscaleTable.textContent).toContain('官方 2.3–3 折');
+    expect(upscaleTable.textContent).toContain('SeedVR2 图片超分');
+    expect(upscaleTable.textContent).toContain('¥0.03');
+    expect(upscaleTable.textContent).toContain('Topaz Proteus');
+    expect(upscaleTable.textContent).toContain('按上游实账');
+    expect(upscaleTable.textContent).toContain('按实账结算');
+    const invoiceMoney = [...upscaleTable.querySelectorAll('.workspace-pricing-money')].find((el) => el.textContent === '按实账结算');
+    expect(invoiceMoney.getAttribute('title')).toContain('¥27.13');
+
+    const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
+    expect(mediaTable.textContent).toContain('BiRefNet 图片抠图');
+    expect(mediaTable.textContent).toContain('birefnet-beeftv');
+    expect(mediaTable.textContent).toContain('透明底去背景');
+
+    const audioTable = dom.window.document.querySelector('[aria-label="音频模型价格"]');
+    expect(audioTable.textContent).toContain('语音与音效合成');
+    expect(audioTable.textContent).toContain('约官方价 1x');
+    expect(formatOfficialComparison({ official_price_ratios: { 每分钟: 0.5, 每首: 0.8 } }).title).toBe('每首: 官方 8 折; 每分钟: 官方 5 折');
+  });
+
+  test('applies admin display_kind_override, sort_order, display_name, and feature_project overrides', () => {
+    const rows = [
+      {
+        model_name: 'kling-video-v3',
+        display_kind: 'video',
+        mode: 'per_request',
+        per_second_cny: { '720p': 0.9 },
+        sort_order: 1,
+        display_name: 'Kling V3 精选',
+        feature_project: '精选视频生成',
+      },
+      {
+        model_name: 'minimax-h3-beeftv',
+        display_kind: 'video',
+        mode: 'per_request',
+        per_second_cny: { '480p': 0.05 },
+        sort_order: 5,
+      },
+      {
+        model_name: 'birefnet-beeftv',
+        display_kind: 'image',
+        display_kind_override: true,
+        mode: 'per_request',
+        unit: 'image',
+        per_request_cny: 0.02,
+        display_name: '自定义抠图',
+        feature_project: '透明抠图',
+      },
+    ];
+
+    const split = splitPricingRows(rows);
+    expect(split.video.map((r) => r.model_name)).toEqual(['kling-video-v3', 'minimax-h3-beeftv']);
+    expect(split.image.map((r) => r.model_name)).toEqual(['birefnet-beeftv']);
+    expect(split.mediaProcessing).toEqual([]);
+
+    const dom = new JSDOM(renderToStaticMarkup(
+      <GlobalPricingView loading={false} error={false} rows={rows} />,
+    ));
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(videoTable.textContent).toContain('Kling V3 精选');
+    expect(videoTable.textContent).toContain('精选视频生成');
+    const imageTable = dom.window.document.querySelector('[aria-label="图像模型价格"]');
+    expect(imageTable.textContent).toContain('自定义抠图');
+    expect(imageTable.textContent).toContain('透明抠图');
+  });
 });

@@ -2,12 +2,14 @@ package controller
 
 import (
 	"encoding/json"
+	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestEnterpriseDisplayKindSeparatesAudioFromImages(t *testing.T) {
@@ -177,4 +179,168 @@ func TestEnterpriseSeedAudio15OriginalCNYMinutePricing(t *testing.T) {
 		require.NotNil(t, row.PerRequest, row.ModelName)
 		require.InDelta(t, expected[i], *row.PerRequest, 1e-6, row.ModelName)
 	}
+}
+
+func TestEnterprisePricesOfficialComparisonsClassificationAndAdminOverrides(t *testing.T) {
+	oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	oldFX := operation_setting.USDExchangeRate
+	oldMap := common.OptionMap
+	operation_setting.USDExchangeRate = 6.7814
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate = oldFX
+		common.OptionMap = oldMap
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+	})
+
+	h3Beef := ratio_setting.VideoTemplate(ratio_setting.PayloadFalH3)
+	h3Beef.ID, h3Beef.Label = ratio_setting.FalH3BeefTVModel, "MiniMax H3 BeefTV"
+	h3Beef.Images = ratio_setting.VideoReferenceLimits{Max: 9, MaxBytes: 30 * 1024 * 1024}
+	h3Beef.Videos = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 50 * 1024 * 1024, MaxTotalSeconds: 15}
+	h3Beef.Audios = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
+	h3Beef.Seconds = &ratio_setting.VideoSeconds{Min: 5, Max: 15, Default: 5}
+	h3Beef.Resolutions = []string{"480p", "768p", "1080p"}
+	h3Beef.Pricing = ratio_setting.VideoPricing{
+		Mode: "seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 0.05},
+			"768p":  {Output: 0.08},
+			"1080p": {Output: 0.30},
+		},
+		FreeReferenceImages: 9,
+	}
+	h3Base := h3Beef
+	h3Base.ID, h3Base.Label = ratio_setting.FalH3BaseModel, "MiniMax H3"
+	h3Base.Resolutions = []string{"480p", "768p", "2k", "4k"}
+	h3Base.Pricing = ratio_setting.VideoPricing{
+		Mode: "seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p": {Output: 0.508605},
+			"768p": {Output: 0.610326},
+			"2k":   {Output: 1.322373},
+			"4k":   {Output: 1.627536},
+		},
+		ReferenceImage:      0.813768,
+		FreeReferenceImages: 5,
+	}
+	kling := ratio_setting.VideoTemplate(ratio_setting.PayloadTokenHubKling)
+	kling.ID, kling.Label = "kling-video-v3", "Kling V3"
+	kling.Pricing = ratio_setting.VideoPricing{
+		Mode:  "seconds",
+		Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 0.90}},
+	}
+	catJSON, err := json.Marshal(map[string]ratio_setting.VideoModelSpec{
+		h3Beef.ID: h3Beef,
+		h3Base.ID: h3Base,
+		kling.ID:  kling,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catJSON)))
+
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"minimax-h3-beeftv":{"video_pricing":{"mode":"seconds","rates":{"480p":{"output":0.05},"768p":{"output":0.08},"1080p":{"output":0.30}},"free_reference_images":9}},
+		"minimax-h3":{"video_pricing":{"mode":"seconds","rates":{"480p":{"output":0.508605},"768p":{"output":0.610326},"2k":{"output":1.322373},"4k":{"output":1.627536}},"reference_image":0.813768,"free_reference_images":5}},
+		"kling-video-v3":{"video_pricing":{"mode":"seconds","rates":{"720p":{"output":0.90}}}},
+		"wan3.0-video":{"fixed_cny":0.405},
+		"birefnet-beeftv":{"fixed_cny":0.02},
+		"hy-image-v3":{"fixed_cny":0.20},
+		"qwen3-tts-beeftv":{"input_cny":20,"output_cny":0,"cache_read_cny":0,"cache_write_cny":0}
+	}`))
+
+	rows := enterprisePriceRows([]model.Pricing{
+		{ModelName: "minimax-h3-beeftv"},
+		{ModelName: "minimax-h3"},
+		{ModelName: "kling-video-v3"},
+		{ModelName: "wan3.0-video"},
+		{ModelName: "flashvsr-plus-beeftv"},
+		{ModelName: "seedvr2-beeftv"},
+		{ModelName: "birefnet-beeftv"},
+		{ModelName: "hy-image-v3"},
+		{ModelName: "qwen3-tts-beeftv"},
+	})
+	byName := map[string]enterpriseModelPrice{}
+	for _, row := range rows {
+		byName[row.ModelName] = row
+	}
+
+	// Self-hosted H3: 480p ~0.147x, 768p ~0.197x, 1080p ~0.521x (vs H3 768p + FlashVSR+ 1080p)
+	require.Equal(t, "video", byName["minimax-h3-beeftv"].DisplayKind)
+	require.NotEmpty(t, byName["minimax-h3-beeftv"].OfficialSource)
+	h3BeefRatios := map[string]*float64{}
+	for _, item := range byName["minimax-h3-beeftv"].VideoOfficial {
+		h3BeefRatios[item.Resolution] = item.OutputRatio
+	}
+	require.NotNil(t, h3BeefRatios["480p"])
+	require.InDelta(t, 0.05/(0.05*6.7814), *h3BeefRatios["480p"], 1e-4)
+	require.NotNil(t, h3BeefRatios["768p"])
+	require.InDelta(t, 0.08/(0.06*6.7814), *h3BeefRatios["768p"], 1e-4)
+	require.NotNil(t, h3BeefRatios["1080p"])
+	require.InDelta(t, 0.30/(0.06*6.7814+1920.0*1080.0*24.0/1_000_000.0*0.0005*6.7814), *h3BeefRatios["1080p"], 1e-4)
+
+	// Base H3: 1.5x across all 4 tiers
+	for _, item := range byName["minimax-h3"].VideoOfficial {
+		require.NotNil(t, item.OutputRatio, item.Resolution)
+		require.InDelta(t, 1.5, *item.OutputRatio, 1e-4, item.Resolution)
+	}
+	// Kling V3: 1.0x
+	require.Len(t, byName["kling-video-v3"].VideoOfficial, 1)
+	require.InDelta(t, 1.0, *byName["kling-video-v3"].VideoOfficial[0].OutputRatio, 1e-6)
+	// Wan 3.0: 1.35x across all 3 tiers
+	require.Len(t, byName["wan3.0-video"].VideoOfficial, 3)
+	for _, item := range byName["wan3.0-video"].VideoOfficial {
+		require.InDelta(t, 1.35, *item.OutputRatio, 1e-6, item.Resolution)
+	}
+	// FlashVSR+ & SeedVR2 classified as upscale; BiRefNet classified as media_processing
+	require.Equal(t, "upscale", byName["flashvsr-plus-beeftv"].DisplayKind)
+	require.NotEmpty(t, byName["flashvsr-plus-beeftv"].VideoOfficial)
+	require.NotNil(t, byName["flashvsr-plus-beeftv"].VideoOfficial[0].OutputRatio)
+	require.Less(t, *byName["flashvsr-plus-beeftv"].VideoOfficial[0].OutputRatio, 0.35)
+	require.Equal(t, "upscale", byName["seedvr2-beeftv"].DisplayKind)
+	require.Equal(t, "image", byName["seedvr2-beeftv"].Unit)
+	require.Equal(t, "media_processing", byName["birefnet-beeftv"].DisplayKind)
+	require.Equal(t, "image", byName["birefnet-beeftv"].Unit)
+	// Hy-Image v3 (1.0x) and Qwen3-TTS (0.25x)
+	require.InDelta(t, 1.0, byName["hy-image-v3"].OfficialPriceRatios["每张图像"], 1e-6)
+	require.InDelta(t, 0.25, byName["qwen3-tts-beeftv"].OfficialPriceRatios["输入"], 1e-6)
+
+	// Admin display overrides take effect immediately
+	common.OptionMap[model.EnterprisePricingDisplayOptionKey] = `{"birefnet-beeftv":{"display_kind":"upscale","sort_order":1,"display_name":"自定义抠图","feature_project":"人像抠图"}}`
+	rowsOverridden := enterprisePriceRows([]model.Pricing{{ModelName: "birefnet-beeftv"}})
+	require.Len(t, rowsOverridden, 1)
+	require.Equal(t, "upscale", rowsOverridden[0].DisplayKind)
+	require.True(t, rowsOverridden[0].DisplayKindOverride)
+	require.NotNil(t, rowsOverridden[0].SortOrder)
+	require.Equal(t, 1, *rowsOverridden[0].SortOrder)
+	require.Equal(t, "自定义抠图", rowsOverridden[0].DisplayName)
+	require.Equal(t, "人像抠图", rowsOverridden[0].FeatureProject)
+
+	// Admin per_second override on a video_tokens model takes effect on OutputRatio
+	// and does not mix stale built-in VideoTokenRates InputRatio for that resolution.
+	tokenVideoRow := enterpriseModelPrice{
+		ModelName: "seedance-2.0",
+		Mode:      "video_tokens",
+		VideoTokenRates: []ratio_setting.VideoTokenRate{
+			{Resolution: "720p", OutputCNY: 46, InputCNY: 28},
+		},
+	}
+	common.OptionMap[model.OfficialModelPricesOptionKey] = `{"seedance-2.0":{"per_second":{"720p":1.9872},"source":"https://example.com/seedance"}}`
+	attachOfficialComparison(&tokenVideoRow, model.OfficialPricesForDisplay())
+	require.Len(t, tokenVideoRow.VideoOfficial, 1)
+	require.NotNil(t, tokenVideoRow.VideoOfficial[0].OutputRatio)
+	require.InDelta(t, 0.5, *tokenVideoRow.VideoOfficial[0].OutputRatio, 1e-6)
+	require.Nil(t, tokenVideoRow.VideoOfficial[0].InputRatio)
+	require.Equal(t, "https://example.com/seedance", tokenVideoRow.OfficialSource)
+
+	// Admin display_name override wins over pre-populated video model DisplayName on /v1/models,
+	// while models without an admin override keep their pre-populated DisplayName.
+	common.OptionMap[model.EnterprisePricingDisplayOptionKey] = `{"minimax-h3":{"display_name":"MiniMax H3 定制名"}}`
+	videoEntry := dto.OpenAIModels{Id: "minimax-h3", DisplayName: "MiniMax H3"}
+	applyEnterpriseModelDisplayName(&videoEntry)
+	require.Equal(t, "MiniMax H3 定制名", videoEntry.DisplayName)
+
+	untouchedVideo := dto.OpenAIModels{Id: "wan3.0-video", DisplayName: "Wan 3.0"}
+	applyEnterpriseModelDisplayName(&untouchedVideo)
+	require.Equal(t, "Wan 3.0", untouchedVideo.DisplayName)
 }

@@ -162,6 +162,10 @@ func GetOptions(c *gin.Context) {
 			Value: model.DefaultOfficialModelPricesJSONString(),
 		})
 	}
+	options = append(options, &model.Option{
+		Key:   "OfficialModelPricesBuiltin",
+		Value: model.DefaultOfficialDisplayPricesJSONString(),
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -345,6 +349,21 @@ func UpdateOption(c *gin.Context) {
 	case model.OfficialModelPricesOptionKey:
 		valStr, _ := option.Value.(string)
 		if err := model.ValidateOfficialModelPricesJSON(valStr); err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
+	case "OfficialModelPricesBuiltin":
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "OfficialModelPricesBuiltin 为系统只读参考项，请编辑 OfficialModelPrices",
+		})
+		return
+	case model.EnterprisePricingDisplayOptionKey:
+		valStr, _ := option.Value.(string)
+		if err := model.ValidateEnterprisePricingDisplayJSON(valStr); err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
 				"message": err.Error(),

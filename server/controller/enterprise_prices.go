@@ -44,6 +44,10 @@ type enterpriseModelPrice struct {
 	OfficialSource      string                             `json:"official_source,omitempty"`
 	VideoOfficial       []enterpriseVideoOfficial          `json:"video_official,omitempty"`
 	DisplayKind         string                             `json:"display_kind,omitempty"`
+	DisplayKindOverride bool                               `json:"display_kind_override,omitempty"`
+	SortOrder           *int                               `json:"sort_order,omitempty"`
+	DisplayName         string                             `json:"display_name,omitempty"`
+	FeatureProject      string                             `json:"feature_project,omitempty"`
 }
 
 // Supplier-invoiced media models have no fixed sell price: each task is charged
@@ -69,6 +73,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 	rows := make([]enterpriseModelPrice, 0, len(catalog))
 	ptr := func(v float64) *float64 { return &v }
 	officialPrices := model.OfficialPricesForDisplay()
+	displayOverrides := model.GetEnterprisePricingDisplayOverrides()
 	enterprisePrices := ratio_setting.EnterpriseCNYPricebookCopy()
 	for _, p := range catalog {
 		if len(enterprisePrices) > 0 {
@@ -107,6 +112,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 						row.PerSecond = ratio_setting.FalUpscaleSelfHostedRates(spec.ID)
 						row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
 					} else {
+						row.Unit = "image"
 						row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
 						row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
 					}
@@ -191,6 +197,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 			} else if price.FixedCNY != nil {
 				row.Mode = "per_request"
 				row.PerRequest = price.FixedCNY
+				if strings.EqualFold(strings.TrimSpace(p.ModelName), service.SelfHostedBiRefNetModel) {
+					row.Unit = "image"
+				}
 				if table := row.ImagePriceTable; table != nil {
 					quality := table.DefaultQuality
 					if quality == "auto" {
@@ -218,8 +227,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					row.Note = fmt.Sprintf("输入超过 %d Tokens：输入 ×%g，输出 ×%g，缓存 ×%g", tier.ThresholdTokens, tier.InputRatio, tier.OutputRatio, tier.CacheRatio)
 				}
 			}
-			attachOfficialComparison(&row, officialPrices)
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+			attachOfficialComparison(&row, officialPrices)
+			applyEnterpriseDisplayOverride(&row, displayOverrides)
 			rows = append(rows, row)
 			continue
 		}
@@ -228,19 +238,22 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 			group = source
 		}
 		if row, ok := buildGroupPriceRow(p, group, officialPrices, true); ok {
+			applyEnterpriseDisplayOverride(&row, displayOverrides)
 			rows = append(rows, row)
 		}
 	}
-	return appendEnterpriseWebToolPriceRows(rows)
+	return appendEnterpriseWebToolPriceRows(rows, officialPrices, displayOverrides)
 }
 
-func appendEnterpriseWebToolPriceRows(rows []enterpriseModelPrice) []enterpriseModelPrice {
+func appendEnterpriseWebToolPriceRows(rows []enterpriseModelPrice, officialPrices map[string]model.OfficialModelPrice, displayOverrides map[string]model.EnterprisePricingDisplayOverride) []enterpriseModelPrice {
 	seen := make(map[string]struct{}, len(rows))
 	for i := range rows {
 		name := strings.ToLower(strings.TrimSpace(rows[i].ModelName))
 		seen[name] = struct{}{}
 		if name == service.WebSearchModelName || name == service.WebFetchModelName {
-			rows[i].DisplayKind = "web_tools"
+			if !rows[i].DisplayKindOverride {
+				rows[i].DisplayKind = "web_tools"
+			}
 			if rows[i].Unit == "" {
 				rows[i].Unit = "request"
 			}
@@ -249,27 +262,33 @@ func appendEnterpriseWebToolPriceRows(rows []enterpriseModelPrice) []enterpriseM
 	if service.WebToolsSearchConfigured() {
 		if _, exists := seen[service.WebSearchModelName]; !exists {
 			price := service.WebToolsSearchPriceCNY()
-			rows = append(rows, enterpriseModelPrice{
+			row := enterpriseModelPrice{
 				ModelName:   service.WebSearchModelName,
 				Mode:        "per_request",
 				PerRequest:  &price,
 				Unit:        "request",
 				DisplayKind: "web_tools",
 				Note:        "支持中英文实时网页检索与摘要提取；请求失败或无结果不计费。",
-			})
+			}
+			attachOfficialComparison(&row, officialPrices)
+			applyEnterpriseDisplayOverride(&row, displayOverrides)
+			rows = append(rows, row)
 		}
 	}
 	if service.WebToolsFetchConfigured() {
 		if _, exists := seen[service.WebFetchModelName]; !exists {
 			price := service.WebToolsFetchPriceCNY()
-			rows = append(rows, enterpriseModelPrice{
+			row := enterpriseModelPrice{
 				ModelName:   service.WebFetchModelName,
 				Mode:        "per_request",
 				PerRequest:  &price,
 				Unit:        "request",
 				DisplayKind: "web_tools",
 				Note:        "提取公开网页与文档为干净 Markdown 正文；读取失败不计费。",
-			})
+			}
+			attachOfficialComparison(&row, officialPrices)
+			applyEnterpriseDisplayOverride(&row, displayOverrides)
+			rows = append(rows, row)
 		}
 	}
 	return rows
@@ -311,8 +330,8 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
 			}
 		}
-		attachOfficialComparison(&row, officialPrices)
 		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+		attachOfficialComparison(&row, officialPrices)
 		return row, true
 	}
 
@@ -325,12 +344,14 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 					row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
 				}
 			} else {
+				row.Unit = "image"
 				row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
 				if includeEnterpriseNotes {
 					row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
 				}
 			}
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+			attachOfficialComparison(&row, officialPrices)
 			return row, true
 		}
 		if ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
@@ -441,8 +462,11 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 	if includeEnterpriseNotes && p.LongContextTier != nil {
 		row.Note = "基础价格；长上下文按分档计费"
 	}
-	attachOfficialComparison(&row, officialPrices)
+	if strings.EqualFold(strings.TrimSpace(p.ModelName), service.SelfHostedBiRefNetModel) && row.Unit == "" {
+		row.Unit = "image"
+	}
 	row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+	attachOfficialComparison(&row, officialPrices)
 	return row, true
 }
 
@@ -472,6 +496,18 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if row.InvoiceBilling != nil {
 		return "upscale"
 	}
+	if _, ok := ratio_setting.FalUpscaleForModel(lower); ok {
+		return "upscale"
+	}
+	if ratio_setting.IsMPSSubtitleEraseModel(lower) {
+		return "media_processing"
+	}
+	if _, ok := ratio_setting.MPSUpscaleForModel(lower); ok {
+		return "media_processing"
+	}
+	if lower == strings.ToLower(service.SelfHostedBiRefNetModel) {
+		return "media_processing"
+	}
 	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
 		return "video"
 	}
@@ -487,6 +523,30 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	return "text"
 }
 
+func applyEnterpriseDisplayOverride(row *enterpriseModelPrice, overrides map[string]model.EnterprisePricingDisplayOverride) {
+	if row == nil || len(overrides) == 0 {
+		return
+	}
+	ov, ok := overrides[strings.ToLower(strings.TrimSpace(row.ModelName))]
+	if !ok {
+		return
+	}
+	if ov.DisplayKind != "" {
+		row.DisplayKind = ov.DisplayKind
+		row.DisplayKindOverride = true
+	}
+	if ov.SortOrder != nil {
+		v := *ov.SortOrder
+		row.SortOrder = &v
+	}
+	if ov.DisplayName != "" {
+		row.DisplayName = ov.DisplayName
+	}
+	if ov.FeatureProject != "" {
+		row.FeatureProject = ov.FeatureProject
+	}
+}
+
 func officialRatio(sell, official float64) *float64 {
 	if sell <= 0 || official <= 0 {
 		return nil
@@ -495,12 +555,53 @@ func officialRatio(sell, official float64) *float64 {
 	return &value
 }
 
+func officialPerRequestRatioLabel(row *enterpriseModelPrice) string {
+	if row == nil {
+		return "每次"
+	}
+	lower := strings.ToLower(strings.TrimSpace(row.ModelName))
+	switch strings.ToLower(strings.TrimSpace(row.Unit)) {
+	case "minute":
+		return "每分钟"
+	case "song":
+		return "每首"
+	case "image":
+		return "每张图像"
+	}
+	if strings.Contains(lower, "music") {
+		return "每首"
+	}
+	if row.DisplayKind == "image" || row.ImagePriceTable != nil {
+		return "每张图像"
+	}
+	return "每次"
+}
+
+func hasAnyVideoOfficialRatio(items []enterpriseVideoOfficial) bool {
+	for _, item := range items {
+		if item.OutputRatio != nil || item.InputRatio != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[string]model.OfficialModelPrice) {
 	if row == nil {
 		return
 	}
+	official, ok := model.OfficialPriceForModel(row.ModelName, officialPrices)
 	if constant.SeedreamFamily(row.ModelName) != "" && row.PerRequest != nil {
-		if amount, source, ok := model.OfficialImagePriceCNY(row.ModelName); ok {
+		if ok && official.PerRequest > 0 {
+			if ratio := officialRatio(*row.PerRequest, official.PerRequest); ratio != nil {
+				row.OfficialPriceRatios = map[string]float64{"每张图像": *ratio}
+				if official.Source != "" {
+					row.OfficialSource = official.Source
+				}
+			}
+			return
+		}
+		if amount, source, hasImg := model.OfficialImagePriceCNY(row.ModelName); hasImg {
 			if ratio := officialRatio(*row.PerRequest, amount); ratio != nil {
 				row.OfficialPriceRatios = map[string]float64{"每张图像": *ratio}
 				row.OfficialSource = source
@@ -508,7 +609,6 @@ func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[stri
 		}
 		return
 	}
-	official, ok := model.OfficialPriceForModel(row.ModelName, officialPrices)
 	if !ok {
 		return
 	}
@@ -524,10 +624,21 @@ func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[stri
 			ratios["输出"] = *ratio
 		}
 	}
+	if row.PerRequest != nil && official.PerRequest > 0 {
+		if ratio := officialRatio(*row.PerRequest, official.PerRequest); ratio != nil {
+			ratios[officialPerRequestRatioLabel(row)] = *ratio
+		}
+	}
 
 	officialByResolution := map[string]model.OfficialVideoTokenRate{}
 	for _, rate := range official.VideoTokenRates {
-		officialByResolution[rate.Resolution] = rate
+		officialByResolution[strings.ToLower(strings.TrimSpace(rate.Resolution))] = rate
+	}
+	officialPerSecond := map[string]float64{}
+	for res, sec := range official.PerSecond {
+		if sec > 0 {
+			officialPerSecond[strings.ToLower(strings.TrimSpace(res))] = sec
+		}
 	}
 
 	seen := map[string]struct{}{}
@@ -538,18 +649,24 @@ func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[stri
 		if _, exists := seen[resolution]; exists {
 			return
 		}
-		off, hasOfficial := officialByResolution[resolution]
+		normRes := strings.ToLower(strings.TrimSpace(resolution))
+		off, hasOfficial := officialByResolution[normRes]
+		offSec, hasOffSec := officialPerSecond[normRes]
 		fact := enterpriseVideoOfficial{Resolution: resolution}
 		if tokenPriced {
 			if sellOutput != nil {
 				fact.OutputPerSecondCNY = model.OfficialVideoSecondCNY(*sellOutput, resolution)
-				if hasOfficial {
+				if hasOffSec {
+					if fact.OutputPerSecondCNY != nil {
+						fact.OutputRatio = officialRatio(*fact.OutputPerSecondCNY, offSec)
+					}
+				} else if hasOfficial {
 					fact.OutputRatio = officialRatio(*sellOutput, off.Output)
 				}
 			}
 			if sellInput != nil {
 				fact.InputPerSecondCNY = model.OfficialVideoSecondCNY(*sellInput, resolution)
-				if hasOfficial {
+				if !hasOffSec && hasOfficial {
 					fact.InputRatio = officialRatio(*sellInput, off.Input)
 				}
 			}
@@ -557,7 +674,9 @@ func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[stri
 			if sellOutput != nil {
 				output := *sellOutput
 				fact.OutputPerSecondCNY = &output
-				if hasOfficial {
+				if hasOffSec {
+					fact.OutputRatio = officialRatio(*sellOutput, offSec)
+				} else if hasOfficial {
 					if officialSecond := model.OfficialVideoSecondCNY(off.Output, resolution); officialSecond != nil {
 						fact.OutputRatio = officialRatio(*sellOutput, *officialSecond)
 					}
@@ -604,7 +723,7 @@ func attachOfficialComparison(row *enterpriseModelPrice, officialPrices map[stri
 	if len(ratios) > 0 {
 		row.OfficialPriceRatios = ratios
 	}
-	if official.Source != "" && (len(ratios) > 0 || len(row.VideoOfficial) > 0) {
+	if official.Source != "" && (len(ratios) > 0 || hasAnyVideoOfficialRatio(row.VideoOfficial)) {
 		row.OfficialSource = official.Source
 	}
 }

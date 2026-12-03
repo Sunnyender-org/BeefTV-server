@@ -133,3 +133,14 @@ func GetEnterpriseCatalog(c *gin.Context) {
 	}
 	common.ApiSuccess(c, body)
 }
+
+// GetEnterprisePricingPreview returns enterprise pricing rows for root admins
+// regardless of console hostname so the display and official-price editors can
+// inspect live categories, ordering, and discounts from any admin host.
+func GetEnterprisePricingPreview(c *gin.Context) {
+	rows := enterprisePriceRows(enterpriseAvailablePricing(c))
+	common.ApiSuccess(c, gin.H{
+		"models":   rows,
+		"currency": "CNY",
+	})
+}

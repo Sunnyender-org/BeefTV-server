@@ -165,3 +165,50 @@ func TestFilterOfficialModelPricesKeepsCatalogAlias(t *testing.T) {
 		t.Fatalf("catalog alias should keep official video rates: %+v", filtered)
 	}
 }
+
+func TestValidateAndMergePerSecondAndPerRequestOfficialPrices(t *testing.T) {
+	if err := ValidateOfficialModelPricesJSON(`{"minimax-h3-beeftv":{"per_second":{"480p":0.33907,"768p":0.406884},"source":"https://fal.ai/models/minimax/h3/text-to-video"},"hy-image-v3":{"per_request":0.2}}`); err != nil {
+		t.Fatalf("expected per_second and per_request official prices to be valid: %v", err)
+	}
+	if err := ValidateOfficialModelPricesJSON(`{"bad-sec":{"per_second":{"480p":0}}}`); err == nil {
+		t.Fatal("expected zero per_second price to be rejected")
+	}
+	if err := ValidateOfficialModelPricesJSON(`{"bad-req":{"per_request":-0.5}}`); err == nil {
+		t.Fatal("expected negative per_request price to be rejected")
+	}
+
+	oldMap := common.OptionMap
+	oldRate := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 6.7814
+	common.OptionMap = map[string]string{
+		OfficialModelPricesOptionKey: `{"minimax-h3-beeftv":{"per_second":{"480p":0.297,"768p":0.375},"source":"https://custom.example/h3"}}`,
+	}
+	t.Cleanup(func() {
+		common.OptionMap = oldMap
+		operation_setting.USDExchangeRate = oldRate
+	})
+
+	prices := OfficialPricesForDisplay()
+	// Admin override wins for minimax-h3-beeftv
+	h3Beef := prices["minimax-h3-beeftv"]
+	if h3Beef.PerSecond["480p"] != 0.297 || h3Beef.PerSecond["768p"] != 0.375 || h3Beef.Source != "https://custom.example/h3" {
+		t.Fatalf("expected saved override to take precedence for minimax-h3-beeftv, got %+v", h3Beef)
+	}
+	// Built-in defaults still populate non-overridden models
+	h3Base, ok := prices["minimax-h3"]
+	if !ok || h3Base.PerSecond["480p"] <= 0 || h3Base.PerSecond["4k"] <= 0 {
+		t.Fatalf("expected built-in per_second prices for minimax-h3, got %+v", h3Base)
+	}
+	if wan, ok := prices["wan3.0-video"]; !ok || wan.PerSecond["480p"] != 0.30 || wan.PerSecond["1080p"] != 1.20 {
+		t.Fatalf("expected built-in per_second prices for wan3.0-video, got %+v", wan)
+	}
+	if kling, ok := prices["kling-video-v3"]; !ok || kling.PerSecond["720p"] != 0.90 {
+		t.Fatalf("expected built-in per_second prices for kling-video-v3, got %+v", kling)
+	}
+	if qwen, ok := prices["qwen3-tts-beeftv"]; !ok || qwen.Input != 80 {
+		t.Fatalf("expected built-in input price for qwen3-tts-beeftv, got %+v", qwen)
+	}
+	if vsr, ok := prices["flashvsr-plus-beeftv"]; !ok || vsr.PerSecond["1080p"] <= 0 || vsr.PerSecond["4k"] <= 0 {
+		t.Fatalf("expected built-in per_second prices for flashvsr-plus-beeftv, got %+v", vsr)
+	}
+}

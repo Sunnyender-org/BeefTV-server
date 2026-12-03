@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 import ModelPricingEditor from './components/ModelPricingEditor';
 import ModelRatioSettings from './ModelRatioSettings';
 import OfficialModelPriceSettings from './OfficialModelPriceSettings';
+import EnterprisePricingDisplaySettings from './EnterprisePricingDisplaySettings';
 import GlobalUSDPricebookSettings from './GlobalUSDPricebookSettings';
 import EnterpriseCNYPricebookSettings from './EnterpriseCNYPricebookSettings';
 import VideoPriceLadderSettings from './VideoPriceLadderSettings';
@@ -60,6 +61,7 @@ export default function ModelPricingCombined({ options, refresh }) {
           <Radio value='visual'>{t('可视化编辑')}</Radio>
           <Radio value='manual'>{t('手动编辑')}</Radio>
           <Radio value='official'>{t('官方价对比')}</Radio>
+          <Radio value='pricing-display'>{t('价格页分类与排序')}</Radio>
           <Radio value='global-usd'>海外站价格</Radio>
           <Radio value='enterprise-cny'>{t('企业站价格')}</Radio>
           <Radio value='video'>{t('视频模型价格')}</Radio>
@@ -72,6 +74,8 @@ export default function ModelPricingCombined({ options, refresh }) {
         <ModelRatioSettings options={options} refresh={refresh} />
       ) : editMode === 'official' ? (
         <OfficialModelPriceSettings options={options} refresh={refresh} />
+      ) : editMode === 'pricing-display' ? (
+        <EnterprisePricingDisplaySettings options={options} refresh={refresh} />
       ) : editMode === 'global-usd' ? (
         <GlobalUSDPricebookSettings options={options} refresh={refresh} />
       ) : editMode === 'enterprise-cny' ? (

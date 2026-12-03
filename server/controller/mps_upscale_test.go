@@ -161,15 +161,15 @@ func TestMPSSubtitleEraseAndUpscaleCapabilitiesDiscovery(t *testing.T) {
 	require.Contains(t, wModels.Body.String(), `"subtitle_erase"`)
 	require.Contains(t, wModels.Body.String(), ratio_setting.MPSEnhanceReal)
 
-	// 4. Enterprise price catalog renders MPS models as video rows with per-second CNY prices
+	// 4. Enterprise price catalog renders MPS models as media_processing rows with per-second CNY prices
 	rows := enterprisePriceRows([]model.Pricing{
 		{ModelName: ratio_setting.MPSSubtitleErase},
 		{ModelName: ratio_setting.MPSEnhanceReal},
 	})
 	require.Len(t, rows, 2)
-	require.Equal(t, "video", rows[0].DisplayKind)
+	require.Equal(t, "media_processing", rows[0].DisplayKind)
 	require.InDelta(t, 1.50/60.0, rows[0].PerSecond["720p"], 1e-6)
-	require.Equal(t, "video", rows[1].DisplayKind)
+	require.Equal(t, "media_processing", rows[1].DisplayKind)
 	require.InDelta(t, 1.399/60.0, rows[1].PerSecond["720p"], 1e-6)
 }
 

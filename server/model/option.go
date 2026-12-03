@@ -475,6 +475,10 @@ func validateOptionValue(key, value string) error {
 		if err := ValidateOfficialModelPricesJSON(value); err != nil {
 			return err
 		}
+	case EnterprisePricingDisplayOptionKey:
+		if err := ValidateEnterprisePricingDisplayJSON(value); err != nil {
+			return err
+		}
 	case OfficialUSDPriceReferencesOptionKey:
 		if err := ValidateOfficialUSDPriceReferencesJSON(value); err != nil {
 			return err

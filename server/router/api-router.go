@@ -355,6 +355,7 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			optionRoute.GET("/enterprise_pricebook", controller.GetEnterprisePricebook)
 			optionRoute.PUT("/enterprise_pricebook", controller.SaveEnterprisePricebook)
+			optionRoute.GET("/enterprise_pricing_preview", controller.GetEnterprisePricingPreview)
 			optionRoute.GET("/video-models", controller.GetVideoCatalog)
 			optionRoute.PUT("/video-models", controller.SaveVideoCatalog)
 			optionRoute.GET("/", controller.GetOptions)
