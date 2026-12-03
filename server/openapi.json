@@ -103,17 +103,20 @@
               },
               "examples": {
                 "image_seedream55": {
-                  "summary": "Seedream 5.5 文生图",
+                  "summary": "Seedream 5.5 文生图（含透明底 PNG 参数）",
                   "value": {
                     "task_ref": "img-shot-01",
                     "media_type": "image",
                     "model": "dola-seedream-5-5-261028",
                     "operation": "generate",
+                    "async": true,
                     "input": {
-                      "prompt": "一只橙色小猫坐在窗台上，阳光洒落"
+                      "prompt": "一只国风青瓷小茶杯贴纸，居中构图，干净边缘"
                     },
                     "options": {
-                      "size": "1K"
+                      "size": "1K",
+                      "output_format": "png",
+                      "background": "transparent"
                     }
                   }
                 },
@@ -131,6 +134,76 @@
                     "options": {
                       "size": "2K",
                       "delivery": "direct"
+                    }
+                  }
+                },
+                "image_birefnet_matting": {
+                  "summary": "BiRefNet 单图精准抠图（真透明 RGBA PNG）",
+                  "value": {
+                    "task_ref": "birefnet-cutout-01",
+                    "media_type": "image",
+                    "model": "birefnet-beeftv",
+                    "operation": "edit",
+                    "async": true,
+                    "input": {
+                      "references": [
+                        {
+                          "kind": "image",
+                          "role": "reference",
+                          "url": "https://example.com/subject.png"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "image_gpt26_gif": {
+                  "summary": "GPT Image 2.6 动画 GIF（限 1K）",
+                  "value": {
+                    "task_ref": "gpt26-gif-01",
+                    "media_type": "image",
+                    "model": "gpt-image-2.6",
+                    "operation": "generate",
+                    "async": true,
+                    "input": {
+                      "prompt": "像素风暖黄灯笼在细雨中轻轻摇晃的循环小动画"
+                    },
+                    "options": {
+                      "size": "1K",
+                      "quality": "medium",
+                      "output_format": "gif",
+                      "complexity": "medium",
+                      "frame_count": 8,
+                      "frame_duration_ms": 150
+                    }
+                  }
+                },
+                "video_seedance25": {
+                  "summary": "Seedance 2.5 多模态参考生视频",
+                  "value": {
+                    "task_ref": "seedance25-ref-01",
+                    "media_type": "video",
+                    "model": "seedance-2.5",
+                    "operation": "reference_to_video",
+                    "input": {
+                      "prompt": "保持参考图角色形象，跟着参考音频节奏在雨夜茶廊转身微笑",
+                      "references": [
+                        {
+                          "kind": "image",
+                          "role": "reference",
+                          "url": "https://example.com/role.png"
+                        },
+                        {
+                          "kind": "audio",
+                          "role": "reference",
+                          "url": "https://example.com/bgm.mp3"
+                        }
+                      ]
+                    },
+                    "options": {
+                      "resolution": "720p",
+                      "ratio": "16:9",
+                      "duration": 8,
+                      "generate_audio": true
                     }
                   }
                 },
@@ -165,7 +238,7 @@
                   }
                 },
                 "audio_tts": {
-                  "summary": "语音合成（TTS）",
+                  "summary": "MiniMax Speech 2.8 语音合成（TTS）",
                   "value": {
                     "task_ref": "tts-shot-01",
                     "media_type": "audio",
@@ -177,6 +250,106 @@
                     "options": {
                       "voice": "male-qn-qingse",
                       "speed": 1
+                    }
+                  }
+                },
+                "audio_qwen3_clone": {
+                  "summary": "Qwen3 TTS 三秒零样本音色克隆",
+                  "value": {
+                    "task_ref": "qwen3-clone-01",
+                    "media_type": "audio",
+                    "model": "qwen3-tts-beeftv",
+                    "operation": "synthesize",
+                    "input": {
+                      "prompt": "欢迎来到 BeefTV 云端工作台。",
+                      "references": [
+                        {
+                          "kind": "audio",
+                          "role": "reference",
+                          "url": "https://example.com/voice-3s.mp3"
+                        }
+                      ]
+                    },
+                    "options": {
+                      "voice": "auto",
+                      "speed": 1
+                    }
+                  }
+                },
+                "video_translation_seed15": {
+                  "summary": "Seed Audio 1.5 视频多语种翻译（media_type 为 video）",
+                  "value": {
+                    "task_ref": "seed-translate-01",
+                    "media_type": "video",
+                    "model": "seed-audio-1.5-video-translation",
+                    "operation": "video_translation",
+                    "input": {
+                      "references": [
+                        {
+                          "kind": "video",
+                          "role": "source",
+                          "url": "https://example.com/clip.mp4"
+                        }
+                      ]
+                    },
+                    "options": {
+                      "target_language": "en",
+                      "dialogue_enhancement": "medium",
+                      "glossaries": [
+                        {
+                          "source": "牛肉粉",
+                          "target": "BeefTV"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "upscale_seedvr2": {
+                  "summary": "SeedVR2 图片超分（2x PNG）",
+                  "value": {
+                    "task_ref": "seedvr2-01",
+                    "media_type": "upscale",
+                    "model": "seedvr2-beeftv",
+                    "operation": "upscale",
+                    "input": {
+                      "references": [
+                        {
+                          "kind": "image",
+                          "role": "source",
+                          "url": "https://example.com/frame.png"
+                        }
+                      ]
+                    },
+                    "options": {
+                      "upscale_factor": 2,
+                      "output_format": "png"
+                    }
+                  }
+                },
+                "erase_subtitle_ocr": {
+                  "summary": "视频去字幕 + OCR 提取并翻译英文字幕",
+                  "value": {
+                    "task_ref": "sub-erase-01",
+                    "media_type": "video",
+                    "model": "video-subtitle-erase",
+                    "operation": "subtitle_erase",
+                    "input": {
+                      "references": [
+                        {
+                          "kind": "video",
+                          "role": "source",
+                          "url": "https://example.com/shot.mp4"
+                        }
+                      ]
+                    },
+                    "options": {
+                      "erase_method": "auto",
+                      "subtitle_model": "standard",
+                      "ocr_extract": true,
+                      "subtitle_lang": "zh_en",
+                      "subtitle_format": "srt",
+                      "translate": true,
+                      "translate_dst_lang": "en"
                     }
                   }
                 },
@@ -1152,8 +1325,22 @@
                           "supported": true,
                           "default": false
                         },
+                        "background": {
+                          "supported": true,
+                          "values": [
+                            "auto",
+                            "transparent",
+                            "opaque"
+                          ],
+                          "default": "auto"
+                        },
                         "outputFormat": {
-                          "supported": true
+                          "supported": true,
+                          "values": [
+                            "png",
+                            "jpeg"
+                          ],
+                          "default": "png"
                         },
                         "directDelivery": {
                           "supported": true
@@ -2917,7 +3104,19 @@
                   "value": {
                     "model": "dola-seedream-5-5-261028",
                     "prompt": "一只橙色小猫坐在窗台上，阳光洒落",
-                    "size": "2K"
+                    "size": "2K",
+                    "output_format": "png",
+                    "background": "opaque"
+                  }
+                },
+                "seedream55_transparent_png": {
+                  "summary": "Seedream 5.5 透明底 PNG（background + output_format）",
+                  "value": {
+                    "model": "dola-seedream-5-5-261028",
+                    "prompt": "一只国风青瓷小茶杯贴纸，居中构图，干净边缘",
+                    "size": "1K",
+                    "output_format": "png",
+                    "background": "transparent"
                   }
                 },
                 "seedream55_layers": {
@@ -3296,6 +3495,15 @@
                     ],
                     "size": "1K",
                     "layer_decomposition": true
+                  }
+                },
+                "birefnet_matting": {
+                  "summary": "BiRefNet 单图精准抠图（输出真透明 RGBA PNG，勿传 size）",
+                  "value": {
+                    "model": "birefnet-beeftv",
+                    "image": [
+                      "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
+                    ]
                   }
                 }
               }
@@ -5292,13 +5500,14 @@
             "enum": [
               "image",
               "video",
-              "audio"
+              "audio",
+              "subtitle"
             ],
-            "description": "素材类型。"
+            "description": "素材类型（视频多语种翻译可附带 `subtitle` 字幕文件）。"
           },
           "role": {
             "type": "string",
-            "description": "素材角色，如 `reference`、`mask`、`source`、`first_frame`、`last_frame`、`middle_frame`、`reference_image`、`reference_video`、`reference_audio`。"
+            "description": "素材角色，如 `reference`、`mask`、`source`、`subtitle`、`first_frame`、`last_frame`、`middle_frame`、`reference_image`、`reference_video`、`reference_audio`。"
           },
           "url": {
             "type": "string",
@@ -5442,7 +5651,10 @@
               "watermark_erase",
               "privacy_protect",
               "smart_erase",
-              "synthesize"
+              "synthesize",
+              "stem_separation",
+              "video_dubbing",
+              "video_translation"
             ],
             "description": "具体操作类型，须属于所选模型支持的操作集。"
           },
@@ -6529,9 +6741,11 @@
             "type": "string",
             "enum": [
               "png",
-              "jpeg"
+              "jpeg",
+              "gif",
+              "svg"
             ],
-            "description": "输出图片格式（Seedream 5.5/Pro/Flash/Lite 支持；透明底须用 `png`）。"
+            "description": "输出图片格式（Seedream 与 `gpt-image-2.5` 支持 `png`/`jpeg`；`gpt-image-2.6` 另支持 `gif`（限 1K）与 `svg`；透明底须用 `png`）。"
           },
           "background": {
             "type": "string",
@@ -6667,9 +6881,11 @@
             "type": "string",
             "enum": [
               "png",
-              "jpeg"
+              "jpeg",
+              "gif",
+              "svg"
             ],
-            "description": "实际输出文件格式（Seedream 返回）。"
+            "description": "实际输出文件格式（Seedream / GPT Image 返回）。"
           },
           "background": {
             "type": "string",

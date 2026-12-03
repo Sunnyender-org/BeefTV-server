@@ -25,7 +25,27 @@ const CONTROL_LABELS = {
   lyrics_optimizer: '自动优化歌词',
   upscale_factor: '超分倍率',
   face_enhancement: '人像细节增强',
+  enhancement_strength: '增强强度',
+  H264_output: '输出 H.264 编码 MP4',
   output_format: '输出格式',
+  background: '背景模式',
+  sample_rate: '输出采样率（Hz）',
+  bitrate: '输出码率（bps）',
+  instructions: '声音风格/朗读指令',
+  target_language: '目标翻译语种',
+  dialogue_enhancement: '对白人声增强',
+  glossaries: '术语翻译词表',
+  subtitle_url: '外挂字幕文件链接',
+  erase_method: '擦除检测方式',
+  subtitle_model: '去字幕算法模型',
+  watermark_model: '去水印算法模型',
+  privacy_model: '隐私打码方式',
+  privacy_targets: '隐私打码目标（face / plate）',
+  ocr_extract: '提取原文字幕（OCR）',
+  subtitle_lang: 'OCR 识别语种',
+  subtitle_format: '导出字幕格式',
+  translate: '开启字幕翻译',
+  translate_dst_lang: '字幕翻译目标语种',
 };
 
 const VIDEO_FLAG_FIELDS = [
@@ -363,14 +383,18 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
+  const isMattingOnly = cap.size?.parameter === 'none' && cap.references?.maxImages === 1;
+
   if (cap.references?.maxImages > 0) {
-    const notes = [cap.references.maskSupported ? '支持参考图编辑与 mask 蒙版' : '支持参考图编辑（不支持 mask 蒙版）'];
+    const notes = isMattingOnly
+      ? ['待抠图原图；同步 /v1/images/edits 传 image，异步 /v1/media/tasks 传 input.references']
+      : [cap.references.maskSupported ? '支持参考图编辑与 mask 蒙版' : '支持参考图编辑（不支持 mask 蒙版）'];
     if (hasLayerControl) {
       notes.push('开启拆层时须恰好传入 1 张');
     }
     rows.push({
       field: 'image',
-      values: `最多 ${cap.references.maxImages} 张`,
+      values: isMattingOnly ? '恰好 1 张（必填）' : `最多 ${cap.references.maxImages} 张`,
       note: notes.join('；'),
     });
   }
@@ -383,6 +407,14 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
+  if (isMattingOnly) {
+    rows.push({
+      field: 'operation（异步任务）',
+      values: 'edit（必填）',
+      note: '仅 POST /v1/media/tasks 需填 edit（同步 /v1/images/edits 省略）；固定输出透明底 RGBA PNG，保留原图尺寸（勿传 size / background）',
+    });
+  }
+
   if (cap.outputFormat?.supported && Array.isArray(cap.outputFormat.values) && cap.outputFormat.values.length > 0) {
     rows.push({
       field: 'output_format',
@@ -391,13 +423,32 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
-  if (cap.transparentBackground?.supported) {
+  if (!isMattingOnly && (cap.background?.supported || cap.transparentBackground?.supported)) {
+    const bgValues =
+      Array.isArray(cap.background?.values) && cap.background.values.length > 0
+        ? `${cap.background.values.join(' / ')}${cap.background.default ? ` · 默认 ${cap.background.default}` : ''}`
+        : '支持透明底（transparent）';
+    const bgNotes = [];
+    if (cap.background?.requiresAlphaInputImage) {
+      bgNotes.push('transparent 须传入 1 张带透明通道的原图并输出 PNG');
+    } else {
+      bgNotes.push('transparent 须配合 PNG 输出（勿传 jpeg）');
+    }
+    if (hasLayerControl) {
+      bgNotes.push('拆层模式下不可传入');
+    }
     rows.push({
       field: 'background',
-      values: '支持透明底（transparent）',
-      note: hasLayerControl
-        ? '透明底须配合 PNG 输出；拆层模式下不可传入'
-        : '透明底须配合 PNG 输出',
+      values: bgValues,
+      note: bgNotes.join('；'),
+    });
+  }
+
+  if (cap.sequentialGeneration?.supported) {
+    rows.push({
+      field: 'sequential_image_generation',
+      values: 'disabled（默认）/ auto',
+      note: '设为 auto 时可配合 sequential_image_generation_options.max_images（1–15）连续生成组图',
     });
   }
 
@@ -430,17 +481,35 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
-  const defaultPayload = {
-    model: modelId,
-    prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
-  };
+  const defaultPayload = isMattingOnly
+    ? {
+        model: modelId,
+        image: ['https://example.com/subject.png'],
+      }
+    : {
+        model: modelId,
+        prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
+      };
   const hasSizeParam = cap.size?.parameter !== 'none';
-  if (hasSizeParam && cap.size?.default) defaultPayload[sizeParam] = cap.size.default;
-  if (cap.quality?.supported && cap.quality.default) defaultPayload.quality = cap.quality.default;
+  if (!isMattingOnly && hasSizeParam && cap.size?.default) defaultPayload[sizeParam] = cap.size.default;
+  if (!isMattingOnly && cap.quality?.supported && cap.quality.default) defaultPayload.quality = cap.quality.default;
 
   const examples = [
     { id: 'default', label: '复制最小请求 JSON', payload: defaultPayload },
   ];
+
+  if (!isMattingOnly && cap.background?.supported && !cap.background.requiresAlphaInputImage) {
+    const transparentPayload = {
+      ...defaultPayload,
+      output_format: 'png',
+      background: 'transparent',
+    };
+    examples.push({
+      id: 'transparent',
+      label: '复制透明底 PNG JSON',
+      payload: transparentPayload,
+    });
+  }
 
   if (hasLayerControl) {
     const layerPayload = {
@@ -469,8 +538,8 @@ function buildImageSpecs(modelId, cap) {
   }
 
   const asyncOptions = {};
-  if (hasSizeParam && sizeParam === 'size' && cap.size?.default) asyncOptions.size = cap.size.default;
-  if (cap.quality?.supported && cap.quality.default) asyncOptions.quality = cap.quality.default;
+  if (!isMattingOnly && hasSizeParam && sizeParam === 'size' && cap.size?.default) asyncOptions.size = cap.size.default;
+  if (!isMattingOnly && cap.quality?.supported && cap.quality.default) asyncOptions.quality = cap.quality.default;
   examples.push({
     id: 'async',
     label: '复制异步任务 JSON',
@@ -478,17 +547,23 @@ function buildImageSpecs(modelId, cap) {
       task_ref: `${modelId}-demo-01`,
       media_type: 'image',
       model: modelId,
-      operation: 'generate',
+      operation: isMattingOnly ? 'edit' : 'generate',
       async: true,
-      input: {
-        prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
-      },
+      input: isMattingOnly
+        ? {
+            references: [
+              { kind: 'image', role: 'reference', url: 'https://example.com/subject.png' },
+            ],
+          }
+        : {
+            prompt: '雨夜江南木茶馆远景，暖黄灯笼倒映在湿润木廊上',
+          },
       ...(Object.keys(asyncOptions).length > 0 ? { options: asyncOptions } : {}),
     },
   });
 
   return {
-    endpoint: 'POST /v1/images/generations',
+    endpoint: isMattingOnly ? 'POST /v1/images/edits' : 'POST /v1/images/generations',
     asyncEndpoint: 'POST /v1/media/tasks',
     rows,
     examples,
@@ -536,6 +611,20 @@ function buildVideoSpecs(modelId, cap) {
         note: label,
       });
     }
+  }
+  if (Array.isArray(cap.controls?.promptExpansionModes) && cap.controls.promptExpansionModes.length > 0) {
+    rows.push({
+      field: 'options.prompt_expansion_mode',
+      values: cap.controls.promptExpansionModes.join(' / '),
+      note: '提示词扩写模式',
+    });
+  }
+  if (cap.controls?.seed) {
+    rows.push({
+      field: 'options.seed',
+      values: '整数',
+      note: '随机种子（用于复现构图与运镜）',
+    });
   }
 
   const options = {};
@@ -623,7 +712,11 @@ function buildMediaSpecs(modelId, mediaCapabilities) {
   if (Array.isArray(primarySpec.reference_kinds) && primarySpec.reference_kinds.length > 0) {
     const refKind = primarySpec.reference_kinds[0];
     const ext = refKind === 'video' ? 'mp4' : refKind === 'audio' ? 'mp3' : 'png';
-    const role = primaryKind === 'upscale' ? 'source' : 'reference';
+    const primaryOp = primarySpec.operations?.[0] || '';
+    const usesSourceRole =
+      primaryKind === 'upscale' ||
+      ['subtitle_erase', 'watermark_erase', 'privacy_protect', 'stem_separation', 'video_dubbing', 'video_translation'].includes(primaryOp);
+    const role = usesSourceRole ? 'source' : 'reference';
     input.references = [
       { kind: refKind, role, url: `https://example.com/input.${ext}` },
     ];

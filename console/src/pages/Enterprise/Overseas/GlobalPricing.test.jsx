@@ -968,6 +968,32 @@ describe('GlobalPricing', () => {
       { kind: 'audio', role: 'reference', url: 'https://example.com/input.mp3' },
     ]);
 
+    const mattingSpecs = buildModelParameterSpecs('birefnet-beeftv', {
+      image_capabilities: {
+        references: { maxImages: 1, maskSupported: false },
+        size: { parameter: 'none', values: [], default: '', allowCustom: false },
+        transparentBackground: { supported: true, default: false },
+        maxOutputs: 1,
+      },
+    });
+    expect(mattingSpecs.endpoint).toBe('POST /v1/images/edits');
+    expect(mattingSpecs.rows.some((r) => r.field === 'background')).toBe(false);
+    expect(mattingSpecs.rows.find((r) => r.field === 'image')?.values).toBe('恰好 1 张（必填）');
+    expect(mattingSpecs.rows.some((r) => r.field === 'operation（异步任务）')).toBe(true);
+    expect(mattingSpecs.examples.find((e) => e.id === 'async')?.payload.operation).toBe('edit');
+
+    const bg55Specs = buildModelParameterSpecs('dola-seedream-5-5-261028', {
+      image_capabilities: {
+        references: { maxImages: 10, maskSupported: false },
+        size: { parameter: 'size', values: ['1K', '1.5K', '2K'], default: '2K', allowCustom: true },
+        background: { supported: true, values: ['auto', 'transparent', 'opaque'], default: 'auto' },
+        outputFormat: { supported: true, values: ['png', 'jpeg'], default: 'png' },
+        maxOutputs: 1,
+      },
+    });
+    expect(bg55Specs.rows.find((r) => r.field === 'background')?.values).toContain('auto / transparent / opaque');
+    expect(bg55Specs.examples.find((e) => e.id === 'transparent')?.payload.background).toBe('transparent');
+
     const audioTable = dom.window.document.querySelector('[aria-label="音频模型价格"]');
     expect(audioTable.textContent).toContain('speech-demo-tts');
     expect(audioTable.querySelector('.workspace-pricing-details-row')).toBeNull();

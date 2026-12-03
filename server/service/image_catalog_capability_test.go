@@ -50,6 +50,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{16, constant.ChannelTypeTencent, 1, "gpt-image-2-legacy", "member", `{"gpt-image-2-legacy":"vod/OG/image2"}`, `{}`, 0},
 		{17, constant.ChannelTypeTencent, 1, "tokenhub-og-26", "member", `{"tokenhub-og-26":"custom-model-og-v2.6-f"}`, `{}`, 0},
 		{18, constant.ChannelTypeTencent, 1, "og-route-2k-auto", "member", `{}`, string(ogFixed2KAutoRouteSettings), 0},
+		{19, constant.ChannelTypeVolcEngine, 1, "dola-seedream-5-0-pro-260628", "member", `{}`, `{}`, 0},
 	} {
 		mapping, setting := row.mapping, row.setting
 		require.NoError(t, db.Create(&model.Channel{Id: row.id, Type: row.typ, Status: row.status, Models: row.name, Group: row.group, ModelMapping: &mapping, Setting: &setting, CooldownUntil: row.cooldown}).Error)
@@ -57,7 +58,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	}
 	caps, err := ResolveImageCatalogCapabilities([]string{"member"})
 	require.NoError(t, err)
-	require.Len(t, caps, 14)
+	require.Len(t, caps, 15)
 	seedream55 := caps["dola-seedream-5-5-261028"]
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Values)
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Tiers)
@@ -73,6 +74,18 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, 1, seedream55.MaxOutputs)
 	require.Equal(t, 10, seedream55.References.MaxImages)
 	require.True(t, seedream55.TransparentBackground.Supported)
+	require.NotNil(t, seedream55.Background)
+	require.True(t, seedream55.Background.Supported)
+	require.Equal(t, []string{"auto", "transparent", "opaque"}, seedream55.Background.Values)
+	require.Equal(t, "auto", seedream55.Background.Default)
+	require.False(t, seedream55.Background.RequiresAlphaInputImage)
+	require.Nil(t, seedream50Lite.Background)
+	seedream50Pro := caps["dola-seedream-5-0-pro-260628"]
+	require.NotNil(t, seedream50Pro)
+	require.NotNil(t, seedream50Pro.Background)
+	require.Equal(t, []string{"transparent", "opaque"}, seedream50Pro.Background.Values)
+	require.Equal(t, "opaque", seedream50Pro.Background.Default)
+	require.True(t, seedream50Pro.Background.RequiresAlphaInputImage)
 	require.False(t, seedream55.SequentialGeneration.Supported)
 	require.Equal(t, []string{"png", "jpeg"}, seedream55.OutputFormat.Values)
 	require.Equal(t, "png", seedream55.OutputFormat.Default)
@@ -120,6 +133,9 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Contains(t, gpt26.Size.Values, "3840x2160")
 	require.Equal(t, []string{"png", "jpeg", "gif", "svg"}, gpt26.OutputFormat.Values)
 	require.Equal(t, "png", gpt26.OutputFormat.Default)
+	require.NotNil(t, gpt26.Background)
+	require.Equal(t, []string{"auto", "transparent", "opaque"}, gpt26.Background.Values)
+	require.Equal(t, "auto", gpt26.Background.Default)
 	require.Contains(t, gpt26.Controls, "complexity")
 	require.Equal(t, map[string]any{"output_format": "gif"}, gpt26.Controls["frame_count"].VisibleWhen)
 	require.Equal(t, map[string]any{"output_format": "gif"}, gpt26.Controls["frame_duration_ms"].VisibleWhen)
@@ -130,6 +146,9 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Contains(t, gpt25.Size.Values, "auto")
 	require.Equal(t, []string{"1K", "2K", "4K"}, gpt25.Size.Tiers)
 	require.Equal(t, []string{"png", "jpeg"}, gpt25.OutputFormat.Values)
+	require.NotNil(t, gpt25.Background)
+	require.Equal(t, []string{"auto", "transparent", "opaque"}, gpt25.Background.Values)
+	require.Nil(t, hy.Background)
 	require.Empty(t, gpt25.Controls)
 
 	gpt26Fixed2K := caps["gpt-image-2.6-fixed-2k"]

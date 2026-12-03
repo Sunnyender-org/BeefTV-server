@@ -71,6 +71,7 @@ type ImageCapabilityConfig struct {
 	Size                  ImageSizeConfig             `json:"size"`
 	Quality               ImageQualityConfig          `json:"quality"`
 	TransparentBackground ImageBooleanConfig          `json:"transparentBackground"`
+	Background            *ImageBackgroundConfig      `json:"background,omitempty"`
 	SequentialGeneration  ImageBooleanConfig          `json:"sequentialGeneration"`
 	ResponseFormat        ImageResponseFormat         `json:"responseFormat"`
 	OutputFormat          ImageOutputFormatConfig     `json:"outputFormat"`
@@ -123,4 +124,10 @@ type ImageOutputFormatConfig struct {
 	Supported bool     `json:"supported"`
 	Values    []string `json:"values,omitempty"`
 	Default   string   `json:"default,omitempty"`
+}
+type ImageBackgroundConfig struct {
+	Supported               bool     `json:"supported"`
+	Values                  []string `json:"values,omitempty"`
+	Default                 string   `json:"default,omitempty"`
+	RequiresAlphaInputImage bool     `json:"requiresAlphaInputImage,omitempty"`
 }

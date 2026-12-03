@@ -104,6 +104,11 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 					c.Quality.Default = route.Qualities[0]
 				}
 				c.TransparentBackground.Supported = route.Transparent
+				if !route.Transparent {
+					c.Background = nil
+				} else if c.Background == nil && c.Size.Parameter != "none" {
+					c.Background = &dto.ImageBackgroundConfig{Supported: true, Values: []string{"auto", "transparent", "opaque"}, Default: "auto"}
+				}
 				mergeImageCatalogCapability(out, row.Model, c)
 			}
 			continue
@@ -165,6 +170,20 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
 		c.Size.MinPixels, c.Size.MaxPixels = dto.SeedreamCustomPixelLimits(family)
 		c.TransparentBackground.Supported = modern
+		if family == "5.5" {
+			c.Background = &dto.ImageBackgroundConfig{
+				Supported: true,
+				Values:    []string{"auto", "transparent", "opaque"},
+				Default:   "auto",
+			}
+		} else if family == "pro" || family == "flash" {
+			c.Background = &dto.ImageBackgroundConfig{
+				Supported:               true,
+				Values:                  []string{"transparent", "opaque"},
+				Default:                 "opaque",
+				RequiresAlphaInputImage: true,
+			}
+		}
 		c.SequentialGeneration.Supported = !modern
 		if modern || family == "lite" {
 			c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg"}, Default: "png"}
@@ -237,6 +256,11 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.References.MaxImages = 16
 		c.References.MaskSupported = true
 		c.TransparentBackground.Supported = true
+		c.Background = &dto.ImageBackgroundConfig{
+			Supported: true,
+			Values:    []string{"auto", "transparent", "opaque"},
+			Default:   "auto",
+		}
 		c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg"}, Default: "png"}
 		c.MaxOutputs = 8
 		c.Size.AllowCustom = true
@@ -353,6 +377,20 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 	current.Quality.Values = mergeImageCatalogStrings(current.Quality.Values, c.Quality.Values)
 	current.Quality.Supported = current.Quality.Supported || c.Quality.Supported
 	current.TransparentBackground.Supported = current.TransparentBackground.Supported || c.TransparentBackground.Supported
+	if c.Background != nil && c.Background.Supported {
+		if current.Background == nil {
+			bg := *c.Background
+			bg.Values = append([]string(nil), c.Background.Values...)
+			current.Background = &bg
+		} else {
+			current.Background.Supported = true
+			current.Background.Values = mergeOrderedStrings(current.Background.Values, c.Background.Values)
+			if current.Background.Default == "" && c.Background.Default != "" {
+				current.Background.Default = c.Background.Default
+			}
+			current.Background.RequiresAlphaInputImage = current.Background.RequiresAlphaInputImage && c.Background.RequiresAlphaInputImage
+		}
+	}
 	current.SequentialGeneration.Supported = current.SequentialGeneration.Supported || c.SequentialGeneration.Supported
 	current.OutputFormat.Supported = current.OutputFormat.Supported || c.OutputFormat.Supported
 	if len(c.OutputFormat.Values) > 0 {
