@@ -300,13 +300,6 @@ func IsOverseasUpstreamEndpoint(rawURL string) bool {
 	if strings.HasSuffix(host, ".volcengineapi.com") {
 		return false
 	}
-	if strings.HasSuffix(host, ".aliyuncs.com") {
-		return strings.Contains(host, "-intl.") ||
-			strings.Contains(host, "oss-ap-") ||
-			strings.Contains(host, "oss-us-") ||
-			strings.Contains(host, "oss-eu-") ||
-			strings.Contains(host, "oss-me-")
-	}
 	return !isDomesticMediaSourceURL(rawURL)
 }
 

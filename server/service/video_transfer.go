@@ -73,6 +73,41 @@ func safeMediaStorageID(value string) string {
 	return ""
 }
 
+var aliyunOverseasRegion = regexp.MustCompile(`^(cn-hongkong|(ap|us|eu|me|na)-(north|south|east|west|central|northeast|northwest|southeast|southwest)-[0-9]+)$`)
+
+func isOverseasAliyunHost(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".aliyuncs.com")
+	if trimmed == "" || trimmed == host {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	last := labels[len(labels)-1]
+	if strings.HasPrefix(last, "oss-") {
+		region := strings.TrimSuffix(strings.TrimPrefix(last, "oss-"), "-internal")
+		return region == "accelerate-overseas" || aliyunOverseasRegion.MatchString(region)
+	}
+	if strings.HasSuffix(last, "-intl") || last == "dashscope-us" {
+		return true
+	}
+	if aliyunOverseasRegion.MatchString(last) {
+		return true
+	}
+	return len(labels) >= 2 && aliyunOverseasRegion.MatchString(labels[len(labels)-2])
+}
+
+func isDomesticQwenCloudHost(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".qwencloudapi.com")
+	if trimmed == "" || trimmed == host {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	region := labels[len(labels)-1]
+	if region == "maas" && len(labels) >= 2 {
+		region = labels[len(labels)-2]
+	}
+	return strings.HasPrefix(region, "cn-") && region != "cn-hongkong"
+}
+
 // isDomesticMediaSourceURL reports whether a media source URL is hosted on a
 // mainland China / Tencent Cloud domestic origin that should prefer the
 // Guangzhou transfer endpoint over the overseas Cloudflare Worker.
@@ -96,10 +131,10 @@ func isDomesticMediaSourceURL(rawURL string) bool {
 		return strings.Contains(host, "tos-cn-") || strings.Contains(host, ".cn-") || strings.HasPrefix(host, "cn-") || strings.Contains(host, "-cn-")
 	}
 	if strings.HasSuffix(host, ".aliyuncs.com") {
-		if strings.Contains(host, "oss-ap-") || strings.Contains(host, "oss-us-") || strings.Contains(host, "oss-eu-") || strings.Contains(host, "oss-me-") {
-			return false
-		}
-		return true
+		return !isOverseasAliyunHost(host)
+	}
+	if strings.HasSuffix(host, ".qwencloudapi.com") {
+		return isDomesticQwenCloudHost(host)
 	}
 	for _, suffix := range []string{".cn", ".qcloud.com", ".vod-qcloud.com", ".gtimg.com", ".qq.com", ".myhuaweicloud.com", ".baidubce.com", ".byteimg.com", ".minimaxi.com", ".yximgs.com", ".kwai.net", ".ksyun.com", ".shengshu-ai.com"} {
 		if strings.HasSuffix(host, suffix) {

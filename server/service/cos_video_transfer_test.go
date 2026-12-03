@@ -284,6 +284,10 @@ func TestCOSVideoTransferDualRouteAndFallback(t *testing.T) {
 		"https://example-bucket-prod-assets-1250000004.cos.accelerate.myqcloud.com/assets/video.mp4",
 		"https://2129163741-amk-2123777871-default-963137.vod.cn-north-1.volcvideo.com/v.mp4",
 		"https://dashscope-a717.oss-accelerate.aliyuncs.com/result/video.mp4",
+		"https://bucket.oss-cn-shanghai.aliyuncs.com/video.mp4",
+		"https://me-studio.oss-cn-shanghai.aliyuncs.com/video.mp4",
+		"https://backup-oss-cn-hongkong.oss-cn-beijing.aliyuncs.com/video.mp4",
+		"https://cn-beijing.maas.qwencloudapi.com/result/video.mp4",
 		"https://video.example-cdn.cn/videos/result.mp4",
 	} {
 		require.True(t, isDomesticMediaSourceURL(src), src)
@@ -302,6 +306,12 @@ func TestCOSVideoTransferDualRouteAndFallback(t *testing.T) {
 		"https://bucket-1250000000.cos.ap-singapore.myqcloud.com/video.mp4",
 		"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/video.mp4",
 		"https://bucket.oss-ap-southeast-1.aliyuncs.com/video.mp4",
+		"https://bucket.oss-cn-hongkong.aliyuncs.com/video.mp4",
+		"https://bucket.oss-accelerate-overseas.aliyuncs.com/video.mp4",
+		"https://dashscope-us.aliyuncs.com/result/video.mp4",
+		"https://cn-hongkong.dashscope.aliyuncs.com/result/video.mp4",
+		"https://ap-southeast-1.maas.qwencloudapi.com/result/video.mp4",
+		"https://maas.qwencloudapi.com/result/video.mp4",
 		"https://v3b.fal.media/files/output.mp4",
 	} {
 		require.False(t, isDomesticMediaSourceURL(overseasSrc), overseasSrc)
