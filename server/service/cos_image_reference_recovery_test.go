@@ -2,11 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -114,4 +118,102 @@ func TestMediaTransferDiagnosticsNeverLogSignedURLs(t *testing.T) {
 	err := &videoTransferError{Code: "cos_put_failed", WorkerStatus: 502, StorageStatus: 403, StorageCode: "https://secret/?signature=PRIVATE", StorageRequestID: "credential=PRIVATE"}
 	require.Contains(t, err.Error(), "storage_status=403")
 	require.NotContains(t, err.Error(), "PRIVATE")
+}
+
+func TestCOSImageReferencePrefersLocalDomesticValidatorAndFallsBackOnRetry(t *testing.T) {
+	for _, domesticFails := range []bool{false, true} {
+		name := "local_domestic_succeeds"
+		if domesticFails {
+			name = "local_domestic_fails_then_overseas_fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			db := setupOnlineExperienceVideoSubmitDB(t)
+			oldDB := model.DB
+			model.DB = db
+			t.Cleanup(func() { model.DB = oldDB })
+			require.NoError(t, db.AutoMigrate(&model.COSImageReference{}))
+			store := primaryCOSFixture(t)
+			store.bucket = "owned-1234567890"
+			api := store.api.(*fakeS3)
+			data := []byte("\x89PNG\r\n\x1a\nlocal-validator-reference")
+
+			parentRaw := "k1=" + base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("K", 32)))
+			derivedKeys, err := DeriveReferenceValidatorKeys(parentRaw)
+			require.NoError(t, err)
+			allowedHost := store.bucket + ".cos.ap-guangzhou.myqcloud.com"
+			validatorHandler, err := NewReferenceValidatorHandler(derivedKeys, allowedHost)
+			require.NoError(t, err)
+
+			oldTransport := referenceValidatorTransport
+			referenceValidatorTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodPut, req.Method)
+				require.Equal(t, allowedHost, req.URL.Host)
+				require.Equal(t, "true", req.Header.Get("x-cos-forbid-overwrite"))
+				body, readErr := io.ReadAll(req.Body)
+				require.NoError(t, readErr)
+				require.Equal(t, data, body)
+				md := md5.Sum(body)
+				key := strings.TrimPrefix(req.URL.Path, "/")
+				api.mu.Lock()
+				api.objects[key] = memoryStoredObject{Body: body, ContentType: req.Header.Get("Content-Type")}
+				api.mu.Unlock()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Etag": {fmt.Sprintf(`"%x"`, md)}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			})
+			t.Cleanup(func() { referenceValidatorTransport = oldTransport })
+
+			var domesticCalls, overseasCalls atomic.Int32
+			domesticSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				domesticCalls.Add(1)
+				if domesticFails {
+					w.WriteHeader(http.StatusBadGateway)
+					io.WriteString(w, `{"error":"cos_put_failed","storage_status":503}`)
+					return
+				}
+				validatorHandler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(domesticSrv.Close)
+
+			overseasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				overseasCalls.Add(1)
+				require.Equal(t, "/internal/cos-image-upload", r.URL.Path)
+				var job struct {
+					Key string `json:"object_key"`
+				}
+				meta, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Transfer-Metadata"))
+				require.NoError(t, err)
+				require.NoError(t, common.Unmarshal(meta, &job))
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.Equal(t, data, body)
+				api.mu.Lock()
+				api.objects[job.Key] = memoryStoredObject{Body: body, ContentType: "image/png"}
+				api.mu.Unlock()
+				fmt.Fprintf(w, `{"size":%d}`, len(body))
+			}))
+			t.Cleanup(overseasSrv.Close)
+
+			ring, err := parseDeliveryKeyring(parentRaw)
+			require.NoError(t, err)
+			previous := imageDelivery
+			imageDelivery = newLegacyImageDelivery()
+			imageDelivery.keyring = ring
+			imageDelivery.deliveryBaseURL = overseasSrv.URL
+			imageDelivery.domesticTransferURL = domesticSrv.URL
+			t.Cleanup(func() { imageDelivery = previous })
+
+			signedURL, err := UploadCOSImageReference(context.Background(), data)
+			require.NoError(t, err)
+			require.NotEmpty(t, signedURL)
+			require.EqualValues(t, 1, domesticCalls.Load())
+			if domesticFails {
+				require.EqualValues(t, 1, overseasCalls.Load())
+			} else {
+				require.EqualValues(t, 0, overseasCalls.Load())
+			}
+		})
+	}
 }

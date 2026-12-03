@@ -168,8 +168,8 @@ func (s *ImageReceiptSpool) publishObject(ctx context.Context, store ObjectStore
 	uploadCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	var putErr error
 	delivery := getImageDelivery()
-	if cosStore != nil && delivery.keyring != nil && delivery.deliveryBaseURL != "" {
-		// Once selected, the Worker is the only body upload in this publication.
+	if cosStore != nil && delivery.keyring != nil && cosInlineUploadBaseURL(delivery) != "" {
+		// Once selected, the transfer endpoint is the only body upload in this publication.
 		// Retry belongs to the existing spool recovery, never a direct COS fallback.
 		putErr = uploadCOSReceipt(uploadCtx, cosStore, input)
 	} else {

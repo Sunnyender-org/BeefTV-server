@@ -1026,10 +1026,15 @@ func handleValidatorCOSInlineUpload(w http.ResponseWriter, r *http.Request, keyr
 		writeValidatorTransferJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_transfer"})
 		return
 	}
+	const inlineUploadTimeout = 300 * time.Second
+	// Extend the connection read deadline after authentication and metadata
+	// validation so large streaming bodies (up to 64-70 MiB) are not aborted by
+	// the validator server's short default ReadTimeout.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(inlineUploadTimeout))
 	started := time.Now()
 	client := &http.Client{
 		Transport:     referenceValidatorTransport,
-		Timeout:       300 * time.Second,
+		Timeout:       inlineUploadTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	putReq, err := http.NewRequestWithContext(r.Context(), http.MethodPut, job.TargetURL, &exactTransferBody{r: io.LimitReader(r.Body, job.Size+1), expected: job.Size}) // #nosec G704 -- target URL passed exact COS host and path validation above.

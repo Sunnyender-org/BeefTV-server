@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -737,4 +738,70 @@ func TestDecodeDataURLAndVideoContentSpoolBounds(t *testing.T) {
 	defer cancel()
 	_, err = storeVideoTaskContent(ctx, "transient/video/v1/"+strings.Repeat("b", 32), resp)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestReferenceValidatorInlineUploadExtendsServerReadTimeout(t *testing.T) {
+	keys, key := validatorTestKeys(t)
+	allowedHost := "owned-1234567890.cos.ap-guangzhou.myqcloud.com"
+	handler, err := NewReferenceValidatorHandler(keys, allowedHost)
+	require.NoError(t, err)
+
+	payload := []byte("streaming-receipt-body-past-default-read-timeout")
+	md := md5.Sum(payload)
+	keyPath := "receipt/image/v1/cos-object/" + strings.Repeat("b", 32)
+
+	oldTransport := referenceValidatorTransport
+	var received []byte
+	referenceValidatorTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var readErr error
+		received, readErr = io.ReadAll(req.Body)
+		require.NoError(t, readErr)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Etag": {fmt.Sprintf(`"%x"`, md)}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	t.Cleanup(func() { referenceValidatorTransport = oldTransport })
+
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.ReadHeaderTimeout = 500 * time.Millisecond
+	srv.Config.ReadTimeout = 100 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	meta, err := common.Marshal(validatorCOSInlineUploadJob{
+		ObjectKey:   keyPath,
+		TargetURL:   "https://" + allowedHost + "/" + keyPath + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=ok",
+		Size:        int64(len(payload)),
+		ContentType: imageReceiptStorageType,
+		ContentMD5:  base64.StdEncoding.EncodeToString(md[:]),
+		ExpiresAt:   time.Now().Add(time.Minute).Unix(),
+	})
+	require.NoError(t, err)
+
+	pr, pw := io.Pipe()
+	go func() {
+		half := len(payload) / 2
+		_, _ = pw.Write(payload[:half])
+		time.Sleep(250 * time.Millisecond) // Longer than srv.Config.ReadTimeout (100ms).
+		_, _ = pw.Write(payload[half:])
+		_ = pw.Close()
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/internal/cos-receipt-upload", pr)
+	require.NoError(t, err)
+	req.ContentLength = int64(len(payload))
+	req.Header.Set("Content-Type", imageReceiptStorageType)
+	req.Header.Set("X-Transfer-Key-Id", "k1")
+	req.Header.Set("X-Transfer-Metadata", base64.RawURLEncoding.EncodeToString(meta))
+	req.Header.Set("X-Validator-Signature", base64.RawURLEncoding.EncodeToString(referenceValidationMAC(key, "cos-receipt-upload-v1", meta)))
+
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", string(respBody))
+	require.Equal(t, payload, received)
 }

@@ -53,7 +53,7 @@ func UploadCOSImageReference(ctx context.Context, data []byte) (resultURL string
 		return "", fmt.Errorf("COS image reference storage is not configured")
 	}
 	delivery := getImageDelivery()
-	if delivery.keyring == nil || delivery.deliveryBaseURL == "" {
+	if delivery.keyring == nil || cosInlineUploadBaseURL(delivery) == "" {
 		return "", fmt.Errorf("COS image reference worker_unconfigured")
 	}
 	if len(data) == 0 || len(data) > 70_000_000 {
@@ -88,12 +88,15 @@ func UploadCOSImageReference(ctx context.Context, data []byte) (resultURL string
 // callers retain ownership of object identity, retention and read URL lifetime.
 func transferCOSReferenceImage(ctx context.Context, api cosVideoAPI, signer cosVideoPresigner, bucket, key, mime string, data []byte) error {
 	delivery := getImageDelivery()
-	if delivery.keyring == nil || delivery.deliveryBaseURL == "" {
+	baseURL := cosInlineUploadBaseURL(delivery)
+	if delivery.keyring == nil || baseURL == "" {
 		return fmt.Errorf("COS image reference worker_unconfigured")
 	}
-	// Inline clients already sent these bytes to the API. Send them once to CF;
-	// only the Worker crosses the slow inter-region path to COS. COS verifies MD5
-	// and refuses overwrites; our own HEAD must match before publishing a URL.
+	overseas := strings.TrimRight(strings.TrimSpace(delivery.deliveryBaseURL), "/")
+	// Inline clients already sent these bytes to the API. Send them once to the
+	// selected transfer endpoint (co-located domestic validator when available,
+	// else the overseas Worker). COS verifies MD5 and refuses overwrites; our
+	// own HEAD must match before publishing a URL.
 	digest := md5.Sum(data) // #nosec G401 -- required Content-MD5 storage checksum.
 	checksum := base64.StdEncoding.EncodeToString(digest[:])
 	target, err := presignCOSPut(ctx, signer, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), ContentLength: aws.Int64(int64(len(data))), ContentType: aws.String(mime), ContentMD5: aws.String(checksum)})
@@ -101,11 +104,15 @@ func transferCOSReferenceImage(ctx context.Context, api cosVideoAPI, signer cosV
 		return err
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		endpoint := baseURL
+		if attempt > 0 && overseas != "" && overseas != baseURL {
+			endpoint = overseas
+		}
 		metadata, err := common.Marshal(map[string]any{"object_key": key, "target_url": target, "size": len(data), "content_type": mime, "content_md5": checksum, "expires_at": time.Now().Unix() + 90})
 		if err != nil {
 			return fmt.Errorf("COS image reference metadata invalid")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(delivery.deliveryBaseURL, "/")+"/internal/cos-image-upload", bytes.NewReader(data))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/internal/cos-image-upload", bytes.NewReader(data))
 		if err != nil {
 			return fmt.Errorf("COS image reference endpoint invalid")
 		}

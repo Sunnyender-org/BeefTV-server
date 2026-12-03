@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -267,4 +268,134 @@ func TestCOSReceiptUnconfiguredWorkerPreservesSDKCompatibility(t *testing.T) {
 			require.Zero(t, calls)
 		})
 	}
+}
+
+func TestCOSInlineUploadBaseURLSelection(t *testing.T) {
+	cases := []struct {
+		name     string
+		domestic string
+		overseas string
+		want     string
+	}{
+		{
+			name:     "prefers loopback domestic validator over overseas worker",
+			domestic: "https://127.0.0.1:9443/",
+			overseas: "https://media.example.invalid/",
+			want:     "https://127.0.0.1:9443",
+		},
+		{
+			name:     "prefers ipv6 loopback domestic validator",
+			domestic: "https://[::1]:9443/",
+			overseas: "https://media.example.invalid/",
+			want:     "https://[::1]:9443",
+		},
+		{
+			name:     "prefers same-vpc private ip domestic validator",
+			domestic: "https://10.0.1.5:9443/",
+			overseas: "https://media.example.invalid/",
+			want:     "https://10.0.1.5:9443",
+		},
+		{
+			name:     "prefers local hostname domestic validator",
+			domestic: "https://validator.internal:9443/",
+			overseas: "https://media.example.invalid/",
+			want:     "https://validator.internal:9443",
+		},
+		{
+			name:     "keeps overseas worker when domestic relay is remote public host",
+			domestic: "https://198.51.100.10:9443/",
+			overseas: "https://media.example.invalid/",
+			want:     "https://media.example.invalid",
+		},
+		{
+			name:     "uses remote domestic relay when overseas worker is unset",
+			domestic: "https://198.51.100.10:9443/",
+			overseas: "",
+			want:     "https://198.51.100.10:9443",
+		},
+		{
+			name:     "uses overseas worker when domestic validator is unset",
+			domestic: "",
+			overseas: "https://media.example.invalid/",
+			want:     "https://media.example.invalid",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &ImageDelivery{domesticTransferURL: tc.domestic, deliveryBaseURL: tc.overseas}
+			require.Equal(t, tc.want, cosInlineUploadBaseURL(d))
+		})
+	}
+	require.Equal(t, "", cosInlineUploadBaseURL(nil))
+}
+
+func TestCOSReceiptUploadPrefersLocalDomesticValidatorEndToEnd(t *testing.T) {
+	store, api := receiptRecoveryFixture(t)
+	store.bucket = "owned-1234567890"
+	receiptWorkerSigner(store)
+
+	parentRaw := "k1=" + base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("K", 32)))
+	derivedKeys, err := DeriveReferenceValidatorKeys(parentRaw)
+	require.NoError(t, err)
+	allowedHost := store.bucket + ".cos.ap-guangzhou.myqcloud.com"
+	validatorHandler, err := NewReferenceValidatorHandler(derivedKeys, allowedHost)
+	require.NoError(t, err)
+
+	var overseasCalls atomic.Int32
+	overseasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		overseasCalls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(overseasSrv.Close)
+
+	var domesticCalls atomic.Int32
+	domesticSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		domesticCalls.Add(1)
+		validatorHandler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(domesticSrv.Close)
+
+	var cosPutCalls atomic.Int32
+	oldTransport := referenceValidatorTransport
+	referenceValidatorTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cosPutCalls.Add(1)
+		require.Equal(t, http.MethodPut, req.Method)
+		require.Equal(t, allowedHost, req.URL.Host)
+		require.Equal(t, "true", req.Header.Get("x-cos-forbid-overwrite"))
+		require.Equal(t, imageReceiptStorageType, req.Header.Get("Content-Type"))
+		data, readErr := io.ReadAll(req.Body)
+		require.NoError(t, readErr)
+		md := md5.Sum(data)
+		require.Equal(t, base64.StdEncoding.EncodeToString(md[:]), req.Header.Get("Content-MD5"))
+		key := strings.TrimPrefix(req.URL.Path, "/")
+		api.mu.Lock()
+		api.objects[key] = memoryStoredObject{Body: data, ContentType: req.Header.Get("Content-Type")}
+		api.mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Etag": {fmt.Sprintf(`"%x"`, md)}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	t.Cleanup(func() { referenceValidatorTransport = oldTransport })
+
+	ring, err := parseDeliveryKeyring(parentRaw)
+	require.NoError(t, err)
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	imageDelivery.deliveryBaseURL = overseasSrv.URL
+	imageDelivery.domesticTransferURL = domesticSrv.URL
+	t.Cleanup(func() { imageDelivery = previous })
+
+	spool := newReceiptSpool(t, receiptMultiJSON)
+	require.NoError(t, spool.Publish())
+	require.EqualValues(t, 1, domesticCalls.Load())
+	require.EqualValues(t, 0, overseasCalls.Load(), "co-located domestic validator must handle receipt upload instead of overseas worker")
+	require.EqualValues(t, 1, cosPutCalls.Load())
+	require.Zero(t, api.attempts)
+	require.Equal(t, receiptMultiJSON, string(api.objects[spool.manifest.Submission.StorageKey].Body))
+	spool.Close()
+	_, err = os.Stat(spool.dir)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
