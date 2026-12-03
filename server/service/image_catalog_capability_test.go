@@ -25,6 +25,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	custom := dto.ImageCapabilityConfig{References: dto.ImageReferenceConfig{PromptMaxChars: 900, MaxImages: 0, MaxImageBytes: 123}, Size: dto.ImageSizeConfig{Parameter: "size", Values: []string{"1400x1400"}, Default: "1400x1400"}, Quality: dto.ImageQualityConfig{Values: []string{}, Default: "auto"}, MaxOutputs: 2}
 	settings, _ := common.Marshal(dto.ChannelSettings{ImageCapabilities: map[string]dto.ImageCapabilityConfig{"unseen-supplier-id": custom}})
 	mjRouteSettings, _ := common.Marshal(dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{"mj-route-ratios": {{UpstreamModel: "vod/MJ/v8.2", Qualities: []string{"default"}, Sizes: []string{"1:1", "16:9"}, Operations: []string{"generate"}, MaxOutputs: 4}}}})
+	mjLegacy2KRouteSettings, _ := common.Marshal(dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{"mj-legacy-2k-route": {{UpstreamModel: "vod/MJ/v8.2", Qualities: []string{"default"}, Sizes: []string{"3360x1440"}, Operations: []string{"generate"}, MaxOutputs: 4}}}})
 	for _, row := range []struct {
 		id, typ, status               int
 		name, group, mapping, setting string
@@ -43,6 +44,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{11, constant.ChannelTypeTencent, 1, "gpt-image-2.5-flare", "member", `{"gpt-image-2.5-flare":"vod/OG/image2.5_flare"}`, `{}`, 0},
 		{12, constant.ChannelTypeTencent, 1, "gpt-image-2.6-fixed-2k", "member", `{"gpt-image-2.6-fixed-2k":"vod/OG/image2.6_high/2K"}`, `{}`, 0},
 		{13, constant.ChannelTypeVolcEngine, 1, "seedream-5-0-260128", "member", `{}`, `{}`, 0},
+		{14, constant.ChannelTypeTencent, 1, "mj-legacy-2k-route", "member", `{}`, string(mjLegacy2KRouteSettings), 0},
 	} {
 		mapping, setting := row.mapping, row.setting
 		require.NoError(t, db.Create(&model.Channel{Id: row.id, Type: row.typ, Status: row.status, Models: row.name, Group: row.group, ModelMapping: &mapping, Setting: &setting, CooldownUntil: row.cooldown}).Error)
@@ -50,7 +52,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	}
 	caps, err := ResolveImageCatalogCapabilities([]string{"member"})
 	require.NoError(t, err)
-	require.Len(t, caps, 9)
+	require.Len(t, caps, 10)
 	seedream55 := caps["dola-seedream-5-5-261028"]
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Values)
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Tiers)
@@ -137,7 +139,20 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	expectedPresets := dto.MidjourneyV82SizePresets()
 	mj := caps["midjourney-v8.2"]
 	require.NotNil(t, mj)
-	require.Len(t, expectedPresets, 16)
+	require.Len(t, expectedPresets, 30)
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "1k", Ratio: "4:5", Size: "960x1200", Width: 960, Height: 1200})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "2k", Ratio: "4:5", Size: "1968x2464", Width: 1968, Height: 2464})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "1k", Ratio: "5:4", Size: "1200x960", Width: 1200, Height: 960})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "2k", Ratio: "5:4", Size: "2464x1968", Width: 2464, Height: 1968})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "1k", Ratio: "9:21", Size: "720x1680", Width: 720, Height: 1680})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "2k", Ratio: "9:21", Size: "1440x3376", Width: 1440, Height: 3376})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "2k", Ratio: "21:9", Size: "3376x1440", Width: 3376, Height: 1440})
+	require.Contains(t, expectedPresets, dto.ImageSizePreset{Tier: "1k", Ratio: "8:1", Size: "3072x384", Width: 3072, Height: 384})
+	for _, preset := range mj.Size.Presets {
+		if preset.Tier == "2k" {
+			require.NotContains(t, []string{"4:1", "1:4", "8:1", "1:8"}, preset.Ratio)
+		}
+	}
 	require.Equal(t, 1, mj.References.MaxImages)
 	require.Equal(t, 4, mj.MaxOutputs)
 	require.Equal(t, 4, mj.FixedOutputs)
@@ -172,6 +187,21 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Contains(t, mjRoute.Size.Values, "16:9")
 	require.NotContains(t, mjRoute.Size.Values, "2048x2048")
 	require.NotContains(t, mjRoute.Size.Values, "2944x1648")
+
+	mjLegacy2K := caps["mj-legacy-2k-route"]
+	require.NotNil(t, mjLegacy2K)
+	require.Equal(t, []dto.ImageSizePreset{{Tier: "2k", Ratio: "21:9", Size: "3376x1440", Width: 3376, Height: 1440}}, mjLegacy2K.Size.Presets)
+	require.Equal(t, "3376x1440", mjLegacy2K.Size.Default)
+	require.Equal(t, []string{"3376x1440"}, mjLegacy2K.Size.Values)
+	require.NotContains(t, mjLegacy2K.Size.Values, "3360x1440")
+	var legacyRouteCfg dto.ChannelSettings
+	require.NoError(t, common.Unmarshal(mjLegacy2KRouteSettings, &legacyRouteCfg))
+	for _, candidateSize := range []string{"3360x1440", "3376x1440"} {
+		upstream, managed, routeErr := legacyRouteCfg.ResolveImageRoute("mj-legacy-2k-route", dto.ImageRouteInput{Size: candidateSize, Operation: "generate", Outputs: 4})
+		require.NoError(t, routeErr, "size=%s", candidateSize)
+		require.True(t, managed)
+		require.Equal(t, "vod/MJ/v8.2", upstream)
+	}
 
 	var routeCfg dto.ChannelSettings
 	require.NoError(t, common.Unmarshal(mjRouteSettings, &routeCfg))

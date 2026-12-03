@@ -3,6 +3,7 @@ package dto
 import (
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -58,6 +59,29 @@ func mjStripHD(prompt string) string {
 	}
 }
 
+func mjParseAspectRatio(ratio string) (uint64, uint64, bool) {
+	if !mjValidRatio.MatchString(ratio) {
+		return 0, 0, false
+	}
+	left, right, ok := strings.Cut(ratio, ":")
+	if !ok {
+		return 0, 0, false
+	}
+	w, errW := strconv.ParseUint(left, 10, 64)
+	h, errH := strconv.ParseUint(right, 10, 64)
+	if errW != nil || errH != nil || w == 0 || h == 0 {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+func mjRatioExceedsLimit(w, h, maxRatio uint64) bool {
+	if w < h {
+		w, h = h, w
+	}
+	return w/h > maxRatio || (w/h == maxRatio && w%h != 0)
+}
+
 func mjParseSize(size string) (tier string, ratio string, err error) {
 	trimmed := strings.TrimSpace(size)
 	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
@@ -75,7 +99,10 @@ func mjParseSize(size string) (tier string, ratio string, err error) {
 		}
 		return "1K", preset.Ratio, nil
 	}
-	return "", "", errors.New("Midjourney supports 1K/2K presets (1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9) or --ar in the prompt")
+	if _, _, ok := mjParseAspectRatio(trimmed); ok {
+		return "", trimmed, nil
+	}
+	return "", "", errors.New("Midjourney supports 1K/2K presets, W:H aspect ratios (e.g. 4:5, 9:21, 16:10), or --ar in the prompt")
 }
 
 func mjParseQuality(quality string) (hd bool, err error) {
@@ -114,7 +141,7 @@ func NormalizeMidjourneyV82(prompt, size, quality string) (MidjourneyV82Selectio
 	needsARCanonicalize := len(arMatches) > 1
 	for _, match := range arMatches {
 		ratio := match[1]
-		if !mjValidRatio.MatchString(ratio) {
+		if _, _, ok := mjParseAspectRatio(ratio); !ok {
 			return MidjourneyV82Selection{}, errors.New("Midjourney --ar must specify a positive width:height ratio")
 		}
 		if match[0] != "--ar "+ratio {
@@ -150,6 +177,12 @@ func NormalizeMidjourneyV82(prompt, size, quality string) (MidjourneyV82Selectio
 	effectiveRatio := promptRatio
 	if effectiveRatio == "" {
 		effectiveRatio = sizeRatio
+	}
+	if hd && effectiveRatio != "" {
+		w, h, ok := mjParseAspectRatio(effectiveRatio)
+		if !ok || mjRatioExceedsLimit(w, h, 4) {
+			return MidjourneyV82Selection{}, errors.New("Midjourney 2K (--hd) supports aspect ratios up to 4:1; use 1K for wider ratios")
+		}
 	}
 
 	// Preserve the user's exact prompt formatting (and --no flag ordering) when

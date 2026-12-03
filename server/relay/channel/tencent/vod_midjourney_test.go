@@ -159,7 +159,7 @@ func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
 
 	presets := dto.MidjourneyV82SizePresets()
-	require.Len(t, presets, 16)
+	require.Len(t, presets, 30)
 	for _, preset := range presets {
 		want := "a red cube"
 		if preset.Ratio != "1:1" {
@@ -203,6 +203,14 @@ func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
 		{"1456x816", "", "a red cube --ar 1:1", "a red cube --ar 1:1", false},
 		{"1456x816", "hd", "a red cube", "a red cube --ar 16:9 --hd", true},
 		{"2048x2048", "", "a red cube --ar 16:9 --no blurry", "a red cube --ar 16:9 --no blurry --hd", true},
+		{"4:5", "", "a red cube", "a red cube --ar 4:5", false},
+		{"5:4", "hd", "a red cube", "a red cube --ar 5:4 --hd", true},
+		{"9:21", "", "a red cube", "a red cube --ar 9:21", false},
+		{"1440x3376", "", "a red cube", "a red cube --ar 9:21 --hd", true},
+		{"3376x1440", "", "a red cube", "a red cube --ar 21:9 --hd", true},
+		{"3360x1440", "", "a red cube", "a red cube --ar 21:9 --hd", true},
+		{"16:10", "", "a red cube", "a red cube --ar 16:10", false},
+		{"16:10", "hd", "a red cube", "a red cube --ar 16:10 --hd", true},
 	} {
 		targetInfo := info1K
 		if tc.hd {
@@ -235,6 +243,51 @@ func TestMidjourneyVODAspectRatioPresetsAndPromptNormalization(t *testing.T) {
 		_, err := a.ConvertImageRequest(c, info1K, dto.ImageRequest{Prompt: tc.prompt, Size: tc.size})
 		require.Error(t, err, "expected error for size=%q prompt=%q", tc.size, tc.prompt)
 	}
+}
+
+func TestMidjourneyVODReferenceFileInfoOmitsVideoOnlyFields(t *testing.T) {
+	info := vodTestInfo("http://127.0.0.1:1")
+	info.UpstreamModelName = "vod/MJ/v8.2"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/images/edits", nil)
+
+	t.Run("URL reference", func(t *testing.T) {
+		a := &VODImageAdaptor{}
+		a.Init(info)
+		converted, err := a.ConvertImageRequest(c, info, dto.ImageRequest{
+			Prompt: "a red cube",
+			Size:   "4:5",
+			Image:  []byte(`"https://example.com/ref.png"`),
+		})
+		require.NoError(t, err)
+		body, ok := converted.(map[string]any)
+		require.True(t, ok)
+		files, ok := body["FileInfos"].([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, files, 1)
+		require.Equal(t, map[string]any{"Type": "Url", "Url": "https://example.com/ref.png"}, files[0])
+	})
+
+	t.Run("base64 reference uploaded via COS", func(t *testing.T) {
+		a := &VODImageAdaptor{}
+		a.Init(info)
+		a.uploadReference = func(_ context.Context, data []byte) (string, error) {
+			require.Equal(t, []byte("png-bytes"), data)
+			return "https://cos.example.com/uploaded.png", nil
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte("png-bytes"))
+		converted, err := a.ConvertImageRequest(c, info, dto.ImageRequest{
+			Prompt: "a red cube",
+			Image:  []byte(`"data:image/png;base64,` + encoded + `"`),
+		})
+		require.NoError(t, err)
+		body, ok := converted.(map[string]any)
+		require.True(t, ok)
+		files, ok := body["FileInfos"].([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, files, 1)
+		require.Equal(t, map[string]any{"Type": "Url", "Url": "https://cos.example.com/uploaded.png"}, files[0])
+	})
 }
 
 func TestVODSignatureUsesBodyHostActionAndExplicitCredential(t *testing.T) {

@@ -156,8 +156,8 @@ func (a *VODImageAdaptor) NormalizeRecoveryResult(c *gin.Context, response *http
 	definitive := false
 	if common.Unmarshal(body, &payload) == nil && !payload.Unknown {
 		r := payload.Result.Response
-		if payload.TaskID == "" && r.TaskID == "" && r.Error != nil {
-			definitive = vodImageSubmissionRejection(r.Error.Code) != "" || vodImageModerationFailure(r.Error.Code, r.Error.Message)
+		if payload.TaskID == "" && r.TaskID == "" && r.Task == nil && r.Error != nil {
+			definitive = vodImageSubmissionRejection(r.Error.Code) != "" || vodImageModerationFailure(r.Error.Code, r.Error.Message) || vodImageDefinitiveCreateRejection(r.Error.Code)
 		}
 		if r.Task != nil && r.Task.Status == "FINISH" && (r.Task.ErrCode != 0 || r.Task.ErrCodeExt != "") && len(r.Task.Output.Files) == 0 {
 			definitive = true

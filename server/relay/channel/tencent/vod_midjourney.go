@@ -60,7 +60,9 @@ func (a *VODImageAdaptor) convertMidjourneyImage(c *gin.Context, info *relaycomm
 	}
 	files := []map[string]any{}
 	for _, ref := range references {
-		file := map[string]any{"Category": "Image", "Usage": "Reference"}
+		// CreateAigcImageTask (AigcImageTaskInputFileInfo) accepts Type/Url only;
+		// Category and Usage belong to CreateAigcVideoTask and fail with UnknownParameter here.
+		file := map[string]any{}
 		if strings.HasPrefix(ref.ImageURL, "data:") {
 			comma := strings.Index(ref.ImageURL, ",")
 			if comma < 0 || !strings.Contains(ref.ImageURL[:comma], ";base64") {

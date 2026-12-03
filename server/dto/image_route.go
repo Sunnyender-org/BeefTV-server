@@ -64,12 +64,20 @@ func imageRouteAllowsRequest(route ImageRoute, size, rawQuality, prompt string) 
 			ratio = "1:1"
 		}
 		targetTier := strings.ToLower(selection.Tier)
+		routeHas := func(target string) bool {
+			for _, candidate := range route.Sizes {
+				if MidjourneyV82CanonicalSize(candidate) == target {
+					return true
+				}
+			}
+			return false
+		}
 		for _, preset := range MidjourneyV82SizePresets() {
 			if preset.Tier == targetTier && preset.Ratio == ratio {
-				return slices.Contains(route.Sizes, preset.Size) || (targetTier == "1k" && slices.Contains(route.Sizes, preset.Ratio))
+				return routeHas(preset.Size) || (targetTier == "1k" && routeHas(preset.Ratio))
 			}
 		}
-		return false
+		return targetTier == "1k" && routeHas(ratio)
 	}
 	return slices.Contains(route.Sizes, size)
 }

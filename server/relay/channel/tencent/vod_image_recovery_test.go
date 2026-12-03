@@ -122,3 +122,54 @@ func TestVODRecoveryCOSKeepsOriginalURLForBase64Client(t *testing.T) {
 	require.NotContains(t, string(body), "b64_json", "internal recovery must pass the original URL to CF, without an API media download")
 	require.Equal(t, "b64_json", task.PrivateData.ImageRecovery.ResultFormat, "client response contract remains unchanged")
 }
+
+func TestVODRecoveryCreateRejectionDefinitiveness(t *testing.T) {
+	a := &VODImageAdaptor{}
+	for _, code := range []string{
+		"InvalidParameter", "InvalidParameterValue", "InvalidRequest", "MissingParameter", "UnknownParameter",
+		"InvalidParameterValue.FileId", "InvalidParameterValue.SubAppId", "InvalidParameterValue.SessionContextTooLong", "InvalidParameterValue.SessionIdTooLong",
+		"RequestSizeLimitExceeded",
+		"ActionOffline", "InvalidAction", "NoSuchProduct", "NoSuchVersion", "UnsupportedOperation", "UnsupportedProtocol", "UnsupportedRegion",
+		"IpInBlacklist", "IpNotInWhitelist", "DryRunOperation",
+	} {
+		t.Run("definitive/"+code, func(t *testing.T) {
+			var env vodImageEnvelope
+			require.NoError(t, common.UnmarshalJsonStr(`{"Response":{"RequestId":"req-1","Error":{"Code":"`+code+`","Message":"fixture"}}}`, &env))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("durable_sync_image", true)
+			c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+			normalized, definitive, apiErr := a.NormalizeRecoveryResult(c, vodImageResult(env, "", false), nil)
+			require.Nil(t, normalized)
+			require.NotNil(t, apiErr)
+			require.True(t, definitive)
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		payload string
+		taskID  string
+		unknown bool
+	}{
+		{name: "with_task_id", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"UnknownParameter","Message":"fixture"}}}`, taskID: "accepted-task"},
+		{name: "unknown_flag", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"UnknownParameter","Message":"fixture"}}}`, unknown: true},
+		{name: "with_aigc_task_object", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"UnknownParameter","Message":"fixture"},"AigcImageTask":{"Status":"PROCESSING"}}}`},
+		{name: "InternalError", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"InternalError","Message":"fixture"}}}`},
+		{name: "FailedOperation", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"FailedOperation","Message":"fixture"}}}`},
+		{name: "SessionId_dedup", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"InvalidParameterValue.SessionId","Message":"fixture"}}}`},
+		{name: "ResourceInUse", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"ResourceInUse","Message":"fixture"}}}`},
+		{name: "ResponseSizeLimitExceeded", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"ResponseSizeLimitExceeded","Message":"fixture"}}}`},
+		{name: "FutureUnknownError", payload: `{"Response":{"RequestId":"req-1","Error":{"Code":"FutureUnknownError","Message":"fixture"}}}`},
+	} {
+		t.Run("non_definitive/"+tc.name, func(t *testing.T) {
+			var env vodImageEnvelope
+			require.NoError(t, common.UnmarshalJsonStr(tc.payload, &env))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("durable_sync_image", true)
+			c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+			normalized, definitive, apiErr := a.NormalizeRecoveryResult(c, vodImageResult(env, tc.taskID, tc.unknown), nil)
+			require.Nil(t, normalized)
+			require.NotNil(t, apiErr)
+			require.False(t, definitive)
+		})
+	}
+}

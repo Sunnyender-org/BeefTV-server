@@ -70,6 +70,11 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 				c.References.MaskSupported = route.Mask
 				c.MaxOutputs = route.MaxOutputs
 				c.Size.Values = append([]string(nil), route.Sizes...)
+				if isMJRoute {
+					for i, value := range c.Size.Values {
+						c.Size.Values[i] = dto.MidjourneyV82CanonicalSize(value)
+					}
+				}
 				c.Size.Presets = filterImageCatalogPresets(c.Size.Presets, c.Size.Parameter, c.Size.Values, isMJRoute)
 				if c.Size.Parameter == "size" && len(c.Size.Presets) > 0 {
 					c.Size.Values = expandImageCatalogPresetValues(c.Size.Values, c.Size.Presets, isMJRoute)

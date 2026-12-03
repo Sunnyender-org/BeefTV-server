@@ -38,6 +38,23 @@ func vodImageSubmissionRejection(code string) string {
 	}
 }
 
+// Authoritative pre-execution rejections from CreateAigcImageTask where no
+// upstream task was created. Kept separate from vodImageSubmissionRejection so
+// parameter/schema errors fail fast and refund durable tasks without triggering
+// cross-channel failover.
+func vodImageDefinitiveCreateRejection(code string) bool {
+	switch code {
+	case "InvalidParameter", "InvalidParameterValue", "InvalidRequest", "MissingParameter", "UnknownParameter",
+		"InvalidParameterValue.FileId", "InvalidParameterValue.SubAppId", "InvalidParameterValue.SessionContextTooLong", "InvalidParameterValue.SessionIdTooLong",
+		"RequestSizeLimitExceeded",
+		"ActionOffline", "InvalidAction", "NoSuchProduct", "NoSuchVersion", "UnsupportedOperation", "UnsupportedProtocol", "UnsupportedRegion",
+		"IpInBlacklist", "IpNotInWhitelist", "DryRunOperation":
+		return true
+	default:
+		return false
+	}
+}
+
 func vodImageCapacityFailure(code, message string) bool {
 	switch code {
 	case "RequestLimitExceeded", "ResourceInsufficient", "FailedOperation":
