@@ -45,6 +45,8 @@ describe('business-upstream-margin view model', () => {
     expect(formatCNY(-42.1, { signed: true })).toBe('-¥42.10');
     expect(formatUSD(4880.34)).toBe('$4,880.34');
     expect(formatUSD(-12.5)).toBe('-$12.50');
+    expect(formatUSD(12.5, { signed: true })).toBe('+$12.50');
+    expect(formatUSD(-12.5, { signed: true })).toBe('-$12.50');
     expect(providerDisplayLabel('all')).toBe('全部两云');
     expect(providerDisplayLabel('tencent')).toBe('腾讯云');
     expect(providerDisplayLabel('byteplus')).toBe('BytePlus');

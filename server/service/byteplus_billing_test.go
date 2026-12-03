@@ -286,7 +286,7 @@ func TestFetchBytePlusMonthBillAggregationPaginationAndErrors(t *testing.T) {
 					map[string]string{
 						"Product": "ModelArk_ai_gateway", "ProductZh": "ModelArk 网关",
 						"Currency": "USD", "ConfigName": "Gateway-Default",
-						"Element": "请求次数",
+						"Element":            "请求次数",
 						"OriginalBillAmount": "10.00", "DiscountBillAmount": "10.00",
 						"CouponAmount": "0.00", "PayableAmount": "10.00", "PosttaxAmount": "10.00",
 					},
@@ -418,12 +418,19 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 				ListCostCNY: 350, RealCostCNY: 350, CashPayCNY: 315, VoucherPayCNY: 35,
 				WeightedDiscount: &d10,
 			},
+			"glm-5.3-flash": {
+				ModelKey: "glm-5.3-flash", ProductLine: "bp_llm", ProductLineName: "ModelArk LLM", UpstreamCode: "GLM-5.3-Flash",
+				ListCostUSD: 10, RealCostUSD: 10, CashPayUSD: 10, VoucherPayUSD: 0,
+				ListCostCNY: 70, RealCostCNY: 70, CashPayCNY: 70, VoucherPayCNY: 0,
+				WeightedDiscount: &d10,
+			},
 		},
 	}
 
 	bpUsages := []model.UpstreamChannelModelUsage{
 		{ChannelID: 452, ModelName: "seedance-2.0-fast", Currency: "CNY", Calls: 10, GrossQuota: 1000 * 500000, NetQuota: 1000 * 500000, CustomerNet: 1000 * 500000},
 		{ChannelID: 485, ModelName: "dola-seedream-5-5-261028", Currency: "CNY", Calls: 5, GrossQuota: 300 * 500000, NetQuota: 300 * 500000, CustomerNet: 300 * 500000},
+		{ChannelID: 529, ModelName: "glm-5.3-flash", Currency: "CNY", Calls: 2, GrossQuota: 50 * 500000, NetQuota: 50 * 500000, CustomerNet: 50 * 500000},
 	}
 
 	tcBill := TencentMonthBill{
@@ -461,10 +468,19 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 	require.Equal(t, "byteplus", bpReport.Provider)
 	require.Equal(t, "USD", bpReport.BillCurrency)
 	require.Equal(t, "历史月账单", bpReport.BillStatus.ReadyLabel)
-	require.InDelta(t, 1300.0, bpReport.APISummary.NetCNY, 0.01)
-	require.InDelta(t, 1050.0, bpReport.APISummary.RealCostCNY, 0.01)
-	require.InDelta(t, 150.0, bpReport.APISummary.RealCostUSD, 0.01)
-	require.InDelta(t, 250.0, bpReport.APISummary.GrossProfitCNY, 0.01)
+	// BytePlus settles contracted models at ListCost * ContractDiscount (manual reconciliation):
+	// - seedance-2.0-fast: list $200 * 0.5 = $100 (¥700), billed $100 -> adj ¥0
+	// - seedream-5.5: list $50 * 0.8 = $40 (¥280), billed $50 (¥350) -> adj ¥70 ($10), GP = 300 - 280 = +¥20 (low_margin, NOT discount_mismatch!)
+	// - glm-5.3-flash: no Feishu contract -> stays on raw API bill ¥70 ($10), GP = 50 - 70 = -¥20 (negative)
+	require.InDelta(t, 1350.0, bpReport.APISummary.NetCNY, 0.01)
+	require.InDelta(t, 1050.0, bpReport.APISummary.RealCostCNY, 0.01)       // 700 + 280 + 70
+	require.InDelta(t, 150.0, bpReport.APISummary.RealCostUSD, 0.01)        // 100 + 40 + 10
+	require.InDelta(t, 1120.0, bpReport.APISummary.BilledRealCostCNY, 0.01) // 700 + 350 + 70
+	require.InDelta(t, 160.0, bpReport.APISummary.BilledRealCostUSD, 0.01)  // 100 + 50 + 10
+	require.InDelta(t, 70.0, bpReport.APISummary.ContractAdjustmentCNY, 0.01)
+	require.InDelta(t, 10.0, bpReport.APISummary.ContractAdjustmentUSD, 0.01)
+	require.Equal(t, 2, bpReport.APISummary.ContractSettledCount)
+	require.InDelta(t, 300.0, bpReport.APISummary.GrossProfitCNY, 0.01)
 	// Both ModelArk_subscription and ModelArk_ai_gateway must be isolated into Infrastructure.
 	require.Len(t, bpReport.Infrastructure.Items, 2)
 	require.InDelta(t, 770.0, bpReport.Infrastructure.TotalRealCostCNY, 0.01)
@@ -474,14 +490,29 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 		bpByKey[m.Key] = m
 	}
 	require.Equal(t, "normal", bpByKey["seedance-2.0-fast"].Status)
+	require.Equal(t, "contract", bpByKey["seedance-2.0-fast"].SettlementMode)
 	require.Equal(t, "30 RPM", bpByKey["seedance-2.0-fast"].ConcurrencyLimit)
-	require.Equal(t, "discount_mismatch", bpByKey["seedream-5.5"].Status)
-	require.Equal(t, 1, bpReport.APISummary.DiscountMismatchCount)
+
+	// seedream-5.5 settles at 0.8x contract (¥280 vs net ¥300 => +6.7% low_margin), NO discount_mismatch alarm.
+	require.Equal(t, "contract", bpByKey["seedream-5.5"].SettlementMode)
+	require.InDelta(t, 280.0, bpByKey["seedream-5.5"].RealCostCNY, 0.01)
+	require.InDelta(t, 350.0, bpByKey["seedream-5.5"].BilledRealCostCNY, 0.01)
+	require.InDelta(t, 70.0, bpByKey["seedream-5.5"].ContractAdjustmentCNY, 0.01)
+	require.Equal(t, "low_margin", bpByKey["seedream-5.5"].Status)
+
+	// glm-5.3-flash has no contract row -> falls back to raw API bill and stays flagged negative.
+	require.Equal(t, "", bpByKey["glm-5.3-flash"].SettlementMode)
+	require.Equal(t, "negative", bpByKey["glm-5.3-flash"].Status)
+	require.Equal(t, 0, bpReport.APISummary.DiscountMismatchCount)
 	require.Equal(t, 1, bpReport.APISummary.NegativeMarginCount)
 	require.Equal(t, 1, bpReport.APISummary.AnomalyCount)
 
 	// 1. Merged "all" when both clouds are healthy.
 	tcReport := ReconcileTencentUpstreamMargin("2026-11", "Asia/Shanghai", tcUsages, tcBill, nil, contracts)
+	// Tencent never switches to contract-price override; ContractSettledCount must remain 0.
+	require.Equal(t, 0, tcReport.APISummary.ContractSettledCount)
+	require.Equal(t, 0.0, tcReport.APISummary.ContractAdjustmentCNY)
+
 	merged := MergeUpstreamMarginReports("2026-11", "Asia/Shanghai", []UpstreamMarginReport{tcReport, bpReport}, contracts)
 	require.Equal(t, "all", merged.Provider)
 	require.Equal(t, "MIXED", merged.BillCurrency)
@@ -491,12 +522,16 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 	require.False(t, merged.BillStatus.DetailPartial)
 	require.Equal(t, 0.0, merged.APISummary.BilledNetCNY)
 	require.Len(t, merged.ProviderStatuses, 2)
-	require.InDelta(t, 1800.0, merged.APISummary.NetCNY, 0.01)
+	require.InDelta(t, 1850.0, merged.APISummary.NetCNY, 0.01)
 	require.InDelta(t, 1250.0, merged.APISummary.RealCostCNY, 0.01)
+	require.InDelta(t, 1320.0, merged.APISummary.BilledRealCostCNY, 0.01)
+	require.InDelta(t, 70.0, merged.APISummary.ContractAdjustmentCNY, 0.01)
+	require.InDelta(t, 10.0, merged.APISummary.ContractAdjustmentUSD, 0.01)
+	require.Equal(t, 2, merged.APISummary.ContractSettledCount)
 	require.InDelta(t, 150.0, merged.APISummary.RealCostUSD, 0.01)
-	require.InDelta(t, 550.0, merged.APISummary.GrossProfitCNY, 0.01)
+	require.InDelta(t, 600.0, merged.APISummary.GrossProfitCNY, 0.01)
 	require.NotNil(t, merged.APISummary.GrossMarginRate)
-	require.InDelta(t, 550.0/1800.0, *merged.APISummary.GrossMarginRate, 0.001)
+	require.InDelta(t, 600.0/1850.0, *merged.APISummary.GrossMarginRate, 0.001)
 	require.Len(t, merged.Infrastructure.Items, 3)
 
 	keys := map[string]bool{}
@@ -506,6 +541,7 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 	require.True(t, keys["tencent:seedance-2.5"])
 	require.True(t, keys["byteplus:seedance-2.0-fast"])
 	require.True(t, keys["byteplus:seedream-5.5"])
+	require.True(t, keys["byteplus:glm-5.3-flash"])
 
 	// 2. Partial outage: Tencent succeeds, BytePlus billing fails.
 	//    Merged GrossProfitCNY & GrossMarginRate MUST use ONLY Tencent's NetCNY (500 - 200 = 300),
@@ -516,9 +552,11 @@ func TestReconcileBytePlusAndMergeAllUpstreamMargin(t *testing.T) {
 	require.False(t, partial.BillStatus.Ready)
 	require.True(t, partial.BillStatus.DetailPartial)
 	require.Contains(t, partial.BillStatus.Error, "下方毛利汇总仅计入已出账云商")
-	require.InDelta(t, 1800.0, partial.APISummary.NetCNY, 0.01)
+	require.InDelta(t, 1850.0, partial.APISummary.NetCNY, 0.01)
 	require.InDelta(t, 500.0, partial.APISummary.BilledNetCNY, 0.01)
 	require.InDelta(t, 200.0, partial.APISummary.RealCostCNY, 0.01)
+	require.Equal(t, 0, partial.APISummary.ContractSettledCount)
+	require.Equal(t, 0.0, partial.APISummary.ContractAdjustmentCNY)
 	require.InDelta(t, 300.0, partial.APISummary.GrossProfitCNY, 0.01)
 	require.NotNil(t, partial.APISummary.GrossMarginRate)
 	require.InDelta(t, 300.0/500.0, *partial.APISummary.GrossMarginRate, 0.001)

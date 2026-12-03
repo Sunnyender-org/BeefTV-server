@@ -51,10 +51,15 @@ type UpstreamMarginAPISummary struct {
 	InternalNetCNY        float64  `json:"internal_net_cny"`
 	ListCostCNY           float64  `json:"list_cost_cny"`
 	RealCostCNY           float64  `json:"real_cost_cny"`
+	BilledRealCostCNY     float64  `json:"billed_real_cost_cny,omitempty"`
+	ContractAdjustmentCNY float64  `json:"contract_adjustment_cny,omitempty"`
 	CashPayCNY            float64  `json:"cash_pay_cny"`
 	VoucherPayCNY         float64  `json:"voucher_pay_cny"`
 	ListCostUSD           float64  `json:"list_cost_usd,omitempty"`
 	RealCostUSD           float64  `json:"real_cost_usd,omitempty"`
+	BilledRealCostUSD     float64  `json:"billed_real_cost_usd,omitempty"`
+	ContractAdjustmentUSD float64  `json:"contract_adjustment_usd,omitempty"`
+	ContractSettledCount  int      `json:"contract_settled_count,omitempty"`
 	CashPayUSD            float64  `json:"cash_pay_usd,omitempty"`
 	VoucherPayUSD         float64  `json:"voucher_pay_usd,omitempty"`
 	GrossProfitCNY        float64  `json:"gross_profit_cny"`
@@ -84,35 +89,40 @@ type UpstreamMarginProductLine struct {
 
 // UpstreamMarginModelRow is one model-level reconciliation row.
 type UpstreamMarginModelRow struct {
-	Provider         string               `json:"provider,omitempty"`
-	ProviderName     string               `json:"provider_name,omitempty"`
-	Key              string               `json:"key"`
-	Label            string               `json:"label"`
-	RawModels        []string             `json:"raw_models,omitempty"`
-	ProductLine      string               `json:"product_line"`
-	ProductLineName  string               `json:"product_line_name"`
-	UpstreamCode     string               `json:"upstream_code,omitempty"`
-	Calls            int64                `json:"calls"`
-	GrossCNY         float64              `json:"gross_cny"`
-	RefundCNY        float64              `json:"refund_cny"`
-	NetCNY           float64              `json:"net_cny"`
-	CustomerNetCNY   float64              `json:"customer_net_cny"`
-	InternalNetCNY   float64              `json:"internal_net_cny"`
-	ListCostCNY      float64              `json:"list_cost_cny"`
-	RealCostCNY      float64              `json:"real_cost_cny"`
-	CashPayCNY       float64              `json:"cash_pay_cny"`
-	VoucherPayCNY    float64              `json:"voucher_pay_cny"`
-	ListCostUSD      float64              `json:"list_cost_usd,omitempty"`
-	RealCostUSD      float64              `json:"real_cost_usd,omitempty"`
-	GrossProfitCNY   float64              `json:"gross_profit_cny"`
-	GrossMarginRate  *float64             `json:"gross_margin_rate"`
-	BilledDiscount   *float64             `json:"billed_discount"`
-	ContractDiscount *float64             `json:"contract_discount"`
-	ContractNote     string               `json:"contract_note,omitempty"`
-	ConcurrencyLimit string               `json:"concurrency_limit,omitempty"`
-	Status           string               `json:"status"` // normal | low_margin | negative | discount_mismatch | pending
-	AnomalyReasons   []string             `json:"anomaly_reasons,omitempty"`
-	SubItems         []TencentBillSubItem `json:"sub_items,omitempty"`
+	Provider              string               `json:"provider,omitempty"`
+	ProviderName          string               `json:"provider_name,omitempty"`
+	Key                   string               `json:"key"`
+	Label                 string               `json:"label"`
+	RawModels             []string             `json:"raw_models,omitempty"`
+	ProductLine           string               `json:"product_line"`
+	ProductLineName       string               `json:"product_line_name"`
+	UpstreamCode          string               `json:"upstream_code,omitempty"`
+	Calls                 int64                `json:"calls"`
+	GrossCNY              float64              `json:"gross_cny"`
+	RefundCNY             float64              `json:"refund_cny"`
+	NetCNY                float64              `json:"net_cny"`
+	CustomerNetCNY        float64              `json:"customer_net_cny"`
+	InternalNetCNY        float64              `json:"internal_net_cny"`
+	ListCostCNY           float64              `json:"list_cost_cny"`
+	RealCostCNY           float64              `json:"real_cost_cny"`
+	BilledRealCostCNY     float64              `json:"billed_real_cost_cny,omitempty"`
+	ContractAdjustmentCNY float64              `json:"contract_adjustment_cny,omitempty"`
+	CashPayCNY            float64              `json:"cash_pay_cny"`
+	VoucherPayCNY         float64              `json:"voucher_pay_cny"`
+	ListCostUSD           float64              `json:"list_cost_usd,omitempty"`
+	RealCostUSD           float64              `json:"real_cost_usd,omitempty"`
+	BilledRealCostUSD     float64              `json:"billed_real_cost_usd,omitempty"`
+	ContractAdjustmentUSD float64              `json:"contract_adjustment_usd,omitempty"`
+	SettlementMode        string               `json:"settlement_mode,omitempty"` // "" (api bill) | "contract" (contract discount settlement)
+	GrossProfitCNY        float64              `json:"gross_profit_cny"`
+	GrossMarginRate       *float64             `json:"gross_margin_rate"`
+	BilledDiscount        *float64             `json:"billed_discount"`
+	ContractDiscount      *float64             `json:"contract_discount"`
+	ContractNote          string               `json:"contract_note,omitempty"`
+	ConcurrencyLimit      string               `json:"concurrency_limit,omitempty"`
+	Status                string               `json:"status"` // normal | low_margin | negative | discount_mismatch | pending
+	AnomalyReasons        []string             `json:"anomaly_reasons,omitempty"`
+	SubItems              []TencentBillSubItem `json:"sub_items,omitempty"`
 }
 
 // UpstreamMarginInfraSummary isolates fixed/infrastructure cloud spend (CVM/COS/subscriptions)
@@ -289,16 +299,16 @@ func BuildUpstreamMarginReportForProvider(
 
 	case "all":
 		var (
-			wg           sync.WaitGroup
-			tcUsages     []model.UpstreamChannelModelUsage
-			tcUsageErr   error
-			bpUsages     []model.UpstreamChannelModelUsage
-			bpUsageErr   error
-			tcBill       TencentMonthBill
-			tcBillErr    error
-			bpBill       TencentMonthBill
-			bpBillErr    error
-			contracts    model.BusinessUpstreamContractsSnapshot
+			wg         sync.WaitGroup
+			tcUsages   []model.UpstreamChannelModelUsage
+			tcUsageErr error
+			bpUsages   []model.UpstreamChannelModelUsage
+			bpUsageErr error
+			tcBill     TencentMonthBill
+			tcBillErr  error
+			bpBill     TencentMonthBill
+			bpBillErr  error
+			contracts  model.BusinessUpstreamContractsSnapshot
 		)
 		wg.Add(5)
 		go func() {
@@ -338,20 +348,21 @@ func BuildUpstreamMarginReportForProvider(
 }
 
 type providerReconcileSpec struct {
-	provider           string
-	providerName       string
-	billCurrency       string
-	unconfiguredErr    error
-	unconfiguredLabel  string
-	unconfiguredDetail string
-	fetchErrPrefix     string
-	readyLabel         string
-	inProgressLabel    string
-	notes              []string
-	contractMatcher    func(provider string) bool
-	canonicalizer      func(name string) (key, label, lineCode, lineName string)
-	isAPIProduct       func(businessCode string) bool
-	lineOrder          map[string]int
+	provider                 string
+	providerName             string
+	billCurrency             string
+	settleAtContractDiscount bool
+	unconfiguredErr          error
+	unconfiguredLabel        string
+	unconfiguredDetail       string
+	fetchErrPrefix           string
+	readyLabel               string
+	inProgressLabel          string
+	notes                    []string
+	contractMatcher          func(provider string) bool
+	canonicalizer            func(name string) (key, label, lineCode, lineName string)
+	isAPIProduct             func(businessCode string) bool
+	lineOrder                map[string]int
 }
 
 // ReconcileTencentUpstreamMargin is a pure reconciliation function so unit tests
@@ -404,18 +415,19 @@ func ReconcileBytePlusUpstreamMargin(
 		fx = model.BusinessUSDExchangeRate()
 	}
 	spec := providerReconcileSpec{
-		provider:           "byteplus",
-		providerName:       "BytePlus",
-		billCurrency:       "USD",
-		unconfiguredErr:    ErrBytePlusBillingUnconfigured,
-		unconfiguredLabel:  "未配置 BytePlus 账单密钥",
-		unconfiguredDetail: "服务器未配置 BYTEPLUS_BILLING_ACCESS_KEY_FILE / BYTEPLUS_BILLING_SECRET_KEY_FILE，当前仅展示平台净消耗。",
-		fetchErrPrefix:     "拉取 BytePlus 账单失败：",
-		readyLabel:         "历史月账单",
-		inProgressLabel:    "出账中（实时累计）",
+		provider:                 "byteplus",
+		providerName:             "BytePlus",
+		billCurrency:             "USD",
+		settleAtContractDiscount: true,
+		unconfiguredErr:          ErrBytePlusBillingUnconfigured,
+		unconfiguredLabel:        "未配置 BytePlus 账单密钥",
+		unconfiguredDetail:       "服务器未配置 BYTEPLUS_BILLING_ACCESS_KEY_FILE / BYTEPLUS_BILLING_SECRET_KEY_FILE，当前仅展示平台净消耗。",
+		fetchErrPrefix:           "拉取 BytePlus 账单失败：",
+		readyLabel:               "历史月账单",
+		inProgressLabel:          "出账中（实时累计）",
 		notes: []string{
 			"消耗口径已扣减任务退费（LogTypeRefund），与模型实扣金额一致。",
-			fmt.Sprintf("BytePlus 账单原始币种为 USD，按系统业务汇率 1 USD = ¥%.4f 折算人民币核算毛利；不含券折后成本为 DiscountBillAmount，代金券抵扣与税后应付单独列示。", fx),
+			fmt.Sprintf("BytePlus 账单原始币种为 USD（系统业务汇率 1 USD = ¥%.4f）；已录入飞书合同折扣的模型按「刊例原价 × 合同折扣」核算结算成本与毛利（待人工复核调账），API 原始折后金额与调账差额同步展示。", fx),
 			"BytePlus 包月套餐订阅（如 ModelArk-subscription 高级创作包）与网关费用已从按量 API 模型毛利中拆出单独展示。",
 		},
 		contractMatcher: func(p string) bool { return strings.Contains(strings.ToLower(p), "byteplus") },
@@ -635,6 +647,7 @@ func reconcileProviderUpstreamMargin(
 
 	// 3. Finalize each model row, audit against contract discount, and roll up totals.
 	productRollups := map[string]*UpstreamMarginProductLine{}
+	var totalBilledRealCNY, totalBilledRealUSD float64
 	for key, row := range modelMap {
 		if set, ok := rawModelSets[key]; ok {
 			for raw := range set {
@@ -673,6 +686,33 @@ func reconcileProviderUpstreamMargin(
 		row.ListCostUSD = roundMoney4(row.ListCostUSD)
 		row.RealCostUSD = roundMoney4(row.RealCostUSD)
 
+		// For contract-settled providers (e.g. BytePlus manual contract review),
+		// calculate effective cost from ListCost * ContractDiscount while keeping
+		// the raw API discounted bill and adjustment delta visible for audit.
+		rawBilledCNY := row.RealCostCNY
+		rawBilledUSD := row.RealCostUSD
+		if billErr == nil && spec.settleAtContractDiscount && row.ContractDiscount != nil &&
+			*row.ContractDiscount > 0 && !math.IsNaN(*row.ContractDiscount) && !math.IsInf(*row.ContractDiscount, 0) &&
+			row.ListCostCNY > 0.0001 {
+			settledUSD := roundMoney4(row.ListCostUSD * (*row.ContractDiscount))
+			var settledCNY float64
+			if row.ListCostUSD > 0.0001 && math.Abs(row.ListCostCNY-roundMoney2(row.ListCostUSD*usdCNYRate)) < 0.05 {
+				settledCNY = roundMoney2(settledUSD * usdCNYRate)
+			} else {
+				settledCNY = roundMoney2(row.ListCostCNY * (*row.ContractDiscount))
+			}
+			row.BilledRealCostCNY = rawBilledCNY
+			row.BilledRealCostUSD = rawBilledUSD
+			row.RealCostCNY = settledCNY
+			row.RealCostUSD = settledUSD
+			row.ContractAdjustmentCNY = roundMoney2(rawBilledCNY - settledCNY)
+			row.ContractAdjustmentUSD = roundMoney4(rawBilledUSD - settledUSD)
+			row.SettlementMode = "contract"
+			report.APISummary.ContractSettledCount++
+		}
+		totalBilledRealCNY += rawBilledCNY
+		totalBilledRealUSD += rawBilledUSD
+
 		if billErr == nil {
 			row.GrossProfitCNY = roundMoney2(row.NetCNY - row.RealCostCNY)
 			if row.NetCNY > 0.0001 {
@@ -682,9 +722,10 @@ func reconcileProviderUpstreamMargin(
 		}
 
 		// Evaluate anomalies & status (component-level + bucket-level discount audit).
+		// Skip discount_mismatch alarms for rows settled directly at contract discount.
 		discountMismatch := false
 		unverifiableDiscount := false
-		if billErr == nil && row.ContractDiscount != nil && row.RealCostCNY > 0.0001 {
+		if billErr == nil && row.SettlementMode != "contract" && row.ContractDiscount != nil && row.RealCostCNY > 0.0001 {
 			threshold := *row.ContractDiscount + upstreamDiscountTolerance
 			worstSubDisc := 0.0
 			anySubVerifiable := false
@@ -810,6 +851,12 @@ func reconcileProviderUpstreamMargin(
 	report.APISummary.RealCostUSD = roundMoney4(report.APISummary.RealCostUSD)
 	report.APISummary.CashPayUSD = roundMoney4(report.APISummary.CashPayUSD)
 	report.APISummary.VoucherPayUSD = roundMoney4(report.APISummary.VoucherPayUSD)
+	if billErr == nil && report.APISummary.ContractSettledCount > 0 {
+		report.APISummary.BilledRealCostCNY = roundMoney2(totalBilledRealCNY)
+		report.APISummary.BilledRealCostUSD = roundMoney4(totalBilledRealUSD)
+		report.APISummary.ContractAdjustmentCNY = roundMoney2(report.APISummary.BilledRealCostCNY - report.APISummary.RealCostCNY)
+		report.APISummary.ContractAdjustmentUSD = roundMoney4(report.APISummary.BilledRealCostUSD - report.APISummary.RealCostUSD)
+	}
 	if billErr == nil {
 		report.APISummary.GrossProfitCNY = roundMoney2(report.APISummary.NetCNY - report.APISummary.RealCostCNY)
 		if report.APISummary.NetCNY > 0.0001 {
@@ -888,7 +935,7 @@ func MergeUpstreamMarginReports(
 		},
 		Contracts: contracts,
 		Notes: []string{
-			"已汇总腾讯云（CNY）与 BytePlus（USD 按系统业务汇率折算 CNY）两大上游的按量 API 净消耗与实账成本。",
+			"已汇总腾讯云（CNY 实账）与 BytePlus（USD 按系统业务汇率折算 CNY；已录入飞书合同折扣的模型按合同价核算、待人工复核调账）两大上游的按量 API 净消耗与结算成本。",
 			"固定基础设施（腾讯云 CVM/COS 等）与 BytePlus 包月套餐订阅（ModelArk-subscription）均已从按量模型毛利中拆出单独核算。",
 		},
 	}
@@ -901,6 +948,8 @@ func MergeUpstreamMarginReports(
 		allAvailableReady = true
 		failedErrors      []string
 		availableNetCNY   float64
+		mergedBilledCNY   float64
+		mergedBilledUSD   float64
 		selfHostedSet     = map[string]struct{}{}
 	)
 
@@ -938,6 +987,14 @@ func MergeUpstreamMarginReports(
 			availableNetCNY += r.APISummary.NetCNY
 			merged.APISummary.ListCostCNY += r.APISummary.ListCostCNY
 			merged.APISummary.RealCostCNY += r.APISummary.RealCostCNY
+			if r.APISummary.ContractSettledCount > 0 {
+				mergedBilledCNY += r.APISummary.BilledRealCostCNY
+				mergedBilledUSD += r.APISummary.BilledRealCostUSD
+				merged.APISummary.ContractSettledCount += r.APISummary.ContractSettledCount
+			} else {
+				mergedBilledCNY += r.APISummary.RealCostCNY
+				mergedBilledUSD += r.APISummary.RealCostUSD
+			}
 			merged.APISummary.CashPayCNY += r.APISummary.CashPayCNY
 			merged.APISummary.VoucherPayCNY += r.APISummary.VoucherPayCNY
 			merged.APISummary.ListCostUSD += r.APISummary.ListCostUSD
@@ -1030,6 +1087,12 @@ func MergeUpstreamMarginReports(
 	merged.APISummary.RealCostUSD = roundMoney4(merged.APISummary.RealCostUSD)
 	merged.APISummary.CashPayUSD = roundMoney4(merged.APISummary.CashPayUSD)
 	merged.APISummary.VoucherPayUSD = roundMoney4(merged.APISummary.VoucherPayUSD)
+	if anyAvailable && merged.APISummary.ContractSettledCount > 0 {
+		merged.APISummary.BilledRealCostCNY = roundMoney2(mergedBilledCNY)
+		merged.APISummary.BilledRealCostUSD = roundMoney4(mergedBilledUSD)
+		merged.APISummary.ContractAdjustmentCNY = roundMoney2(merged.APISummary.BilledRealCostCNY - merged.APISummary.RealCostCNY)
+		merged.APISummary.ContractAdjustmentUSD = roundMoney4(merged.APISummary.BilledRealCostUSD - merged.APISummary.RealCostUSD)
+	}
 	if anyAvailable {
 		billedNet := roundMoney2(availableNetCNY)
 		if anyFailed {

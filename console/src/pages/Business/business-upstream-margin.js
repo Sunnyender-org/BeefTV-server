@@ -90,10 +90,10 @@ export function formatCNY(value, { signed = false } = {}) {
   })}`;
 }
 
-export function formatUSD(value) {
+export function formatUSD(value, { signed = false } = {}) {
   const n = Number(value || 0);
   if (!Number.isFinite(n)) return '$0.00';
-  const sign = n < 0 ? '-' : '';
+  const sign = n < 0 ? '-' : signed && n > 0 ? '+' : '';
   return `${sign}$${Math.abs(n).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,

@@ -270,17 +270,29 @@ export default function BusinessUpstreamMargin({
     Number(apiSummary.net_cny || 0) <= 0 &&
     Number(apiSummary.real_cost_cny || 0) > 0;
 
+  const hasContractSettlement = Number(apiSummary.contract_settled_count || 0) > 0;
+  const hasContractAdj =
+    hasContractSettlement &&
+    Math.abs(Number(apiSummary.contract_adjustment_cny || 0)) >= 0.01;
+
   const costCardTitle =
     provider === 'tencent'
       ? t('腾讯云折后成本（不含券）')
       : provider === 'byteplus'
-        ? t('BytePlus 折后成本（不含券）')
-        : t('上游折后总成本（不含券）');
+        ? hasContractSettlement
+          ? t('BytePlus 合同结算成本（不含券）')
+          : t('BytePlus 折后成本（不含券）')
+        : hasContractSettlement
+          ? t('上游结算总成本（不含券）')
+          : t('上游折后总成本（不含券）');
 
   const costCardSub = billStatus.available
     ? [
         Number(apiSummary.real_cost_usd || 0) > 0
           ? `${provider === 'all' ? t('含 BytePlus') : t('原币')} ${formatUSD(apiSummary.real_cost_usd)}`
+          : '',
+        hasContractAdj
+          ? `${t('API原折后')} ${formatCNY(apiSummary.billed_real_cost_cny)}（${t('人工复核待调账')} ${formatCNY(-Number(apiSummary.contract_adjustment_cny), { signed: true })}）`
           : '',
         `${t('刊例原价')} ${formatCNY(apiSummary.list_cost_cny)}`,
         `${t('实付')} ${formatCNY(apiSummary.cash_pay_cny)}`,
@@ -416,12 +428,16 @@ export default function BusinessUpstreamMargin({
       ),
     },
     {
-      title: t('上游折后成本'),
+      title: t('上游结算成本'),
       dataIndex: 'real_cost_cny',
       align: 'right',
-      width: 140,
+      width: 155,
       render: (value, row) => {
         const avail = isRowBillAvailable(row.provider);
+        const isContract = row.settlement_mode === 'contract';
+        const hasAdj =
+          isContract &&
+          Math.abs(Number(row.contract_adjustment_cny || 0)) >= 0.01;
         return (
           <div className='tabular-nums'>
             <div className='font-medium'>
@@ -432,12 +448,18 @@ export default function BusinessUpstreamMargin({
                 {formatUSD(row.real_cost_usd)}
               </div>
             )}
-            {avail &&
+            {avail && hasAdj ? (
+              <div className='text-xs text-semi-color-text-2'>
+                {t('API折后')} {formatCNY(row.billed_real_cost_cny)}
+              </div>
+            ) : (
+              avail &&
               Math.abs(Number(row.list_cost_cny || 0) - Number(value || 0)) >= 0.01 && (
                 <div className='text-xs text-semi-color-text-2'>
                   {t('原价')} {formatCNY(row.list_cost_cny)}
                 </div>
-              )}
+              )
+            )}
           </div>
         );
       },
@@ -468,33 +490,50 @@ export default function BusinessUpstreamMargin({
       },
     },
     {
-      title: t('实收 vs 合同折扣'),
+      title: t('结算 / 合同折扣'),
       dataIndex: 'billed_discount',
-      width: 165,
-      render: (_, row) => (
-        <div className='tabular-nums text-xs'>
-          <div>
-            <Text type='secondary'>{t('实收')}：</Text>
-            <span className='font-medium'>
-              {isRowBillAvailable(row.provider)
-                ? formatDiscountFactor(row.billed_discount)
-                : '—'}
-            </span>
+      width: 175,
+      render: (_, row) => {
+        const avail = isRowBillAvailable(row.provider);
+        if (row.settlement_mode === 'contract') {
+          return (
+            <div className='tabular-nums text-xs'>
+              <div>
+                <Text type='secondary'>{t('按合同')}：</Text>
+                <span className='font-medium text-semi-color-primary'>
+                  {formatDiscountFactor(row.contract_discount)}
+                </span>
+              </div>
+              <div className='mt-0.5 text-semi-color-text-2'>
+                {t('API实账')}：
+                {avail ? formatDiscountFactor(row.billed_discount) : '—'}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className='tabular-nums text-xs'>
+            <div>
+              <Text type='secondary'>{t('实收')}：</Text>
+              <span className='font-medium'>
+                {avail ? formatDiscountFactor(row.billed_discount) : '—'}
+              </span>
+            </div>
+            <div className='mt-0.5'>
+              <Text type='secondary'>{t('合同')}：</Text>
+              <span
+                className={
+                  row.status === 'discount_mismatch'
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                    : 'font-medium'
+                }
+              >
+                {formatDiscountFactor(row.contract_discount)}
+              </span>
+            </div>
           </div>
-          <div className='mt-0.5'>
-            <Text type='secondary'>{t('合同')}：</Text>
-            <span
-              className={
-                row.status === 'discount_mismatch'
-                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                  : 'font-medium'
-              }
-            >
-              {formatDiscountFactor(row.contract_discount)}
-            </span>
-          </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: t('并发上限'),
@@ -698,6 +737,20 @@ export default function BusinessUpstreamMargin({
                 : '—'}
             </b>
           </span>
+          {row.settlement_mode === 'contract' && isRowBillAvailable(row.provider) && (
+            <span className='tabular-nums'>
+              <Text type='secondary'>{t('API 原始折后 / 人工复核调账')}：</Text>
+              <b>
+                {formatCNY(row.billed_real_cost_cny)} /{' '}
+                {formatCNY(-Number(row.contract_adjustment_cny || 0), { signed: true })}
+              </b>
+              {Math.abs(Number(row.contract_adjustment_usd || 0)) >= 0.01 && (
+                <span className='ml-1 text-semi-color-text-2'>
+                  ({formatUSD(-Number(row.contract_adjustment_usd), { signed: true })})
+                </span>
+              )}
+            </span>
+          )}
           {rawModels.length > 0 && (
             <span className='break-all'>
               <Text type='secondary'>{t('聚合模型键')}：</Text>
@@ -774,7 +827,10 @@ export default function BusinessUpstreamMargin({
                 ),
               },
               {
-                title: t('折后成本'),
+                title:
+                  row.settlement_mode === 'contract'
+                    ? t('API 折后成本')
+                    : t('折后成本'),
                 dataIndex: 'real_cost_cny',
                 align: 'right',
                 render: (v, item) => (
@@ -1151,6 +1207,7 @@ export default function BusinessUpstreamMargin({
                 scroll={{ x: 'max-content' }}
                 expandedRowRender={renderExpandedModel}
                 rowExpandable={(row) =>
+                  row.settlement_mode === 'contract' ||
                   (row.sub_items && row.sub_items.length > 0) ||
                   (row.anomaly_reasons && row.anomaly_reasons.length > 0) ||
                   Boolean(row.contract_note) ||
@@ -1245,6 +1302,34 @@ export default function BusinessUpstreamMargin({
                       )}
                     </div>
                   </div>
+                  {billStatus.available && hasContractAdj && (
+                    <div className='flex items-start justify-between gap-3 border-b border-semi-color-border pb-2 tabular-nums'>
+                      <Text type='secondary' className='shrink-0'>
+                        {t('人工复核待调账（合同价）')}
+                      </Text>
+                      <div className='text-right'>
+                        <div
+                          className={
+                            Number(apiSummary.contract_adjustment_cny) > 0
+                              ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                              : 'font-medium text-amber-600 dark:text-amber-400'
+                          }
+                        >
+                          {formatCNY(-Number(apiSummary.contract_adjustment_cny), {
+                            signed: true,
+                          })}
+                        </div>
+                        {Math.abs(Number(apiSummary.contract_adjustment_usd || 0)) >= 0.01 && (
+                          <div className='text-xs text-semi-color-text-2'>
+                            {provider === 'all' ? `${t('含 BytePlus')} ` : ''}
+                            {formatUSD(-Number(apiSummary.contract_adjustment_usd), {
+                              signed: true,
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <div className='flex items-start justify-between gap-3 border-b border-semi-color-border pb-2 tabular-nums'>
                     <Text type='secondary' className='shrink-0'>
                       {t('代金券抵扣 / 实付')}
