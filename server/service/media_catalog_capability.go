@@ -10,6 +10,119 @@ import (
 	"strings"
 )
 
+type mediaLabeledOption struct {
+	Value string
+	Label string
+}
+
+func labeledStringControl(options []mediaLabeledOption, defaultValue string, required bool) dto.MediaTaskControl {
+	enum := make([]any, 0, len(options))
+	labels := make(map[string]string, len(options))
+	for _, opt := range options {
+		enum = append(enum, opt.Value)
+		if opt.Label != "" {
+			labels[opt.Value] = opt.Label
+		}
+	}
+	ctrl := dto.MediaTaskControl{
+		Type:     "string",
+		Enum:     enum,
+		Labels:   labels,
+		Required: required,
+	}
+	if defaultValue != "" {
+		ctrl.Default = defaultValue
+	}
+	return ctrl
+}
+
+var minimaxSpeechVoiceOptions = []mediaLabeledOption{
+	{Value: "male-qn-qingse", Label: "青涩青年"},
+	{Value: "male-qn-jingying", Label: "精英青年"},
+	{Value: "male-qn-badao", Label: "霸道青年"},
+	{Value: "male-qn-daxuesheng", Label: "青年大学生"},
+	{Value: "female-shaonv", Label: "少女"},
+	{Value: "female-yujie", Label: "御姐"},
+	{Value: "female-chengshu", Label: "成熟女性"},
+	{Value: "female-tianmei", Label: "甜美女性"},
+	{Value: "presenter_male", Label: "男主持人"},
+	{Value: "presenter_female", Label: "女主持人"},
+	{Value: "audiobook_male_1", Label: "男有声书 1"},
+	{Value: "audiobook_male_2", Label: "男有声书 2"},
+	{Value: "audiobook_female_1", Label: "女有声书 1"},
+	{Value: "audiobook_female_2", Label: "女有声书 2"},
+}
+
+var minimaxSpeechEmotionOptions = []mediaLabeledOption{
+	{Value: "happy", Label: "开心"},
+	{Value: "sad", Label: "难过"},
+	{Value: "angry", Label: "生气"},
+	{Value: "fearful", Label: "恐惧"},
+	{Value: "disgusted", Label: "厌恶"},
+	{Value: "surprised", Label: "惊讶"},
+	{Value: "calm", Label: "平静"},
+	{Value: "fluent", Label: "流畅"},
+	{Value: "whisper", Label: "轻声"},
+}
+
+var seedAudio10VoiceOptions = []mediaLabeledOption{
+	{Value: "auto", Label: "自动（全能参考）"},
+	{Value: "zh_female_cancan_uranus_bigtts", Label: "灿灿女声"},
+	{Value: "zh_female_vv_uranus_bigtts", Label: "薇薇少女"},
+	{Value: "zh_female_xiaohe_uranus_bigtts", Label: "温柔小荷"},
+	{Value: "zh_female_shuangkuaisisi_uranus_bigtts", Label: "爽快思思"},
+	{Value: "zh_male_m191_uranus_bigtts", Label: "云舟男声"},
+	{Value: "zh_male_taocheng_uranus_bigtts", Label: "阳光小天"},
+	{Value: "zh_male_dayi_uranus_bigtts", Label: "磁性大壹"},
+	{Value: "zh_male_liufei_uranus_bigtts", Label: "儒雅刘飞"},
+}
+
+var seedAudioFormatLabels = map[string]string{
+	"mp3":      "MP3",
+	"wav":      "WAV",
+	"ogg_opus": "OGG Opus",
+}
+
+var seedAudioDialogueEnhancementLabels = map[string]string{
+	"off":    "关闭",
+	"low":    "低",
+	"medium": "中",
+	"high":   "高",
+}
+
+var seedAudioTranslationLangLabels = map[string]string{
+	"zh":    "简体中文 (zh)",
+	"en":    "英语 (en)",
+	"ja":    "日语 (ja)",
+	"ko":    "韩语 (ko)",
+	"de":    "德语 (de)",
+	"fr":    "法语 (fr)",
+	"pt-BR": "巴西葡萄牙语 (pt-BR)",
+	"th":    "泰语 (th)",
+	"id":    "印尼语 (id)",
+	"vi":    "越南语 (vi)",
+	"ms":    "马来语 (ms)",
+	"fil":   "菲律宾语 (fil)",
+	"it":    "意大利语 (it)",
+	"ru":    "俄语 (ru)",
+	"nl":    "荷兰语 (nl)",
+	"pl":    "波兰语 (pl)",
+	"tr":    "土耳其语 (tr)",
+	"sv":    "瑞典语 (sv)",
+	"es-ES": "西班牙语 - 西班牙 (es-ES)",
+	"es-MX": "西班牙语 - 墨西哥 (es-MX)",
+	"ar":    "阿拉伯语 (ar)",
+	"pt-PT": "葡萄牙语 - 葡萄牙 (pt-PT)",
+	"fi":    "芬兰语 (fi)",
+	"da":    "丹麦语 (da)",
+	"no":    "挪威语 (no)",
+	"cs":    "捷克语 (cs)",
+	"hu":    "匈牙利语 (hu)",
+	"el":    "希腊语 (el)",
+	"ro":    "罗马尼亚语 (ro)",
+	"hi":    "印地语 (hi)",
+}
+
 // Native rules use the mapped supplier ID on the server, never the public ID.
 func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapability {
 	if channelType != constant.ChannelTypeTencent {
@@ -26,11 +139,11 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 		capability.Options = []string{"voice", "speed", "pitch", "volume", "emotion"}
 		capability.PromptMaxChars = 10000
 		capability.Controls = map[string]dto.MediaTaskControl{
-			"voice":   {Type: "string", Required: true},
+			"voice":   labeledStringControl(minimaxSpeechVoiceOptions, "male-qn-qingse", true),
 			"speed":   num(0.5, 2.0, 1.0),
 			"pitch":   num(-12, 12, 0),
 			"volume":  num(0.1, 10.0, 1.0),
-			"emotion": {Type: "string", Enum: []any{"happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm", "fluent", "whisper"}},
+			"emotion": labeledStringControl(minimaxSpeechEmotionOptions, "", false),
 		}
 	case upstream == "custom-model-sa-1.0", upstream == "seed-audio-1.0":
 		capability.Operations = []string{"synthesize"}
@@ -40,7 +153,7 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 		// builder; 2000 is the character ceiling only for ASCII text.
 		capability.PromptMaxChars = 2000
 		capability.Controls = map[string]dto.MediaTaskControl{
-			"voice":        {Type: "string", Required: false},
+			"voice":        labeledStringControl(seedAudio10VoiceOptions, "auto", false),
 			"speed":        num(0.5, 2.0, 1.0),
 			"pitch":        num(-12, 12, 0),
 			"volume":       num(0.5, 2.0, 1.0),
@@ -155,8 +268,14 @@ func ManagedSeedAudioCapability(spec ratio_setting.SeedAudioModel) dto.MediaTask
 		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
 	}
 	commonControls := func() map[string]dto.MediaTaskControl {
+		formatLabels := make(map[string]string, len(ratio_setting.SeedAudioOutputFormats))
+		for _, f := range ratio_setting.SeedAudioOutputFormats {
+			if label, ok := seedAudioFormatLabels[f]; ok {
+				formatLabels[f] = label
+			}
+		}
 		return map[string]dto.MediaTaskControl{
-			"output_format": {Type: "string", Enum: formatsAny, Default: "mp3"},
+			"output_format": {Type: "string", Enum: formatsAny, Labels: formatLabels, Default: "mp3"},
 			"sample_rate":   {Type: "number", Enum: sampleRatesAny, Default: 44100},
 		}
 	}
@@ -202,16 +321,24 @@ func ManagedSeedAudioCapability(spec ratio_setting.SeedAudioModel) dto.MediaTask
 		}
 	default:
 		langsAny := make([]any, 0, len(ratio_setting.SeedAudioTranslationLanguages))
+		langLabels := make(map[string]string, len(ratio_setting.SeedAudioTranslationLanguages))
 		for _, lang := range ratio_setting.SeedAudioTranslationLanguages {
 			langsAny = append(langsAny, lang)
+			if label, ok := seedAudioTranslationLangLabels[lang]; ok {
+				langLabels[lang] = label
+			}
 		}
 		enhanceAny := make([]any, 0, len(ratio_setting.SeedAudioDialogueEnhancements))
+		enhanceLabels := make(map[string]string, len(ratio_setting.SeedAudioDialogueEnhancements))
 		for _, lv := range ratio_setting.SeedAudioDialogueEnhancements {
 			enhanceAny = append(enhanceAny, lv)
+			if label, ok := seedAudioDialogueEnhancementLabels[lv]; ok {
+				enhanceLabels[lv] = label
+			}
 		}
 		controls := commonControls()
-		controls["target_language"] = dto.MediaTaskControl{Type: "string", Enum: langsAny, Required: true}
-		controls["dialogue_enhancement"] = dto.MediaTaskControl{Type: "string", Enum: enhanceAny, Default: "off"}
+		controls["target_language"] = dto.MediaTaskControl{Type: "string", Enum: langsAny, Labels: langLabels, Required: true}
+		controls["dialogue_enhancement"] = dto.MediaTaskControl{Type: "string", Enum: enhanceAny, Labels: enhanceLabels, Default: "off"}
 		return dto.MediaTaskCapability{
 			Operations:     []string{"video_translation"},
 			Options:        []string{"target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate"},
