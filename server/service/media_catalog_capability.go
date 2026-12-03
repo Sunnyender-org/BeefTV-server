@@ -684,7 +684,11 @@ func ManagedUpscaleCapability(spec ratio_setting.FalUpscaleModel) dto.MediaTaskC
 		formats = []string{"png", "jpeg"}
 		controls["output_format"] = dto.MediaTaskControl{Type: "string", Enum: []any{"png", "jpeg"}, Default: "png"}
 		if spec.SelfHosted {
-			options = []string{"upscale_factor", "output_format"}
+			// Legacy shipped desktop clients always send face_enhancement=false for image
+			// upscaling; advertise it as false-only so they seamlessly switch to self-hosted
+			// image upscale while face_enhancement=true remains rejected.
+			options = []string{"upscale_factor", "output_format", "face_enhancement"}
+			controls["face_enhancement"] = dto.MediaTaskControl{Type: "boolean", Enum: []any{false}, Default: false}
 		} else {
 			options = []string{"upscale_factor", "output_format", "face_enhancement"}
 			controls["face_enhancement"] = dto.MediaTaskControl{Type: "boolean", Default: false}

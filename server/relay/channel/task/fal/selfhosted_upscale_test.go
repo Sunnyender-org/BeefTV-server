@@ -312,7 +312,9 @@ func TestSelfHostedUpscaleRoutesBillingAndHostSafety(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, string(raw), `"upscale_factor"`)
 		if spec.MediaType == "image" {
-			require.NotContains(t, cap.Options, "face_enhancement")
+			require.Contains(t, cap.Options, "face_enhancement")
+			require.Equal(t, []any{false}, cap.Controls["face_enhancement"].Enum)
+			require.Equal(t, false, cap.Controls["face_enhancement"].Default)
 			require.Equal(t, []string{"image"}, cap.ReferenceKinds)
 		} else {
 			require.Equal(t, []string{"video"}, cap.ReferenceKinds)

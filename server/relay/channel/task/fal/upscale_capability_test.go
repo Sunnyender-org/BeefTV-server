@@ -52,6 +52,9 @@ func TestManagedUpscaleCapabilityMatchesAdapterValidation(t *testing.T) {
 			if spec.MediaType == "video" {
 				require.Error(t, try("H264_output", false))
 			}
+			if spec.MediaType == "image" && spec.SelfHosted {
+				require.Error(t, try("face_enhancement", true))
+			}
 			for _, other := range []string{"output_format", "face_enhancement", "enhancement_strength", "H264_output"} {
 				if !common.StringsContains(capability.Options, other) {
 					value := any(true)
