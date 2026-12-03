@@ -3,14 +3,20 @@ package ratio_setting
 import (
 	"fmt"
 	"math"
+	"net/url"
+	"strings"
 )
 
 type FalUpscaleModel struct {
-	ID            string `json:"id"`
-	Label         string `json:"label"`
-	MediaType     string `json:"media_type"`
-	Endpoint      string `json:"endpoint"`
-	ProviderModel string `json:"provider_model"`
+	ID              string  `json:"id"`
+	Label           string  `json:"label"`
+	MediaType       string  `json:"media_type"`
+	Endpoint        string  `json:"endpoint"`
+	ProviderModel   string  `json:"provider_model"`
+	PollRoot        string  `json:"poll_root,omitempty"`
+	Mode            string  `json:"mode,omitempty"`
+	SelfHosted      bool    `json:"self_hosted,omitempty"`
+	MaxVideoSeconds float64 `json:"max_video_seconds,omitempty"`
 }
 
 const (
@@ -20,19 +26,74 @@ const (
 	TopazWonder      = "topaz-wonder-3.5"
 	TopazProteus     = "topaz-proteus"
 	TopazStarlight   = "topaz-starlight-fast-2"
+
+	FlashVSRPlusBeefTV      = "flashvsr-plus-beeftv"
+	SeedVR2BeefTV           = "seedvr2-beeftv"
+	FlashVSRMaxVideoSeconds = 60.0
+
+	FlashVSRDefaultRate1080pCNY = 0.05
+	FlashVSRDefaultRate2KCNY    = 0.08
+	FlashVSRDefaultRate4KCNY    = 0.15
+	SeedVR2DefaultPerImageCNY   = 0.08
 )
 
+// FalUpscaleModels returns the four Topaz invoice-billed fal models.
+// Existing Topaz invoice tests iterate this slice directly.
 func FalUpscaleModels() []FalUpscaleModel {
 	return []FalUpscaleModel{
-		{TopazStandard, "Topaz Standard V2", "image", "topaz/upscale/image/precision", "Standard V2"},
-		{TopazWonder, "Topaz Wonder 3.5", "image", "topaz/upscale/image/generative", "Wonder 3.5"},
-		{TopazProteus, "Topaz Proteus", "video", "topaz/upscale/video/precision", "Proteus"},
-		{TopazStarlight, "Topaz Starlight Fast 2", "video", "topaz/upscale/video/generative", "Starlight Fast 2"},
+		{ID: TopazStandard, Label: "Topaz Standard V2", MediaType: "image", Endpoint: "topaz/upscale/image/precision", ProviderModel: "Standard V2", PollRoot: "topaz/upscale/requests/", Mode: "precision"},
+		{ID: TopazWonder, Label: "Topaz Wonder 3.5", MediaType: "image", Endpoint: "topaz/upscale/image/generative", ProviderModel: "Wonder 3.5", PollRoot: "topaz/upscale/requests/", Mode: "generative"},
+		{ID: TopazProteus, Label: "Topaz Proteus", MediaType: "video", Endpoint: "topaz/upscale/video/precision", ProviderModel: "Proteus", PollRoot: "topaz/upscale/requests/", Mode: "precision"},
+		{ID: TopazStarlight, Label: "Topaz Starlight Fast 2", MediaType: "video", Endpoint: "topaz/upscale/video/generative", ProviderModel: "Starlight Fast 2", PollRoot: "topaz/upscale/requests/", Mode: "generative"},
 	}
 }
 
+// SelfHostedUpscaleModels returns BeefTV self-hosted upscale models served over
+// the FAL-compatible gateway protocol with fixed CNY pricing (never official fal.ai).
+func SelfHostedUpscaleModels() []FalUpscaleModel {
+	return []FalUpscaleModel{
+		{
+			ID:              FlashVSRPlusBeefTV,
+			Label:           "FlashVSR+ 视频超分 (BeefTV 自部署)",
+			MediaType:       "video",
+			Endpoint:        "openimaginglab/flashvsr-plus",
+			ProviderModel:   "flashvsr-plus",
+			PollRoot:        "openimaginglab/flashvsr-plus/requests/",
+			Mode:            "generative",
+			SelfHosted:      true,
+			MaxVideoSeconds: FlashVSRMaxVideoSeconds,
+		},
+		{
+			ID:            SeedVR2BeefTV,
+			Label:         "SeedVR2 图片超分 (BeefTV 自部署)",
+			MediaType:     "image",
+			Endpoint:      "bytedance/seedvr2",
+			ProviderModel: "seedvr2-3b",
+			PollRoot:      "bytedance/seedvr2/requests/",
+			Mode:          "generative",
+			SelfHosted:    true,
+		},
+	}
+}
+
+func AllFalUpscaleModels() []FalUpscaleModel {
+	topaz := FalUpscaleModels()
+	self := SelfHostedUpscaleModels()
+	out := make([]FalUpscaleModel, 0, len(topaz)+len(self))
+	out = append(out, topaz...)
+	out = append(out, self...)
+	return out
+}
+
+func (m FalUpscaleModel) EffectivePollRoot() string {
+	if m.PollRoot != "" {
+		return m.PollRoot
+	}
+	return "topaz/upscale/requests/"
+}
+
 func FalUpscaleForModel(id string) (FalUpscaleModel, bool) {
-	for _, spec := range FalUpscaleModels() {
+	for _, spec := range AllFalUpscaleModels() {
 		if spec.ID == id {
 			return spec, true
 		}
@@ -40,8 +101,132 @@ func FalUpscaleForModel(id string) (FalUpscaleModel, bool) {
 	return FalUpscaleModel{}, false
 }
 
+// IsOfficialFalHost reports whether rawURL points at official fal.ai or fal.run.
+func IsOfficialFalHost(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+	return host == "fal.run" || strings.HasSuffix(host, ".fal.run") || host == "fal.ai" || strings.HasSuffix(host, ".fal.ai")
+}
+
+// ValidateSelfHostedFalBaseURL ensures a self-hosted FAL-protocol model has an
+// explicit, valid http(s) custom gateway base URL and never targets official fal.
+func ValidateSelfHostedFalBaseURL(rawBase string) error {
+	trimmed := strings.TrimSpace(rawBase)
+	if trimmed == "" {
+		return fmt.Errorf("self-hosted upscale requires a custom gateway base_url")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("self-hosted upscale base_url must be a valid http(s) URL without credentials")
+	}
+	if IsOfficialFalHost(trimmed) {
+		return fmt.Errorf("self-hosted upscale cannot route to official fal.ai")
+	}
+	return nil
+}
+
+// ValidateSelfHostedUpscaleVideoPricing reports whether price is a valid
+// EnterpriseCNYPricebook seconds-mode tier override for a self-hosted video upscale model.
+func ValidateSelfHostedUpscaleVideoPricing(name string, p EnterpriseCNYModelPrice) bool {
+	spec, ok := FalUpscaleForModel(name)
+	if !ok || !spec.SelfHosted || spec.MediaType != "video" {
+		return false
+	}
+	if p.VideoPricing == nil || p.VideoPricing.Mode != "seconds" || p.VideoPricing.FalReference != nil {
+		return false
+	}
+	for _, tier := range []string{"1080p", "2k", "4k"} {
+		rate, exists := p.VideoPricing.Rates[tier]
+		if !exists || math.IsNaN(rate.Output) || math.IsInf(rate.Output, 0) || rate.Output <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// FalUpscaleSelfHostedRates returns the CNY sell rates for a self-hosted upscale model,
+// preferring EnterpriseCNYPricebook seconds-mode overrides when populated.
+func FalUpscaleSelfHostedRates(id string) map[string]float64 {
+	if id == FlashVSRPlusBeefTV {
+		rates := map[string]float64{
+			"1080p": FlashVSRDefaultRate1080pCNY,
+			"2k":    FlashVSRDefaultRate2KCNY,
+			"4k":    FlashVSRDefaultRate4KCNY,
+		}
+		if price, ok := EnterpriseCNYModelPriceFor(id); ok && ValidateSelfHostedUpscaleVideoPricing(id, price) {
+			for tier := range rates {
+				if override, exists := price.VideoPricing.Rates[tier]; exists && override.Output > 0 && !math.IsNaN(override.Output) && !math.IsInf(override.Output, 0) {
+					rates[tier] = override.Output
+				}
+			}
+		}
+		return rates
+	}
+	return nil
+}
+
+// FalUpscaleSelfHostedImagePriceCNY returns the per-image CNY sell price for a
+// self-hosted image upscale model (EnterpriseCNYPricebook FixedCNY override or default).
+func FalUpscaleSelfHostedImagePriceCNY(id string) float64 {
+	if price, ok := EnterpriseCNYModelPriceFor(id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 && !math.IsNaN(*price.FixedCNY) && !math.IsInf(*price.FixedCNY, 0) {
+		return *price.FixedCNY
+	}
+	return SeedVR2DefaultPerImageCNY
+}
+
+// FalUpscaleSelfHostedCost computes the exact fixed CNY charge and resolved tier
+// for a self-hosted upscale model.
+func FalUpscaleSelfHostedCost(id string, width, height int, factor, durationSeconds float64) (float64, string, error) {
+	spec, ok := FalUpscaleForModel(id)
+	if !ok || !spec.SelfHosted {
+		return 0, "", fmt.Errorf("unsupported self-hosted upscale model %q", id)
+	}
+	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor < 1 || factor > 4 {
+		return 0, "", fmt.Errorf("upscale_factor must be between 1 and 4")
+	}
+	if spec.MediaType == "image" {
+		cost := FalUpscaleSelfHostedImagePriceCNY(spec.ID)
+		return math.Round(cost*10000) / 10000, "image", nil
+	}
+	if width <= 0 || height <= 0 {
+		return 0, "", fmt.Errorf("video dimensions must be positive")
+	}
+	if math.IsNaN(durationSeconds) || math.IsInf(durationSeconds, 0) || durationSeconds <= 0 {
+		return 0, "", fmt.Errorf("video duration_seconds must be positive")
+	}
+	if spec.MaxVideoSeconds > 0 && durationSeconds > spec.MaxVideoSeconds {
+		return 0, "", fmt.Errorf("video duration_seconds must be at most %d seconds", int(spec.MaxVideoSeconds))
+	}
+	shortEdge := width
+	if height < width {
+		shortEdge = height
+	}
+	targetShort := int(math.Round(float64(shortEdge) * factor))
+	tier := "4k"
+	switch {
+	case targetShort <= 1080:
+		tier = "1080p"
+	case targetShort <= 1440:
+		tier = "2k"
+	}
+	rates := FalUpscaleSelfHostedRates(spec.ID)
+	rate := rates[tier]
+	if rate <= 0 {
+		return 0, "", fmt.Errorf("self-hosted upscale tier %q price is unavailable", tier)
+	}
+	cost := math.Round(durationSeconds*rate*10000) / 10000
+	if cost < 0.01 {
+		cost = 0.01
+	}
+	return cost, tier, nil
+}
+
 func FalUpscaleReservation(name string, fx, usd float64) (float64, error) {
-	if _, ok := FalUpscaleForModel(name); !ok || math.IsNaN(fx) || math.IsInf(fx, 0) || fx < 5 || fx > 10 || math.IsNaN(usd) || math.IsInf(usd, 0) || usd <= 0 || usd > 100 {
+	spec, ok := FalUpscaleForModel(name)
+	if !ok || spec.SelfHosted || math.IsNaN(fx) || math.IsInf(fx, 0) || fx < 5 || fx > 10 || math.IsNaN(usd) || math.IsInf(usd, 0) || usd <= 0 || usd > 100 {
 		return 0, fmt.Errorf("Topaz requires a reviewed USD reservation and USD/CNY rate")
 	}
 	return usd * fx * FalUpscaleMarkup, nil
@@ -61,7 +246,7 @@ const (
 
 func EstimateFalUpscaleReserveUSD(name string, factor float64, width, height int, durationSeconds, maxReserveUSD float64, frameRate ...float64) float64 {
 	spec, ok := FalUpscaleForModel(name)
-	if !ok {
+	if !ok || spec.SelfHosted {
 		return maxReserveUSD
 	}
 	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor < 1 {

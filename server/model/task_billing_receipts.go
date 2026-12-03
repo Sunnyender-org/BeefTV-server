@@ -362,6 +362,56 @@ func mpsPublicVideoSecondBilling(task *Task) map[string]any {
 	return out
 }
 
+func selfHostedUpscalePublicVideoSecondBilling(task *Task) map[string]any {
+	if task == nil || task.Status != TaskStatusSuccess || task.PrivateData.BillingShortfallQuota > 0 {
+		return nil
+	}
+	bc := task.PrivateData.BillingContext
+	if bc == nil || len(bc.VideoSecondBilling) == 0 {
+		return nil
+	}
+	raw := bc.VideoSecondBilling
+	mode, _ := raw["billing_mode"].(string)
+	if mode != "selfhosted_fixed_cny" {
+		return nil
+	}
+	if mediaType, _ := raw["media_type"].(string); mediaType != "video" {
+		return nil
+	}
+	outputSeconds, okSec := anyFloat(raw["output_seconds"])
+	totalCNY, okTotal := anyFloat(raw["output_price_cny"])
+	if !okSec || !okTotal || !finitePositive(outputSeconds) || !finitePositive(totalCNY) {
+		return nil
+	}
+	expectedQuota := common.QuotaFromFloat(totalCNY * common.QuotaPerUnit)
+	if expectedQuota <= 0 || task.Quota <= 0 || math.Abs(float64(expectedQuota-task.Quota)) > 1 {
+		return nil
+	}
+	unitPrice, okRate := anyFloat(raw["per_second_cny"])
+	if !okRate || !finitePositive(unitPrice) {
+		unitPrice = roundBillingFloat(totalCNY / outputSeconds)
+	}
+	if !finitePositive(unitPrice) {
+		return nil
+	}
+	out := map[string]any{
+		"billing_mode":     "video_seconds",
+		"output_seconds":   roundBillingFloat(outputSeconds),
+		"total_seconds":    roundBillingFloat(outputSeconds),
+		"currency":         "CNY",
+		"output_price_cny": roundBillingFloat(unitPrice),
+	}
+	res, _ := raw["resolution"].(string)
+	if strings.TrimSpace(res) == "" {
+		res, _ = raw["tier"].(string)
+	}
+	if strings.TrimSpace(res) != "" {
+		out["resolution"] = strings.ToLower(strings.TrimSpace(res))
+	}
+	AttachSettledAmount(out, task.Quota)
+	return out
+}
+
 func wan3PublicVideoSecondBilling(task *Task) map[string]any {
 	if task == nil || task.Status != TaskStatusSuccess || task.PrivateData.BillingShortfallQuota > 0 || !isWan3TaskModel(task) || len(task.Data) == 0 {
 		return nil

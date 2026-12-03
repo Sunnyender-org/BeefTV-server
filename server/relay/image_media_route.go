@@ -6,15 +6,27 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
+
+func isSelfHostedBiRefNetRoute(info *relaycommon.RelayInfo, adaptor channel.Adaptor) bool {
+	if info == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeOpenAI {
+		return false
+	}
+	if _, ok := adaptor.(*openai.Adaptor); !ok {
+		return false
+	}
+	return service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedBiRefNetModel
+}
 
 // Called after model mapping and adapter initialization on every attempt. A
 // channel declaration cannot opt a Base64-native adapter into this protocol.
@@ -24,6 +36,16 @@ func prepareDirectImageRoute(c *gin.Context, info *relaycommon.RelayInfo, adapto
 	}
 	if err := service.ValidateImageDeliveryPreference(c); err != nil {
 		return directImageRequestError(err)
+	}
+	selfHostedBiRefNet := isSelfHostedBiRefNetRoute(info, adaptor)
+	if selfHostedBiRefNet {
+		if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
+			return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: err}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
+		}
+		isMultipart := strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
+		if err := service.ValidateSelfHostedBiRefNetRequest(info.RelayMode == relayconstant.RelayModeImagesEdits, isMultipart, request); err != nil {
+			return directImageRequestError(err)
+		}
 	}
 	info.ImageMediaProtocol = c.GetHeader(service.MediaProtocolHeader)
 	if info.ImageMediaProtocol == "" {
@@ -45,7 +67,7 @@ func prepareDirectImageRoute(c *gin.Context, info *relaycommon.RelayInfo, adapto
 		if protocol == "" {
 			protocol = info.ChannelSetting.ImageMediaProtocol["default"]
 		}
-		supported = protocol == service.ManagedMediaProtocolV1
+		supported = protocol == service.ManagedMediaProtocolV1 || selfHostedBiRefNet
 	}
 	if !supported {
 		return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: errors.New("selected image route does not support managed-media-v1; no generation was submitted")}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
@@ -87,7 +109,9 @@ func convertImageForRoute(c *gin.Context, info *relaycommon.RelayInfo, adaptor c
 		watermark := false
 		request.Watermark = &watermark
 	}
-	if info.ImageMediaProtocol == service.ManagedMediaProtocolV1 {
+	isMultipart := strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
+	selfHostedJSONEdit := isSelfHostedBiRefNetRoute(info, adaptor) && info.RelayMode == relayconstant.RelayModeImagesEdits && !isMultipart
+	if info.ImageMediaProtocol == service.ManagedMediaProtocolV1 || selfHostedJSONEdit {
 		// Verified ordinary OpenAI JSON edits must not enter the legacy converter,
 		// which downloads URL references and constructs multipart media in the API.
 		if _, ok := adaptor.(*openai.Adaptor); ok {

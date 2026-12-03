@@ -427,12 +427,16 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	} else if (ch.Type == constant.ChannelTypeDoubaoVideo || ch.Type == constant.ChannelTypeHiggsfield || constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
 		return fmt.Errorf("video task is missing its stored channel credential")
 	}
+	taskModel := task.Properties.UpstreamModelName
+	if taskModel == "" {
+		taskModel = task.Properties.OriginModelName
+	}
 	body := map[string]any{
 		"task_id":        task.GetUpstreamTaskID(),
 		"public_task_id": task.TaskID,
 		"action":         task.Action,
 		"channel_id":     task.ChannelId,
-		"model":          task.Properties.UpstreamModelName,
+		"model":          taskModel,
 		"origin_model":   task.Properties.OriginModelName,
 		// Lets the adaptor apply TokenBox-only status quirks without guessing from model names.
 		"tokenbox_video": ratio_setting.IsTokenBoxVideoRoute(task.Group, task.Properties.OriginModelName),
@@ -868,12 +872,20 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 					return published, publishErr
 				}
 				ReleaseTaskReferenceVideos(ctx, task)
+				fromStatus = model.TaskStatusSuccess
+				if isSelfHostedUpscaleTask(task) {
+					return FinalizeTaskBilling(ctx, task, fromStatus, task.Quota, "自部署超分固定人民币结算")
+				}
 				if taskResult.SupplierInvoiceNanoUSD == nil {
 					return true, nil
 				}
-				fromStatus = model.TaskStatusSuccess
-			} else if taskResult.SupplierInvoiceNanoUSD == nil {
-				return false, nil
+			} else {
+				if isSelfHostedUpscaleTask(task) {
+					return FinalizeTaskBilling(ctx, task, fromStatus, task.Quota, "自部署超分固定人民币结算")
+				}
+				if taskResult.SupplierInvoiceNanoUSD == nil {
+					return false, nil
+				}
 			}
 			if !isFalInvoiceTask(task) {
 				return false, errors.New("original Topaz invoice snapshot is missing")

@@ -383,7 +383,20 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 
 	if c.GetString("platform") == string(constant.TaskPlatformFalUpscale) {
 		if info.ChannelType != constant.ChannelTypeFal || info.WalletMarket != model.WalletMarketEnterprise {
-			return types.PriceData{}, fmt.Errorf("Topaz requires the enterprise fal channel")
+			return types.PriceData{}, fmt.Errorf("upscale requires the enterprise fal channel")
+		}
+		spec, ok := ratio_setting.FalUpscaleForModel(info.OriginModelName)
+		if !ok {
+			return types.PriceData{}, fmt.Errorf("unsupported upscale model %q", info.OriginModelName)
+		}
+		if spec.SelfHosted {
+			if err := ratio_setting.ValidateSelfHostedFalBaseURL(info.ChannelBaseUrl); err != nil {
+				return types.PriceData{}, err
+			}
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "selfhosted_upscale_cny")
+			c.Set("pricing_version", "1")
+			return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 		}
 		settings := info.ChannelSetting.FalUpscale
 		if settings == nil {

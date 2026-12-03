@@ -47,6 +47,9 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	if channelType == constant.ChannelTypeAli && modelName == "wan3.0-video" {
 		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 	}
+	if channelType == constant.ChannelTypeOpenAI && strings.EqualFold(strings.TrimSpace(modelName), "qwen3-tts-beeftv") {
+		return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+	}
 	if channelType == constant.ChannelTypeOpenAI && IsImageGenerationModel(modelName) {
 		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 	}

@@ -58,11 +58,40 @@ func FalUpscaleReceipt(ctx context.Context, task *model.Task) map[string]any {
 	return out
 }
 
+// SelfHostedFalChannelReady reports whether channelID is an enabled fal channel
+// configured with a valid non-official custom gateway base URL.
+func SelfHostedFalChannelReady(channelID int) bool {
+	if channelID <= 0 {
+		return false
+	}
+	ch, err := model.CacheGetChannel(channelID)
+	if err != nil || ch == nil || ch.Type != constant.ChannelTypeFal {
+		return false
+	}
+	return ratio_setting.ValidateSelfHostedFalBaseURL(ch.GetBaseURL()) == nil
+}
+
+// HasReadySelfHostedFalAbility reports whether group has at least one enabled
+// non-official custom fal channel serving modelID.
+func HasReadySelfHostedFalAbility(group, modelID string) bool {
+	for _, channelID := range model.GetEnabledChannelIDsForAbility(group, modelID, constant.ChannelTypeFal) {
+		if SelfHostedFalChannelReady(channelID) {
+			return true
+		}
+	}
+	return false
+}
+
 // Only the original supplier invoice can change the reserved amount. This is
 // called by the existing leased poll queue, independently of content retrieval.
 func reconcileFalUpscaleInvoice(ctx context.Context, task *model.Task) error {
 	if !task.FalUpscaleInvoicePending() {
 		return nil
+	}
+	if isSelfHostedUpscaleTask(task) {
+		result := &relaycommon.TaskInfo{TaskID: task.GetUpstreamTaskID(), Status: string(model.TaskStatusSuccess)}
+		_, err := FinalizePolledTaskBilling(ctx, nil, task, model.TaskStatusSuccess, result)
+		return err
 	}
 	if !isFalInvoiceTask(task) {
 		return fmt.Errorf("original Topaz invoice snapshot is missing")

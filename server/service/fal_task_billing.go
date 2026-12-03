@@ -11,6 +11,16 @@ import (
 	"strconv"
 )
 
+const SelfHostedUpscaleBillingMode = "selfhosted_fixed_cny"
+
+func isSelfHostedUpscaleTask(task *model.Task) bool {
+	if task == nil || task.Platform != constant.TaskPlatformFalUpscale {
+		return false
+	}
+	bc := task.PrivateData.BillingContext
+	return bc != nil && bc.VideoSecondBilling != nil && bc.VideoSecondBilling["billing_mode"] == SelfHostedUpscaleBillingMode
+}
+
 func isFalInvoiceTask(task *model.Task) bool {
 	if task == nil {
 		return false

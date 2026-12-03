@@ -34,6 +34,12 @@ func writeVideoSubmissionLog(row *model.VideoSubmission, task *model.Task, key, 
 			content += "（按供应商账单计费）"
 		case "video_tokens":
 			content += "（按 Token 计费）"
+		case SelfHostedUpscaleBillingMode:
+			if bc.VideoSecondBilling["media_type"] == "image" {
+				content += "（按张计费）"
+			} else {
+				content += "（按秒计费）"
+			}
 		default:
 			content += "（按秒计费）"
 		}

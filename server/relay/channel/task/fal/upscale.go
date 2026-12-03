@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -52,6 +53,35 @@ type upscalePlan struct {
 	request              upscaleRequest
 	estimateMeta         *service.UpscaleSourceMeta
 	reserveUSD, fx, cost float64
+	tier                 string
+	durationSeconds      float64
+	rateCNY              float64
+}
+
+var (
+	upscaleBareIPPortPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+	upscaleUnixPathPattern   = regexp.MustCompile(`/(?:app|data|opt|tmp|home|var|usr|etc)/[^\s,;:'"]+`)
+)
+
+func sanitizeUpscaleFailureReason(raw string, fallback string) string {
+	cleaned := relaycommon.SanitizePollFailureReason(raw)
+	if cleaned == "" {
+		return fallback
+	}
+	lower := strings.ToLower(cleaned)
+	if strings.Contains(lower, "traceback") || strings.Contains(lower, "authorization") || strings.Contains(lower, "secret") || strings.Contains(lower, "bearer ") {
+		return fallback
+	}
+	cleaned = upscaleBareIPPortPattern.ReplaceAllString(cleaned, "[internal]")
+	cleaned = upscaleUnixPathPattern.ReplaceAllString(cleaned, "[path]")
+	cleaned = strings.TrimSpace(cleaned)
+	if runes := []rune(cleaned); len(runes) > 240 {
+		cleaned = strings.TrimSpace(string(runes[:240]))
+	}
+	if cleaned == "" || cleaned == "[internal]" || cleaned == "[path]" {
+		return fallback
+	}
+	return cleaned
 }
 
 func (a *UpscaleAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -61,7 +91,7 @@ func (a *UpscaleAdaptor) Init(info *relaycommon.RelayInfo) {
 func (a *UpscaleAdaptor) GetChannelName() string { return "fal.ai Topaz" }
 func (a *UpscaleAdaptor) GetModelList() []string {
 	var ids []string
-	for _, spec := range ratio_setting.FalUpscaleModels() {
+	for _, spec := range ratio_setting.AllFalUpscaleModels() {
 		ids = append(ids, spec.ID)
 	}
 	return ids
@@ -162,7 +192,12 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 		if req.OutputFormat != "png" && req.OutputFormat != "jpeg" {
 			return nil, fmt.Errorf("output_format must be png or jpeg")
 		}
-		if req.FaceEnhancement == nil {
+		if spec.SelfHosted {
+			if req.FaceEnhancement != nil && *req.FaceEnhancement {
+				return nil, fmt.Errorf("face_enhancement is not supported by %s", spec.ID)
+			}
+			req.FaceEnhancement = nil
+		} else if req.FaceEnhancement == nil {
 			value := false
 			req.FaceEnhancement = &value
 		}
@@ -226,6 +261,49 @@ func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relay
 		info.Action = "upscale_" + a.plan.spec.MediaType
 		return nil
 	}
+	if p.spec.SelfHosted {
+		baseURL := a.baseURL
+		if baseURL == "" {
+			baseURL = info.ChannelBaseUrl
+		}
+		if err := ratio_setting.ValidateSelfHostedFalBaseURL(baseURL); err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_channel_route", http.StatusServiceUnavailable)
+		}
+		var sourceMeta service.UpscaleSourceMeta
+		if !estimateOnly || p.spec.MediaType == "video" {
+			if estimateOnly && p.estimateMeta != nil {
+				sourceMeta = *p.estimateMeta
+			} else if c.GetString(service.MediaTaskTypeContextKey) == "upscale" {
+				sourceMeta, err = service.InspectManagedUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
+			} else {
+				sourceMeta, err = service.InspectFalUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
+			}
+			if err != nil {
+				if service.IsUpscaleSourceUnavailable(err) {
+					return service.TaskErrorWrapperLocal(err, "upscale_unavailable", http.StatusServiceUnavailable)
+				}
+				return service.TaskErrorWrapperLocal(err, "invalid_upscale_source", http.StatusBadRequest)
+			}
+		} else if p.estimateMeta != nil {
+			sourceMeta = *p.estimateMeta
+		}
+		cost, tier, costErr := ratio_setting.FalUpscaleSelfHostedCost(p.spec.ID, sourceMeta.Width, sourceMeta.Height, *p.request.UpscaleFactor, sourceMeta.DurationSeconds)
+		if costErr != nil {
+			return service.TaskErrorWrapperLocal(costErr, "invalid_upscale_source", http.StatusBadRequest)
+		}
+		p.cost = cost
+		p.tier = tier
+		p.durationSeconds = sourceMeta.DurationSeconds
+		if p.spec.MediaType == "video" {
+			p.rateCNY = ratio_setting.FalUpscaleSelfHostedRates(p.spec.ID)[tier]
+		} else {
+			p.rateCNY = cost
+		}
+		a.plan = p
+		info.Action = "upscale_" + p.spec.MediaType
+		info.UpstreamModelName = info.OriginModelName
+		return nil
+	}
 	settings := info.ChannelSetting.FalUpscale
 	if settings == nil {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("Topaz invoice reservation is not configured"), "fal_billing_unavailable", 503)
@@ -264,6 +342,22 @@ func (a *UpscaleAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInf
 	if a.plan == nil {
 		return nil
 	}
+	if a.plan.spec.SelfHosted {
+		details := map[string]any{
+			"billing_mode":     service.SelfHostedUpscaleBillingMode,
+			"media_type":       a.plan.spec.MediaType,
+			"tier":             a.plan.tier,
+			"output_price_cny": a.plan.cost,
+			"currency":         "CNY",
+		}
+		if a.plan.spec.MediaType == "video" {
+			details["resolution"] = a.plan.tier
+			details["output_seconds"] = a.plan.durationSeconds
+			details["per_second_cny"] = a.plan.rateCNY
+		}
+		c.Set("video_second_billing", details)
+		return map[string]float64{"billable_units": a.plan.cost}
+	}
 	c.Set("video_second_billing", map[string]any{"billing_mode": "fal_invoice", "media_type": a.plan.spec.MediaType, "usd_cny": a.plan.fx, "reserve_usd": a.plan.reserveUSD, "markup": ratio_setting.FalUpscaleMarkup, "currency": "CNY"})
 	return map[string]float64{"billable_units": a.plan.cost}
 }
@@ -272,6 +366,11 @@ func (a *UpscaleAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, e
 	spec, ok := ratio_setting.FalUpscaleForModel(info.UpstreamModelName)
 	if !ok {
 		return "", fmt.Errorf("invalid frozen Topaz model")
+	}
+	if spec.SelfHosted {
+		if err := ratio_setting.ValidateSelfHostedFalBaseURL(a.baseURL); err != nil {
+			return "", err
+		}
 	}
 	return a.baseURL + "/" + spec.Endpoint, nil
 }
@@ -337,14 +436,19 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 	name, _ := body["model"].(string)
 	spec, ok := ratio_setting.FalUpscaleForModel(name)
 	if !ok || !validID(id) {
-		return nil, fmt.Errorf("invalid Topaz task identity")
+		return nil, fmt.Errorf("invalid upscale task identity")
+	}
+	if spec.SelfHosted {
+		if err := ratio_setting.ValidateSelfHostedFalBaseURL(base); err != nil {
+			return nil, err
+		}
 	}
 	client, err := service.GetHttpClientWithProxy(proxy)
 	if err != nil {
 		return nil, err
 	}
 	// fal's official SDK polls/cancels the parent application (owner/alias).
-	root := strings.TrimRight(base, "/") + "/topaz/upscale/requests/" + id
+	root := strings.TrimRight(base, "/") + "/" + spec.EffectivePollRoot() + id
 	status, code, err := upscaleQuery(ctx, client, http.MethodGet, root+"/status", key)
 	if err != nil {
 		return nil, err
@@ -356,13 +460,17 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 	if common.Unmarshal(status, &q) != nil || q.RequestID != id {
 		return nil, fmt.Errorf("fal status identity mismatch")
 	}
-	if q.Status == "COMPLETED" {
+	if q.Status == "COMPLETED" && q.Error == "" {
 		data, code, err := upscaleQuery(ctx, client, http.MethodGet, root, key)
 		if err != nil {
 			return nil, err
 		}
 		if code == 422 {
-			q.Error = "Topaz upscaling failed"
+			if spec.SelfHosted {
+				q.Error = "Upscaling failed"
+			} else {
+				q.Error = "Topaz upscaling failed"
+			}
 		} else if code != 200 {
 			return nil, fmt.Errorf("fal result returned HTTP %d", code)
 		} else {
@@ -370,9 +478,13 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 			if common.Unmarshal(data, &output) != nil {
 				return nil, fmt.Errorf("invalid Topaz result")
 			}
-			q.Image, q.Video = output.Image, output.Video
-			if (spec.MediaType == "image" && (q.Image == nil || q.Video != nil)) || (spec.MediaType == "video" && (q.Video == nil || q.Image != nil)) {
-				return nil, fmt.Errorf("Topaz result media type mismatch")
+			if output.Error != "" {
+				q.Error = output.Error
+			} else {
+				q.Image, q.Video = output.Image, output.Video
+				if (spec.MediaType == "image" && (q.Image == nil || q.Video != nil)) || (spec.MediaType == "video" && (q.Video == nil || q.Image != nil)) {
+					return nil, fmt.Errorf("Topaz result media type mismatch")
+				}
 			}
 			// Delivery queries never wait for the separate billing API. The
 			// durable task poll reconciles the original invoice after completion.
@@ -415,9 +527,12 @@ func (a *UpscaleAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, er
 		result.Status, result.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted
 	case "IN_PROGRESS", "CANCELLATION_REQUESTED":
 		result.Status, result.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
+	case "ERROR", "FAILED":
+		result.Status, result.Progress, result.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, sanitizeUpscaleFailureReason(q.Error, "Upscaling failed")
+		return result, nil
 	case "COMPLETED":
 		if q.Error != "" {
-			result.Status, result.Progress, result.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, "Topaz upscaling failed"
+			result.Status, result.Progress, result.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, sanitizeUpscaleFailureReason(q.Error, "Upscaling failed")
 			return result, nil
 		}
 		file := q.Image
@@ -449,18 +564,32 @@ func (a *UpscaleAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) 
 }
 
 // Cancellation is a request, not proof of a terminal failure or a refund.
-func CancelUpscale(ctx context.Context, base, key, id, proxy string) error {
-	if base == "" {
-		base = constant.ChannelBaseURLs[constant.ChannelTypeFal]
-	}
+func CancelUpscale(ctx context.Context, base, key, id, proxy string, modelName ...string) error {
 	if !validID(id) {
-		return fmt.Errorf("invalid Topaz request ID")
+		return fmt.Errorf("invalid upscale request ID")
+	}
+	pollRoot := "topaz/upscale/requests/"
+	if len(modelName) > 0 {
+		name := strings.TrimSpace(modelName[0])
+		spec, ok := ratio_setting.FalUpscaleForModel(name)
+		if !ok {
+			return fmt.Errorf("unknown upscale model for cancellation")
+		}
+		if spec.SelfHosted {
+			if err := ratio_setting.ValidateSelfHostedFalBaseURL(base); err != nil {
+				return err
+			}
+		}
+		pollRoot = spec.EffectivePollRoot()
+	}
+	if strings.TrimSpace(base) == "" {
+		base = constant.ChannelBaseURLs[constant.ChannelTypeFal]
 	}
 	client, err := service.GetHttpClientWithProxy(proxy)
 	if err != nil {
 		return fmt.Errorf("fal cancellation unavailable")
 	}
-	data, status, err := upscaleQuery(ctx, client, http.MethodPut, strings.TrimRight(base, "/")+"/topaz/upscale/requests/"+id+"/cancel", key)
+	data, status, err := upscaleQuery(ctx, client, http.MethodPut, strings.TrimRight(base, "/")+"/"+pollRoot+id+"/cancel", key)
 	if err != nil || (status != 200 && status != 202) {
 		return fmt.Errorf("fal cancellation could not be confirmed")
 	}

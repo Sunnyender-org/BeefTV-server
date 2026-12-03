@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -66,6 +67,25 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		_, err = c.Writer.Write(bodyBytes)
 		if err != nil {
 			logger.LogError(c, fmt.Sprintf("failed to write TTS response: %v", err))
+		}
+
+		// Self-hosted qwen3-tts-beeftv bills strictly per input character (matching
+		// /v1/media/tasks and EnterpriseCNYPricebook input_cny), never duration-derived
+		// AudioTokens which would trigger PostAudioConsumeQuota overcharging.
+		if info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedQwen3TTSModel {
+			chars := usage.PromptTokens
+			if audioReq, ok := info.Request.(*dto.AudioRequest); ok {
+				if n := len([]rune(strings.TrimSpace(audioReq.Input))); n > 0 {
+					chars = n
+				}
+			}
+			usage.PromptTokens = chars
+			usage.CompletionTokens = 0
+			usage.TotalTokens = chars
+			usage.PromptTokensDetails.TextTokens = chars
+			usage.PromptTokensDetails.AudioTokens = 0
+			usage.CompletionTokenDetails.AudioTokens = 0
+			return usage
 		}
 
 		// 计算音频时长并更新 usage

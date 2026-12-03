@@ -36,35 +36,23 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 		channelType int
 	}
 	var candidates []candidate
-	for _, spec := range ratio_setting.FalUpscaleModels() {
-		mode := ""
-		if idx := strings.LastIndex(spec.Endpoint, "/"); idx >= 0 {
-			mode = spec.Endpoint[idx+1:]
-		}
+	for _, spec := range ratio_setting.AllFalUpscaleModels() {
 		candidates = append(candidates, candidate{
 			channelType: constant.ChannelTypeFal,
-			item: upscaleSupportedModel{
-				ID:             spec.ID,
-				Label:          spec.Label,
-				MediaType:      spec.MediaType,
-				Mode:           mode,
-				BillingMode:    "fal_invoice_cny",
-				BillingSummary: "账单核对完成后按实际费用结算，多扣的退回",
-				Endpoint:       spec.Endpoint,
-				ProviderModel:  spec.ProviderModel,
-			},
+			item:        upscaleModelMetadata(spec),
 		})
 	}
 	for _, spec := range ratio_setting.MPSUpscaleModels() {
 		candidates = append(candidates, candidate{
 			channelType: constant.ChannelTypeTencent,
 			item: upscaleSupportedModel{
-				ID:             spec.ID,
-				Label:          spec.Label,
-				MediaType:      spec.MediaType,
-				Mode:           spec.Mode,
-				BillingMode:    service.MPSVideoBillingMode,
-				BillingSummary: "按视频时长与输出分辨率档位计费，多扣自动退回",
+				ID:              spec.ID,
+				Label:           spec.Label,
+				MediaType:       spec.MediaType,
+				Mode:            spec.Mode,
+				BillingMode:     service.MPSVideoBillingMode,
+				BillingSummary:  "按视频时长与输出分辨率档位计费，多扣自动退回",
+				MaxVideoSeconds: int(service.FalUpscaleMaxVideoSeconds),
 			},
 		})
 	}
@@ -87,6 +75,12 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 		}
 		if cand.channelType == constant.ChannelTypeTencent {
 			if service.HasReadyMPSAbility(group, cand.item.ID) {
+				matched = append(matched, cand.item)
+			}
+			continue
+		}
+		if spec, isFal := ratio_setting.FalUpscaleForModel(cand.item.ID); isFal && spec.SelfHosted {
+			if service.HasReadySelfHostedFalAbility(group, cand.item.ID) {
 				matched = append(matched, cand.item)
 			}
 			continue

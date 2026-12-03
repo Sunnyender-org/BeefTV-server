@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -611,6 +612,14 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 		if info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != "" {
 			return nil, service.TaskErrorWrapper(errors.New("Video request could not be completed. Contact support with the task ID."), "video_provider_error", resp.StatusCode)
 		}
+		if platform == constant.TaskPlatformManagedAudio && info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" {
+			msg := sanitizeSelfHostedManagedAudioError(resp.StatusCode, responseBody)
+			code := "invalid_audio_parameters"
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				code = "audio_provider_error"
+			}
+			return nil, service.TaskErrorWrapper(errors.New(msg), code, resp.StatusCode)
+		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
 
@@ -1086,4 +1095,54 @@ func TaskModel2AdminDto(task *model.Task) *dto.TaskDto {
 		row.VideoSecondBilling = bc.VideoSecondBilling
 	}
 	return row
+}
+
+var selfHostedBareIPv4Pattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+
+func sanitizeSelfHostedManagedAudioError(statusCode int, raw []byte) string {
+	if statusCode >= 500 || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return relaycommon.ManagedAudioInternalTaskPublicMessage
+	}
+	if statusCode == http.StatusTooManyRequests {
+		return "当前音频生成通道繁忙，本次未扣费，请稍后重试"
+	}
+	var detail string
+	var objErr struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if common.Unmarshal(raw, &objErr) == nil {
+		detail = strings.TrimSpace(objErr.Error.Message)
+		if detail == "" {
+			detail = strings.TrimSpace(objErr.Message)
+		}
+	}
+	if detail == "" {
+		var strErr struct {
+			Error string `json:"error"`
+		}
+		if common.Unmarshal(raw, &strErr) == nil {
+			detail = strings.TrimSpace(strErr.Error)
+		}
+	}
+	if detail == "" {
+		return "音频服务拒绝了这次请求，请调整参数或内容后重试"
+	}
+	lower := strings.ToLower(detail)
+	if strings.Contains(lower, "traceback") || strings.Contains(lower, "authorization") || strings.Contains(lower, "bearer ") || strings.Contains(lower, "sk-") || strings.Contains(lower, "secret") || strings.Contains(lower, "token=") || strings.Contains(lower, "api_key") || strings.Contains(lower, "apikey") || strings.Contains(lower, "password") {
+		return "音频服务拒绝了这次请求，请调整参数或内容后重试"
+	}
+	// Scrub IP:port BEFORE common.MaskSensitiveInfo so port numbers are not left behind.
+	detail = strings.TrimSpace(selfHostedBareIPv4Pattern.ReplaceAllString(detail, "[redacted]"))
+	detail = strings.TrimSpace(common.MaskSensitiveInfo(detail))
+	if runes := []rune(detail); len(runes) > 200 {
+		detail = string(runes[:200]) + "…"
+	}
+	normalized, _ := relaycommon.NormalizeTaskPublicError(detail, "")
+	if strings.TrimSpace(normalized) == "" {
+		return "音频服务拒绝了这次请求，请调整参数或内容后重试"
+	}
+	return normalized
 }

@@ -62,9 +62,15 @@ func EnterprisePricedModelSourceGroup(model string) (string, bool) {
 		}
 		price, priced := EnterpriseCNYModelPriceFor(model)
 		if !priced {
+			if spec, ok := FalUpscaleForModel(model); ok && spec.SelfHosted {
+				return EnterpriseBillingGroup, true
+			}
 			return "", false
 		}
 		if price.VideoPricing != nil {
+			if ValidateSelfHostedUpscaleVideoPricing(model, price) {
+				return EnterpriseBillingGroup, true
+			}
 			if _, ok := ResolveEnterpriseVideoModel(model); !ok {
 				return "", false
 			}

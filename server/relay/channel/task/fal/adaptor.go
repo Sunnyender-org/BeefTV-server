@@ -38,12 +38,7 @@ func (a *TaskAdaptor) GetModelList() []string {
 }
 func (a *TaskAdaptor) GetChannelName() string { return "fal.ai" }
 func isOfficialFalHost(rawBase string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawBase))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	return host == "fal.run" || strings.HasSuffix(host, ".fal.run") || host == "fal.ai" || strings.HasSuffix(host, ".fal.ai")
+	return ratio_setting.IsOfficialFalHost(rawBase)
 }
 
 func validateFalH3ChannelBaseURL(originModel, upstreamModel, rawBase string) error {

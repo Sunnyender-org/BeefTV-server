@@ -22,33 +22,49 @@ import (
 )
 
 type upscaleSupportedModel struct {
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	MediaType      string `json:"media_type"`
-	Mode           string `json:"mode,omitempty"`
-	BillingMode    string `json:"billing_mode,omitempty"`
-	BillingSummary string `json:"billing_summary,omitempty"`
-	Endpoint       string `json:"endpoint,omitempty"`
-	ProviderModel  string `json:"provider_model,omitempty"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	MediaType       string `json:"media_type"`
+	Mode            string `json:"mode,omitempty"`
+	BillingMode     string `json:"billing_mode,omitempty"`
+	BillingSummary  string `json:"billing_summary,omitempty"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	ProviderModel   string `json:"provider_model,omitempty"`
+	MaxVideoSeconds int    `json:"max_video_seconds,omitempty"`
 }
 
 func FalUpscaleCapabilities(c *gin.Context) {
 	supported := discoverSupportedUpscaleModels(c)
 	billing := "fal_invoice_cny"
-	hasFal, hasMPS := false, false
+	hasFal, hasMPS, hasSelfHosted := false, false, false
 	var mpsModels []string
 	for _, item := range supported {
-		if item.BillingMode == "mps_video_seconds" {
+		switch item.BillingMode {
+		case "mps_video_seconds":
 			hasMPS = true
 			mpsModels = append(mpsModels, item.ID)
-		} else {
+		case "selfhosted_fixed_cny":
+			hasSelfHosted = true
+		default:
 			hasFal = true
 		}
 	}
-	if hasMPS && !hasFal {
-		billing = "mps_video_seconds"
-	} else if hasMPS && hasFal {
+	modes := 0
+	if hasFal {
+		modes++
+	}
+	if hasMPS {
+		modes++
+	}
+	if hasSelfHosted {
+		modes++
+	}
+	if modes > 1 {
 		billing = "mixed_cny"
+	} else if hasMPS {
+		billing = "mps_video_seconds"
+	} else if hasSelfHosted {
+		billing = "selfhosted_fixed_cny"
 	}
 	maxVideoBytes := service.MediaToolVideoMaxBytes
 	if hasMPS {
@@ -68,24 +84,46 @@ func FalUpscaleCapabilities(c *gin.Context) {
 	})
 }
 
-func defaultSupportedUpscaleModels() []upscaleSupportedModel {
-	raw := ratio_setting.FalUpscaleModels()
-	out := make([]upscaleSupportedModel, 0, len(raw))
-	for _, spec := range raw {
-		mode := ""
+func upscaleModelMetadata(spec ratio_setting.FalUpscaleModel) upscaleSupportedModel {
+	mode := spec.Mode
+	if mode == "" {
 		if idx := strings.LastIndex(spec.Endpoint, "/"); idx >= 0 {
 			mode = spec.Endpoint[idx+1:]
 		}
-		out = append(out, upscaleSupportedModel{
-			ID:             spec.ID,
-			Label:          spec.Label,
-			MediaType:      spec.MediaType,
-			Mode:           mode,
-			BillingMode:    "fal_invoice_cny",
-			BillingSummary: "账单核对完成后按实际费用结算，多扣的退回",
-			Endpoint:       spec.Endpoint,
-			ProviderModel:  spec.ProviderModel,
-		})
+	}
+	item := upscaleSupportedModel{
+		ID:             spec.ID,
+		Label:          spec.Label,
+		MediaType:      spec.MediaType,
+		Mode:           mode,
+		BillingMode:    "fal_invoice_cny",
+		BillingSummary: "账单核对完成后按实际费用结算，多扣的退回",
+		Endpoint:       spec.Endpoint,
+		ProviderModel:  spec.ProviderModel,
+	}
+	if spec.MediaType == "video" {
+		if spec.MaxVideoSeconds > 0 {
+			item.MaxVideoSeconds = int(spec.MaxVideoSeconds)
+		} else {
+			item.MaxVideoSeconds = int(service.FalUpscaleMaxVideoSeconds)
+		}
+	}
+	if spec.SelfHosted {
+		item.BillingMode = "selfhosted_fixed_cny"
+		if spec.MediaType == "video" {
+			item.BillingSummary = "自部署按输出分辨率档位与秒数固定计费（最长 60 秒）"
+		} else {
+			item.BillingSummary = "自部署单步扩散图片超分，按张固定计费"
+		}
+	}
+	return item
+}
+
+func defaultSupportedUpscaleModels() []upscaleSupportedModel {
+	raw := ratio_setting.AllFalUpscaleModels()
+	out := make([]upscaleSupportedModel, 0, len(raw))
+	for _, spec := range raw {
+		out = append(out, upscaleModelMetadata(spec))
 	}
 	return out
 }
@@ -133,6 +171,32 @@ func EstimateFalUpscale(c *gin.Context) {
 	}
 	reserve := adapter.EstimateBilling(c, info)["billable_units"]
 	c.Header("Cache-Control", "private, no-store")
+	if spec, ok := ratio_setting.FalUpscaleForModel(info.OriginModelName); ok && spec.SelfHosted {
+		finalPrice := "fixed_cny_per_image"
+		if spec.MediaType == "video" {
+			finalPrice = "duration_seconds * tier_rate_cny_per_second"
+		}
+		resp := gin.H{
+			"model":                info.OriginModelName,
+			"currency":             "CNY",
+			"reservation":          reserve,
+			"billing_mode":         service.SelfHostedUpscaleBillingMode,
+			"final_price":          finalPrice,
+			"generation_submitted": false,
+		}
+		if raw, exists := c.Get("video_second_billing"); exists {
+			if details, ok := raw.(map[string]any); ok {
+				if tier, _ := details["tier"].(string); tier != "" {
+					resp["tier"] = tier
+				}
+				if rate, ok := details["per_second_cny"].(float64); ok && rate > 0 {
+					resp["per_second_cny"] = rate
+				}
+			}
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"model":                info.OriginModelName,
 		"currency":             "CNY",
@@ -233,7 +297,18 @@ func CancelFalUpscaleTask(c *gin.Context) {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
-	if err := fal.CancelUpscale(ctx, ch.GetBaseURL(), key, task.GetUpstreamTaskID(), ch.GetSetting().Proxy); err != nil {
+	modelName := strings.TrimSpace(task.Properties.OriginModelName)
+	if modelName == "" {
+		modelName = strings.TrimSpace(task.Properties.UpstreamModelName)
+	}
+	if modelName == "" && task.PrivateData.BillingContext != nil {
+		modelName = strings.TrimSpace(task.PrivateData.BillingContext.OriginModelName)
+	}
+	if modelName == "" {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	if err := fal.CancelUpscale(ctx, ch.GetBaseURL(), key, task.GetUpstreamTaskID(), ch.GetSetting().Proxy, modelName); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "upscale_cancel_unknown", "message": "Cancellation could not be confirmed. Keep querying the original task."}})
 		return
 	}

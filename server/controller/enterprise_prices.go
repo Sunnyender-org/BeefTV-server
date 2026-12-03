@@ -74,7 +74,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 		if len(enterprisePrices) > 0 {
 			price, ok := ratio_setting.EnterpriseCNYModelPriceFor(p.ModelName)
 			if !ok {
-				continue
+				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); !isSelf || !spec.SelfHosted {
+					continue
+				}
 			}
 			row := enterpriseModelPrice{ModelName: p.ModelName, Mode: "tokens"}
 			if table := ratio_setting.ImagePrices(p.ModelName, ratio_setting.EnterpriseCNYPricebookID); table != nil {
@@ -99,12 +101,23 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				}
 			}
 			if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
-				// Topaz upscaling is billed from the supplier invoice, so the
-				// pricebook amount is a reservation ceiling, never a unit price.
-				row.Mode = "per_request"
-				row.InvoiceBilling = &enterpriseInvoiceBilling{MediaType: spec.MediaType}
-				if price.FixedCNY != nil && *price.FixedCNY > 0 {
-					row.InvoiceBilling.ReservationCNY = price.FixedCNY
+				if spec.SelfHosted {
+					row.Mode = "per_request"
+					if spec.MediaType == "video" {
+						row.PerSecond = ratio_setting.FalUpscaleSelfHostedRates(spec.ID)
+						row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
+					} else {
+						row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
+						row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
+					}
+				} else {
+					// Topaz upscaling is billed from the supplier invoice, so the
+					// pricebook amount is a reservation ceiling, never a unit price.
+					row.Mode = "per_request"
+					row.InvoiceBilling = &enterpriseInvoiceBilling{MediaType: spec.MediaType}
+					if price.FixedCNY != nil && *price.FixedCNY > 0 {
+						row.InvoiceBilling.ReservationCNY = price.FixedCNY
+					}
 				}
 			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
 				row.Mode = "per_request"
@@ -304,6 +317,22 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 	}
 
 	if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
+		if spec.SelfHosted {
+			row.Mode = "per_request"
+			if spec.MediaType == "video" {
+				row.PerSecond = ratio_setting.FalUpscaleSelfHostedRates(spec.ID)
+				if includeEnterpriseNotes {
+					row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
+				}
+			} else {
+				row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
+				if includeEnterpriseNotes {
+					row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
+				}
+			}
+			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+			return row, true
+		}
 		if ratio_setting.IsCNYPricebookGroup(group) && ratio_setting.WorkBuddyCNYPricebookEnabled() {
 			if price, ok := ratio_setting.GetWorkBuddyCNYPricebookCopy()[p.ModelName]; ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
 				row.Mode = "per_request"

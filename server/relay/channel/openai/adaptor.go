@@ -27,6 +27,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/common_handler"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
@@ -198,6 +199,11 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		url = strings.Replace(url, "{model}", info.UpstreamModelName, -1)
 		return url, nil
 	default:
+		if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" {
+			if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
+				return "", err
+			}
+		}
 		if (info.RelayFormat == types.RelayFormatClaude || info.RelayFormat == types.RelayFormatGemini) &&
 			info.RelayMode != relayconstant.RelayModeResponses &&
 			info.RelayMode != relayconstant.RelayModeResponsesCompact {
@@ -408,6 +414,52 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
 	a.ResponseFormat = request.ResponseFormat
 	if info.RelayMode == relayconstant.RelayModeAudioSpeech {
+		if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedQwen3TTSModel {
+			if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
+				return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
+			}
+			normInput, normVoice, refAudioURL, _, err := service.ValidateSelfHostedQwen3TTSRequest(request)
+			if err != nil {
+				return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			info.IsStream = false
+			wire := map[string]any{
+				"model": request.Model,
+				"input": normInput,
+				"voice": normVoice,
+			}
+			if rf := strings.TrimSpace(request.ResponseFormat); rf != "" {
+				wire["response_format"] = rf
+			}
+			if request.Speed != nil {
+				wire["speed"] = *request.Speed
+			}
+			if instr := strings.TrimSpace(request.Instructions); instr != "" {
+				wire["instructions"] = instr
+			}
+			if len(request.Language) > 0 && string(request.Language) != "null" {
+				var lang string
+				if common.Unmarshal(request.Language, &lang) == nil && strings.TrimSpace(lang) != "" {
+					wire["language"] = strings.TrimSpace(lang)
+				}
+			}
+			if len(request.RefText) > 0 && string(request.RefText) != "null" {
+				var refText string
+				if common.Unmarshal(request.RefText, &refText) == nil && strings.TrimSpace(refText) != "" {
+					wire["ref_text"] = strings.TrimSpace(refText)
+				}
+			}
+			if refAudioURL != "" {
+				wire["metadata"] = map[string]any{
+					"references": []map[string]string{{"audio_url": refAudioURL}},
+				}
+			}
+			jsonData, err := common.Marshal(wire)
+			if err != nil {
+				return nil, fmt.Errorf("error marshalling object: %w", err)
+			}
+			return bytes.NewReader(jsonData), nil
+		}
 		jsonData, err := common.Marshal(request)
 		if err != nil {
 			return nil, fmt.Errorf("error marshalling object: %w", err)

@@ -13,7 +13,7 @@ import (
 // Discovery advertises the validator's values; this pins both together so the
 // client never needs a Topaz name table.
 func TestManagedUpscaleCapabilityMatchesAdapterValidation(t *testing.T) {
-	for _, spec := range ratio_setting.FalUpscaleModels() {
+	for _, spec := range ratio_setting.AllFalUpscaleModels() {
 		t.Run(spec.ID, func(t *testing.T) {
 			capability := service.ManagedUpscaleCapability(spec)
 			require.Equal(t, []string{spec.MediaType}, capability.ReferenceKinds)

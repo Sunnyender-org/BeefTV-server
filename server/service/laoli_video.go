@@ -25,6 +25,12 @@ func VideoChannelAllowsRequest(c *gin.Context, group, name string, channel *mode
 	if channel == nil {
 		return false
 	}
+	if spec, ok := ratio_setting.FalUpscaleForModel(name); ok && spec.SelfHosted {
+		return channel.Type == constant.ChannelTypeFal && ratio_setting.ValidateSelfHostedFalBaseURL(channel.GetBaseURL()) == nil
+	}
+	if ResolveSelfHostedChannelUtilityModel(name, channel) != "" {
+		return channel.Type == constant.ChannelTypeOpenAI && ValidateSelfHostedOpenAIBaseURL(channel.GetBaseURL()) == nil
+	}
 	if handled, allowed := wandVideoAllowsRequest(c, name, channel); handled {
 		return allowed
 	}

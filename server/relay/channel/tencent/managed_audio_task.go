@@ -29,10 +29,12 @@ import (
 // This adapter never emits audio bytes or polls from the public task GET.
 type ManagedAudioTaskAdaptor struct {
 	taskcommon.BaseBilling
-	info     *relaycommon.RelayInfo
-	body     []byte
-	endpoint string
-	vod      bool
+	info                 *relaycommon.RelayInfo
+	body                 []byte
+	endpoint             string
+	vod                  bool
+	selfHosted           bool
+	selfHostedInputChars int
 }
 
 func (a *ManagedAudioTaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -44,6 +46,15 @@ func (a *ManagedAudioTaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	copy.RelayMode = relayconstant.RelayModeAudioSpeech
 	a.info = &copy
 	a.vod = strings.HasPrefix(info.ApiKey, "vod|")
+	a.selfHosted = info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedQwen3TTSModel
+	if a.selfHosted {
+		if service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
+			a.endpoint = strings.TrimRight(strings.TrimSpace(info.ChannelBaseUrl), "/") + "/v1/audio/speech"
+		} else {
+			a.endpoint = ""
+		}
+		return
+	}
 	base := strings.TrimRight(ResolveBaseURL(info.ApiKey, info.ChannelBaseUrl), "/")
 	if a.vod {
 		if base == "" || base == strings.TrimRight(constant.ChannelBaseURLs[constant.ChannelTypeTencent], "/") {
@@ -65,7 +76,7 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 	fail := func(err error) *dto.TaskError {
 		return service.TaskErrorWrapperLocal(err, "invalid_audio_parameters", 400)
 	}
-	if info.ChannelType != constant.ChannelTypeTencent || a.info == nil {
+	if a.info == nil || (info.ChannelType != constant.ChannelTypeTencent && info.ChannelType != constant.ChannelTypeOpenAI) {
 		return fail(errors.New("this route does not support managed audio"))
 	}
 	var req dto.AudioRequest
@@ -87,12 +98,15 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 	}
 	a.Init(info)
 	a.info.UpstreamModelName = req.Model
+	if info.ChannelType == constant.ChannelTypeOpenAI && !a.selfHosted {
+		return fail(errors.New("this route does not support managed audio"))
+	}
 	operation := c.GetString("managed_media_operation")
-	capability := service.ManagedAudioCapability(info.ChannelType, req.Model)
+	capability := service.ManagedAudioCapabilityForRoute(info.ChannelType, info.OriginModelName, req.Model)
 	if capability == nil || (operation != "" && !common.StringsContains(capability.Operations, operation)) {
 		return fail(errors.New("unsupported managed audio operation"))
 	}
-	if req.Instructions != "" && !isTokenHubSeedAudioModel(req.Model) {
+	if req.Instructions != "" && !isTokenHubSeedAudioModel(req.Model) && !a.selfHosted {
 		return fail(errors.New("selected audio route does not support instructions"))
 	}
 	if req.Pitch != nil && !common.StringsContains(capability.Options, "pitch") {
@@ -117,6 +131,48 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 				return fail(fmt.Errorf("selected audio route does not support %s", key))
 			}
 		}
+	}
+	if a.selfHosted {
+		if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_channel_route", http.StatusServiceUnavailable)
+		}
+		if operation != "" && operation != "synthesize" {
+			return fail(errors.New("audio operation is not supported by selected route"))
+		}
+		input, voice, refAudioURL, charCount, err := service.ValidateSelfHostedQwen3TTSRequest(req)
+		if err != nil {
+			return fail(err)
+		}
+		a.selfHostedInputChars = charCount
+		wire := map[string]any{
+			"model":           req.Model,
+			"input":           input,
+			"voice":           voice,
+			"response_format": "mp3",
+			"output_format":   "url",
+		}
+		if req.Speed != nil {
+			wire["speed"] = *req.Speed
+		}
+		if instr := strings.TrimSpace(req.Instructions); instr != "" {
+			wire["instructions"] = instr
+		}
+		if refAudioURL != "" {
+			wire["metadata"] = map[string]any{
+				"references": []map[string]string{{"audio_url": refAudioURL}},
+			}
+		}
+		var marshalErr error
+		a.body, marshalErr = common.Marshal(wire)
+		if marshalErr != nil {
+			return fail(errors.New("invalid audio body"))
+		}
+		a.endpoint = strings.TrimRight(strings.TrimSpace(info.ChannelBaseUrl), "/") + "/v1/audio/speech"
+		if operation == "" {
+			operation = "synthesize"
+		}
+		info.Action = "audio_" + operation
+		return nil
 	}
 	if operation == "synthesize" && (a.vod || (!isTokenHubSpeechModel(req.Model) && !isTokenHubSeedAudioModel(req.Model))) || operation == "generate" && (isTokenHubSpeechModel(req.Model) || isTokenHubSeedAudioModel(req.Model)) {
 		return fail(errors.New("audio operation is not supported by selected route"))
@@ -186,7 +242,18 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 	info.Action = "audio_" + operation
 	return nil
 }
-func (a *ManagedAudioTaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) {
+func (a *ManagedAudioTaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if a.selfHosted {
+		base := ""
+		if info != nil {
+			base = info.ChannelBaseUrl
+		} else if a.info != nil {
+			base = a.info.ChannelBaseUrl
+		}
+		if err := service.ValidateSelfHostedOpenAIBaseURL(base); err != nil {
+			return "", err
+		}
+	}
 	if a.endpoint == "" {
 		return "", errors.New("audio route missing")
 	}
@@ -207,12 +274,25 @@ func (a *ManagedAudioTaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.R
 	return nil
 }
 func (a *ManagedAudioTaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, reader io.Reader) (*http.Response, error) {
+	if a.selfHosted {
+		if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
+			return nil, service.WrapVideoSubmitPreSendError(c, err)
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(reader, service.MaxDirectImageResponseBytes+1))
 	if a.body == nil {
 		a.body = raw
 	}
 	if err != nil || !bytes.Equal(raw, a.body) {
 		return nil, service.WrapVideoSubmitPreSendError(c, errors.New("audio parameter overrides cannot change the validated wire"))
+	}
+	if a.selfHosted && a.selfHostedInputChars <= 0 && len(raw) > 0 {
+		var sent struct {
+			Input string `json:"input"`
+		}
+		if common.Unmarshal(raw, &sent) == nil {
+			a.selfHostedInputChars = len([]rune(strings.TrimSpace(sent.Input)))
+		}
 	}
 	if int64(len(raw)) > service.MaxDirectImageResponseBytes {
 		return nil, service.WrapVideoSubmitPreSendError(c, errors.New("audio control body exceeds limit"))
@@ -263,6 +343,18 @@ func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response
 	} else {
 		var upstream tokenHubAudioResponse
 		if common.Unmarshal(raw, &upstream) != nil {
+			if a.selfHosted {
+				var simpleErr struct {
+					Error string `json:"error"`
+				}
+				if common.Unmarshal(raw, &simpleErr) == nil && strings.TrimSpace(simpleErr.Error) != "" {
+					c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(raw)))
+					c.Set("video_submission_rejected", true)
+					return fail(describeManagedAudioUpstreamRejection(tokenHubAudioResponse{
+						Error: &tokenHubUpstreamError{Message: strings.TrimSpace(simpleErr.Error)},
+					}))
+				}
+			}
 			return fail("invalid native audio result")
 		}
 		if upstream.Error.isSet() || upstream.BaseResp.StatusCode != 0 || upstream.Code != 0 {
@@ -281,18 +373,38 @@ func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response
 		if !completed || !service.IsDirectImageHTTPS(audioURL) {
 			return fail("original audio result is unconfirmed or not a public URL")
 		}
-		usage := upstream.Usage.TotalTokens
-		if usage == 0 {
-			usage = upstream.Usage.MusicTotalTokens
-		}
-		if usage == 0 {
-			usage = upstream.TokenHubUsage.TotalTokens
-		}
-		if upstream.ExtraInfo.UsageCharacters > 0 {
-			usage = int(upstream.ExtraInfo.UsageCharacters)
-		}
-		if !info.PriceData.UsePrice && info.ChannelMeta != nil && isTokenHubSpeechModel(info.UpstreamModelName) && upstream.ExtraInfo.UsageCharacters <= 0 {
-			return fail("original speech character usage is unconfirmed")
+		var usage int
+		if a.selfHosted {
+			switch {
+			case upstream.ExtraInfo.UsageCharacters > 0:
+				usage = int(upstream.ExtraInfo.UsageCharacters)
+			case upstream.Usage.Chars > 0:
+				usage = upstream.Usage.Chars
+			case a.selfHostedInputChars > 0:
+				usage = a.selfHostedInputChars
+			}
+			if usage <= 0 && len(a.body) > 0 {
+				var sent struct {
+					Input string `json:"input"`
+				}
+				if common.Unmarshal(a.body, &sent) == nil {
+					usage = len([]rune(strings.TrimSpace(sent.Input)))
+				}
+			}
+		} else {
+			usage = upstream.Usage.TotalTokens
+			if usage == 0 {
+				usage = upstream.Usage.MusicTotalTokens
+			}
+			if usage == 0 {
+				usage = upstream.TokenHubUsage.TotalTokens
+			}
+			if upstream.ExtraInfo.UsageCharacters > 0 {
+				usage = int(upstream.ExtraInfo.UsageCharacters)
+			}
+			if !info.PriceData.UsePrice && info.ChannelMeta != nil && isTokenHubSpeechModel(info.UpstreamModelName) && upstream.ExtraInfo.UsageCharacters <= 0 {
+				return fail("original speech character usage is unconfirmed")
+			}
 		}
 		if !info.PriceData.UsePrice && usage <= 0 {
 			return fail("original audio usage is unconfirmed")

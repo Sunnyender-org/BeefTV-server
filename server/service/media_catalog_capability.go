@@ -1,14 +1,230 @@
 package service
 
 import (
+	"fmt"
+	"net/url"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm/clause"
-	"strings"
 )
+
+const (
+	SelfHostedQwen3TTSModel = "qwen3-tts-beeftv"
+	SelfHostedBiRefNetModel = "birefnet-beeftv"
+)
+
+// SelfHostedQwen3TTSSpeakers is the single source of truth for allowed Qwen3-TTS voices.
+var SelfHostedQwen3TTSSpeakers = []string{
+	"auto", "vivian", "serena", "uncle_fu", "dylan", "eric", "ryan", "aiden", "ono_anna", "sohee",
+}
+
+var qwen3TTSVoiceOptions = []mediaLabeledOption{
+	{Value: "auto", Label: "自动（三秒零样本克隆 / 默认）"},
+	{Value: "vivian", Label: "Vivian（甜美自然女声）"},
+	{Value: "serena", Label: "Serena（温柔知性女声）"},
+	{Value: "uncle_fu", Label: "Uncle Fu（沉稳中年男声）"},
+	{Value: "dylan", Label: "Dylan（阳光青年男声）"},
+	{Value: "eric", Label: "Eric（磁性男声）"},
+	{Value: "ryan", Label: "Ryan（清新英语男声）"},
+	{Value: "aiden", Label: "Aiden（自然英语男声）"},
+	{Value: "ono_anna", Label: "Ono Anna（日语女声）"},
+	{Value: "sohee", Label: "Sohee（韩语女声）"},
+}
+
+func IsSelfHostedQwen3TTSModel(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), SelfHostedQwen3TTSModel)
+}
+
+func IsSelfHostedBiRefNetModel(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), SelfHostedBiRefNetModel)
+}
+
+func IsSelfHostedUtilityOpenAIModel(name string) bool {
+	return IsSelfHostedQwen3TTSModel(name) || IsSelfHostedBiRefNetModel(name)
+}
+
+func ResolveSelfHostedUtilityOpenAIModel(names ...string) string {
+	for _, name := range names {
+		if IsSelfHostedQwen3TTSModel(name) {
+			return SelfHostedQwen3TTSModel
+		}
+		if IsSelfHostedBiRefNetModel(name) {
+			return SelfHostedBiRefNetModel
+		}
+	}
+	return ""
+}
+
+func ResolveSelfHostedChannelUtilityModel(publicModel string, channel *model.Channel) string {
+	if resolved := ResolveSelfHostedUtilityOpenAIModel(publicModel); resolved != "" {
+		return resolved
+	}
+	if channel == nil {
+		return ""
+	}
+	mapped, err := resolveOnlineExperienceMappedModel(publicModel, channel.ModelMapping)
+	if err != nil {
+		return ""
+	}
+	return ResolveSelfHostedUtilityOpenAIModel(mapped)
+}
+
+func ValidateSelfHostedOpenAIBaseURL(rawBase string) error {
+	trimmed := strings.TrimSpace(rawBase)
+	if trimmed == "" {
+		return fmt.Errorf("self-hosted utility model requires a custom gateway base_url")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("self-hosted utility base_url must be a clean http(s) URL without credentials, query, or fragment")
+	}
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+	if host == "openai.com" || strings.HasSuffix(host, ".openai.com") {
+		return fmt.Errorf("self-hosted utility model cannot route to official openai.com")
+	}
+	return nil
+}
+
+func SelfHostedOpenAIChannelReady(channelID int) bool {
+	if channelID <= 0 {
+		return false
+	}
+	ch, err := model.CacheGetChannel(channelID)
+	if err != nil || ch == nil || ch.Type != constant.ChannelTypeOpenAI {
+		return false
+	}
+	return ValidateSelfHostedOpenAIBaseURL(ch.GetBaseURL()) == nil
+}
+
+func ValidateSelfHostedQwen3TTSRequest(req dto.AudioRequest) (input string, voice string, refAudioURL string, charCount int, err error) {
+	input = strings.TrimSpace(req.Input)
+	if input == "" {
+		return "", "", "", 0, fmt.Errorf("input text is required")
+	}
+	charCount = len([]rune(input))
+	if charCount > 4000 {
+		return "", "", "", 0, fmt.Errorf("input text exceeds 4000 character limit")
+	}
+	if req.Speed != nil && (*req.Speed < 0.5 || *req.Speed > 2.0) {
+		return "", "", "", 0, fmt.Errorf("speed must be between 0.5 and 2.0")
+	}
+	if sf := strings.ToLower(strings.TrimSpace(req.StreamFormat)); sf != "" && sf != "audio" {
+		return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv does not support stream_format %q (use audio or omit)", req.StreamFormat)
+	}
+	if instr := strings.TrimSpace(req.Instructions); len([]rune(instr)) > 500 {
+		return "", "", "", 0, fmt.Errorf("instructions exceeds 500 character limit")
+	}
+	if len(req.RefText) > 0 && string(req.RefText) != "null" {
+		var rt string
+		if common.Unmarshal(req.RefText, &rt) != nil {
+			return "", "", "", 0, fmt.Errorf("ref_text must be a string")
+		}
+		if len([]rune(strings.TrimSpace(rt))) > 500 {
+			return "", "", "", 0, fmt.Errorf("ref_text exceeds 500 character limit")
+		}
+	}
+	if len(req.Language) > 0 && string(req.Language) != "null" {
+		var lang string
+		if common.Unmarshal(req.Language, &lang) != nil {
+			return "", "", "", 0, fmt.Errorf("language must be a string")
+		}
+	}
+	if len(req.Metadata) > 0 {
+		var parsedMeta struct {
+			References []struct {
+				ImageURL string `json:"image_url"`
+				AudioURL string `json:"audio_url"`
+				URL      string `json:"url"`
+				Kind     string `json:"kind"`
+			} `json:"references"`
+		}
+		if common.Unmarshal(req.Metadata, &parsedMeta) != nil {
+			return "", "", "", 0, fmt.Errorf("invalid audio metadata")
+		}
+		if len(parsedMeta.References) > 1 {
+			return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv accepts at most 1 reference audio")
+		}
+		if len(parsedMeta.References) == 1 {
+			ref := parsedMeta.References[0]
+			candidate := strings.TrimSpace(ref.AudioURL)
+			if candidate == "" {
+				candidate = strings.TrimSpace(ref.URL)
+			}
+			kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+			if strings.TrimSpace(ref.ImageURL) != "" || (kind != "" && kind != "audio" && kind != "voice" && kind != "reference_audio") || !IsDirectImageHTTPS(candidate) {
+				return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv only accepts a public HTTPS audio reference")
+			}
+			refAudioURL = candidate
+		}
+	}
+	if len(req.RefAudio) > 0 && string(req.RefAudio) != "null" {
+		var rawRef string
+		if common.Unmarshal(req.RefAudio, &rawRef) != nil || !IsDirectImageHTTPS(strings.TrimSpace(rawRef)) {
+			return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv ref_audio must be a public HTTPS URL")
+		}
+		if refAudioURL != "" {
+			return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv accepts at most 1 reference audio")
+		}
+		refAudioURL = strings.TrimSpace(rawRef)
+	}
+	voice = strings.ToLower(strings.TrimSpace(req.Voice))
+	if voice == "" {
+		if refAudioURL != "" {
+			voice = "auto"
+		} else {
+			voice = "vivian"
+		}
+	} else if !common.StringsContains(SelfHostedQwen3TTSSpeakers, voice) {
+		return "", "", "", 0, fmt.Errorf("unsupported voice %q for %s", req.Voice, SelfHostedQwen3TTSModel)
+	}
+	return input, voice, refAudioURL, charCount, nil
+}
+
+func ValidateSelfHostedBiRefNetRequest(isEdit bool, isMultipart bool, request *dto.ImageRequest) error {
+	if !isEdit {
+		return fmt.Errorf("birefnet-beeftv only supports image edit/matting (/v1/images/edits or operation=edit)")
+	}
+	if request == nil {
+		return fmt.Errorf("image request is required")
+	}
+	if request.N != nil && *request.N != 1 {
+		return fmt.Errorf("birefnet-beeftv supports n=1 only")
+	}
+	if (len(request.Mask) > 0 && string(request.Mask) != "null") || (len(request.MaskImageURL) > 0 && string(request.MaskImageURL) != "null") {
+		return fmt.Errorf("birefnet-beeftv does not accept a mask image")
+	}
+	var refs []string
+	for _, raw := range [][]byte{request.Image, request.Images, request.ReferenceImages, request.RefAssets} {
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		urls, err := dto.ImageReferenceURLs(raw)
+		if err != nil {
+			return fmt.Errorf("invalid image reference for birefnet-beeftv")
+		}
+		refs = append(refs, urls...)
+	}
+	if len(refs) != 1 {
+		return fmt.Errorf("birefnet-beeftv requires exactly 1 input image")
+	}
+	if !isMultipart && !IsDirectImageHTTPS(strings.TrimSpace(refs[0])) {
+		return fmt.Errorf("birefnet-beeftv JSON requests require a public HTTPS image URL")
+	}
+	return nil
+}
+
+func ManagedAudioCapabilityForRoute(channelType int, publicModel, upstream string) *dto.MediaTaskCapability {
+	if channelType == constant.ChannelTypeOpenAI && ResolveSelfHostedUtilityOpenAIModel(publicModel, upstream) == SelfHostedQwen3TTSModel {
+		return ManagedAudioCapability(channelType, SelfHostedQwen3TTSModel)
+	}
+	return ManagedAudioCapability(channelType, upstream)
+}
 
 type mediaLabeledOption struct {
 	Value string
@@ -125,14 +341,29 @@ var seedAudioTranslationLangLabels = map[string]string{
 
 // Native rules use the mapped supplier ID on the server, never the public ID.
 func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapability {
+	num := func(minVal, maxVal, def float64) dto.MediaTaskControl {
+		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
+	}
+	if channelType == constant.ChannelTypeOpenAI && IsSelfHostedQwen3TTSModel(upstream) {
+		return &dto.MediaTaskCapability{
+			Operations:     []string{"synthesize"},
+			Options:        []string{"voice", "speed", "instructions"},
+			ReferenceKinds: []string{"audio"},
+			MaxOutputs:     1,
+			OutputFormats:  []string{"mp3"},
+			PromptMaxChars: 4000,
+			Controls: map[string]dto.MediaTaskControl{
+				"voice":        labeledStringControl(qwen3TTSVoiceOptions, "vivian", false),
+				"speed":        num(0.5, 2.0, 1.0),
+				"instructions": {Type: "string"},
+			},
+		}
+	}
 	if channelType != constant.ChannelTypeTencent {
 		return nil
 	}
 	capability := &dto.MediaTaskCapability{MaxOutputs: 1, ReferenceKinds: []string{}, OutputFormats: []string{"mp3"}}
 	boolean := func() dto.MediaTaskControl { return dto.MediaTaskControl{Type: "boolean", Default: false} }
-	num := func(minVal, maxVal, def float64) dto.MediaTaskControl {
-		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
-	}
 	switch {
 	case strings.HasPrefix(upstream, "minimax-speech-"):
 		capability.Operations = []string{"synthesize"}
@@ -211,14 +442,16 @@ func ResolveMediaCatalogCapabilities(groups []string) (map[string]map[string]dto
 			continue
 		}
 		if ManagedAudioTasksEnabled() {
-			if capability := ManagedAudioCapability(row.ChannelType, upstream); capability != nil {
-				if out[row.Model] == nil {
-					out[row.Model] = map[string]dto.MediaTaskCapability{}
+			if capability := ManagedAudioCapabilityForRoute(row.ChannelType, row.Model, upstream); capability != nil {
+				if row.ChannelType != constant.ChannelTypeOpenAI || SelfHostedOpenAIChannelReady(row.ChannelId) {
+					if out[row.Model] == nil {
+						out[row.Model] = map[string]dto.MediaTaskCapability{}
+					}
+					out[row.Model]["audio"] = *capability
 				}
-				out[row.Model]["audio"] = *capability
 			}
 		}
-		if spec, ok := ratio_setting.FalUpscaleForModel(row.Model); ok && ManagedUpscaleTasksEnabled() && row.ChannelType == constant.ChannelTypeFal && upstream == row.Model {
+		if spec, ok := ratio_setting.FalUpscaleForModel(row.Model); ok && ManagedUpscaleTasksEnabled() && row.ChannelType == constant.ChannelTypeFal && upstream == row.Model && (!spec.SelfHosted || SelfHostedFalChannelReady(row.ChannelId)) {
 			capability := ManagedUpscaleCapability(spec)
 			if out[row.Model] == nil {
 				out[row.Model] = map[string]dto.MediaTaskCapability{}
@@ -448,20 +681,26 @@ func ManagedUpscaleCapability(spec ratio_setting.FalUpscaleModel) dto.MediaTaskC
 	options := []string{"upscale_factor", "H264_output"}
 	formats := []string{"mp4"}
 	if spec.MediaType == "image" {
-		options = []string{"upscale_factor", "output_format", "face_enhancement"}
 		formats = []string{"png", "jpeg"}
 		controls["output_format"] = dto.MediaTaskControl{Type: "string", Enum: []any{"png", "jpeg"}, Default: "png"}
-		controls["face_enhancement"] = dto.MediaTaskControl{Type: "boolean", Default: false}
-		if spec.ID == ratio_setting.TopazWonder {
-			options = append(options, "enhancement_strength")
-			controls["enhancement_strength"] = dto.MediaTaskControl{Type: "string", Enum: []any{"low", "medium", "high"}, Default: "low"}
+		if spec.SelfHosted {
+			options = []string{"upscale_factor", "output_format"}
+		} else {
+			options = []string{"upscale_factor", "output_format", "face_enhancement"}
+			controls["face_enhancement"] = dto.MediaTaskControl{Type: "boolean", Default: false}
+			if spec.ID == ratio_setting.TopazWonder {
+				options = append(options, "enhancement_strength")
+				controls["enhancement_strength"] = dto.MediaTaskControl{Type: "string", Enum: []any{"low", "medium", "high"}, Default: "low"}
+			}
 		}
 	} else {
 		controls["H264_output"] = dto.MediaTaskControl{Type: "boolean", Enum: []any{true}, Default: true}
 	}
-	mode := ""
-	if i := strings.LastIndex(spec.Endpoint, "/"); i >= 0 {
-		mode = spec.Endpoint[i+1:]
+	mode := spec.Mode
+	if mode == "" {
+		if i := strings.LastIndex(spec.Endpoint, "/"); i >= 0 {
+			mode = spec.Endpoint[i+1:]
+		}
 	}
 	return dto.MediaTaskCapability{Operations: []string{"upscale"}, Options: options, ReferenceKinds: []string{spec.MediaType}, MaxOutputs: 1, Mode: mode, OutputFormats: formats, Controls: controls}
 }

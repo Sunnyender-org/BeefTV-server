@@ -17,6 +17,7 @@ var (
 		"flux-",
 		"flux.1-",
 		"moss-image-",
+		"birefnet-beeftv",
 	}
 	OpenAITextModels = []string{
 		"gpt-",
@@ -69,7 +70,8 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 	case "video-watermark-erase", "video-privacy-protect":
 		return "/v1/video-smart-erase/tasks", true
 	case "tencent-video-enhance-real", "tencent-video-enhance-anime", "tencent-video-enhance-seedance2", "tencent-video-restore",
-		"topaz-standard-v2", "topaz-wonder-3.5", "topaz-proteus", "topaz-starlight-fast-2":
+		"topaz-standard-v2", "topaz-wonder-3.5", "topaz-proteus", "topaz-starlight-fast-2",
+		"flashvsr-plus-beeftv", "seedvr2-beeftv":
 		return "/v1/media-upscale/tasks", true
 	case "grok-imagine-video":
 		return "/v1/videos/edits", true

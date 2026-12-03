@@ -98,9 +98,11 @@ func SaveEnterprisePricebook(c *gin.Context) {
 	}
 	for name, price := range req.Prices {
 		if price.VideoPricing != nil {
-			if _, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); !ok {
-				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "视频价格与当前模型计费模式或分辨率不匹配: " + name})
-				return
+			if !ratio_setting.ValidateSelfHostedUpscaleVideoPricing(name, price) {
+				if _, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); !ok {
+					c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "视频价格与当前模型计费模式或分辨率不匹配: " + name})
+					return
+				}
 			}
 		}
 	}

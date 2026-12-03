@@ -150,6 +150,9 @@ func PublicTaskVideoSecondBilling(task *Task) map[string]any {
 		if out := mpsPublicVideoSecondBilling(task); len(out) > 0 {
 			return out
 		}
+		if out := selfHostedUpscalePublicVideoSecondBilling(task); len(out) > 0 {
+			return out
+		}
 	}
 	if wan3 {
 		return wan3PublicVideoSecondBilling(task)
