@@ -53,6 +53,12 @@ type TopUp struct {
 	// 用作 ApplyTopupBonus 的幂等键：同一 trade_no 第二次进入主额度落账后调用
 	// ApplyTopupBonus，会因 BonusQuota 已>0 而跳过重复发奖。0 = 未发奖。
 	BonusQuota int64 `json:"bonus_quota" gorm:"default:0"`
+	// PaymentCodeURL / PaymentCodeExpiresAt persist the WeChat Pay Native QR
+	// code_url and expiry returned on initial order creation so standalone
+	// launch/resume survive restarts and multi-replica routing without ever
+	// re-submitting a duplicate out_trade_no to WeChat Pay.
+	PaymentCodeURL       string `json:"-" gorm:"type:varchar(512);default:''"`
+	PaymentCodeExpiresAt int64  `json:"-" gorm:"default:0"`
 }
 
 func (topUp *TopUp) Insert() error {

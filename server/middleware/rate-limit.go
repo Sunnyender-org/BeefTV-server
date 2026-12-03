@@ -247,10 +247,14 @@ func CriticalRateLimit() func(c *gin.Context) {
 }
 
 const (
-	desktopAuthSessionRateLimitNum        = 20
-	desktopAuthSessionRateLimitDuration   = 60
-	desktopAuthLifecycleRateLimitNum      = 60
-	desktopAuthLifecycleRateLimitDuration = 60
+	desktopAuthSessionRateLimitNum            = 20
+	desktopAuthSessionRateLimitDuration       = 60
+	desktopAuthLifecycleRateLimitNum          = 60
+	desktopAuthLifecycleRateLimitDuration     = 60
+	enterpriseTopUpLaunchStatusRateLimitNum   = 120
+	enterpriseTopUpLaunchStatusRateLimitDur   = 60
+	desktopTopUpStatusRateLimitNum            = 60
+	desktopTopUpStatusRateLimitDuration       = 60
 )
 
 // DesktopAuthCodeRateLimit bounds anonymous device-code creation per client IP
@@ -300,6 +304,34 @@ func DesktopAuthLifecycleRateLimit() gin.HandlerFunc {
 			c.Header("X-RateLimit-Policy", "desktop-auth-lifecycle")
 		}
 	}
+}
+
+// EnterpriseTopUpLaunchStatusRateLimit bounds anonymous read-only status
+// polling on the signed standalone WeChat QR launch page in a dedicated per-IP
+// namespace ("ETLS") isolated from GlobalAPIRateLimit and device-auth DAL.
+func EnterpriseTopUpLaunchStatusRateLimit() gin.HandlerFunc {
+	limiter := rateLimitFactory(
+		enterpriseTopUpLaunchStatusRateLimitNum,
+		enterpriseTopUpLaunchStatusRateLimitDur,
+		"ETLS",
+	)
+	return func(c *gin.Context) {
+		limiter(c)
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			c.Header("X-RateLimit-Policy", "enterprise-topup-launch-status")
+		}
+	}
+}
+
+// DesktopTopUpStatusRateLimit bounds authenticated BeefTV desktop top-up
+// read-only status polling per user in a dedicated namespace ("DTUS") so
+// 3-second polling never exhausts the per-IP GlobalAPIRateLimit behind NAT.
+func DesktopTopUpStatusRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(
+		desktopTopUpStatusRateLimitNum,
+		desktopTopUpStatusRateLimitDuration,
+		"desktop-topup-status",
+	)
 }
 
 func AuthenticatedCriticalRateLimit() func(c *gin.Context) {

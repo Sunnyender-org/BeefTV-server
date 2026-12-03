@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 const (
@@ -101,9 +102,19 @@ func zpayDesktopMethodAllowed(c *gin.Context, userID int, method string) bool {
 	return operation_setting.GetZpaySettingSnapshot().AllowsMethod(userID, false, method)
 }
 
+func desktopWeChatNativeAllowed(c *gin.Context, userID int) bool {
+	if middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise {
+		return false
+	}
+	return operation_setting.AllowsWeChatNative(userID)
+}
+
 func desktopCNYMethodAllowed(c *gin.Context, userID int, method string) bool {
 	if method != "wxpay" && method != "alipay" {
 		return false
+	}
+	if method == "wxpay" && desktopWeChatNativeAllowed(c, userID) {
+		return true
 	}
 	if zpayDesktopMethodAllowed(c, userID, method) {
 		return true
@@ -131,6 +142,26 @@ func desktopAvailableCNYPayMethods(c *gin.Context, userID int) []map[string]stri
 		}
 		copied["type"] = mType
 		filtered = append(filtered, copied)
+	}
+	if desktopWeChatNativeAllowed(c, userID) {
+		nativeMethod := map[string]string{
+			"name":      "微信支付",
+			"type":      "wxpay",
+			"color":     "rgba(var(--semi-green-5), 1)",
+			"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
+			"inline_qr": "true",
+		}
+		replaced := false
+		for i, existing := range filtered {
+			if existing["type"] == "wxpay" {
+				filtered[i] = nativeMethod
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			filtered = append([]map[string]string{nativeMethod}, filtered...)
+		}
 	}
 	return filtered
 }
@@ -283,6 +314,60 @@ func enterpriseEpayProductName(amount int64, zpay bool, brand string) string {
 	return fmt.Sprintf("TUC%d", amount)
 }
 
+func createBeefTVWeChatNativeCheckout(c *gin.Context, userID int, origin string, req beefTVTopUpCheckoutRequest) {
+	site := middleware.GetSiteContext(c)
+	created, errStatus, errMsg := createWeChatNativeOrder(c.Request.Context(), site, userID, req.Amount)
+	if errStatus != 0 {
+		c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
+		return
+	}
+	launchURL, err := buildEnterpriseWeChatLaunchURL(origin, created.TopUp, time.Now().Unix())
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "生成付款入口失败，请稍后重试"})
+		return
+	}
+	quota := decimal.NewFromInt(created.TopUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
+	common.ApiSuccess(c, gin.H{
+		"checkout_url":   launchURL,
+		"trade_no":       created.TopUp.TradeNo,
+		"payment_method": "wxpay",
+		"qr_code_url":    created.CodeURL,
+		"qr_expires_at":  created.ExpiresAt.Format(time.RFC3339),
+		"amount":         gin.H{"currency": "CNY", "value": created.AmountCNY},
+		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(created.TopUp.Amount).StringFixed(2), "quota": quota},
+	})
+}
+
+func resumeBeefTVWeChatNativeCheckout(c *gin.Context, origin string, existing *model.TopUp) {
+	cfg := operation_setting.GetWeChatPayNativeConfig()
+	if !operation_setting.IsWeChatNativeTradeNo(existing.TradeNo) || !desktopWeChatNativeAllowed(c, existing.UserId) || !cfg.Configured() {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "当前订单暂不支持继续付款"})
+		return
+	}
+	now := time.Now().Unix()
+	expiresAt := enterpriseWeChatOrderExpiry(existing)
+	codeURL := strings.TrimSpace(existing.PaymentCodeURL)
+	if !strings.HasPrefix(codeURL, "weixin://wxpay/") || expiresAt.IsZero() || expiresAt.Unix() <= now {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "二维码已过期，请重新发起充值"})
+		return
+	}
+	launchURL, err := buildEnterpriseWeChatLaunchURL(origin, existing, now)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "二维码已过期，请重新发起充值"})
+		return
+	}
+	quota := decimal.NewFromInt(existing.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
+	common.ApiSuccess(c, gin.H{
+		"checkout_url":   launchURL,
+		"trade_no":       existing.TradeNo,
+		"payment_method": "wxpay",
+		"qr_code_url":    codeURL,
+		"qr_expires_at":  expiresAt.In(enterpriseWeChatLaunchBeijingZone).Format(time.RFC3339),
+		"amount":         gin.H{"currency": "CNY", "value": fmt.Sprintf("%.2f", existing.Money)},
+		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(existing.Amount).StringFixed(2), "quota": quota},
+	})
+}
+
 func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req beefTVTopUpCheckoutRequest) {
 	site := middleware.GetSiteContext(c)
 	origin := strings.TrimRight(strings.TrimSpace(site.AppOrigin), "/")
@@ -298,6 +383,14 @@ func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req bee
 		}
 		if existing.Status != common.TopUpStatusPending {
 			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "订单状态已更新，请刷新查看"})
+			return
+		}
+		if existing.PaymentMethod == PaymentMethodWeChatNative {
+			if method != "wxpay" {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "当前订单暂不支持继续付款"})
+				return
+			}
+			resumeBeefTVWeChatNativeCheckout(c, origin, &existing)
 			return
 		}
 		allowed := epayGatewayConfigured() && operation_setting.IsEpayTopupPaymentMethodAllowed(existing.PaymentMethod, existing.UserId)
@@ -330,6 +423,11 @@ func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req bee
 			"amount":         gin.H{"currency": "CNY", "value": fmt.Sprintf("%.2f", existing.Money)},
 			"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(existing.Amount).StringFixed(2), "quota": quota},
 		})
+		return
+	}
+
+	if method == "wxpay" && desktopWeChatNativeAllowed(c, userID) {
+		createBeefTVWeChatNativeCheckout(c, userID, origin, req)
 		return
 	}
 
@@ -551,6 +649,11 @@ func LaunchEnterpriseTopUp(c *gin.Context) {
 		return
 	}
 
+	if order.PaymentMethod == PaymentMethodWeChatNative {
+		handleEnterpriseWeChatLaunch(c, site, orderSite, &order, exp, suppliedBytes)
+		return
+	}
+
 	if !isReconciliableEpayMethod(order.PaymentMethod) {
 		rejectInvalidTopUpLaunch(c, "unsupported_method")
 		return
@@ -615,6 +718,45 @@ func LaunchEnterpriseTopUp(c *gin.Context) {
 	c.Data(http.StatusOK, "text/html; charset=utf-8", buf.Bytes())
 }
 
+// GetBeefTVTopUpStatus returns read-only order status and latest enterprise
+// wallet balance for an owned BeefTV desktop top-up order without triggering
+// upstream payment gateway queries or consuming the reconcile rate budget.
+// Route: GET /v1/beeftv/topup/status (TokenAuth + DesktopTopUpStatusRateLimit)
+func GetBeefTVTopUpStatus(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	_, _, user, ok := loadBeefTVConnection(c)
+	if !ok {
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Query("trade_no"))
+	if tradeNo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值订单号不能为空"})
+		return
+	}
+	var order model.TopUp
+	dbErr := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&order).Error
+	if dbErr != nil {
+		if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+			return
+		}
+		log.Printf("beeftv topup status 查询订单失败: trade_no=%s user_id=%d err=%v", tradeNo, user.Id, dbErr)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "查询订单状态暂不可用，请稍后重试"})
+		return
+	}
+	if order.WalletMarket() != model.WalletMarketEnterprise {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+		return
+	}
+	payload := gin.H{
+		"trade_no": order.TradeNo,
+		"status":   order.Status,
+		"settled":  order.Status == common.TopUpStatusSuccess,
+	}
+	appendBeefTVWalletFields(payload, user.Id)
+	common.ApiSuccess(c, payload)
+}
+
 func ReconcileBeefTVTopUp(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
 	_, _, user, ok := loadBeefTVConnection(c)
@@ -638,7 +780,26 @@ func ReconcileBeefTVTopUp(c *gin.Context) {
 		reconcileBeefTVCardOrder(c, user.Id, tradeNo)
 		return
 	}
+	if order.PaymentMethod == PaymentMethodWeChatNative {
+		reconcileBeefTVWeChatNativeOrder(c, user.Id, &order)
+		return
+	}
 	reconcileBeefTVEpayOrder(c, user.Id, &order)
+}
+
+func reconcileBeefTVWeChatNativeOrder(c *gin.Context, userID int, order *model.TopUp) {
+	outcome, errStatus, errMsg := reconcileWeChatNativeOrder(c.Request.Context(), order)
+	if errStatus != 0 {
+		if errStatus == http.StatusOK {
+			common.ApiErrorMsg(c, errMsg)
+		} else {
+			c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
+		}
+		return
+	}
+	payload := outcome.toPayload(true)
+	appendBeefTVWalletFields(payload, userID)
+	common.ApiSuccess(c, payload)
 }
 
 func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {

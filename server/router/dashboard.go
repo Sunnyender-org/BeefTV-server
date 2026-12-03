@@ -8,6 +8,16 @@ import (
 )
 
 func SetDashboardRouter(router *gin.Engine) {
+	// Read-only BeefTV desktop top-up status polling uses a dedicated per-user
+	// limiter after TokenAuth so 3-second polling never consumes the shared
+	// per-IP GlobalAPIRateLimit budget behind corporate/carrier NAT.
+	statusRouter := router.Group("/")
+	statusRouter.Use(middleware.RouteTag("old_api"))
+	statusRouter.Use(gzip.Gzip(gzip.DefaultCompression))
+	statusRouter.Use(middleware.CORS())
+	statusRouter.Use(middleware.TokenAuth())
+	statusRouter.GET("/v1/beeftv/topup/status", middleware.DesktopTopUpStatusRateLimit(), controller.GetBeefTVTopUpStatus)
+
 	apiRouter := router.Group("/")
 	apiRouter.Use(middleware.RouteTag("old_api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))

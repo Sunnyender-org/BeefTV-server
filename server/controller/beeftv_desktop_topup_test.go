@@ -3,12 +3,16 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -171,6 +176,7 @@ func TestBeefTVDesktopTopUpRejectsNonDesktopTokenDomesticHostAndForeignOrder(t *
 		handler gin.HandlerFunc
 	}{
 		{http.MethodGet, "/v1/beeftv/topup/info", "", GetBeefTVTopUpInfo},
+		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=USR1NO123", "", GetBeefTVTopUpStatus},
 		{http.MethodPost, "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, CreateBeefTVTopUpCheckout},
 		{http.MethodPost, "/v1/beeftv/topup/reconcile", `{"trade_no":"USR1NO123"}`, ReconcileBeefTVTopUp},
 	} {
@@ -228,6 +234,9 @@ func TestBeefTVDesktopTopUpRejectsNonDesktopTokenDomesticHostAndForeignOrder(t *
 
 	foreignReconcile := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, created.Data.TradeNo), otherUser.Id, otherToken.Id, ReconcileBeefTVTopUp)
 	require.Equal(t, http.StatusNotFound, foreignReconcile.Code)
+
+	foreignStatus := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/status?trade_no="+url.QueryEscape(created.Data.TradeNo), "", otherUser.Id, otherToken.Id, GetBeefTVTopUpStatus)
+	require.Equal(t, http.StatusNotFound, foreignStatus.Code)
 
 	foreignResume := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", fmt.Sprintf(`{"payment_method":"alipay","trade_no":%q}`, created.Data.TradeNo), otherUser.Id, otherToken.Id, CreateBeefTVTopUpCheckout)
 	require.Equal(t, http.StatusNotFound, foreignResume.Code)
@@ -526,4 +535,495 @@ func TestBeefTVCardCheckoutSameOriginLaunchAndReconcileFlow(t *testing.T) {
 	require.False(t, dupCardResp.Data.Credited)
 	require.True(t, dupCardResp.Data.Settled)
 	require.Equal(t, "67.81", dupCardResp.Data.BalanceCNY)
+}
+
+func setupBeefTVDesktopWeChatNativeFixture(t *testing.T, mode string, serverHandler func(fix *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request)) (*model.User, *model.Token, *weChatNativeTestFixture) {
+	t.Helper()
+	user, token := setupBeefTVDesktopTopUpTest(t)
+
+	merchantPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	wxPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	cfg := operation_setting.WeChatPayNativeConfig{
+		MchID:            "1600000001",
+		AppID:            "wx1234567890abcdef",
+		MerchantSerialNo: "MCHSERIAL0123456789",
+		PrivateKey:       merchantPriv,
+		APIV3Key:         []byte("0123456789abcdef0123456789abcdef"),
+		PublicKey:        &wxPriv.PublicKey,
+		PublicKeyID:      "PUB_KEY_ID_01160000000120261202000001",
+		NotifyURL:        "https://beeftv.cn/api/payments/wechat/notify",
+		Mode:             mode,
+		AllowlistUserIDs: []int{user.Id},
+		MinTopUp:         0,
+	}
+	restoreCfg := operation_setting.SetWeChatPayNativeConfigForTest(cfg)
+	oldClientFactory := newWeChatPayNativeClient
+	oldReceiptSender := sendTopUpReceiptForOrder
+
+	fix := &weChatNativeTestFixture{
+		user:         user,
+		merchantPriv: merchantPriv,
+		wxPriv:       wxPriv,
+		cfg:          cfg,
+	}
+
+	var srv *httptest.Server
+	if serverHandler != nil {
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serverHandler(fix, w, r)
+		}))
+		newWeChatPayNativeClient = func(c operation_setting.WeChatPayNativeConfig) (*service.WeChatPayNativeClient, error) {
+			return service.NewWeChatPayNativeClientWithBaseURL(c, srv.URL)
+		}
+	}
+	sendTopUpReceiptForOrder = func(int, float64, int64, string) {
+		fix.receiptCalls.Add(1)
+	}
+
+	t.Cleanup(func() {
+		if srv != nil {
+			srv.Close()
+		}
+		restoreCfg()
+		newWeChatPayNativeClient = oldClientFactory
+		sendTopUpReceiptForOrder = oldReceiptSender
+	})
+	return user, token, fix
+}
+
+func callEnterpriseLaunchStatusHandler(t *testing.T, host, rawURL string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, rawURL, nil)
+	ctx.Request.Host = host
+	GetEnterpriseTopUpLaunchStatus(ctx)
+	return recorder
+}
+
+func TestBeefTVWeChatNativeInfoReplacesZpayAndSupportsRollback(t *testing.T) {
+	user, token, fix := setupBeefTVDesktopWeChatNativeFixture(t, operation_setting.WeChatPayNativeModeOn, nil)
+
+	// With ZPay wxpay + Epay alipay also configured, self-built WeChat Native replaces wxpay in-place
+	// under plain "微信支付" with inline_qr="true" and zero "自建" strings.
+	rec := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/info", "", user.Id, token.Id, GetBeefTVTopUpInfo)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "自建")
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			EnableOnlineTopUp bool                `json:"enable_online_topup"`
+			PayMethods        []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.True(t, resp.Data.EnableOnlineTopUp)
+	require.Len(t, resp.Data.PayMethods, 2)
+	var wxpayFound int
+	for _, m := range resp.Data.PayMethods {
+		if m["type"] == "wxpay" {
+			wxpayFound++
+			require.Equal(t, "微信支付", m["name"])
+			require.Equal(t, "true", m["inline_qr"])
+			require.Equal(t, "20", m["min_topup"])
+		}
+	}
+	require.Equal(t, 1, wxpayFound)
+
+	// Even when ZPay & Epay are completely disabled, WeChat Native alone enables online topup.
+	withZpay(t, "off")
+	operation_setting.PayAddress = ""
+	operation_setting.EpayId = ""
+	operation_setting.EpayKey = ""
+	nativeOnlyRec := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/info", "", user.Id, token.Id, GetBeefTVTopUpInfo)
+	require.Equal(t, http.StatusOK, nativeOnlyRec.Code)
+	var nativeOnlyResp struct {
+		Data struct {
+			EnableOnlineTopUp bool                `json:"enable_online_topup"`
+			PayMethods        []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(nativeOnlyRec.Body.Bytes(), &nativeOnlyResp))
+	require.True(t, nativeOnlyResp.Data.EnableOnlineTopUp)
+	require.Len(t, nativeOnlyResp.Data.PayMethods, 1)
+	require.Equal(t, "wxpay", nativeOnlyResp.Data.PayMethods[0]["type"])
+	require.Equal(t, "true", nativeOnlyResp.Data.PayMethods[0]["inline_qr"])
+
+	// Instant rollback: mode=off reverts back to ZPay wxpay without inline_qr.
+	withZpay(t, "on")
+	rollbackCfg := fix.cfg
+	rollbackCfg.Mode = operation_setting.WeChatPayNativeModeOff
+	restoreRollback := operation_setting.SetWeChatPayNativeConfigForTest(rollbackCfg)
+	defer restoreRollback()
+
+	rollbackRec := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/info", "", user.Id, token.Id, GetBeefTVTopUpInfo)
+	require.Equal(t, http.StatusOK, rollbackRec.Code)
+	var rollbackResp struct {
+		Data struct {
+			PayMethods []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rollbackRec.Body.Bytes(), &rollbackResp))
+	require.Len(t, rollbackResp.Data.PayMethods, 1)
+	require.Equal(t, "wxpay", rollbackResp.Data.PayMethods[0]["type"])
+	require.Empty(t, rollbackResp.Data.PayMethods[0]["inline_qr"])
+}
+
+func TestBeefTVWeChatNativeCheckoutLaunchPollAndReconcileLifecycle(t *testing.T) {
+	var createCalls atomic.Int32
+	var queryState atomic.Value
+	queryState.Store("NOTPAY")
+
+	user, token, fix := setupBeefTVDesktopWeChatNativeFixture(t, operation_setting.WeChatPayNativeModeOn, func(f *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/pay/transactions/native":
+			callNum := createCalls.Add(1)
+			if callNum > 1 {
+				// Simulate real WeChat Pay API v3 duplicate out_trade_no rejection.
+				f.writeSignedWeChatResponse(t, w, http.StatusForbidden, []byte(`{"code":"OUT_TRADE_NO_USED","message":"商户订单号重复"}`))
+				return
+			}
+			var body map[string]any
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, "BeefTV 创作额度充值", body["description"])
+			outTradeNo, _ := body["out_trade_no"].(string)
+			assert.True(t, operation_setting.IsWeChatNativeTradeNo(outTradeNo))
+			respBytes, _ := json.Marshal(map[string]string{
+				"code_url": "weixin://wxpay/bizpayurl?pr=desktoptest" + outTradeNo[len(outTradeNo)-6:],
+			})
+			f.writeSignedWeChatResponse(t, w, http.StatusOK, respBytes)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"):
+			tradeNo := strings.TrimPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/")
+			state, _ := queryState.Load().(string)
+			tx := map[string]any{
+				"appid":        f.cfg.AppID,
+				"mchid":        f.cfg.MchID,
+				"out_trade_no": tradeNo,
+				"trade_state":  state,
+			}
+			if state == "SUCCESS" {
+				tx["transaction_id"] = "4200002499202612031234567890"
+				tx["amount"] = map[string]any{"total": 10000, "payer_total": 10000, "currency": "CNY", "payer_currency": "CNY"}
+			}
+			respBytes, _ := json.Marshal(tx)
+			f.writeSignedWeChatResponse(t, w, http.StatusOK, respBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	// 1. Checkout creates WXT order, persists code_url + expires_at, returns signed launch URL + inline qr_code_url.
+	checkoutRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":100}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, checkoutRec.Code, checkoutRec.Body.String())
+	var checkoutResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			CheckoutURL   string `json:"checkout_url"`
+			TradeNo       string `json:"trade_no"`
+			PaymentMethod string `json:"payment_method"`
+			QRCodeURL     string `json:"qr_code_url"`
+			QRExpiresAt   string `json:"qr_expires_at"`
+			Amount        struct {
+				Currency string `json:"currency"`
+				Value    string `json:"value"`
+			} `json:"amount"`
+			Credit struct {
+				Currency string `json:"currency"`
+				Value    string `json:"value"`
+				Quota    int64  `json:"quota"`
+			} `json:"credit"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(checkoutRec.Body.Bytes(), &checkoutResp))
+	require.True(t, checkoutResp.Success)
+	require.True(t, operation_setting.IsWeChatNativeTradeNo(checkoutResp.Data.TradeNo))
+	require.Equal(t, "wxpay", checkoutResp.Data.PaymentMethod)
+	require.True(t, strings.HasPrefix(checkoutResp.Data.CheckoutURL, "https://beeftv.app/api/payments/enterprise/topup-launch?"))
+	require.True(t, strings.HasPrefix(checkoutResp.Data.QRCodeURL, "weixin://wxpay/"))
+	parsedExpiry, parseExpErr := time.Parse(time.RFC3339, checkoutResp.Data.QRExpiresAt)
+	require.NoError(t, parseExpErr)
+	require.Equal(t, "100.00", checkoutResp.Data.Amount.Value)
+	require.Equal(t, "100.00", checkoutResp.Data.Credit.Value)
+	require.Equal(t, int32(1), createCalls.Load())
+
+	// Persisted DB record stores PaymentMethodWeChatNative + PaymentCodeURL + PaymentCodeExpiresAt.
+	var stored model.TopUp
+	require.NoError(t, model.DB.Where("trade_no = ?", checkoutResp.Data.TradeNo).First(&stored).Error)
+	require.Equal(t, PaymentMethodWeChatNative, stored.PaymentMethod)
+	require.Equal(t, common.TopUpStatusPending, stored.Status)
+	require.Equal(t, checkoutResp.Data.QRCodeURL, stored.PaymentCodeURL)
+	require.Equal(t, parsedExpiry.Unix(), stored.PaymentCodeExpiresAt)
+
+	// Launch URL exp aligns with the 30-minute QR order expiry (not truncated to 15 min).
+	parsedLaunch, err := url.Parse(checkoutResp.Data.CheckoutURL)
+	require.NoError(t, err)
+	launchExp, err := strconv.ParseInt(parsedLaunch.Query().Get("exp"), 10, 64)
+	require.NoError(t, err)
+	require.Equal(t, stored.PaymentCodeExpiresAt, launchExp)
+	require.Greater(t, launchExp, time.Now().Unix()+enterpriseTopUpLaunchTTLSec)
+
+	// 2. Standalone browser launch renders SVG QR directly from persisted DB code_url (zero extra upstream calls).
+	launchRec := callEnterpriseLaunchHandler(t, "beeftv.app", checkoutResp.Data.CheckoutURL)
+	require.Equal(t, http.StatusOK, launchRec.Code, launchRec.Body.String())
+	require.Equal(t, int32(1), createCalls.Load())
+	require.Contains(t, launchRec.Header().Get("Content-Type"), "text/html")
+	require.Equal(t, "private, no-store", launchRec.Header().Get("Cache-Control"))
+	require.Equal(t, "no-referrer", launchRec.Header().Get("Referrer-Policy"))
+	require.Equal(t, enterpriseWeChatLaunchCSP, launchRec.Header().Get("Content-Security-Policy"))
+	bodyHTML := launchRec.Body.String()
+	require.Contains(t, bodyHTML, "<svg ")
+	require.Contains(t, bodyHTML, "<path fill=\"#111111\"")
+	require.Contains(t, bodyHTML, "¥100.00")
+	require.Contains(t, bodyHTML, checkoutResp.Data.TradeNo)
+	require.Contains(t, bodyHTML, "/api/payments/enterprise/topup-launch/status?")
+	require.Contains(t, bodyHTML, "inFlight")
+	require.Contains(t, bodyHTML, "Retry-After")
+	require.NotContains(t, bodyHTML, string(fix.cfg.APIV3Key))
+	require.NotContains(t, bodyHTML, fix.cfg.MchID)
+
+	// 3. Domain separation: launch sig CANNOT be used on /status, and status sig CANNOT be used on /topup-launch.
+	replayedLaunchOnStatus := callEnterpriseLaunchStatusHandler(t, "beeftv.app", "https://beeftv.app"+enterpriseTopUpLaunchStatusPath+"?"+parsedLaunch.RawQuery)
+	require.Equal(t, http.StatusForbidden, replayedLaunchOnStatus.Code)
+
+	statusPath, err := buildEnterpriseWeChatLaunchStatusPath(&stored, time.Now().Unix())
+	require.NoError(t, err)
+	parsedStatus, err := url.Parse("https://beeftv.app" + statusPath)
+	require.NoError(t, err)
+	statusURL := parsedStatus.String()
+
+	replayedStatusOnLaunch := callEnterpriseLaunchHandler(t, "beeftv.app", "https://beeftv.app"+enterpriseTopUpLaunchPath+"?"+parsedStatus.RawQuery)
+	require.Equal(t, http.StatusForbidden, replayedStatusOnLaunch.Code)
+
+	// Valid status signature returns read-only status JSON with zero PII and aligned 30m exp.
+	statusExp, err := strconv.ParseInt(parsedStatus.Query().Get("exp"), 10, 64)
+	require.NoError(t, err)
+	require.Equal(t, stored.PaymentCodeExpiresAt, statusExp)
+
+	statusRec := callEnterpriseLaunchStatusHandler(t, "beeftv.app", statusURL)
+	require.Equal(t, http.StatusOK, statusRec.Code, statusRec.Body.String())
+	require.Equal(t, "private, no-store", statusRec.Header().Get("Cache-Control"))
+	var launchStatusResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status  string `json:"status"`
+			Settled bool   `json:"settled"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(statusRec.Body.Bytes(), &launchStatusResp))
+	require.True(t, launchStatusResp.Success)
+	require.Equal(t, common.TopUpStatusPending, launchStatusResp.Data.Status)
+	require.False(t, launchStatusResp.Data.Settled)
+	require.NotContains(t, statusRec.Body.String(), user.Username)
+	require.NotContains(t, statusRec.Body.String(), "weixin://")
+
+	badSigQ := parsedStatus.Query()
+	badSigQ.Set("sig", strings.Repeat("0", 64))
+	badSigStatusRec := callEnterpriseLaunchStatusHandler(t, "beeftv.app", "https://beeftv.app"+enterpriseTopUpLaunchStatusPath+"?"+badSigQ.Encode())
+	require.Equal(t, http.StatusForbidden, badSigStatusRec.Code)
+
+	unknownOrderQ := parsedStatus.Query()
+	unknownOrderQ.Set("trade_no", "WXT1234567890ABCDEF")
+	unknownOrderQ.Set("sig", strings.Repeat("0", 64))
+	unknownStatusRec := callEnterpriseLaunchStatusHandler(t, "beeftv.app", "https://beeftv.app"+enterpriseTopUpLaunchStatusPath+"?"+unknownOrderQ.Encode())
+	require.Equal(t, http.StatusForbidden, unknownStatusRec.Code)
+	require.Equal(t, badSigStatusRec.Body.String(), unknownStatusRec.Body.String())
+
+	domesticStatusRec := callEnterpriseLaunchStatusHandler(t, "beefapi.com", statusURL)
+	require.Equal(t, http.StatusNotFound, domesticStatusRec.Code)
+
+	// 4. Desktop read-only status endpoint returns order status + wallet balance without upstream calls.
+	desktopStatusRec := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/status?trade_no="+url.QueryEscape(checkoutResp.Data.TradeNo), "", user.Id, token.Id, GetBeefTVTopUpStatus)
+	require.Equal(t, http.StatusOK, desktopStatusRec.Code, desktopStatusRec.Body.String())
+	var desktopStatusResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			TradeNo    string `json:"trade_no"`
+			Status     string `json:"status"`
+			Settled    bool   `json:"settled"`
+			BalanceCNY string `json:"balance_cny"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(desktopStatusRec.Body.Bytes(), &desktopStatusResp))
+	require.True(t, desktopStatusResp.Success)
+	require.Equal(t, checkoutResp.Data.TradeNo, desktopStatusResp.Data.TradeNo)
+	require.Equal(t, common.TopUpStatusPending, desktopStatusResp.Data.Status)
+	require.False(t, desktopStatusResp.Data.Settled)
+	require.Equal(t, "0.00", desktopStatusResp.Data.BalanceCNY)
+
+	// 5. Resume returns same order with persisted qr_code_url (still 1 total CreateNativeOrder call); wrong method rejected.
+	wrongMethodResume := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", fmt.Sprintf(`{"payment_method":"alipay","trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusBadRequest, wrongMethodResume.Code)
+
+	resumeRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", fmt.Sprintf(`{"payment_method":"wxpay","trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, resumeRec.Code, resumeRec.Body.String())
+	require.Equal(t, int32(1), createCalls.Load())
+	require.Contains(t, resumeRec.Body.String(), checkoutResp.Data.QRCodeURL)
+
+	// 6. Reconcile handles NOTPAY -> PAYERROR -> SUCCESS (even after mode=off rollback!).
+	notPayRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, notPayRec.Code)
+	require.Contains(t, notPayRec.Body.String(), `"status":"pending"`)
+
+	queryState.Store("PAYERROR")
+	payErrRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, payErrRec.Code)
+	require.Contains(t, payErrRec.Body.String(), `"status":"pending"`)
+	require.Contains(t, payErrRec.Body.String(), `"trade_state":"PAYERROR"`)
+
+	// Turn rollout off before settlement to verify in-flight drain still credits cleanly.
+	offCfg := fix.cfg
+	offCfg.Mode = operation_setting.WeChatPayNativeModeOff
+	restoreOff := operation_setting.SetWeChatPayNativeConfigForTest(offCfg)
+	defer restoreOff()
+
+	queryState.Store("SUCCESS")
+	paidRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, paidRec.Code, paidRec.Body.String())
+	var paidResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status     string `json:"status"`
+			Credited   bool   `json:"credited"`
+			Settled    bool   `json:"settled"`
+			BalanceCNY string `json:"balance_cny"`
+			Quota      int64  `json:"quota"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(paidRec.Body.Bytes(), &paidResp))
+	require.True(t, paidResp.Success)
+	require.Equal(t, common.TopUpStatusSuccess, paidResp.Data.Status)
+	require.True(t, paidResp.Data.Credited)
+	require.True(t, paidResp.Data.Settled)
+	require.Equal(t, "100.00", paidResp.Data.BalanceCNY)
+	require.Equal(t, int64(50_000_000), paidResp.Data.Quota)
+
+	// Duplicate reconcile is idempotent.
+	dupRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, dupRec.Code)
+	var dupResp struct {
+		Data struct {
+			Credited   bool   `json:"credited"`
+			Settled    bool   `json:"settled"`
+			BalanceCNY string `json:"balance_cny"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(dupRec.Body.Bytes(), &dupResp))
+	require.False(t, dupResp.Data.Credited)
+	require.True(t, dupResp.Data.Settled)
+	require.Equal(t, "100.00", dupResp.Data.BalanceCNY)
+
+	// Post-settlement: both status endpoints and launch page reflect paid state without upstream calls.
+	postStatusRec := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/status?trade_no="+url.QueryEscape(checkoutResp.Data.TradeNo), "", user.Id, token.Id, GetBeefTVTopUpStatus)
+	require.Equal(t, http.StatusOK, postStatusRec.Code)
+	require.Contains(t, postStatusRec.Body.String(), `"settled":true`)
+	require.Contains(t, postStatusRec.Body.String(), `"balance_cny":"100.00"`)
+
+	postLaunchStatusRec := callEnterpriseLaunchStatusHandler(t, "beeftv.app", statusURL)
+	require.Equal(t, http.StatusOK, postLaunchStatusRec.Code)
+	require.Contains(t, postLaunchStatusRec.Body.String(), `"settled":true`)
+
+	postLaunchPageRec := callEnterpriseLaunchHandler(t, "beeftv.app", checkoutResp.Data.CheckoutURL)
+	require.Equal(t, http.StatusOK, postLaunchPageRec.Code)
+	require.Contains(t, postLaunchPageRec.Body.String(), "支付成功，余额已到账")
+	require.Equal(t, int32(1), createCalls.Load())
+}
+
+func TestBeefTVWeChatNativeFailureAndExpirySafety(t *testing.T) {
+	var upstreamStatus atomic.Int32
+	upstreamStatus.Store(http.StatusBadRequest)
+	var queryState atomic.Value
+	queryState.Store("CLOSED")
+
+	user, token, _ := setupBeefTVDesktopWeChatNativeFixture(t, operation_setting.WeChatPayNativeModeOn, func(f *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/pay/transactions/native":
+			code := int(upstreamStatus.Load())
+			if code == http.StatusOK {
+				respBytes, _ := json.Marshal(map[string]string{"code_url": "weixin://wxpay/bizpayurl?pr=expirytest"})
+				f.writeSignedWeChatResponse(t, w, http.StatusOK, respBytes)
+				return
+			}
+			f.writeSignedWeChatResponse(t, w, code, []byte(`{"code":"INVALID_REQUEST","message":"simulated error"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"):
+			tradeNo := strings.TrimPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/")
+			state, _ := queryState.Load().(string)
+			respBytes, _ := json.Marshal(map[string]any{
+				"appid":        f.cfg.AppID,
+				"mchid":        f.cfg.MchID,
+				"out_trade_no": tradeNo,
+				"trade_state":  state,
+			})
+			f.writeSignedWeChatResponse(t, w, http.StatusOK, respBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	// Definite 4xx rejection marks order failed.
+	rec4xx := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusBadGateway, rec4xx.Code)
+	var failedOrder model.TopUp
+	require.NoError(t, model.DB.Order("id desc").First(&failedOrder).Error)
+	require.Equal(t, common.TopUpStatusFailed, failedOrder.Status)
+
+	// Transient 5xx keeps order pending (never prematurely failed).
+	upstreamStatus.Store(http.StatusInternalServerError)
+	rec5xx := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusBadGateway, rec5xx.Code)
+	var pendingOrder model.TopUp
+	require.NoError(t, model.DB.Order("id desc").First(&pendingOrder).Error)
+	require.Equal(t, common.TopUpStatusPending, pendingOrder.Status)
+
+	// Reconcile CLOSED transitions pending -> expired.
+	closedRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, pendingOrder.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, closedRec.Code)
+	require.Contains(t, closedRec.Body.String(), `"status":"expired"`)
+
+	// Expired QR window (>30m ago) renders expired launch page & rejects resume with 409 without re-calling WeChat.
+	upstreamStatus.Store(http.StatusOK)
+	okRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, okRec.Code)
+	var created struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(okRec.Body.Bytes(), &created))
+	oldCreate := time.Now().Add(-35 * time.Minute).Unix()
+	oldExpire := time.Now().Add(-5 * time.Minute).Unix()
+	require.NoError(t, model.DB.Model(&model.TopUp{}).
+		Where("trade_no = ?", created.Data.TradeNo).
+		Updates(map[string]any{"create_time": oldCreate, "payment_code_expires_at": oldExpire}).Error)
+
+	var expiredOrder model.TopUp
+	require.NoError(t, model.DB.Where("trade_no = ?", created.Data.TradeNo).First(&expiredOrder).Error)
+
+	expiredResumeRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", fmt.Sprintf(`{"payment_method":"wxpay","trade_no":%q}`, created.Data.TradeNo), user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusConflict, expiredResumeRec.Code)
+
+	// Even if someone holds a launch sig with future exp, expired persisted payment_code_expires_at renders expired HTML.
+	futureExp := time.Now().Unix() + 60
+	sig, err := signEnterpriseWeChatLaunch(&expiredOrder, futureExp)
+	require.NoError(t, err)
+	expiredLaunchRec := callEnterpriseLaunchHandler(t, "beeftv.app", formatEnterpriseTopUpLaunchURL("https://beeftv.app", expiredOrder.TradeNo, futureExp, sig))
+	require.Equal(t, http.StatusOK, expiredLaunchRec.Code)
+	require.Contains(t, expiredLaunchRec.Body.String(), "二维码已过期或订单已关闭")
+
+	// Transient DB query failure returns retryable 503 instead of terminal 403/404.
+	require.NoError(t, model.DB.Exec("DROP TABLE top_ups").Error)
+	statusSig, err := signEnterpriseWeChatLaunchStatus(&expiredOrder, futureExp)
+	require.NoError(t, err)
+	statusQ := url.Values{"trade_no": {expiredOrder.TradeNo}, "exp": {strconv.FormatInt(futureExp, 10)}, "sig": {statusSig}}
+	dbErrLaunchStatus := callEnterpriseLaunchStatusHandler(t, "beeftv.app", "https://beeftv.app"+enterpriseTopUpLaunchStatusPath+"?"+statusQ.Encode())
+	require.Equal(t, http.StatusServiceUnavailable, dbErrLaunchStatus.Code)
+
+	dbErrDesktopStatus := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/status?trade_no="+url.QueryEscape(expiredOrder.TradeNo), "", user.Id, token.Id, GetBeefTVTopUpStatus)
+	require.Equal(t, http.StatusServiceUnavailable, dbErrDesktopStatus.Code)
 }

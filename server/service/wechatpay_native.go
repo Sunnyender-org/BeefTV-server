@@ -30,7 +30,7 @@ const (
 	weChatPayHTTPTimeout        = 10 * time.Second
 	weChatPayMaxResponseBytes   = 1 << 20
 	weChatPayMaxTimestampSkew   = 300
-	weChatPayDefaultOrderExpiry = 30 * time.Minute
+	WeChatPayDefaultOrderExpiry = 30 * time.Minute
 	weChatPayGCMNonceBytes      = 12
 )
 
@@ -174,7 +174,7 @@ func (c *WeChatPayNativeClient) CreateNativeOrder(ctx context.Context, req WeCha
 
 	expiresAt := req.TimeExpire
 	if expiresAt.IsZero() {
-		expiresAt = c.currentTime().Add(weChatPayDefaultOrderExpiry)
+		expiresAt = c.currentTime().Add(WeChatPayDefaultOrderExpiry)
 	}
 	expiresAt = expiresAt.In(weChatPayBeijingZone)
 

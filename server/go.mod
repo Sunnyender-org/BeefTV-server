@@ -74,6 +74,7 @@ require (
 	connectrpc.com/connect v1.18.1
 	github.com/QuantumNous/new-api/relaykit v0.3.0
 	github.com/alicebob/miniredis/v2 v2.35.0
+	github.com/boombuler/barcode v1.1.0
 )
 
 require (
@@ -99,7 +100,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.4.40 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.7.40 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/boombuler/barcode v1.1.0 // indirect
 	github.com/bytedance/sonic v1.14.1 // indirect
 	github.com/bytedance/sonic/loader v0.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect

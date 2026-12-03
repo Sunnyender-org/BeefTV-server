@@ -34,6 +34,20 @@ const (
 
 var newWeChatPayNativeClient = service.NewWeChatPayNativeClient
 
+func weChatNativeOrderDescription(brand string) string {
+	if brand == "beeftv" {
+		return "BeefTV 创作额度充值"
+	}
+	return "BeefAPI API服务额度充值"
+}
+
+type weChatNativeCreatedOrder struct {
+	TopUp     *model.TopUp
+	CodeURL   string
+	ExpiresAt time.Time
+	AmountCNY string
+}
+
 func newWeChatNativeTradeNo() (string, error) {
 	ts := strconv.FormatInt(time.Now().Unix(), 36)
 	randLen := 18
@@ -146,116 +160,87 @@ func validateWeChatPayPaidTransaction(tx *service.WeChatPayTransaction, cfg oper
 	return formatWeChatCentsToCNY(tx.Amount.Total), nil
 }
 
-// CreateEnterpriseWeChatNativeTopUp creates a persisted pending enterprise
-// credit order and calls WeChat Pay Native API v3 to obtain a QR code_url.
-// Route: POST /api/payments/enterprise/wechat/native (UserAuth + CriticalRateLimit)
-func CreateEnterpriseWeChatNativeTopUp(c *gin.Context) {
-	site := middleware.GetSiteContext(c)
-	if site.Market != service.SiteMarketEnterprise {
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "请在 BeefTV 账户中心充值"})
-		return
-	}
+// createWeChatNativeOrder validates eligibility and amount, persists a pending
+// enterprise credit TopUp order, calls WeChat Pay Native API v3 once, and
+// stores the returned QR code_url and expiry directly on the order row. Shared
+// by both web and desktop checkout handlers so billing rules stay single-source.
+func createWeChatNativeOrder(ctx context.Context, site service.SiteContext, userID int, amount int64) (*weChatNativeCreatedOrder, int, string) {
 	cfg := operation_setting.GetWeChatPayNativeConfig()
 	if !cfg.Configured() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付暂不可用，请稍后重试"})
-		return
+		return nil, http.StatusServiceUnavailable, "微信支付暂不可用，请稍后重试"
 	}
-	userID := c.GetInt("id")
 	if !cfg.AllowsUser(userID) {
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "当前账号暂未开通该支付方式"})
-		return
+		return nil, http.StatusForbidden, "当前账号暂未开通该支付方式"
 	}
 	notifyURL, err := cfg.ResolveNotifyURL(service.GetCallbackAddress())
 	if err != nil {
 		log.Printf("wechat native 回调地址配置无效: user_id=%d err=%v", userID, err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付回调配置异常，请联系管理员"})
-		return
+		return nil, http.StatusServiceUnavailable, "微信支付回调配置异常，请联系管理员"
 	}
-
-	var req struct {
-		Amount int64 `json:"amount"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值金额须为整数"})
-		return
-	}
-
 	minTopUp := int64(cfg.EffectiveMinTopUp())
-	if req.Amount < minTopUp {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": fmt.Sprintf("充值金额不能小于 %d 元", minTopUp)})
-		return
+	if amount < minTopUp {
+		return nil, http.StatusBadRequest, fmt.Sprintf("充值金额不能小于 %d 元", minTopUp)
 	}
-	if req.Amount > MaxSingleTopupAmount {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": fmt.Sprintf("单次充值不能超过 %d 元", MaxSingleTopupAmount)})
-		return
+	if amount > MaxSingleTopupAmount {
+		return nil, http.StatusBadRequest, fmt.Sprintf("单次充值不能超过 %d 元", MaxSingleTopupAmount)
 	}
 	if math.IsNaN(operation_setting.Price) || math.IsInf(operation_setting.Price, 0) || operation_setting.Price <= 0 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "充值价格配置异常，请联系管理员"})
-		return
+		return nil, http.StatusServiceUnavailable, "充值价格配置异常，请联系管理员"
 	}
 
-	payMoneyDecimal := decimal.NewFromInt(req.Amount).Mul(decimal.NewFromFloat(operation_setting.Price)).Round(2)
+	payMoneyDecimal := decimal.NewFromInt(amount).Mul(decimal.NewFromFloat(operation_setting.Price)).Round(2)
 	payMoney := payMoneyDecimal.InexactFloat64()
 	if payMoney < 0.01 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值金额过低"})
-		return
+		return nil, http.StatusBadRequest, "充值金额过低"
 	}
 	if payMoney > 1_000_000 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值金额异常，请联系管理员"})
-		return
+		return nil, http.StatusBadRequest, "充值金额异常，请联系管理员"
 	}
 	totalCents := payMoneyDecimal.Mul(decimal.NewFromInt(100)).IntPart()
 	if totalCents <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值金额过低"})
-		return
+		return nil, http.StatusBadRequest, "充值金额过低"
 	}
 	amountCNY := payMoneyDecimal.StringFixed(2)
 
 	client, err := newWeChatPayNativeClient(cfg)
 	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付暂不可用，请稍后重试"})
-		return
+		return nil, http.StatusServiceUnavailable, "微信支付暂不可用，请稍后重试"
 	}
 
 	tradeNo, err := newWeChatNativeTradeNo()
 	if err != nil {
 		log.Printf("wechat native 生成订单号失败: user_id=%d err=%v", userID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "创建充值订单失败，请稍后重试"})
-		return
+		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
 	}
 
+	createdAt := time.Unix(time.Now().Unix(), 0)
 	// Persist pending order BEFORE requesting upstream WeChat Pay so an instant
 	// callback or user reconcile always sees a committed local order record.
 	topUp := &model.TopUp{
 		UserId:        userID,
-		Amount:        req.Amount,
+		Amount:        amount,
 		Money:         payMoney,
 		TradeNo:       tradeNo,
 		PaymentMethod: PaymentMethodWeChatNative,
-		CreateTime:    time.Now().Unix(),
+		CreateTime:    createdAt.Unix(),
 		Status:        common.TopUpStatusPending,
 		ProductType:   model.TopUpProductTypeEnterpriseCredit,
 		EntryHost:     site.EntryHost,
 	}
 	if err := model.CreateTopUpWithSupplyPackLimit(topUp); err != nil {
 		log.Printf("wechat native 创建本地订单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "创建充值订单失败，请稍后重试"})
-		return
+		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
 	}
 
-	description := "BeefAPI API服务额度充值"
-	if site.Brand == "beeftv" {
-		description = "BeefTV 创作额度充值"
-	}
-
-	callCtx, cancel := context.WithTimeout(c.Request.Context(), weChatNativeRequestTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, weChatNativeRequestTimeout)
 	defer cancel()
 
 	orderResp, err := client.CreateNativeOrder(callCtx, service.WeChatNativeOrderRequest{
 		OutTradeNo:  tradeNo,
-		Description: description,
+		Description: weChatNativeOrderDescription(site.Brand),
 		TotalCents:  totalCents,
 		NotifyURL:   notifyURL,
+		TimeExpire:  createdAt.Add(service.WeChatPayDefaultOrderExpiry),
 	})
 	if err != nil {
 		log.Printf("wechat native 调起微信下单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
@@ -269,17 +254,211 @@ func CreateEnterpriseWeChatNativeTopUp(c *gin.Context) {
 				log.Printf("wechat native 标记失败订单失败: trade_no=%s err=%v", tradeNo, markErr)
 			}
 		}
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "创建微信支付二维码失败，请稍后重试"})
+		return nil, http.StatusBadGateway, "创建微信支付二维码失败，请稍后重试"
+	}
+
+	topUp.PaymentCodeURL = orderResp.CodeURL
+	topUp.PaymentCodeExpiresAt = orderResp.ExpiresAt.Unix()
+	if saveErr := model.DB.Model(&model.TopUp{}).
+		Where("trade_no = ?", tradeNo).
+		Updates(map[string]any{
+			"payment_code_url":        topUp.PaymentCodeURL,
+			"payment_code_expires_at": topUp.PaymentCodeExpiresAt,
+		}).Error; saveErr != nil {
+		log.Printf("wechat native 持久化二维码失败: trade_no=%s err=%v", tradeNo, saveErr)
+	}
+
+	return &weChatNativeCreatedOrder{
+		TopUp:     topUp,
+		CodeURL:   orderResp.CodeURL,
+		ExpiresAt: orderResp.ExpiresAt,
+		AmountCNY: amountCNY,
+	}, 0, ""
+}
+
+// CreateEnterpriseWeChatNativeTopUp creates a persisted pending enterprise
+// credit order and calls WeChat Pay Native API v3 to obtain a QR code_url.
+// Route: POST /api/payments/enterprise/wechat/native (UserAuth + CriticalRateLimit)
+func CreateEnterpriseWeChatNativeTopUp(c *gin.Context) {
+	site := middleware.GetSiteContext(c)
+	if site.Market != service.SiteMarketEnterprise {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "请在 BeefTV 账户中心充值"})
+		return
+	}
+	userID := c.GetInt("id")
+	cfg := operation_setting.GetWeChatPayNativeConfig()
+	if !cfg.Configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付暂不可用，请稍后重试"})
+		return
+	}
+	if !cfg.AllowsUser(userID) {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "当前账号暂未开通该支付方式"})
+		return
+	}
+
+	var req struct {
+		Amount int64 `json:"amount"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值金额须为整数"})
+		return
+	}
+
+	created, errStatus, errMsg := createWeChatNativeOrder(c.Request.Context(), site, userID, req.Amount)
+	if errStatus != 0 {
+		c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
 		return
 	}
 
 	common.ApiSuccess(c, gin.H{
-		"trade_no":       tradeNo,
-		"code_url":       orderResp.CodeURL,
-		"amount_cny":     amountCNY,
-		"expires_at":     orderResp.ExpiresAt.Format(time.RFC3339),
+		"trade_no":       created.TopUp.TradeNo,
+		"code_url":       created.CodeURL,
+		"amount_cny":     created.AmountCNY,
+		"expires_at":     created.ExpiresAt.Format(time.RFC3339),
 		"payment_method": PaymentMethodWeChatNative,
 	})
+}
+
+type weChatNativeReconcileOutcome struct {
+	Status     string
+	Credited   bool
+	Settled    bool
+	TradeState string
+	RetryAfter int
+	Message    string
+}
+
+func (o weChatNativeReconcileOutcome) toPayload(includeSettled bool) gin.H {
+	payload := gin.H{
+		"status":   o.Status,
+		"credited": o.Credited,
+	}
+	if includeSettled {
+		payload["settled"] = o.Settled
+	}
+	if o.TradeState != "" {
+		payload["trade_state"] = o.TradeState
+	}
+	if o.RetryAfter > 0 {
+		payload["retry_after"] = o.RetryAfter
+	}
+	if o.Message != "" {
+		payload["message"] = o.Message
+	}
+	return payload
+}
+
+// reconcileWeChatNativeOrder actively queries WeChat Pay for a persisted
+// enterprise wechat_native order and atomically settles or expires it through
+// the single-source settlement engine. Shared by web and desktop reconcile.
+// Intentionally does NOT gate on rollout/allowlist so in-flight orders drain.
+func reconcileWeChatNativeOrder(ctx context.Context, order *model.TopUp) (weChatNativeReconcileOutcome, int, string) {
+	if order == nil || !operation_setting.IsWeChatNativeTradeNo(order.TradeNo) {
+		return weChatNativeReconcileOutcome{}, http.StatusNotFound, "充值订单不存在"
+	}
+	if order.Status == common.TopUpStatusSuccess {
+		return weChatNativeReconcileOutcome{Status: common.TopUpStatusSuccess, Credited: false, Settled: true}, 0, ""
+	}
+	if order.Status != common.TopUpStatusPending {
+		return weChatNativeReconcileOutcome{Status: order.Status, Credited: false, Settled: false}, 0, ""
+	}
+
+	cfg := operation_setting.GetWeChatPayNativeConfig()
+	if !cfg.Configured() {
+		return weChatNativeReconcileOutcome{}, http.StatusServiceUnavailable, "微信支付暂不可用，请稍后重试"
+	}
+	client, err := newWeChatPayNativeClient(cfg)
+	if err != nil {
+		return weChatNativeReconcileOutcome{}, http.StatusServiceUnavailable, "微信支付暂不可用，请稍后重试"
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, weChatNativeRequestTimeout)
+	defer cancel()
+
+	tx, err := client.QueryOrderByOutTradeNo(queryCtx, order.TradeNo)
+	if err != nil {
+		log.Printf("wechat native 用户查单失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, err)
+		return weChatNativeReconcileOutcome{}, http.StatusOK, "查询支付结果失败，请稍后重试"
+	}
+	if idErr := validateWeChatPayTransactionIdentity(tx, cfg, order); idErr != nil {
+		log.Printf("wechat native 查单基础字段校验失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, idErr)
+		common.SecurityAlert("wechatpay_reconcile_mismatch", fmt.Sprintf("user_id=%d", order.UserId))
+		return weChatNativeReconcileOutcome{}, http.StatusOK, "支付结果校验失败，请联系管理员"
+	}
+
+	switch tx.TradeState {
+	case "SUCCESS":
+		exactPaidMoney, valErr := validateWeChatPayPaidTransaction(tx, cfg, order)
+		if valErr != nil {
+			log.Printf("wechat native 查单校验失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, valErr)
+			common.SecurityAlert("wechatpay_reconcile_mismatch", fmt.Sprintf("user_id=%d", order.UserId))
+			return weChatNativeReconcileOutcome{}, http.StatusOK, "支付结果校验失败，请联系管理员"
+		}
+		LockOrder(order.TradeNo)
+		defer UnlockOrder(order.TradeNo)
+		_, transitioned, completeErr := completeEpayTopUp(order.TradeNo, PaymentMethodWeChatNative, exactPaidMoney, order.UserId)
+		if completeErr != nil {
+			log.Printf("wechat native 查单入账失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, completeErr)
+			return weChatNativeReconcileOutcome{}, http.StatusOK, "确认支付后入账失败，请联系管理员"
+		}
+		return weChatNativeReconcileOutcome{
+			Status:     common.TopUpStatusSuccess,
+			Credited:   transitioned,
+			Settled:    true,
+			TradeState: tx.TradeState,
+		}, 0, ""
+	case "CLOSED", "REVOKED":
+		LockOrder(order.TradeNo)
+		defer UnlockOrder(order.TradeNo)
+		var latest model.TopUp
+		if err := model.DB.Where("trade_no = ? AND user_id = ?", order.TradeNo, order.UserId).First(&latest).Error; err == nil {
+			if latest.Status == common.TopUpStatusSuccess {
+				return weChatNativeReconcileOutcome{Status: common.TopUpStatusSuccess, Credited: false, Settled: true}, 0, ""
+			}
+			if latest.Status == common.TopUpStatusPending {
+				if updateErr := model.DB.Model(&model.TopUp{}).
+					Where("trade_no = ? AND user_id = ? AND status = ?", order.TradeNo, order.UserId, common.TopUpStatusPending).
+					Update("status", common.TopUpStatusExpired).Error; updateErr != nil {
+					log.Printf("wechat native 查单标记过期失败: trade_no=%s err=%v", order.TradeNo, updateErr)
+				}
+			}
+		}
+		return weChatNativeReconcileOutcome{
+			Status:     common.TopUpStatusExpired,
+			Credited:   false,
+			Settled:    false,
+			TradeState: tx.TradeState,
+		}, 0, ""
+	case "PAYERROR":
+		// PAYERROR is not an irreversible closed state: the payer may switch cards
+		// in WeChat and complete the same order, so keep local status pending.
+		return weChatNativeReconcileOutcome{
+			Status:     common.TopUpStatusPending,
+			Credited:   false,
+			Settled:    false,
+			TradeState: tx.TradeState,
+			RetryAfter: weChatNativeReconcileRetryAfterSec,
+			Message:    "微信支付暂未扣款成功，可在微信内更换支付方式继续完成支付，或稍后再次查单。",
+		}, 0, ""
+	case "NOTPAY", "USERPAYING":
+		return weChatNativeReconcileOutcome{
+			Status:     common.TopUpStatusPending,
+			Credited:   false,
+			Settled:    false,
+			TradeState: tx.TradeState,
+			RetryAfter: weChatNativeReconcileRetryAfterSec,
+		}, 0, ""
+	case "REFUND":
+		return weChatNativeReconcileOutcome{}, http.StatusOK, "此付款涉及退款，请凭订单号联系支持核查"
+	default:
+		return weChatNativeReconcileOutcome{
+			Status:     common.TopUpStatusPending,
+			Credited:   false,
+			Settled:    false,
+			TradeState: tx.TradeState,
+			RetryAfter: weChatNativeReconcileRetryAfterSec,
+		}, 0, ""
+	}
 }
 
 // ReconcileEnterpriseWeChatNativeTopUp actively queries WeChat Pay for an owned
@@ -310,117 +489,16 @@ func ReconcileEnterpriseWeChatNativeTopUp(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
 		return
 	}
-	if !operation_setting.IsWeChatNativeTradeNo(order.TradeNo) {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
-		return
-	}
-	if order.Status == common.TopUpStatusSuccess {
-		common.ApiSuccess(c, gin.H{"status": common.TopUpStatusSuccess, "credited": false})
-		return
-	}
-	if order.Status != common.TopUpStatusPending {
-		common.ApiSuccess(c, gin.H{"status": order.Status, "credited": false})
-		return
-	}
-
-	cfg := operation_setting.GetWeChatPayNativeConfig()
-	if !cfg.Configured() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付暂不可用，请稍后重试"})
-		return
-	}
-	client, err := newWeChatPayNativeClient(cfg)
-	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "微信支付暂不可用，请稍后重试"})
-		return
-	}
-
-	queryCtx, cancel := context.WithTimeout(c.Request.Context(), weChatNativeRequestTimeout)
-	defer cancel()
-
-	tx, err := client.QueryOrderByOutTradeNo(queryCtx, order.TradeNo)
-	if err != nil {
-		log.Printf("wechat native 用户查单失败: trade_no=%s user_id=%d err=%v", order.TradeNo, userID, err)
-		common.ApiErrorMsg(c, "查询支付结果失败，请稍后重试")
-		return
-	}
-	if idErr := validateWeChatPayTransactionIdentity(tx, cfg, &order); idErr != nil {
-		log.Printf("wechat native 查单基础字段校验失败: trade_no=%s user_id=%d err=%v", order.TradeNo, userID, idErr)
-		common.SecurityAlert("wechatpay_reconcile_mismatch", fmt.Sprintf("user_id=%d", userID))
-		common.ApiErrorMsg(c, "支付结果校验失败，请联系管理员")
-		return
-	}
-
-	switch tx.TradeState {
-	case "SUCCESS":
-		exactPaidMoney, valErr := validateWeChatPayPaidTransaction(tx, cfg, &order)
-		if valErr != nil {
-			log.Printf("wechat native 查单校验失败: trade_no=%s user_id=%d err=%v", order.TradeNo, userID, valErr)
-			common.SecurityAlert("wechatpay_reconcile_mismatch", fmt.Sprintf("user_id=%d", userID))
-			common.ApiErrorMsg(c, "支付结果校验失败，请联系管理员")
-			return
+	outcome, errStatus, errMsg := reconcileWeChatNativeOrder(c.Request.Context(), &order)
+	if errStatus != 0 {
+		if errStatus == http.StatusOK {
+			common.ApiErrorMsg(c, errMsg)
+		} else {
+			c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
 		}
-		LockOrder(order.TradeNo)
-		defer UnlockOrder(order.TradeNo)
-		_, transitioned, completeErr := completeEpayTopUp(order.TradeNo, PaymentMethodWeChatNative, exactPaidMoney, order.UserId)
-		if completeErr != nil {
-			log.Printf("wechat native 查单入账失败: trade_no=%s user_id=%d err=%v", order.TradeNo, userID, completeErr)
-			common.ApiErrorMsg(c, "确认支付后入账失败，请联系管理员")
-			return
-		}
-		common.ApiSuccess(c, gin.H{
-			"status":      common.TopUpStatusSuccess,
-			"credited":    transitioned,
-			"trade_state": tx.TradeState,
-		})
-	case "CLOSED", "REVOKED":
-		LockOrder(order.TradeNo)
-		defer UnlockOrder(order.TradeNo)
-		var latest model.TopUp
-		if err := model.DB.Where("trade_no = ? AND user_id = ?", order.TradeNo, order.UserId).First(&latest).Error; err == nil {
-			if latest.Status == common.TopUpStatusSuccess {
-				common.ApiSuccess(c, gin.H{"status": common.TopUpStatusSuccess, "credited": false})
-				return
-			}
-			if latest.Status == common.TopUpStatusPending {
-				if updateErr := model.DB.Model(&model.TopUp{}).
-					Where("trade_no = ? AND user_id = ? AND status = ?", order.TradeNo, order.UserId, common.TopUpStatusPending).
-					Update("status", common.TopUpStatusExpired).Error; updateErr != nil {
-					log.Printf("wechat native 查单标记过期失败: trade_no=%s err=%v", order.TradeNo, updateErr)
-				}
-			}
-		}
-		common.ApiSuccess(c, gin.H{
-			"status":      common.TopUpStatusExpired,
-			"credited":    false,
-			"trade_state": tx.TradeState,
-		})
-	case "PAYERROR":
-		// PAYERROR is not an irreversible closed state: the payer may switch cards
-		// in WeChat and complete the same order, so keep local status pending.
-		common.ApiSuccess(c, gin.H{
-			"status":      common.TopUpStatusPending,
-			"credited":    false,
-			"trade_state": tx.TradeState,
-			"retry_after": weChatNativeReconcileRetryAfterSec,
-			"message":     "微信支付暂未扣款成功，可在微信内更换支付方式继续完成支付，或稍后再次查单。",
-		})
-	case "NOTPAY", "USERPAYING":
-		common.ApiSuccess(c, gin.H{
-			"status":      common.TopUpStatusPending,
-			"credited":    false,
-			"trade_state": tx.TradeState,
-			"retry_after": weChatNativeReconcileRetryAfterSec,
-		})
-	case "REFUND":
-		common.ApiErrorMsg(c, "此付款涉及退款，请凭订单号联系支持核查")
-	default:
-		common.ApiSuccess(c, gin.H{
-			"status":      common.TopUpStatusPending,
-			"credited":    false,
-			"trade_state": tx.TradeState,
-			"retry_after": weChatNativeReconcileRetryAfterSec,
-		})
+		return
 	}
+	common.ApiSuccess(c, outcome.toPayload(false))
 }
 
 // WeChatPayNativeNotify handles WeChat Pay API v3 asynchronous payment

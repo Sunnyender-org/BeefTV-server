@@ -32,6 +32,11 @@ func SetApiRouter(router *gin.Engine) {
 	analyticsRoute.POST("/events", controller.RecordAnalyticsEvent)
 	analyticsRoute.POST("/events/batch", controller.RecordAnalyticsEvents)
 
+	// Signed read-only status polling for the standalone enterprise WeChat QR
+	// launch page runs in its own isolated rate-limit namespace so 3s browser
+	// polling never starves GlobalAPIRateLimit or desktop device-auth buckets.
+	apiRouter.GET("/payments/enterprise/topup-launch/status", middleware.EnterpriseTopUpLaunchStatusRateLimit(), controller.GetEnterpriseTopUpLaunchStatus)
+
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	SetSkillHubRouter(apiRouter)
 

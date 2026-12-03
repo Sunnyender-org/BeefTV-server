@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -40,6 +41,7 @@ func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/v1/beeftv/topup/info"},
+		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT123"},
 		{http.MethodPost, "/v1/beeftv/topup/checkout"},
 		{http.MethodPost, "/v1/beeftv/topup/reconcile"},
 	} {
@@ -47,6 +49,35 @@ func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
 		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("expected anonymous %s %s to be rejected, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestEnterpriseBoundaryAdmitsBeefTVTopUpStatusRoutes(t *testing.T) {
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary())
+	SetApiRouter(r)
+	SetDashboardRouter(r)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT1234567890", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/beeftv/topup/status", http.StatusServiceUnavailable},
+		{http.MethodGet, "/api/payments/enterprise/topup-launch/status?trade_no=WXT1234567890&exp=1&sig=00", http.StatusBadRequest},
+		{http.MethodPost, "/api/payments/enterprise/topup-launch/status", http.StatusServiceUnavailable},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, "https://beeftv.cn"+tc.path, nil)
+		req.Host = "beeftv.cn"
+		r.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s through EnterpriseLocalBoundary = %d, want %d (body=%s)", tc.method, tc.path, rec.Code, tc.want, rec.Body.String())
 		}
 	}
 }
