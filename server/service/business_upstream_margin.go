@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,18 +29,34 @@ type UpstreamMarginBillStatus struct {
 	Error         string `json:"error,omitempty"`
 }
 
+// UpstreamMarginProviderStatus summarizes per-provider billing health in merged "all" view.
+type UpstreamMarginProviderStatus struct {
+	Provider     string                   `json:"provider"`
+	ProviderName string                   `json:"provider_name"`
+	BillCurrency string                   `json:"bill_currency"`
+	NetCNY       float64                  `json:"net_cny"`
+	RealCostCNY  float64                  `json:"real_cost_cny"`
+	RealCostUSD  float64                  `json:"real_cost_usd,omitempty"`
+	BillStatus   UpstreamMarginBillStatus `json:"bill_status"`
+}
+
 // UpstreamMarginAPISummary holds top-level API model margin metrics.
 type UpstreamMarginAPISummary struct {
 	Calls                 int64    `json:"calls"`
 	GrossCNY              float64  `json:"gross_cny"`
 	RefundCNY             float64  `json:"refund_cny"`
 	NetCNY                float64  `json:"net_cny"`
+	BilledNetCNY          float64  `json:"billed_net_cny,omitempty"`
 	CustomerNetCNY        float64  `json:"customer_net_cny"`
 	InternalNetCNY        float64  `json:"internal_net_cny"`
 	ListCostCNY           float64  `json:"list_cost_cny"`
 	RealCostCNY           float64  `json:"real_cost_cny"`
 	CashPayCNY            float64  `json:"cash_pay_cny"`
 	VoucherPayCNY         float64  `json:"voucher_pay_cny"`
+	ListCostUSD           float64  `json:"list_cost_usd,omitempty"`
+	RealCostUSD           float64  `json:"real_cost_usd,omitempty"`
+	CashPayUSD            float64  `json:"cash_pay_usd,omitempty"`
+	VoucherPayUSD         float64  `json:"voucher_pay_usd,omitempty"`
 	GrossProfitCNY        float64  `json:"gross_profit_cny"`
 	GrossMarginRate       *float64 `json:"gross_margin_rate"`
 	AnomalyCount          int      `json:"anomaly_count"`
@@ -47,8 +64,10 @@ type UpstreamMarginAPISummary struct {
 	NegativeMarginCount   int      `json:"negative_margin_count"`
 }
 
-// UpstreamMarginProductLine aggregates models by cloud product line (VOD/MaaS/MPS).
+// UpstreamMarginProductLine aggregates models by cloud product line.
 type UpstreamMarginProductLine struct {
+	Provider        string   `json:"provider,omitempty"`
+	ProviderName    string   `json:"provider_name,omitempty"`
 	Code            string   `json:"code"`
 	Name            string   `json:"name"`
 	ModelCount      int      `json:"model_count"`
@@ -58,12 +77,15 @@ type UpstreamMarginProductLine struct {
 	RealCostCNY     float64  `json:"real_cost_cny"`
 	CashPayCNY      float64  `json:"cash_pay_cny"`
 	VoucherPayCNY   float64  `json:"voucher_pay_cny"`
+	RealCostUSD     float64  `json:"real_cost_usd,omitempty"`
 	GrossProfitCNY  float64  `json:"gross_profit_cny"`
 	GrossMarginRate *float64 `json:"gross_margin_rate"`
 }
 
 // UpstreamMarginModelRow is one model-level reconciliation row.
 type UpstreamMarginModelRow struct {
+	Provider         string               `json:"provider,omitempty"`
+	ProviderName     string               `json:"provider_name,omitempty"`
 	Key              string               `json:"key"`
 	Label            string               `json:"label"`
 	RawModels        []string             `json:"raw_models,omitempty"`
@@ -80,6 +102,8 @@ type UpstreamMarginModelRow struct {
 	RealCostCNY      float64              `json:"real_cost_cny"`
 	CashPayCNY       float64              `json:"cash_pay_cny"`
 	VoucherPayCNY    float64              `json:"voucher_pay_cny"`
+	ListCostUSD      float64              `json:"list_cost_usd,omitempty"`
+	RealCostUSD      float64              `json:"real_cost_usd,omitempty"`
 	GrossProfitCNY   float64              `json:"gross_profit_cny"`
 	GrossMarginRate  *float64             `json:"gross_margin_rate"`
 	BilledDiscount   *float64             `json:"billed_discount"`
@@ -91,7 +115,7 @@ type UpstreamMarginModelRow struct {
 	SubItems         []TencentBillSubItem `json:"sub_items,omitempty"`
 }
 
-// UpstreamMarginInfraSummary isolates fixed/infrastructure cloud spend (CVM/COS/etc.)
+// UpstreamMarginInfraSummary isolates fixed/infrastructure cloud spend (CVM/COS/subscriptions)
 // from pay-as-you-go API model unit economics.
 type UpstreamMarginInfraSummary struct {
 	TotalListCostCNY   float64                     `json:"total_list_cost_cny"`
@@ -105,19 +129,22 @@ type UpstreamMarginInfraSummary struct {
 
 // UpstreamMarginReport is the complete response payload for /api/business/upstream-margin.
 type UpstreamMarginReport struct {
-	Provider       string                                  `json:"provider"`
-	Month          string                                  `json:"month"`
-	Timezone       string                                  `json:"timezone"`
-	GeneratedAt    int64                                   `json:"generated_at"`
-	Cached         bool                                    `json:"cached"`
-	BillStatus     UpstreamMarginBillStatus                `json:"bill_status"`
-	APISummary     UpstreamMarginAPISummary                `json:"api_summary"`
-	ProductLines   []UpstreamMarginProductLine             `json:"product_lines"`
-	Models         []UpstreamMarginModelRow                `json:"models"`
-	Infrastructure UpstreamMarginInfraSummary              `json:"infrastructure"`
-	TotalBill      TencentBillProductSummary               `json:"total_bill"`
-	Contracts      model.BusinessUpstreamContractsSnapshot `json:"contracts"`
-	Notes          []string                                `json:"notes"`
+	Provider         string                                  `json:"provider"`
+	BillCurrency     string                                  `json:"bill_currency,omitempty"`
+	ExchangeRate     float64                                 `json:"exchange_rate,omitempty"`
+	Month            string                                  `json:"month"`
+	Timezone         string                                  `json:"timezone"`
+	GeneratedAt      int64                                   `json:"generated_at"`
+	Cached           bool                                    `json:"cached"`
+	BillStatus       UpstreamMarginBillStatus                `json:"bill_status"`
+	ProviderStatuses []UpstreamMarginProviderStatus          `json:"provider_statuses,omitempty"`
+	APISummary       UpstreamMarginAPISummary                `json:"api_summary"`
+	ProductLines     []UpstreamMarginProductLine             `json:"product_lines"`
+	Models           []UpstreamMarginModelRow                `json:"models"`
+	Infrastructure   UpstreamMarginInfraSummary              `json:"infrastructure"`
+	TotalBill        TencentBillProductSummary               `json:"total_bill"`
+	Contracts        model.BusinessUpstreamContractsSnapshot `json:"contracts"`
+	Notes            []string                                `json:"notes"`
 }
 
 // DefaultUpstreamReviewMonth returns the previous calendar month during days 1-5
@@ -206,11 +233,22 @@ func quotaPerUnitCNY() float64 {
 	return 500000
 }
 
-// BuildUpstreamMarginReport assembles the Tencent Cloud monthly per-model margin
-// reconciliation report, joining local DB net consumption, live Tencent Cloud
-// billing detail, and optional Feishu contract metadata.
+// BuildUpstreamMarginReport preserves backward compatibility for callers asking
+// specifically for the Tencent Cloud monthly margin report.
 func BuildUpstreamMarginReport(
 	ctx context.Context,
+	month string,
+	loc *time.Location,
+	forceRefresh bool,
+) (UpstreamMarginReport, error) {
+	return BuildUpstreamMarginReportForProvider(ctx, "tencent", month, loc, forceRefresh)
+}
+
+// BuildUpstreamMarginReportForProvider assembles the monthly upstream cloud cost
+// vs local net consumption report for "tencent", "byteplus", or "all" (merged).
+func BuildUpstreamMarginReportForProvider(
+	ctx context.Context,
+	provider string,
 	month string,
 	loc *time.Location,
 	forceRefresh bool,
@@ -228,16 +266,92 @@ func BuildUpstreamMarginReport(
 	}
 	startTime := time.Date(parsedMonth.Year(), parsedMonth.Month(), 1, 0, 0, 0, 0, loc)
 	endTime := startTime.AddDate(0, 1, 0)
+	startUnix, endUnix := startTime.Unix(), endTime.Unix()
 
-	usages, err := model.LoadTencentWindowConsumption(startTime.Unix(), endTime.Unix())
-	if err != nil {
-		return UpstreamMarginReport{}, err
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", "tencent":
+		usages, err := model.LoadTencentWindowConsumption(startUnix, endUnix)
+		if err != nil {
+			return UpstreamMarginReport{}, err
+		}
+		bill, billErr := FetchTencentMonthBill(ctx, month, forceRefresh)
+		contracts := model.FetchBusinessUpstreamContracts(ctx, forceRefresh)
+		return ReconcileTencentUpstreamMargin(month, loc.String(), usages, bill, billErr, contracts), nil
+
+	case "byteplus":
+		usages, err := model.LoadBytePlusWindowConsumption(startUnix, endUnix)
+		if err != nil {
+			return UpstreamMarginReport{}, err
+		}
+		bill, billErr := FetchBytePlusMonthBill(ctx, month, forceRefresh)
+		contracts := model.FetchBusinessUpstreamContracts(ctx, forceRefresh)
+		return ReconcileBytePlusUpstreamMargin(month, loc.String(), usages, bill, billErr, contracts), nil
+
+	case "all":
+		var (
+			wg           sync.WaitGroup
+			tcUsages     []model.UpstreamChannelModelUsage
+			tcUsageErr   error
+			bpUsages     []model.UpstreamChannelModelUsage
+			bpUsageErr   error
+			tcBill       TencentMonthBill
+			tcBillErr    error
+			bpBill       TencentMonthBill
+			bpBillErr    error
+			contracts    model.BusinessUpstreamContractsSnapshot
+		)
+		wg.Add(5)
+		go func() {
+			defer wg.Done()
+			tcUsages, tcUsageErr = model.LoadTencentWindowConsumption(startUnix, endUnix)
+		}()
+		go func() {
+			defer wg.Done()
+			bpUsages, bpUsageErr = model.LoadBytePlusWindowConsumption(startUnix, endUnix)
+		}()
+		go func() {
+			defer wg.Done()
+			tcBill, tcBillErr = FetchTencentMonthBill(ctx, month, forceRefresh)
+		}()
+		go func() {
+			defer wg.Done()
+			bpBill, bpBillErr = FetchBytePlusMonthBill(ctx, month, forceRefresh)
+		}()
+		go func() {
+			defer wg.Done()
+			contracts = model.FetchBusinessUpstreamContracts(ctx, forceRefresh)
+		}()
+		wg.Wait()
+		if tcUsageErr != nil {
+			return UpstreamMarginReport{}, tcUsageErr
+		}
+		if bpUsageErr != nil {
+			return UpstreamMarginReport{}, bpUsageErr
+		}
+		tcReport := ReconcileTencentUpstreamMargin(month, loc.String(), tcUsages, tcBill, tcBillErr, contracts)
+		bpReport := ReconcileBytePlusUpstreamMargin(month, loc.String(), bpUsages, bpBill, bpBillErr, contracts)
+		return MergeUpstreamMarginReports(month, loc.String(), []UpstreamMarginReport{tcReport, bpReport}, contracts), nil
+
+	default:
+		return UpstreamMarginReport{}, errors.New("不支持的供应商，仅支持 all、tencent 或 byteplus")
 	}
+}
 
-	bill, billErr := FetchTencentMonthBill(ctx, month, forceRefresh)
-	contracts := model.FetchBusinessUpstreamContracts(ctx, forceRefresh)
-
-	return ReconcileTencentUpstreamMargin(month, loc.String(), usages, bill, billErr, contracts), nil
+type providerReconcileSpec struct {
+	provider           string
+	providerName       string
+	billCurrency       string
+	unconfiguredErr    error
+	unconfiguredLabel  string
+	unconfiguredDetail string
+	fetchErrPrefix     string
+	readyLabel         string
+	inProgressLabel    string
+	notes              []string
+	contractMatcher    func(provider string) bool
+	canonicalizer      func(name string) (key, label, lineCode, lineName string)
+	isAPIProduct       func(businessCode string) bool
+	lineOrder          map[string]int
 }
 
 // ReconcileTencentUpstreamMargin is a pure reconciliation function so unit tests
@@ -250,9 +364,86 @@ func ReconcileTencentUpstreamMargin(
 	billErr error,
 	contracts model.BusinessUpstreamContractsSnapshot,
 ) UpstreamMarginReport {
+	spec := providerReconcileSpec{
+		provider:           "tencent",
+		providerName:       "腾讯云",
+		billCurrency:       "CNY",
+		unconfiguredErr:    ErrTencentBillingUnconfigured,
+		unconfiguredLabel:  "未配置腾讯云账单密钥",
+		unconfiguredDetail: "服务器未配置 TENCENT_BILLING_SECRET_ID_FILE / TENCENT_BILLING_SECRET_KEY_FILE（或 COS_SECRET_*_FILE），当前仅展示平台净消耗。",
+		fetchErrPrefix:     "拉取腾讯云账单失败：",
+		readyLabel:         "已正式出账",
+		inProgressLabel:    "出账中（实时累计）",
+		notes: []string{
+			"消耗口径已扣减任务退费（LogTypeRefund），与模型实扣金额一致。",
+			"账单成本按腾讯云折后金额（未扣代金券）核算毛利，真实反映模型定价健康度；代金券抵扣与现金实付单独列示。",
+			"自建 H3 的 CVM GPU 租机与基础存储/服务器费用已从按量 API 模型毛利中拆出单独展示。",
+		},
+		contractMatcher: func(p string) bool { return strings.Contains(p, "腾讯") },
+		canonicalizer:   CanonicalTencentModelKey,
+		isAPIProduct: func(code string) bool {
+			return code == "p_vod" || code == "p_vts" || code == "p_maas"
+		},
+		lineOrder: map[string]int{"p_vod": 1, "p_maas": 2, "p_vts": 3},
+	}
+	return reconcileProviderUpstreamMargin(spec, month, timezone, usages, bill, billErr, contracts)
+}
+
+// ReconcileBytePlusUpstreamMargin reconciles BytePlus ModelArk net consumption
+// against live BytePlus Billing API USD figures (normalized to CNY via business FX rate).
+func ReconcileBytePlusUpstreamMargin(
+	month string,
+	timezone string,
+	usages []model.UpstreamChannelModelUsage,
+	bill TencentMonthBill,
+	billErr error,
+	contracts model.BusinessUpstreamContractsSnapshot,
+) UpstreamMarginReport {
+	fx := bill.ExchangeRate
+	if fx <= 0 {
+		fx = model.BusinessUSDExchangeRate()
+	}
+	spec := providerReconcileSpec{
+		provider:           "byteplus",
+		providerName:       "BytePlus",
+		billCurrency:       "USD",
+		unconfiguredErr:    ErrBytePlusBillingUnconfigured,
+		unconfiguredLabel:  "未配置 BytePlus 账单密钥",
+		unconfiguredDetail: "服务器未配置 BYTEPLUS_BILLING_ACCESS_KEY_FILE / BYTEPLUS_BILLING_SECRET_KEY_FILE，当前仅展示平台净消耗。",
+		fetchErrPrefix:     "拉取 BytePlus 账单失败：",
+		readyLabel:         "历史月账单",
+		inProgressLabel:    "出账中（实时累计）",
+		notes: []string{
+			"消耗口径已扣减任务退费（LogTypeRefund），与模型实扣金额一致。",
+			fmt.Sprintf("BytePlus 账单原始币种为 USD，按系统业务汇率 1 USD = ¥%.4f 折算人民币核算毛利；不含券折后成本为 DiscountBillAmount，代金券抵扣与税后应付单独列示。", fx),
+			"BytePlus 包月套餐订阅（如 ModelArk-subscription 高级创作包）与网关费用已从按量 API 模型毛利中拆出单独展示。",
+		},
+		contractMatcher: func(p string) bool { return strings.Contains(strings.ToLower(p), "byteplus") },
+		canonicalizer:   CanonicalBytePlusModelKey,
+		isAPIProduct:    isBytePlusAPIProduct,
+		lineOrder:       map[string]int{"bp_video": 1, "bp_image": 2, "bp_llm": 3, "bp_audio": 4},
+	}
+	return reconcileProviderUpstreamMargin(spec, month, timezone, usages, bill, billErr, contracts)
+}
+
+func reconcileProviderUpstreamMargin(
+	spec providerReconcileSpec,
+	month string,
+	timezone string,
+	usages []model.UpstreamChannelModelUsage,
+	bill TencentMonthBill,
+	billErr error,
+	contracts model.BusinessUpstreamContractsSnapshot,
+) UpstreamMarginReport {
 	qpu := quotaPerUnitCNY()
+	usdCNYRate := bill.ExchangeRate
+	if usdCNYRate <= 0 {
+		usdCNYRate = model.BusinessUSDExchangeRate()
+	}
 	report := UpstreamMarginReport{
-		Provider:     "tencent",
+		Provider:     spec.provider,
+		BillCurrency: spec.billCurrency,
+		ExchangeRate: roundMoney4(usdCNYRate),
 		Month:        month,
 		Timezone:     timezone,
 		GeneratedAt:  time.Now().Unix(),
@@ -263,18 +454,14 @@ func ReconcileTencentUpstreamMargin(
 			Items: []TencentBillProductSummary{},
 		},
 		Contracts: contracts,
-		Notes: []string{
-			"消耗口径已扣减任务退费（LogTypeRefund），与模型实扣金额一致。",
-			"账单成本按腾讯云折后金额（未扣代金券）核算毛利，真实反映模型定价健康度；代金券抵扣与现金实付单独列示。",
-			"自建 H3 的 CVM GPU 租机与基础存储/服务器费用已从按量 API 模型毛利中拆出单独展示。",
-		},
+		Notes:     append([]string(nil), spec.notes...),
 	}
 
 	switch {
 	case billErr == nil:
-		readyLabel := "出账中（实时累计）"
+		readyLabel := spec.inProgressLabel
 		if bill.Ready {
-			readyLabel = "已正式出账"
+			readyLabel = spec.readyLabel
 		}
 		report.BillStatus = UpstreamMarginBillStatus{
 			Configured:    true,
@@ -287,23 +474,23 @@ func ReconcileTencentUpstreamMargin(
 		if bill.DetailPartial {
 			report.Notes = append(report.Notes, "本月账单明细行数超过单次拉取上限，部分细分行可能未完全覆盖。")
 		}
-	case errors.Is(billErr, ErrTencentBillingUnconfigured):
+	case errors.Is(billErr, spec.unconfiguredErr):
 		report.BillStatus = UpstreamMarginBillStatus{
 			Configured: false,
 			Available:  false,
-			ReadyLabel: "未配置腾讯云账单密钥",
-			Error:      "服务器未配置 TENCENT_BILLING_SECRET_ID_FILE / TENCENT_BILLING_SECRET_KEY_FILE（或 COS_SECRET_*_FILE），当前仅展示平台净消耗。",
+			ReadyLabel: spec.unconfiguredLabel,
+			Error:      spec.unconfiguredDetail,
 		}
 	default:
 		report.BillStatus = UpstreamMarginBillStatus{
 			Configured: true,
 			Available:  false,
 			ReadyLabel: "账单拉取失败",
-			Error:      fmt.Sprintf("拉取腾讯云账单失败：%v", billErr),
+			Error:      fmt.Sprintf("%s%v", spec.fetchErrPrefix, billErr),
 		}
 	}
 
-	// Build lookup map of Tencent contracts by canonical model key and upstream code.
+	// Build lookup map of provider contracts by canonical model key and upstream code.
 	// Preserve a non-nil ContractDiscount when multiple Feishu rows map to one key.
 	contractByModel := map[string]model.BusinessUpstreamContract{}
 	contractByCode := map[string]model.BusinessUpstreamContract{}
@@ -321,20 +508,21 @@ func ReconcileTencentUpstreamMargin(
 		m[k] = item
 	}
 	for _, item := range contracts.Items {
-		if !strings.Contains(item.Provider, "腾讯") {
+		if !spec.contractMatcher(item.Provider) {
 			continue
 		}
-		if key, _, _, _ := CanonicalTencentModelKey(item.ModelOrFeature); key != "" {
+		if key, _, _, _ := spec.canonicalizer(item.ModelOrFeature); key != "" {
 			putContract(contractByModel, key, item)
 		}
 		if code := strings.ToLower(strings.TrimSpace(item.UpstreamCode)); code != "" {
 			putContract(contractByCode, code, item)
+			if key, _, _, _ := spec.canonicalizer(item.UpstreamCode); key != "" {
+				putContract(contractByModel, key, item)
+			}
 		}
 	}
 
 	// 1. Aggregate local DB usage into canonical model buckets & separate self-hosted GPU models.
-	// Convert USD-billed logs (global market / billing_currency=USD) into CNY using the business FX rate.
-	usdCNYRate := model.BusinessUSDExchangeRate()
 	quotaToCNY := func(quota int64, currency string) float64 {
 		units := float64(quota) / qpu
 		if strings.EqualFold(strings.TrimSpace(currency), "USD") {
@@ -357,10 +545,12 @@ func ReconcileTencentUpstreamMargin(
 		if u.Calls == 0 && u.GrossQuota == 0 && u.RefundQuota == 0 {
 			continue
 		}
-		key, label, lineCode, lineName := CanonicalTencentModelKey(u.ModelName)
+		key, label, lineCode, lineName := spec.canonicalizer(u.ModelName)
 		row, ok := modelMap[key]
 		if !ok {
 			row = &UpstreamMarginModelRow{
+				Provider:        spec.provider,
+				ProviderName:    spec.providerName,
 				Key:             key,
 				Label:           label,
 				ProductLine:     lineCode,
@@ -384,17 +574,18 @@ func ReconcileTencentUpstreamMargin(
 	sort.Strings(report.Infrastructure.SelfHostedModels)
 	report.Infrastructure.SelfHostedNetCNY = roundMoney2(report.Infrastructure.SelfHostedNetCNY)
 
-	// 2. Join Tencent Cloud Billing Detail buckets onto canonical model rows.
-	apiProductSet := map[string]bool{"p_vod": true, "p_vts": true, "p_maas": true}
+	// 2. Join cloud billing detail buckets onto canonical model rows.
 	if billErr == nil {
 		for key, bucket := range bill.ModelBuckets {
 			row, ok := modelMap[key]
 			if !ok {
-				_, label, _, _ := CanonicalTencentModelKey(key)
+				_, label, _, _ := spec.canonicalizer(key)
 				if label == "" {
 					label = key
 				}
 				row = &UpstreamMarginModelRow{
+					Provider:        spec.provider,
+					ProviderName:    spec.providerName,
 					Key:             key,
 					Label:           label,
 					ProductLine:     bucket.ProductLine,
@@ -413,6 +604,8 @@ func ReconcileTencentUpstreamMargin(
 			row.RealCostCNY += bucket.RealCostCNY
 			row.CashPayCNY += bucket.CashPayCNY
 			row.VoucherPayCNY += bucket.VoucherPayCNY
+			row.ListCostUSD += bucket.ListCostUSD
+			row.RealCostUSD += bucket.RealCostUSD
 			row.BilledDiscount = bucket.WeightedDiscount
 			subs := append([]TencentBillSubItem(nil), bucket.SubItems...)
 			sort.Slice(subs, func(i, j int) bool {
@@ -422,7 +615,7 @@ func ReconcileTencentUpstreamMargin(
 		}
 
 		for _, prod := range bill.Products {
-			if apiProductSet[prod.BusinessCode] {
+			if spec.isAPIProduct(prod.BusinessCode) {
 				continue
 			}
 			report.Infrastructure.Items = append(report.Infrastructure.Items, prod)
@@ -477,6 +670,8 @@ func ReconcileTencentUpstreamMargin(
 		row.RealCostCNY = roundMoney2(row.RealCostCNY)
 		row.CashPayCNY = roundMoney2(row.CashPayCNY)
 		row.VoucherPayCNY = roundMoney2(row.VoucherPayCNY)
+		row.ListCostUSD = roundMoney4(row.ListCostUSD)
+		row.RealCostUSD = roundMoney4(row.RealCostUSD)
 
 		if billErr == nil {
 			row.GrossProfitCNY = roundMoney2(row.NetCNY - row.RealCostCNY)
@@ -556,6 +751,14 @@ func ReconcileTencentUpstreamMargin(
 		report.APISummary.RealCostCNY += row.RealCostCNY
 		report.APISummary.CashPayCNY += row.CashPayCNY
 		report.APISummary.VoucherPayCNY += row.VoucherPayCNY
+		report.APISummary.ListCostUSD += row.ListCostUSD
+		report.APISummary.RealCostUSD += row.RealCostUSD
+		if spec.billCurrency == "USD" && billErr == nil {
+			if b, ok := bill.ModelBuckets[key]; ok {
+				report.APISummary.CashPayUSD += b.CashPayUSD
+				report.APISummary.VoucherPayUSD += b.VoucherPayUSD
+			}
+		}
 
 		lineCode := row.ProductLine
 		if lineCode == "" {
@@ -567,7 +770,12 @@ func ReconcileTencentUpstreamMargin(
 		}
 		pl, ok := productRollups[lineCode]
 		if !ok {
-			pl = &UpstreamMarginProductLine{Code: lineCode, Name: lineName}
+			pl = &UpstreamMarginProductLine{
+				Provider:     spec.provider,
+				ProviderName: spec.providerName,
+				Code:         lineCode,
+				Name:         lineName,
+			}
 			productRollups[lineCode] = pl
 		}
 		pl.ModelCount++
@@ -577,6 +785,7 @@ func ReconcileTencentUpstreamMargin(
 		pl.RealCostCNY += row.RealCostCNY
 		pl.CashPayCNY += row.CashPayCNY
 		pl.VoucherPayCNY += row.VoucherPayCNY
+		pl.RealCostUSD += row.RealCostUSD
 
 		report.Models = append(report.Models, *row)
 	}
@@ -597,6 +806,10 @@ func ReconcileTencentUpstreamMargin(
 	report.APISummary.RealCostCNY = roundMoney2(report.APISummary.RealCostCNY)
 	report.APISummary.CashPayCNY = roundMoney2(report.APISummary.CashPayCNY)
 	report.APISummary.VoucherPayCNY = roundMoney2(report.APISummary.VoucherPayCNY)
+	report.APISummary.ListCostUSD = roundMoney4(report.APISummary.ListCostUSD)
+	report.APISummary.RealCostUSD = roundMoney4(report.APISummary.RealCostUSD)
+	report.APISummary.CashPayUSD = roundMoney4(report.APISummary.CashPayUSD)
+	report.APISummary.VoucherPayUSD = roundMoney4(report.APISummary.VoucherPayUSD)
 	if billErr == nil {
 		report.APISummary.GrossProfitCNY = roundMoney2(report.APISummary.NetCNY - report.APISummary.RealCostCNY)
 		if report.APISummary.NetCNY > 0.0001 {
@@ -605,13 +818,13 @@ func ReconcileTencentUpstreamMargin(
 		}
 	}
 
-	lineOrder := map[string]int{"p_vod": 1, "p_maas": 2, "p_vts": 3}
 	for _, pl := range productRollups {
 		pl.NetCNY = roundMoney2(pl.NetCNY)
 		pl.ListCostCNY = roundMoney2(pl.ListCostCNY)
 		pl.RealCostCNY = roundMoney2(pl.RealCostCNY)
 		pl.CashPayCNY = roundMoney2(pl.CashPayCNY)
 		pl.VoucherPayCNY = roundMoney2(pl.VoucherPayCNY)
+		pl.RealCostUSD = roundMoney4(pl.RealCostUSD)
 		if billErr == nil {
 			pl.GrossProfitCNY = roundMoney2(pl.NetCNY - pl.RealCostCNY)
 			if pl.NetCNY > 0.0001 {
@@ -622,8 +835,8 @@ func ReconcileTencentUpstreamMargin(
 		report.ProductLines = append(report.ProductLines, *pl)
 	}
 	sort.Slice(report.ProductLines, func(i, j int) bool {
-		oi := lineOrder[report.ProductLines[i].Code]
-		oj := lineOrder[report.ProductLines[j].Code]
+		oi := spec.lineOrder[report.ProductLines[i].Code]
+		oj := spec.lineOrder[report.ProductLines[j].Code]
 		if oi == 0 {
 			oi = 99
 		}
@@ -637,4 +850,229 @@ func ReconcileTencentUpstreamMargin(
 	})
 
 	return report
+}
+
+// MergeUpstreamMarginReports combines multiple per-cloud reports (Tencent + BytePlus)
+// into a unified "all" report while preserving per-cloud bill health and avoiding
+// distorted margins if one provider's bill failed to load.
+func MergeUpstreamMarginReports(
+	month string,
+	timezone string,
+	reports []UpstreamMarginReport,
+	contracts model.BusinessUpstreamContractsSnapshot,
+) UpstreamMarginReport {
+	fx := model.BusinessUSDExchangeRate()
+	for _, r := range reports {
+		if r.BillCurrency == "USD" && r.ExchangeRate > 0 {
+			fx = r.ExchangeRate
+			break
+		}
+	}
+	merged := UpstreamMarginReport{
+		Provider:         "all",
+		BillCurrency:     "MIXED",
+		ExchangeRate:     roundMoney4(fx),
+		Month:            month,
+		Timezone:         timezone,
+		GeneratedAt:      time.Now().Unix(),
+		Cached:           len(reports) > 0,
+		ProviderStatuses: make([]UpstreamMarginProviderStatus, 0, len(reports)),
+		ProductLines:     []UpstreamMarginProductLine{},
+		Models:           []UpstreamMarginModelRow{},
+		Infrastructure: UpstreamMarginInfraSummary{
+			Items: []TencentBillProductSummary{},
+		},
+		TotalBill: TencentBillProductSummary{
+			BusinessCode:     "total",
+			BusinessCodeName: "两云全账号总账单（CNY 折算）",
+		},
+		Contracts: contracts,
+		Notes: []string{
+			"已汇总腾讯云（CNY）与 BytePlus（USD 按系统业务汇率折算 CNY）两大上游的按量 API 净消耗与实账成本。",
+			"固定基础设施（腾讯云 CVM/COS 等）与 BytePlus 包月套餐订阅（ModelArk-subscription）均已从按量模型毛利中拆出单独核算。",
+		},
+	}
+
+	var (
+		anyConfigured     bool
+		anyAvailable      bool
+		anyFailed         bool
+		anyPartial        bool
+		allAvailableReady = true
+		failedErrors      []string
+		availableNetCNY   float64
+		selfHostedSet     = map[string]struct{}{}
+	)
+
+	for _, r := range reports {
+		if !r.Cached {
+			merged.Cached = false
+		}
+		providerLabel := r.Provider
+		if r.Provider == "tencent" {
+			providerLabel = "腾讯云"
+		} else if r.Provider == "byteplus" {
+			providerLabel = "BytePlus"
+		}
+		merged.ProviderStatuses = append(merged.ProviderStatuses, UpstreamMarginProviderStatus{
+			Provider:     r.Provider,
+			ProviderName: providerLabel,
+			BillCurrency: r.BillCurrency,
+			NetCNY:       r.APISummary.NetCNY,
+			RealCostCNY:  r.APISummary.RealCostCNY,
+			RealCostUSD:  r.APISummary.RealCostUSD,
+			BillStatus:   r.BillStatus,
+		})
+
+		if r.BillStatus.Configured {
+			anyConfigured = true
+		}
+		if r.BillStatus.Available {
+			anyAvailable = true
+			if !r.BillStatus.Ready {
+				allAvailableReady = false
+			}
+			if r.BillStatus.DetailPartial {
+				anyPartial = true
+			}
+			availableNetCNY += r.APISummary.NetCNY
+			merged.APISummary.ListCostCNY += r.APISummary.ListCostCNY
+			merged.APISummary.RealCostCNY += r.APISummary.RealCostCNY
+			merged.APISummary.CashPayCNY += r.APISummary.CashPayCNY
+			merged.APISummary.VoucherPayCNY += r.APISummary.VoucherPayCNY
+			merged.APISummary.ListCostUSD += r.APISummary.ListCostUSD
+			merged.APISummary.RealCostUSD += r.APISummary.RealCostUSD
+			merged.APISummary.CashPayUSD += r.APISummary.CashPayUSD
+			merged.APISummary.VoucherPayUSD += r.APISummary.VoucherPayUSD
+			merged.APISummary.AnomalyCount += r.APISummary.AnomalyCount
+			merged.APISummary.DiscountMismatchCount += r.APISummary.DiscountMismatchCount
+			merged.APISummary.NegativeMarginCount += r.APISummary.NegativeMarginCount
+
+			merged.TotalBill.ListCostCNY += r.TotalBill.ListCostCNY
+			merged.TotalBill.RealCostCNY += r.TotalBill.RealCostCNY
+			merged.TotalBill.CashPayCNY += r.TotalBill.CashPayCNY
+			merged.TotalBill.VoucherPayCNY += r.TotalBill.VoucherPayCNY
+			merged.TotalBill.ListCostUSD += r.TotalBill.ListCostUSD
+			merged.TotalBill.RealCostUSD += r.TotalBill.RealCostUSD
+			merged.TotalBill.CashPayUSD += r.TotalBill.CashPayUSD
+			merged.TotalBill.VoucherPayUSD += r.TotalBill.VoucherPayUSD
+
+			merged.Infrastructure.TotalListCostCNY += r.Infrastructure.TotalListCostCNY
+			merged.Infrastructure.TotalRealCostCNY += r.Infrastructure.TotalRealCostCNY
+			merged.Infrastructure.TotalCashPayCNY += r.Infrastructure.TotalCashPayCNY
+			merged.Infrastructure.TotalVoucherPayCNY += r.Infrastructure.TotalVoucherPayCNY
+			for _, item := range r.Infrastructure.Items {
+				tagged := item
+				tagged.BusinessCode = r.Provider + ":" + item.BusinessCode
+				tagged.BusinessCodeName = providerLabel + " · " + item.BusinessCodeName
+				merged.Infrastructure.Items = append(merged.Infrastructure.Items, tagged)
+			}
+		} else {
+			anyFailed = true
+			if r.BillStatus.Error != "" {
+				failedErrors = append(failedErrors, r.BillStatus.Error)
+			} else {
+				failedErrors = append(failedErrors, providerLabel+" 账单不可用")
+			}
+		}
+
+		merged.APISummary.Calls += r.APISummary.Calls
+		merged.APISummary.GrossCNY += r.APISummary.GrossCNY
+		merged.APISummary.RefundCNY += r.APISummary.RefundCNY
+		merged.APISummary.NetCNY += r.APISummary.NetCNY
+		merged.APISummary.CustomerNetCNY += r.APISummary.CustomerNetCNY
+		merged.APISummary.InternalNetCNY += r.APISummary.InternalNetCNY
+
+		merged.Infrastructure.SelfHostedNetCNY += r.Infrastructure.SelfHostedNetCNY
+		for _, m := range r.Infrastructure.SelfHostedModels {
+			selfHostedSet[m] = struct{}{}
+		}
+
+		for _, pl := range r.ProductLines {
+			merged.ProductLines = append(merged.ProductLines, pl)
+		}
+		for _, row := range r.Models {
+			tagged := row
+			tagged.Key = r.Provider + ":" + row.Key
+			merged.Models = append(merged.Models, tagged)
+		}
+	}
+
+	merged.BillStatus = UpstreamMarginBillStatus{
+		Configured:    anyConfigured,
+		Available:     anyAvailable,
+		Ready:         anyAvailable && !anyFailed && allAvailableReady,
+		DetailPartial: anyPartial || (anyAvailable && anyFailed),
+	}
+	switch {
+	case anyAvailable && !anyFailed && allAvailableReady:
+		merged.BillStatus.ReadyLabel = "两云已出账"
+	case anyAvailable && !anyFailed:
+		merged.BillStatus.ReadyLabel = "两云出账中"
+	case anyAvailable && anyFailed:
+		merged.BillStatus.ReadyLabel = "部分云商账单降级"
+		merged.BillStatus.Error = strings.Join(failedErrors, "；") + "（下方毛利汇总仅计入已出账云商）"
+	default:
+		merged.BillStatus.ReadyLabel = "账单暂不可用"
+		merged.BillStatus.Error = strings.Join(failedErrors, "；")
+	}
+
+	merged.APISummary.GrossCNY = roundMoney2(merged.APISummary.GrossCNY)
+	merged.APISummary.RefundCNY = roundMoney2(merged.APISummary.RefundCNY)
+	merged.APISummary.NetCNY = roundMoney2(merged.APISummary.NetCNY)
+	merged.APISummary.CustomerNetCNY = roundMoney2(merged.APISummary.CustomerNetCNY)
+	merged.APISummary.InternalNetCNY = roundMoney2(merged.APISummary.InternalNetCNY)
+	merged.APISummary.ListCostCNY = roundMoney2(merged.APISummary.ListCostCNY)
+	merged.APISummary.RealCostCNY = roundMoney2(merged.APISummary.RealCostCNY)
+	merged.APISummary.CashPayCNY = roundMoney2(merged.APISummary.CashPayCNY)
+	merged.APISummary.VoucherPayCNY = roundMoney2(merged.APISummary.VoucherPayCNY)
+	merged.APISummary.ListCostUSD = roundMoney4(merged.APISummary.ListCostUSD)
+	merged.APISummary.RealCostUSD = roundMoney4(merged.APISummary.RealCostUSD)
+	merged.APISummary.CashPayUSD = roundMoney4(merged.APISummary.CashPayUSD)
+	merged.APISummary.VoucherPayUSD = roundMoney4(merged.APISummary.VoucherPayUSD)
+	if anyAvailable {
+		billedNet := roundMoney2(availableNetCNY)
+		if anyFailed {
+			merged.APISummary.BilledNetCNY = billedNet
+		}
+		merged.APISummary.GrossProfitCNY = roundMoney2(billedNet - merged.APISummary.RealCostCNY)
+		if billedNet > 0.0001 {
+			rate := roundMoney4((billedNet - merged.APISummary.RealCostCNY) / billedNet)
+			merged.APISummary.GrossMarginRate = &rate
+		}
+	}
+
+	merged.TotalBill.ListCostCNY = roundMoney2(merged.TotalBill.ListCostCNY)
+	merged.TotalBill.RealCostCNY = roundMoney2(merged.TotalBill.RealCostCNY)
+	merged.TotalBill.CashPayCNY = roundMoney2(merged.TotalBill.CashPayCNY)
+	merged.TotalBill.VoucherPayCNY = roundMoney2(merged.TotalBill.VoucherPayCNY)
+	merged.TotalBill.ListCostUSD = roundMoney4(merged.TotalBill.ListCostUSD)
+	merged.TotalBill.RealCostUSD = roundMoney4(merged.TotalBill.RealCostUSD)
+	merged.TotalBill.CashPayUSD = roundMoney4(merged.TotalBill.CashPayUSD)
+	merged.TotalBill.VoucherPayUSD = roundMoney4(merged.TotalBill.VoucherPayUSD)
+
+	merged.Infrastructure.TotalListCostCNY = roundMoney2(merged.Infrastructure.TotalListCostCNY)
+	merged.Infrastructure.TotalRealCostCNY = roundMoney2(merged.Infrastructure.TotalRealCostCNY)
+	merged.Infrastructure.TotalCashPayCNY = roundMoney2(merged.Infrastructure.TotalCashPayCNY)
+	merged.Infrastructure.TotalVoucherPayCNY = roundMoney2(merged.Infrastructure.TotalVoucherPayCNY)
+	merged.Infrastructure.SelfHostedNetCNY = roundMoney2(merged.Infrastructure.SelfHostedNetCNY)
+	for m := range selfHostedSet {
+		merged.Infrastructure.SelfHostedModels = append(merged.Infrastructure.SelfHostedModels, m)
+	}
+	sort.Strings(merged.Infrastructure.SelfHostedModels)
+
+	sort.Slice(merged.Infrastructure.Items, func(i, j int) bool {
+		return merged.Infrastructure.Items[i].RealCostCNY > merged.Infrastructure.Items[j].RealCostCNY
+	})
+	sort.Slice(merged.Models, func(i, j int) bool {
+		if merged.Models[i].NetCNY != merged.Models[j].NetCNY {
+			return merged.Models[i].NetCNY > merged.Models[j].NetCNY
+		}
+		return merged.Models[i].RealCostCNY > merged.Models[j].RealCostCNY
+	})
+	sort.Slice(merged.ProductLines, func(i, j int) bool {
+		return merged.ProductLines[i].NetCNY > merged.ProductLines[j].NetCNY
+	})
+
+	return merged
 }

@@ -235,4 +235,102 @@ func TestParseContractDiscountFormats(t *testing.T) {
 	}
 }
 
+func TestLoadBytePlusWindowConsumptionExcludesVolcengineDomestic(t *testing.T) {
+	truncateTables(t)
+
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, loc)
+	end := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
+
+	customer := &User{Id: 20030, Username: "cust-bp", Password: "x", Role: common.RoleCommonUser, AffCode: "cust-bp"}
+	admin := &User{Id: 20031, Username: "admin-bp", Password: "x", Role: common.RoleAdminUser, AffCode: "admin-bp"}
+	require.NoError(t, DB.Create(customer).Error)
+	require.NoError(t, DB.Create(admin).Error)
+
+	bpURL := "https://ark.ap-southeast.bytepluses.com"
+	bpAPIURL := "https://ark.ap-southeast-1.byteplusapi.com"
+	cnVolcURL := "https://ark.cn-beijing.volces.com"
+	cnVolcAPIURL := "https://visual.volcengineapi.com"
+	proxyURL := "https://relay.example.invalid/byteplus.com/v1"
+	tcURL := "https://vod.tencentcloudapi.com"
+
+	// Valid BytePlus channels: bytepluses.com, byteplusapi.com, and custom type with empty URL & BytePlus name.
+	bpCh := &Channel{Id: 701, Name: "Ark Video", Type: constant.ChannelTypeVolcEngine, BaseURL: &bpURL, Status: common.ChannelStatusEnabled}
+	bpAPICh := &Channel{Id: 702, Name: "Overseas Seedream", Type: constant.ChannelTypeDoubaoVideo, BaseURL: &bpAPIURL, Status: common.ChannelStatusEnabled}
+	bpCustomEmptyCh := &Channel{Id: 703, Name: "BytePlus Seed Audio", Type: constant.ChannelTypeCustom, Status: common.ChannelStatusEnabled}
+
+	// Must ALL be excluded (no double-counting with Tencent, no domestic Volcengine, no third-party proxy).
+	cnVolcCh := &Channel{Id: 704, Name: "BytePlus-Named-Domestic-Volc", Type: constant.ChannelTypeVolcEngine, BaseURL: &cnVolcURL, Status: common.ChannelStatusEnabled}
+	cnVolcAPICh := &Channel{Id: 705, Name: "BytePlus-Named-VolcAPI", Type: constant.ChannelTypeJimeng, BaseURL: &cnVolcAPIURL, Status: common.ChannelStatusEnabled}
+	cnVolcEmptyCh := &Channel{Id: 706, Name: "BytePlus-EmptyURL-VolcDefault", Type: constant.ChannelTypeVolcEngine, Status: common.ChannelStatusEnabled}
+	proxyCh := &Channel{Id: 707, Name: "BytePlus Reseller Proxy", Type: constant.ChannelTypeOpenAI, BaseURL: &proxyURL, Status: common.ChannelStatusEnabled}
+	tcNamedBPCh := &Channel{Id: 708, Name: "Tencent BytePlus Bridge", Type: constant.ChannelTypeTencent, BaseURL: &tcURL, Status: common.ChannelStatusEnabled}
+	for _, ch := range []*Channel{bpCh, bpAPICh, bpCustomEmptyCh, cnVolcCh, cnVolcAPICh, cnVolcEmptyCh, proxyCh, tcNamedBPCh} {
+		require.NoError(t, DB.Create(ch).Error)
+	}
+
+	// Valid BytePlus logs.
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: customer.Id, Type: LogTypeConsume, CreatedAt: start.Add(time.Hour).Unix(),
+		ModelName: "seedance-2.0-fast", ChannelId: bpCh.Id, Quota: 1000, Market: WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: customer.Id, Type: LogTypeRefund, CreatedAt: start.Add(2 * time.Hour).Unix(),
+		ModelName: "seedance-2.0-fast", ChannelId: bpCh.Id, Quota: 250, Market: WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: admin.Id, Type: LogTypeConsume, CreatedAt: start.Add(3 * time.Hour).Unix(),
+		ModelName: "seedance-2.0-fast", ChannelId: bpCh.Id, Quota: 150, Market: WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: customer.Id, Type: LogTypeConsume, CreatedAt: start.Add(4 * time.Hour).Unix(),
+		ModelName: "dola-seedream-5-5-261028", ChannelId: bpAPICh.Id, Quota: 600, Market: WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: customer.Id, Type: LogTypeConsume, CreatedAt: start.Add(5 * time.Hour).Unix(),
+		ModelName: "seed-audio-1.5", ChannelId: bpCustomEmptyCh.Id, Quota: 400, Market: WalletMarketEnterprise,
+	}).Error)
+
+	// Excluded channels must NOT leak into BytePlus consumption.
+	for idx, chID := range []int{cnVolcCh.Id, cnVolcAPICh.Id, cnVolcEmptyCh.Id, proxyCh.Id, tcNamedBPCh.Id} {
+		require.NoError(t, LOG_DB.Create(&Log{
+			UserId: customer.Id, Type: LogTypeConsume, CreatedAt: start.Add(time.Duration(6+idx) * time.Hour).Unix(),
+			ModelName: "seedance-2.0-fast", ChannelId: chID, Quota: 8000, Market: WalletMarketEnterprise,
+		}).Error)
+	}
+	// Out-of-window log must be excluded.
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: customer.Id, Type: LogTypeConsume, CreatedAt: end.Unix(),
+		ModelName: "seedance-2.0-fast", ChannelId: bpCh.Id, Quota: 9999, Market: WalletMarketEnterprise,
+	}).Error)
+
+	rows, err := LoadBytePlusWindowConsumption(start.Unix(), end.Unix())
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	byModel := map[string]UpstreamChannelModelUsage{}
+	for _, r := range rows {
+		byModel[r.ModelName] = r
+	}
+
+	fast, ok := byModel["seedance-2.0-fast"]
+	require.True(t, ok)
+	require.False(t, fast.IsSelfHostedVM)
+	require.EqualValues(t, 2, fast.Calls)
+	require.EqualValues(t, 1150, fast.GrossQuota)
+	require.EqualValues(t, 250, fast.RefundQuota)
+	require.EqualValues(t, 900, fast.NetQuota)
+	require.EqualValues(t, 750, fast.CustomerNet)
+	require.EqualValues(t, 150, fast.InternalNet)
+
+	seedream, ok := byModel["dola-seedream-5-5-261028"]
+	require.True(t, ok)
+	require.EqualValues(t, 600, seedream.NetQuota)
+
+	audio, ok := byModel["seed-audio-1.5"]
+	require.True(t, ok)
+	require.EqualValues(t, 400, audio.NetQuota)
+}
+
 func ptrFloat(v float64) *float64 { return &v }

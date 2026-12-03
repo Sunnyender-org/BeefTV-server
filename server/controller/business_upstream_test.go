@@ -21,7 +21,7 @@ func TestGetBusinessUpstreamMarginValidation(t *testing.T) {
 		want  string
 	}{
 		{"invalid_tz", "?tz=Mars/Phobos", "无效时区"},
-		{"unsupported_provider", "?provider=aws", "仅支持 tencent"},
+		{"unsupported_provider", "?provider=aws", "仅支持 all、tencent 或 byteplus"},
 		{"invalid_month_format", "?month=2026-13", "YYYY-MM"},
 		{"future_month", "?month=2099-01", "不能查询未来月份"},
 	}

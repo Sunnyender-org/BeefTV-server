@@ -49,6 +49,7 @@ import { BUSINESS_TIMEZONE } from './business-view-model';
 import {
   buildUpstreamMonthOptions,
   currentUpstreamMonth,
+  defaultContractProviderForUpstream,
   defaultUpstreamReviewMonth,
   deriveContractProviders,
   filterUpstreamContracts,
@@ -56,8 +57,10 @@ import {
   formatCNY,
   formatDiscountFactor,
   formatMarginRate,
+  formatUSD,
   isUpstreamAnomalyRow,
   previousUpstreamMonth,
+  providerDisplayLabel,
   upstreamStatusMeta,
 } from './business-upstream-margin';
 
@@ -95,6 +98,7 @@ export default function BusinessUpstreamMargin({
   onDataChange,
 }) {
   const { t } = useTranslation();
+  const [provider, setProvider] = useState('all');
   const [month, setMonth] = useState(() => defaultUpstreamReviewMonth());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -106,17 +110,18 @@ export default function BusinessUpstreamMargin({
   const [contractSearch, setContractSearch] = useState('');
   const requestIdRef = useRef(0);
   const reloadTokenRef = useRef(reloadToken);
-  const loadedMonthRef = useRef('');
+  const loadedKeyRef = useRef('');
 
   const monthOptions = useMemo(() => buildUpstreamMonthOptions(new Date(), 8), []);
   const prevMonth = useMemo(() => previousUpstreamMonth(), []);
   const currMonth = useMemo(() => currentUpstreamMonth(), []);
 
   const fetchReport = useCallback(
-    async ({ targetMonth, forceRefresh = false } = {}) => {
+    async ({ targetProvider = provider, targetMonth, forceRefresh = false } = {}) => {
       const reqId = requestIdRef.current + 1;
       requestIdRef.current = reqId;
-      if (loadedMonthRef.current !== targetMonth) {
+      const cacheKey = `${targetProvider}|${targetMonth}`;
+      if (loadedKeyRef.current !== cacheKey) {
         setLoading(true);
       }
       setRefreshing(true);
@@ -124,7 +129,7 @@ export default function BusinessUpstreamMargin({
       try {
         const res = await API.get('/api/business/upstream-margin', {
           params: {
-            provider: 'tencent',
+            provider: targetProvider,
             month: targetMonth,
             tz: BUSINESS_TIMEZONE,
             ...(forceRefresh ? { refresh: '1' } : {}),
@@ -133,10 +138,13 @@ export default function BusinessUpstreamMargin({
         if (reqId !== requestIdRef.current) return;
         if (res.data?.success) {
           const payload = res.data.data;
-          if (payload?.month && payload.month !== targetMonth) {
+          if (
+            (payload?.month && payload.month !== targetMonth) ||
+            (payload?.provider && payload.provider !== targetProvider)
+          ) {
             return;
           }
-          loadedMonthRef.current = targetMonth;
+          loadedKeyRef.current = cacheKey;
           setData(payload);
           if (typeof onDataChange === 'function') {
             onDataChange(payload);
@@ -159,24 +167,44 @@ export default function BusinessUpstreamMargin({
         }
       }
     },
-    [onDataChange, t],
+    [onDataChange, provider, t],
   );
 
   useEffect(() => {
-    fetchReport({ targetMonth: month, forceRefresh: false });
-  }, [fetchReport, month]);
+    fetchReport({ targetProvider: provider, targetMonth: month, forceRefresh: false });
+  }, [fetchReport, month, provider]);
 
   useEffect(() => {
     if (reloadToken !== reloadTokenRef.current) {
       reloadTokenRef.current = reloadToken;
-      fetchReport({ targetMonth: month, forceRefresh: true });
+      fetchReport({ targetProvider: provider, targetMonth: month, forceRefresh: true });
     }
-  }, [fetchReport, month, reloadToken]);
+  }, [fetchReport, month, provider, reloadToken]);
+
+  const handleProviderChange = (nextProvider) => {
+    if (nextProvider === provider) return;
+    setLoading(true);
+    setProvider(nextProvider);
+    setModelScope('all');
+    const available = deriveContractProviders(data?.contracts?.items || []);
+    setContractProvider(defaultContractProviderForUpstream(nextProvider, available));
+  };
+
+  const handleMonthChange = (nextMonth) => {
+    if (!nextMonth || nextMonth === month) return;
+    setLoading(true);
+    setMonth(nextMonth);
+  };
 
   const activeData =
-    data && (!data.month || data.month === month) ? data : null;
+    data &&
+    (!data.month || data.month === month) &&
+    (!data.provider || data.provider === provider)
+      ? data
+      : null;
 
   const billStatus = activeData?.bill_status || {};
+  const providerStatuses = activeData?.provider_statuses || [];
   const apiSummary = activeData?.api_summary || {};
   const productLines = activeData?.product_lines || [];
   const allModels = activeData?.models || [];
@@ -184,6 +212,26 @@ export default function BusinessUpstreamMargin({
   const totalBill = activeData?.total_bill || {};
   const contracts = activeData?.contracts || {};
   const notes = activeData?.notes || [];
+
+  const providerBillAvailMap = useMemo(() => {
+    const map = {};
+    providerStatuses.forEach((ps) => {
+      if (ps?.provider) {
+        map[ps.provider] = Boolean(ps.bill_status?.available);
+      }
+    });
+    return map;
+  }, [providerStatuses]);
+
+  const isRowBillAvailable = useCallback(
+    (rowProvider) => {
+      if (rowProvider && Object.prototype.hasOwnProperty.call(providerBillAvailMap, rowProvider)) {
+        return providerBillAvailMap[rowProvider];
+      }
+      return Boolean(billStatus.available);
+    },
+    [billStatus.available, providerBillAvailMap],
+  );
 
   const filteredModels = useMemo(
     () =>
@@ -199,13 +247,19 @@ export default function BusinessUpstreamMargin({
     [contracts.items],
   );
 
+  const effectiveContractProvider = useMemo(() => {
+    if (contractProvider === 'all') return 'all';
+    if (contractProviders.includes(contractProvider)) return contractProvider;
+    return defaultContractProviderForUpstream(provider, contractProviders);
+  }, [contractProvider, contractProviders, provider]);
+
   const filteredContracts = useMemo(
     () =>
       filterUpstreamContracts(contracts.items || [], {
-        provider: contractProvider,
+        provider: effectiveContractProvider,
         search: contractSearch,
       }),
-    [contracts.items, contractProvider, contractSearch],
+    [contracts.items, effectiveContractProvider, contractSearch],
   );
 
   const apiHasRate =
@@ -216,6 +270,26 @@ export default function BusinessUpstreamMargin({
     Number(apiSummary.net_cny || 0) <= 0 &&
     Number(apiSummary.real_cost_cny || 0) > 0;
 
+  const costCardTitle =
+    provider === 'tencent'
+      ? t('腾讯云折后成本（不含券）')
+      : provider === 'byteplus'
+        ? t('BytePlus 折后成本（不含券）')
+        : t('上游折后总成本（不含券）');
+
+  const costCardSub = billStatus.available
+    ? [
+        Number(apiSummary.real_cost_usd || 0) > 0
+          ? `${provider === 'all' ? t('含 BytePlus') : t('原币')} ${formatUSD(apiSummary.real_cost_usd)}`
+          : '',
+        `${t('刊例原价')} ${formatCNY(apiSummary.list_cost_cny)}`,
+        `${t('实付')} ${formatCNY(apiSummary.cash_pay_cny)}`,
+        `${t('券')} ${formatCNY(apiSummary.voucher_pay_cny)}`,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : billStatus.error || t('尚未拉取到上游账单');
+
   const heroCards = [
     {
       title: t('按量 API 净消耗'),
@@ -225,11 +299,9 @@ export default function BusinessUpstreamMargin({
       color: 'blue',
     },
     {
-      title: t('腾讯云折后成本（不含券）'),
+      title: costCardTitle,
       value: billStatus.available ? formatCNY(apiSummary.real_cost_cny) : '—',
-      sub: billStatus.available
-        ? `${t('刊例原价')} ${formatCNY(apiSummary.list_cost_cny)} · ${t('现金')} ${formatCNY(apiSummary.cash_pay_cny)} · ${t('券')} ${formatCNY(apiSummary.voucher_pay_cny)}`
-        : billStatus.error || t('尚未拉取到腾讯云账单'),
+      sub: costCardSub,
       icon: <Layers size={17} />,
       color: 'cyan',
     },
@@ -258,7 +330,11 @@ export default function BusinessUpstreamMargin({
             apiSummary.gross_profit_cny,
           )
         : '',
-      sub: t('已拆分自建 GPU 租机与公共服务器；未扣充值满赠'),
+      sub:
+        Number(apiSummary.billed_net_cny || 0) > 0 &&
+        Math.abs(Number(apiSummary.billed_net_cny) - Number(apiSummary.net_cny || 0)) >= 0.01
+          ? `${t('部分云商降级 · 仅计已出账净消耗')} ${formatCNY(apiSummary.billed_net_cny)}`
+          : t('已拆分固定 GPU 租机、套餐包与服务器；未扣充值满赠'),
       icon: <TrendingUp size={17} />,
       color: 'green',
     },
@@ -286,13 +362,21 @@ export default function BusinessUpstreamMargin({
     {
       title: t('模型 / 产品线'),
       dataIndex: 'label',
-      width: 260,
+      width: 270,
       render: (_, row) => (
         <div className='inline-block w-[calc(100%-28px)] align-top'>
           <div className='flex flex-wrap items-center gap-1.5'>
             <span className='font-medium text-semi-color-text-0'>
               {row.label || row.key}
             </span>
+            {provider === 'all' && row.provider && (
+              <Tag
+                size='small'
+                color={row.provider === 'tencent' ? 'blue' : 'purple'}
+              >
+                {row.provider_name || providerDisplayLabel(row.provider)}
+              </Tag>
+            )}
             <Tag size='small' color='grey'>
               {row.product_line_name || row.product_line}
             </Tag>
@@ -332,23 +416,31 @@ export default function BusinessUpstreamMargin({
       ),
     },
     {
-      title: t('腾讯折后成本'),
+      title: t('上游折后成本'),
       dataIndex: 'real_cost_cny',
       align: 'right',
-      width: 130,
-      render: (value, row) => (
-        <div className='tabular-nums'>
-          <div className='font-medium'>
-            {billStatus.available ? formatCNY(value) : '—'}
-          </div>
-          {billStatus.available &&
-            Math.abs(Number(row.list_cost_cny || 0) - Number(value || 0)) >= 0.01 && (
+      width: 140,
+      render: (value, row) => {
+        const avail = isRowBillAvailable(row.provider);
+        return (
+          <div className='tabular-nums'>
+            <div className='font-medium'>
+              {avail ? formatCNY(value) : '—'}
+            </div>
+            {avail && Number(row.real_cost_usd || 0) > 0 && (
               <div className='text-xs text-semi-color-text-2'>
-                {t('原价')} {formatCNY(row.list_cost_cny)}
+                {formatUSD(row.real_cost_usd)}
               </div>
             )}
-        </div>
-      ),
+            {avail &&
+              Math.abs(Number(row.list_cost_cny || 0) - Number(value || 0)) >= 0.01 && (
+                <div className='text-xs text-semi-color-text-2'>
+                  {t('原价')} {formatCNY(row.list_cost_cny)}
+                </div>
+              )}
+          </div>
+        );
+      },
     },
     {
       title: t('不含券毛利'),
@@ -356,7 +448,7 @@ export default function BusinessUpstreamMargin({
       align: 'right',
       width: 140,
       render: (value, row) => {
-        if (!billStatus.available) {
+        if (!isRowBillAvailable(row.provider)) {
           return <Text type='tertiary'>—</Text>;
         }
         const rateLabel =
@@ -384,7 +476,7 @@ export default function BusinessUpstreamMargin({
           <div>
             <Text type='secondary'>{t('实收')}：</Text>
             <span className='font-medium'>
-              {billStatus.available
+              {isRowBillAvailable(row.provider)
                 ? formatDiscountFactor(row.billed_discount)
                 : '—'}
             </span>
@@ -457,8 +549,15 @@ export default function BusinessUpstreamMargin({
       title: t('折后账单'),
       dataIndex: 'real_cost_cny',
       align: 'right',
-      render: (v) => (
-        <span className='font-medium tabular-nums'>{formatCNY(v)}</span>
+      render: (v, row) => (
+        <div className='tabular-nums'>
+          <div className='font-medium'>{formatCNY(v)}</div>
+          {Number(row.real_cost_usd || 0) > 0 && (
+            <div className='text-xs text-semi-color-text-2'>
+              {formatUSD(row.real_cost_usd)}
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -594,7 +693,7 @@ export default function BusinessUpstreamMargin({
           <span className='tabular-nums'>
             <Text type='secondary'>{t('现金实付 / 券抵扣')}：</Text>
             <b>
-              {billStatus.available
+              {isRowBillAvailable(row.provider)
                 ? `${formatCNY(row.cash_pay_cny)} / ${formatCNY(row.voucher_pay_cny)}`
                 : '—'}
             </b>
@@ -678,10 +777,15 @@ export default function BusinessUpstreamMargin({
                 title: t('折后成本'),
                 dataIndex: 'real_cost_cny',
                 align: 'right',
-                render: (v) => (
-                  <span className='font-medium tabular-nums text-xs'>
-                    {formatCNY(v)}
-                  </span>
+                render: (v, item) => (
+                  <div className='tabular-nums text-xs'>
+                    <div className='font-medium'>{formatCNY(v)}</div>
+                    {Number(item.real_cost_usd || 0) > 0 && (
+                      <div className='text-semi-color-text-2'>
+                        {formatUSD(item.real_cost_usd)}
+                      </div>
+                    )}
+                  </div>
                 ),
               },
               {
@@ -704,23 +808,55 @@ export default function BusinessUpstreamMargin({
   return (
     <div data-testid='business-upstream-margin'>
       {/* 顶部控制条 */}
-      <div className='mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between'>
+      <div className='mb-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between'>
         <div>
           <div className='flex flex-wrap items-center gap-2'>
             <Title heading={5} style={{ margin: 0 }}>
               {t('上游毛利与账单对账')}
             </Title>
-            <Tag color='blue' size='small'>
-              {t('腾讯云')}
-            </Tag>
-            {billStatus.available ? (
-              <Tag color={billStatus.ready ? 'green' : 'amber'} size='small'>
-                {billStatus.ready_label ||
-                  (billStatus.ready ? t('已正式出账') : t('月中出账中'))}
-              </Tag>
+            {provider === 'all' && providerStatuses.length > 0 ? (
+              providerStatuses.map((ps) => (
+                <Tag
+                  key={ps.provider}
+                  color={
+                    ps.bill_status?.available
+                      ? ps.provider === 'tencent'
+                        ? 'blue'
+                        : 'purple'
+                      : 'grey'
+                  }
+                  size='small'
+                >
+                  {ps.provider_name} ·{' '}
+                  {ps.bill_status?.ready_label ||
+                    (ps.bill_status?.available ? t('已拉取') : t('未就绪'))}
+                </Tag>
+              ))
             ) : (
+              <>
+                <Tag
+                  color={provider === 'byteplus' ? 'purple' : 'blue'}
+                  size='small'
+                >
+                  {providerDisplayLabel(provider)}
+                </Tag>
+                {billStatus.available ? (
+                  <Tag color={billStatus.ready ? 'green' : 'amber'} size='small'>
+                    {billStatus.ready_label ||
+                      (billStatus.ready ? t('已正式出账') : t('月中出账中'))}
+                  </Tag>
+                ) : (
+                  <Tag color='grey' size='small'>
+                    {billStatus.configured
+                      ? t('账单拉取降级')
+                      : t('未配置账单凭据')}
+                  </Tag>
+                )}
+              </>
+            )}
+            {provider !== 'tencent' && Number(activeData?.exchange_rate || 0) > 0 && (
               <Tag color='grey' size='small'>
-                {billStatus.configured ? t('账单拉取降级') : t('未配置账单凭据')}
+                1 USD = ¥{Number(activeData.exchange_rate).toFixed(4)}
               </Tag>
             )}
             {activeData?.cached && (
@@ -730,7 +866,7 @@ export default function BusinessUpstreamMargin({
             )}
           </div>
           <Text type='secondary' size='small' className='mt-1 block tabular-nums'>
-            {t('逐模型核对 BeefTV 净消耗（已扣退费）与腾讯云真实折后账单；固定 GPU 租机独立核算。')}
+            {t('逐模型核对 BeefTV 净消耗（已扣退费）与腾讯云 / BytePlus 真实折后账单；固定 GPU 租机与套餐订阅独立核算。')}
             {activeData?.generated_at
               ? ` · ${t('更新于')} ${formatUpdatedAt(activeData.generated_at)}`
               : ''}
@@ -738,6 +874,17 @@ export default function BusinessUpstreamMargin({
         </div>
 
         <Space wrap>
+          <div className='rounded-lg bg-semi-color-fill-0 p-1'>
+            <RadioGroup
+              type='button'
+              value={provider}
+              onChange={(e) => handleProviderChange(e.target.value)}
+            >
+              <Radio value='all'>{t('全部两云')}</Radio>
+              <Radio value='tencent'>{t('腾讯云')}</Radio>
+              <Radio value='byteplus'>BytePlus</Radio>
+            </RadioGroup>
+          </div>
           <div className='rounded-lg bg-semi-color-fill-0 p-1'>
             <RadioGroup
               type='button'
@@ -749,8 +896,8 @@ export default function BusinessUpstreamMargin({
                     : 'other'
               }
               onChange={(e) => {
-                if (e.target.value === 'prev') setMonth(prevMonth);
-                if (e.target.value === 'curr') setMonth(currMonth);
+                if (e.target.value === 'prev') handleMonthChange(prevMonth);
+                if (e.target.value === 'curr') handleMonthChange(currMonth);
               }}
             >
               <Radio value='prev'>{t('上个月')} ({prevMonth})</Radio>
@@ -761,13 +908,19 @@ export default function BusinessUpstreamMargin({
             aria-label={t('选择账期月份')}
             value={month}
             optionList={monthOptions}
-            onChange={(value) => setMonth(value)}
+            onChange={(value) => handleMonthChange(value)}
             style={{ width: 124 }}
           />
           <Button
             icon={<RefreshCw size={15} />}
             loading={refreshing}
-            onClick={() => fetchReport({ targetMonth: month, forceRefresh: true })}
+            onClick={() =>
+              fetchReport({
+                targetProvider: provider,
+                targetMonth: month,
+                forceRefresh: true,
+              })
+            }
           >
             {t('同步最新账单')}
           </Button>
@@ -804,10 +957,14 @@ export default function BusinessUpstreamMargin({
             description={
               billStatus.error ||
               (billStatus.detail_partial
-                ? t('部分云产品账单明细分页截断，建议点击「同步最新账单」重试。')
-                : t(
-                    '当前环境未配置腾讯云账单查询凭据（TENCENT_BILLING_SECRET_ID_FILE / TENCENT_BILLING_SECRET_KEY_FILE 或 COS_SECRET_*_FILE），下方仅展示 BeefTV 净消耗侧数据。',
-                  ))
+                ? t('部分云产品账单明细分页截断或单云降级，建议点击「同步最新账单」重试。')
+                : provider === 'byteplus'
+                  ? t(
+                      '当前环境未配置 BytePlus 账单查询凭据（BYTEPLUS_BILLING_ACCESS_KEY_FILE / BYTEPLUS_BILLING_SECRET_KEY_FILE），下方仅展示 BeefTV 净消耗侧数据。',
+                    )
+                  : t(
+                      '当前环境未配置上游账单查询凭据（TENCENT_BILLING_SECRET_*_FILE / BYTEPLUS_BILLING_*_FILE），下方仅展示 BeefTV 净消耗侧数据。',
+                    ))
             }
           />
         )}
@@ -882,10 +1039,11 @@ export default function BusinessUpstreamMargin({
               <div className='mb-4 grid grid-cols-1 gap-3 md:grid-cols-3'>
                 {productLines.map((line) => {
                   const selected = modelScope === line.code;
+                  const lineAvail = isRowBillAvailable(line.provider);
                   return (
                     <button
                       type='button'
-                      key={line.code}
+                      key={`${line.provider || provider}-${line.code}`}
                       onClick={() =>
                         setModelScope(selected ? 'all' : line.code)
                       }
@@ -896,19 +1054,30 @@ export default function BusinessUpstreamMargin({
                       }`}
                     >
                       <div className='flex items-center justify-between gap-2'>
-                        <span className='font-medium text-semi-color-text-0'>
-                          {line.name}
-                        </span>
-                        <Tag size='small' color='grey'>
+                        <div className='flex min-w-0 items-center gap-1.5'>
+                          {provider === 'all' && line.provider && (
+                            <Tag
+                              size='small'
+                              className='shrink-0'
+                              color={line.provider === 'tencent' ? 'blue' : 'purple'}
+                            >
+                              {line.provider_name || providerDisplayLabel(line.provider)}
+                            </Tag>
+                          )}
+                          <span className='truncate font-medium text-semi-color-text-0'>
+                            {line.name}
+                          </span>
+                        </div>
+                        <Tag size='small' color='grey' className='shrink-0'>
                           {formatCount(line.model_count)} {t('模型')}
                         </Tag>
                       </div>
                       <div className='mt-2 flex items-baseline justify-between gap-2 tabular-nums'>
                         <div className='text-xs text-semi-color-text-2'>
                           {t('净消耗')} {formatCNY(line.net_cny)} · {t('成本')}{' '}
-                          {billStatus.available ? formatCNY(line.real_cost_cny) : '—'}
+                          {lineAvail ? formatCNY(line.real_cost_cny) : '—'}
                         </div>
-                        {billStatus.available && (
+                        {lineAvail && (
                           <div
                             className={`text-sm font-semibold ${marginToneClass(
                               line.gross_margin_rate,
@@ -953,9 +1122,14 @@ export default function BusinessUpstreamMargin({
                       <Radio value='anomalies'>
                         {t('仅看异常')} ({apiSummary.anomaly_count || 0})
                       </Radio>
-                      <Radio value='p_vod'>VOD</Radio>
-                      <Radio value='p_maas'>MaaS</Radio>
-                      <Radio value='p_vts'>MPS</Radio>
+                      {productLines.map((line) => (
+                        <Radio
+                          key={`${line.provider || provider}-${line.code}`}
+                          value={line.code}
+                        >
+                          {line.name}
+                        </Radio>
+                      ))}
                     </RadioGroup>
                   </div>
                   <Input
@@ -992,13 +1166,13 @@ export default function BusinessUpstreamMargin({
                 <div className='mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between'>
                   <div className='inline-flex items-center gap-2 font-semibold text-semi-color-text-0'>
                     <Server size={15} className='shrink-0' />
-                    <span>{t('固定基础设施与租机')}</span>
+                    <span>{t('固定基础设施与套餐订阅')}</span>
                   </div>
                   <Text type='secondary' size='small' className='tabular-nums'>
                     {billStatus.available ? (
                       <>
                         {t('独立核算 · 折后')}{' '}
-                        {formatCNY(infra.total_real_cost_cny)} · {t('现金')}{' '}
+                        {formatCNY(infra.total_real_cost_cny)} · {t('实付')}{' '}
                         {formatCNY(infra.total_cash_pay_cny)}
                       </>
                     ) : (
@@ -1017,8 +1191,8 @@ export default function BusinessUpstreamMargin({
                     <Empty
                       description={
                         billStatus.available
-                          ? t('本月无固定基础设施账单')
-                          : t('腾讯云账单未就绪或拉取失败，暂无法展示固定设施账单')
+                          ? t('本月无固定基础设施或套餐订阅账单')
+                          : t('上游账单未就绪或拉取失败，暂无法展示固定设施账单')
                       }
                     />
                   }
@@ -1027,44 +1201,85 @@ export default function BusinessUpstreamMargin({
 
               <Card title={t('全账号账单总览与口径说明')}>
                 <div className='space-y-2.5 text-sm'>
-                  <div className='flex items-center justify-between border-b border-semi-color-border pb-2 tabular-nums'>
-                    <Text type='secondary'>{t('腾讯云全账号刊例原价')}</Text>
-                    <span>
-                      {billStatus.available
-                        ? formatCNY(totalBill.list_cost_cny)
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className='flex items-center justify-between border-b border-semi-color-border pb-2 tabular-nums'>
-                    <Text type='secondary'>{t('全账号折后总账单')}</Text>
-                    <span className='font-semibold'>
-                      {billStatus.available
-                        ? formatCNY(totalBill.real_cost_cny)
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className='flex items-center justify-between border-b border-semi-color-border pb-2 tabular-nums'>
-                    <Text type='secondary'>{t('代金券抵扣 / 现金实付')}</Text>
-                    <span>
+                  <div className='flex items-start justify-between gap-3 border-b border-semi-color-border pb-2 tabular-nums'>
+                    <Text type='secondary' className='shrink-0'>
+                      {provider === 'tencent'
+                        ? t('腾讯云全账号刊例原价')
+                        : provider === 'byteplus'
+                          ? t('BytePlus 全账号刊例原价')
+                          : t('两云全账号刊例原价')}
+                    </Text>
+                    <div className='text-right'>
                       {billStatus.available ? (
                         <>
-                          {formatCNY(totalBill.voucher_pay_cny)} /{' '}
-                          <b>{formatCNY(totalBill.cash_pay_cny)}</b>
+                          <div>{formatCNY(totalBill.list_cost_cny)}</div>
+                          {Number(totalBill.list_cost_usd || 0) > 0 && (
+                            <div className='text-xs text-semi-color-text-2'>
+                              {provider === 'all' ? `${t('含 BytePlus')} ` : ''}
+                              {formatUSD(totalBill.list_cost_usd)}
+                            </div>
+                          )}
                         </>
                       ) : (
                         '—'
                       )}
-                    </span>
+                    </div>
                   </div>
-                  <div className='flex items-center justify-between border-b border-semi-color-border pb-2 tabular-nums'>
-                    <Text type='secondary'>
-                      {t('自建 GPU 模型净消耗')}
-                      {(infra.self_hosted_models || []).length > 0
-                        ? ` (${infra.self_hosted_models.join(', ')})`
-                        : ''}
+                  <div className='flex items-start justify-between gap-3 border-b border-semi-color-border pb-2 tabular-nums'>
+                    <Text type='secondary' className='shrink-0'>
+                      {t('全账号折后总账单')}
                     </Text>
-                    <span>{formatCNY(infra.self_hosted_net_cny)}</span>
+                    <div className='text-right font-semibold'>
+                      {billStatus.available ? (
+                        <>
+                          <div>{formatCNY(totalBill.real_cost_cny)}</div>
+                          {Number(totalBill.real_cost_usd || 0) > 0 && (
+                            <div className='text-xs font-normal text-semi-color-text-2'>
+                              {provider === 'all' ? `${t('含 BytePlus')} ` : ''}
+                              {formatUSD(totalBill.real_cost_usd)}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </div>
                   </div>
+                  <div className='flex items-start justify-between gap-3 border-b border-semi-color-border pb-2 tabular-nums'>
+                    <Text type='secondary' className='shrink-0'>
+                      {t('代金券抵扣 / 实付')}
+                    </Text>
+                    <div className='text-right'>
+                      {billStatus.available ? (
+                        <>
+                          <div>
+                            {formatCNY(totalBill.voucher_pay_cny)} /{' '}
+                            <b>{formatCNY(totalBill.cash_pay_cny)}</b>
+                          </div>
+                          {(Number(totalBill.cash_pay_usd || 0) > 0 ||
+                            Number(totalBill.voucher_pay_usd || 0) > 0) && (
+                            <div className='text-xs text-semi-color-text-2'>
+                              {provider === 'all' ? `${t('含 BytePlus 券/实付')} ` : `${t('原币券/实付')} `}
+                              {formatUSD(totalBill.voucher_pay_usd)} / {formatUSD(totalBill.cash_pay_usd)}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </div>
+                  </div>
+                  {(provider !== 'byteplus' || Number(infra.self_hosted_net_cny || 0) > 0) && (
+                    <div className='flex items-center justify-between border-b border-semi-color-border pb-2 tabular-nums'>
+                      <Text type='secondary'>
+                        {t('自建 GPU 模型净消耗')}
+                        {(infra.self_hosted_models || []).length > 0
+                          ? ` (${infra.self_hosted_models.join(', ')})`
+                          : ''}
+                      </Text>
+                      <span>{formatCNY(infra.self_hosted_net_cny)}</span>
+                    </div>
+                  )}
                 </div>
                 {notes.length > 0 && (
                   <ul className='mt-3 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-semi-color-text-2'>
@@ -1088,13 +1303,13 @@ export default function BusinessUpstreamMargin({
                       <RadioGroup
                         type='button'
                         buttonSize='small'
-                        value={contractProvider}
+                        value={effectiveContractProvider}
                         onChange={(e) => setContractProvider(e.target.value)}
                       >
                         <Radio value='all'>{t('全部')}</Radio>
-                        {contractProviders.map((provider) => (
-                          <Radio key={provider} value={provider}>
-                            {provider}
+                        {contractProviders.map((contractProv) => (
+                          <Radio key={contractProv} value={contractProv}>
+                            {contractProv}
                           </Radio>
                         ))}
                       </RadioGroup>

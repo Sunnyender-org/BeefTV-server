@@ -37,7 +37,7 @@ var (
 	tencentBillingDetailCodes     = []string{"p_vod", "p_vts", "p_maas"}
 )
 
-// TencentBillProductSummary mirrors one product line from DescribeBillSummaryByProduct.
+// TencentBillProductSummary mirrors one product line from cloud billing summary.
 type TencentBillProductSummary struct {
 	BusinessCode     string  `json:"business_code"`
 	BusinessCodeName string  `json:"business_code_name"`
@@ -45,10 +45,14 @@ type TencentBillProductSummary struct {
 	RealCostCNY      float64 `json:"real_cost_cny"`
 	CashPayCNY       float64 `json:"cash_pay_cny"`
 	VoucherPayCNY    float64 `json:"voucher_pay_cny"`
+	ListCostUSD      float64 `json:"list_cost_usd,omitempty"`
+	RealCostUSD      float64 `json:"real_cost_usd,omitempty"`
+	CashPayUSD       float64 `json:"cash_pay_usd,omitempty"`
+	VoucherPayUSD    float64 `json:"voucher_pay_usd,omitempty"`
 	Ratio            float64 `json:"ratio"`
 }
 
-// TencentBillSubItem aggregates identical billing sub-rows (e.g. resolution or MPS feature).
+// TencentBillSubItem aggregates identical billing sub-rows (e.g. resolution, MPS feature, or token tier).
 type TencentBillSubItem struct {
 	Label         string   `json:"label"`
 	ResourceID    string   `json:"resource_id,omitempty"`
@@ -58,26 +62,35 @@ type TencentBillSubItem struct {
 	RealCostCNY   float64  `json:"real_cost_cny"`
 	CashPayCNY    float64  `json:"cash_pay_cny"`
 	VoucherPayCNY float64  `json:"voucher_pay_cny"`
+	ListCostUSD   float64  `json:"list_cost_usd,omitempty"`
+	RealCostUSD   float64  `json:"real_cost_usd,omitempty"`
 	RowCount      int      `json:"row_count"`
 }
 
-// TencentBillModelBucket aggregates all DescribeBillDetail rows mapped to one canonical model key.
+// TencentBillModelBucket aggregates all cloud billing detail rows mapped to one canonical model key.
 type TencentBillModelBucket struct {
 	ModelKey         string
-	ProductLine      string // p_vod, p_vts, p_maas
+	ProductLine      string // p_vod, p_vts, p_maas, bp_video, bp_image, bp_llm
 	ProductLineName  string
 	UpstreamCode     string
 	ListCostCNY      float64
 	RealCostCNY      float64
 	CashPayCNY       float64
 	VoucherPayCNY    float64
+	ListCostUSD      float64
+	RealCostUSD      float64
+	CashPayUSD       float64
+	VoucherPayUSD    float64
 	WeightedDiscount *float64
 	SubItems         []TencentBillSubItem
 }
 
-// TencentMonthBill holds a normalized monthly Tencent Cloud billing snapshot.
+// TencentMonthBill holds a normalized monthly cloud billing snapshot (CNY-normalized,
+// with optional original USD figures and exchange rate for USD-billed providers like BytePlus).
 type TencentMonthBill struct {
 	Month         string
+	Currency      string  // "CNY" or "USD"
+	ExchangeRate  float64 // USD->CNY rate used when Currency == "USD"
 	Ready         bool
 	FetchedAt     int64
 	Cached        bool
@@ -87,32 +100,123 @@ type TencentMonthBill struct {
 	DetailPartial bool
 }
 
-type tencentBillCacheEntry struct {
+type monthBillCacheEntry struct {
 	bill      TencentMonthBill
 	expiresAt time.Time
 }
 
-type tencentBillInFlight struct {
+type monthBillInFlight struct {
 	done chan struct{}
 	bill TencentMonthBill
 	err  error
 }
 
-var tencentBillingCache = struct {
-	sync.Mutex
-	entries  map[string]tencentBillCacheEntry
-	inFlight map[string]*tencentBillInFlight
-}{
-	entries:  map[string]tencentBillCacheEntry{},
-	inFlight: map[string]*tencentBillInFlight{},
+// monthBillCache provides TTL caching + singleflight deduplication shared by
+// monthly upstream cloud billing fetchers (Tencent Cloud & BytePlus).
+type monthBillCache struct {
+	mu        sync.Mutex
+	ttl       time.Duration
+	maxMonths int
+	entries   map[string]monthBillCacheEntry
+	inFlight  map[string]*monthBillInFlight
 }
+
+func newMonthBillCache(ttl time.Duration, maxMonths int) *monthBillCache {
+	return &monthBillCache{
+		ttl:       ttl,
+		maxMonths: maxMonths,
+		entries:   map[string]monthBillCacheEntry{},
+		inFlight:  map[string]*monthBillInFlight{},
+	}
+}
+
+func (c *monthBillCache) Reset() {
+	c.mu.Lock()
+	c.entries = map[string]monthBillCacheEntry{}
+	c.inFlight = map[string]*monthBillInFlight{}
+	c.mu.Unlock()
+}
+
+func (c *monthBillCache) GetOrFetch(
+	ctx context.Context,
+	month string,
+	forceRefresh bool,
+	fetchFn func(fetchCtx context.Context) (TencentMonthBill, error),
+) (TencentMonthBill, error) {
+	key := strings.TrimSpace(month)
+	now := time.Now()
+	c.mu.Lock()
+	if !forceRefresh {
+		if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
+			bill := entry.bill
+			bill.Cached = true
+			c.mu.Unlock()
+			return bill, nil
+		}
+	}
+	if flight, ok := c.inFlight[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.bill, flight.err
+		case <-ctx.Done():
+			return TencentMonthBill{}, ctx.Err()
+		}
+	}
+	flight := &monthBillInFlight{done: make(chan struct{})}
+	c.inFlight[key] = flight
+	c.mu.Unlock()
+
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	go func() {
+		var (
+			bill     TencentMonthBill
+			fetchErr error
+		)
+		defer cancel()
+		defer func() {
+			c.mu.Lock()
+			delete(c.inFlight, key)
+			if fetchErr == nil {
+				if len(c.entries) >= c.maxMonths {
+					for k, v := range c.entries {
+						if time.Now().After(v.expiresAt) {
+							delete(c.entries, k)
+						}
+					}
+					if len(c.entries) >= c.maxMonths {
+						for k := range c.entries {
+							delete(c.entries, k)
+							break
+						}
+					}
+				}
+				c.entries[key] = monthBillCacheEntry{
+					bill:      bill,
+					expiresAt: time.Now().Add(c.ttl),
+				}
+			}
+			flight.bill = bill
+			flight.err = fetchErr
+			close(flight.done)
+			c.mu.Unlock()
+		}()
+		bill, fetchErr = fetchFn(fetchCtx)
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.bill, flight.err
+	case <-ctx.Done():
+		return TencentMonthBill{}, ctx.Err()
+	}
+}
+
+var tencentBillingCache = newMonthBillCache(tencentBillingCacheTTL, tencentBillingMaxCachedMonths)
 
 // ResetTencentBillingCache clears cached monthly billing snapshots (for tests).
 func ResetTencentBillingCache() {
-	tencentBillingCache.Lock()
-	tencentBillingCache.entries = map[string]tencentBillCacheEntry{}
-	tencentBillingCache.inFlight = map[string]*tencentBillInFlight{}
-	tencentBillingCache.Unlock()
+	tencentBillingCache.Reset()
 }
 
 func resolveTencentBillingCredentials() (string, string, error) {
@@ -175,6 +279,7 @@ func resolveTencentBillingEndpoint() (string, string, error) {
 // FetchTencentMonthBill queries Tencent Cloud Billing API for a single YYYY-MM
 // month with in-flight deduplication and a 15-minute TTL cache.
 func FetchTencentMonthBill(ctx context.Context, month string, forceRefresh bool) (TencentMonthBill, error) {
+	month = strings.TrimSpace(month)
 	monthStart, monthEnd, err := parseBillingMonthBounds(month)
 	if err != nil {
 		return TencentMonthBill{}, err
@@ -188,72 +293,9 @@ func FetchTencentMonthBill(ctx context.Context, month string, forceRefresh bool)
 		return TencentMonthBill{}, err
 	}
 
-	now := time.Now()
-	tencentBillingCache.Lock()
-	if !forceRefresh {
-		if entry, ok := tencentBillingCache.entries[month]; ok && now.Before(entry.expiresAt) {
-			bill := entry.bill
-			bill.Cached = true
-			tencentBillingCache.Unlock()
-			return bill, nil
-		}
-	}
-	if flight, ok := tencentBillingCache.inFlight[month]; ok {
-		tencentBillingCache.Unlock()
-		select {
-		case <-flight.done:
-			return flight.bill, flight.err
-		case <-ctx.Done():
-			return TencentMonthBill{}, ctx.Err()
-		}
-	}
-	flight := &tencentBillInFlight{done: make(chan struct{})}
-	tencentBillingCache.inFlight[month] = flight
-	tencentBillingCache.Unlock()
-
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-	go func() {
-		var (
-			bill     TencentMonthBill
-			fetchErr error
-		)
-		defer cancel()
-		defer func() {
-			tencentBillingCache.Lock()
-			delete(tencentBillingCache.inFlight, month)
-			if fetchErr == nil {
-				if len(tencentBillingCache.entries) >= tencentBillingMaxCachedMonths {
-					for k, v := range tencentBillingCache.entries {
-						if time.Now().After(v.expiresAt) {
-							delete(tencentBillingCache.entries, k)
-						}
-					}
-					if len(tencentBillingCache.entries) >= tencentBillingMaxCachedMonths {
-						for k := range tencentBillingCache.entries {
-							delete(tencentBillingCache.entries, k)
-							break
-						}
-					}
-				}
-				tencentBillingCache.entries[month] = tencentBillCacheEntry{
-					bill:      bill,
-					expiresAt: time.Now().Add(tencentBillingCacheTTL),
-				}
-			}
-			flight.bill = bill
-			flight.err = fetchErr
-			close(flight.done)
-			tencentBillingCache.Unlock()
-		}()
-		bill, fetchErr = fetchTencentMonthBillUncached(fetchCtx, endpoint, host, sid, sk, month, monthStart, monthEnd)
-	}()
-
-	select {
-	case <-flight.done:
-		return flight.bill, flight.err
-	case <-ctx.Done():
-		return TencentMonthBill{}, ctx.Err()
-	}
+	return tencentBillingCache.GetOrFetch(ctx, month, forceRefresh, func(fetchCtx context.Context) (TencentMonthBill, error) {
+		return fetchTencentMonthBillUncached(fetchCtx, endpoint, host, sid, sk, month, monthStart, monthEnd)
+	})
 }
 
 func parseBillingMonthBounds(month string) (string, string, error) {

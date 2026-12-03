@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   buildUpstreamMonthOptions,
+  defaultContractProviderForUpstream,
   defaultUpstreamReviewMonth,
   deriveContractProviders,
   filterUpstreamContracts,
@@ -8,7 +9,9 @@ import {
   formatCNY,
   formatDiscountFactor,
   formatMarginRate,
+  formatUSD,
   isUpstreamAnomalyRow,
+  providerDisplayLabel,
   shiftYearMonth,
   upstreamStatusMeta,
 } from './business-upstream-margin';
@@ -40,6 +43,20 @@ describe('business-upstream-margin view model', () => {
     expect(formatCNY(1234.5)).toBe('¥1,234.50');
     expect(formatCNY(1234.5, { signed: true })).toBe('+¥1,234.50');
     expect(formatCNY(-42.1, { signed: true })).toBe('-¥42.10');
+    expect(formatUSD(4880.34)).toBe('$4,880.34');
+    expect(formatUSD(-12.5)).toBe('-$12.50');
+    expect(providerDisplayLabel('all')).toBe('全部两云');
+    expect(providerDisplayLabel('tencent')).toBe('腾讯云');
+    expect(providerDisplayLabel('byteplus')).toBe('BytePlus');
+    expect(defaultContractProviderForUpstream('all')).toBe('all');
+    expect(defaultContractProviderForUpstream('tencent')).toBe('腾讯云');
+    expect(defaultContractProviderForUpstream('byteplus')).toBe('BytePlus');
+    expect(
+      defaultContractProviderForUpstream('byteplus', ['腾讯云', 'BytePlus（海外）']),
+    ).toBe('BytePlus（海外）');
+    expect(
+      defaultContractProviderForUpstream('byteplus', ['腾讯云']),
+    ).toBe('all');
     expect(formatMarginRate(0.2354)).toBe('+23.5%');
     expect(formatMarginRate(-0.087)).toBe('-8.7%');
     expect(formatMarginRate(null)).toBe('—');
@@ -107,6 +124,23 @@ describe('business-upstream-margin view model', () => {
         (m) => m.key,
       ),
     ).toEqual(['wan3.0-video']);
+    expect(
+      filterUpstreamModels(
+        [
+          ...models,
+          {
+            key: 'byteplus:seedance-2.0-fast',
+            provider: 'byteplus',
+            provider_name: 'BytePlus',
+            label: 'seedance-2.0-fast',
+            product_line: 'bp_video',
+            product_line_name: 'ModelArk 视频',
+            status: 'normal',
+          },
+        ],
+        { scope: 'all', search: 'BytePlus' },
+      ).map((m) => m.key),
+    ).toEqual(['byteplus:seedance-2.0-fast']);
   });
 
   test('contract helpers extract providers and filter rows', () => {

@@ -30,8 +30,10 @@ func GetBusinessUpstreamMargin(c *gin.Context) {
 		loc = time.FixedZone("CST", 8*3600)
 	}
 	provider := strings.ToLower(strings.TrimSpace(c.DefaultQuery("provider", "tencent")))
-	if provider != "tencent" {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "当前仅支持 tencent 账单自动对账"})
+	switch provider {
+	case "all", "tencent", "byteplus":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "不支持的供应商，仅支持 all、tencent 或 byteplus"})
 		return
 	}
 	month := strings.TrimSpace(c.Query("month"))
@@ -60,7 +62,7 @@ func GetBusinessUpstreamMargin(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
 	defer cancel()
 
-	report, err := service.BuildUpstreamMarginReport(ctx, month, loc, forceRefresh)
+	report, err := service.BuildUpstreamMarginReportForProvider(ctx, provider, month, loc, forceRefresh)
 	if err != nil {
 		common.ApiError(c, err)
 		return

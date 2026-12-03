@@ -90,6 +90,46 @@ export function formatCNY(value, { signed = false } = {}) {
   })}`;
 }
 
+export function formatUSD(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n)) return '$0.00';
+  const sign = n < 0 ? '-' : '';
+  return `${sign}$${Math.abs(n).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function providerDisplayLabel(provider) {
+  switch (String(provider || '').toLowerCase()) {
+    case 'tencent':
+      return '腾讯云';
+    case 'byteplus':
+      return 'BytePlus';
+    case 'all':
+      return '全部两云';
+    default:
+      return provider || '—';
+  }
+}
+
+export function defaultContractProviderForUpstream(provider, availableProviders = null) {
+  const key = String(provider || '').toLowerCase();
+  const preferred =
+    key === 'tencent' ? '腾讯云' : key === 'byteplus' ? 'BytePlus' : 'all';
+  if (preferred === 'all' || !Array.isArray(availableProviders) || availableProviders.length === 0) {
+    return preferred;
+  }
+  const exact = availableProviders.find((p) => p === preferred);
+  if (exact) return exact;
+  const sub = availableProviders.find((p) =>
+    key === 'tencent'
+      ? String(p).includes('腾讯')
+      : String(p).toLowerCase().includes('byteplus'),
+  );
+  return sub || 'all';
+}
+
 export function formatMarginRate(rate) {
   if (rate === null || rate === undefined) return '—';
   const n = Number(rate);
@@ -142,6 +182,8 @@ export function filterUpstreamModels(
     const haystack = [
       row.key,
       row.label,
+      row.provider,
+      row.provider_name,
       row.upstream_code,
       row.product_line_name,
       row.contract_note,

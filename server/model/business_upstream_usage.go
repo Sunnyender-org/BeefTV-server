@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -76,6 +77,55 @@ func BusinessUSDExchangeRate() float64 {
 	return businessUSDExchangeRate()
 }
 
+type upstreamChannelMeta struct {
+	Name         string
+	Type         int
+	IsSelfHosted bool
+}
+
+func isBytePlusOfficialHost(rawURL string) bool {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	for _, domain := range []string{"bytepluses.com", "byteplusapi.com", "byteplus.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBytePlusUpstreamChannel reports whether a channel routes to BytePlus
+// overseas ModelArk (bytepluses.com / byteplusapi.com / byteplus.com),
+// strictly excluding Tencent channels, self-hosted GPU VMs, domestic
+// Volcengine (volces.com / volcengineapi.com), and third-party proxies.
+func isBytePlusUpstreamChannel(name, baseURL, setting string, channelType int) bool {
+	if channelType == constant.ChannelTypeTencent || isTencentSelfHostedChannel(name, setting) {
+		return false
+	}
+	effectiveURL := strings.TrimSpace(baseURL)
+	if effectiveURL == "" && channelType >= 0 && channelType < len(constant.ChannelBaseURLs) {
+		effectiveURL = strings.TrimSpace(constant.ChannelBaseURLs[channelType])
+	}
+	if effectiveURL != "" {
+		return isBytePlusOfficialHost(effectiveURL)
+	}
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lowerName, "byteplus")
+}
+
 // LoadTencentWindowConsumption aggregates consume (type=2) minus refund (type=6)
 // logs in SQL across Tencent Cloud API channels (type == ChannelTypeTencent) and
 // separately flags self-hosted Tencent GPU/CVM channels so fixed machine rentals
@@ -91,26 +141,54 @@ func LoadTencentWindowConsumption(startUnix, endUnix int64) ([]UpstreamChannelMo
 		return nil, err
 	}
 
-	type channelInfo struct {
-		Name         string
-		Type         int
-		IsSelfHosted bool
-	}
-	channelMeta := make(map[int]channelInfo)
+	channelMeta := make(map[int]upstreamChannelMeta)
 	channelIDs := make([]int, 0)
 	for _, ch := range channels {
 		// Check self-hosted GPU channels BEFORE channel type so a self-hosted
 		// channel is never misclassified as pay-as-you-go API even if type == 23.
 		if isTencentSelfHostedChannel(ch.Name, ch.Setting) {
-			channelMeta[ch.ID] = channelInfo{Name: ch.Name, Type: ch.Type, IsSelfHosted: true}
+			channelMeta[ch.ID] = upstreamChannelMeta{Name: ch.Name, Type: ch.Type, IsSelfHosted: true}
 			channelIDs = append(channelIDs, ch.ID)
 			continue
 		}
 		if ch.Type == constant.ChannelTypeTencent {
-			channelMeta[ch.ID] = channelInfo{Name: ch.Name, Type: ch.Type, IsSelfHosted: false}
+			channelMeta[ch.ID] = upstreamChannelMeta{Name: ch.Name, Type: ch.Type, IsSelfHosted: false}
 			channelIDs = append(channelIDs, ch.ID)
 		}
 	}
+	return loadUpstreamWindowConsumptionByChannels(startUnix, endUnix, channelMeta, channelIDs)
+}
+
+// LoadBytePlusWindowConsumption aggregates consume (type=2) minus refund (type=6)
+// logs in SQL across BytePlus ModelArk channels (Seedance, Seedream, LLM, Seed Audio).
+func LoadBytePlusWindowConsumption(startUnix, endUnix int64) ([]UpstreamChannelModelUsage, error) {
+	channels := []struct {
+		ID      int
+		Name    string
+		Type    int
+		BaseURL string `gorm:"column:base_url"`
+		Setting string
+	}{}
+	if err := DB.Table("channels").Select("id, name, type, base_url, setting").Scan(&channels).Error; err != nil {
+		return nil, err
+	}
+
+	channelMeta := make(map[int]upstreamChannelMeta)
+	channelIDs := make([]int, 0)
+	for _, ch := range channels {
+		if isBytePlusUpstreamChannel(ch.Name, ch.BaseURL, ch.Setting, ch.Type) {
+			channelMeta[ch.ID] = upstreamChannelMeta{Name: ch.Name, Type: ch.Type, IsSelfHosted: false}
+			channelIDs = append(channelIDs, ch.ID)
+		}
+	}
+	return loadUpstreamWindowConsumptionByChannels(startUnix, endUnix, channelMeta, channelIDs)
+}
+
+func loadUpstreamWindowConsumptionByChannels(
+	startUnix, endUnix int64,
+	channelMeta map[int]upstreamChannelMeta,
+	channelIDs []int,
+) ([]UpstreamChannelModelUsage, error) {
 	if len(channelIDs) == 0 {
 		return []UpstreamChannelModelUsage{}, nil
 	}
