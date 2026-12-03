@@ -79,6 +79,9 @@ func imageRouteAllowsRequest(route ImageRoute, size, rawQuality, prompt string) 
 		}
 		return targetTier == "1k" && routeHas(ratio)
 	}
+	if size == "auto" && TencentUpstreamRejectsAdaptiveSize(route.UpstreamModel) {
+		return false
+	}
 	return slices.Contains(route.Sizes, size)
 }
 

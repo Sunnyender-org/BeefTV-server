@@ -20,7 +20,8 @@ func TestTencentImageCapabilitiesPublishExistingSelectorsAndRejectOtherProviders
 	require.NoError(t, err)
 	require.Len(t, caps, 1)
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, caps[0].ImageQualities)
-	require.Equal(t, []string{"1K", "2K", "4K"}, caps[0].ImageSizes)
+	require.Equal(t, []string{"1K", "2K", "4K", "auto"}, caps[0].ImageSizes)
+	require.Equal(t, "1K", caps[0].DefaultImageSize)
 	require.Equal(t, "medium", caps[0].DefaultImageQuality)
 	require.Equal(t, "priced_tiers", caps[0].ImageParameterPolicy)
 	require.Equal(t, 16, *caps[0].MaxReferenceImages)
@@ -33,4 +34,14 @@ func TestTencentImageCapabilitiesPublishExistingSelectorsAndRejectOtherProviders
 	caps, err = service.ResolveOnlineMediaCapabilities(42, model.WalletMarketDomestic)
 	require.NoError(t, err)
 	require.Empty(t, caps, "an OpenAI fallback cannot advertise these paid tiers")
+
+	// Unverified TokenHub OG and fixed-2K VOD channels must NOT advertise auto in online capabilities.
+	seedOnlineExperienceChannel(t, db, onlineExperienceChannelSeed{ID: 812, ChannelType: constant.ChannelTypeTencent, Model: "tencent-og-image2.6-flare", ModelMapping: `{"tencent-og-image2.6-flare":"custom-model-og-v2.6-f"}`, Group: "member", Ability: true, Status: common.ChannelStatusEnabled})
+	seedOnlineExperienceChannel(t, db, onlineExperienceChannelSeed{ID: 813, ChannelType: constant.ChannelTypeTencent, Model: "tencent-og-image2.6-sunburst", ModelMapping: `{"tencent-og-image2.6-sunburst":"vod/OG/image2.6_sunburst_high/2K"}`, Group: "member", Ability: true, Status: common.ChannelStatusEnabled})
+	caps, err = service.ResolveOnlineMediaCapabilities(42, model.WalletMarketDomestic)
+	require.NoError(t, err)
+	require.Len(t, caps, 2)
+	for _, capItem := range caps {
+		require.NotContains(t, capItem.ImageSizes, "auto", "unverified/fixed-2K upstream for %s must not advertise auto", capItem.Model)
+	}
 }

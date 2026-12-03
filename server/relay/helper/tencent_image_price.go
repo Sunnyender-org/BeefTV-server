@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"math"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -51,7 +52,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		if selection.Quality == "auto" {
 			selection.Quality = ""
 		}
-		if selection.Size == "auto" {
+		if strings.EqualFold(strings.TrimSpace(selection.Size), "auto") && !dto.TencentImageSupportsAdaptiveSize(selection.Model) {
 			selection.Size = ""
 		}
 	}

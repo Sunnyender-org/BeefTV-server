@@ -65,6 +65,11 @@ func TestBuildTokenHubImageV3Request(t *testing.T) {
 			want:    map[string]any{"model": "hy-image-v3", "prompt": "cat"},
 		},
 		{
+			name:    "auto size omits fixed dimensions for adaptive upstream sizing",
+			request: dto.ImageRequest{Model: "hy-image-v3", Prompt: "cat", Size: "AUTO"},
+			want:    map[string]any{"model": "hy-image-v3", "prompt": "cat"},
+		},
+		{
 			name:    "reference images accept an array",
 			request: dto.ImageRequest{Model: "hy-image-v3", Prompt: "cat", Images: json.RawMessage(`["https://a/1.png","https://a/2.png"]`)},
 			want:    map[string]any{"model": "hy-image-v3", "prompt": "cat", "images": []any{"https://a/1.png", "https://a/2.png"}},

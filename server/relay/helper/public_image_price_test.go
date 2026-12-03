@@ -25,6 +25,7 @@ func TestPublicImageTiersAreMarketOwnedAndFailClosedWhenIncomplete(t *testing.T)
 		{"gpt-image-2", "high", "4K", true, 7.45, false},
 		{"gpt-image-2", "medium", "2K", false, 0, true},
 		{"gpt-image-2.5-flare", "auto", "1K", false, .5, false},
+		{"gpt-image-2.5-flare", "auto", "auto", false, .5, false},
 	} {
 		r := &dto.ImageRequest{Model: tc.model, Quality: tc.quality, Size: tc.size}
 		if tc.refs {
@@ -43,6 +44,11 @@ func TestPublicImageTiersAreMarketOwnedAndFailClosedWhenIncomplete(t *testing.T)
 		if tc.model == "gpt-image-2.5-flare" {
 			require.Equal(t, "auto", r.Quality)
 			require.Equal(t, "medium", p.ImagePricing.Quality)
+		}
+		if tc.size == "auto" {
+			require.Equal(t, "auto", r.Size)
+			require.Equal(t, "auto", p.ImagePricing.Size)
+			require.Equal(t, "1K", p.ImagePricing.Resolution)
 		}
 	}
 }

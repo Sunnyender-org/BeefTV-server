@@ -26,6 +26,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	settings, _ := common.Marshal(dto.ChannelSettings{ImageCapabilities: map[string]dto.ImageCapabilityConfig{"unseen-supplier-id": custom}})
 	mjRouteSettings, _ := common.Marshal(dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{"mj-route-ratios": {{UpstreamModel: "vod/MJ/v8.2", Qualities: []string{"default"}, Sizes: []string{"1:1", "16:9"}, Operations: []string{"generate"}, MaxOutputs: 4}}}})
 	mjLegacy2KRouteSettings, _ := common.Marshal(dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{"mj-legacy-2k-route": {{UpstreamModel: "vod/MJ/v8.2", Qualities: []string{"default"}, Sizes: []string{"3360x1440"}, Operations: []string{"generate"}, MaxOutputs: 4}}}})
+	ogFixed2KAutoRouteSettings, _ := common.Marshal(dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{"og-route-2k-auto": {{UpstreamModel: "vod/OG/image2.6_high/2K", Qualities: []string{"high"}, Sizes: []string{"2048x2048", "auto"}, Operations: []string{"generate"}, MaxOutputs: 1}}}})
 	for _, row := range []struct {
 		id, typ, status               int
 		name, group, mapping, setting string
@@ -45,6 +46,10 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{12, constant.ChannelTypeTencent, 1, "gpt-image-2.6-fixed-2k", "member", `{"gpt-image-2.6-fixed-2k":"vod/OG/image2.6_high/2K"}`, `{}`, 0},
 		{13, constant.ChannelTypeVolcEngine, 1, "seedream-5-0-260128", "member", `{}`, `{}`, 0},
 		{14, constant.ChannelTypeTencent, 1, "mj-legacy-2k-route", "member", `{}`, string(mjLegacy2KRouteSettings), 0},
+		{15, constant.ChannelTypeTencent, 1, "gpt-image-2.6-fixed-1k", "member", `{"gpt-image-2.6-fixed-1k":"vod/OG/image2.6_high/1K"}`, `{}`, 0},
+		{16, constant.ChannelTypeTencent, 1, "gpt-image-2-legacy", "member", `{"gpt-image-2-legacy":"vod/OG/image2"}`, `{}`, 0},
+		{17, constant.ChannelTypeTencent, 1, "tokenhub-og-26", "member", `{"tokenhub-og-26":"custom-model-og-v2.6-f"}`, `{}`, 0},
+		{18, constant.ChannelTypeTencent, 1, "og-route-2k-auto", "member", `{}`, string(ogFixed2KAutoRouteSettings), 0},
 	} {
 		mapping, setting := row.mapping, row.setting
 		require.NoError(t, db.Create(&model.Channel{Id: row.id, Type: row.typ, Status: row.status, Models: row.name, Group: row.group, ModelMapping: &mapping, Setting: &setting, CooldownUntil: row.cooldown}).Error)
@@ -52,7 +57,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	}
 	caps, err := ResolveImageCatalogCapabilities([]string{"member"})
 	require.NoError(t, err)
-	require.Len(t, caps, 10)
+	require.Len(t, caps, 14)
 	seedream55 := caps["dola-seedream-5-5-261028"]
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Values)
 	require.Equal(t, []string{"1K", "1.5K", "2K"}, seedream55.Size.Tiers)
@@ -91,6 +96,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, dto.HunyuanImageV3MinPixels, hy.Size.MinPixels)
 	require.Equal(t, dto.HunyuanImageV3MaxPixels, hy.Size.MaxPixels)
 	require.Equal(t, dto.HunyuanImageV3SizePresets(), hy.Size.Presets)
+	require.Contains(t, hy.Size.Values, "auto")
 	require.Contains(t, hy.Size.Values, "576x1344")
 	require.Equal(t, 16, hy.Controls["footnote"].MaxChars)
 	require.Contains(t, hy.Controls, "revise")
@@ -108,6 +114,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, []string{"1K", "2K", "4K"}, gpt26.Size.Tiers)
 	require.Equal(t, dto.TencentOGImageMinPixels, gpt26.Size.MinPixels)
 	require.Equal(t, dto.TencentOGImageMaxPixels, gpt26.Size.MaxPixels)
+	require.Contains(t, gpt26.Size.Values, "auto")
 	require.Contains(t, gpt26.Size.Values, "1536x864")
 	require.Contains(t, gpt26.Size.Values, "2560x1440")
 	require.Contains(t, gpt26.Size.Values, "3840x2160")
@@ -120,12 +127,33 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 
 	gpt25 := caps["gpt-image-2.5-flare"]
 	require.Len(t, gpt25.Size.Presets, 31)
+	require.Contains(t, gpt25.Size.Values, "auto")
 	require.Equal(t, []string{"1K", "2K", "4K"}, gpt25.Size.Tiers)
 	require.Equal(t, []string{"png", "jpeg"}, gpt25.OutputFormat.Values)
 	require.Empty(t, gpt25.Controls)
 
 	gpt26Fixed2K := caps["gpt-image-2.6-fixed-2k"]
 	require.Len(t, gpt26Fixed2K.Size.Presets, 11)
+	require.NotContains(t, gpt26Fixed2K.Size.Values, "auto")
+
+	gpt26Fixed1K := caps["gpt-image-2.6-fixed-1k"]
+	require.NotNil(t, gpt26Fixed1K)
+	require.Contains(t, gpt26Fixed1K.Size.Values, "auto")
+	require.NotContains(t, caps["gpt-image-2-legacy"].Size.Values, "auto")
+	require.NotContains(t, caps["tokenhub-og-26"].Size.Values, "auto")
+	require.NotContains(t, caps["og-route-2k-auto"].Size.Values, "auto")
+	var og2kRouteCfg dto.ChannelSettings
+	require.NoError(t, common.Unmarshal(ogFixed2KAutoRouteSettings, &og2kRouteCfg))
+	_, managed2k, routeErr2k := og2kRouteCfg.ResolveImageRoute("og-route-2k-auto", dto.ImageRouteInput{Quality: "high", Size: "auto", Operation: "generate", Outputs: 1})
+	require.True(t, managed2k)
+	require.Error(t, routeErr2k)
+	nonTencentAutoRoute := dto.ChannelSettings{ImageRoutes: map[string][]dto.ImageRoute{
+		"gpt-image-2-all": {{UpstreamModel: "gpt-image-2-all", Qualities: []string{"default"}, Sizes: []string{"1024x1024", "auto"}, Operations: []string{"generate"}, MaxOutputs: 1}},
+	}}
+	upstreamAuto, managedAuto, errAuto := nonTencentAutoRoute.ResolveImageRoute("gpt-image-2-all", dto.ImageRouteInput{Size: "auto", Operation: "generate", Outputs: 1})
+	require.NoError(t, errAuto)
+	require.True(t, managedAuto)
+	require.Equal(t, "gpt-image-2-all", upstreamAuto)
 	require.Equal(t, []string{"2K"}, gpt26Fixed2K.Size.Tiers)
 	require.Zero(t, gpt26Fixed2K.Size.MinPixels)
 	require.Zero(t, gpt26Fixed2K.Size.MaxPixels)
@@ -159,6 +187,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.Equal(t, []int{4, 8, 12}, mj.GenerationOutputs)
 	require.Equal(t, "size", mj.Size.Parameter)
 	require.Equal(t, "1024x1024", mj.Size.Default)
+	require.NotContains(t, mj.Size.Values, "auto")
 	require.False(t, mj.Size.AllowCustom)
 	require.Equal(t, []string{"1K", "2K"}, mj.Size.Tiers)
 	require.Zero(t, mj.Size.MinPixels)

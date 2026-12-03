@@ -24,7 +24,7 @@ func legacyVODImageSelection(request dto.ImageRequest, publicModel, family strin
 	if strings.EqualFold(strings.TrimSpace(request.Quality), "auto") {
 		request.Quality = ""
 	}
-	if strings.EqualFold(strings.TrimSpace(request.Size), "auto") {
+	if strings.EqualFold(strings.TrimSpace(request.Size), "auto") && !dto.TencentImageSupportsAdaptiveSize(alias) {
 		request.Size = ""
 	}
 	resolution, _, err := request.NormalizeTencentImageAs(publicModel)

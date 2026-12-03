@@ -140,6 +140,39 @@ func TestVODCustomImageDimensionsStayWithinConfiguredPriceTier(t *testing.T) {
 			require.Equal(t, tt.want, parameters.Size)
 		})
 	}
+	for _, tt := range []struct {
+		version, tier string
+		invalid       bool
+	}{
+		{"image2.5_flare_low", "1K", false},
+		{"image2.6_flare_low", "1K", false},
+		{"image2.6_flare_low", "2K", true},
+		{"image2.6_flare_low", "4K", true},
+		{"image2_low", "1K", true},
+	} {
+		t.Run("auto/"+tt.version+"/"+tt.tier, func(t *testing.T) {
+			info := vodTestInfo(vodImageBaseURL)
+			info.UpstreamModelName = "vod/OG/" + tt.version + "/" + tt.tier
+			body, err := (&VODImageAdaptor{}).ConvertImageRequest(nil, info, dto.ImageRequest{Prompt: "cat", Size: "auto", Background: []byte(`"transparent"`)})
+			if tt.invalid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			wire := decodeJSONMap(t, body)
+			require.Equal(t, "1K", wire["OutputConfig"].(map[string]any)["Resolution"])
+			var ext struct{ AdditionalParameters string }
+			require.NoError(t, common.UnmarshalJsonStr(wire["ExtInfo"].(string), &ext))
+			require.JSONEq(t, `{"size":"auto","background":"transparent"}`, ext.AdditionalParameters)
+		})
+	}
+	// Verify gif + auto on 1K VOD OG 2.6 succeeds and drops size/Resolution consistently with explicit 1K sizes.
+	gifInfo := vodTestInfo(vodImageBaseURL)
+	gifInfo.UpstreamModelName = "vod/OG/image2.6_flare_low/1K"
+	gifBody, err := (&VODImageAdaptor{}).ConvertImageRequest(nil, gifInfo, dto.ImageRequest{Prompt: "cat", Size: "auto", OutputFormat: []byte(`"gif"`)})
+	require.NoError(t, err)
+	gifWire := decodeJSONMap(t, gifBody)
+	require.NotContains(t, gifWire["OutputConfig"].(map[string]any), "Resolution")
 }
 
 func TestVODCustomSizeOverridesAreRejectedBeforeDispatch(t *testing.T) {

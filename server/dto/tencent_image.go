@@ -22,6 +22,46 @@ func TencentImageQualities(model string) []string {
 	return constant.TencentImageQualities(model)
 }
 
+// TencentImageSupportsAdaptiveSize reports whether a Tencent-backed image model
+// has been empirically verified to support adaptive `size: "auto"` at 1K.
+func TencentImageSupportsAdaptiveSize(model string) bool {
+	family := TencentImageFamily(model)
+	if family == "" {
+		family = TencentImageFamily(constant.TencentImageFallbackModel(model))
+	}
+	return strings.HasPrefix(family, "image2.5_") || strings.HasPrefix(family, "image2.6_")
+}
+
+// TencentUpstreamSupportsAdaptiveSize reports whether an upstream Tencent route
+// has been empirically verified to support adaptive `size: "auto"` at the priced tier.
+func TencentUpstreamSupportsAdaptiveSize(upstream string) bool {
+	upstream = strings.TrimSpace(upstream)
+	if strings.EqualFold(upstream, "hy-image-v3") {
+		return true
+	}
+	parts := strings.Split(upstream, "/")
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] != "vod" || parts[1] != "OG" {
+		return false
+	}
+	version := parts[2]
+	if !strings.HasPrefix(version, "image2.5_") && !strings.HasPrefix(version, "image2.6_") {
+		return false
+	}
+	return len(parts) == 3 || strings.EqualFold(parts[3], "1K")
+}
+
+// TencentUpstreamRejectsAdaptiveSize reports whether a Tencent image upstream
+// explicitly disallows `size: "auto"` (unprobed TokenHub OG / image2, fixed
+// 2K/4K VOD OG, or Midjourney). Non-Tencent upstreams return false so operator
+// ImageRoutes for other providers preserve their explicit allowlists.
+func TencentUpstreamRejectsAdaptiveSize(upstream string) bool {
+	upstream = strings.TrimSpace(upstream)
+	if strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "custom-model-og-") || strings.HasPrefix(upstream, "vod/MJ/") {
+		return !TencentUpstreamSupportsAdaptiveSize(upstream)
+	}
+	return false
+}
+
 // NormalizeTencentImage fixes the selected tier before pricing and dispatch.
 // It does not choose a provider or alter requests for other public models.
 func (r *ImageRequest) NormalizeTencentImage() (tier string, references int, err error) {
@@ -61,10 +101,17 @@ func (r *ImageRequest) NormalizeTencentImageAs(publicModel string) (tier string,
 		r.Size = "2048x2048"
 	case "4k":
 		r.Size = "2880x2880"
+	case "auto":
+		if !TencentImageSupportsAdaptiveSize(r.Model) {
+			return "", 0, types.NewInvalidParameterError("size", "size must be 1K, 2K, 4K or explicit widthxheight; auto size is not priced for this model")
+		}
+		tier = "1K"
 	}
-	tier, err = TencentImageResolution(r.Size)
-	if err != nil {
-		return "", 0, types.NewInvalidParameterError("size", err.Error())
+	if tier == "" {
+		tier, err = TencentImageResolution(r.Size)
+		if err != nil {
+			return "", 0, types.NewInvalidParameterError("size", err.Error())
+		}
 	}
 	for _, raw := range []json.RawMessage{r.Image, r.Images, r.ReferenceImages, r.RefAssets} {
 		refs, parseErr := ImageReferenceURLs(raw)

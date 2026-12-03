@@ -151,7 +151,7 @@ func (a *VODImageAdaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.
 	if request.Quality != "" && !strings.HasSuffix(version, "_"+request.Quality) {
 		return nil, errors.New("quality must match the configured VOD model version")
 	}
-	a.customSize, err = vodImageCustomSize(request.Size, resolution)
+	a.customSize, err = vodImageCustomSize(request.Size, version, resolution)
 	if err != nil {
 		return nil, err
 	}
@@ -339,10 +339,16 @@ func vodImageRequiresCOS(base string, inputBytes, bodyBytes int) (bool, error) {
 		(inputBytes >= vodStandardInputBytes || bodyBytes >= vodStandardBodyBytes), nil
 }
 
-func vodImageCustomSize(value, resolution string) (string, error) {
+func vodImageCustomSize(value, version, resolution string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || strings.EqualFold(value, resolution) {
 		return "", nil
+	}
+	if strings.EqualFold(value, "auto") {
+		if !dto.TencentUpstreamSupportsAdaptiveSize("vod/OG/" + version + "/" + resolution) {
+			return "", errors.New("auto size requires a verified 1K adaptive VOD OG model")
+		}
+		return "auto", nil
 	}
 	if strings.EqualFold(value, "1K") || strings.EqualFold(value, "2K") || strings.EqualFold(value, "4K") {
 		return "", errors.New("size must match the configured VOD resolution (1K, 2K or 4K)")

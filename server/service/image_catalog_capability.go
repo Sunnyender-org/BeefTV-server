@@ -75,7 +75,13 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 				}
 				c.References.MaskSupported = route.Mask
 				c.MaxOutputs = route.MaxOutputs
-				c.Size.Values = append([]string(nil), route.Sizes...)
+				c.Size.Values = make([]string, 0, len(route.Sizes))
+				for _, value := range route.Sizes {
+					if strings.EqualFold(strings.TrimSpace(value), "auto") && dto.TencentUpstreamRejectsAdaptiveSize(route.UpstreamModel) {
+						continue
+					}
+					c.Size.Values = append(c.Size.Values, value)
+				}
 				if isMJRoute {
 					for i, value := range c.Size.Values {
 						c.Size.Values[i] = dto.MidjourneyV82CanonicalSize(value)
@@ -200,7 +206,7 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.References.MaxImages = 3
 		c.Size.AllowCustom = true
 		c.Size.Presets = presets
-		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
+		c.Size.Values = expandImageCatalogPresetValues([]string{"auto"}, presets, false)
 		c.Size.Tiers = deriveImageSizeTiers(presets, c.Size.Values)
 		c.Size.MinPixels = dto.HunyuanImageV3MinPixels
 		c.Size.MaxPixels = dto.HunyuanImageV3MaxPixels
@@ -236,8 +242,12 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.AllowCustom = true
 		c.Size.MinPixels = dto.TencentOGImageMinPixels
 		c.Size.MaxPixels = dto.TencentOGImageMaxPixels
+		var adaptiveValues []string
+		if dto.TencentUpstreamSupportsAdaptiveSize(upstream) {
+			adaptiveValues = []string{"auto"}
+		}
 		c.Size.Presets = presets
-		c.Size.Values = expandImageCatalogPresetValues(nil, presets, false)
+		c.Size.Values = expandImageCatalogPresetValues(adaptiveValues, presets, false)
 		c.Size.Default = presets[0].Size
 		c.Quality = dto.ImageQualityConfig{Supported: true, Values: []string{"low", "medium", "high"}, Default: "low"}
 		if strings.Contains(upstream, "2.5") || strings.Contains(upstream, "v2.5") || is26 {
@@ -288,8 +298,12 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 				}
 			}
 			if tierPresets := dto.TencentOGImageSizePresets(parts[3]); len(tierPresets) > 0 {
+				var extraValues []string
+				if dto.TencentUpstreamSupportsAdaptiveSize(upstream) {
+					extraValues = []string{"auto"}
+				}
 				c.Size.Presets = tierPresets
-				c.Size.Values = expandImageCatalogPresetValues(nil, tierPresets, false)
+				c.Size.Values = expandImageCatalogPresetValues(extraValues, tierPresets, false)
 				c.Size.Default = tierPresets[0].Size
 				c.Size.MinPixels = 0
 				c.Size.MaxPixels = 0

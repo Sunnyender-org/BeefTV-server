@@ -72,6 +72,8 @@ func TestOGValidationAndRouting(t *testing.T) {
 		req := dto.ImageRequest{Prompt: "cat", Size: "3840x2160", Quality: "max"}
 		_, err := adaptor.buildOGImageRequest(info, req)
 		require.NoError(t, err, modelName)
+		_, err = adaptor.buildOGImageRequest(info, dto.ImageRequest{Prompt: "cat", Size: "auto", Quality: "low"})
+		require.Error(t, err, "unprobed TokenHub OG without 1K cap must reject auto size")
 		url, err := adaptor.GetRequestURL(info)
 		require.NoError(t, err)
 		require.Equal(t, TokenHubBaseURL+ogImageEndpointPrefix+"generation", url)

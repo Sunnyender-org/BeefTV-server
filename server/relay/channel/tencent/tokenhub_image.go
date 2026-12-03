@@ -149,10 +149,10 @@ func buildTokenHubImageV3Request(info *relaycommon.RelayInfo, request dto.ImageR
 }
 
 // normalizeTokenHubImageSize validates the documented `${width}x${height}`
-// contract. An empty size is allowed: the upstream then picks a preset size.
+// contract. Empty or "auto" lets the upstream adapt aspect ratio and size.
 func normalizeTokenHubImageSize(size string) (string, error) {
 	size = strings.ToLower(strings.TrimSpace(size))
-	if size == "" {
+	if size == "" || size == "auto" {
 		return "", nil
 	}
 	parts := strings.Split(size, "x")

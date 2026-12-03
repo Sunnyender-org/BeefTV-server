@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -463,6 +464,18 @@ func ResolveOnlineMediaCapabilities(userID int, walletMarket string) ([]dto.Onli
 		return nil, err
 	}
 	result := make([]dto.OnlineMediaCapability, 0, len(capabilities))
+	groupImageCaps := map[string]map[string]*dto.ImageCapabilityConfig{}
+	supportsAdaptiveImageSize := func(group, modelName string) bool {
+		caps, ok := groupImageCaps[group]
+		if !ok {
+			if resolved, err := ResolveImageCatalogCapabilities([]string{group}); err == nil {
+				caps = resolved
+			}
+			groupImageCaps[group] = caps
+		}
+		capCfg := caps[modelName]
+		return capCfg != nil && slices.Contains(capCfg.Size.Values, "auto")
+	}
 	publicGroups := setting.GetUserUsableGroupsCopy()
 	for _, capability := range capabilities {
 		// Global API keys are pinned to the global pool. Keep the same boundary
@@ -498,6 +511,9 @@ func ResolveOnlineMediaCapabilities(userID int, walletMarket string) ([]dto.Onli
 				item.ImageParameterPolicy = "priced_tiers"
 				item.ImageQualities = dto.TencentImageQualities(capability.Model)
 				item.ImageSizes = []string{"1K", "2K", "4K"}
+				if supportsAdaptiveImageSize(capability.Group, capability.Model) {
+					item.ImageSizes = append(item.ImageSizes, "auto")
+				}
 				item.DefaultImageQuality = "medium"
 				item.DefaultImageSize = "1K"
 			}
@@ -532,6 +548,9 @@ func ResolveOnlineMediaCapabilities(userID int, walletMarket string) ([]dto.Onli
 				}
 				if len(item.ImageSizes) == 0 {
 					item.ImageSizes = []string{"1K", "2K", "4K"}
+				}
+				if supportsAdaptiveImageSize(capability.Group, capability.Model) && (tierSet["1K"] || len(tierSet) == 0) {
+					item.ImageSizes = append(item.ImageSizes, "auto")
 				}
 			}
 			if item.MaxReferenceImages == nil || *item.MaxReferenceImages <= 0 {
