@@ -327,6 +327,35 @@ func TestBeefTVAdminDeploymentsAPIRouteAdmitted(t *testing.T) {
 	}
 }
 
+func TestBeefTVAdminPerformanceAPIRouteAdmitted(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "false")
+	for _, tc := range []struct {
+		host   string
+		method string
+		path   string
+		status int
+	}{
+		{"beeftv.cn", "GET", "/api/performance/stats", 200},
+		{"beeftv.cn", "GET", "/api/performance/logs", 200},
+		{"beeftv.cn", "DELETE", "/api/performance/logs", 200},
+		{"beeftv.cn", "POST", "/api/performance/gc", 200},
+		{"beeftv.cn", "DELETE", "/api/performance/disk_cache", 200},
+		{"beeftv.cn", "POST", "/api/performance/reset_stats", 200},
+		{"beeftv.app", "GET", "/api/performance/stats", 200},
+		{"beeftv.cn", "GET", "/api/performance-other", 503},
+		{"enterprise.beefapi.com", "GET", "/api/performance/stats", 503},
+	} {
+		r := gin.New()
+		r.Use(SiteContext(), EnterpriseLocalBoundary())
+		r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
+	}
+}
+
 func TestEnterpriseLocalBoundarySetsAPIXRobotsTag(t *testing.T) {
 	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
 	t.Setenv("ENTERPRISE_ENABLED", "true")

@@ -239,7 +239,7 @@ func enterpriseAdminControlRoute(brand, method, path string) bool {
 		return true
 	}
 	for _, prefix := range []string{
-		"/api/channel", "/api/option", "/api/models",
+		"/api/channel", "/api/option", "/api/performance", "/api/models",
 		"/api/redemption", "/api/business", "/api/risk/admin", "/api/risk/root",
 		"/api/subscription/admin",
 		"/api/prefill_group", "/api/vendors", "/api/ratio_sync",
