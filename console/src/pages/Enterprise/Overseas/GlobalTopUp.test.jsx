@@ -326,7 +326,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
               { type: 'alipay', name: '支付宝' },
               {
                 type: 'wechat_native',
-                name: '微信支付（自建）',
+                name: '微信支付',
                 color: 'rgba(var(--semi-green-5), 1)',
                 min_topup: '1',
               },
@@ -405,7 +405,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       // Select wechat_native payment method
       const wechatBtn = Array.from(
         env.dom.window.document.querySelectorAll('button[role="radio"]'),
-      ).find((btn) => btn.textContent?.includes('微信支付（自建）'));
+      ).find((btn) => btn.textContent?.includes('微信支付'));
       expect(wechatBtn).toBeTruthy();
       expect(
         wechatBtn.querySelector('.workspace-payment-icon--wechat'),
@@ -487,7 +487,8 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       ).toBeNull();
       const bodyText = env.dom.window.document.body.textContent;
       expect(bodyText).toContain('充值已到账');
-      expect(bodyText).toContain('微信支付（自建）');
+      expect(bodyText).toContain('微信支付');
+      expect(bodyText).not.toContain('自建');
       expect(bodyText).toContain('已到账');
     } finally {
       await env.cleanup();
@@ -509,7 +510,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
             pay_methods: [
               {
                 type: 'wechat_native',
-                name: '微信支付（自建）',
+                name: '微信支付',
                 min_topup: '1',
               },
             ],
@@ -611,7 +612,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
             enable_anyway_topup: false,
             min_topup: 20,
             pay_methods: [
-              { type: 'wechat_native', name: '微信支付（自建）', min_topup: '1' },
+              { type: 'wechat_native', name: '微信支付', min_topup: '1' },
             ],
           },
         });
@@ -682,7 +683,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
               // Even if an Epay method carries a method-level min_topup, only
               // wechat_native uses method-level min_topup.
               { type: 'alipay', name: '支付宝', min_topup: '1' },
-              { type: 'wechat_native', name: '微信支付（自建）', min_topup: '1' },
+              { type: 'wechat_native', name: '微信支付', min_topup: '1' },
             ],
           },
         });
@@ -749,7 +750,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       );
       const alipayBtn = radios.find((b) => b.textContent?.includes('支付宝'));
       const wechatBtn = radios.find((b) =>
-        b.textContent?.includes('微信支付（自建）'),
+        b.textContent?.includes('微信支付'),
       );
       await act(async () => {
         wechatBtn.click();

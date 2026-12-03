@@ -160,24 +160,34 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 	if middleware.GetSiteContext(c).Market == service.SiteMarketEnterprise {
 		// Reuse domestic Epay methods, not unrelated USD processors or domestic promotions.
-		// WeChat on this site is ZPAY when that checkout is open for the account.
+		// WeChat on this site is ZPAY when that checkout is open for the account; when
+		// self-hosted WeChat Pay Native is allowed for this user, replace wxpay in place
+		// under the plain "微信支付" label (never exposing internal channel labels to users).
 		enterprisePayMethods := withZpayMethods(c, operation_setting.GetEpayTopupPayMethods(userId), false)
 		if operation_setting.AllowsWeChatNative(userId) {
-			hasWeChatNative := false
+			nativeMethod := map[string]string{
+				"name":      "微信支付",
+				"type":      PaymentMethodWeChatNative,
+				"color":     "rgba(var(--semi-green-5), 1)",
+				"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
+			}
+			replaced := false
+			filtered := make([]map[string]string, 0, len(enterprisePayMethods)+1)
 			for _, existing := range enterprisePayMethods {
-				if existing["type"] == PaymentMethodWeChatNative {
-					hasWeChatNative = true
-					break
+				switch existing["type"] {
+				case "wxpay", PaymentMethodWeChatNative:
+					if !replaced {
+						filtered = append(filtered, nativeMethod)
+						replaced = true
+					}
+				default:
+					filtered = append(filtered, existing)
 				}
 			}
-			if !hasWeChatNative {
-				enterprisePayMethods = append(enterprisePayMethods, map[string]string{
-					"name":      "微信支付（自建）",
-					"type":      PaymentMethodWeChatNative,
-					"color":     "rgba(var(--semi-green-5), 1)",
-					"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
-				})
+			if !replaced {
+				filtered = append([]map[string]string{nativeMethod}, filtered...)
 			}
+			enterprisePayMethods = filtered
 			data["enable_online_topup"] = true
 		}
 		data["pay_methods"] = enterprisePayMethods

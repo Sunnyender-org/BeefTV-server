@@ -226,8 +226,65 @@ func TestWeChatNativeVisibilityAndAmountQuoteRespectMarketAndAllowlist(t *testin
 	require.True(t, allowedResp.Data.EnableOnlineTopUp)
 	require.Len(t, allowedResp.Data.PayMethods, 1)
 	require.Equal(t, PaymentMethodWeChatNative, allowedResp.Data.PayMethods[0]["type"])
-	require.Equal(t, "微信支付（自建）", allowedResp.Data.PayMethods[0]["name"])
+	require.Equal(t, "微信支付", allowedResp.Data.PayMethods[0]["name"])
 	require.Equal(t, "1", allowedResp.Data.PayMethods[0]["min_topup"])
+	require.NotContains(t, wAllowed.Body.String(), "自建")
+
+	// When ZPay wxpay + alipay are also configured, allowlisted user sees wechat_native
+	// replace wxpay in-place as plain "微信支付" (no duplicate button, no "自建" suffix),
+	// while non-allowlisted user keeps wxpay + alipay unchanged.
+	withZpay(t, "on")
+	withZpayAlipay(t, "on")
+	wReplaced := callWeChatController(t, http.MethodGet, "beeftv.app", "/api/user/topup/info", fix.user.Id, "", GetTopUpInfo)
+	require.Equal(t, http.StatusOK, wReplaced.Code)
+	var replacedResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			EnableOnlineTopUp bool                `json:"enable_online_topup"`
+			PayMethods        []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wReplaced.Body.Bytes(), &replacedResp))
+	require.True(t, replacedResp.Data.EnableOnlineTopUp)
+	require.Len(t, replacedResp.Data.PayMethods, 2)
+	require.Equal(t, PaymentMethodWeChatNative, replacedResp.Data.PayMethods[0]["type"])
+	require.Equal(t, "微信支付", replacedResp.Data.PayMethods[0]["name"])
+	require.Equal(t, "alipay", replacedResp.Data.PayMethods[1]["type"])
+	require.NotContains(t, wReplaced.Body.String(), "自建")
+
+	wUnreplaced := callWeChatController(t, http.MethodGet, "beeftv.app", "/api/user/topup/info", fix.otherUser.Id, "", GetTopUpInfo)
+	require.Equal(t, http.StatusOK, wUnreplaced.Code)
+	var unreplacedResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			PayMethods []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wUnreplaced.Body.Bytes(), &unreplacedResp))
+	require.Len(t, unreplacedResp.Data.PayMethods, 2)
+	require.Equal(t, "wxpay", unreplacedResp.Data.PayMethods[0]["type"])
+	require.Equal(t, "alipay", unreplacedResp.Data.PayMethods[1]["type"])
+
+	// When only alipay is configured (wxpay off), wechat_native is still prepended first as "微信支付".
+	withZpay(t, "off")
+	withZpayAlipay(t, "on")
+	wPrepended := callWeChatController(t, http.MethodGet, "beeftv.app", "/api/user/topup/info", fix.user.Id, "", GetTopUpInfo)
+	require.Equal(t, http.StatusOK, wPrepended.Code)
+	var prependedResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			PayMethods []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wPrepended.Body.Bytes(), &prependedResp))
+	require.Len(t, prependedResp.Data.PayMethods, 2)
+	require.Equal(t, PaymentMethodWeChatNative, prependedResp.Data.PayMethods[0]["type"])
+	require.Equal(t, "微信支付", prependedResp.Data.PayMethods[0]["name"])
+	require.Equal(t, "alipay", prependedResp.Data.PayMethods[1]["type"])
+
+	// Restore empty ZPay config for the remaining assertions in this test.
+	withZpay(t, "off")
+	withZpayAlipay(t, "off")
 
 	// Non-allowlisted enterprise user does NOT see wechat_native.
 	wDenied := callWeChatController(t, http.MethodGet, "beeftv.app", "/api/user/topup/info", fix.otherUser.Id, "", GetTopUpInfo)

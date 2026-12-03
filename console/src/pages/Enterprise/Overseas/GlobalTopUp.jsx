@@ -613,24 +613,23 @@ export default function EnterpriseWallet() {
                               </button>
                             );
                           })}
-                        <label className='global-pay-custom'>
-                          <span aria-hidden='true'>{symbol}</span>
-                          <input
-                            aria-label={t(card ? '付款金额（美元）' : '充值金额（元）')}
-                            placeholder={card ? `最低 ${min} 美元` : `最低 ${min} 元，须为整数`}
-                            aria-invalid={selectedAmount !== '' && !valid}
-                            title={card ? `付款金额：${min}–${max} 美元，最多两位小数` : `充值金额：最低 ${min} 元，最高 ${max} 元，须为整数`}
-                            inputMode={card ? 'decimal' : 'numeric'}
-                            autoComplete='off'
-                            value={selectedAmount}
-                            onChange={(e) => {
-                              setSelectedAmount(e.target.value.replace(card ? /[^\d.]/g : /[^\d]/g, ''));
-                              setError('');
-                            }}
-                          />
-                        </label>
                       </div>
-
+                      <label className='global-pay-custom'>
+                        <span aria-hidden='true'>{symbol}</span>
+                        <input
+                          aria-label={t(card ? '付款金额（美元）' : '充值金额（元）')}
+                          placeholder={card ? `最低 ${min} 美元` : `最低 ${min} 元，须为整数`}
+                          aria-invalid={selectedAmount !== '' && !valid}
+                          title={card ? `付款金额：${min}–${max} 美元，最多两位小数` : `充值金额：最低 ${min} 元，最高 ${max} 元，须为整数`}
+                          inputMode={card ? 'decimal' : 'numeric'}
+                          autoComplete='off'
+                          value={selectedAmount}
+                          onChange={(e) => {
+                            setSelectedAmount(e.target.value.replace(card ? /[^\d.]/g : /[^\d]/g, ''));
+                            setError('');
+                          }}
+                        />
+                      </label>
                     </div>
                   </div>
                   <aside className='global-pay-summary' aria-live='polite'>
@@ -706,68 +705,70 @@ export default function EnterpriseWallet() {
                 className='enterprise-wechat-qr'
                 aria-label={t('微信扫码支付')}
               >
-                <div className='enterprise-wechat-qr-code'>
-                  <QRCodeSVG
-                    value={wechatQr.codeUrl}
-                    size={192}
-                    bgColor='#ffffff'
-                    fgColor='#111111'
-                    level='M'
-                  />
-                </div>
-                <div className='enterprise-wechat-qr-body'>
-                  <div className='enterprise-wechat-qr-head'>
-                    <RiWechatPayFill
-                      className='workspace-payment-icon workspace-payment-icon--wechat'
-                      aria-hidden='true'
-                      focusable='false'
+                <div className='enterprise-wechat-qr-inner'>
+                  <div className='enterprise-wechat-qr-code'>
+                    <QRCodeSVG
+                      value={wechatQr.codeUrl}
+                      size={192}
+                      bgColor='#ffffff'
+                      fgColor='#111111'
+                      level='M'
                     />
-                    <h2>{t('微信扫码支付')}</h2>
                   </div>
-                  <p className='enterprise-wechat-qr-amount'>
-                    ¥{wechatQr.amountCny}
-                  </p>
-                  <p className='enterprise-wechat-qr-guide'>
-                    {t('请使用微信扫一扫完成付款，付款成功后余额将自动到账。')}
-                  </p>
-                  <dl className='enterprise-wechat-qr-meta'>
-                    <div>
-                      <dt>{t('订单号')}</dt>
-                      <dd className='enterprise-wechat-qr-trade-no'>
-                        {wechatQr.tradeNo}
-                      </dd>
+                  <div className='enterprise-wechat-qr-body'>
+                    <div className='enterprise-wechat-qr-head'>
+                      <RiWechatPayFill
+                        className='workspace-payment-icon workspace-payment-icon--wechat'
+                        aria-hidden='true'
+                        focusable='false'
+                      />
+                      <h2>{t('微信扫码支付')}</h2>
                     </div>
-                    {expiryValid && (
+                    <p className='enterprise-wechat-qr-amount'>
+                      ¥{wechatQr.amountCny}
+                    </p>
+                    <p className='enterprise-wechat-qr-guide'>
+                      {t('请使用微信扫一扫完成付款，付款成功后余额将自动到账。')}
+                    </p>
+                    <dl className='enterprise-wechat-qr-meta'>
                       <div>
-                        <dt>{t('有效期至')}</dt>
-                        <dd>
-                          <time dateTime={expiryDate.toISOString()}>
-                            {expiryDate.toLocaleTimeString('zh-CN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            })}
-                          </time>
+                        <dt>{t('订单号')}</dt>
+                        <dd className='enterprise-wechat-qr-trade-no'>
+                          {wechatQr.tradeNo}
                         </dd>
                       </div>
-                    )}
-                  </dl>
-                  <div className='enterprise-wechat-qr-actions'>
-                    <button
-                      type='button'
-                      className='global-button enterprise-wechat-qr-check'
-                      disabled={wechatReconciling}
-                      onClick={() => checkWeChatPaymentNow()}
-                    >
-                      {wechatReconciling ? t('正在查单…') : t('我已付款，立即查单')}
-                    </button>
-                    <button
-                      type='button'
-                      className='enterprise-wechat-qr-close'
-                      onClick={() => closeWeChatQr()}
-                    >
-                      {t('关闭二维码')}
-                    </button>
+                      {expiryValid && (
+                        <div>
+                          <dt>{t('有效期至')}</dt>
+                          <dd>
+                            <time dateTime={expiryDate.toISOString()}>
+                              {expiryDate.toLocaleTimeString('zh-CN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                hour12: false,
+                              })}
+                            </time>
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                    <div className='enterprise-wechat-qr-actions'>
+                      <button
+                        type='button'
+                        className='global-button enterprise-wechat-qr-check'
+                        disabled={wechatReconciling}
+                        onClick={() => checkWeChatPaymentNow()}
+                      >
+                        {wechatReconciling ? t('正在查单…') : t('我已付款，立即查单')}
+                      </button>
+                      <button
+                        type='button'
+                        className='enterprise-wechat-qr-close'
+                        onClick={() => closeWeChatQr()}
+                      >
+                        {t('关闭二维码')}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -805,7 +806,7 @@ export default function EnterpriseWallet() {
                           <td><time dateTime={validDate ? date.toISOString() : undefined}>
                             {validDate ? date.toLocaleString('zh-CN', { hour12: false }) : '—'}
                           </time></td>
-                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付（自建）'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
+                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
                           <td className='workspace-order-number'>{order.trade_no || '—'}
                             {order.status === 'pending' && order.payment_method === 'anyway' && <button
                               type='button' className='workspace-order-resume' disabled={busy}

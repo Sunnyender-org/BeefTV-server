@@ -89,7 +89,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
   gap: 28px 12px;
-  padding-top: 8px;
+  padding-top: 16px;
 }
 .beeftv-workspace .workspace-wallet-page .global-pay-chip {
   position: relative;
@@ -136,9 +136,9 @@
   padding-bottom: 16px;
   border-bottom: 0;
 }
-.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin: 0 0 24px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin: 0 0 16px; }
 .beeftv-workspace .workspace-wallet-page .global-pay-summary dl > div {
-  padding: 10px 0;
+  padding: 6px 0;
   border-bottom: 0;
 }
 .beeftv-workspace .workspace-wallet-page .global-pay-cta { margin-top: 0; }
@@ -210,26 +210,35 @@
 .beeftv-workspace .workspace-wallet-page .global-pay-custom:has(input[aria-invalid='true']) {
   border-color: var(--workspace-danger);
 }
-/* Anchor the two terminal controls to the same bottom edge of the shared row. */
+/* Distribute vertical rhythm evenly across methods, chips, and custom input while
+   keeping the custom input anchored to the same bottom edge as the checkout CTA. */
 .beeftv-workspace .workspace-wallet-page .global-pay-main {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  justify-content: space-between;
+  gap: 20px;
 }
-.beeftv-workspace .workspace-wallet-page .global-pay-amountpicker { margin-top: auto; }
+.beeftv-workspace .workspace-wallet-page .global-pay-amountpicker {
+  display: contents;
+  margin-top: 0;
+}
 .beeftv-workspace .workspace-wallet-page .global-pay-custom,
 .beeftv-workspace .workspace-wallet-page .global-pay-cta {
   min-height: 44px;
   box-sizing: border-box;
 }
+.beeftv-workspace .workspace-wallet-page .global-pay-custom {
+  flex: 0 0 auto;
+  width: 100%;
+}
 .beeftv-workspace .workspace-wallet-page .global-pay-custom input { padding-block: 10px; }
-.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 24px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 16px; }
 @media (max-width: 767px) {
   .beeftv-workspace .workspace-wallet-page .global-pay-custom input { padding-block: 8px; }
 }
 /* Keep a quiet, consistent rhythm after removing duplicate amount headings. */
 .beeftv-workspace .workspace-wallet-page .global-pay-summary-head { padding-bottom: 12px; }
-.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 24px; }
+.beeftv-workspace .workspace-wallet-page .global-pay-summary dl { margin-bottom: 16px; }
 .beeftv-workspace .workspace-wallet-page .global-receipt-strip.global-billing-balance .global-receipt-eyebrow {
   letter-spacing: 0;
 }
@@ -310,16 +319,22 @@
 .workspace-order-resume { display: block; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent, #08664c); font: inherit; cursor: pointer; text-decoration: underline; }
 
 .enterprise-wechat-qr {
-  display: flex;
-  align-items: center;
-  gap: 24px;
+  container-type: inline-size;
   margin-top: 24px;
   padding: 24px;
   border: 1px solid var(--global-line);
   border-radius: var(--workspace-radius-panel, 12px);
   background: color-mix(in srgb, var(--global-card) 24%, transparent);
 }
+.enterprise-wechat-qr-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+}
 .enterprise-wechat-qr-code {
+  grid-column: 2;
+  justify-self: center;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -333,7 +348,7 @@
   display: block;
 }
 .enterprise-wechat-qr-body {
-  flex: 1 1 auto;
+  grid-column: 3;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -365,6 +380,7 @@
   font-size: 14px;
   line-height: 22px;
   color: var(--global-soft);
+  text-wrap: balance;
 }
 .enterprise-wechat-qr-meta {
   margin: 0;
@@ -426,12 +442,40 @@
   outline: 2px solid var(--global-accent);
   outline-offset: 2px;
 }
+@container (max-width: 860px) {
+  .enterprise-wechat-qr-inner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+  }
+  .enterprise-wechat-qr-body {
+    flex: 0 1 auto;
+    max-width: 380px;
+  }
+}
+@container (max-width: 580px) {
+  .enterprise-wechat-qr-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  .enterprise-wechat-qr-body {
+    width: 100%;
+    flex: 0 0 auto;
+    align-items: center;
+    text-align: center;
+  }
+  .enterprise-wechat-qr-head,
+  .enterprise-wechat-qr-meta,
+  .enterprise-wechat-qr-actions {
+    justify-content: center;
+  }
+}
 @media (max-width: 767px) {
   .enterprise-wechat-qr {
-    flex-direction: column;
-    align-items: flex-start;
     padding: 16px;
-    gap: 16px;
   }
   .enterprise-wechat-qr-actions .enterprise-wechat-qr-check,
   .enterprise-wechat-qr-close {
