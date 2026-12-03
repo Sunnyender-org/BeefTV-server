@@ -826,7 +826,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 				openAIVideoData, err = sjson.SetBytes(openAIVideoData, "metadata.url", contentURL)
 			}
 			if err == nil {
-				openAIVideoData, err = service.ApplyVideoDeliveryResponse(c.Request.Context(), openAIVideoData, originTask, c.GetHeader(service.DirectVideoDeliveryHeader) == "direct", service.ResolveSiteContext(c.Request.Host).APIBase)
+				openAIVideoData, err = service.ApplyVideoDeliveryResponse(openAIVideoData, originTask, service.ResolveSiteContext(c.Request.Host).APIBase)
 			}
 			if err != nil {
 				taskResp = service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)

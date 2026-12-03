@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"context"
 	"strconv"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestEveryRegisteredVideoAdaptorUsesSharedDeliveryProjection(t *testing.T) {
 			require.True(t, ok)
 			body, err := converter.ConvertToOpenAIVideo(task)
 			require.NoError(t, err)
-			body, err = service.ApplyVideoDeliveryResponse(context.Background(), body, task, true, "https://enterprise.beefapi.com/v1")
+			body, err = service.ApplyVideoDeliveryResponse(body, task, "https://enterprise.beefapi.com/v1")
 			require.NoError(t, err)
 			var response dto.OpenAIVideo
 			require.NoError(t, common.Unmarshal(body, &response))
@@ -44,7 +43,7 @@ func TestEveryRegisteredVideoAdaptorUsesSharedDeliveryProjection(t *testing.T) {
 			require.Equal(t, dto.VideoStatusInProgress, response.Status)
 			require.Equal(t, "https://enterprise.beefapi.com/v1/videos/same-original-task/content", response.Metadata["url"])
 			task.PrivateData.ResultObjectKey, task.PrivateData.VideoDeliveryState = "same-object", "ready"
-			body, err = service.ApplyVideoDeliveryResponse(context.Background(), body, task, true, "https://enterprise.beefapi.com/v1")
+			body, err = service.ApplyVideoDeliveryResponse(body, task, "https://enterprise.beefapi.com/v1")
 			require.NoError(t, err)
 			require.NoError(t, common.Unmarshal(body, &response))
 			require.Equal(t, dto.VideoStatusCompleted, response.Status)

@@ -32,7 +32,6 @@ func TestCOSPrimaryTransferWithoutR2AndReadAfterDisable(t *testing.T) {
 	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "true")
 	t.Setenv("COS_VIDEO_PRIMARY_ENABLED", "true")
 	t.Setenv("SEEDANCE_MANAGED_DELIVERY", "true")
-	t.Setenv("SEEDANCE_DIRECT_DELIVERY_ENABLED", "true")
 	t.Cleanup(SetManagedVideoObjectStoreForTest(nil))
 	store := primaryCOSFixture(t)
 	task := seedVideoContentTask(t, constant.ChannelTypeVertexAi, "https://vertex.example")
@@ -55,7 +54,6 @@ func TestCOSPrimaryTransferWithoutR2AndReadAfterDisable(t *testing.T) {
 	require.NoError(t, model.DB.First(job, job.ID).Error)
 	require.Empty(t, job.COSState, "primary object must not enqueue an R2 copy")
 	require.Equal(t, "ready", job.State)
-	require.Empty(t, DirectVideoDeliveryURL(context.Background(), task))
 	// The stored location must survive configuration rollback.
 	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "false")
 	response, err := OpenVideoTaskContent(context.Background(), task)

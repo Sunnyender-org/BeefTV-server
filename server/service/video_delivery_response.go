@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"net/url"
 	"strings"
 
@@ -14,7 +13,7 @@ import (
 
 // ApplyVideoDeliveryResponse runs after every provider converter. Providers
 // describe generation; this projection describes how the client gets its file.
-func ApplyVideoDeliveryResponse(ctx context.Context, body []byte, task *model.Task, direct bool, apiBase string) ([]byte, error) {
+func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) ([]byte, error) {
 	body = PublicVideoTaskData(body, task)
 	if task != nil && task.Status == model.TaskStatusFailure && len(body) > 0 {
 		var current struct {
@@ -56,15 +55,6 @@ func ApplyVideoDeliveryResponse(ctx context.Context, body []byte, task *model.Ta
 			}
 		}
 		return body, nil
-	}
-	if direct {
-		if source := DirectVideoDeliveryURL(ctx, task); source != "" {
-			body, err := setVideoDeliveryResult(body, task, source, dto.VideoStatusCompleted)
-			if err != nil {
-				return nil, err
-			}
-			return sjson.SetBytes(body, "metadata.delivery_status", task.PrivateData.VideoDeliveryState)
-		}
 	}
 	state := task.PrivateData.VideoDeliveryState
 	if state == "" && task.PrivateData.ResultObjectKey == "" {

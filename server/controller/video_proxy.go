@@ -90,16 +90,6 @@ func VideoProxy(c *gin.Context) {
 			logger.LogWarn(c.Request.Context(), "Original video backup could not be queued")
 		}
 	}
-	// The primary route can be used before the asynchronous archive is ready.
-	// Backup retries deliberately skip the provider URL, even while it is fresh.
-	if c.GetHeader(service.DirectVideoDeliveryHeader) == "direct" &&
-		c.Query("delivery") != "backup" && c.Query("delivery") != "proxy" {
-		if directURL := service.DirectVideoDeliveryURL(c.Request.Context(), task); directURL != "" {
-			c.Header("Cache-Control", "no-store")
-			c.Redirect(http.StatusFound, directURL)
-			return
-		}
-	}
 	if task.PrivateData.VideoDeliveryState != "" && (task.PrivateData.ResultObjectKey == "" || (c.Query("delivery") == "proxy" && task.PrivateData.VideoDeliveryState != "ready")) {
 		if task.PrivateData.VideoDeliveryState == "failed" {
 			videoProxyError(c, http.StatusBadGateway, "video_delivery_failed", "Video generated but could not be saved; contact support")

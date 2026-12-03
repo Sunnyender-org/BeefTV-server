@@ -1,25 +1,21 @@
 package doubao
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestManagedDeliveryWaitsForStoredVideoWithoutReturningTOS(t *testing.T) {
-	t.Setenv("SEEDANCE_DIRECT_DELIVERY_ENABLED", "false")
 	for _, state := range []string{"pending", "ready", "failed"} {
 		task := model.Task{TaskID: "delivery-test", Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{VideoDeliveryState: state}}
 		task.SetData(map[string]any{"status": "succeeded", "content": map[string]any{"video_url": "https://supplier.example/private.mp4"}})
@@ -37,44 +33,6 @@ func TestManagedDeliveryWaitsForStoredVideoWithoutReturningTOS(t *testing.T) {
 			require.Equal(t, "failed", out["status"])
 		}
 		require.Contains(t, task.GetResultURL(), "/v1/videos/delivery-test/content")
-	}
-}
-
-func TestEnterpriseDirectDeliveryPublishesGenerationBeforeArchive(t *testing.T) {
-	t.Setenv("SEEDANCE_DIRECT_DELIVERY_ENABLED", "true")
-	source := "https://203.0.113.8/result.mp4"
-	for _, state := range []string{"pending", "ready", "failed"} {
-		task := model.Task{TaskID: "direct-paid-original", SiteMarket: "enterprise", Platform: model.DoubaoVideoTaskPlatform(),
-			Status: model.TaskStatusSuccess, FinishTime: time.Now().Unix(), UpdatedAt: time.Now().Unix(),
-			Properties:  model.Properties{OriginModelName: "seedance-2.0-mini"},
-			PrivateData: model.TaskPrivateData{VideoDeliveryState: state, BillingState: model.TaskBillingSettled}}
-		task.SetData(map[string]any{"status": "succeeded", "content": map[string]any{"video_url": source}})
-		before := task.PrivateData
-		legacy, err := (&TaskAdaptor{}).ConvertToOpenAIVideo(&task)
-		require.NoError(t, err)
-		require.NotContains(t, string(legacy), source, "clients without opt-in keep the storage route")
-		body, err := service.ApplyDirectVideoDeliveryResponse(context.Background(), legacy, &task)
-		require.NoError(t, err)
-		var out map[string]any
-		require.NoError(t, common.Unmarshal(body, &out))
-		require.Equal(t, "completed", out["status"])
-		require.Nil(t, out["error"])
-		metadata := out["metadata"].(map[string]any)
-		require.Equal(t, source, metadata["url"])
-		require.Equal(t, source, out["video_url"], "installed declarative plugins also consume the direct result")
-		require.Equal(t, state, metadata["delivery_status"])
-		require.Equal(t, "completed", metadata["generation_status"])
-		require.Equal(t, before, task.PrivateData, "read projection must not touch archival or settlement")
-		task.PrivateData.BillingState = ""
-		historical, err := service.ApplyDirectVideoDeliveryResponse(context.Background(), legacy, &task)
-		require.NoError(t, err)
-		require.NoError(t, common.Unmarshal(historical, &out))
-		require.Equal(t, source, out["video_url"], "historical success can be retrieved without inventing settlement")
-		require.Empty(t, task.PrivateData.BillingState)
-		task.PrivateData.BillingState = "pending"
-		unsettled, err := service.ApplyDirectVideoDeliveryResponse(context.Background(), legacy, &task)
-		require.NoError(t, err)
-		require.Equal(t, legacy, unsettled, "known unsettled success must not publish the result")
 	}
 }
 
