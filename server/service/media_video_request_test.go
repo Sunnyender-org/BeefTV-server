@@ -8,13 +8,13 @@ import (
 )
 
 func TestManagedVideoEnvelopePreservesOpaqueModelRolesAndZeros(t *testing.T) {
-	body := `{"task_ref":"original","media_type":"video","model":"never-seen-model","operation":"reference_to_video","input":{"prompt":"motion","references":[{"kind":"image","role":"reference","url":"https://media.example.invalid/a.png"},{"kind":"video","role":"reference","url":"https://media.example.invalid/b.mp4"},{"kind":"audio","role":"reference_audio","url":"https://media.example.invalid/c.wav"}]},"options":{"seconds":4.5,"seed":0,"watermark":false,"draft":true,"generate_audio":false,"middle_frame_time":2.5,"prompt_expansion_mode":"balanced","damage_level":"heavy","enable_safety_checker":false}}`
+	body := `{"task_ref":"original","media_type":"video","model":"never-seen-model","operation":"reference_to_video","input":{"prompt":"motion","references":[{"kind":"image","role":"reference","url":"https://media.example.invalid/a.png"},{"kind":"video","role":"reference","url":"https://media.example.invalid/b.mp4"},{"kind":"audio","role":"reference_audio","url":"https://media.example.invalid/c.wav"}]},"options":{"seconds":4.5,"seed":0,"watermark":false,"draft":true,"generate_audio":false,"middle_frame_time":2.5,"prompt_expansion_mode":"balanced","scene_preset":"weapon","damage_level":"heavy","enable_safety_checker":false}}`
 	req, raw, path, err := DecodeMediaTaskRequest([]byte(body))
 	require.NoError(t, err)
 	require.Equal(t, "never-seen-model", req.Model)
 	require.Equal(t, "/v1/videos", path)
 	require.Equal(t, "reference_to_video", gjson.GetBytes(raw, "operation").String())
-	for key, value := range map[string]string{"seconds": "4.5", "seed": "0", "watermark": "false", "draft": "true", "generate_audio": "false", "middle_frame_time": "2.5", "prompt_expansion_mode": `"balanced"`, "damage_level": `"heavy"`, "enable_safety_checker": "false"} {
+	for key, value := range map[string]string{"seconds": "4.5", "seed": "0", "watermark": "false", "draft": "true", "generate_audio": "false", "middle_frame_time": "2.5", "prompt_expansion_mode": `"balanced"`, "scene_preset": `"weapon"`, "damage_level": `"heavy"`, "enable_safety_checker": "false"} {
 		require.Equal(t, value, gjson.GetBytes(raw, key).Raw)
 	}
 	for i, role := range []string{"reference_image", "reference_video", "reference_audio"} {

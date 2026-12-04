@@ -143,14 +143,15 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 }
 
 type queueResponse struct {
-	RequestID      string             `json:"request_id"`
-	Status         string             `json:"status"`
-	Error          string             `json:"error,omitempty"`
-	ExpandedPrompt *string            `json:"expanded_prompt,omitempty"`
-	Seed           *int               `json:"seed,omitempty"`
-	Timings        map[string]float64 `json:"timings,omitempty"`
-	InvoiceNanoUSD *int64             `json:"invoice_nano_usd,omitempty"`
-	Video          *struct {
+	RequestID          string             `json:"request_id"`
+	Status             string             `json:"status"`
+	Error              string             `json:"error,omitempty"`
+	ExpandedPrompt     *string            `json:"expanded_prompt,omitempty"`
+	ScenePresetApplied *string            `json:"scene_preset_applied,omitempty"`
+	Seed               *int               `json:"seed,omitempty"`
+	Timings            map[string]float64 `json:"timings,omitempty"`
+	InvoiceNanoUSD     *int64             `json:"invoice_nano_usd,omitempty"`
+	Video              *struct {
 		URL         string `json:"url"`
 		ContentType string `json:"content_type,omitempty"`
 	} `json:"video,omitempty"`
@@ -298,7 +299,7 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string
 			}
 			q.Video = output.Video
 			q.Error = output.Error
-			q.ExpandedPrompt, q.Seed, q.Timings = output.ExpandedPrompt, output.Seed, output.Timings
+			q.ExpandedPrompt, q.ScenePresetApplied, q.Seed, q.Timings = output.ExpandedPrompt, output.ScenePresetApplied, output.Seed, output.Timings
 			if billing, ok := body["fal_billing"].(map[string]any); ok && billing["billing_mode"] == "fal_invoice" && q.Error == "" {
 				channelID, _ := body["channel_id"].(int)
 				submittedAt, _ := body["submit_time"].(int64)
@@ -368,6 +369,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		if common.Unmarshal(task.Data, &result) == nil {
 			if result.ExpandedPrompt != nil {
 				v.SetMetadata("expanded_prompt", *result.ExpandedPrompt)
+			}
+			if result.ScenePresetApplied != nil {
+				v.SetMetadata("scene_preset_applied", *result.ScenePresetApplied)
 			}
 			if result.Seed != nil {
 				v.SetMetadata("seed", *result.Seed)

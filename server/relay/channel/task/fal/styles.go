@@ -29,6 +29,12 @@ func buildStylePlan(raw, meta map[string]any, spec ratio_setting.VideoModelSpec,
 			return nil, fmt.Errorf("%s is not supported by H3 Styles", key)
 		}
 	}
+	if v := value("scene_preset"); v != nil {
+		s, ok := v.(string)
+		if !ok || ratio_setting.NormalizeVideoScenePreset(s) != "" {
+			return nil, fmt.Errorf("scene_preset is not supported by H3 Styles")
+		}
+	}
 	for _, key := range []string{"operation", "videoEditOperation"} {
 		if v := value(key); v != nil && v != "text_to_video" && v != "image_to_video" {
 			return nil, fmt.Errorf("unsupported H3 Styles operation")

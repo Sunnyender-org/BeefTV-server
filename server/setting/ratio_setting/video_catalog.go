@@ -35,6 +35,51 @@ func IsFalH3BaseModel(id string) bool {
 	return id == FalH3BaseModel || id == FalH3BeefTVModel
 }
 
+// VideoScenePreset describes one server-declared scene enhancement preset for
+// a video model. Clients render controls directly from this declaration instead
+// of hardcoding model-specific options.
+type VideoScenePreset struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	ShortLabel  string `json:"shortLabel,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// FalH3BeefTVScenePresets returns the curated scene presets supported by
+// self-hosted MiniMax H3 BeefTV. "none" (original style) is the implicit default.
+func FalH3BeefTVScenePresets() []VideoScenePreset {
+	return []VideoScenePreset{
+		{ID: "auto", Label: "智能匹配", ShortLabel: "智能增强", Description: "根据提示词自动匹配合适场景"},
+		{ID: "combat", Label: "徒手搏击", Description: "拳脚格斗与近身对抗"},
+		{ID: "weapon", Label: "兵器武侠", Description: "刀剑兵刃与武侠打斗"},
+		{ID: "gunfu", Label: "现代枪战", Description: "枪械射击与战术动作"},
+		{ID: "realism", Label: "写实文戏", Description: "真人表情与自然质感"},
+		{ID: "camera", Label: "电影运镜", Description: "推拉摇移与大幅调度"},
+		{ID: "anime2d", Label: "2D 动漫", Description: "手绘赛璐璐动漫风格"},
+	}
+}
+
+// NormalizeVideoScenePreset normalizes a caller-provided scene_preset value.
+// Empty string and "none" represent the implicit default and normalize to "".
+func NormalizeVideoScenePreset(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" || norm == "none" {
+		return ""
+	}
+	return norm
+}
+
+// IsFalH3BeefTVScenePreset reports whether id is a non-default scene_preset
+// accepted by self-hosted MiniMax H3 BeefTV.
+func IsFalH3BeefTVScenePreset(id string) bool {
+	for _, preset := range FalH3BeefTVScenePresets() {
+		if preset.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // FalH3AllowedResolutions returns the protocol-supported output resolution tiers
 // for a fal-h3 family model.
 func FalH3AllowedResolutions(id string) []string {

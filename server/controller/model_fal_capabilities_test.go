@@ -49,6 +49,7 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		require.Equal(t, false, cap["middleFrame"])
 		require.Equal(t, false, cap["referenceOrder"])
 		require.Equal(t, true, cap["preferReferenceMode"])
+		require.NotContains(t, cap, "scenePresets")
 		require.Equal(t, map[string]any{
 			"image_to_video": map[string]any{"maxImages": 2, "maxVideos": 0, "maxAudios": 1},
 		}, cap["operationReferences"])
@@ -95,6 +96,7 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		require.Equal(t, false, cap["middleFrame"])
 		require.Equal(t, false, cap["referenceOrder"])
 		require.Equal(t, true, cap["preferReferenceMode"])
+		require.Equal(t, ratio_setting.FalH3BeefTVScenePresets(), cap["scenePresets"])
 		require.Equal(t, []string{
 			"480p：¥0.1 / 秒",
 			"768p：¥0.15 / 秒",

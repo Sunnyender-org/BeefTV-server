@@ -172,6 +172,9 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		if spec.Seconds.FractionalMin > 0 {
 			capability["duration"].(map[string]any)["fractionalMin"] = spec.Seconds.FractionalMin
 		}
+		if spec.ID == ratio_setting.FalH3BeefTVModel {
+			capability["scenePresets"] = ratio_setting.FalH3BeefTVScenePresets()
+		}
 		setVideoModelCapabilities(entry, capability)
 		return
 	}

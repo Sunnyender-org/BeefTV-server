@@ -45,6 +45,7 @@ type videoRequest struct {
 	MiddleFrameTime     *float64             `json:"middle_frame_time,omitempty"`
 	TargetAudioURL      string               `json:"target_audio_url,omitempty"`
 	PromptExpansionMode string               `json:"prompt_expansion_mode"`
+	ScenePreset         string               `json:"scene_preset,omitempty"`
 	Seed                *int                 `json:"seed,omitempty"`
 	EnableSafetyChecker *bool                `json:"enable_safety_checker,omitempty"`
 	SyncMode            *bool                `json:"sync_mode,omitempty"`
@@ -197,6 +198,21 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 			return nil, fmt.Errorf("unsupported prompt_expansion_mode")
 		}
 		p.Request.PromptExpansionMode = s
+	}
+	if v := value("scene_preset"); v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("scene_preset must be a string")
+		}
+		if norm := ratio_setting.NormalizeVideoScenePreset(s); norm != "" {
+			if modelName != ratio_setting.FalH3BeefTVModel {
+				return nil, fmt.Errorf("scene_preset is not supported by %s", modelName)
+			}
+			if !ratio_setting.IsFalH3BeefTVScenePreset(norm) {
+				return nil, fmt.Errorf("unsupported scene_preset")
+			}
+			p.Request.ScenePreset = norm
+		}
 	}
 	for _, field := range []string{"seed", "enable_safety_checker", "sync_mode"} {
 		if v := value(field); v != nil {
