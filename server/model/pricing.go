@@ -3,6 +3,8 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"sync"
@@ -64,8 +66,9 @@ var (
 )
 
 var (
-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
-	modelSupportEndpointsLock = sync.RWMutex{}
+	modelSupportEndpointTypes      = make(map[string][]constant.EndpointType)
+	modelExplicitEndpointOverrides = make(map[string][]constant.EndpointType)
+	modelSupportEndpointsLock      = sync.RWMutex{}
 )
 
 func GetPricing() []Pricing {
@@ -101,6 +104,20 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 		return endpoints
 	}
 	return make([]constant.EndpointType, 0)
+}
+
+// GetModelExplicitEndpointTypes returns admin-configured models.endpoints overrides
+// from the in-memory pricing cache without hitting the database on the hot path.
+func GetModelExplicitEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
+	if modelName == "" {
+		return nil, false
+	}
+	modelSupportEndpointsLock.RLock()
+	defer modelSupportEndpointsLock.RUnlock()
+	if endpoints, ok := modelExplicitEndpointOverrides[modelName]; ok && len(endpoints) > 0 {
+		return slices.Clone(endpoints), true
+	}
+	return nil, false
 }
 
 func updatePricing() {
@@ -240,8 +257,9 @@ func updatePricing() {
 	}
 
 	// 再补充模型自定义端点：若配置有效则替换默认端点，不做合并
+	explicitEndpointOverrides := make(map[string][]constant.EndpointType)
 	for modelName, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
+		if meta.Status != 1 || strings.TrimSpace(meta.Endpoints) == "" {
 			continue
 		}
 		var raw map[string]interface{}
@@ -256,7 +274,13 @@ func updatePricing() {
 				}
 			}
 			if len(endpoints) > 0 {
+				sort.Strings(endpoints)
 				modelSupportEndpointsStr[modelName] = endpoints
+				typed := make([]constant.EndpointType, 0, len(endpoints))
+				for _, ep := range endpoints {
+					typed = append(typed, constant.EndpointType(ep))
+				}
+				explicitEndpointOverrides[modelName] = typed
 			}
 		}
 	}
@@ -270,6 +294,7 @@ func updatePricing() {
 		}
 		modelSupportEndpointTypes[model] = supportedEndpoints
 	}
+	modelExplicitEndpointOverrides = explicitEndpointOverrides
 
 	// 构建全局 supportedEndpointMap（默认 + 自定义覆盖）
 	supportedEndpointMap = make(map[string]common.EndpointInfo)

@@ -82,12 +82,34 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		strings.HasPrefix(name, "kling-video-") ||
 		strings.Contains(name, "seedance") ||
 		strings.HasPrefix(name, "minimax-h3") ||
+		strings.HasPrefix(name, "minimax-hailuo-") ||
+		strings.HasPrefix(name, "t2v-01") ||
+		strings.HasPrefix(name, "i2v-01") ||
+		strings.HasPrefix(name, "s2v-01") ||
+		strings.HasPrefix(name, "veo-") ||
+		isAliWanVideoModel(name) ||
 		strings.HasPrefix(name, "vod/wand-vega-video/") ||
 		strings.HasPrefix(name, "grok-imagine-video-") ||
 		strings.HasPrefix(name, "sora-2-") {
 		return "/v1/videos", true
 	}
 	return "", false
+}
+
+func isAliWanVideoModel(name string) bool {
+	if strings.HasPrefix(name, "wan2.") {
+		return strings.Contains(name, "-i2v") ||
+			strings.Contains(name, "-t2v") ||
+			strings.Contains(name, "-s2v") ||
+			strings.Contains(name, "-kf2v") ||
+			strings.Contains(name, "-v2v")
+	}
+	if strings.HasPrefix(name, "wanx2.") {
+		return strings.Contains(name, "-i2v") ||
+			strings.Contains(name, "-t2v") ||
+			strings.Contains(name, "-kf2v")
+	}
+	return false
 }
 
 func IsVideoOnlyModel(modelName string) bool {

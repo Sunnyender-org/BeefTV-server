@@ -13,11 +13,11 @@ import (
 
 func TestAudioPricingCatalogDefaultsAndAdminOverride(t *testing.T) {
 	oldDB, oldPricing, oldVendors, oldTime := DB, pricingMap, vendorsList, lastGetPricingTime
-	oldEndpoints, oldSupported := modelSupportEndpointTypes, supportedEndpointMap
+	oldEndpoints, oldExplicit, oldSupported := modelSupportEndpointTypes, modelExplicitEndpointOverrides, supportedEndpointMap
 	oldGroups, oldQuota := modelEnableGroups, modelQuotaTypeMap
 	t.Cleanup(func() {
 		DB, pricingMap, vendorsList, lastGetPricingTime = oldDB, oldPricing, oldVendors, oldTime
-		modelSupportEndpointTypes, supportedEndpointMap = oldEndpoints, oldSupported
+		modelSupportEndpointTypes, modelExplicitEndpointOverrides, supportedEndpointMap = oldEndpoints, oldExplicit, oldSupported
 		modelEnableGroups, modelQuotaTypeMap = oldGroups, oldQuota
 	})
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "catalog.db")), &gorm.Config{})

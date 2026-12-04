@@ -8,63 +8,99 @@ import (
 
 // GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
-	if channelType == constant.ChannelTypeVolcEngine && constant.SeedreamFamily(modelName) != "" {
+	trimmedLower := strings.ToLower(strings.TrimSpace(modelName))
+	if channelType != constant.ChannelTypeOpenRouter && constant.SeedreamFamily(trimmedLower) != "" {
 		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+	}
+	if channelType == constant.ChannelTypeVolcEngine || channelType == constant.ChannelTypeDoubaoVideo {
+		switch {
+		case trimmedLower == "seed-audio-1.5-video-translation":
+			return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+		case trimmedLower == "seed-audio-1.5",
+			trimmedLower == "seed-audio-1.5-stem-separation",
+			trimmedLower == "seed-audio-1.5-video-dubbing",
+			strings.HasPrefix(trimmedLower, "dola-seed-audio-1-5"),
+			strings.HasPrefix(trimmedLower, "doubao-seed-audio-1-5"):
+			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		}
 	}
 	if IsVideoOnlyModel(modelName) {
 		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 	}
-	if channelType == constant.ChannelTypeFal || channelType == constant.ChannelTypeHiggsfield {
+	switch channelType {
+	case constant.ChannelTypeFal,
+		constant.ChannelTypeHiggsfield,
+		constant.ChannelTypeDoubaoVideo,
+		constant.ChannelTypeSora,
+		constant.ChannelTypeKling,
+		constant.ChannelTypeVidu:
 		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
-	}
-	// TokenHub media models use dedicated audio routes, not chat completions.
-	if channelType == constant.ChannelTypeTencent {
-		name := strings.ToLower(strings.TrimSpace(modelName))
+	case constant.ChannelTypeGptImage,
+		constant.ChannelTypeMidjourney,
+		constant.ChannelTypeMidjourneyPlus:
+		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+	case constant.ChannelTypeJimeng:
 		switch {
-		case name == "midjourney-v8.2" || strings.HasPrefix(name, "vod/mj/"):
+		case strings.Contains(trimmedLower, "video"):
+			return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+		case strings.Contains(trimmedLower, "aes"),
+			strings.Contains(trimmedLower, "t2i"),
+			strings.Contains(trimmedLower, "i2i"),
+			strings.Contains(trimmedLower, "image"):
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case name == "hy-image-v3" || strings.HasPrefix(name, "gpt-image-"):
-			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case name == "tencent-og-image2" || name == "tencent-og-image2.5-flare" || name == "tencent-og-image2.5-sunburst" || name == "tencent-og-image2.6-flare" || name == "tencent-og-image2.6-sunburst":
-			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case strings.HasPrefix(name, "vod/og/"):
-			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case name == "custom-model-og-v2" || name == "custom-model-og-v2.5-f" || name == "custom-model-og-v2.5-s" || name == "custom-model-og-v2.6-f" || name == "custom-model-og-v2.6-s":
-			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case name == "hy-asr-3.0-preview":
-			return []constant.EndpointType{constant.EndpointTypeAudioTranscriptions}
-		case strings.HasPrefix(name, "minimax-speech-"), strings.HasPrefix(name, "minimax-music-"):
-			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
-		case name == "seed-audio-1.0", name == "custom-model-sa-1.0":
-			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
-		case name == "mureka-music-v8", name == "mureka-music-v9", name == "vod/minimaxmusic/2.6", name == "vod/mureka/song_8", name == "vod/mureka/song_9":
-			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		default:
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeOpenAIVideo}
+		}
+	case constant.ChannelTypeJina:
+		switch {
+		case strings.Contains(trimmedLower, "rerank"):
+			return []constant.EndpointType{constant.EndpointTypeJinaRerank}
+		case strings.Contains(trimmedLower, "embed"), strings.Contains(trimmedLower, "clip"):
+			return []constant.EndpointType{constant.EndpointTypeEmbeddings}
+		default:
+			return []constant.EndpointType{constant.EndpointTypeJinaRerank, constant.EndpointTypeEmbeddings}
 		}
 	}
-	if channelType == constant.ChannelTypeDoubaoVideo {
-		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	// TokenHub and provider-specific media / embedding models use dedicated routes, not chat completions.
+	switch channelType {
+	case constant.ChannelTypeTencent:
+		switch {
+		case trimmedLower == "midjourney-v8.2" || strings.HasPrefix(trimmedLower, "vod/mj/"):
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case trimmedLower == "hy-image-v3" || strings.HasPrefix(trimmedLower, "gpt-image-"):
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case trimmedLower == "tencent-og-image2" || trimmedLower == "tencent-og-image2.5-flare" || trimmedLower == "tencent-og-image2.5-sunburst" || trimmedLower == "tencent-og-image2.6-flare" || trimmedLower == "tencent-og-image2.6-sunburst":
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case strings.HasPrefix(trimmedLower, "vod/og/"):
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case trimmedLower == "custom-model-og-v2" || trimmedLower == "custom-model-og-v2.5-f" || trimmedLower == "custom-model-og-v2.5-s" || trimmedLower == "custom-model-og-v2.6-f" || trimmedLower == "custom-model-og-v2.6-s":
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case trimmedLower == "hy-asr-3.0-preview":
+			return []constant.EndpointType{constant.EndpointTypeAudioTranscriptions}
+		case strings.HasPrefix(trimmedLower, "minimax-speech-"), strings.HasPrefix(trimmedLower, "minimax-music-"):
+			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		case trimmedLower == "seed-audio-1.0", trimmedLower == "custom-model-sa-1.0":
+			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		case trimmedLower == "mureka-music-v8", trimmedLower == "mureka-music-v9", trimmedLower == "vod/minimaxmusic/2.6", trimmedLower == "vod/mureka/song_8", trimmedLower == "vod/mureka/song_9":
+			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		}
+	case constant.ChannelTypeOpenAI:
+		if trimmedLower == "qwen3-tts-beeftv" {
+			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		}
+	case constant.ChannelTypeMiniMax:
+		if strings.HasPrefix(trimmedLower, "embo-01") {
+			return []constant.EndpointType{constant.EndpointTypeEmbeddings}
+		}
 	}
-	if channelType == constant.ChannelTypeAli && modelName == "wan3.0-video" {
-		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
-	}
-	if channelType == constant.ChannelTypeOpenAI && strings.EqualFold(strings.TrimSpace(modelName), "qwen3-tts-beeftv") {
-		return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
-	}
-	if channelType == constant.ChannelTypeOpenAI && IsImageGenerationModel(modelName) {
+	if IsImageGenerationModel(modelName) || isPureProviderImageModel(trimmedLower) {
+		if channelType == constant.ChannelTypeOpenRouter {
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeOpenAI}
+		}
 		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 	}
 	var endpointTypes []constant.EndpointType
 	switch channelType {
-	case constant.ChannelTypeJina:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeJinaRerank}
-	//case constant.ChannelTypeMidjourney, constant.ChannelTypeMidjourneyPlus:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeMidjourney}
-	//case constant.ChannelTypeSunoAPI:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeSuno}
-	//case constant.ChannelTypeKling:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeKling}
-	//case constant.ChannelTypeJimeng:
-	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeJimeng}
 	case constant.ChannelTypeAws:
 		fallthrough
 	case constant.ChannelTypeAnthropic:
@@ -77,8 +113,6 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
 	case constant.ChannelTypeXai:
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse}
-	case constant.ChannelTypeSora:
-		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 	default:
 		if IsOpenAIResponseOnlyModel(modelName) {
 			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIResponse}
@@ -86,9 +120,28 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
 		}
 	}
-	if IsImageGenerationModel(modelName) {
-		// add to first
-		endpointTypes = append([]constant.EndpointType{constant.EndpointTypeImageGeneration}, endpointTypes...)
-	}
 	return endpointTypes
+}
+
+func isPureProviderImageModel(trimmedLower string) bool {
+	if trimmedLower == "" {
+		return false
+	}
+	seg := trimmedLower
+	if idx := strings.LastIndex(trimmedLower, "/"); idx >= 0 && idx+1 < len(trimmedLower) {
+		seg = trimmedLower[idx+1:]
+	}
+	for _, candidate := range []string{trimmedLower, seg} {
+		if strings.HasPrefix(candidate, "image-01") ||
+			strings.HasPrefix(candidate, "grok-2-image") ||
+			strings.HasPrefix(candidate, "grok-imagine-image") ||
+			strings.HasPrefix(candidate, "wanx") ||
+			(strings.HasPrefix(candidate, "wan") && (strings.Contains(candidate, "-t2i") || strings.Contains(candidate, "-i2i"))) ||
+			strings.HasPrefix(candidate, "qwen-image") ||
+			strings.HasPrefix(candidate, "doubao-seededit") ||
+			strings.HasPrefix(candidate, "cogview") {
+			return true
+		}
+	}
+	return false
 }

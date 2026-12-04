@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/tencentmps"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -76,7 +77,8 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) types.
 		logger.LogDebug(ctx, fmt.Sprintf("final group: %s", autoGroup))
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
-	if relayInfo.WalletMarket == model.WalletMarketEnterprise && ratio_setting.EnterpriseCNYPricebookEnabled() {
+	if relayInfo.WalletMarket == model.WalletMarketEnterprise &&
+		(ratio_setting.EnterpriseCNYPricebookEnabled() || relayInfo.RelayMode == relayconstant.RelayModeWebSearch) {
 		return groupRatioInfo
 	}
 	if relayInfo.UsingGroup == ratio_setting.GlobalUSDPricebookGroup {
@@ -318,8 +320,15 @@ func WebSearchPriceHelper(c *gin.Context, info *relaycommon.RelayInfo) (types.Pr
 		return types.PriceData{}, fmt.Errorf("web search billing metadata is missing")
 	}
 
+	if info.RelayMode == 0 {
+		info.RelayMode = relayconstant.RelayModeWebSearch
+	}
 	groupRatioInfo := HandleGroupRatio(c, info)
+	if info.WalletMarket == model.WalletMarketEnterprise && c != nil {
+		c.Set("billing_currency", "CNY")
+	}
 	preConsumedQuota := webSearchQuotaToPreConsume(
+		info.WalletMarket,
 		info.OriginModelName,
 		webSearchTool.SearchContextSize,
 		webSearchTool.CallCount,
@@ -338,12 +347,12 @@ func WebSearchPriceHelper(c *gin.Context, info *relaycommon.RelayInfo) (types.Pr
 	return priceData, nil
 }
 
-func webSearchQuotaToPreConsume(modelName, contextSize string, callCount int, groupRatio float64) int {
+func webSearchQuotaToPreConsume(walletMarket, modelName, contextSize string, callCount int, groupRatio float64) int {
 	if callCount <= 0 {
 		return 0
 	}
 	return common.QuotaFromDecimal(
-		decimal.NewFromFloat(operation_setting.GetWebSearchPricePerThousand(modelName, contextSize)).
+		decimal.NewFromFloat(operation_setting.GetWebSearchPricePerThousandForMarket(walletMarket, modelName, contextSize)).
 			Mul(decimal.NewFromInt(int64(callCount))).
 			Div(decimal.NewFromInt(1000)).
 			Mul(decimal.NewFromFloat(groupRatio)).

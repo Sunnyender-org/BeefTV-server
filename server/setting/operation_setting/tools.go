@@ -1,11 +1,18 @@
 package operation_setting
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 const (
 	// Web search
 	WebSearchPriceHigh = 25.00
 	WebSearchPrice     = 10.00
+	// Enterprise CNY wallets price built-in web_search at $0.06/call ($60/1,000 calls,
+	// 10x BytePlus's $0.006/call) converted via EffectiveToolUSDToCNYRate().
+	EnterpriseWebSearchPriceUSDPerThousand = 60.00
+	defaultToolUSDToCNYRate                = 7.3
 	// File search
 	FileSearchPrice = 2.5
 )
@@ -37,8 +44,27 @@ const (
 	ClaudeWebSearchPrice = 10.00
 )
 
+func EffectiveToolUSDToCNYRate() float64 {
+	fx := USDExchangeRate
+	if !math.IsNaN(fx) && !math.IsInf(fx, 0) && fx > 0 {
+		return fx
+	}
+	return defaultToolUSDToCNYRate
+}
+
+func isEnterpriseToolWalletMarket(walletMarket string) bool {
+	return strings.EqualFold(strings.TrimSpace(walletMarket), "enterprise")
+}
+
 func GetClaudeWebSearchPricePerThousand() float64 {
 	return ClaudeWebSearchPrice
+}
+
+func GetClaudeWebSearchPricePerThousandForMarket(walletMarket string) float64 {
+	if isEnterpriseToolWalletMarket(walletMarket) {
+		return ClaudeWebSearchPrice * EffectiveToolUSDToCNYRate()
+	}
+	return GetClaudeWebSearchPricePerThousand()
 }
 
 func GetWebSearchPricePerThousand(modelName string, contextSize string) float64 {
@@ -60,8 +86,22 @@ func GetWebSearchPricePerThousand(modelName string, contextSize string) float64 
 	return priceWebSearchPerThousandCalls
 }
 
+func GetWebSearchPricePerThousandForMarket(walletMarket, modelName, contextSize string) float64 {
+	if isEnterpriseToolWalletMarket(walletMarket) {
+		return EnterpriseWebSearchPriceUSDPerThousand * EffectiveToolUSDToCNYRate()
+	}
+	return GetWebSearchPricePerThousand(modelName, contextSize)
+}
+
 func GetFileSearchPricePerThousand() float64 {
 	return FileSearchPrice
+}
+
+func GetFileSearchPricePerThousandForMarket(walletMarket string) float64 {
+	if isEnterpriseToolWalletMarket(walletMarket) {
+		return FileSearchPrice * EffectiveToolUSDToCNYRate()
+	}
+	return GetFileSearchPricePerThousand()
 }
 
 func GetGeminiInputAudioPricePerMillionTokens(modelName string) float64 {
@@ -79,6 +119,14 @@ func GetGeminiInputAudioPricePerMillionTokens(modelName string) float64 {
 		return GeminiRoboticsER15InputAudioPrice
 	}
 	return 0
+}
+
+func GetGeminiInputAudioPricePerMillionTokensForMarket(walletMarket, modelName string) float64 {
+	price := GetGeminiInputAudioPricePerMillionTokens(modelName)
+	if price > 0 && isEnterpriseToolWalletMarket(walletMarket) {
+		return price * EffectiveToolUSDToCNYRate()
+	}
+	return price
 }
 
 func GetGPTImage1PriceOnceCall(quality string, size string) float64 {
@@ -107,4 +155,12 @@ func GetGPTImage1PriceOnceCall(quality string, size string) float64 {
 	}
 
 	return GPTImage1High1024x1024
+}
+
+func GetGPTImage1PriceOnceCallForMarket(walletMarket, quality, size string) float64 {
+	price := GetGPTImage1PriceOnceCall(quality, size)
+	if isEnterpriseToolWalletMarket(walletMarket) {
+		return price * EffectiveToolUSDToCNYRate()
+	}
+	return price
 }

@@ -255,6 +255,12 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, "该模型渠道不可用于企业请求", types.ErrorCodeModelNotFound)
 			return
 		}
+		if shouldSelectChannel && channel != nil {
+			if msg, violated := validateModelEndpointCompatibility(c, channel, modelRequest.Model); violated {
+				abortModelEndpointIncompatible(c, msg)
+				return
+			}
+		}
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
@@ -310,6 +316,9 @@ func SetupContextForModel(c *gin.Context, modelName string) (*model.Channel, *ty
 		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		if !workBuddyRouteAllowsSelectedChannel(c, usingGroup, modelName, channel) {
 			return nil, newModelNotFoundError(c, modelName)
+		}
+		if msg, violated := validateModelEndpointCompatibility(c, channel, modelName); violated {
+			return nil, newModelEndpointIncompatibleAPIError(msg)
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if err := SetupContextForSelectedChannel(c, channel, modelName); err != nil {
@@ -407,6 +416,9 @@ func SetupContextForModel(c *gin.Context, modelName string) (*model.Channel, *ty
 		}
 	}
 
+	if msg, violated := validateModelEndpointCompatibility(c, channel, modelName); violated {
+		return nil, newModelEndpointIncompatibleAPIError(msg)
+	}
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 	if err := SetupContextForSelectedChannel(c, channel, modelName); err != nil {
 		return nil, err

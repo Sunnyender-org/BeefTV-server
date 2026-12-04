@@ -11,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -898,4 +900,160 @@ func TestVODMusicFixedPriceIgnoresSongLength(t *testing.T) {
 			require.Equal(t, tc.quota, summary.Quota, tc.model)
 		}
 	}
+}
+
+func TestCalculateTextQuotaSummaryEnterpriseCNYBuiltInToolPricing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousQuotaPerUnit := common.QuotaPerUnit
+	previousFX := operation_setting.USDExchangeRate
+	common.QuotaPerUnit = 500000
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuotaPerUnit
+		operation_setting.USDExchangeRate = previousFX
+	})
+
+	t.Run("responses web_search bills 10x BytePlus USD converted to CNY on enterprise wallet", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "deepseek-v4.1-flash",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      0,
+				CompletionRatio: 0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1},
+			},
+			ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+				BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
+					dto.BuildInToolWebSearch: {
+						ToolName:          dto.BuildInToolWebSearch,
+						CallCount:         2,
+						SearchContextSize: "medium",
+					},
+				},
+			},
+			StartTime: time.Now(),
+		}
+		summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{})
+		require.Equal(t, 2, summary.WebSearchCallCount)
+		require.InDelta(t, 438.0, summary.WebSearchPrice, 1e-9)
+		// 2 * ($60 / 1000) * 7.3 * 500000 = 438,000 quota (¥0.876 CNY), matching WebSearchPriceHelper 1:1.
+		require.Equal(t, 438000, summary.Quota)
+
+		// Non-enterprise wallet keeps legacy USD pricing ($25/1000 for non-gpt-5/o3/o4).
+		nonEntInfo := *info
+		nonEntInfo.WalletMarket = ""
+		nonEntSummary := calculateTextQuotaSummary(ctx, &nonEntInfo, &dto.Usage{})
+		require.InDelta(t, operation_setting.WebSearchPriceHigh, nonEntSummary.WebSearchPrice, 1e-9)
+		require.Equal(t, 25000, nonEntSummary.Quota)
+	})
+
+	t.Run("search-preview model bills enterprise CNY web_search rate", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAI,
+			OriginModelName: "gpt-4o-search-preview",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData:       types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+			StartTime:       time.Now(),
+		}
+		summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{})
+		require.Equal(t, 1, summary.WebSearchCallCount)
+		require.InDelta(t, 438.0, summary.WebSearchPrice, 1e-9)
+		require.Equal(t, 219000, summary.Quota)
+	})
+
+	t.Run("claude web_search, file_search, and image_generation_call convert USD to CNY on enterprise wallet", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set("claude_web_search_requests", 1)
+		ctx.Set("image_generation_call", true)
+		ctx.Set("image_generation_call_quality", "high")
+		ctx.Set("image_generation_call_size", "1024x1024")
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "claude-sonnet-4-6",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData:       types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+			ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+				BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
+					dto.BuildInToolFileSearch: {
+						ToolName:  dto.BuildInToolFileSearch,
+						CallCount: 2,
+					},
+				},
+			},
+			StartTime: time.Now(),
+		}
+		summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{})
+		require.InDelta(t, operation_setting.ClaudeWebSearchPrice*7.3, summary.ClaudeWebSearchPrice, 1e-9)
+		require.InDelta(t, operation_setting.FileSearchPrice*7.3, summary.FileSearchPrice, 1e-9)
+		require.InDelta(t, operation_setting.GPTImage1High1024x1024*7.3, summary.ImageGenerationCallPrice, 1e-9)
+		// Claude web_search: 10*7.3/1000*500000 = 36,500
+		// File search (2 calls): 2.5*7.3*2/1000*500000 = 18,250
+		// Image generation call: 0.167*7.3*500000 = 609,550
+		// Total = 664,300
+		require.Equal(t, 664300, summary.Quota)
+	})
+
+	t.Run("enterprise built-in tools ignore fallback GroupRatio=2.5 and match WebSearchPriceHelper 1:1", func(t *testing.T) {
+		oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook)) })
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{}`))
+		require.False(t, ratio_setting.EnterpriseCNYPricebookEnabled())
+
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "deepseek-v4.1-flash",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      0,
+				CompletionRatio: 0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 2.5},
+			},
+			ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+				BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
+					dto.BuildInToolWebSearch: {
+						ToolName:          dto.BuildInToolWebSearch,
+						CallCount:         1,
+						SearchContextSize: "medium",
+					},
+				},
+			},
+			StartTime: time.Now(),
+		}
+		summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{})
+		require.Equal(t, 2.5, summary.GroupRatio)
+		require.Equal(t, 1.0, summary.BuiltInToolGroupRatio)
+		require.InDelta(t, 438.0, summary.WebSearchPrice, 1e-9)
+		// 1 call * ($60/1000) * 7.3 * 500000 = 219,000 quota (NOT multiplied by GroupRatio 2.5).
+		require.Equal(t, 219000, summary.Quota)
+	})
+
+	t.Run("gemini input audio bills enterprise CNY rate with BuiltInToolGroupRatio=1", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatGemini,
+			OriginModelName: "gemini-2.5-flash",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      0,
+				CompletionRatio: 0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 2.5},
+			},
+			StartTime: time.Now(),
+		}
+		usage := &dto.Usage{
+			PromptTokens: 100000,
+			PromptTokensDetails: dto.InputTokenDetails{
+				AudioTokens: 100000,
+			},
+		}
+		summary := calculateTextQuotaSummary(ctx, info, usage)
+		require.Equal(t, 1.0, summary.BuiltInToolGroupRatio)
+		require.InDelta(t, operation_setting.Gemini25FlashProductionInputAudioPrice*7.3, summary.AudioInputPrice, 1e-9)
+		// 100,000 / 1,000,000 * ($1.00 * 7.3) * 1 * 500,000 = 365,000 quota (¥0.73).
+		require.Equal(t, 365000, summary.Quota)
+	})
 }
