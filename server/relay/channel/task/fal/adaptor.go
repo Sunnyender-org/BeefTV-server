@@ -34,7 +34,8 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.baseURL, a.apiKey = strings.TrimRight(info.ChannelBaseUrl, "/"), info.ApiKey
 }
 func (a *TaskAdaptor) GetModelList() []string {
-	return append([]string{Model, ratio_setting.FalH3MaxModel, ratio_setting.FalH3BaseModel, ratio_setting.FalH3BeefTVModel}, ratio_setting.FalH3StyleModels()...)
+	models := []string{Model, ratio_setting.FalH3MaxModel, ratio_setting.FalH3BaseModel, ratio_setting.FalH3BeefTVModel, ratio_setting.VideoDepthSmallBeefTV}
+	return append(models, ratio_setting.FalH3StyleModels()...)
 }
 func (a *TaskAdaptor) GetChannelName() string { return "fal.ai" }
 func isOfficialFalHost(rawBase string) bool {
@@ -44,6 +45,9 @@ func isOfficialFalHost(rawBase string) bool {
 func validateFalH3ChannelBaseURL(originModel, upstreamModel, rawBase string) error {
 	if (originModel == ratio_setting.FalH3BeefTVModel || upstreamModel == ratio_setting.FalH3BeefTVModel) && isOfficialFalHost(rawBase) {
 		return fmt.Errorf("minimax-h3-beeftv cannot route to official fal.ai")
+	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(originModel) || ratio_setting.IsSelfHostedVideoDepthModel(upstreamModel) {
+		return ratio_setting.ValidateSelfHostedFalBaseURL(rawBase)
 	}
 	return nil
 }
@@ -55,6 +59,28 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 	if err := validateFalH3ChannelBaseURL(info.OriginModelName, info.UpstreamModelName, baseURL); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_channel_route", http.StatusServiceUnavailable)
+	}
+	effectiveModel := info.UpstreamModelName
+	if effectiveModel == "" {
+		effectiveModel = info.OriginModelName
+	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
+		if a.plan == nil || a.plan.VideoDepth == nil || !strings.EqualFold(a.plan.ModelName, strings.TrimSpace(effectiveModel)) {
+			p, err := buildVideoDepthPlan(c, info, effectiveModel)
+			if err != nil {
+				if service.IsUpscaleSourceUnavailable(err) {
+					return service.TaskErrorWrapperLocal(err, "video_depth_unavailable", http.StatusServiceUnavailable)
+				}
+				return service.TaskErrorWrapperLocal(err, "invalid_video_parameters", http.StatusBadRequest)
+			}
+			a.plan = p
+		}
+		info.Action = "depth_capture"
+		c.Set("task_request", relaycommon.TaskSubmitReq{
+			Model:    info.OriginModelName,
+			Duration: int(math.Ceil(a.plan.Duration)),
+		})
+		return nil
 	}
 	p, err := buildPlan(c, info)
 	if err != nil {
@@ -94,7 +120,11 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	if err := validateFalH3ChannelBaseURL(info.OriginModelName, info.UpstreamModelName, a.baseURL); err != nil {
 		return "", err
 	}
-	endpoint, err := modelEndpoint(info.UpstreamModelName)
+	effectiveModel := info.UpstreamModelName
+	if effectiveModel == "" {
+		effectiveModel = info.OriginModelName
+	}
+	endpoint, err := modelEndpoint(effectiveModel)
 	if a.plan != nil {
 		endpoint = a.plan.Endpoint
 	}
@@ -102,7 +132,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return "", err
 	}
 	var target string
-	if a.plan != nil && a.plan.Style != nil {
+	if (a.plan != nil && (a.plan.Style != nil || a.plan.VideoDepth != nil)) || ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
 		target = a.baseURL + "/" + endpoint
 	} else {
 		target = a.baseURL + "/" + endpoint + "/" + mode
@@ -125,14 +155,24 @@ func setHeaders(req *http.Request, key string) {
 }
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	if a.plan == nil {
+		effectiveModel := info.UpstreamModelName
+		if effectiveModel == "" {
+			effectiveModel = info.OriginModelName
+		}
 		var err error
-		a.plan, err = buildPlan(c, info)
+		if ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
+			a.plan, err = buildVideoDepthPlan(c, info, effectiveModel)
+		} else {
+			a.plan, err = buildPlan(c, info)
+		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	var request any = a.plan.Request
-	if a.plan.Style != nil {
+	if a.plan.VideoDepth != nil {
+		request = a.plan.VideoDepth
+	} else if a.plan.Style != nil {
 		request = a.plan.Style
 	}
 	data, err := common.Marshal(request)
@@ -186,6 +226,21 @@ func validID(id string) bool {
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
 	if a.plan == nil {
 		return nil
+	}
+	if a.plan.VideoDepth != nil {
+		details := map[string]any{
+			"billing_mode":     service.SelfHostedUpscaleBillingMode,
+			"media_type":       "video",
+			"output_seconds":   a.plan.Duration,
+			"per_second_cny":   a.plan.PerSecondCNY,
+			"output_price_cny": a.plan.Cost,
+			"currency":         "CNY",
+		}
+		if math.Round(a.plan.Duration*a.plan.PerSecondCNY*10000)/10000 < ratio_setting.VideoDepthMinChargeCNY {
+			details["minimum_charge_cny"] = ratio_setting.VideoDepthMinChargeCNY
+		}
+		c.Set("video_second_billing", details)
+		return map[string]float64{"billable_units": a.plan.Cost}
 	}
 	details := map[string]any{"billing_mode": "video_seconds", "resolution": a.plan.Resolution, "output_seconds": a.plan.Duration, "currency": "CNY", "per_second_cny": a.plan.Cost / a.plan.Duration}
 	if p := a.plan.InvoicePricing; p != nil {

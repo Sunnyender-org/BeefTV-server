@@ -60,6 +60,9 @@ func EnterprisePricedModelSourceGroup(model string) (string, bool) {
 		if !ContainsGroupRatio(EnterpriseBillingGroup) {
 			return "", false
 		}
+		if IsSelfHostedVideoDepthModel(model) {
+			return EnterpriseBillingGroup, true
+		}
 		price, priced := EnterpriseCNYModelPriceFor(model)
 		if !priced {
 			if spec, ok := FalUpscaleForModel(model); ok && spec.SelfHosted {

@@ -121,3 +121,35 @@ func TestEnterpriseUnpricedModelsRecognizesBillableImageOutputTiers(t *testing.T
 	require.Equal(t, "tencent-og-image2/medium/1K", rows[0]["price_key"])
 	require.Equal(t, "fixed", rows[0]["billing"])
 }
+
+func TestEnterprisePricebookExcludesAndRejectsCodeOwnedVideoDepthModel(t *testing.T) {
+	setupPricebookBindingsTestDB(t)
+	book := ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(book)) })
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook("{}"))
+	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
+	require.NoError(t, model.DB.Create(&model.Ability{
+		Group:     ratio_setting.EnterpriseBillingGroup,
+		Model:     ratio_setting.VideoDepthSmallBeefTV,
+		ChannelId: 1,
+		Enabled:   true,
+	}).Error)
+
+	unpriced := enterpriseUnpricedModels(map[string]ratio_setting.EnterpriseCNYModelPrice{})
+	require.Empty(t, unpriced)
+
+	_, version, err := model.GetEnterpriseCNYPricebookOption()
+	require.NoError(t, err)
+	raw, err := common.Marshal(map[string]any{
+		"prices": map[string]any{
+			ratio_setting.VideoDepthSmallBeefTV: map[string]any{"fixed_cny": 0.05},
+		},
+		"expected_version": version,
+	})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/option/enterprise_pricebook", strings.NewReader(string(raw)))
+	SaveEnterprisePricebook(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}

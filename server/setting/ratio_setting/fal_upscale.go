@@ -116,14 +116,14 @@ func IsOfficialFalHost(rawURL string) bool {
 func ValidateSelfHostedFalBaseURL(rawBase string) error {
 	trimmed := strings.TrimSpace(rawBase)
 	if trimmed == "" {
-		return fmt.Errorf("self-hosted upscale requires a custom gateway base_url")
+		return fmt.Errorf("self-hosted fal model requires a custom gateway base_url")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return fmt.Errorf("self-hosted upscale base_url must be a valid http(s) URL without credentials")
+		return fmt.Errorf("self-hosted fal model base_url must be a valid http(s) URL without credentials")
 	}
 	if IsOfficialFalHost(trimmed) {
-		return fmt.Errorf("self-hosted upscale cannot route to official fal.ai")
+		return fmt.Errorf("self-hosted fal model cannot route to official fal.ai")
 	}
 	return nil
 }

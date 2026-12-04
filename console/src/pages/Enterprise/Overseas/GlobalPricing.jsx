@@ -259,6 +259,12 @@ const MEDIA_PROCESSING_FEATURES = {
     project: '透明底去背景',
     showModelId: true,
   },
+  'video-depth-anything-small-beeftv': {
+    order: 10,
+    featureName: 'Video Depth Anything Small',
+    project: '视频深度动作捕捉',
+    showModelId: true,
+  },
 };
 
 export function mediaProcessingSpec(row) {
@@ -872,13 +878,27 @@ function UpscaleTable({ rows, capabilities }) {
 }
 
 function MediaProcessingTable({ entries }) {
-  return <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
-    {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
-      {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
-      <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
-      {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
-    </tr>)}</tbody>)}
-  </PriceTable>;
+  const notes = entries
+    .map((entry) => ({
+      key: entry.key,
+      featureName: entry.featureName,
+      note: String(entry.row?.pricing_note || '').trim(),
+    }))
+    .filter((item) => item.note && !isDemoNote(item.note));
+  return <>
+    <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
+      {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
+        <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
+      </tr>)}</tbody>)}
+    </PriceTable>
+    {notes.map((item) => (
+      <p key={item.key} className='workspace-pricing-section-note'>
+        {item.featureName}：{item.note}
+      </p>
+    ))}
+  </>;
 }
 
 function WebToolsTable({ entries }) {

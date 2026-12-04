@@ -424,8 +424,11 @@ func selfHostedUpscalePublicVideoSecondBilling(task *Task) map[string]any {
 	if strings.TrimSpace(res) == "" {
 		res, _ = raw["tier"].(string)
 	}
-	if strings.TrimSpace(res) != "" {
-		out["resolution"] = strings.ToLower(strings.TrimSpace(res))
+	if trimmedRes := strings.ToLower(strings.TrimSpace(res)); trimmedRes != "" && trimmedRes != "source" {
+		out["resolution"] = trimmedRes
+	}
+	if minCharge, okMin := anyFloat(raw["minimum_charge_cny"]); okMin && finitePositive(minCharge) {
+		out["minimum_charge_cny"] = roundBillingFloat(minCharge)
 	}
 	AttachSettledAmount(out, task.Quota)
 	return out

@@ -22,6 +22,9 @@ func modelEndpoint(model string) (string, error) {
 	if style, ok := ratio_setting.FalH3StyleForModel(model); ok {
 		return "minimax/h3-max/styles/" + style.Slug, nil
 	}
+	if depthSpec, ok := ratio_setting.VideoDepthForModel(model); ok {
+		return depthSpec.Endpoint, nil
+	}
 	switch model {
 	case Model, "": // older persisted Turbo tasks may lack an upstream model
 		return endpoint, nil
@@ -61,11 +64,14 @@ type referenceCondition struct {
 }
 
 type submitPlan struct {
+	ModelName      string
 	Style          *styleRequest
+	VideoDepth     *videoDepthRequest
 	Request        videoRequest
 	Resolution     string
 	Duration       float64
 	Cost           float64
+	PerSecondCNY   float64
 	Endpoint       string
 	ReferenceMode  bool
 	InvoicePricing *ratio_setting.FalReferencePricing

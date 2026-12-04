@@ -390,6 +390,22 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 
+	if spec, ok := ratio_setting.VideoDepthForModel(info.OriginModelName); ok && spec.SelfHosted {
+		if info.ChannelType != constant.ChannelTypeFal {
+			return types.PriceData{}, fmt.Errorf("video depth capture requires a self-hosted fal channel")
+		}
+		if info.WalletMarket != model.WalletMarketEnterprise && !ratio_setting.IsCNYPricebookGroup(info.UsingGroup) {
+			return types.PriceData{}, fmt.Errorf("video depth capture requires a CNY billing group")
+		}
+		if err := ratio_setting.ValidateSelfHostedFalBaseURL(info.ChannelBaseUrl); err != nil {
+			return types.PriceData{}, err
+		}
+		c.Set("billing_currency", "CNY")
+		c.Set("pricebook_id", "selfhosted_video_depth_cny")
+		c.Set("pricing_version", "1")
+		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
+	}
+
 	if c.GetString("platform") == string(constant.TaskPlatformFalUpscale) {
 		if info.ChannelType != constant.ChannelTypeFal || info.WalletMarket != model.WalletMarketEnterprise {
 			return types.PriceData{}, fmt.Errorf("upscale requires the enterprise fal channel")

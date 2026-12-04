@@ -1183,6 +1183,13 @@ describe('GlobalPricing', () => {
         per_request_cny: 0.02,
       },
       {
+        model_name: 'video-depth-anything-small-beeftv',
+        display_kind: 'media_processing',
+        mode: 'per_request',
+        unit: 'second',
+        per_request_cny: 0.02,
+      },
+      {
         model_name: 'seed-audio-1.5',
         display_kind: 'audio',
         mode: 'per_request',
@@ -1204,7 +1211,10 @@ describe('GlobalPricing', () => {
       'topaz-proteus',
       'topaz-standard-v2',
     ]);
-    expect(split.mediaProcessing.map((e) => e.key)).toEqual(['birefnet-beeftv']);
+    expect(split.mediaProcessing.map((e) => e.key)).toEqual([
+      'birefnet-beeftv',
+      'video-depth-anything-small-beeftv',
+    ]);
 
     const dom = new JSDOM(renderToStaticMarkup(
       <GlobalPricingView loading={false} error={false} rows={rows} />,
@@ -1248,6 +1258,9 @@ describe('GlobalPricing', () => {
     expect(mediaTable.textContent).toContain('BiRefNet 图片抠图');
     expect(mediaTable.textContent).toContain('birefnet-beeftv');
     expect(mediaTable.textContent).toContain('透明底去背景');
+    expect(mediaTable.textContent).toContain('Video Depth Anything Small');
+    expect(mediaTable.textContent).toContain('video-depth-anything-small-beeftv');
+    expect(mediaTable.textContent).toContain('视频深度动作捕捉');
 
     const audioTable = dom.window.document.querySelector('[aria-label="音频模型价格"]');
     expect(audioTable.textContent).toContain('语音与音效合成');
@@ -1299,5 +1312,44 @@ describe('GlobalPricing', () => {
     const imageTable = dom.window.document.querySelector('[aria-label="图像模型价格"]');
     expect(imageTable.textContent).toContain('自定义抠图');
     expect(imageTable.textContent).toContain('透明抠图');
+  });
+
+  test('renders video depth media-processing row with visible pricing_note and source-role sample', () => {
+    const rows = [
+      {
+        model_name: 'video-depth-anything-small-beeftv',
+        display_kind: 'media_processing',
+        mode: 'per_request',
+        unit: 'second',
+        per_request_cny: 0.02,
+        pricing_note: '自部署开源深度动作捕捉（最低 ¥0.01），最长 60 秒。',
+      },
+    ];
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView loading={false} error={false} rows={rows} />,
+      ),
+    );
+    const mediaTable = dom.window.document.querySelector('[aria-label="媒体处理价格"]');
+    expect(mediaTable.textContent).toContain('视频深度动作捕捉');
+    expect(mediaTable.textContent).toContain('video-depth-anything-small-beeftv');
+    expect(mediaTable.textContent).toContain('¥0.02');
+    expect(mediaTable.textContent).toContain('秒');
+    const note = dom.window.document.querySelector('.workspace-pricing-section-note');
+    expect(note?.textContent).toContain('最低 ¥0.01');
+    expect(note?.textContent).toContain('最长 60 秒');
+
+    const depthSpecs = buildModelParameterSpecs('video-depth-anything-small-beeftv', {
+      media_capabilities: {
+        video: {
+          operations: ['depth_capture'],
+          options: [],
+          reference_kinds: ['video'],
+          max_outputs: 1,
+          output_formats: ['mp4'],
+        },
+      },
+    });
+    expect(depthSpecs.examples[0]?.payload.input?.references?.[0]?.role).toBe('source');
   });
 });

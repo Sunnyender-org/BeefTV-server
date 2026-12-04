@@ -272,6 +272,29 @@ describe('task-log-billing video billing helpers', () => {
         action: 'upscale_video',
       }),
     ).toBe('画质修复');
+    expect(
+      taskLogTypeLabel({
+        model_name: 'video-depth-anything-small-beeftv',
+        action: 'depth_capture',
+      }),
+    ).toBe('视频深度动作捕捉');
+    expect(
+      taskLogIsVideo({
+        model_name: 'video-depth-anything-small-beeftv',
+        action: 'depth_capture',
+      }),
+    ).toBe(true);
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'video_seconds',
+        output_seconds: 0.2,
+        total_seconds: 0.2,
+        currency: 'CNY',
+        output_price_cny: 0.02,
+        minimum_charge_cny: 0.01,
+        settled_amount_cny: 0.01,
+      }),
+    ).toBe('按秒计费 · 0.2 s × ¥0.02/s（最低 ¥0.01） = ¥0.01');
     expect(taskLogTypeLabel({ action: 'upscale_video' })).toBe('视频超分');
     expect(taskLogTypeLabel({ action: 'upscale_image' })).toBe('图像超分');
     expect(

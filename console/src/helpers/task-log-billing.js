@@ -179,6 +179,7 @@ const MEDIA_PROCESSING_MODEL_LABELS = {
   'tencent-video-enhance-anime': '画质增强',
   'tencent-video-enhance-seedance2': '画质增强',
   'tencent-video-restore': '画质修复',
+  'video-depth-anything-small-beeftv': '视频深度动作捕捉',
 };
 
 const VIDEO_TYPE_LABELS = {
@@ -195,6 +196,7 @@ const VIDEO_TYPE_LABELS = {
   privacy_protect: '隐私打码',
   video_enhance: '画质增强',
   video_restore: '画质修复',
+  depth_capture: '视频深度动作捕捉',
 };
 
 // Platforms whose results are images, whatever the operation is named. A failed
@@ -234,6 +236,7 @@ export const taskLogTypeLabel = (record) => {
   if (operation === 'privacy_protect') return '隐私打码';
   if (operation === 'video_enhance') return '画质增强';
   if (operation === 'video_restore') return '画质修复';
+  if (operation === 'depth_capture') return '视频深度动作捕捉';
   if (operation === 'audio_synthesize') return '语音合成';
   if (operation === 'audio_generate') return '生成音乐';
   if (
@@ -494,19 +497,33 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
   const explicitSettled = Number(
     isUSD ? billing.settled_amount_usd : billing.settled_amount_cny,
   );
-  const { amountText: settledStr, operator } = resolveSettledAmount({
+  const minimumCharge = Number(billing.minimum_charge_cny);
+  const hasMinimumCharge =
+    !isUSD &&
+    Number.isFinite(minimumCharge) &&
+    minimumCharge > 0 &&
+    displayedLHS < minimumCharge - 1e-6;
+  const resolved = resolveSettledAmount({
     explicitSettled,
-    rawAmount: totalSeconds * rate,
-    displayedLHS,
+    rawAmount: hasMinimumCharge
+      ? Math.max(totalSeconds * rate, minimumCharge)
+      : totalSeconds * rate,
+    displayedLHS: hasMinimumCharge ? minimumCharge : displayedLHS,
     chargedQuota: chargedQuota != null ? Number(chargedQuota) : null,
     quotaPerUnit,
     usageState,
   });
+  const settledStr = resolved.amountText;
+  const operator = resolved.operator;
+  const minimumChargeText = hasMinimumCharge
+    ? `${symbol}${formatBillingNumber(minimumCharge)}`
+    : '';
+  const minimumNote = minimumChargeText ? `（最低 ${minimumChargeText}）` : '';
   const amountText = settledStr ? `${symbol}${settledStr}` : '';
   const formulaText = amountText
     ? hasSplit && outputValue > 0
-      ? `(${formatBillingNumber(outputValue)} + ${formatBillingNumber(effectiveInput)}) s × ${rateText} ${operator} ${amountText}`
-      : `${totalStr} s × ${rateText} ${operator} ${amountText}`
+      ? `(${formatBillingNumber(outputValue)} + ${formatBillingNumber(effectiveInput)}) s × ${rateText}${minimumNote} ${operator} ${amountText}`
+      : `${totalStr} s × ${rateText}${minimumNote} ${operator} ${amountText}`
     : '';
   const inputSecondsText =
     effectiveInput != null
@@ -531,6 +548,7 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
     totalTokens: null,
     totalTokensText: '',
     amountText,
+    ...(minimumChargeText ? { minimumChargeText } : {}),
     formulaOperator: operator,
     formulaText,
     hasSplit,
@@ -559,9 +577,12 @@ export const videoSecondBillingLabel = (billing, t, options = {}) => {
   }
   const parts = [label(t, '按秒计费')];
   if (parsed.resolution) parts.push(parsed.resolution);
-  const amountSuffix = parsed.amountText
-    ? ` ${parsed.formulaOperator} ${parsed.amountText}`
+  const minSuffix = parsed.minimumChargeText
+    ? `（最低 ${parsed.minimumChargeText}）`
     : '';
+  const amountSuffix = parsed.amountText
+    ? `${minSuffix} ${parsed.formulaOperator} ${parsed.amountText}`
+    : minSuffix;
   if (parsed.hasSplit) {
     const breakdown =
       parsed.outputSeconds > 0

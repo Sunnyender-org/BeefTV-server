@@ -458,6 +458,12 @@ func ResolveMediaCatalogCapabilities(groups []string) (map[string]map[string]dto
 			}
 			out[row.Model]["upscale"] = capability
 		}
+		if spec, ok := ratio_setting.VideoDepthForModel(row.Model); ok && row.ChannelType == constant.ChannelTypeFal && upstream == row.Model && (!spec.SelfHosted || SelfHostedFalChannelReady(row.ChannelId)) {
+			if out[row.Model] == nil {
+				out[row.Model] = map[string]dto.MediaTaskCapability{}
+			}
+			out[row.Model]["video"] = ManagedVideoDepthCapability(spec)
+		}
 		if spec, ok := ratio_setting.MPSUpscaleForModel(row.Model); ok && ManagedUpscaleTasksEnabled() && row.ChannelType == constant.ChannelTypeTencent && upstream == row.Model && MPSChannelStorageReady(row.ChannelId) {
 			capability := ManagedMPSUpscaleCapability(spec)
 			if out[row.Model] == nil {
@@ -707,4 +713,15 @@ func ManagedUpscaleCapability(spec ratio_setting.FalUpscaleModel) dto.MediaTaskC
 		}
 	}
 	return dto.MediaTaskCapability{Operations: []string{"upscale"}, Options: options, ReferenceKinds: []string{spec.MediaType}, MaxOutputs: 1, Mode: mode, OutputFormats: formats, Controls: controls}
+}
+
+func ManagedVideoDepthCapability(_ ratio_setting.VideoDepthModel) dto.MediaTaskCapability {
+	return dto.MediaTaskCapability{
+		Operations:     []string{"depth_capture"},
+		Options:        []string{},
+		ReferenceKinds: []string{"video"},
+		MaxOutputs:     1,
+		Mode:           "depth",
+		OutputFormats:  []string{"mp4"},
+	}
 }

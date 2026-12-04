@@ -5647,6 +5647,7 @@
               "watermark_erase",
               "privacy_protect",
               "smart_erase",
+              "depth_capture",
               "synthesize",
               "stem_separation",
               "video_dubbing",

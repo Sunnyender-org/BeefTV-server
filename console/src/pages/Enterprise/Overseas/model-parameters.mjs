@@ -715,7 +715,7 @@ function buildMediaSpecs(modelId, mediaCapabilities) {
     const primaryOp = primarySpec.operations?.[0] || '';
     const usesSourceRole =
       primaryKind === 'upscale' ||
-      ['subtitle_erase', 'watermark_erase', 'privacy_protect', 'stem_separation', 'video_dubbing', 'video_translation'].includes(primaryOp);
+      ['subtitle_erase', 'watermark_erase', 'privacy_protect', 'stem_separation', 'video_dubbing', 'video_translation', 'depth_capture'].includes(primaryOp);
     const role = usesSourceRole ? 'source' : 'reference';
     input.references = [
       { kind: refKind, role, url: `https://example.com/input.${ext}` },

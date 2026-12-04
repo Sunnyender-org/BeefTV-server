@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -21,8 +22,11 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			return fail("requested operation is not supported by this model")
 		}
 	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(req.Model) && req.Operation != "depth_capture" {
+		return fail("requested operation is not supported by this model")
+	}
 	switch req.Operation {
-	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase", "video_translation":
+	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase", "video_translation", "depth_capture":
 	default:
 		return fail("unsupported video operation")
 	}
@@ -31,7 +35,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		switch key {
 		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
-			if req.Operation != "video_translation" {
+			if req.Operation != "video_translation" && !(key == "output_format" && req.Operation == "depth_capture") {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
 		default:
@@ -145,6 +149,33 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 				return fail("video_translation subtitle_url must be a public HTTPS URL")
 			}
 		}
+		body, err := common.Marshal(out)
+		return req, body, "/v1/videos", err
+	}
+	if req.Operation == "depth_capture" {
+		if !ratio_setting.IsSelfHostedVideoDepthModel(req.Model) {
+			return fail("requested operation is not supported by this model")
+		}
+		if rawFormat, hasFormat := out["output_format"]; hasFormat {
+			var format string
+			if common.Unmarshal(rawFormat, &format) != nil || !strings.EqualFold(strings.TrimSpace(format), "mp4") {
+				return fail("depth_capture only supports mp4 output_format")
+			}
+			delete(out, "output_format")
+		}
+		if len(out) > 0 {
+			return fail("depth_capture does not accept extra video options")
+		}
+		if req.Input.Prompt != "" || len(req.Input.References) != 1 {
+			return fail("depth_capture requires one source video reference and no prompt")
+		}
+		ref := req.Input.References[0]
+		if ref.Kind != "video" || (ref.Role != "" && ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectImageHTTPS(ref.URL) {
+			return fail("depth_capture requires a public HTTPS video source")
+		}
+		out["model"], _ = common.Marshal(req.Model)
+		out["operation"], _ = common.Marshal(req.Operation)
+		out["video_url"], _ = common.Marshal(ref.URL)
 		body, err := common.Marshal(out)
 		return req, body, "/v1/videos", err
 	}

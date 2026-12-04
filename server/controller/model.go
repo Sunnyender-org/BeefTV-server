@@ -41,6 +41,9 @@ func modelHasConfiguredPriceForGroup(modelName, group string, acceptUnset bool) 
 	if _, ok := ratio_setting.ResolveVideoModel(modelName, group); ok {
 		return true
 	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(modelName) && ratio_setting.IsCNYPricebookGroup(group) {
+		return true
+	}
 	if acceptUnset {
 		return true
 	}

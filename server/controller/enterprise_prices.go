@@ -99,7 +99,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 		if len(enterprisePrices) > 0 {
 			price, ok := ratio_setting.EnterpriseCNYModelPriceFor(p.ModelName)
 			if !ok {
-				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); !isSelf || !spec.SelfHosted {
+				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); (!isSelf || !spec.SelfHosted) && !ratio_setting.IsSelfHostedVideoDepthModel(p.ModelName) {
 					continue
 				}
 			}
@@ -145,6 +145,11 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 						row.InvoiceBilling.ReservationCNY = price.FixedCNY
 					}
 				}
+			} else if spec, ok := ratio_setting.VideoDepthForModel(p.ModelName); ok && spec.SelfHosted {
+				row.Mode = "per_request"
+				row.Unit = "second"
+				row.PerRequest = ptr(ratio_setting.VideoDepthRateCNY(spec.ID))
+				row.Note = "自部署开源深度动作捕捉（Video-Depth-Anything-Small，Apache-2.0），保持源视频宽高比输出 30fps 灰度深度视频，不区分分辨率按输入视频时长固定人民币秒价结算（最低 ¥0.01），最长 60 秒。"
 			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
 				row.Mode = "per_request"
 				row.Unit = "minute"
@@ -347,6 +352,18 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 		return row, true
 	}
 
+	if spec, ok := ratio_setting.VideoDepthForModel(p.ModelName); ok && spec.SelfHosted {
+		row.Mode = "per_request"
+		row.Unit = "second"
+		row.PerRequest = ptr(ratio_setting.VideoDepthRateCNY(spec.ID))
+		if includeEnterpriseNotes {
+			row.Note = "自部署开源深度动作捕捉（Video-Depth-Anything-Small，Apache-2.0），保持源视频宽高比输出 30fps 灰度深度视频，不区分分辨率按输入视频时长固定人民币秒价结算（最低 ¥0.01），最长 60 秒。"
+		}
+		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+		attachOfficialComparison(&row, officialPrices)
+		return row, true
+	}
+
 	if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
 		if spec.SelfHosted {
 			row.Mode = "per_request"
@@ -500,6 +517,9 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if lower == strings.ToLower(service.SelfHostedBiRefNetModel) {
 		return "media_processing"
 	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(lower) {
+		return "media_processing"
+	}
 	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
 		return "video"
 	}
@@ -553,6 +573,8 @@ func officialPerRequestRatioLabel(row *enterpriseModelPrice) string {
 	}
 	lower := strings.ToLower(strings.TrimSpace(row.ModelName))
 	switch strings.ToLower(strings.TrimSpace(row.Unit)) {
+	case "second":
+		return "每秒"
 	case "minute":
 		return "每分钟"
 	case "song":

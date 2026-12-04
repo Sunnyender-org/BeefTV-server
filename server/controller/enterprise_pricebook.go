@@ -33,6 +33,9 @@ func enterpriseUnpricedModels(prices map[string]ratio_setting.EnterpriseCNYModel
 	}
 	out := make([]gin.H, 0)
 	for _, name := range names {
+		if ratio_setting.IsSelfHostedVideoDepthModel(name) {
+			continue
+		}
 		if _, priced := prices[constant.ImageDefaultPriceKey(name)]; priced {
 			continue
 		}
@@ -97,6 +100,10 @@ func SaveEnterprisePricebook(c *gin.Context) {
 		return
 	}
 	for name, price := range req.Prices {
+		if ratio_setting.IsSelfHostedVideoDepthModel(name) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "自部署视频深度捕捉模型按秒固定计价，无需在价格表中单独配置: " + name})
+			return
+		}
 		if price.VideoPricing != nil {
 			if !ratio_setting.ValidateSelfHostedUpscaleVideoPricing(name, price) {
 				if _, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); !ok {

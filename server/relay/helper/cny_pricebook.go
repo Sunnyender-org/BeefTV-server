@@ -40,6 +40,9 @@ func enterpriseOffersVideoTaskModel(modelName string) bool {
 	if _, ok := ratio_setting.FalUpscaleForModel(modelName); ok {
 		return true
 	}
+	if ratio_setting.IsSelfHostedVideoDepthModel(modelName) {
+		return true
+	}
 	if _, ok := ratio_setting.MPSUpscaleForModel(modelName); ok {
 		return true
 	}

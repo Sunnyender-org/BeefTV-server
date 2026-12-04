@@ -15,6 +15,7 @@ import (
 type pricingQuoteTable struct {
 	Mode                string
 	Kind                string
+	Unit                string
 	PerRequest          *float64
 	PerSecond           map[string]float64
 	VideoInputPerSecond map[string]float64
@@ -138,6 +139,7 @@ func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable
 	return &pricingQuoteTable{
 		Mode:                mode,
 		Kind:                strings.TrimSpace(row.DisplayKind),
+		Unit:                strings.ToLower(strings.TrimSpace(row.Unit)),
 		PerRequest:          row.PerRequest,
 		PerSecond:           perSecond,
 		VideoInputPerSecond: videoInputPerSecond,
@@ -324,6 +326,26 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 }
 
 func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	if table.Unit == "second" && table.PerRequest != nil && *table.PerRequest > 0 {
+		rate := *table.PerRequest
+		isDepth := ratio_setting.IsSelfHostedVideoDepthModel(target.Model)
+		if !(target.Seconds > 0) {
+			if isDepth {
+				return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒，单次最低 %s，最长 %d 秒）", pricingYuan(rate), pricingYuan(ratio_setting.VideoDepthMinChargeCNY), int(ratio_setting.VideoDepthMaxSeconds)))
+			}
+			return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒）", pricingYuan(rate)))
+		}
+		if isDepth && target.Seconds > ratio_setting.VideoDepthMaxSeconds+ratio_setting.VideoDepthMaxDurationTolerance {
+			return pricingUnknown(fmt.Sprintf("视频最长支持 %d 秒", int(ratio_setting.VideoDepthMaxSeconds)))
+		}
+		unitAmount := pricingRound(rate * target.Seconds)
+		basis := fmt.Sprintf("%s/秒 × %s 秒", pricingYuan(rate), pricingNumber(target.Seconds))
+		if isDepth && unitAmount < ratio_setting.VideoDepthMinChargeCNY {
+			unitAmount = ratio_setting.VideoDepthMinChargeCNY
+			basis += fmt.Sprintf("（最低 %s）", pricingYuan(ratio_setting.VideoDepthMinChargeCNY))
+		}
+		return pricingKnown(unitAmount*float64(count), false, pricingWithCount(basis, count))
+	}
 	resolution := normalizeVideoResolution(target.Resolution)
 	if resolution == "" {
 		return pricingUnknown("分辨率未定，暂无价格")
