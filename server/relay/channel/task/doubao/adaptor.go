@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -128,6 +127,7 @@ type TaskAdaptor struct {
 	proxyURL           string
 	accessKeyID        string
 	secretAccessKey    string
+	arkAssetMode       string
 	referenceTransport map[string]string
 }
 
@@ -139,6 +139,7 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	if info.ChannelMeta != nil {
 		a.channelID = info.ChannelId
 		a.proxyURL = info.ChannelSetting.Proxy
+		a.arkAssetMode = strings.TrimSpace(strings.ToLower(info.ChannelSetting.SeedanceArkAssetMode))
 		a.accessKeyID = strings.TrimSpace(info.ChannelOtherSettings.VolcengineAccessKeyID)
 		a.secretAccessKey = strings.TrimSpace(info.ChannelOtherSettings.VolcengineSecretAccessKey)
 	}
@@ -303,27 +304,15 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 }
 
 // DoRequest delegates to common helper after registering reference media in the
-// provider's Ark Asset Library when IAM credentials are configured on the channel,
-// or bridges COS reference URLs to R2 edge on direct overseas download timeouts.
+// provider's Ark Asset Library when IAM credentials are configured on the channel
+// (either up-front or lazily on PrivacyInformation fallback), or bridges COS
+// reference URLs to R2 edge on direct overseas download timeouts.
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	if cfg, ok := a.resolveArkAssetConfig(info); ok {
-		body, fallbackBody, err := a.prepareArkAssets(c, info, cfg, requestBody)
-		if err != nil {
-			publicTaskID := ""
-			if info != nil && info.TaskRelayInfo != nil {
-				publicTaskID = info.PublicTaskID
-			}
-			if len(fallbackBody) > 0 && isArkDirectURLFallbackError(err) && (c == nil || c.Request == nil || c.Request.Context().Err() == nil) {
-				common.SysLog(fmt.Sprintf("doubao asset preparation throttled owner=%s, falling back to direct reference URLs: %v", publicTaskID, err))
-				return a.doDirectOverseasTaskRequest(c, info, bytes.NewReader(fallbackBody))
-			}
-			if c != nil {
-				c.Set(service.VideoProviderDiagnosticKey, err.Error())
-			}
-			common.SysError(fmt.Sprintf("doubao asset preparation failed owner=%s: %v", publicTaskID, err))
-			return nil, &service.VideoSubmitPreSendError{Err: errors.New(relaycommon.FormatReferenceAssetPrepError(c, info, err))}
+		if a.resolveArkAssetMode(info) == dto.SeedanceArkAssetModePrivacyFallback && requestBody != nil {
+			return a.doPrivacyFallbackTaskRequest(c, info, cfg, requestBody)
 		}
-		return channel.DoTaskApiRequest(a, c, info, body)
+		return a.doAlwaysArkAssetTaskRequest(c, info, cfg, requestBody)
 	}
 	return a.doDirectOverseasTaskRequest(c, info, requestBody)
 }

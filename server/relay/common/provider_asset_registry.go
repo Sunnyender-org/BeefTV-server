@@ -284,6 +284,35 @@ func (r *ProviderAssetRegistry) Delete(scopeKey, identityKey string) {
 	}
 }
 
+// DeleteIfAssetID removes identityKey from scopeKey only when its cached
+// AssetID still matches assetID, so a stale caller never evicts a fresh asset
+// re-registered by a concurrent request.
+func (r *ProviderAssetRegistry) DeleteIfAssetID(scopeKey, identityKey, assetID string) bool {
+	if scopeKey == "" || identityKey == "" || assetID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	scope, ok := r.scopes[scopeKey]
+	if !ok {
+		return false
+	}
+	elem, ok := scope.byIdentity[identityKey]
+	if !ok {
+		return false
+	}
+	entry := elem.Value.(*ProviderAssetEntry)
+	if entry.AssetID != assetID {
+		return false
+	}
+	scope.lru.Remove(elem)
+	delete(scope.byIdentity, identityKey)
+	if scope.lru.Len() == 0 && len(scope.pendingCleanup) == 0 && len(scope.groupPins) == 0 {
+		delete(r.scopes, scopeKey)
+	}
+	return true
+}
+
 func (r *ProviderAssetRegistry) ContainsAssetID(scopeKey, assetID string) bool {
 	if scopeKey == "" || assetID == "" {
 		return false

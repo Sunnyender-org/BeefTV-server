@@ -1,5 +1,7 @@
 package dto
 
+import "strings"
+
 type CodexFingerprintSettings struct {
 	Originator      string `json:"originator,omitempty"`       // default: "Codex Desktop"
 	AppVersion      string `json:"app_version,omitempty"`      // default: "26.318.11754"
@@ -75,6 +77,14 @@ type ChannelSettings struct {
 	// SeedanceReferenceTransport selects preserve, https, or video_https per
 	// upstream model; "default" supplies the channel-wide policy.
 	SeedanceReferenceTransport map[string]string `json:"seedance_reference_transport,omitempty"`
+	// SeedanceArkAssetMode controls when a Doubao/BytePlus video channel uses
+	// the Ark Asset Library (when IAM AK/SK credentials are configured):
+	//   - "" or "always": register reference media before submit (default, legacy behavior).
+	//   - "privacy_fallback": send direct HTTPS URLs first (substituting any
+	//     already-cached asset:// entries from the in-memory LRU with zero RPCs),
+	//     and only call CreateAsset + resubmit once with asset:// if BytePlus
+	//     synchronously rejects with Input*SensitiveContentDetected.PrivacyInformation.
+	SeedanceArkAssetMode string `json:"seedance_ark_asset_mode,omitempty"`
 	// ResponsesCompactionSummary opts this OpenAI-compatible channel into portable
 	// summary compaction. Leave false for providers with native Codex compaction.
 	ResponsesCompactionSummary bool   `json:"responses_compaction_summary,omitempty"`
@@ -193,7 +203,16 @@ const (
 	OpenAICompatExecutionEngineCPASidecar = "cpa_sidecar"
 	CursorNativeRuntimeProfileSDK         = "sdk"
 	CursorNativeRuntimeProfileSand        = "sand"
+	SeedanceArkAssetModeAlways            = "always"
+	SeedanceArkAssetModePrivacyFallback   = "privacy_fallback"
 )
+
+func (s ChannelSettings) ResolveSeedanceArkAssetMode() string {
+	if strings.EqualFold(strings.TrimSpace(s.SeedanceArkAssetMode), SeedanceArkAssetModePrivacyFallback) {
+		return SeedanceArkAssetModePrivacyFallback
+	}
+	return SeedanceArkAssetModeAlways
+}
 
 func (s ChannelSettings) ResolveCursorNativeRuntimeProfile() string {
 	if s.CursorNativeRuntimeProfile == CursorNativeRuntimeProfileSand {

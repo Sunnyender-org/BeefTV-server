@@ -132,6 +132,14 @@ func (r *arkAssetRegistry) evictOldest(scopeKey string) string {
 	return ""
 }
 
+func (r *arkAssetRegistry) deleteAsset(scopeKey, identityKey, assetID string) bool {
+	if assetID != "" {
+		return r.assets.DeleteIfAssetID(scopeKey, identityKey, assetID)
+	}
+	r.assets.Delete(scopeKey, identityKey)
+	return true
+}
+
 func (r *arkAssetRegistry) getGroupID(scopeKey string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -227,7 +235,28 @@ func supportsArkAssetLibrary(models ...string) bool {
 	return false
 }
 
+func arkAssetIdentityKey(assetType, sourceURL string) string {
+	return assetType + "\x00" + normalizeArkAssetSourceURL(sourceURL)
+}
+
+func validateNoClientArkAssetRefs(refs []doubaoContentRef) error {
+	for i := range refs {
+		if strings.HasPrefix(strings.ToLower(refs[i].sourceURL), "asset://") {
+			return &relaycommon.ReferenceAssetPrepError{
+				Kind:    refs[i].kind,
+				Ordinal: refs[i].ordinal,
+				Err:     errors.New("client asset:// reference is not allowed on shared asset channel"),
+			}
+		}
+	}
+	return nil
+}
+
 func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader) (io.Reader, []byte, error) {
+	return a.prepareArkAssetsWithOptions(c, info, cfg, reader, false)
+}
+
+func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader, forceRequireAssetLibrary bool) (io.Reader, []byte, error) {
 	if reader == nil {
 		return nil, nil, nil
 	}
@@ -256,14 +285,8 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 	if len(refs) == 0 {
 		return bytes.NewReader(rawBytes), nil, nil
 	}
-	for i := range refs {
-		if strings.HasPrefix(strings.ToLower(refs[i].sourceURL), "asset://") {
-			return nil, nil, &relaycommon.ReferenceAssetPrepError{
-				Kind:    refs[i].kind,
-				Ordinal: refs[i].ordinal,
-				Err:     errors.New("client asset:// reference is not allowed on shared asset channel"),
-			}
-		}
+	if err := validateNoClientArkAssetRefs(refs); err != nil {
+		return nil, nil, err
 	}
 
 	reqCtx := context.Background()
@@ -312,7 +335,7 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 		}
 	}
 
-	allowDirectFallback := !requiresArkAssetLibrary(c, bodyModel, originModel, upstreamModel)
+	allowDirectFallback := !forceRequireAssetLibrary && !requiresArkAssetLibrary(c, bodyModel, originModel, upstreamModel)
 	var directFallback []byte
 	if allowDirectFallback {
 		if hostedChanged {
@@ -430,7 +453,7 @@ func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayIn
 
 func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, assetType, sourceURL string, imageBounds relaycommon.ReferenceImageBounds, allowDirectFallback bool) (string, error) {
 	scopeKey := cfg.accountScopeKey()
-	identityKey := assetType + "\x00" + normalizeArkAssetSourceURL(sourceURL)
+	identityKey := arkAssetIdentityKey(assetType, sourceURL)
 	if cachedID, ok := globalArkAssetRegistry.getAsset(scopeKey, identityKey, arkAssetNow()); ok {
 		return cachedID, nil
 	}

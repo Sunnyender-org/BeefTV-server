@@ -37,3 +37,20 @@ func TestCursorNativeRuntimeProfileDefaultsToSDKAndAllowsSand(t *testing.T) {
 	require.Equal(t, dto.CursorNativeRuntimeProfileSand, (dto.ChannelSettings{CursorNativeRuntimeProfile: dto.CursorNativeRuntimeProfileSand}).ResolveCursorNativeRuntimeProfile())
 	require.Equal(t, dto.CursorNativeRuntimeProfileSDK, (dto.ChannelSettings{CursorNativeRuntimeProfile: "unknown"}).ResolveCursorNativeRuntimeProfile())
 }
+
+func TestSeedanceArkAssetModeDefaultsToAlwaysAndAllowsPrivacyFallback(t *testing.T) {
+	require.Equal(t, dto.SeedanceArkAssetModeAlways, (dto.ChannelSettings{}).ResolveSeedanceArkAssetMode())
+	require.Equal(t, dto.SeedanceArkAssetModeAlways, (dto.ChannelSettings{SeedanceArkAssetMode: dto.SeedanceArkAssetModeAlways}).ResolveSeedanceArkAssetMode())
+	require.Equal(t, dto.SeedanceArkAssetModePrivacyFallback, (dto.ChannelSettings{SeedanceArkAssetMode: dto.SeedanceArkAssetModePrivacyFallback}).ResolveSeedanceArkAssetMode())
+	require.Equal(t, dto.SeedanceArkAssetModePrivacyFallback, (dto.ChannelSettings{SeedanceArkAssetMode: " PRIVACY_FALLBACK "}).ResolveSeedanceArkAssetMode())
+	require.Equal(t, dto.SeedanceArkAssetModeAlways, (dto.ChannelSettings{SeedanceArkAssetMode: "unknown"}).ResolveSeedanceArkAssetMode())
+
+	payload, err := common.Marshal(dto.ChannelSettings{SeedanceArkAssetMode: dto.SeedanceArkAssetModePrivacyFallback})
+	require.NoError(t, err)
+	require.Contains(t, string(payload), `"seedance_ark_asset_mode":"privacy_fallback"`)
+
+	var decoded dto.ChannelSettings
+	require.NoError(t, common.Unmarshal(payload, &decoded))
+	require.Equal(t, dto.SeedanceArkAssetModePrivacyFallback, decoded.SeedanceArkAssetMode)
+	require.Equal(t, dto.SeedanceArkAssetModePrivacyFallback, decoded.ResolveSeedanceArkAssetMode())
+}
