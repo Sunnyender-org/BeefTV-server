@@ -305,6 +305,11 @@ func FinishFailedVideoSubmit(c *gin.Context, reason string) {
 	if diagnostic == "" {
 		diagnostic = reason
 	}
+	if task.PrivateData.FailureErrorCode == "" {
+		if code := extractTaskJSONErrorCode(diagnostic); code != "" {
+			task.PrivateData.FailureErrorCode = code
+		}
+	}
 	if len(diagnostic) > 8192 {
 		diagnostic = diagnostic[:8192]
 	}
@@ -340,6 +345,17 @@ func finishRejectedVideoTask(ctx context.Context, task *model.Task, reason strin
 	// localized, so it must never be the only thing stored for a translation we
 	// made up on the caller's behalf.
 	task.FailReason = reason
+	if task.PrivateData.FailureErrorCode == "" {
+		if code := extractTaskJSONErrorCode(task.PrivateData.VideoSubmissionDiagnostic); code != "" {
+			task.PrivateData.FailureErrorCode = code
+		} else if code := extractTaskJSONErrorCode(reason); code != "" {
+			task.PrivateData.FailureErrorCode = code
+		} else if relaycommon.IsUpstreamMediaPolicyError(reason, "") {
+			if code := sanitizePublicTaskErrorCode(reason); code != "" {
+				task.PrivateData.FailureErrorCode = code
+			}
+		}
+	}
 	result, err := model.CompleteTaskBillingContext(ctx, task, from, 0, true)
 	if err != nil {
 		return err

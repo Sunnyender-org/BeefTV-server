@@ -107,3 +107,61 @@ func TestSeedanceUnrecognizedProviderRejectionStaysVerbatim(t *testing.T) {
 	require.Equal(t, "fail_to_fetch_task", taskErr.Code)
 	require.Equal(t, body, taskErr.Message)
 }
+
+func TestSeedanceBytePlusRealPersonRejectionLocalizesWithoutLeakingJSONOrRequestID(t *testing.T) {
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID = "seedance-2.5"
+	spec.Label = "Seedance 2.5"
+	spec.Resolutions = []string{"720p"}
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {70, 42}}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	service.InitHttpClient()
+	const rawBody = `{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(rawBody))
+	}))
+	defer upstream.Close()
+
+	for _, tc := range []struct {
+		name, market, wantMsg string
+	}{
+		{
+			name:    "zh_enterprise",
+			market:  model.WalletMarketEnterprise,
+			wantMsg: "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。",
+		},
+		{
+			name:    "en_global",
+			market:  model.WalletMarketGlobal,
+			wantMsg: "Reference media may contain a real person's likeness and was rejected by this model. Please replace the asset and try again",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(
+				`{"model":"seedance-2.5","prompt":"portrait scene","duration":5,"resolution":"720p"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			applyVideoSiteLanguage(c, tc.market)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "seedance")
+			ch := &model.Channel{Id: 452, Type: constant.ChannelTypeDoubaoVideo, Key: "synthetic-key", BaseURL: &upstream.URL, Models: spec.ID, Group: "seedance", Status: 1}
+			require.Nil(t, middleware.SetupContextForSelectedChannel(c, ch, spec.ID))
+			info := &relaycommon.RelayInfo{UsingGroup: "seedance", OriginModelName: spec.ID, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, Billing: &seedanceRejectBilling{}}
+
+			_, taskErr := RelayTaskSubmit(c, info)
+			require.NotNil(t, taskErr)
+			require.Equal(t, "InputSensitiveContentDetected.PrivacyInformation", taskErr.Code)
+			require.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+			require.Equal(t, tc.wantMsg, taskErr.Message)
+			require.NotContains(t, taskErr.Message, "021796367830")
+			require.NotContains(t, taskErr.Message, "{")
+			require.Equal(t, rawBody, c.GetString(service.VideoProviderDiagnosticKey))
+		})
+	}
+}

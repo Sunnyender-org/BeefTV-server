@@ -62,7 +62,9 @@ func VideoFallbackHistory(task *Task) []VideoFaceFallback {
 }
 
 func IsSeedanceInputFaceRestriction(code string) bool {
-	return code == "InputImageSensitiveContentDetected.PrivacyInformation" || code == "InputVideoSensitiveContentDetected.PrivacyInformation"
+	return code == "InputImageSensitiveContentDetected.PrivacyInformation" ||
+		code == "InputVideoSensitiveContentDetected.PrivacyInformation" ||
+		code == "InputSensitiveContentDetected.PrivacyInformation"
 }
 
 // Balance rejections may walk all compatible channels once. The existing face

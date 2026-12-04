@@ -1160,6 +1160,10 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		lowerCode == "video_canceled"
 }
 
+func isPlaceholderTaskErrorCode(code string) bool {
+	return code == "" || code == "0" || code == "failed" || code == "video_generation_failed"
+}
+
 // NormalizeTaskPublicError unwraps JSON error envelopes, translates common
 // upstream failure reasons, strips request IDs, and removes embedded URLs across
 // all task channels.
@@ -1218,9 +1222,17 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		strings.Contains(lowerMsg, "video generation request was canceled") {
 		return "视频生成任务已取消，本次未扣费", "video_canceled"
 	}
-	if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(code, msg, true); ok {
-		if code == "" || code == "0" || code == "failed" || code == "video_generation_failed" {
-			code = policyCode
+	policyInputCode := code
+	if isPlaceholderTaskErrorCode(policyInputCode) && !isPlaceholderTaskErrorCode(envelopeCode) {
+		policyInputCode = envelopeCode
+	}
+	if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(policyInputCode, msg, true); ok {
+		if isPlaceholderTaskErrorCode(code) {
+			if !isPlaceholderTaskErrorCode(policyInputCode) {
+				code = policyInputCode
+			} else {
+				code = policyCode
+			}
 		}
 		return policyMsg, code
 	}

@@ -1,10 +1,17 @@
 package doubao
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,4 +111,46 @@ func TestSeedanceUnknownQueryResponsesNeverInventProgressOrFailure(t *testing.T)
 			require.Nil(t, result)
 		}
 	}
+}
+
+func TestBytePlusGenericRealPersonPollAndConvertNeverLeaksRawJSON(t *testing.T) {
+	a := &TaskAdaptor{baseURL: "https://ark.ap-southeast.bytepluses.com"}
+	const (
+		rawErr   = `{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`
+		pollBody = `{"id":"cgt-byteplus-1","model":"dreamina-seedance-2-5-260628","status":"failed","error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a"}}`
+		wantZH   = "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。"
+	)
+
+	result, err := a.ParseTaskResult([]byte(pollBody))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusFailure, result.Status)
+	require.Equal(t, "InputSensitiveContentDetected.PrivacyInformation", result.ErrorCode)
+	require.Equal(t, wantZH, result.Reason)
+	require.NotContains(t, result.Reason, "021796367830")
+
+	converted, err := a.ConvertToOpenAIVideo(&model.Task{
+		TaskID:     "task_bp_face",
+		Status:     model.TaskStatusFailure,
+		FailReason: rawErr,
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(converted), wantZH)
+	require.Contains(t, string(converted), `"code":"InputSensitiveContentDetected.PrivacyInformation"`)
+	require.NotContains(t, string(converted), "021796367830")
+	require.NotContains(t, string(converted), "content[2]")
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	i18n.PinLang(c, i18n.LangZhCN)
+	_, _, taskErr := a.DoResponse(c, &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(rawErr)),
+	}, &relaycommon.RelayInfo{OriginModelName: "seedance-2.5", TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_bp_face"}})
+	require.NotNil(t, taskErr)
+	require.Equal(t, "InputSensitiveContentDetected.PrivacyInformation", taskErr.Code)
+	require.Equal(t, wantZH, taskErr.Message)
+	require.NotContains(t, taskErr.Message, "021796367830")
+	require.NotContains(t, taskErr.Message, "{")
+	require.Equal(t, rawErr, c.GetString(service.VideoProviderDiagnosticKey))
+	require.True(t, c.GetBool("video_submission_rejected"))
 }

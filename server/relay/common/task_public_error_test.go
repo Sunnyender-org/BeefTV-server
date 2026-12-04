@@ -248,6 +248,98 @@ func TestTranslateUpstreamMediaPolicyErrorMatrixNeverCollapsesConcreteMedia(t *t
 
 	_, _, ok = TranslateUpstreamMediaPolicyError("The prompt or reference image may contain sensitive information", true)
 	require.False(t, ok)
+	_, _, ok = TranslateUpstreamMediaPolicyError("The prompt or input may contain a real person", true)
+	require.False(t, ok)
+	_, _, ok = TranslateUpstreamMediaPolicyError("The input or output may contain sensitive information", true)
+	require.False(t, ok)
+	_, _, ok = TranslateUpstreamMediaPolicyError("The input may contain invalid JSON", true)
+	require.False(t, ok)
+}
+
+func TestTranslateUpstreamMediaPolicyErrorBytePlusGenericInputRealPerson(t *testing.T) {
+	const (
+		rawJSON   = `{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`
+		rawMsg    = "The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a"
+		wantZH    = "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。"
+		wantEN    = "Reference media may contain a real person's likeness and was rejected by this model. Please replace the asset and try again"
+		wantCode  = "InputSensitiveContentDetected.PrivacyInformation"
+		leakReqID = "021796367830"
+	)
+
+	// Code + prose, prose-only, code-only, and raw JSON directly all resolve cleanly in ZH & EN.
+	for _, tc := range []struct {
+		name, code, raw string
+	}{
+		{"code_and_prose", wantCode, rawMsg},
+		{"prose_only", "", rawMsg},
+		{"code_only", wantCode, "upstream rejected"},
+		{"raw_json_only", "", rawJSON},
+		{"raw_json_with_placeholder_code", "fail_to_fetch_task", rawJSON},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotZH, gotCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(tc.code, tc.raw, true)
+			require.True(t, ok)
+			require.Equal(t, wantZH, gotZH)
+			require.Equal(t, wantCode, gotCode)
+			require.NotContains(t, gotZH, leakReqID)
+			require.NotContains(t, gotZH, "{")
+
+			gotEN, gotEnCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(tc.code, tc.raw, false)
+			require.True(t, ok)
+			require.Equal(t, wantEN, gotEN)
+			require.Equal(t, wantCode, gotEnCode)
+			require.NotContains(t, gotEN, leakReqID)
+			require.NotContains(t, gotEN, "{")
+		})
+	}
+
+	// Poll translation handles real-person prose while preserving non-prose rejection behavior.
+	pollZH, pollCode, ok := TranslateUpstreamMediaPolicyErrorFromPoll(wantCode, rawMsg, true)
+	require.True(t, ok)
+	require.Equal(t, wantZH, pollZH)
+	require.Equal(t, wantCode, pollCode)
+	require.NotContains(t, pollZH, leakReqID)
+
+	_, _, ok = TranslateUpstreamMediaPolicyErrorFromPoll(wantCode, "rejected", true)
+	require.False(t, ok)
+
+	// NormalizeTaskPublicError handles raw JSON with empty or placeholder fallback code idempotently.
+	for _, fallback := range []string{"", "video_generation_failed", "failed"} {
+		got, gotCode := NormalizeTaskPublicError(rawJSON, fallback)
+		require.Equal(t, wantZH, got)
+		require.Equal(t, wantCode, gotCode)
+		require.NotContains(t, got, leakReqID)
+		require.NotContains(t, got, "{")
+
+		again, againCode := NormalizeTaskPublicError(got, "")
+		require.Equal(t, wantZH, again)
+		require.Equal(t, wantCode, againCode)
+	}
+
+	// Concrete medium prose with "a real person" keeps concrete attribution (does not collapse to 参考素材).
+	imgZH, imgCode, ok := TranslateUpstreamMediaPolicyError("The request failed because the input image may contain a real person. Request id: 021796367830", true)
+	require.True(t, ok)
+	require.Equal(t, "InputImageSensitiveContentDetected.PrivacyInformation", imgCode)
+	require.Equal(t, "参考图片疑似包含真人形象，该模型拒绝生成。请检查并更换参考图片后重新生成。", imgZH)
+
+	// Generic-subject Ark codes across directions and causes resolve cleanly as media: "media".
+	for _, tc := range []struct {
+		code, wantZH, wantCode string
+	}{
+		{"InputSensitiveContentDetected", "参考素材未通过内容安全审核。请检查并更换参考素材后重新生成。", "InputMediaSensitiveContent"},
+		{"InputSensitiveContentDetected.PolicyViolation", "参考素材未通过上游版权审核。请检查并更换参考素材后重新生成。", "InputMediaCopyrightRestricted"},
+		{"InputSensitiveContentDetected.PrivacyInformation", wantZH, "InputSensitiveContentDetected.PrivacyInformation"},
+		{"InputSensitiveContentDetected.DeepFake", "参考素材未通过伪造内容审核。请检查并更换参考素材后重新生成。", "InputSensitiveContentDetected.DeepFake"},
+		{"OutputSensitiveContentDetected", "生成结果未通过内容安全审核。请调整提示词或参考素材后重新生成。", "OutputMediaSensitiveContent"},
+		{"OutputSensitiveContentDetected.PolicyViolation", "生成结果未通过上游版权审核。请调整提示词或参考素材后重新生成。", "OutputMediaCopyrightRestricted"},
+		{"OutputSensitiveContentDetected.PrivacyInformation", "生成结果未通过隐私审核。请调整提示词或参考素材后重新生成。", "OutputSensitiveContentDetected.PrivacyInformation"},
+		{"OutputSensitiveContentDetected.DeepFake", "生成结果未通过伪造内容审核。请调整提示词或参考素材后重新生成。", "OutputSensitiveContentDetected.DeepFake"},
+	} {
+		msg, canonical, ok := TranslateUpstreamMediaPolicyErrorWithCode(tc.code, "", true)
+		require.True(t, ok, tc.code)
+		require.Equal(t, tc.wantZH, msg, tc.code)
+		require.Equal(t, tc.wantCode, canonical, tc.code)
+	}
 }
 
 func TestNormalizeTaskPublicErrorAlignsVODAuditBlocksAndProviderFallbacks(t *testing.T) {

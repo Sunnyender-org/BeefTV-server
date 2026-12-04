@@ -47,6 +47,15 @@ func TestLegacyVideoResultNeverExposesServerCredential(t *testing.T) {
 	task.FailReason = `{"detail":"InternalServiceError"}`
 	require.Equal(t, "上游生成服务内部异常，本次未扣费，请稍后重试", task.PublicFailReason())
 
+	byteplusRealPerson := &Task{
+		Platform:   constant.TaskPlatform("54"),
+		Status:     TaskStatusFailure,
+		FailReason: `{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`,
+	}
+	require.Equal(t, "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。", byteplusRealPerson.PublicFailReason())
+	require.NotContains(t, byteplusRealPerson.PublicFailReason(), "021796367830")
+	require.NotContains(t, byteplusRealPerson.PublicFailReason(), "{")
+
 	historicalVodAudit := &Task{
 		Platform:    constant.TaskPlatform("23"),
 		Status:      TaskStatusFailure,

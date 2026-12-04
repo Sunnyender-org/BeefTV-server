@@ -590,7 +590,11 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 		}
 		if (resp.StatusCode == 400 || resp.StatusCode == 403 || resp.StatusCode == 422) && info.ChannelType == constant.ChannelTypeDoubaoVideo {
 			if code := service.SeedanceFaceRestrictionCode(responseBody); code != "" {
-				return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), code, resp.StatusCode)
+				message := string(responseBody)
+				if translatedMsg, translated := service.VideoProviderErrorMessage(c, responseBody, videoProviderErrorContext(info)); translated {
+					message = translatedMsg
+				}
+				return nil, service.TaskErrorWrapper(fmt.Errorf("%s", message), code, resp.StatusCode)
 			}
 		}
 		if isVideoReferenceAttributionPlatform(platform) &&

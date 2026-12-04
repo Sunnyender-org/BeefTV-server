@@ -82,14 +82,33 @@ func TestSeedanceCostSelectionUsesInputTierAndVerifiedFaces(t *testing.T) {
 }
 
 func TestSeedanceFaceRestrictionRequiresExactStructuredCode(t *testing.T) {
-	for _, code := range []string{"InputImageSensitiveContentDetected.PrivacyInformation", "InputVideoSensitiveContentDetected.PrivacyInformation"} {
+	for _, code := range []string{
+		"InputImageSensitiveContentDetected.PrivacyInformation",
+		"InputVideoSensitiveContentDetected.PrivacyInformation",
+		"InputSensitiveContentDetected.PrivacyInformation",
+	} {
 		require.True(t, IsSeedanceInputFaceRestriction(code))
 		require.Equal(t, code, SeedanceFaceRestrictionCode([]byte(`{"error":{"code":"`+code+`","message":"generic supplier message"}}`)))
 	}
-	for _, code := range []string{"InputImageSensitiveContentDetected", "InputImageSensitiveContentDetected.PolicyViolation", "OutputVideoSensitiveContentDetected.PrivacyInformation", "FaceMismatch", "Unauthorized", "timeout", "InputImageSensitiveContentDetected.PrivacyInformation.SevereViolation"} {
-		require.False(t, IsSeedanceInputFaceRestriction(code))
+	require.Equal(t, "InputSensitiveContentDetected.PrivacyInformation", SeedanceFaceRestrictionCode([]byte(`{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`)))
+	for _, code := range []string{
+		"InputImageSensitiveContentDetected",
+		"InputImageSensitiveContentDetected.PolicyViolation",
+		"InputSensitiveContentDetected",
+		"InputSensitiveContentDetected.PolicyViolation",
+		"InputSensitiveContentDetected.DeepFake",
+		"OutputVideoSensitiveContentDetected.PrivacyInformation",
+		"OutputSensitiveContentDetected.PrivacyInformation",
+		"FaceMismatch",
+		"Unauthorized",
+		"timeout",
+		"InputImageSensitiveContentDetected.PrivacyInformation.SevereViolation",
+		"InputSensitiveContentDetected.PrivacyInformation.SevereViolation",
+	} {
+		require.False(t, IsSeedanceInputFaceRestriction(code), code)
 	}
 	require.Empty(t, SeedanceFaceRestrictionCode([]byte(`{"error":{"message":"InputImageSensitiveContentDetected.PrivacyInformation"}}`)))
+	require.Empty(t, SeedanceFaceRestrictionCode([]byte(`{"error":{"message":"InputSensitiveContentDetected.PrivacyInformation"}}`)))
 }
 
 func TestBytePlusSameModelRouteMapping(t *testing.T) {

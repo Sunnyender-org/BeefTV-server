@@ -6,13 +6,14 @@ import (
 )
 
 var (
-	policyArkCodePattern                = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio)(?:sensitivecontentdetected|riskdetection)(?:\.(policyviolation|privacyinformation|deepfake))?$`)
-	policyCopyrightCodePattern          = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)copyrightrestricted$`)
-	policySensitiveCodePattern          = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)sensitivecontent$`)
-	policySubjectPattern                = regexp.MustCompile(`(?i)\b(input|output|reference)\s+(text|prompt|image|video|audio|media)\b`)
-	policySignalPattern                 = regexp.MustCompile(`(?i)may contain sensitive information|includes sensitive content|content (?:safety|policy)|safety policy|copyright restrictions|may contain real person|counterfeit documents or credentials|violat(?:es?|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?policy|policy\s+violation|content\s+violat(?:ed|ion)`)
-	policyOutputGenericSensitivePattern = regexp.MustCompile(`(?i)\boutput may contain sensitive information\b`)
-	policyAmbiguousSubjectPattern       = regexp.MustCompile(`(?i)prompt\s+or\s+(?:reference|input)\s+`)
+	policyArkCodePattern          = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)?(?:sensitivecontentdetected|riskdetection)(?:\.(policyviolation|privacyinformation|deepfake))?$`)
+	policyCopyrightCodePattern    = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)copyrightrestricted$`)
+	policySensitiveCodePattern    = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)sensitivecontent$`)
+	policySubjectPattern          = regexp.MustCompile(`(?i)\b(input|output|reference)\s+(text|prompt|image|video|audio|media)\b`)
+	policyRealPersonPattern       = regexp.MustCompile(`(?i)\bmay contain (?:a\s+)?real persons?\b`)
+	policySignalPattern           = regexp.MustCompile(`(?i)may contain sensitive information|includes sensitive content|content (?:safety|policy)|safety policy|copyright restrictions|may contain (?:a\s+)?real persons?|counterfeit documents or credentials|violat(?:es?|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?policy|policy\s+violation|content\s+violat(?:ed|ion)`)
+	policyGenericSubjectPattern   = regexp.MustCompile(`(?i)\b(?:the\s+)?(input|output)\s+(?:may\s+(?:contain|be\s+related\s+to)|includes\s+sensitive\s+content|violat(?:es?|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?policy)`)
+	policyAmbiguousSubjectPattern = regexp.MustCompile(`(?i)(?:prompt\s+or\s+(?:reference|input)\s+|(?:input|request)\s+or\s+(?:generated\s+)?output\b)`)
 	policyAuditBlockPattern             = regexp.MustCompile(`(?i)\baudit\s+block(?:\s+([a-z][a-z0-9_-]*))?(?:\s*[:：]\s*(.*))?`)
 	policyCopyrightLabelPattern         = regexp.MustCompile(`(?i)\b(?:copyright|infringement|ip_?infringement|intellectual[_\s]+property)\b`)
 	policyPrivacyLabelPattern           = regexp.MustCompile(`(?i)\b(?:privacy|real[_\s]+person|portrait)\b`)
@@ -79,8 +80,19 @@ func TranslateUpstreamMediaPolicyErrorFromPoll(errCode, raw string, zh bool) (st
 // TranslateUpstreamMediaPolicyErrorWithCode resolves (direction, medium, cause)
 // from both errCode and raw message, preserving concrete medium distinctions.
 func TranslateUpstreamMediaPolicyErrorWithCode(errCode, raw string, zh bool) (string, string, bool) {
+	effectiveRaw := strings.TrimSpace(raw)
 	codeKey, codeOK := parseMediaPolicyCode(errCode)
-	msgKey, msgOK := parseMediaPolicyMessage(raw)
+	if strings.HasPrefix(effectiveRaw, "{") {
+		if unwrappedMsg, envCode, _ := unwrapUpstreamErrorEnvelope(effectiveRaw); unwrappedMsg != "" || envCode != "" {
+			if !codeOK && envCode != "" {
+				codeKey, codeOK = parseMediaPolicyCode(envCode)
+			}
+			if unwrappedMsg != "" {
+				effectiveRaw = unwrappedMsg
+			}
+		}
+	}
+	msgKey, msgOK := parseMediaPolicyMessage(effectiveRaw)
 	if !codeOK && !msgOK {
 		return "", "", false
 	}
@@ -101,7 +113,11 @@ func parseMediaPolicyCode(code string) (mediaPolicyKey, bool) {
 		return mediaPolicyKey{}, false
 	}
 	if m := policyArkCodePattern.FindStringSubmatch(trimmed); len(m) == 4 {
-		return mediaPolicyKey{direction: strings.ToLower(m[1]), media: strings.ToLower(m[2]), cause: strings.ToLower(m[3])}, true
+		media := strings.ToLower(m[2])
+		if media == "" {
+			media = "media"
+		}
+		return mediaPolicyKey{direction: strings.ToLower(m[1]), media: media, cause: strings.ToLower(m[3])}, true
 	}
 	if m := policyCopyrightCodePattern.FindStringSubmatch(trimmed); len(m) == 3 {
 		return mediaPolicyKey{direction: strings.ToLower(m[1]), media: strings.ToLower(m[2]), cause: "policyviolation"}, true
@@ -192,7 +208,7 @@ func parseMediaPolicyMessage(raw string) (mediaPolicyKey, bool) {
 	switch {
 	case strings.Contains(lower, "copyright restrictions"):
 		cause = "policyviolation"
-	case strings.Contains(lower, "may contain real person"):
+	case policyRealPersonPattern.MatchString(lower):
 		cause = "privacyinformation"
 	case strings.Contains(lower, "counterfeit documents or credentials"):
 		cause = "deepfake"
@@ -208,8 +224,8 @@ func parseMediaPolicyMessage(raw string) (mediaPolicyKey, bool) {
 		}
 		return mediaPolicyKey{direction: direction, media: media, cause: cause}, true
 	}
-	if policyOutputGenericSensitivePattern.MatchString(lower) {
-		return mediaPolicyKey{direction: "output", media: "media", cause: cause}, true
+	if m := policyGenericSubjectPattern.FindStringSubmatch(lower); len(m) == 2 && policySignalPattern.MatchString(lower) {
+		return mediaPolicyKey{direction: m[1], media: "media", cause: cause}, true
 	}
 	return mediaPolicyKey{}, false
 }
@@ -253,8 +269,13 @@ func canonicalMediaPolicyCode(k mediaPolicyKey) string {
 		dirCap = "Output"
 	}
 	if k.media == "media" || k.media == "" {
-		if k.cause == "policyviolation" {
+		switch k.cause {
+		case "policyviolation":
 			return dirCap + "MediaCopyrightRestricted"
+		case "privacyinformation":
+			return dirCap + "SensitiveContentDetected.PrivacyInformation"
+		case "deepfake":
+			return dirCap + "SensitiveContentDetected.DeepFake"
 		}
 		return dirCap + "MediaSensitiveContent"
 	}

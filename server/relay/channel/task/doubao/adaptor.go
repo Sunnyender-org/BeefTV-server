@@ -347,7 +347,13 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	if dResp.ID == "" {
 		if code := service.SeedanceFaceRestrictionCode(responseBody); code != "" {
 			c.Set("video_submission_rejected", true)
-			taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), code, http.StatusBadRequest)
+			c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(responseBody)))
+			c.Set(service.VideoProviderStatusKey, resp.StatusCode)
+			message := string(responseBody)
+			if translatedMsg, translated := service.VideoProviderErrorMessage(c, responseBody, service.VideoProviderErrorContext{}); translated {
+				message = translatedMsg
+			}
+			taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", message), code, http.StatusBadRequest)
 			return
 		}
 		taskErr = service.TaskErrorWrapper(fmt.Errorf("task_id is empty"), "invalid_response", http.StatusInternalServerError)

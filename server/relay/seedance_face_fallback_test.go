@@ -376,3 +376,67 @@ func TestSeedanceFaceFallbackBatchPositionsKeepOneReservationEach(t *testing.T) 
 		require.NotZero(t, stored.AcceptedAt)
 	}
 }
+
+func TestSeedanceBytePlusGenericRealPersonFallbackAndFailurePersistence(t *testing.T) {
+	const (
+		code    = "InputSensitiveContentDetected.PrivacyInformation"
+		rawBody = `{"error":{"code":"InputSensitiveContentDetected.PrivacyInformation","message":"The request failed because the input may contain a real person. Request id: 021796367830185f6ba3ba09f8d739ff3017972d8947b2eab4f3a","param":"content[2]","type":"BadRequest"}}`
+		wantZH  = "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。"
+	)
+
+	t.Run("triggers_face_fallback_when_verified_backup_exists", func(t *testing.T) {
+		task, source, target := setupFaceDispatch(t, code, http.StatusBadRequest, 0)
+		DispatchReservedVideoSubmit(context.Background(), task.ID)
+		task = loadFaceTask(t, task.ID)
+		require.Equal(t, model.TaskStatusSubmitting, task.Status)
+		require.Equal(t, 1, task.PrivateData.VideoSubmitAttempt)
+		require.Equal(t, 702, task.ChannelId)
+
+		DispatchReservedVideoSubmit(context.Background(), task.ID)
+		require.Len(t, source.calls(), 1)
+		require.Len(t, target.calls(), 1)
+		pollFaceTask(t, loadFaceTask(t, task.ID))
+		task = loadFaceTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusSuccess, task.Status)
+	})
+
+	t.Run("persists_clean_localized_fail_reason_and_code_without_backup", func(t *testing.T) {
+		task, _, _ := setupFaceDispatch(t, code, http.StatusBadRequest, 0)
+		// Replace source channel URL with a server returning the exact BytePlus 400 JSON body.
+		bpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(rawBody))
+		}))
+		t.Cleanup(bpServer.Close)
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 701).Update("base_url", bpServer.URL).Error)
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 702).Update("status", 2).Error)
+
+		DispatchReservedVideoSubmit(context.Background(), task.ID)
+		failed := loadFaceTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusFailure, failed.Status)
+		require.Equal(t, wantZH, failed.FailReason)
+		require.NotContains(t, failed.FailReason, "021796367830")
+		require.NotContains(t, failed.FailReason, "{")
+		require.Equal(t, wantZH, failed.PublicFailReason())
+		require.Equal(t, code, failed.PrivateData.FailureErrorCode)
+		require.Equal(t, rawBody, failed.PrivateData.VideoSubmissionDiagnostic)
+		assertFaceBalances(t, 5000)
+
+		// Managed video projection exposes both the structured code and clean localized copy.
+		caller := service.MediaTaskCaller{UserID: 1, TokenID: 2, Market: model.WalletMarketDomestic, Lang: "zh-CN"}
+		subID := service.VideoSubmissionIdentity(caller, "video/bp-real-person")
+		require.NoError(t, model.DB.Model(&model.VideoSubmission{}).Where("id = ?", "face-submission").Update("id", subID).Error)
+		failed.PrivateData.VideoSubmissionID = subID
+		require.NoError(t, failed.Update())
+
+		out, err := service.ResolveManagedVideoTask(context.Background(), caller, "video/bp-real-person")
+		require.NoError(t, err)
+		require.Equal(t, "failed", out.Status)
+		require.NotNil(t, out.Error)
+		require.Equal(t, code, out.Error.Reason)
+		require.Equal(t, wantZH, out.Error.Message)
+		require.Equal(t, wantZH, out.Error.UserMessage)
+		require.NotContains(t, out.Error.Message, "021796367830")
+	})
+}
