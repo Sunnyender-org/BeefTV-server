@@ -4,16 +4,12 @@
     "title": "BeefTV 云端 API OpenAPI 规范",
     "version": "2026.11",
     "summary": "BeefTV 云端统一媒体、文本、联网工具、目录估价与人民币用量对账接口规范。",
-    "description": "本规范面向 https://beeftv.app 与中国大陆直连域名 https://beeftv.cn 云端接入，所有计费与对账均以人民币（CNY）结算。\n\n- **推荐媒体入口**：生图、参考图编辑、视频生成、超分增强、视频擦除与音频合成统一走 `POST /v1/media/tasks` + `GET /v1/media/tasks/{task_ref}`。\n- **请求追踪与对账**：每个响应都会返回 `X-Oneapi-Request-Id` 响应头；同步图片带 `Idempotency-Key` 重放时，以 `X-Image-Request-Id` 对应原结算记录。用该 ID 调 `GET /v1/usage/requests?request_id=...` 可直接获取权威人民币实扣 `amount`。\n- **像素分档图片（Seedream 5.5 / 5.0 Pro）**：原始 JSON 响应已返回每张图的 `data[].size`（或统一媒体接口的 `outputs[].metadata.size`），格式为 `宽x高`。"
+    "description": "本规范面向 https://beeftv.cn 云端接入，所有计费与对账均以人民币（CNY）结算。\n\n- **推荐媒体入口**：生图、参考图编辑、视频生成、超分增强、视频擦除与音频合成统一走 `POST /v1/media/tasks` + `GET /v1/media/tasks/{task_ref}`。\n- **请求追踪与对账**：每个响应都会返回 `X-Oneapi-Request-Id` 响应头；同步图片带 `Idempotency-Key` 重放时，以 `X-Image-Request-Id` 对应原结算记录。用该 ID 调 `GET /v1/usage/requests?request_id=...` 可直接获取权威人民币实扣 `amount`。\n- **像素分档图片（Seedream 5.5 / 5.0 Pro）**：原始 JSON 响应已返回每张图的 `data[].size`（或统一媒体接口的 `outputs[].metadata.size`），格式为 `宽x高`。"
   },
   "servers": [
     {
-      "url": "https://beeftv.app",
-      "description": "BeefTV 云端生产环境（全球域名，人民币账户余额）"
-    },
-    {
       "url": "https://beeftv.cn",
-      "description": "BeefTV 中国大陆直连生产环境（人民币账户余额，回源超时 600 秒，推荐中国大陆与长耗时同步生图/拆层调用）"
+      "description": "BeefTV 云端生产环境（人民币账户余额，回源超时 600 秒）"
     }
   ],
   "security": [
@@ -409,7 +405,7 @@
                       "outputs": [
                         {
                           "kind": "image",
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_token",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_token",
                           "metadata": {
                             "size": "1024x1024",
                             "output_format": "png",
@@ -521,7 +517,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -535,8 +531,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -812,7 +808,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -826,8 +822,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -1020,7 +1016,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1034,8 +1030,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -1178,7 +1174,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1192,8 +1188,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -1458,7 +1454,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1472,8 +1468,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -1684,7 +1680,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1698,8 +1694,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -1759,10 +1755,10 @@
           "用量与对账"
         ],
         "summary": "查询账户钱包余额与当前 Key 额度",
-        "description": "只读查询当前认证 API Key 所属账户在当前站点的钱包余额（`wallet`）以及该 Key 自身的额度与状态（`key`），适合下游平台对接余额低水位告警（例如低于 ¥500 自动发飞书/钉钉通知）。\n\n- **额度耗尽或过期后仍可调用**：与 `GET /v1/usage` 相同，即使账户余额归零、Key 额度用尽、过期或停用，只要密钥归属当前站点、通过 IP 白名单且所属用户未被封禁，即可正常查回余额状态。\n- 响应永远不会返回 API Key 明文，且始终携带 `Cache-Control: no-store`。\n- `available_amount` / `used_amount` / `remaining_amount` 为 6 位小数人民币字符串（`currency: \"CNY\"`）；`available_quota` / `used_quota` / `remaining_quota` 为对应的内部整数额度（`500,000 = ¥1.00`）。",
+        "description": "只读查询当前认证 API Key 所属账户的钱包余额（`wallet`）以及该 Key 自身的额度与状态（`key`），适合下游平台对接余额低水位告警（例如低于 ¥500 自动发飞书/钉钉通知）。\n\n- **额度耗尽或过期后仍可调用**：与 `GET /v1/usage` 相同，即使账户余额归零、Key 额度用尽、过期或停用，只要密钥有效、通过 IP 白名单且所属用户未被封禁，即可正常查回余额状态。\n- 响应永远不会返回 API Key 明文，且始终携带 `Cache-Control: no-store`。\n- `available_amount` / `used_amount` / `remaining_amount` 为 6 位小数人民币字符串（`currency: \"CNY\"`）；`available_quota` / `used_quota` / `remaining_quota` 为对应的内部整数额度（`500,000 = ¥1.00`）。",
         "responses": {
           "200": {
-            "description": "返回当前站点的账户钱包余额与当前 API Key 额度状态。",
+            "description": "返回当前账户钱包余额与当前 API Key 额度状态。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1830,7 +1826,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、来源 IP 不在白名单，或所属账户已被封禁。",
+            "description": "API Key 权限不足、来源 IP 不在白名单，或所属账户已被封禁。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1858,8 +1854,8 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "该 API Key 不属于当前站点",
-                  "code": "key_site_mismatch"
+                  "message": "当前 API Key 权限不足或来源 IP 不在白名单。",
+                  "code": "access_denied"
                 }
               }
             }
@@ -2040,7 +2036,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、来源 IP 不在白名单，或所属账户已被封禁。",
+            "description": "API Key 权限不足、来源 IP 不在白名单，或所属账户已被封禁。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2068,8 +2064,8 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "该 API Key 不属于当前站点",
-                  "code": "key_site_mismatch"
+                  "message": "当前 API Key 权限不足或来源 IP 不在白名单。",
+                  "code": "access_denied"
                 }
               }
             }
@@ -2326,7 +2322,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、来源 IP 不在白名单，或所属账户已被封禁。",
+            "description": "API Key 权限不足、来源 IP 不在白名单，或所属账户已被封禁。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2354,8 +2350,8 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "该 API Key 不属于当前站点",
-                  "code": "key_site_mismatch"
+                  "message": "当前 API Key 权限不足或来源 IP 不在白名单。",
+                  "code": "access_denied"
                 }
               }
             }
@@ -2553,7 +2549,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2567,8 +2563,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -2768,7 +2764,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2782,8 +2778,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -2989,7 +2985,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3003,8 +2999,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -3064,7 +3060,7 @@
           "图像兼容接口"
         ],
         "summary": "图像生成（兼容接口）",
-        "description": "OpenAI 兼容同步生图入口（**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交、防超时或 Webhook 回调，请改用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容火山方舟 / BytePlus Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **图层拆解型号差异**：`dola-seedream-5-5-261028`（5.5）、`dola-seedream-5-0-pro-260628`（5.0 Pro）、`dola-seedream-5-0-flash-260915`（5.0 Flash）支持 `layer_decomposition: true`（须恰好 1 张输入图，`size` 仅支持省略/`auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 请省略该字段（默认最多 17 层，传入会返回 `400`）。各型号实际支持的参数清单以 `GET /v1/models` 的 `image_capabilities.controls` 为准。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`（以及 5.5 开启 `text_recognition` 时的文字识别结构）；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时同步请求，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒断开并返回 HTML 超时页。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
+        "description": "OpenAI 兼容同步生图入口（**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交、防超时或 Webhook 回调，请改用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容 Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **图层拆解型号差异**：`dola-seedream-5-5-261028`（5.5）、`dola-seedream-5-0-pro-260628`（5.0 Pro）、`dola-seedream-5-0-flash-260915`（5.0 Flash）支持 `layer_decomposition: true`（须恰好 1 张输入图，`size` 仅支持省略/`auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 请省略该字段（默认最多 17 层，传入会返回 `400`）。各型号实际支持的参数清单以 `GET /v1/models` 的 `image_capabilities.controls` 为准。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`（以及 5.5 开启 `text_recognition` 时的文字识别结构）；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时请求，建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3081,7 +3077,7 @@
             "name": "X-Beeftv-Image-Delivery",
             "in": "header",
             "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
             "schema": {
               "type": "string",
               "enum": [
@@ -3174,7 +3170,7 @@
                       "created": 1795667922,
                       "data": [
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_token",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_token",
                           "size": "2496x1664",
                           "output_format": "png",
                           "background": "opaque"
@@ -3195,14 +3191,14 @@
                       "created": 1795667980,
                       "data": [
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_base",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_base",
                           "size": "1024x1024",
                           "output_format": "png",
                           "z_index": 0,
                           "background": "opaque"
                         },
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_layer_1",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_layer_1",
                           "size": "1024x1024",
                           "output_format": "png",
                           "z_index": 1,
@@ -3304,7 +3300,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3318,8 +3314,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -3425,7 +3421,7 @@
           "图像兼容接口"
         ],
         "summary": "图像编辑与图层拆解（兼容接口）",
-        "description": "**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交或 Webhook 回调请改用 `POST /v1/media/tasks`。\n\n基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**，`size` 仅支持省略（默认 `auto`）或 `auto`/`1K`/`1.5K`/`2K`（不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 须省略该字段（默认最多 17 层，传入会返回 `400`）。仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`（以及 Seedream 5.5 开启 `text_recognition` 时的文字识别结构）。Seedream 同时兼容本接口与 `POST /v1/images/generations`，各型号支持的参数清单可在 `GET /v1/models` 的 `image_capabilities.controls` 查询。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用 `https://beeftv.cn`（回源超时 600 秒）或改用异步 `POST /v1/media/tasks`（`\"async\": true`），避免海外 CDN 代理层在约 100 秒超时并返回 HTML 错误页。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
+        "description": "**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交或 Webhook 回调请改用 `POST /v1/media/tasks`。\n\n基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**，`size` 仅支持省略（默认 `auto`）或 `auto`/`1K`/`1.5K`/`2K`（不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 须省略该字段（默认最多 17 层，传入会返回 `400`）。仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`（以及 Seedream 5.5 开启 `text_recognition` 时的文字识别结构）。Seedream 同时兼容本接口与 `POST /v1/images/generations`，各型号支持的参数清单可在 `GET /v1/models` 的 `image_capabilities.controls` 查询。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3442,7 +3438,7 @@
             "name": "X-Beeftv-Image-Delivery",
             "in": "header",
             "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 BytePlus 官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
+            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 上游官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
             "schema": {
               "type": "string",
               "enum": [
@@ -3626,7 +3622,7 @@
                       "created": 1795667965,
                       "data": [
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_token",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_token",
                           "size": "1024x1024",
                           "output_format": "png",
                           "background": "opaque"
@@ -3647,14 +3643,14 @@
                       "created": 1795667980,
                       "data": [
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_base",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_base",
                           "size": "1024x1024",
                           "output_format": "png",
                           "z_index": 0,
                           "background": "opaque"
                         },
                         {
-                          "url": "https://beeftv.app/v1/images/proxy?t=example_layer_1",
+                          "url": "https://beeftv.cn/v1/images/proxy?t=example_layer_1",
                           "size": "1024x1024",
                           "output_format": "png",
                           "z_index": 1,
@@ -3756,7 +3752,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3770,8 +3766,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -4012,7 +4008,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4026,8 +4022,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -4131,9 +4127,9 @@
                       "progress": 100,
                       "created_at": 1795668059,
                       "completed_at": 1795668158,
-                      "video_url": "https://beeftv.app/v1/videos/task_example_seedance/content",
+                      "video_url": "https://beeftv.cn/v1/videos/task_example_seedance/content",
                       "metadata": {
-                        "url": "https://beeftv.app/v1/videos/task_example_seedance/content",
+                        "url": "https://beeftv.cn/v1/videos/task_example_seedance/content",
                         "delivery_status": "ready",
                         "resolution": "720p",
                         "ratio": "16:9",
@@ -4156,9 +4152,9 @@
                       "progress": 100,
                       "created_at": 1795668059,
                       "completed_at": 1795668158,
-                      "video_url": "https://beeftv.app/v1/videos/task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz/content",
+                      "video_url": "https://beeftv.cn/v1/videos/task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz/content",
                       "metadata": {
-                        "url": "https://beeftv.app/v1/videos/task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz/content",
+                        "url": "https://beeftv.cn/v1/videos/task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz/content",
                         "delivery_status": "ready",
                         "expanded_prompt": "Wide cinematic shot of calm ocean waves at sunrise..."
                       }
@@ -4169,7 +4165,7 @@
             }
           },
           "400": {
-            "description": "任务编号不存在或不属于当前站点（扁平 JSON：`{\"code\": \"task_not_exist\", \"message\": \"...\", \"data\": null}`）。",
+            "description": "任务编号不存在或不属于当前账户（扁平 JSON：`{\"code\": \"task_not_exist\", \"message\": \"...\", \"data\": null}`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4222,7 +4218,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4236,8 +4232,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -4409,7 +4405,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或来源 IP 不在白名单。",
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4423,8 +4419,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -4686,7 +4682,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4700,8 +4696,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -4896,7 +4892,7 @@
             }
           },
           "403": {
-            "description": "API Key 无权访问当前站点、分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
+            "description": "API Key 无权访问该分组或所选模型，来源 IP 不在白名单，或同步接口扣费时账户余额不足（`insufficient_user_quota`）。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4910,8 +4906,8 @@
                 "example": {
                   "error": {
                     "type": "new_api_error",
-                    "code": "key_site_mismatch",
-                    "message": "当前 API Key 不属于当前站点或无权调用该模型。"
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
                   }
                 }
               }
@@ -5085,7 +5081,7 @@
             }
           },
           "403": {
-            "description": "当前 API Key 跨站使用（`key_site_mismatch`）或模型白名单未开放 `beeftv-web-search`（`model_not_allowed`），不扣费。",
+            "description": "当前 API Key 模型白名单未开放 `beeftv-web-search`（`model_not_allowed`）或来源 IP 不在白名单，不扣费。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -5284,7 +5280,7 @@
             }
           },
           "403": {
-            "description": "当前 API Key 跨站使用（`key_site_mismatch`）或模型白名单未开放 `beeftv-web-fetch`（`model_not_allowed`），不扣费。",
+            "description": "当前 API Key 模型白名单未开放 `beeftv-web-fetch`（`model_not_allowed`）或来源 IP 不在白名单，不扣费。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -6332,7 +6328,7 @@
           "used_quota",
           "request_count"
         ],
-        "description": "当前账户在当前站点的钱包余额快照。",
+        "description": "当前账户的钱包余额快照。",
         "properties": {
           "available_amount": {
             "type": "string",
@@ -6438,11 +6434,11 @@
             "enum": [
               "CNY"
             ],
-            "description": "货币单位，当前站点固定为 `CNY`。"
+            "description": "货币单位，固定为 `CNY`。"
           },
           "market": {
             "type": "string",
-            "description": "当前站点标识。"
+            "description": "账户所属环境标识。"
           },
           "wallet": {
             "$ref": "#/components/schemas/KeyBalanceWallet"

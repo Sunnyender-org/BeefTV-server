@@ -95,9 +95,9 @@ func TestBeefTVOpenAPIContract(t *testing.T) {
 	var doc beeftvOpenAPIDocument
 	require.NoError(t, common.Unmarshal(raw, &doc))
 	require.Equal(t, "3.1.0", doc.OpenAPI)
-	require.GreaterOrEqual(t, len(doc.Servers), 2)
-	require.Equal(t, "https://beeftv.app", doc.Servers[0].URL)
-	require.Equal(t, "https://beeftv.cn", doc.Servers[1].URL)
+	require.Len(t, doc.Servers, 1)
+	require.Equal(t, "https://beeftv.cn", doc.Servers[0].URL)
+	require.NotContains(t, lower, "beeftv.app", "BeefTV OpenAPI spec must use https://beeftv.cn only")
 
 	expectedEndpoints := map[string][]string{
 		"/v1/media/tasks":              {"post"},
