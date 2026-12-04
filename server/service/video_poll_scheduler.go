@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -227,12 +230,61 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
+var (
+	videoPollEscapedSlash   = strings.NewReplacer(`\/`, `/`, `\u002f`, `/`, `\u002F`, `/`)
+	videoPollSchemeURLPat   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>)\]]+`)
+	videoPollAuthHeaderPat  = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[^\s,;'"&)\]]+`)
+	videoPollTokenPrefixPat = regexp.MustCompile(`(?i)\b(?:sk-[A-Za-z0-9_-]{8,}|AKID[A-Za-z0-9]{8,})\b`)
+	videoPollKVSecretPat    = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?[^\s,;'"&)\]}]+["']?`)
+)
+
+func sanitizeVideoPollErrorDetail(raw string, secrets ...string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(raw, ""))
+	for _, secret := range secrets {
+		for _, line := range strings.FieldsFunc(secret, func(r rune) bool { return r == '\n' || r == '\r' }) {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			cleaned = strings.ReplaceAll(cleaned, trimmed, "[REDACTED]")
+			if strings.Contains(trimmed, "|") {
+				for _, seg := range strings.Split(trimmed, "|") {
+					seg = strings.TrimSpace(seg)
+					if len(seg) >= 6 {
+						cleaned = strings.ReplaceAll(cleaned, seg, "[REDACTED]")
+					}
+				}
+			}
+		}
+	}
+	cleaned = relaycommon.SanitizePollFailureReason(cleaned)
+	if strings.Contains(cleaned, "://") || strings.Contains(cleaned, `:\/\/`) || strings.Contains(strings.ToLower(cleaned), `\u002f`) {
+		normalized := videoPollEscapedSlash.Replace(cleaned)
+		if videoPollSchemeURLPat.MatchString(normalized) {
+			cleaned = videoPollSchemeURLPat.ReplaceAllString(normalized, "")
+		}
+	}
+	cleaned = videoPollAuthHeaderPat.ReplaceAllString(cleaned, "$1 [REDACTED]")
+	cleaned = videoPollTokenPrefixPat.ReplaceAllString(cleaned, "[REDACTED]")
+	cleaned = videoPollKVSecretPat.ReplaceAllString(cleaned, "$1=[REDACTED]")
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if utf8.RuneCountInString(cleaned) <= model.VideoPollMaxErrorDetailRunes {
+		return cleaned
+	}
+	return strings.TrimSpace(string([]rune(cleaned)[:model.VideoPollMaxErrorDetailRunes]))
+}
+
 func executeVideoPollSafely(parent context.Context, cfg videoPollConfig, job model.VideoPoll) (res videoPollResult) {
 	began := time.Now()
 	res = videoPollResult{job: job}
 	defer func() {
 		if rec := recover(); rec != nil {
-			detail := relaycommon.SanitizePollFailureReason(fmt.Sprint(rec))
+			detail := sanitizeVideoPollErrorDetail(fmt.Sprint(rec))
 			common.SysError(fmt.Sprintf("video_poll_worker_panic task=%d channel=%d panic=%s", job.TaskID, job.ChannelID, detail))
 			delay := videoPollDelay(job.Failures+1, cfg.Interval, 0)
 			finishCtx, finishCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -257,6 +309,7 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 	httpCode := 0
 	code := ""
 	detail := ""
+	channelKey := ""
 	retryAfter := time.Duration(0)
 	if err == nil {
 		terminal = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
@@ -269,18 +322,17 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 			var ch model.Channel
 			err = model.DB.WithContext(imageCtx).First(&ch, task.ChannelId).Error
 			if err == nil {
+				channelKey = ch.Key
 				err = PollSyncImage(imageCtx, &task, &ch)
 			}
 			imageCancel()
 			terminal = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
-			if err != nil {
-				detail = err.Error()
-			}
 		} else if !terminal && task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling {
 			var ch *model.Channel
 			ch = &model.Channel{}
 			err = model.DB.WithContext(ctx).First(ch, task.ChannelId).Error
 			if err == nil {
+				channelKey = ch.Key
 				adaptor := GetTaskAdaptorFunc(task.Platform)
 				if adaptor == nil {
 					err = errors.New("missing video poll adaptor")
@@ -320,6 +372,13 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 		if errors.As(err, &queryError) {
 			code, detail = queryError.Type, queryError.Reason
 		}
+		if detail == "" {
+			if h == nil {
+				detail = err.Error()
+			} else if h.Cause != nil {
+				detail = h.Cause.Error()
+			}
+		}
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 			code = "timeout"
 			detail = ""
@@ -327,6 +386,9 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 		if errors.Is(err, model.ErrVideoPollLeaseLost) {
 			code = "lease_lost"
 			detail = ""
+		}
+		if detail != "" {
+			detail = sanitizeVideoPollErrorDetail(detail, channelKey, task.PrivateData.Key)
 		}
 	} else {
 		httpCode = 200

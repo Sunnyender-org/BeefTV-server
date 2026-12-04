@@ -13,7 +13,7 @@ const (
 	wan3MaxVideoBytes           = ratio_setting.Wan3MaxVideoBytes
 	wan3MaxAudioBytes           = 15 * 1024 * 1024
 	wan3MinMediaDurationSeconds = 1
-	wan3MaxMediaDurationSeconds = 15
+	wan3MaxMediaDurationSeconds = ratio_setting.Wan3MaxReferenceVideoDuration
 )
 
 func enterpriseWanPerSecondRates(fixedCNY float64) (map[string]float64, bool) {

@@ -95,6 +95,31 @@ func TestWan3NativeMediaAndZeroFlags(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Set("task_request", req)
 	require.Equal(t, 30.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"])
+	for _, tc := range []struct {
+		duration int
+		want     float64
+	}{
+		{duration: 5, want: 30},
+		{duration: 15, want: 31},
+		{duration: 30, want: 46},
+	} {
+		refRaw, err := rc.NormalizeVideoRequest(map[string]any{
+			"model": "wan3.0-video",
+			"input": map[string]any{
+				"prompt": "animate",
+				"media":  []any{map[string]any{"type": "reference_video", "url": "https://example.com/ref.mp4"}},
+			},
+			"parameters": map[string]any{"duration": tc.duration, "resolution": "720P"},
+		})
+		require.NoError(t, err)
+		refBytes, err := common.Marshal(refRaw)
+		require.NoError(t, err)
+		var refReq rc.TaskSubmitReq
+		require.NoError(t, common.Unmarshal(refBytes, &refReq))
+		refCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		refCtx.Set("task_request", refReq)
+		require.Equal(t, tc.want, (&TaskAdaptor{}).EstimateBilling(refCtx, info)["seconds"], "duration=%d", tc.duration)
+	}
 	req.Media = []byte(`[{"type":"first_frame","url":"https://example.com/a.png"},{"type":"reference_video","url":"https://example.com/b.mp4"}]`)
 	_, err = (&TaskAdaptor{}).convertToAliRequest(info, req)
 	require.Error(t, err)

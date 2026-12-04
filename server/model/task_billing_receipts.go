@@ -35,7 +35,7 @@ func Wan3UnitPriceRaw(bc *TaskBillingContext, resolution string) (float64, bool)
 // billing receipt for a settled Wan 3.0 task from its frozen submission price
 // and settled usage.
 func BuildWan3VideoSecondBilling(bc *TaskBillingContext, walletMarket, resolution string, totalSeconds float64, outputSeconds, inputSeconds *float64) map[string]any {
-	if !finitePositive(totalSeconds) || totalSeconds > float64(ratio_setting.Wan3MaxDuration) {
+	if !finitePositive(totalSeconds) || totalSeconds > float64(ratio_setting.Wan3MaxBillableSeconds) {
 		return nil
 	}
 	rawUnitPrice, ok := Wan3UnitPriceRaw(bc, resolution)
@@ -602,7 +602,7 @@ func parseWan3SettledUsage(raw []byte) (resolution string, total, outputSec, inp
 		if t.Input.ModelName == "Wan" && t.Input.ModelVersion == "3.0" {
 			res := strings.TrimSpace(t.Input.OutputConfig.Resolution)
 			tot := t.Output.Usage.TotalSeconds
-			if _, validRes := ratio_setting.Wan3ResolutionRatio(res); !validRes || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxDuration) {
+			if _, validRes := ratio_setting.Wan3ResolutionRatio(res); !validRes || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxBillableSeconds) {
 				return "", 0, 0, 0, false, false
 			}
 			if t.Output.Usage.OutputSeconds != nil {
@@ -627,7 +627,7 @@ func parseWan3SettledUsage(raw []byte) (resolution string, total, outputSec, inp
 	}
 	if common.Unmarshal(raw, &ali) == nil && ali.Usage != nil {
 		tot, err := ali.Usage.Duration.Float64()
-		if err != nil || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxDuration) {
+		if err != nil || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxBillableSeconds) {
 			return "", 0, 0, 0, false, false
 		}
 		sr, err := parsePositiveIntRaw(ali.Usage.SR)

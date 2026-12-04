@@ -34,6 +34,7 @@ type TaskAdaptor struct {
 	plan          *ali.AliVideoRequest
 	vega          *vegaPlan
 	upstream      string
+	action        string
 	materialOwner string
 	materialProxy string
 	wandBilling   *relaycommon.WandVideoBilling
@@ -104,12 +105,14 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	if a.plan == nil {
 		return nil
 	}
-	seconds := a.plan.Parameters.Duration
+	hasReferenceVideo := false
 	for _, media := range a.plan.Input.Media {
 		if media.Type == "reference_video" {
-			seconds = 30
+			hasReferenceVideo = true
+			break
 		}
 	}
+	seconds := ratio_setting.Wan3EstimatedReserveSeconds(a.plan.Parameters.Duration, hasReferenceVideo)
 	ratio, _ := ratio_setting.Wan3ResolutionRatio(a.plan.Parameters.Resolution)
 	return map[string]float64{"seconds": float64(seconds), "resolution-" + a.plan.Parameters.Resolution: ratio}
 }
@@ -252,7 +255,8 @@ type videoTask struct {
 			Category string `json:"Category"`
 		} `json:"FileInfos"`
 		OutputConfig struct {
-			Resolution string `json:"Resolution"`
+			Duration   float64 `json:"Duration"`
+			Resolution string  `json:"Resolution"`
 		} `json:"OutputConfig"`
 	} `json:"Input"`
 	Output struct {
@@ -370,6 +374,7 @@ func (a *TaskAdaptor) FetchTask(base, key string, body map[string]any, proxy str
 func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string, body map[string]any, proxy string) (*http.Response, error) {
 	a.wandBilling, _ = body["wand_video_billing"].(*relaycommon.WandVideoBilling)
 	a.upstream, _ = body["model"].(string)
+	a.action, _ = body["action"].(string)
 	id, _ := body["task_id"].(string)
 	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("VOD query requires task_id")
@@ -442,44 +447,104 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 		if strings.HasPrefix(a.upstream, relaycommon.WandVideoPrefix) {
 			return parseVegaResultWithBilling(t, a.upstream, a.wandBilling)
 		}
-		if t.Input.ModelName != "Wan" || t.Input.ModelVersion != "3.0" {
-			return nil, errors.New("VOD task model does not match Wan 3.0")
-		}
-		if len(t.Output.Files) != 1 || strings.TrimSpace(t.Output.Files[0].URL) == "" {
-			return nil, errors.New("finished VOD task is missing its video")
-		}
-		if t.Output.Usage.TotalSeconds <= 0 || t.Output.Usage.TotalSeconds > 30 {
-			return nil, errors.New("finished VOD task is missing valid TotalSeconds")
-		}
-		if _, ok := ratio_setting.Wan3ResolutionRatio(t.Input.OutputConfig.Resolution); !ok {
-			return nil, errors.New("finished VOD task has an unpriced resolution")
-		}
-		r.Status = model.TaskStatusSuccess
-		r.Progress = "100%"
-		r.Url = t.Output.Files[0].URL
-		r.BillableSeconds = t.Output.Usage.TotalSeconds
-		r.BillingResolution = t.Input.OutputConfig.Resolution
-		if t.Output.Usage.OutputSeconds != nil {
-			outSec := *t.Output.Usage.OutputSeconds
-			inSec := 0.0
-			if t.Output.Usage.InputSeconds != nil {
-				inSec = *t.Output.Usage.InputSeconds
-			}
-			if !math.IsNaN(outSec) && !math.IsInf(outSec, 0) && outSec >= 0 &&
-				!math.IsNaN(inSec) && !math.IsInf(inSec, 0) && inSec >= 0 &&
-				math.Abs((outSec+inSec)-t.Output.Usage.TotalSeconds) <= 1e-6 {
-				r.BillableOutputSeconds = &outSec
-				r.BillableInputSeconds = &inSec
-			}
-		}
+		return parseWan3Result(t, a.action)
 	default:
 		return nil, errors.New("VOD task status is unknown; retain original task")
 	}
 	return r, nil
 }
 
+func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error) {
+	if t.Input.ModelName != "Wan" || t.Input.ModelVersion != "3.0" {
+		return nil, errors.New("VOD task model does not match Wan 3.0")
+	}
+	if len(t.Output.Files) != 1 || strings.TrimSpace(t.Output.Files[0].URL) == "" {
+		return nil, errors.New("finished VOD task is missing its video")
+	}
+	total := t.Output.Usage.TotalSeconds
+	if math.IsNaN(total) || math.IsInf(total, 0) || total <= 0 {
+		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
+	}
+	if total > float64(ratio_setting.Wan3MaxBillableSeconds) {
+		return nil, fmt.Errorf("finished VOD task TotalSeconds %.2f exceeds cap %d", total, ratio_setting.Wan3MaxBillableSeconds)
+	}
+	if _, ok := ratio_setting.Wan3ResolutionRatio(t.Input.OutputConfig.Resolution); !ok {
+		return nil, errors.New("finished VOD task has an unpriced resolution")
+	}
+	maxOut := float64(ratio_setting.Wan3MaxDuration)
+	if d := t.Input.OutputConfig.Duration; !math.IsNaN(d) && !math.IsInf(d, 0) && d > 0 && d < maxOut {
+		maxOut = d
+	}
+	noRefVideo := action == constant.TaskActionText2Video ||
+		action == constant.TaskActionImage2Video ||
+		action == constant.TaskActionFirstTailGenerate
+	if !noRefVideo && len(t.Input.Files) > 0 {
+		allTyped := true
+		hasRefVideo := false
+		for _, f := range t.Input.Files {
+			cat := strings.TrimSpace(f.Category)
+			if cat == "" {
+				allTyped = false
+				continue
+			}
+			if strings.EqualFold(cat, "Video") {
+				hasRefVideo = true
+				break
+			}
+		}
+		if allTyped && !hasRefVideo {
+			noRefVideo = true
+		}
+	}
+	maxTotal := maxOut + float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
+	if noRefVideo {
+		maxTotal = maxOut
+	}
+	r := &relaycommon.TaskInfo{
+		TaskID:            t.TaskID,
+		Status:            model.TaskStatusSuccess,
+		Progress:          "100%",
+		Url:               t.Output.Files[0].URL,
+		BillableSeconds:   total,
+		BillingResolution: t.Input.OutputConfig.Resolution,
+	}
+	if t.Output.Usage.OutputSeconds != nil {
+		outSec := *t.Output.Usage.OutputSeconds
+		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
+			return nil, errors.New("finished VOD task has invalid OutputSeconds")
+		}
+		if outSec > maxOut+1e-6 {
+			return nil, fmt.Errorf("finished VOD task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
+		}
+		var inSec float64
+		if t.Output.Usage.InputSeconds != nil {
+			inSec = *t.Output.Usage.InputSeconds
+		} else {
+			inSec = total - outSec
+		}
+		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
+			return nil, errors.New("finished VOD task has invalid InputSeconds")
+		}
+		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+1e-6 {
+			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
+		}
+		if noRefVideo && inSec > 1e-6 {
+			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f unexpected without reference video", inSec)
+		}
+		if math.Abs((outSec+inSec)-total) <= 1e-6 && (t.Output.Usage.InputSeconds != nil || inSec <= 1e-6) {
+			r.BillableOutputSeconds = &outSec
+			r.BillableInputSeconds = &inSec
+		}
+	}
+	if total > maxTotal+1e-6 {
+		return nil, fmt.Errorf("finished VOD task TotalSeconds %.2f exceeds cap %.0f", total, maxTotal)
+	}
+	return r, nil
+}
+
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	a.upstream = task.Properties.UpstreamModelName
+	a.action = task.Action
 	a.wandBilling = nil
 	if task.PrivateData.BillingContext != nil {
 		a.wandBilling = task.PrivateData.BillingContext.WandVideoBilling

@@ -2,13 +2,16 @@ package vod
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/ali"
@@ -68,6 +71,20 @@ func TestWanVODReferenceTypesAndRejections(t *testing.T) {
 	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
 	require.Equal(t, "referenceGenerate", info.Action)
 	require.Equal(t, 30.0, a.EstimateBilling(c, info)["seconds"])
+	for _, tc := range []struct {
+		duration int
+		want     float64
+	}{
+		{duration: 5, want: 30},
+		{duration: 15, want: 31},
+		{duration: 30, want: 46},
+	} {
+		rc, ri := wanContext(t, fmt.Sprintf(`{"model":"wan3.0-video","prompt":"ref","duration":%d,"media":[{"type":"reference_video","url":"https://example.com/v.mp4"}]}`, tc.duration))
+		ra := &TaskAdaptor{}
+		ra.Init(ri)
+		require.Nil(t, ra.ValidateRequestAndSetAction(rc, ri))
+		require.Equal(t, tc.want, ra.EstimateBilling(rc, ri)["seconds"], "duration=%d", tc.duration)
+	}
 	reader, err := a.BuildRequestBody(c, info)
 	require.NoError(t, err)
 	var wire map[string]any
@@ -126,10 +143,91 @@ func TestWanVODUsesSupplierTotalSecondsAndRetainsUnknown(t *testing.T) {
 	require.Equal(t, 3.5, *r.BillableInputSeconds)
 	require.Equal(t, "480P", r.BillingResolution)
 	require.EqualValues(t, model.TaskStatusSuccess, r.Status)
-	for _, body := range []string{`{"Response":{"Error":{"Code":"AuthFailure","Message":"query failed"}}}`, `{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"UNKNOWN"}}}`, strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":0`, 1), strings.Replace(wanFinished, `https://example.com/result.mp4`, "", 1), strings.Replace(wanFinished, `"480P"`, `"4K"`, 1)} {
+
+	// Combined input + output seconds exceeding Wan3MaxDuration (30s) must succeed up to Wan3MaxBillableSeconds (46s),
+	// including when Tencent VOD echoes OutputConfig.Duration as a float (e.g. 15.0) or omits FileInfos[].Category.
+	wanRef31 := `{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":15.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":16,"OutputSeconds":15,"TotalSeconds":31}}}}}`
+	r31, err := a.ParseTaskResult([]byte(wanRef31))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusSuccess, r31.Status)
+	require.Equal(t, 31.0, r31.BillableSeconds)
+	require.NotNil(t, r31.BillableInputSeconds)
+	require.NotNil(t, r31.BillableOutputSeconds)
+	require.Equal(t, 16.0, *r31.BillableInputSeconds)
+	require.Equal(t, 15.0, *r31.BillableOutputSeconds)
+	require.Equal(t, "720P", r31.BillingResolution)
+
+	wanRefUntyped := `{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{}],"OutputConfig":{"Duration":15.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":16,"OutputSeconds":15,"TotalSeconds":31}}}}}`
+	r31Untyped, err := a.ParseTaskResult([]byte(wanRefUntyped))
+	require.NoError(t, err)
+	require.Equal(t, 31.0, r31Untyped.BillableSeconds)
+
+	// Text-to-video task (empty FileInfos, non-reference action) must reject TotalSeconds exceeding requested Duration.
+	t2v := &TaskAdaptor{action: constant.TaskActionText2Video}
+	rT2VOver, err := t2v.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"TotalSeconds":10}}}}}`))
+	require.Nil(t, rT2VOver)
+	require.ErrorContains(t, err, "TotalSeconds")
+	rT2VUnexpectedIn, err := t2v.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":4,"OutputSeconds":5,"TotalSeconds":9}}}}}`))
+	require.Nil(t, rT2VUnexpectedIn)
+	require.ErrorContains(t, err, "InputSeconds")
+
+	// Over-cap total (47s > 46s) must fail with an explicit message naming observed value and cap.
+	rOverTotal, err := a.ParseTaskResult([]byte(strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":47`, 1)))
+	require.Nil(t, rOverTotal)
+	require.ErrorContains(t, err, "47.00")
+	require.ErrorContains(t, err, "46")
+
+	// Output-only over-cap (Duration=5, OutputSeconds=45, InputSeconds=0, TotalSeconds=45) must be rejected.
+	rOverOut, err := a.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":0,"OutputSeconds":45,"TotalSeconds":45}}}}}`))
+	require.Nil(t, rOverOut)
+	require.ErrorContains(t, err, "OutputSeconds")
+
+	// Image-only task without OutputSeconds must still cap TotalSeconds at requested Duration.
+	rOverImageOnly, err := a.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Image"}],"OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"TotalSeconds":10}}}}}`))
+	require.Nil(t, rOverImageOnly)
+	require.ErrorContains(t, err, "TotalSeconds")
+
+	// Over-cap reference input (InputSeconds=17 > 16) must be rejected.
+	rOverIn, err := a.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":17,"OutputSeconds":5,"TotalSeconds":22}}}}}`))
+	require.Nil(t, rOverIn)
+	require.ErrorContains(t, err, "InputSeconds")
+
+	for _, body := range []string{
+		`{"Response":{"Error":{"Code":"AuthFailure","Message":"query failed"}}}`,
+		`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"UNKNOWN"}}}`,
+		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":0`, 1),
+		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":47`, 1),
+		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":NaN`, 1),
+		strings.Replace(wanFinished, `https://example.com/result.mp4`, "", 1),
+		strings.Replace(wanFinished, `"480P"`, `"4K"`, 1),
+	} {
 		r, err := a.ParseTaskResult([]byte(body))
 		require.Error(t, err)
 		require.Nil(t, r)
+	}
+	for _, badTotal := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 47} {
+		vt := &videoTask{TaskID: "original", Status: "FINISH"}
+		vt.Input.ModelName = "Wan"
+		vt.Input.ModelVersion = "3.0"
+		vt.Input.OutputConfig.Resolution = "480P"
+		vt.Output.Files = append(vt.Output.Files, struct {
+			URL       string `json:"FileUrl"`
+			UsageType string `json:"UsageType"`
+			MetaData  *struct {
+				Width         int     `json:"Width"`
+				Height        int     `json:"Height"`
+				VideoDuration float64 `json:"VideoDuration"`
+				VideoStreams  []struct {
+					Width  int     `json:"Width"`
+					Height int     `json:"Height"`
+					FPS    float64 `json:"Fps"`
+				} `json:"VideoStreamSet"`
+			} `json:"MetaData"`
+		}{URL: "https://example.com/result.mp4"})
+		vt.Output.Usage.TotalSeconds = badTotal
+		got, err := parseWan3Result(vt, "")
+		require.ErrorContains(t, err, "TotalSeconds")
+		require.Nil(t, got)
 	}
 	r, err = a.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":1,"ErrCodeExt":"FailedOperation.ContentReviewFailed","Message":"rejected"}}}`))
 	require.NoError(t, err)

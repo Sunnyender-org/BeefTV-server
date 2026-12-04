@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gorm.io/gorm"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -242,6 +244,8 @@ func TestVideoPollHTTPErrorNeverRefundsAndHonorsRetryAfter(t *testing.T) {
 	require.NoError(t, model.DB.First(&row, "task_id = ?", job.TaskID).Error)
 	require.GreaterOrEqual(t, row.NextPollAt, now+120000)
 	require.Equal(t, 429, row.LastHTTPCode)
+	require.Equal(t, "upstream_http", row.LastErrorCode)
+	require.Empty(t, row.LastErrorDetail)
 	require.True(t, row.Active)
 	var task model.Task
 	require.NoError(t, model.DB.First(&task, job.TaskID).Error)
@@ -352,8 +356,77 @@ func TestVideoPollNestedParseTimeoutDoesNotPublishOrRefund(t *testing.T) {
 	var poll model.VideoPoll
 	require.NoError(t, model.DB.First(&poll, "task_id = ?", job.TaskID).Error)
 	require.Equal(t, "timeout", poll.LastErrorCode)
+	require.Empty(t, poll.LastErrorDetail)
 	require.True(t, poll.Active)
 	require.Zero(t, countLogs(t))
+}
+
+func TestVideoPollQueryErrorPersistsSanitizedTruncatedDetail(t *testing.T) {
+	setupPollSchedulerTest(t)
+	seedSeedanceChannel(t, 11, "https://vod.tencentcloudapi.com", "vod|1300123456|SecIdABC123|SecKeyXYZ789")
+	seedSchedulerTask(t, 11, "parse-error", "https://vod.tencentcloudapi.com")
+	var task model.Task
+	require.NoError(t, model.DB.Where("task_id = ?", "parse-error").First(&task).Error)
+
+	var fetchErr error
+	var parseErr error
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		return &schedulerTestAdaptor{
+			fetch: func(context.Context, string) (*http.Response, error) {
+				if fetchErr != nil {
+					return nil, fetchErr
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"FINISH"}`))}, nil
+			},
+			parse: func([]byte) (*relaycommon.TaskInfo, error) {
+				return nil, parseErr
+			},
+		}
+	}
+
+	ctx := context.Background()
+	_, err := model.DiscoverVideoPolls(ctx, 0, 10)
+	require.NoError(t, err)
+
+	pollOnce := func() model.VideoPoll {
+		require.NoError(t, model.DB.Model(&model.VideoPoll{}).Where("task_id = ?", task.ID).Update("next_poll_at", 0).Error)
+		require.NoError(t, model.DB.Model(&model.VideoPollChannel{}).Where("channel_id = ?", 11).Update("next_start_at", 0).Error)
+		job, err := model.ClaimVideoPoll(ctx, 11, time.Now().UnixMilli(), time.Minute, 8, 4, time.Millisecond)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		executeVideoPoll(ctx, videoPollConfig{Interval: time.Second, Timeout: time.Second}, *job)
+		var row model.VideoPoll
+		require.NoError(t, model.DB.First(&row, "task_id = ?", task.ID).Error)
+		return row
+	}
+
+	// 1. Parse error with embedded URL must persist sanitized cause (not generic "video status HTTP 200").
+	parseErr = errors.New("finished VOD task is missing valid TotalSeconds for https://internal.example.com/secret?sig=abc123")
+	row := pollOnce()
+	require.Equal(t, 200, row.LastHTTPCode)
+	require.Equal(t, "query_error", row.LastErrorCode)
+	require.Contains(t, row.LastErrorDetail, "finished VOD task is missing valid TotalSeconds")
+	require.NotContains(t, row.LastErrorDetail, "https://")
+	require.NotContains(t, row.LastErrorDetail, "sig=abc123")
+
+	// 2. Proxy URLs, credentials, VOD key segments, NUL bytes, invalid UTF-8 and newlines must be redacted/sanitized.
+	fetchErr = errors.New("proxy socks5://user:pass@proxy:1080 failed\r\nheader Authorization: Bearer secret-tok Basic dXNlcjpwYXNz id=AKID1234567890 key=sk-proj1234567890 api_key=abc cred=SecIdABC123/SecKeyXYZ789\x00\xff\xfe end")
+	row = pollOnce()
+	require.Equal(t, 0, row.LastHTTPCode)
+	require.Equal(t, "query_error", row.LastErrorCode)
+	require.True(t, utf8.ValidString(row.LastErrorDetail))
+	for _, forbidden := range []string{"socks5://", "user:pass", "secret-tok", "dXNlcjpwYXNz", "AKID1234567890", "sk-proj1234567890", "api_key=abc", "SecIdABC123", "SecKeyXYZ789", "\x00", "\n", "\r"} {
+		require.NotContains(t, row.LastErrorDetail, forbidden)
+	}
+	require.Contains(t, row.LastErrorDetail, "end")
+	fetchErr = nil
+
+	// 3. Oversized multibyte error must be cleanly rune-truncated to VideoPollMaxErrorDetailRunes.
+	parseErr = errors.New(strings.Repeat("错", 300))
+	row = pollOnce()
+	require.Equal(t, "query_error", row.LastErrorCode)
+	require.Equal(t, model.VideoPollMaxErrorDetailRunes, utf8.RuneCountInString(row.LastErrorDetail))
+	require.True(t, utf8.ValidString(row.LastErrorDetail))
 }
 
 func TestVideoPollIdleDoesNotScanDatabaseAtWorkerTickRate(t *testing.T) {

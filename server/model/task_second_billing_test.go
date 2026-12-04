@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -191,6 +192,60 @@ func TestPublicTaskVideoSecondBillingWan3VODAndAli(t *testing.T) {
 		pending.Status = status
 		require.Nil(t, PublicTaskVideoSecondBilling(&pending))
 	}
+
+	// Combined reference + output seconds > 30s (e.g. 16s input + 15s output = 31s)
+	// must build and project receipts cleanly, while values > 46s or NaN are rejected.
+	vodRef31 := *vodRef
+	vodRef31.Quota = common.QuotaFromFloat(0.405 * 1 * 2 * 31 * common.QuotaPerUnit)
+	vodRef31.Data = []byte(`{"Response":{"AigcVideoTask":{"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video","Usage":"Reference"}],"OutputConfig":{"Duration":15,"Resolution":"720P"}},"Output":{"Usage":{"InputSeconds":16,"OutputSeconds":15,"TotalSeconds":31}}}}}`)
+	require.Equal(t, map[string]any{
+		"billing_mode":        "video_seconds",
+		"resolution":          "720p",
+		"output_seconds":      15.0,
+		"input_video_seconds": 16.0,
+		"total_seconds":       31.0,
+		"currency":            "CNY",
+		"output_price_cny":    0.81,
+		"settled_amount_cny":  25.11,
+	}, PublicTaskVideoSecondBilling(&vodRef31))
+
+	aliRef31 := &Task{
+		Action:     constant.TaskActionGenerate,
+		Status:     TaskStatusSuccess,
+		Quota:      common.QuotaFromFloat(0.405 * 1 * 2 * 31 * common.QuotaPerUnit),
+		Properties: Properties{OriginModelName: "wan3.0-video"},
+		PrivateData: TaskPrivateData{
+			WalletMarket: WalletMarketEnterprise,
+			BillingContext: &TaskBillingContext{
+				OriginModelName: "wan3.0-video",
+				BillingCurrency: "CNY",
+				ModelPrice:      0.405,
+				GroupRatio:      1,
+			},
+		},
+		Data: []byte(`{"output":{"task_status":"SUCCEEDED"},"usage":{"duration":31,"SR":720}}`),
+	}
+	require.Equal(t, map[string]any{
+		"billing_mode":       "video_seconds",
+		"resolution":         "720p",
+		"total_seconds":      31.0,
+		"currency":           "CNY",
+		"output_price_cny":   0.81,
+		"settled_amount_cny": 25.11,
+	}, PublicTaskVideoSecondBilling(aliRef31))
+
+	vodOverCap := *vodRef
+	vodOverCap.Quota = common.QuotaFromFloat(0.405 * 1 * 2 * 47 * common.QuotaPerUnit)
+	vodOverCap.Data = []byte(`{"Response":{"AigcVideoTask":{"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Resolution":"720P"}},"Output":{"Usage":{"InputSeconds":17,"OutputSeconds":30,"TotalSeconds":47}}}}}`)
+	require.Nil(t, PublicTaskVideoSecondBilling(&vodOverCap))
+
+	aliOverCap := *aliRef31
+	aliOverCap.Quota = common.QuotaFromFloat(0.405 * 1 * 2 * 47 * common.QuotaPerUnit)
+	aliOverCap.Data = []byte(`{"output":{"task_status":"SUCCEEDED"},"usage":{"duration":47,"SR":720}}`)
+	require.Nil(t, PublicTaskVideoSecondBilling(&aliOverCap))
+
+	require.Nil(t, BuildWan3VideoSecondBilling(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", 47, nil, nil))
+	require.Nil(t, BuildWan3VideoSecondBilling(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", math.NaN(), nil, nil))
 }
 
 func TestSanitizeVideoSecondBillingPreservesPerSecondAndDropsInternalModes(t *testing.T) {

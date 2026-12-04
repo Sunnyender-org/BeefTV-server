@@ -16,8 +16,11 @@ func isWan3Task(task *model.Task) bool {
 // USD and CNY base prices and group factors are frozen at submission. Do not
 // consult current configuration or derive a wallet from the resource group.
 func wan3FinalQuota(task *model.Task, result *rc.TaskInfo) (int, error) {
-	if result == nil || result.BillableSeconds <= 0 || result.BillableSeconds > 30 || math.IsNaN(result.BillableSeconds) || math.IsInf(result.BillableSeconds, 0) {
+	if result == nil || math.IsNaN(result.BillableSeconds) || math.IsInf(result.BillableSeconds, 0) || result.BillableSeconds <= 0 {
 		return 0, fmt.Errorf("successful Wan 3 task is missing valid billable seconds")
+	}
+	if result.BillableSeconds > float64(ratio_setting.Wan3MaxBillableSeconds) {
+		return 0, fmt.Errorf("successful Wan 3 task billable seconds %.2f exceeds cap %d", result.BillableSeconds, ratio_setting.Wan3MaxBillableSeconds)
 	}
 	if _, ok := ratio_setting.Wan3ResolutionRatio(result.BillingResolution); !ok {
 		return 0, fmt.Errorf("successful Wan 3 task has unpriced resolution")

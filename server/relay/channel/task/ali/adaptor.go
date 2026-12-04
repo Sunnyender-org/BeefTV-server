@@ -495,12 +495,14 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		otherRatios[k] = v
 	}
 	if aliReq.Model == ratio_setting.Wan3VideoModel {
+		hasReferenceVideo := false
 		for _, m := range aliReq.Input.Media {
 			if m.Type == "reference_video" {
-				otherRatios["seconds"] = 30
+				hasReferenceVideo = true
 				break
 			}
 		}
+		otherRatios["seconds"] = float64(ratio_setting.Wan3EstimatedReserveSeconds(aliReq.Parameters.Duration, hasReferenceVideo))
 	}
 	return otherRatios
 }

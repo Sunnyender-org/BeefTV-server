@@ -38,11 +38,60 @@ func TestWan3FinalBillingUsesFrozenMarketPrice(t *testing.T) {
 func TestWan3CannotPublishSuccessWithoutUsage(t *testing.T) {
 	task := &model.Task{Status: model.TaskStatusSuccess}
 	task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: "wan3.0-video", PerCallBilling: true, ModelPrice: .05, GroupRatio: .8}
-	for _, r := range []*rc.TaskInfo{nil, {}, {BillableSeconds: 5, BillingResolution: "4k"}, {BillableSeconds: math.NaN(), BillingResolution: "480P"}, {BillableSeconds: 31, BillingResolution: "480P"}} {
+	for _, r := range []*rc.TaskInfo{nil, {}, {BillableSeconds: 5, BillingResolution: "4k"}, {BillableSeconds: math.NaN(), BillingResolution: "480P"}, {BillableSeconds: math.Inf(1), BillingResolution: "480P"}, {BillableSeconds: 47, BillingResolution: "480P"}} {
 		ok, err := FinalizePolledTaskBilling(context.Background(), &mockAdaptor{}, task, model.TaskStatusInProgress, r)
 		require.Error(t, err)
 		require.False(t, ok)
 	}
+	_, err := wan3FinalQuota(task, &rc.TaskInfo{BillableSeconds: 47, BillingResolution: "480P"})
+	require.ErrorContains(t, err, "47.00")
+	require.ErrorContains(t, err, "46")
+}
+
+func TestWan3ReferenceVideoCombinedSecondsOver30SettlesAndBuildsReceipt(t *testing.T) {
+	// seedAtomicBillingTask reserves 3000 quota (exact 30s at 0.0001 * 2 * 500000 = 100/s) out of 10000 wallet (7000 remaining).
+	// Settling at 31s (15s output + 16s input = 3100 quota) exercises supplemental deduction on an existing 30s-reserved task.
+	task := seedAtomicBillingTask(t, model.WalletMarketEnterprise)
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		OriginModelName: "wan3.0-video",
+		BillingCurrency: "CNY",
+		PerCallBilling:  true,
+		ModelPrice:      .0001,
+		GroupRatio:      1,
+		PreConsumed:     true,
+	}
+	require.NoError(t, task.Update())
+
+	outSec, inSec := 15.0, 16.0
+	task.Status = model.TaskStatusSuccess
+	result := &rc.TaskInfo{
+		Status:                model.TaskStatusSuccess,
+		BillableSeconds:       31.0,
+		BillableOutputSeconds: &outSec,
+		BillableInputSeconds:  &inSec,
+		BillingResolution:     "720P",
+	}
+	won, err := FinalizePolledTaskBilling(context.Background(), &mockAdaptor{}, task, model.TaskStatusInProgress, result)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	persisted := readTask(t, task.ID)
+	// 0.0001 * 1 * 2 (720P) * 31 * 500000 = 3100
+	require.Equal(t, 3100, persisted.Quota)
+	require.Equal(t, 6900, atomicWalletQuota(t, task, model.WalletMarketEnterprise))
+	require.Equal(t, 6900, getTokenRemainQuota(t, task.PrivateData.TokenId))
+	require.Equal(t, map[string]any{
+		"billing_mode":        "video_seconds",
+		"resolution":          "720p",
+		"output_seconds":      15.0,
+		"input_video_seconds": 16.0,
+		"total_seconds":       31.0,
+		"currency":            "CNY",
+		"output_price_cny":    0.0002,
+		"settled_amount_cny":  0.0062,
+	}, persisted.PrivateData.BillingContext.VideoSecondBilling)
+	persisted.Data = nil
+	require.Equal(t, persisted.PrivateData.BillingContext.VideoSecondBilling, model.PublicTaskVideoSecondBilling(persisted))
 }
 
 func TestWan3ActualSecondsFinalizeWalletOnce(t *testing.T) {

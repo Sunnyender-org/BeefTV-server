@@ -12,6 +12,8 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
+const VideoPollMaxErrorDetailRunes = 256
+
 // VideoPoll owns scheduling only. Task remains the generation and billing truth.
 type VideoPoll struct {
 	TaskID          int64  `gorm:"primaryKey;autoIncrement:false"`
