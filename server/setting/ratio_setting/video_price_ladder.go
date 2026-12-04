@@ -174,7 +174,8 @@ type VideoUSDShape struct {
 }
 
 var videoUSDShapes = map[string]VideoUSDShape{
-	Wan3VideoModel: {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
+	Wan3VideoModel:      {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
+	Wan3VideoPrimeModel: {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
 	// xAI list: 480p $0.08/s, 720p $0.14/s, 1080p $0.25/s, image input $0.01, video input $0.01/s.
 	GrokVideo15Model: {
 		ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 1.75, "1080p": 3.125},

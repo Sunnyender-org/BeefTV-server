@@ -2,13 +2,21 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	rc "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"math"
-	"testing"
 )
 
 func TestWan3FinalBillingUsesFrozenMarketPrice(t *testing.T) {
@@ -221,4 +229,303 @@ func TestVideoTokenSettlementFreezesBillingReceipt(t *testing.T) {
 	require.NoError(t, model.LOG_DB.Where("billing_key = ?", "video-settle:"+persisted.TaskID).First(&logRow).Error)
 	require.Contains(t, logRow.Content, "（按 Token 计费）")
 	require.NotContains(t, logRow.Content, "（按秒计费）")
+}
+
+func TestWan3PrimeDowngradeSettlementAndReceipt(t *testing.T) {
+	// Prime reserved at 0.0002 * 2 (720P) * 5s * 500000 = 1000 quota, downgraded to standard 0.0001 -> 500 quota.
+	task := seedAtomicBillingTask(t, model.WalletMarketEnterprise)
+	task.Properties.OriginModelName = ratio_setting.Wan3VideoPrimeModel
+	task.Properties.UpstreamModelName = ratio_setting.Wan3VideoPrimeModel
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		OriginModelName:     ratio_setting.Wan3VideoPrimeModel,
+		BillingCurrency:     "CNY",
+		PerCallBilling:      true,
+		ModelPrice:          0.0002,
+		DowngradeModelPrice: 0.0001,
+		GroupRatio:          1,
+		PreConsumed:         true,
+	}
+	task.Data = []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://example.com/v.mp4"},"usage":{"duration":5.0,"output_video_duration":5.0,"input_video_duration":0.0,"SR":720,"served_model":"wan3.0-video"}}`)
+	require.NoError(t, task.Update())
+
+	outSec, inSec := 5.0, 0.0
+	task.Status = model.TaskStatusSuccess
+	result := &rc.TaskInfo{
+		Status:                model.TaskStatusSuccess,
+		BillableSeconds:       5.0,
+		BillableOutputSeconds: &outSec,
+		BillableInputSeconds:  &inSec,
+		BillingResolution:     "720P",
+		ServedModel:           ratio_setting.Wan3VideoModel,
+	}
+	won, err := FinalizePolledTaskBilling(context.Background(), &mockAdaptor{}, task, model.TaskStatusInProgress, result)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	persisted := readTask(t, task.ID)
+	// Downgraded standard rate: 0.0001 * 2 * 5 * 500000 = 500 (seed reserved 3000 -> refund 2500 -> wallet 9500).
+	require.Equal(t, 500, persisted.Quota)
+	require.Equal(t, 9500, atomicWalletQuota(t, task, model.WalletMarketEnterprise))
+	require.Equal(t, map[string]any{
+		"billing_mode":       "video_seconds",
+		"resolution":         "720p",
+		"output_seconds":     5.0,
+		"total_seconds":      5.0,
+		"currency":           "CNY",
+		"served_model":       "wan3.0-video",
+		"output_price_cny":   0.0002,
+		"settled_amount_cny": 0.001,
+	}, persisted.PrivateData.BillingContext.VideoSecondBilling)
+	require.Equal(t, persisted.PrivateData.BillingContext.VideoSecondBilling, model.PublicTaskVideoSecondBilling(persisted))
+
+	// Historical fallback reconstruction from task.Data must match the downgraded charge.
+	persisted.PrivateData.BillingContext.VideoSecondBilling = nil
+	reconstructed := model.PublicTaskVideoSecondBilling(persisted)
+	require.Equal(t, map[string]any{
+		"billing_mode":       "video_seconds",
+		"resolution":         "720p",
+		"output_seconds":     5.0,
+		"total_seconds":      5.0,
+		"currency":           "CNY",
+		"served_model":       "wan3.0-video",
+		"output_price_cny":   0.0002,
+		"settled_amount_cny": 0.001,
+	}, reconstructed)
+
+	// Non-downgraded Prime settles at Prime ModelPrice without served_model downgrade marker.
+	primeTask := &model.Task{
+		Status: model.TaskStatusSuccess,
+		Properties: model.Properties{
+			OriginModelName:   ratio_setting.Wan3VideoPrimeModel,
+			UpstreamModelName: ratio_setting.Wan3VideoPrimeModel,
+		},
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName:     ratio_setting.Wan3VideoPrimeModel,
+				BillingCurrency:     "CNY",
+				PerCallBilling:      true,
+				ModelPrice:          0.0002,
+				DowngradeModelPrice: 0.0001,
+				GroupRatio:          1,
+			},
+		},
+	}
+	qPrime, err := wan3FinalQuota(primeTask, &rc.TaskInfo{
+		Status:            model.TaskStatusSuccess,
+		BillableSeconds:   5.0,
+		BillingResolution: "720P",
+		ServedModel:       ratio_setting.Wan3VideoPrimeModel,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000, qPrime)
+
+	// Guard: misconfigured DowngradeModelPrice >= ModelPrice must never overcharge.
+	primeTask.PrivateData.BillingContext.DowngradeModelPrice = 0.0005
+	qGuarded, err := wan3FinalQuota(primeTask, &rc.TaskInfo{
+		Status:            model.TaskStatusSuccess,
+		BillableSeconds:   5.0,
+		BillingResolution: "720P",
+		ServedModel:       ratio_setting.Wan3VideoModel,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000, qGuarded)
+}
+
+func TestResolveWan3PrimeDowngradeModelPrice(t *testing.T) {
+	previousEnterprise := ratio_setting.EnterpriseCNYPricebookJSON()
+	previousGlobal := ratio_setting.GlobalUSDPricebook2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(previousEnterprise))
+		require.NoError(t, ratio_setting.UpdateGlobalUSDPricebookByJSONString(previousGlobal))
+	})
+
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"wan3.0-video": {"fixed_cny": 0.25},
+		"wan3.0-video-prime": {"fixed_cny": 0.40}
+	}`))
+	info := &rc.RelayInfo{OriginModelName: ratio_setting.Wan3VideoPrimeModel}
+	info.PriceData.ModelPrice = 0.40
+	require.InDelta(t, 0.25, ResolveWan3PrimeDowngradeModelPrice(ratio_setting.EnterpriseCNYPricebookID, info), 1e-9)
+
+	// Non-prime never resolves a downgrade price.
+	stdInfo := &rc.RelayInfo{OriginModelName: ratio_setting.Wan3VideoModel}
+	stdInfo.PriceData.ModelPrice = 0.25
+	require.Zero(t, ResolveWan3PrimeDowngradeModelPrice(ratio_setting.EnterpriseCNYPricebookID, stdInfo))
+
+	// Standard price >= Prime price returns 0 so downgrade never increases charge.
+	info.PriceData.ModelPrice = 0.20
+	require.Zero(t, ResolveWan3PrimeDowngradeModelPrice(ratio_setting.EnterpriseCNYPricebookID, info))
+
+	// Global USD pricebook resolves standard wan3.0-video USD price.
+	require.NoError(t, ratio_setting.UpdateGlobalUSDPricebookByJSONString(`{
+		"wan3.0-video": {"mode": "per_request", "per_request_usd": 0.04},
+		"wan3.0-video-prime": {"mode": "per_request", "per_request_usd": 0.06}
+	}`))
+	info.PriceData.ModelPrice = 0.06
+	require.InDelta(t, 0.04, ResolveWan3PrimeDowngradeModelPrice(ratio_setting.GlobalUSDPricebookID, info), 1e-9)
+}
+
+func TestWan3PrimeBatchAcceptancePreservesFrozenDowngradePriceAndServedModelUsage(t *testing.T) {
+	task := seedAtomicBillingTask(t, model.WalletMarketEnterprise)
+	require.NoError(t, model.DB.AutoMigrate(&model.VideoSubmission{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+
+	previousEnterprise := ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(previousEnterprise))
+	})
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"wan3.0-video": {"fixed_cny": 0.0001},
+		"wan3.0-video-prime": {"fixed_cny": 0.0002}
+	}`))
+
+	submission := &model.VideoSubmission{
+		ID:           "sub-batch-prime-1",
+		UserID:       task.UserId,
+		Market:       model.WalletMarketEnterprise,
+		RequestID:    "req-batch-prime-1",
+		PublicTaskID: task.TaskID,
+		State:        "submitting",
+	}
+	require.NoError(t, model.DB.Create(submission).Error)
+
+	batch := &model.VideoBatch{
+		ID:             "batch-prime-1",
+		SubmissionID:   submission.ID,
+		UserID:         task.UserId,
+		Market:         model.WalletMarketEnterprise,
+		RequestedCount: 2,
+		ModelName:      ratio_setting.Wan3VideoPrimeModel,
+		RoutingGroup:   ratio_setting.EnterpriseBillingGroup,
+	}
+	require.NoError(t, model.DB.Create(batch).Error)
+
+	task.Status = model.TaskStatusSubmitting
+	task.Properties.OriginModelName = ratio_setting.Wan3VideoPrimeModel
+	task.Properties.UpstreamModelName = ratio_setting.Wan3VideoPrimeModel
+	task.PrivateData.VideoSubmissionID = submission.ID
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		OriginModelName:     ratio_setting.Wan3VideoPrimeModel,
+		BillingCurrency:     "CNY",
+		PricebookID:         ratio_setting.EnterpriseCNYPricebookID,
+		PerCallBilling:      true,
+		ModelPrice:          0.0002,
+		DowngradeModelPrice: 0.0001,
+		GroupRatio:          1,
+		PreConsumed:         true,
+	}
+	require.NoError(t, task.Update())
+	require.NoError(t, model.DB.Create(&model.VideoBatchItem{
+		BatchID:      batch.ID,
+		ItemIndex:    0,
+		TaskID:       task.ID,
+		PublicTaskID: task.TaskID,
+		DispatchedAt: 1,
+	}).Error)
+
+	// Simulate batch dispatch where gin.Context lacks pricebook_id AND live pricebook drifted after submit.
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"wan3.0-video": {"fixed_cny": 0.00019},
+		"wan3.0-video-prime": {"fixed_cny": 0.0002}
+	}`))
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	c.Set(VideoSubmissionContextKey, submission)
+	c.Set(VideoBatchContextKey, batch.ID)
+	SetReservedVideoTask(c, task)
+
+	info := &rc.RelayInfo{
+		OriginModelName: ratio_setting.Wan3VideoPrimeModel,
+		WalletMarket:    model.WalletMarketEnterprise,
+		UserId:          task.UserId,
+		UsingGroup:      ratio_setting.EnterpriseBillingGroup,
+		ChannelMeta:     &rc.ChannelMeta{UpstreamModelName: ratio_setting.Wan3VideoPrimeModel, ChannelId: task.ChannelId},
+		TaskRelayInfo:   &rc.TaskRelayInfo{Action: constant.TaskActionText2Video},
+	}
+	info.PriceData.UsePrice = true
+	info.PriceData.ModelPrice = 0.0002
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+
+	require.NoError(t, AcceptVideoTask(c, info, "upstream-prime-batch-1", []byte(`{}`), task.Quota))
+	require.InDelta(t, 0.0001, task.PrivateData.BillingContext.DowngradeModelPrice, 1e-12, "acceptance must preserve submission-frozen DowngradeModelPrice")
+
+	// Settle with Ali served_model downgrade to wan3.0-video (0.0001 * 2 * 5 * 500000 = 500 quota).
+	outSec, inSec := 5.0, 0.0
+	task.Status = model.TaskStatusSuccess
+	result := &rc.TaskInfo{
+		Status:                model.TaskStatusSuccess,
+		BillableSeconds:       5.0,
+		BillableOutputSeconds: &outSec,
+		BillableInputSeconds:  &inSec,
+		BillingResolution:     "720P",
+		ServedModel:           ratio_setting.Wan3VideoModel,
+	}
+	won, err := FinalizePolledTaskBilling(context.Background(), &mockAdaptor{}, task, model.TaskStatusNotStart, result)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	persisted := readTask(t, task.ID)
+	require.Equal(t, 500, persisted.Quota)
+	require.Equal(t, 9500, atomicWalletQuota(t, task, model.WalletMarketEnterprise))
+
+	usageRaw := projectManagedMediaTaskUsage(context.Background(), persisted)
+	require.NotEmpty(t, usageRaw)
+	var usage map[string]any
+	require.NoError(t, json.Unmarshal(usageRaw, &usage))
+	require.Equal(t, "video_seconds", usage["billing_mode"])
+	require.Equal(t, "720p", usage["resolution"])
+	require.Equal(t, ratio_setting.Wan3VideoModel, usage["served_model"])
+	require.InDelta(t, 5.0, usage["total_seconds"], 1e-9)
+}
+
+func TestEstimateRequestTokenSkipsHostFetchForStreamingOmniMediaURLs(t *testing.T) {
+	prevCountToken, prevGetMediaToken := constant.CountToken, constant.GetMediaToken
+	constant.CountToken = true
+	constant.GetMediaToken = true
+	t.Cleanup(func() {
+		constant.CountToken = prevCountToken
+		constant.GetMediaToken = prevGetMediaToken
+	})
+
+	fetched := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	raw := `{
+		"model": "qwen3.8-omni-flash",
+		"stream": true,
+		"messages": [
+			{
+				"role": "user",
+				"content": [
+					{"type": "video_url", "video_url": {"url": "` + srv.URL + `/clip.mp4", "fps": 2}},
+					{"type": "input_audio", "input_audio": {"data": "` + srv.URL + `/voice.wav", "format": "wav"}},
+					{"type": "image_url", "image_url": {"url": "` + srv.URL + `/frame.jpg"}},
+					{"type": "text", "text": "describe"}
+				]
+			}
+		]
+	}`
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.Unmarshal([]byte(raw), &req))
+	meta := req.GetTokenCountMeta()
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "qwen3.8-omni-flash")
+
+	info := &rc.RelayInfo{
+		IsStream:        true,
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "qwen3.8-omni-flash",
+	}
+	tokens, err := EstimateRequestToken(c, meta, info)
+	require.NoError(t, err)
+	require.False(t, fetched, "streaming video/audio/non-OpenAI image URLs must not be fetched by API host during token estimation")
+	require.Greater(t, tokens, 4096*2+256+520)
 }

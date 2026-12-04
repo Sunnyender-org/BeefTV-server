@@ -19,6 +19,7 @@ func TestGlobalUSDPricebookIsIndependentAndResolvesTokenPrice(t *testing.T) {
 	require.InDelta(t, 1.25, resolved.ModelRatio, 0.000001)
 	require.InDelta(t, 4, resolved.CompletionRatio, 0.000001)
 	require.InDelta(t, 0.1, resolved.CacheRatio, 0.000001)
+	require.InDelta(t, 1.0, resolved.ImageRatio, 0.000001)
 	require.NotEmpty(t, GlobalUSDPricebookVersion())
 }
 

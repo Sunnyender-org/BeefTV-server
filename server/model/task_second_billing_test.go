@@ -244,8 +244,8 @@ func TestPublicTaskVideoSecondBillingWan3VODAndAli(t *testing.T) {
 	aliOverCap.Data = []byte(`{"output":{"task_status":"SUCCEEDED"},"usage":{"duration":47,"SR":720}}`)
 	require.Nil(t, PublicTaskVideoSecondBilling(&aliOverCap))
 
-	require.Nil(t, BuildWan3VideoSecondBilling(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", 47, nil, nil))
-	require.Nil(t, BuildWan3VideoSecondBilling(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", math.NaN(), nil, nil))
+	require.Nil(t, BuildWan3VideoSecondBillingForServedModel(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", "", 47, nil, nil))
+	require.Nil(t, BuildWan3VideoSecondBillingForServedModel(vodRef.PrivateData.BillingContext, WalletMarketEnterprise, "720P", "", math.NaN(), nil, nil))
 }
 
 func TestSanitizeVideoSecondBillingPreservesPerSecondAndDropsInternalModes(t *testing.T) {

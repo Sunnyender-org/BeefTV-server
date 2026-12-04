@@ -85,9 +85,19 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 	reference, hasReference := model.OfficialUSDPriceReferences()[name]
 	if price.Mode == ratio_setting.GlobalUSDPriceModeRequest {
 		row.Unit = publicPriceUnitRequest
-		if name == ratio_setting.Wan3VideoModel {
+		if ratio_setting.IsWan3VideoModel(name) {
 			row.Unit = publicPriceUnitSecond
-			row.PricingNote = "Billed on generated and reference video seconds."
+			if shape, ok := ratio_setting.ResolveVideoUSDShape(name); ok && price.PerRequestUSD > 0 && len(shape.ResolutionMultipliers) > 0 {
+				row.PerSecondUSD = make(map[string]float64, len(shape.ResolutionMultipliers))
+				for res, mul := range shape.ResolutionMultipliers {
+					row.PerSecondUSD[res] = price.PerRequestUSD * mul
+				}
+			}
+			if name == ratio_setting.Wan3VideoPrimeModel {
+				row.PricingNote = "Billed on generated and reference video seconds; degraded tasks bill at standard wan3.0-video rates."
+			} else {
+				row.PricingNote = "Billed on generated and reference video seconds."
+			}
 		} else if (hasReference && reference.Unit == model.OfficialPriceUnitImage) || looksLikeImageModel(name) {
 			row.Unit = publicPriceUnitImage
 		}

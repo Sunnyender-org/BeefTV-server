@@ -231,3 +231,78 @@ func TestWan3ReferenceMentionRewrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "@图片1 缓慢推进镜头", req.Input.Prompt)
 }
+
+func TestWan3PrimeRequestCanonicalMappingAndUsageParse(t *testing.T) {
+	info := &rc.RelayInfo{OriginModelName: "wan3.0-video-prime", ChannelMeta: &rc.ChannelMeta{}}
+	ratio := "21:9"
+	input := rc.TaskSubmitReq{
+		Model:   "wan3.0-video-prime",
+		Prompt:  "a cat walking on grass",
+		Size:    "1080p",
+		Ratio:   &ratio,
+		Seconds: "5",
+	}
+	req, err := (&TaskAdaptor{}).convertToAliRequest(info, input)
+	require.NoError(t, err)
+	require.Equal(t, "wan3.0-video-prime", req.Model)
+	require.Equal(t, "1080P", req.Parameters.Resolution)
+	require.Equal(t, "21:9", req.Parameters.Ratio)
+	require.Equal(t, 5, req.Parameters.Duration)
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Set("task_request", input)
+	require.Equal(t, map[string]float64{"seconds": 5, "resolution-1080P": 4}, (&TaskAdaptor{}).EstimateBilling(ctx, info))
+
+	// Cross-model mapping between standard and prime must be rejected.
+	crossPrimeToStd := &rc.RelayInfo{
+		OriginModelName: "wan3.0-video-prime",
+		ChannelMeta:     &rc.ChannelMeta{IsModelMapped: true, UpstreamModelName: "wan3.0-video"},
+	}
+	_, err = (&TaskAdaptor{}).convertToAliRequest(crossPrimeToStd, input)
+	require.ErrorContains(t, err, "wan3.0-video-prime must use its canonical upstream model")
+
+	crossStdToPrime := &rc.RelayInfo{
+		OriginModelName: "wan3.0-video",
+		ChannelMeta:     &rc.ChannelMeta{IsModelMapped: true, UpstreamModelName: "wan3.0-video-prime"},
+	}
+	_, err = (&TaskAdaptor{}).convertToAliRequest(crossStdToPrime, rc.TaskSubmitReq{Model: "wan3.0-video", Prompt: "cat", Seconds: "5"})
+	require.ErrorContains(t, err, "wan3.0-video must use its canonical upstream model")
+
+	// ParseTaskResult captures output_video_duration, input_video_duration, and served_model.
+	result, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{
+		"request_id": "req-prime-1",
+		"model": "wan3.0-video-prime",
+		"output": {
+			"task_id": "task-prime-1",
+			"task_status": "SUCCEEDED",
+			"video_url": "https://dashscope-a717.oss-accelerate.aliyuncs.com/result/video.mp4"
+		},
+		"usage": {
+			"duration": 9.0,
+			"output_video_duration": 5.0,
+			"input_video_duration": 4.0,
+			"SR": 1080,
+			"fps": 30,
+			"ratio": "21:9",
+			"video_count": 1,
+			"served_model": "wan3.0-video"
+		}
+	}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusSuccess, result.Status)
+	require.Equal(t, 9.0, result.BillableSeconds)
+	require.NotNil(t, result.BillableOutputSeconds)
+	require.Equal(t, 5.0, *result.BillableOutputSeconds)
+	require.NotNil(t, result.BillableInputSeconds)
+	require.Equal(t, 4.0, *result.BillableInputSeconds)
+	require.Equal(t, "1080P", result.BillingResolution)
+	require.Equal(t, "wan3.0-video", result.ServedModel)
+
+	// Missing SR must leave BillingResolution empty instead of "0P".
+	noSR, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{
+		"output": {"task_id": "t2", "task_status": "SUCCEEDED", "video_url": "https://example.com/v.mp4"},
+		"usage": {"duration": 5.0}
+	}`))
+	require.NoError(t, err)
+	require.Empty(t, noSR.BillingResolution)
+}

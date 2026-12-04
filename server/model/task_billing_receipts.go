@@ -12,11 +12,23 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
-// Wan3UnitPriceRaw returns the unrounded frozen per-second selling price
-// (ModelPrice * GroupRatio * resolutionRatio) for a Wan 3.0 task. Both
-// settlement billing (service.wan3FinalQuota) and historical receipt fallback
-// use this single formula so quota and receipt math cannot drift apart.
-func Wan3UnitPriceRaw(bc *TaskBillingContext, resolution string) (float64, bool) {
+func wan3UsesDowngradePrice(bc *TaskBillingContext, servedModel string) bool {
+	if bc == nil || bc.OriginModelName != ratio_setting.Wan3VideoPrimeModel {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(servedModel), ratio_setting.Wan3VideoModel) {
+		return false
+	}
+	return finitePositive(bc.DowngradeModelPrice) && finitePositive(bc.ModelPrice) && bc.DowngradeModelPrice < bc.ModelPrice
+}
+
+// Wan3UnitPriceRawForServedModel returns the unrounded frozen per-second
+// selling price (basePrice * GroupRatio * resolutionRatio) for a Wan 3.0 task,
+// applying the frozen standard-rate downgrade unit price when a
+// wan3.0-video-prime task reports served_model=wan3.0-video. Both settlement
+// billing (service.wan3FinalQuota) and historical receipt fallback use this
+// single formula so quota and receipt math cannot drift apart.
+func Wan3UnitPriceRawForServedModel(bc *TaskBillingContext, resolution, servedModel string) (float64, bool) {
 	if bc == nil || !finitePositive(bc.ModelPrice) || !finitePositive(bc.GroupRatio) {
 		return 0, false
 	}
@@ -24,21 +36,25 @@ func Wan3UnitPriceRaw(bc *TaskBillingContext, resolution string) (float64, bool)
 	if !ok {
 		return 0, false
 	}
-	raw := bc.ModelPrice * bc.GroupRatio * ratio
+	basePrice := bc.ModelPrice
+	if wan3UsesDowngradePrice(bc, servedModel) {
+		basePrice = bc.DowngradeModelPrice
+	}
+	raw := basePrice * bc.GroupRatio * ratio
 	if !finitePositive(raw) {
 		return 0, false
 	}
 	return raw, true
 }
 
-// BuildWan3VideoSecondBilling builds the canonical customer-safe per-second
-// billing receipt for a settled Wan 3.0 task from its frozen submission price
-// and settled usage.
-func BuildWan3VideoSecondBilling(bc *TaskBillingContext, walletMarket, resolution string, totalSeconds float64, outputSeconds, inputSeconds *float64) map[string]any {
+// BuildWan3VideoSecondBillingForServedModel builds the canonical customer-safe
+// per-second billing receipt for a settled Wan 3.0 task from its frozen
+// submission price and settled usage (recording served_model on prime downgrade).
+func BuildWan3VideoSecondBillingForServedModel(bc *TaskBillingContext, walletMarket, resolution, servedModel string, totalSeconds float64, outputSeconds, inputSeconds *float64) map[string]any {
 	if !finitePositive(totalSeconds) || totalSeconds > float64(ratio_setting.Wan3MaxBillableSeconds) {
 		return nil
 	}
-	rawUnitPrice, ok := Wan3UnitPriceRaw(bc, resolution)
+	rawUnitPrice, ok := Wan3UnitPriceRawForServedModel(bc, resolution, servedModel)
 	if !ok {
 		return nil
 	}
@@ -52,6 +68,9 @@ func BuildWan3VideoSecondBilling(bc *TaskBillingContext, walletMarket, resolutio
 		"resolution":    strings.ToLower(strings.TrimSpace(resolution)),
 		"total_seconds": roundBillingFloat(totalSeconds),
 		"currency":      currency,
+	}
+	if wan3UsesDowngradePrice(bc, servedModel) {
+		out["served_model"] = ratio_setting.Wan3VideoModel
 	}
 	if outputSeconds != nil {
 		outVal := *outputSeconds
@@ -156,10 +175,10 @@ func isWan3TaskModel(task *Task) bool {
 	if task == nil {
 		return false
 	}
-	if task.Properties.OriginModelName == ratio_setting.Wan3VideoModel || task.Properties.UpstreamModelName == ratio_setting.Wan3VideoModel {
+	if ratio_setting.IsWan3VideoModel(task.Properties.OriginModelName) || ratio_setting.IsWan3VideoModel(task.Properties.UpstreamModelName) {
 		return true
 	}
-	return task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.OriginModelName == ratio_setting.Wan3VideoModel
+	return task.PrivateData.BillingContext != nil && ratio_setting.IsWan3VideoModel(task.PrivateData.BillingContext.OriginModelName)
 }
 
 type vodVideoTaskPayload struct {
@@ -417,11 +436,11 @@ func wan3PublicVideoSecondBilling(task *Task) map[string]any {
 		return nil
 	}
 	bc := task.PrivateData.BillingContext
-	resolution, total, outputSec, inputSec, hasSplit, ok := parseWan3SettledUsage(task.Data)
+	resolution, servedModel, total, outputSec, inputSec, hasSplit, ok := parseWan3SettledUsage(task.Data)
 	if !ok {
 		return nil
 	}
-	rawUnitPrice, ok := Wan3UnitPriceRaw(bc, resolution)
+	rawUnitPrice, ok := Wan3UnitPriceRawForServedModel(bc, resolution, servedModel)
 	if !ok {
 		return nil
 	}
@@ -438,7 +457,7 @@ func wan3PublicVideoSecondBilling(task *Task) map[string]any {
 		outVal, inVal := outputSec, inputSec
 		outPtr, inPtr = &outVal, &inVal
 	}
-	out := BuildWan3VideoSecondBilling(bc, task.PrivateData.WalletMarket, resolution, total, outPtr, inPtr)
+	out := BuildWan3VideoSecondBillingForServedModel(bc, task.PrivateData.WalletMarket, resolution, servedModel, total, outPtr, inPtr)
 	AttachSettledAmount(out, chargedQuota)
 	return out
 }
@@ -595,7 +614,7 @@ func parseVideoTokenSettledUsage(raw []byte, bc *TaskBillingContext) (totalToken
 	return 0, "", nil, nil, false
 }
 
-func parseWan3SettledUsage(raw []byte) (resolution string, total, outputSec, inputSec float64, hasSplit, ok bool) {
+func parseWan3SettledUsage(raw []byte) (resolution, servedModel string, total, outputSec, inputSec float64, hasSplit, ok bool) {
 	var vod vodVideoTaskPayload
 	if common.Unmarshal(raw, &vod) == nil && vod.Response.Task != nil {
 		t := vod.Response.Task
@@ -603,7 +622,7 @@ func parseWan3SettledUsage(raw []byte) (resolution string, total, outputSec, inp
 			res := strings.TrimSpace(t.Input.OutputConfig.Resolution)
 			tot := t.Output.Usage.TotalSeconds
 			if _, validRes := ratio_setting.Wan3ResolutionRatio(res); !validRes || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxBillableSeconds) {
-				return "", 0, 0, 0, false, false
+				return "", "", 0, 0, 0, false, false
 			}
 			if t.Output.Usage.OutputSeconds != nil {
 				outVal := *t.Output.Usage.OutputSeconds
@@ -612,35 +631,55 @@ func parseWan3SettledUsage(raw []byte) (resolution string, total, outputSec, inp
 					inVal = *t.Output.Usage.InputSeconds
 				}
 				if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-tot) <= 1e-6 {
-					return res, tot, outVal, inVal, true, true
+					return res, "", tot, outVal, inVal, true, true
 				}
 			}
-			return res, tot, 0, 0, false, true
+			return res, "", tot, 0, 0, false, true
 		}
 	}
 
 	var ali struct {
 		Usage *struct {
-			Duration json.Number     `json:"duration"`
-			SR       json.RawMessage `json:"SR"`
+			Duration            json.Number     `json:"duration"`
+			OutputVideoDuration json.Number     `json:"output_video_duration"`
+			InputVideoDuration  json.Number     `json:"input_video_duration"`
+			SR                  json.RawMessage `json:"SR"`
+			ServedModel         string          `json:"served_model"`
 		} `json:"usage"`
 	}
 	if common.Unmarshal(raw, &ali) == nil && ali.Usage != nil {
 		tot, err := ali.Usage.Duration.Float64()
 		if err != nil || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxBillableSeconds) {
-			return "", 0, 0, 0, false, false
+			return "", "", 0, 0, 0, false, false
 		}
 		sr, err := parsePositiveIntRaw(ali.Usage.SR)
 		if err != nil {
-			return "", 0, 0, 0, false, false
+			return "", "", 0, 0, 0, false, false
 		}
 		res := fmt.Sprintf("%dP", sr)
 		if _, validRes := ratio_setting.Wan3ResolutionRatio(res); !validRes {
-			return "", 0, 0, 0, false, false
+			return "", "", 0, 0, 0, false, false
 		}
-		return res, tot, 0, 0, false, true
+		served := strings.TrimSpace(ali.Usage.ServedModel)
+		if strings.TrimSpace(ali.Usage.OutputVideoDuration.String()) != "" {
+			if outVal, outErr := ali.Usage.OutputVideoDuration.Float64(); outErr == nil && finiteNonNegative(outVal) {
+				inVal := 0.0
+				inOK := true
+				if strings.TrimSpace(ali.Usage.InputVideoDuration.String()) != "" {
+					if parsedIn, inErr := ali.Usage.InputVideoDuration.Float64(); inErr == nil && finiteNonNegative(parsedIn) {
+						inVal = parsedIn
+					} else {
+						inOK = false
+					}
+				}
+				if inOK && math.Abs((outVal+inVal)-tot) <= 1e-6 {
+					return res, served, tot, outVal, inVal, true, true
+				}
+			}
+		}
+		return res, served, tot, 0, 0, false, true
 	}
-	return "", 0, 0, 0, false, false
+	return "", "", 0, 0, 0, false, false
 }
 
 func parsePositiveIntRaw(raw json.RawMessage) (int, error) {

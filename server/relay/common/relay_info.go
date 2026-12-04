@@ -1207,6 +1207,7 @@ type TaskInfo struct {
 	BillableOutputSeconds  *float64 `json:"billable_output_seconds,omitempty"`
 	BillableInputSeconds   *float64 `json:"billable_input_seconds,omitempty"`
 	BillingResolution      string   `json:"billing_resolution,omitempty"`
+	ServedModel            string   `json:"served_model,omitempty"`
 
 	Code             int    `json:"code"`
 	TaskID           string `json:"task_id"`

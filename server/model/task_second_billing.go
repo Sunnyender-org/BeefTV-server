@@ -25,6 +25,7 @@ var publicVideoSecondBillingKeys = []string{
 	"settled_amount_cny",
 	"settled_amount_usd",
 	"currency",
+	"served_model",
 }
 
 // PublicTaskPlatform maps supplier-bearing internal media platforms to

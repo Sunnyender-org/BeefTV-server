@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -91,9 +92,14 @@ type AliVideoOutput struct {
 
 // AliUsage 使用统计
 type AliUsage struct {
-	Duration   json.Number  `json:"duration,omitempty"`
-	VideoCount dto.IntValue `json:"video_count,omitempty"`
-	SR         dto.IntValue `json:"SR,omitempty"`
+	Duration            json.Number  `json:"duration,omitempty"`
+	OutputVideoDuration json.Number  `json:"output_video_duration,omitempty"`
+	InputVideoDuration  json.Number  `json:"input_video_duration,omitempty"`
+	VideoCount          dto.IntValue `json:"video_count,omitempty"`
+	SR                  dto.IntValue `json:"SR,omitempty"`
+	FPS                 dto.IntValue `json:"fps,omitempty"`
+	Ratio               string       `json:"ratio,omitempty"`
+	ServedModel         string       `json:"served_model,omitempty"`
 }
 
 type AliMetadata struct {
@@ -138,7 +144,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return taskErr
 	}
 	req, err := relaycommon.GetTaskRequest(c)
-	isWan3 := err == nil && (req.Model == ratio_setting.Wan3VideoModel || info.OriginModelName == ratio_setting.Wan3VideoModel || info.UpstreamModelName == ratio_setting.Wan3VideoModel)
+	isWan3 := err == nil && (ratio_setting.IsWan3VideoModel(req.Model) || ratio_setting.IsWan3VideoModel(info.OriginModelName) || ratio_setting.IsWan3VideoModel(info.UpstreamModelName))
 	if err == nil && (isWan3 || (len(req.Content) > 0 && string(req.Content) != "null")) {
 		aliReq, convErr := a.convertToAliRequest(info, req)
 		if convErr != nil {
@@ -155,7 +161,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	return fmt.Sprintf("%s/api/v1/services/aigc/video-generation/video-synthesis", a.baseURL), nil
+	return fmt.Sprintf("%s/api/v1/services/aigc/video-generation/video-synthesis", strings.TrimRight(a.baseURL, "/")), nil
 }
 
 // BuildRequestHeader sets required headers for Ali API
@@ -273,7 +279,7 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 			resolution = resolution + "P"
 		}
 	}
-	if aliReq.Model == ratio_setting.Wan3VideoModel {
+	if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 		ratio, ok := ratio_setting.Wan3ResolutionRatio(resolution)
 		if !ok {
 			return nil, fmt.Errorf("unpriced Wan 3 resolution")
@@ -294,7 +300,7 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 	if info.IsModelMapped {
 		upstreamModel = info.UpstreamModelName
 	}
-	if upstreamModel != ratio_setting.Wan3VideoModel && len(req.Content) > 0 && string(req.Content) != "null" {
+	if !ratio_setting.IsWan3VideoModel(upstreamModel) && len(req.Content) > 0 && string(req.Content) != "null" {
 		var content []any
 		if err := common.Unmarshal(req.Content, &content); err != nil {
 			return nil, fmt.Errorf("invalid Ali video content")
@@ -460,9 +466,15 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 		return nil, errors.New("can't change model with metadata")
 	}
 
-	if req.Model == "wan3.0-video" || info.OriginModelName == "wan3.0-video" || upstreamModel == "wan3.0-video" {
-		if upstreamModel != "wan3.0-video" {
-			return nil, errors.New("wan3.0-video must use its canonical upstream model")
+	if ratio_setting.IsWan3VideoModel(req.Model) || ratio_setting.IsWan3VideoModel(info.OriginModelName) || ratio_setting.IsWan3VideoModel(upstreamModel) {
+		expectedUpstream := ratio_setting.Wan3VideoModel
+		if info.OriginModelName == ratio_setting.Wan3VideoPrimeModel || (info.OriginModelName == "" && req.Model == ratio_setting.Wan3VideoPrimeModel) {
+			expectedUpstream = ratio_setting.Wan3VideoPrimeModel
+		} else if info.OriginModelName == "" && !ratio_setting.IsWan3VideoModel(req.Model) && ratio_setting.IsWan3VideoModel(upstreamModel) {
+			expectedUpstream = upstreamModel
+		}
+		if upstreamModel != expectedUpstream {
+			return nil, fmt.Errorf("%s must use its canonical upstream model", expectedUpstream)
 		}
 		if err := normalizeWan3Request(aliReq, req); err != nil {
 			return nil, err
@@ -494,7 +506,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	for k, v := range ratios {
 		otherRatios[k] = v
 	}
-	if aliReq.Model == ratio_setting.Wan3VideoModel {
+	if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 		hasReferenceVideo := false
 		for _, m := range aliReq.Input.Media {
 			if m.Type == "reference_video" {
@@ -567,7 +579,7 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, baseUrl, key str
 		return nil, fmt.Errorf("invalid task_id")
 	}
 
-	uri := fmt.Sprintf("%s/api/v1/tasks/%s", baseUrl, taskID)
+	uri := fmt.Sprintf("%s/api/v1/tasks/%s", strings.TrimRight(baseUrl, "/"), taskID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
@@ -637,7 +649,20 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 
 	if aliResp.Usage != nil {
 		taskResult.BillableSeconds, _ = aliResp.Usage.Duration.Float64()
-		taskResult.BillingResolution = fmt.Sprintf("%dP", aliResp.Usage.SR)
+		if sr := int(aliResp.Usage.SR); sr > 0 {
+			taskResult.BillingResolution = fmt.Sprintf("%dP", sr)
+		}
+		if rawOut := strings.TrimSpace(aliResp.Usage.OutputVideoDuration.String()); rawOut != "" {
+			if outSec, err := aliResp.Usage.OutputVideoDuration.Float64(); err == nil && !math.IsNaN(outSec) && !math.IsInf(outSec, 0) && outSec >= 0 {
+				taskResult.BillableOutputSeconds = &outSec
+			}
+		}
+		if rawIn := strings.TrimSpace(aliResp.Usage.InputVideoDuration.String()); rawIn != "" {
+			if inSec, err := aliResp.Usage.InputVideoDuration.Float64(); err == nil && !math.IsNaN(inSec) && !math.IsInf(inSec, 0) && inSec >= 0 {
+				taskResult.BillableInputSeconds = &inSec
+			}
+		}
+		taskResult.ServedModel = strings.TrimSpace(aliResp.Usage.ServedModel)
 	}
 	// 状态映射
 	switch aliResp.Output.TaskStatus {

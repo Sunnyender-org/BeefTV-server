@@ -34,14 +34,18 @@ func enterpriseWanPerSecondRates(fixedCNY float64) (map[string]float64, bool) {
 // Wan uses its existing per-request pricebook, not the CNY video catalog.
 // Only project models already admitted by the caller's model/market filter.
 func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
-	if entry.Id != ratio_setting.Wan3VideoModel {
+	if !ratio_setting.IsWan3VideoModel(entry.Id) {
 		return false
 	}
 	if entry.DisplayName == "" {
-		entry.DisplayName = "Wan 3.0"
+		if entry.Id == ratio_setting.Wan3VideoPrimeModel {
+			entry.DisplayName = "Wan 3.0 Prime"
+		} else {
+			entry.DisplayName = "Wan 3.0"
+		}
 	}
 	if group == ratio_setting.EnterpriseBillingGroup {
-		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(ratio_setting.Wan3VideoModel); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
+		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(entry.Id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
 			if perSecond, hasRates := enterpriseWanPerSecondRates(*price.FixedCNY); hasRates {
 				rates := make(map[string]ratio_setting.VideoRate, len(perSecond))
 				for res, perSec := range perSecond {
@@ -64,7 +68,7 @@ func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
 			"maxVideos": limits["reference_video"], "maxVideoBytes": wan3MaxVideoBytes, "minVideoDurationSeconds": wan3MinMediaDurationSeconds, "maxVideoDurationSeconds": wan3MaxMediaDurationSeconds, "maxVideoTotalDurationSeconds": wan3MaxMediaDurationSeconds,
 			"maxAudios": limits["reference_audio"], "maxAudioBytes": wan3MaxAudioBytes, "minAudioDurationSeconds": wan3MinMediaDurationSeconds, "maxAudioDurationSeconds": wan3MaxMediaDurationSeconds, "maxAudioTotalDurationSeconds": wan3MaxMediaDurationSeconds},
 		"duration": map[string]any{"selection": "range", "min": ratio_setting.Wan3MinDuration, "max": ratio_setting.Wan3MaxDuration, "step": 1, "default": ratio_setting.Wan3DefaultDuration},
-		"ratios":   wanRatiosForGroup(group), "defaultRatio": ratio_setting.Wan3DefaultRatio,
+		"ratios":   wanRatiosForGroup(group, entry.Id), "defaultRatio": ratio_setting.Wan3DefaultRatio,
 		"resolutions": resolutions, "defaultResolution": ratio_setting.Wan3DefaultResolution,
 		"generateAudio": map[string]any{"supported": true, "default": ratio_setting.Wan3DefaultAudio},
 		"watermark":     map[string]any{"supported": true, "default": false},
@@ -83,15 +87,21 @@ func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
 // Follow the group's active route and stay conservative on virtual, unreadable,
 // or mixed pools; standalone callers without a DB or Wan ability rows keep the
 // full static spec.
-func wanRatiosForGroup(group string) []string {
+func wanRatiosForGroup(group, modelName string) []string {
 	if model.DB == nil {
 		return ratio_setting.Wan3Ratios()
 	}
 	if group == "" || group == "auto" {
+		if modelName == ratio_setting.Wan3VideoPrimeModel {
+			return ratio_setting.Wan3Ratios()
+		}
 		return ratio_setting.Wan3VODRatios()
 	}
-	abilities, err := model.GetEnabledAbilitiesWithChannels(group, ratio_setting.Wan3VideoModel)
+	abilities, err := model.GetEnabledAbilitiesWithChannels(group, modelName)
 	if err != nil {
+		if modelName == ratio_setting.Wan3VideoPrimeModel {
+			return ratio_setting.Wan3Ratios()
+		}
 		return ratio_setting.Wan3VODRatios()
 	}
 	if len(abilities) == 0 {

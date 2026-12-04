@@ -198,6 +198,17 @@ func newVideoBatchRelayContext(ctx context.Context, claim model.VideoBatchDispat
 	relayCtx.Set(service.VideoBatchDispatchContextKey, true)
 	relayCtx.Set(service.VideoBatchContextKey, claim.Batch.ID)
 	task := claim.Task
+	if billing := task.PrivateData.BillingContext; billing != nil {
+		if billing.WandVideoBilling != nil {
+			relayCtx.Set("wand_video_billing", billing.WandVideoBilling)
+		}
+		relayCtx.Set("pricebook_id", billing.PricebookID)
+		relayCtx.Set("pricing_version", billing.PricingVersion)
+		relayCtx.Set("billing_currency", billing.BillingCurrency)
+		if billing.VideoSecondBilling != nil {
+			relayCtx.Set("video_second_billing", billing.VideoSecondBilling)
+		}
+	}
 	service.SetReservedVideoTask(relayCtx, &task)
 	return relayCtx, func() {}
 }

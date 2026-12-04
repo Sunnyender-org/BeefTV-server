@@ -165,6 +165,7 @@ func ResolveGlobalUSDModelPrice(model string) (GlobalUSDResolvedPrice, bool) {
 	resolved := GlobalUSDResolvedPrice{
 		ModelRatio:      price.InputUSD / 2,
 		CompletionRatio: price.OutputUSD / price.InputUSD,
+		ImageRatio:      1,
 	}
 	if price.CacheReadUSD != nil {
 		resolved.CacheRatio = *price.CacheReadUSD / price.InputUSD

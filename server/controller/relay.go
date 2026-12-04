@@ -1180,17 +1180,19 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.SubscriptionPreConsumed = relayInfo.SubscriptionPreConsumed
 		task.PrivateData.WalletPreConsumed = relayInfo.WalletPreConsumed
 		task.PrivateData.TokenId = relayInfo.TokenId
+		pricebookID := c.GetString("pricebook_id")
 		task.PrivateData.BillingContext = &model.TaskBillingContext{
-			PricebookID:     c.GetString("pricebook_id"),
-			PricingVersion:  c.GetString("pricing_version"),
-			BillingCurrency: c.GetString("billing_currency"),
-			ModelPrice:      relayInfo.PriceData.ModelPrice,
-			GroupRatio:      relayInfo.PriceData.GroupRatioInfo.GroupRatio,
-			ModelRatio:      relayInfo.PriceData.ModelRatio,
-			OtherRatios:     relayInfo.PriceData.OtherRatios,
-			OriginModelName: relayInfo.OriginModelName,
-			PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
-			PreConsumed:     relayInfo.FinalPreConsumedQuota > 0,
+			PricebookID:         pricebookID,
+			PricingVersion:      c.GetString("pricing_version"),
+			BillingCurrency:     c.GetString("billing_currency"),
+			ModelPrice:          relayInfo.PriceData.ModelPrice,
+			DowngradeModelPrice: service.ResolveWan3PrimeDowngradeModelPrice(pricebookID, relayInfo),
+			GroupRatio:          relayInfo.PriceData.GroupRatioInfo.GroupRatio,
+			ModelRatio:          relayInfo.PriceData.ModelRatio,
+			OtherRatios:         relayInfo.PriceData.OtherRatios,
+			OriginModelName:     relayInfo.OriginModelName,
+			PerCallBilling:      common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
+			PreConsumed:         relayInfo.FinalPreConsumedQuota > 0,
 		}
 		task.Quota = result.Quota
 		task.Data = result.TaskData

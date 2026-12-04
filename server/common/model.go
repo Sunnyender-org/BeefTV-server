@@ -75,7 +75,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		return "/v1/media-upscale/tasks", true
 	case "grok-imagine-video":
 		return "/v1/videos/edits", true
-	case "wan3.0-video", "sora-2":
+	case "wan3.0-video", "wan3.0-video-prime", "sora-2":
 		return "/v1/videos", true
 	}
 	if strings.HasPrefix(name, "vod/wan/") ||

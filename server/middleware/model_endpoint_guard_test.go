@@ -92,12 +92,20 @@ func TestValidateModelEndpointCompatibilityMatrix(t *testing.T) {
 
 		// Wan 3.0 & Seedance 2.5: video generation only.
 		{name: "wan3-videos", channel: aliCh, model: "wan3.0-video", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
+		{name: "wan3-prime-videos", channel: aliCh, model: "wan3.0-video-prime", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "wan3-vod-videos", channel: tencentCh, model: "vod/wan/3.0", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{
 			name: "wan3-chat-blocked", channel: aliCh, model: "wan3.0-video",
 			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
 			wantMsgContains: []string{"wan3.0-video", "POST /v1/videos"},
 		},
+		{
+			name: "wan3-prime-chat-blocked", channel: aliCh, model: "wan3.0-video-prime",
+			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
+			wantMsgContains: []string{"wan3.0-video-prime", "POST /v1/videos"},
+		},
+		{name: "qwen38-omni-flash-chat", channel: aliCh, model: "qwen3.8-omni-flash", method: http.MethodPost, path: "/v1/chat/completions", wantViolated: false},
+		{name: "qwen38-omni-flash-responses", channel: aliCh, model: "qwen3.8-omni-flash", method: http.MethodPost, path: "/v1/responses", wantViolated: false},
 		{name: "seedance-2.5-videos", channel: doubaoVideoCh, model: "seedance-2.5", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "seedance-2.5-video-generations", channel: doubaoVideoCh, model: "seedance-2.5", method: http.MethodPost, path: "/v1/videos/generations", wantViolated: false},
 		{

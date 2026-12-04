@@ -148,7 +148,20 @@ func snapshotVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform con
 	task.Quota = info.PriceData.Quota
 	task.PrivateData.TokenId = info.TokenId
 	_, task.PrivateData.VideoRoutePinned = c.Get("specific_channel_id")
-	task.PrivateData.BillingContext = &model.TaskBillingContext{PricebookID: c.GetString("pricebook_id"), PricingVersion: c.GetString("pricing_version"), BillingCurrency: c.GetString("billing_currency"), ModelPrice: info.PriceData.ModelPrice, GroupRatio: info.PriceData.GroupRatioInfo.GroupRatio, ModelRatio: info.PriceData.ModelRatio, OtherRatios: info.PriceData.OtherRatios, OriginModelName: info.OriginModelName, PerCallBilling: common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice, PreConsumed: !info.PriceData.FreeModel}
+	pricebookID := c.GetString("pricebook_id")
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		PricebookID:         pricebookID,
+		PricingVersion:      c.GetString("pricing_version"),
+		BillingCurrency:     c.GetString("billing_currency"),
+		ModelPrice:          info.PriceData.ModelPrice,
+		DowngradeModelPrice: ResolveWan3PrimeDowngradeModelPrice(pricebookID, info),
+		GroupRatio:          info.PriceData.GroupRatioInfo.GroupRatio,
+		ModelRatio:          info.PriceData.ModelRatio,
+		OtherRatios:         info.PriceData.OtherRatios,
+		OriginModelName:     info.OriginModelName,
+		PerCallBilling:      common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
+		PreConsumed:         !info.PriceData.FreeModel,
+	}
 	if value, ok := c.Get("wand_video_billing"); ok {
 		if billing, ok := value.(*relaycommon.WandVideoBilling); ok && billing != nil {
 			copy := *billing
@@ -268,6 +281,9 @@ func AcceptVideoTask(c *gin.Context, info *relaycommon.RelayInfo, upstreamID str
 	if frozen := task.PrivateData.BillingContext; frozen != nil && frozen.WandVideoBilling != nil {
 		copy := *frozen.WandVideoBilling
 		acceptedBilling.WandVideoBilling = &copy
+	}
+	if frozen := task.PrivateData.BillingContext; frozen != nil && frozen.DowngradeModelPrice > 0 {
+		acceptedBilling.DowngradeModelPrice = frozen.DowngradeModelPrice
 	}
 	task.PrivateData.VideoAcceptanceBillingContext = acceptedBilling
 	task.PrivateData.BillingContext = task.PrivateData.VideoAcceptanceBillingContext

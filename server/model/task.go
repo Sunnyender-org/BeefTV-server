@@ -189,8 +189,9 @@ type TaskBillingContext struct {
 	PricebookID        string                        `json:"pricebook_id,omitempty"`
 	PricingVersion     string                        `json:"pricing_version,omitempty"`
 	BillingCurrency    string                        `json:"billing_currency,omitempty"`
-	ModelPrice         float64                       `json:"model_price,omitempty"`       // 模型单价
-	GroupRatio         float64                       `json:"group_ratio,omitempty"`       // 分组倍率
+	ModelPrice          float64            `json:"model_price,omitempty"`           // 模型单价
+	DowngradeModelPrice float64            `json:"downgrade_model_price,omitempty"` // 降级结算模型单价（如 wan3.0-video-prime 降级为 wan3.0-video）
+	GroupRatio          float64            `json:"group_ratio,omitempty"`           // 分组倍率
 	ModelRatio         float64                       `json:"model_ratio,omitempty"`       // 模型倍率
 	OtherRatios        map[string]float64            `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName    string                        `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName

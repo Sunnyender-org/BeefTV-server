@@ -1,6 +1,13 @@
 package ratio_setting
 
-const Wan3VideoModel = "wan3.0-video"
+const (
+	Wan3VideoModel      = "wan3.0-video"
+	Wan3VideoPrimeModel = "wan3.0-video-prime"
+)
+
+func IsWan3VideoModel(modelName string) bool {
+	return modelName == Wan3VideoModel || modelName == Wan3VideoPrimeModel
+}
 
 // The public catalog and both Ali/VOD request paths share these input limits.
 const (

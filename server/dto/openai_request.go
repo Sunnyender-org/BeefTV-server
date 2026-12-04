@@ -93,8 +93,10 @@ type GeneralOpenAIRequest struct {
 	// Ali Qwen Params
 	VlHighResolutionImages json.RawMessage `json:"vl_high_resolution_images,omitempty"`
 	EnableThinking         json.RawMessage `json:"enable_thinking,omitempty"`
+	ThinkingBudget         json.RawMessage `json:"thinking_budget,omitempty"`
 	ChatTemplateKwargs     json.RawMessage `json:"chat_template_kwargs,omitempty"`
 	EnableSearch           json.RawMessage `json:"enable_search,omitempty"`
+	UseMultichannel        json.RawMessage `json:"use_multichannel,omitempty"`
 	// ollama Params
 	Think json.RawMessage `json:"think,omitempty"`
 	// baidu v2
@@ -377,6 +379,20 @@ func (m *MediaContent) GetVideoUrl() *MessageVideoUrl {
 			out := &MessageVideoUrl{
 				Url: common.Interface2String(itemMap["url"]),
 			}
+			if rawFPS, ok := itemMap["fps"]; ok {
+				switch v := rawFPS.(type) {
+				case float64:
+					if v > 0 {
+						fps := v
+						out.FPS = &fps
+					}
+				case int:
+					if v > 0 {
+						fps := float64(v)
+						out.FPS = &fps
+					}
+				}
+			}
 			return out
 		}
 	}
@@ -460,7 +476,8 @@ type MessageFile struct {
 }
 
 type MessageVideoUrl struct {
-	Url string `json:"url"`
+	Url string   `json:"url"`
+	FPS *float64 `json:"fps,omitempty"`
 }
 
 const (
@@ -874,6 +891,7 @@ type OpenAIResponsesRequest struct {
 	Prompt        json.RawMessage `json:"prompt,omitempty"`
 	// qwen
 	EnableThinking json.RawMessage `json:"enable_thinking,omitempty"`
+	ThinkingBudget json.RawMessage `json:"thinking_budget,omitempty"`
 	// perplexity
 	Preset json.RawMessage `json:"preset,omitempty"`
 }

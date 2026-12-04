@@ -35,7 +35,8 @@ type AbilityWithChannel struct {
 }
 
 // IsBeefTVCatalogChannel reports whether a channel belongs to the approved
-// upstream supplier families exposed on BeefTV (Tencent, official Volcengine/BytePlus, fal).
+// upstream supplier families exposed on BeefTV (Tencent, official Volcengine/BytePlus,
+// official Alibaba Cloud Model Studio, fal, Higgsfield).
 func IsBeefTVCatalogChannel(channelType int, baseURL string) bool {
 	return IsBeefTVCatalogChannelWithSetting(channelType, baseURL, "")
 }
@@ -49,6 +50,8 @@ func IsBeefTVCatalogChannelWithSetting(channelType int, baseURL, settingRaw stri
 		return true
 	case constant.ChannelTypeVolcEngine, constant.ChannelTypeDoubaoVideo:
 		return isOfficialVolcengineOrBytePlusBaseURL(baseURL)
+	case constant.ChannelTypeAli:
+		return isOfficialAliyunModelStudioBaseURL(baseURL)
 	case constant.ChannelTypeOpenAI:
 		return isBeefTVCatalogOptInSetting(settingRaw)
 	default:
@@ -115,6 +118,29 @@ func isOfficialVolcengineOrBytePlusBaseURL(baseURL string) bool {
 		}
 	}
 	return false
+}
+
+func isOfficialAliyunModelStudioBaseURL(baseURL string) bool {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return true
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	switch host {
+	case "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com":
+		return true
+	}
+	return strings.HasSuffix(host, ".dashscope.aliyuncs.com") || strings.HasSuffix(host, ".maas.aliyuncs.com")
 }
 
 func appendManagedHiddenAbilities(channel *Channel, abilities []Ability, abilitySet map[string]struct{}) []Ability {

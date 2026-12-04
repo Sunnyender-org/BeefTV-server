@@ -60,6 +60,26 @@ type enterpriseInvoiceBilling struct {
 
 const videoTokenReferencePricingNote = "含参考视频时，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频。"
 
+func applyWan3PerSecondRow(row *enterpriseModelPrice, basePrice float64, includeNote bool) {
+	if row == nil || !ratio_setting.IsWan3VideoModel(row.ModelName) {
+		return
+	}
+	shape, _ := ratio_setting.ResolveVideoUSDShape(row.ModelName)
+	row.PerRequest = nil
+	row.PerSecond = map[string]float64{}
+	for res, mul := range shape.ResolutionMultipliers {
+		row.PerSecond[res] = basePrice * mul
+	}
+	if !includeNote {
+		return
+	}
+	if row.ModelName == ratio_setting.Wan3VideoPrimeModel {
+		row.Note = "按生成与参考视频合计秒数计费（资源紧张降级标准版时按标准版单价结算）"
+	} else {
+		row.Note = "按生成与参考视频合计秒数计费"
+	}
+}
+
 func hasVideoTokenInputRate(rates []ratio_setting.VideoTokenRate) bool {
 	for _, rate := range rates {
 		if rate.InputCNY > 0 {
@@ -209,15 +229,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 						row.PerRequest = ptr(amount)
 					}
 				}
-				if p.ModelName == ratio_setting.Wan3VideoModel {
-					shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
-					row.PerRequest = nil
-					row.PerSecond = map[string]float64{}
-					for res, mul := range shape.ResolutionMultipliers {
-						row.PerSecond[res] = *price.FixedCNY * mul
-					}
-					row.Note = "按生成与参考视频合计秒数计费"
-				}
+				applyWan3PerSecondRow(&row, *price.FixedCNY, true)
 			} else {
 				row.Input = ptr(price.InputCNY)
 				row.Output = ptr(price.OutputCNY)
@@ -404,17 +416,7 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 					row.PerRequest = ptr(amount)
 				}
 			}
-			if p.ModelName == ratio_setting.Wan3VideoModel {
-				shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
-				row.PerRequest = nil
-				row.PerSecond = map[string]float64{}
-				for res, mul := range shape.ResolutionMultipliers {
-					row.PerSecond[res] = *price.FixedCNY * mul
-				}
-				if includeEnterpriseNotes {
-					row.Note = "按生成与参考视频合计秒数计费"
-				}
-			}
+			applyWan3PerSecondRow(&row, *price.FixedCNY, includeEnterpriseNotes)
 		} else {
 			row.Input = ptr(price.InputCNY)
 			row.Output = ptr(price.OutputCNY)
@@ -431,17 +433,7 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 		row.Mode = "per_request"
 		perReq := p.ModelPrice * multiplier
 		row.PerRequest = ptr(perReq)
-		if p.ModelName == ratio_setting.Wan3VideoModel {
-			shape, _ := ratio_setting.ResolveVideoUSDShape(p.ModelName)
-			row.PerRequest = nil
-			row.PerSecond = map[string]float64{}
-			for res, mul := range shape.ResolutionMultipliers {
-				row.PerSecond[res] = perReq * mul
-			}
-			if includeEnterpriseNotes {
-				row.Note = "按生成与参考视频合计秒数计费"
-			}
-		}
+		applyWan3PerSecondRow(&row, perReq, includeEnterpriseNotes)
 	} else if p.ModelRatio > 0 || includeEnterpriseNotes {
 		base := p.ModelRatio * 2 * multiplier
 		row.Input = ptr(base)

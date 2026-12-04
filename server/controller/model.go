@@ -408,6 +408,7 @@ const (
 	cursorLunaContextWindow        = 1000000
 	cursorGemini31ContextWindow    = 1000000
 	tokenHubMiniMaxM4ContextWindow = 1024000
+	qwen38OmniFlashContextWindow   = 1000000
 )
 
 func declaredModelContextWindow(modelName string) int {
@@ -426,6 +427,8 @@ func declaredModelContextWindow(modelName string) int {
 		return cursorGemini31ContextWindow
 	case "minimax-m4":
 		return tokenHubMiniMaxM4ContextWindow
+	case "qwen3.8-omni-flash":
+		return qwen38OmniFlashContextWindow
 	default:
 		return 0
 	}
@@ -435,6 +438,8 @@ func declaredModelInputModalities(modelName string) []string {
 	switch strings.ToLower(strings.TrimSpace(modelName)) {
 	case "minimax-m4":
 		return []string{"text", "image", "video"}
+	case "qwen3.8-omni-flash":
+		return []string{"text", "image", "audio", "video"}
 	default:
 		return nil
 	}

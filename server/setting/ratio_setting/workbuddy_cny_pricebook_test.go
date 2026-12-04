@@ -62,6 +62,7 @@ func TestWorkBuddyRoutesOnlyRequireTheWorkBuddyGroup(t *testing.T) {
 	require.Equal(t, map[string]string{
 		"midjourney-v8.2":                WorkBuddyCNYPricebookGroup,
 		Wan3VideoModel:                   "wan",
+		Wan3VideoPrimeModel:              "wan",
 		"tencent-og-image2":              WorkBuddyCNYPricebookGroup,
 		"tencent-og-image2.5-flare":      WorkBuddyCNYPricebookGroup,
 		"tencent-og-image2.5-sunburst":   WorkBuddyCNYPricebookGroup,

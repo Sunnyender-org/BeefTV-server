@@ -584,6 +584,9 @@ func projectManagedMediaTaskUsage(ctx context.Context, task *model.Task) json.Ra
 	if res, _ := sb["resolution"].(string); strings.TrimSpace(res) != "" {
 		usage["resolution"] = strings.TrimSpace(res)
 	}
+	if servedModel, _ := sb["served_model"].(string); strings.TrimSpace(servedModel) != "" {
+		usage["served_model"] = strings.TrimSpace(servedModel)
+	}
 	for _, key := range []string{"total_seconds", "output_seconds", "input_video_seconds", "billable_input_seconds"} {
 		if f, ok := positiveUsageFloat(sb[key]); ok {
 			usage[key] = f
@@ -680,7 +683,7 @@ func extractSafeMeasurementBilling(raw map[string]any) map[string]any {
 		return nil
 	}
 	out := map[string]any{"billing_mode": publicMode}
-	for _, key := range []string{"resolution", "total_tokens", "total_seconds", "output_seconds", "input_video_seconds", "billable_input_seconds"} {
+	for _, key := range []string{"resolution", "served_model", "total_tokens", "total_seconds", "output_seconds", "input_video_seconds", "billable_input_seconds"} {
 		if val, ok := raw[key]; ok {
 			out[key] = val
 		}
