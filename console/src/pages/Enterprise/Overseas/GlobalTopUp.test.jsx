@@ -795,4 +795,233 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       await env.cleanup();
     }
   });
+
+  it('supports allowlisted alipay_direct 1 CNY popup checkout, auto-reconcile, plain Alipay label, and gateway allowlist check', async () => {
+    let checkoutCall = 0;
+    let reconcileCalls = 0;
+    let orderSettled = false;
+
+    const fakeFetch = async (input, init) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      if (url.pathname === '/api/status') {
+        return Response.json(VALID_STATUS);
+      }
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              { type: 'wechat_native', name: '微信支付', min_topup: '20' },
+              { type: 'alipay_direct', name: '支付宝', min_topup: '1' },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({
+          success: true,
+          data: {
+            items:
+              checkoutCall > 0
+                ? [
+                    {
+                      id: 99,
+                      trade_no: 'ALTDIRECT0000000001tpf1q0',
+                      payment_method: 'alipay_direct',
+                      money: 1,
+                      status: orderSettled ? 'success' : 'pending',
+                      create_time: 1796389200,
+                    },
+                  ]
+                : [],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({
+          success: true,
+          data: { id: 1, quota: orderSettled ? 500000 : 0 },
+        });
+      }
+      if (url.pathname === '/api/user/amount') {
+        const body = JSON.parse(init?.body || '{}');
+        return Response.json({
+          message: 'success',
+          data: Number(body.amount || 0).toFixed(2),
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/alipay/checkout') {
+        checkoutCall++;
+        if (checkoutCall === 1) {
+          return Response.json({
+            success: true,
+            data: {
+              trade_no: 'ALTDIRECT0000000001tpf1q0',
+              url: 'https://openapi.alipay.com/gateway.do?charset=utf-8',
+              data: {
+                app_id: '2021007129684094',
+                method: 'alipay.trade.page.pay',
+                biz_content: '{"out_trade_no":"ALTDIRECT0000000001tpf1q0"}',
+                sign: 'mock-rsa2-sig',
+              },
+              amount_cny: '1.00',
+              payment_method: 'alipay_direct',
+            },
+          });
+        }
+        if (checkoutCall === 2) {
+          // Authoritative server amount differs from stale client quote -> must proceed without stranding order
+          return Response.json({
+            success: true,
+            data: {
+              trade_no: 'ALTDIRECT0000000002tpf1q0',
+              url: 'https://openapi.alipaydev.com/gateway.do?charset=utf-8',
+              data: {
+                app_id: '2021007129684094',
+                method: 'alipay.trade.page.pay',
+                sign: 'mock-rsa2-sig-2',
+              },
+              amount_cny: '2.00',
+              payment_method: 'alipay_direct',
+            },
+          });
+        }
+        return Response.json({
+          success: true,
+          data: {
+            trade_no: 'ALTDIRECT0000000003tpf1q0',
+            url: 'https://evil.example.com/gateway.do',
+            data: { method: 'alipay.trade.page.pay' },
+            amount_cny: '1.00',
+            payment_method: 'alipay_direct',
+          },
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/alipay/reconcile') {
+        reconcileCalls++;
+        orderSettled = true;
+        return Response.json({
+          success: true,
+          data: { status: 'success', credited: true },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    const submittedForms = [];
+    let closedPopups = 0;
+    env.dom.window.open = () => {
+      const popupDoc = env.dom.window.document.implementation.createHTMLDocument('');
+      const popup = {
+        closed: false,
+        opener: env.dom.window,
+        document: popupDoc,
+        close() {
+          this.closed = true;
+          closedPopups++;
+        },
+      };
+      const origCreate = popupDoc.createElement.bind(popupDoc);
+      popupDoc.createElement = (tag) => {
+        const el = origCreate(tag);
+        if (String(tag).toLowerCase() === 'form') {
+          el.submit = () => {
+            const fields = {};
+            for (const input of el.querySelectorAll('input[type="hidden"]')) {
+              fields[input.name] = input.value;
+            }
+            submittedForms.push({
+              action: el.action,
+              method: el.method,
+              acceptCharset: el.acceptCharset,
+              fields,
+            });
+          };
+        }
+        return el;
+      };
+      return popup;
+    };
+    globalThis.window.open = env.dom.window.open;
+
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const radios = Array.from(
+        env.dom.window.document.querySelectorAll('button[role="radio"]'),
+      );
+      const alipayBtn = radios.find((b) => b.textContent?.includes('支付宝'));
+      expect(alipayBtn).toBeTruthy();
+      expect(alipayBtn.textContent).not.toContain('自建');
+
+      await act(async () => {
+        alipayBtn.click();
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const amountInput = env.dom.window.document.querySelector(
+        'input[aria-label="充值金额（元）"]',
+      );
+      expect(amountInput.getAttribute('placeholder')).toContain('最低 1 元');
+
+      const propsKey = Object.keys(amountInput).find((k) =>
+        k.startsWith('__reactProps$'),
+      );
+      expect(propsKey).toBeTruthy();
+      await act(async () => {
+        amountInput.value = '1';
+        amountInput[propsKey].onChange({ target: amountInput });
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const payBtn = () =>
+        Array.from(env.dom.window.document.querySelectorAll('button')).find(
+          (b) => b.textContent?.trim() === '前往付款',
+        );
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(1200);
+
+      expect(submittedForms).toHaveLength(1);
+      expect(submittedForms[0].action).toBe(
+        'https://openapi.alipay.com/gateway.do?charset=utf-8',
+      );
+      expect(submittedForms[0].acceptCharset).toBe('utf-8');
+      expect(submittedForms[0].fields.app_id).toBe('2021007129684094');
+      expect(reconcileCalls).toBeGreaterThanOrEqual(1);
+      expect(env.dom.window.document.body.textContent).toContain('ALTDIRECT0000000001tpf1q0');
+      expect(env.dom.window.document.body.textContent).toContain('已到账');
+      expect(env.dom.window.document.body.textContent).not.toContain('alipay_direct');
+
+      // Stale client quote / server price update + official sandbox gateway must succeed without stranding order
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(100);
+      expect(submittedForms).toHaveLength(2);
+      expect(submittedForms[1].action).toBe(
+        'https://openapi.alipaydev.com/gateway.do?charset=utf-8',
+      );
+      expect(env.dom.window.document.body.textContent).toContain('本次付款 ¥2.00');
+
+      // Untrusted gateway host must be rejected and popup closed
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(100);
+      expect(submittedForms).toHaveLength(2);
+      expect(closedPopups).toBeGreaterThanOrEqual(1);
+      expect(env.dom.window.document.body.textContent).toContain('支付宝付款地址无效');
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

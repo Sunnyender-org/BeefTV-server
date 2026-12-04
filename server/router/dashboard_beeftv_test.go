@@ -14,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -54,10 +56,14 @@ func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
 }
 
 func TestEnterpriseBoundaryAdmitsBeefTVTopUpStatusRoutes(t *testing.T) {
+	prevRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = prevRedis })
 	t.Setenv("ENTERPRISE_ENABLED", "true")
 	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	r.Use(sessions.Sessions("session", cookie.NewStore([]byte("test-session-secret"))))
 	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary())
 	SetApiRouter(r)
 	SetDashboardRouter(r)
@@ -71,6 +77,12 @@ func TestEnterpriseBoundaryAdmitsBeefTVTopUpStatusRoutes(t *testing.T) {
 		{http.MethodPost, "/v1/beeftv/topup/status", http.StatusServiceUnavailable},
 		{http.MethodGet, "/api/payments/enterprise/topup-launch/status?trade_no=WXT1234567890&exp=1&sig=00", http.StatusBadRequest},
 		{http.MethodPost, "/api/payments/enterprise/topup-launch/status", http.StatusServiceUnavailable},
+		{http.MethodPost, "/api/payments/alipay/notify", http.StatusServiceUnavailable},
+		{http.MethodGet, "/api/payments/alipay/notify", http.StatusServiceUnavailable},
+		{http.MethodGet, "/api/payments/alipay/return", http.StatusServiceUnavailable},
+		{http.MethodPost, "/api/payments/alipay/return", http.StatusServiceUnavailable},
+		{http.MethodPost, "/api/payments/enterprise/alipay/checkout", http.StatusUnauthorized},
+		{http.MethodPost, "/api/payments/enterprise/alipay/reconcile", http.StatusUnauthorized},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, "https://beeftv.cn"+tc.path, nil)

@@ -109,6 +109,13 @@ func desktopWeChatNativeAllowed(c *gin.Context, userID int) bool {
 	return operation_setting.AllowsWeChatNative(userID)
 }
 
+func desktopAlipayDirectAllowed(c *gin.Context, userID int) bool {
+	if middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise {
+		return false
+	}
+	return operation_setting.AllowsAlipayDirect(userID)
+}
+
 func desktopCNYMethodAllowed(c *gin.Context, userID int, method string) bool {
 	if method != "wxpay" && method != "alipay" {
 		return false
@@ -116,10 +123,48 @@ func desktopCNYMethodAllowed(c *gin.Context, userID int, method string) bool {
 	if method == "wxpay" && desktopWeChatNativeAllowed(c, userID) {
 		return true
 	}
+	if method == "alipay" && desktopAlipayDirectAllowed(c, userID) {
+		return true
+	}
 	if zpayDesktopMethodAllowed(c, userID, method) {
 		return true
 	}
 	return epayGatewayConfigured() && operation_setting.IsEpayTopupPaymentMethodAllowed(method, userID)
+}
+
+// replaceOrInsertPayMethod replaces the first entry matching any type in
+// matchTypes with replacement (dropping duplicates of those types), or inserts
+// replacement at the front/back when none matched. Shared by web and desktop
+// enterprise pay-method lists.
+func replaceOrInsertPayMethod(methods []map[string]string, matchTypes []string, replacement map[string]string, prepend bool) []map[string]string {
+	matches := func(t string) bool {
+		for _, target := range matchTypes {
+			if t == target {
+				return true
+			}
+		}
+		return false
+	}
+	replaced := false
+	result := make([]map[string]string, 0, len(methods)+1)
+	for _, existing := range methods {
+		if matches(existing["type"]) {
+			if !replaced {
+				result = append(result, replacement)
+				replaced = true
+			}
+			continue
+		}
+		result = append(result, existing)
+	}
+	if !replaced {
+		if prepend {
+			result = append([]map[string]string{replacement}, result...)
+		} else {
+			result = append(result, replacement)
+		}
+	}
+	return result
 }
 
 func desktopAvailableCNYPayMethods(c *gin.Context, userID int) []map[string]string {
@@ -144,24 +189,21 @@ func desktopAvailableCNYPayMethods(c *gin.Context, userID int) []map[string]stri
 		filtered = append(filtered, copied)
 	}
 	if desktopWeChatNativeAllowed(c, userID) {
-		nativeMethod := map[string]string{
+		filtered = replaceOrInsertPayMethod(filtered, []string{"wxpay"}, map[string]string{
 			"name":      "微信支付",
 			"type":      "wxpay",
 			"color":     "rgba(var(--semi-green-5), 1)",
 			"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
 			"inline_qr": "true",
-		}
-		replaced := false
-		for i, existing := range filtered {
-			if existing["type"] == "wxpay" {
-				filtered[i] = nativeMethod
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			filtered = append([]map[string]string{nativeMethod}, filtered...)
-		}
+		}, true)
+	}
+	if desktopAlipayDirectAllowed(c, userID) {
+		filtered = replaceOrInsertPayMethod(filtered, []string{"alipay"}, map[string]string{
+			"name":      "支付宝",
+			"type":      "alipay",
+			"color":     "rgba(var(--semi-blue-5), 1)",
+			"min_topup": strconv.Itoa(operation_setting.GetAlipayDirectMinTopUp()),
+		}, false)
 	}
 	return filtered
 }
@@ -368,6 +410,57 @@ func resumeBeefTVWeChatNativeCheckout(c *gin.Context, origin string, existing *m
 	})
 }
 
+func createBeefTVAlipayDirectCheckout(c *gin.Context, userID int, origin string, req beefTVTopUpCheckoutRequest) {
+	site := middleware.GetSiteContext(c)
+	created, errStatus, errMsg := createAlipayDirectOrder(site, userID, req.Amount)
+	if errStatus != 0 {
+		c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
+		return
+	}
+	launchURL, err := buildEnterpriseAlipayLaunchURL(origin, created.TopUp, time.Now().Unix())
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "生成付款入口失败，请稍后重试"})
+		return
+	}
+	quota := decimal.NewFromInt(created.TopUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
+	common.ApiSuccess(c, gin.H{
+		"checkout_url":   launchURL,
+		"trade_no":       created.TopUp.TradeNo,
+		"payment_method": "alipay",
+		"amount":         gin.H{"currency": "CNY", "value": created.AmountCNY},
+		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(created.TopUp.Amount).StringFixed(2), "quota": quota},
+	})
+}
+
+func resumeBeefTVAlipayDirectCheckout(c *gin.Context, origin string, existing *model.TopUp) {
+	cfg := operation_setting.GetAlipayDirectConfig()
+	// Allow resuming an already-created pending unexpired order even after
+	// rollout mode is switched off so in-flight desktop orders are not stranded.
+	if !operation_setting.IsAlipayDirectTradeNo(existing.TradeNo) || middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise || !cfg.Configured() {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "当前订单暂不支持继续付款"})
+		return
+	}
+	now := time.Now().Unix()
+	expiresAt := enterpriseAlipayOrderExpiry(existing)
+	if expiresAt.IsZero() || expiresAt.Unix() <= now {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "支付链接已过期，请重新发起充值"})
+		return
+	}
+	launchURL, err := buildEnterpriseAlipayLaunchURL(origin, existing, now)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "支付链接已过期，请重新发起充值"})
+		return
+	}
+	quota := decimal.NewFromInt(existing.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
+	common.ApiSuccess(c, gin.H{
+		"checkout_url":   launchURL,
+		"trade_no":       existing.TradeNo,
+		"payment_method": "alipay",
+		"amount":         gin.H{"currency": "CNY", "value": fmt.Sprintf("%.2f", existing.Money)},
+		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(existing.Amount).StringFixed(2), "quota": quota},
+	})
+}
+
 func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req beefTVTopUpCheckoutRequest) {
 	site := middleware.GetSiteContext(c)
 	origin := strings.TrimRight(strings.TrimSpace(site.AppOrigin), "/")
@@ -391,6 +484,14 @@ func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req bee
 				return
 			}
 			resumeBeefTVWeChatNativeCheckout(c, origin, &existing)
+			return
+		}
+		if existing.PaymentMethod == PaymentMethodAlipayDirect {
+			if method != "alipay" {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "当前订单暂不支持继续付款"})
+				return
+			}
+			resumeBeefTVAlipayDirectCheckout(c, origin, &existing)
 			return
 		}
 		allowed := epayGatewayConfigured() && operation_setting.IsEpayTopupPaymentMethodAllowed(existing.PaymentMethod, existing.UserId)
@@ -428,6 +529,10 @@ func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req bee
 
 	if method == "wxpay" && desktopWeChatNativeAllowed(c, userID) {
 		createBeefTVWeChatNativeCheckout(c, userID, origin, req)
+		return
+	}
+	if method == "alipay" && desktopAlipayDirectAllowed(c, userID) {
+		createBeefTVAlipayDirectCheckout(c, userID, origin, req)
 		return
 	}
 
@@ -653,6 +758,10 @@ func LaunchEnterpriseTopUp(c *gin.Context) {
 		handleEnterpriseWeChatLaunch(c, site, orderSite, &order, exp, suppliedBytes)
 		return
 	}
+	if order.PaymentMethod == PaymentMethodAlipayDirect {
+		handleEnterpriseAlipayLaunch(c, site, orderSite, returnOrigin, &order, exp, suppliedBytes)
+		return
+	}
 
 	if !isReconciliableEpayMethod(order.PaymentMethod) {
 		rejectInvalidTopUpLaunch(c, "unsupported_method")
@@ -784,7 +893,26 @@ func ReconcileBeefTVTopUp(c *gin.Context) {
 		reconcileBeefTVWeChatNativeOrder(c, user.Id, &order)
 		return
 	}
+	if order.PaymentMethod == PaymentMethodAlipayDirect {
+		reconcileBeefTVAlipayDirectOrder(c, user.Id, &order)
+		return
+	}
 	reconcileBeefTVEpayOrder(c, user.Id, &order)
+}
+
+func reconcileBeefTVAlipayDirectOrder(c *gin.Context, userID int, order *model.TopUp) {
+	outcome, errStatus, errMsg := reconcileAlipayDirectOrder(c.Request.Context(), order)
+	if errStatus != 0 {
+		if errStatus == http.StatusOK {
+			common.ApiErrorMsg(c, errMsg)
+		} else {
+			c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
+		}
+		return
+	}
+	payload := outcome.toPayload(true)
+	appendBeefTVWalletFields(payload, userID)
+	common.ApiSuccess(c, payload)
 }
 
 func reconcileBeefTVWeChatNativeOrder(c *gin.Context, userID int, order *model.TopUp) {

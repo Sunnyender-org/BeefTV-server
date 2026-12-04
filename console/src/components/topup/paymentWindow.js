@@ -15,6 +15,7 @@ export function submitPaymentWindow(popup, checkout) {
     throw new Error('付款地址无效');
   const form = popup.document.createElement('form');
   form.method = 'POST';
+  form.acceptCharset = 'utf-8';
   form.action = target.href;
   for (const [name, value] of Object.entries(checkout.data)) {
     const input = popup.document.createElement('input');

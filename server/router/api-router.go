@@ -110,6 +110,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/payments/stripe/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.GlobalStripeWebhook)
 		apiRouter.POST("/payments/anyway/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.AnywayWebhook)
 		apiRouter.POST("/payments/wechat/notify", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.WeChatPayNativeNotify)
+		apiRouter.POST("/payments/alipay/notify", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.AlipayDirectNotify)
+		apiRouter.GET("/payments/alipay/return", middleware.CriticalRateLimit(), controller.AlipayDirectReturn)
 		apiRouter.POST("/infini/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.InfiniWebhook)
 		apiRouter.POST("/creem/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.CreemWebhook)
 		apiRouter.POST("/paypal/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.PayPalWebhook)
@@ -264,6 +266,8 @@ func SetApiRouter(router *gin.Engine) {
 		paymentRoute.POST("/enterprise/reconcile", middleware.EpayReconcileRateLimit(), controller.ReconcileEnterpriseCardTopUp)
 		paymentRoute.POST("/enterprise/wechat/native", middleware.CriticalRateLimit(), controller.CreateEnterpriseWeChatNativeTopUp)
 		paymentRoute.POST("/enterprise/wechat/reconcile", middleware.EpayReconcileRateLimit(), controller.ReconcileEnterpriseWeChatNativeTopUp)
+		paymentRoute.POST("/enterprise/alipay/checkout", middleware.CriticalRateLimit(), controller.CreateEnterpriseAlipayDirectTopUp)
+		paymentRoute.POST("/enterprise/alipay/reconcile", middleware.EpayReconcileRateLimit(), controller.ReconcileEnterpriseAlipayDirectTopUp)
 
 		paymentAdminRoute := apiRouter.Group("/payments/admin")
 		paymentAdminRoute.Use(middleware.AdminAuth())

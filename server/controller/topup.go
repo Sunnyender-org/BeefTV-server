@@ -165,29 +165,21 @@ func GetTopUpInfo(c *gin.Context) {
 		// under the plain "微信支付" label (never exposing internal channel labels to users).
 		enterprisePayMethods := withZpayMethods(c, operation_setting.GetEpayTopupPayMethods(userId), false)
 		if operation_setting.AllowsWeChatNative(userId) {
-			nativeMethod := map[string]string{
+			enterprisePayMethods = replaceOrInsertPayMethod(enterprisePayMethods, []string{"wxpay", PaymentMethodWeChatNative}, map[string]string{
 				"name":      "微信支付",
 				"type":      PaymentMethodWeChatNative,
 				"color":     "rgba(var(--semi-green-5), 1)",
 				"min_topup": strconv.Itoa(operation_setting.GetWeChatPayNativeMinTopUp()),
-			}
-			replaced := false
-			filtered := make([]map[string]string, 0, len(enterprisePayMethods)+1)
-			for _, existing := range enterprisePayMethods {
-				switch existing["type"] {
-				case "wxpay", PaymentMethodWeChatNative:
-					if !replaced {
-						filtered = append(filtered, nativeMethod)
-						replaced = true
-					}
-				default:
-					filtered = append(filtered, existing)
-				}
-			}
-			if !replaced {
-				filtered = append([]map[string]string{nativeMethod}, filtered...)
-			}
-			enterprisePayMethods = filtered
+			}, true)
+			data["enable_online_topup"] = true
+		}
+		if operation_setting.AllowsAlipayDirect(userId) {
+			enterprisePayMethods = replaceOrInsertPayMethod(enterprisePayMethods, []string{"alipay", PaymentMethodAlipayDirect}, map[string]string{
+				"name":      "支付宝",
+				"type":      PaymentMethodAlipayDirect,
+				"color":     "rgba(var(--semi-blue-5), 1)",
+				"min_topup": strconv.Itoa(operation_setting.GetAlipayDirectMinTopUp()),
+			}, false)
 			data["enable_online_topup"] = true
 		}
 		data["pay_methods"] = enterprisePayMethods
@@ -724,6 +716,8 @@ func RequestAmount(c *gin.Context) {
 		minimum = int64(operation_setting.MinTopUp)
 		if req.PaymentMethod == PaymentMethodWeChatNative && operation_setting.AllowsWeChatNative(id) {
 			minimum = int64(operation_setting.GetWeChatPayNativeMinTopUp())
+		} else if req.PaymentMethod == PaymentMethodAlipayDirect && operation_setting.AllowsAlipayDirect(id) {
+			minimum = int64(operation_setting.GetAlipayDirectMinTopUp())
 		}
 	}
 	chargeAmount := req.Amount

@@ -180,12 +180,14 @@ export default function EnterpriseWallet() {
   }, []);
   const card = method === 'card';
   const wechatNative = method === 'wechat_native';
+  const alipayDirect = method === 'alipay_direct';
   const methods = [
     ...(info?.enable_online_topup ? info.pay_methods || [] : []),
     ...(info?.enable_anyway_topup ? [{ type: 'card', name: '国际银行卡' }] : []),
   ];
   const selectedMethodInfo = methods.find((item) => item.type === method);
-  const wechatMethodMinTopUp = wechatNative ? Number(selectedMethodInfo?.min_topup) : NaN;
+  const directMethodMinTopUp =
+    wechatNative || alipayDirect ? Number(selectedMethodInfo?.min_topup) : NaN;
   const hasPending = orders.some((o) => o.status === 'pending');
 
   function applyWeChatOrderTerminalState(tradeNo, status) {
@@ -313,7 +315,9 @@ export default function EnterpriseWallet() {
         const data = await enterpriseRequest(
           activeMethod === 'anyway'
             ? '/api/payments/enterprise/reconcile'
-            : '/api/user/topup/reconcile',
+            : activeMethod === 'alipay_direct'
+              ? '/api/payments/enterprise/alipay/reconcile'
+              : '/api/user/topup/reconcile',
           {
             method: 'POST',
             body: JSON.stringify({ trade_no: activeOrder }),
@@ -336,8 +340,10 @@ export default function EnterpriseWallet() {
   }, [activeOrder, activeMethod, checkoutAttempt]);
   const min = card
       ? Number(info?.anyway_card?.min_amount || 5)
-      : wechatNative && Number.isFinite(wechatMethodMinTopUp) && wechatMethodMinTopUp > 0
-        ? wechatMethodMinTopUp
+      : (wechatNative || alipayDirect) &&
+          Number.isFinite(directMethodMinTopUp) &&
+          directMethodMinTopUp > 0
+        ? directMethodMinTopUp
         : Number(info?.min_topup || 20),
     max = card ? Number(info?.anyway_card?.max_amount || 10000) : 100000,
     selectedAmount = card ? cardAmount : amount,
@@ -482,6 +488,49 @@ export default function EnterpriseWallet() {
         setNotice(`本次付款 $${Number(checkout.amount.value).toFixed(2)} USD，到账 ¥${Number(checkout.credit.value).toFixed(2)}。请在新窗口完成付款，然后返回本页查看到账。`);
         return;
       }
+      if (alipayDirect) {
+        const res = await enterpriseRequest('/api/payments/enterprise/alipay/checkout', {
+          method: 'POST',
+          body: JSON.stringify({ amount: Number(amount) }),
+        });
+        const serverAmountCny =
+          typeof res?.amount_cny === 'string' ? res.amount_cny.trim() : '';
+        if (
+          typeof res?.trade_no !== 'string' ||
+          !res.trade_no ||
+          typeof res?.url !== 'string' ||
+          !res.url ||
+          !res?.data ||
+          typeof res.data !== 'object' ||
+          Array.isArray(res.data) ||
+          !/^\d+\.\d{2}$/.test(serverAmountCny)
+        ) {
+          throw new Error('支付宝付款信息不完整，请稍后重试');
+        }
+        const target = new URL(res.url, location.origin);
+        const localPreview =
+          import.meta.env.DEV &&
+          ['127.0.0.1', 'localhost'].includes(location.hostname) &&
+          target.origin === location.origin &&
+          target.pathname === '/api/preview/checkout';
+        if (
+          !localPreview &&
+          (target.protocol !== 'https:' ||
+            ![
+              'openapi.alipay.com',
+              'openapi.alipaydev.com',
+              'openapi-sandbox.dl.alipaydev.com',
+            ].includes(target.hostname))
+        ) {
+          throw new Error('支付宝付款地址无效');
+        }
+        submitPaymentWindow(popup, { url: target.href, data: res.data });
+        setActiveMethod('alipay_direct');
+        setActiveOrder(res.trade_no);
+        setCheckoutAttempt((value) => value + 1);
+        setNotice(`本次付款 ¥${serverAmountCny}，请在新打开的支付宝页面完成付款，完成后余额将自动到账。`);
+        return;
+      }
       const r = await epay('/api/user/pay', {
         amount: Number(amount), payment_method: method,
       });
@@ -565,7 +614,7 @@ export default function EnterpriseWallet() {
                         >
                           {m.type === 'wxpay' || m.type === 'wechat_native' ? (
                             <RiWechatPayFill className='workspace-payment-icon workspace-payment-icon--wechat' aria-hidden='true' focusable='false' />
-                          ) : m.type === 'alipay' ? (
+                          ) : m.type === 'alipay' || m.type === 'alipay_direct' ? (
                             <RiAlipayFill className='workspace-payment-icon workspace-payment-icon--alipay' aria-hidden='true' focusable='false' />
                           ) : m.type === 'card' ? (
                             <RiBankCardLine className='workspace-payment-icon' aria-hidden='true' focusable='false' />
@@ -806,7 +855,7 @@ export default function EnterpriseWallet() {
                           <td><time dateTime={validDate ? date.toISOString() : undefined}>
                             {validDate ? date.toLocaleString('zh-CN', { hour12: false }) : '—'}
                           </time></td>
-                          <td>{{ alipay: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
+                          <td>{{ alipay: t('支付宝'), alipay_direct: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
                           <td className='workspace-order-number'>{order.trade_no || '—'}
                             {order.status === 'pending' && order.payment_method === 'anyway' && <button
                               type='button' className='workspace-order-resume' disabled={busy}

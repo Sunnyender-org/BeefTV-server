@@ -448,6 +448,9 @@ func InitResources() error {
 	if _, wechatErr := operation_setting.InitWeChatPayNativeFromEnv(); wechatErr != nil {
 		common.SysError("[WARNING] WeChat Pay Native config error: " + wechatErr.Error())
 	}
+	if _, alipayErr := operation_setting.InitAlipayDirectFromEnv(); alipayErr != nil {
+		common.SysError("[WARNING] Alipay Direct config error: " + alipayErr.Error())
+	}
 
 	if err = service.InitObjectStorage(); err != nil {
 		return err
