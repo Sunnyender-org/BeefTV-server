@@ -211,4 +211,7 @@ func TestValidateAndMergePerSecondAndPerRequestOfficialPrices(t *testing.T) {
 	if vsr, ok := prices["flashvsr-plus-beeftv"]; !ok || vsr.PerSecond["1080p"] <= 0 || vsr.PerSecond["4k"] <= 0 {
 		t.Fatalf("expected built-in per_second prices for flashvsr-plus-beeftv, got %+v", vsr)
 	}
+	if m4, ok := prices["minimax-m4"]; !ok || m4.Input != 5 || m4.Output != 20 {
+		t.Fatalf("expected built-in official CNY prices (5/20) for minimax-m4, got %+v", m4)
+	}
 }

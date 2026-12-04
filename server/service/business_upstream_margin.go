@@ -228,7 +228,7 @@ func CanonicalTencentModelKey(modelName string) (key, label, fallbackLine, fallb
 		return "mps-ocr-subtitle", "OCR 提取/翻译字幕（MPS 附加项）", "p_vts", "媒体处理MPS"
 	case name == "custom-model-sa-1.0" || name == "seed-audio-1.0":
 		return "seed-audio-1.0", "seed-audio-1.0", "p_maas", "MaaS多模态"
-	case name == "kling-video-v3" || name == "minimax-music-v3.0" || name == "hy-image-v3" ||
+	case name == "kling-video-v3" || name == "minimax-music-v3.0" || name == "hy-image-v3" || name == "minimax-m4" ||
 		strings.HasPrefix(name, "minimax-speech-") || strings.HasPrefix(name, "hy-asr-"):
 		return name, name, "p_maas", "MaaS多模态"
 	default:

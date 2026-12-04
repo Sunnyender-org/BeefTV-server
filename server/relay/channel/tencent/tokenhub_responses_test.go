@@ -1,6 +1,7 @@
 package tencent
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -191,12 +192,161 @@ func TestTokenHubClaudeThinkingPolicy(t *testing.T) {
 	applyTokenHubClaudeThinkingPolicy(glm, &dto.ClaudeRequest{Model: "glm-5.2"})
 	require.Equal(t, "none", glm.ReasoningEffort)
 
+	glmWithEffort := &dto.GeneralOpenAIRequest{Model: "glm-5.2"}
+	applyTokenHubClaudeThinkingPolicy(glmWithEffort, &dto.ClaudeRequest{
+		Model:        "glm-5.2",
+		OutputConfig: json.RawMessage(`{"effort":"high"}`),
+	})
+	require.Equal(t, "high", glmWithEffort.ReasoningEffort)
+
 	minimax := &dto.GeneralOpenAIRequest{Model: "minimax-m3"}
 	applyTokenHubClaudeThinkingPolicy(minimax, &dto.ClaudeRequest{
 		Model:    "minimax-m3",
 		Thinking: &dto.Thinking{Type: "enabled"},
 	})
 	require.Equal(t, "adaptive", gjson.GetBytes(minimax.THINKING, "type").String())
+}
+
+func TestTokenHubMiniMaxAlwaysOnThinkingNormalization(t *testing.T) {
+	c, _ := gin.CreateTestContext(nil)
+	makeInfo := func(mode int, model string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RelayMode:       mode,
+			OriginModelName: model,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:       constant.ChannelTypeTencent,
+				ApiType:           constant.APITypeTencent,
+				ChannelBaseUrl:    TokenHubBaseURL,
+				ApiKey:            "sk-test",
+				UpstreamModelName: model,
+			},
+		}
+	}
+
+	budget := 4096
+	maxTokens := uint(4096)
+	for _, modelName := range []string{"minimax-m4", "minimax-m3.1-flash"} {
+		t.Run(modelName, func(t *testing.T) {
+			chatInfo := makeInfo(relayconstant.RelayModeChatCompletions, modelName)
+
+			// Chat: thinking=disabled + reasoning_effort=none maps to lowest supported effort ("low").
+			converted, err := (&TokenHubAdaptor{}).ConvertOpenAIRequest(c, chatInfo, &dto.GeneralOpenAIRequest{
+				Model:           modelName,
+				THINKING:        []byte(`{"type":"disabled"}`),
+				ReasoningEffort: "none",
+			})
+			require.NoError(t, err)
+			chat := converted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Equal(t, "low", chat.ReasoningEffort)
+
+			// Chat: thinking=disabled alone also maps to "low" instead of falling through to upstream max.
+			converted, err = (&TokenHubAdaptor{}).ConvertOpenAIRequest(c, chatInfo, &dto.GeneralOpenAIRequest{
+				Model:    modelName,
+				THINKING: []byte(`{"type":"disabled"}`),
+			})
+			require.NoError(t, err)
+			chat = converted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Equal(t, "low", chat.ReasoningEffort)
+
+			// Chat: omitted thinking/effort stays untouched (upstream default).
+			converted, err = (&TokenHubAdaptor{}).ConvertOpenAIRequest(c, chatInfo, &dto.GeneralOpenAIRequest{
+				Model: modelName,
+			})
+			require.NoError(t, err)
+			chat = converted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Empty(t, chat.ReasoningEffort)
+
+			// Chat: explicit supported effort ("max") and adaptive thinking are preserved.
+			converted, err = (&TokenHubAdaptor{}).ConvertOpenAIRequest(c, chatInfo, &dto.GeneralOpenAIRequest{
+				Model:           modelName,
+				THINKING:        []byte(`{"type":"adaptive"}`),
+				ReasoningEffort: "max",
+			})
+			require.NoError(t, err)
+			chat = converted.(*dto.GeneralOpenAIRequest)
+			require.Equal(t, "adaptive", gjson.GetBytes(chat.THINKING, "type").String())
+			require.Equal(t, "max", chat.ReasoningEffort)
+
+			// Claude /v1/messages: Thinking=nil + output_config.effort="low" propagates effort.
+			claudeInfo := makeInfo(relayconstant.RelayModeChatCompletions, modelName)
+			claudeInfo.RelayFormat = types.RelayFormatClaude
+			claudeConverted, err := (&TokenHubAdaptor{}).ConvertClaudeRequest(c, claudeInfo, &dto.ClaudeRequest{
+				Model:        modelName,
+				MaxTokens:    &maxTokens,
+				OutputConfig: json.RawMessage(`{"effort":"low"}`),
+				Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+			})
+			require.NoError(t, err)
+			chat = claudeConverted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Equal(t, "low", chat.ReasoningEffort)
+
+			// Claude /v1/messages: Thinking=disabled without effort falls back to "low".
+			claudeConverted, err = (&TokenHubAdaptor{}).ConvertClaudeRequest(c, claudeInfo, &dto.ClaudeRequest{
+				Model:     modelName,
+				MaxTokens: &maxTokens,
+				Thinking:  &dto.Thinking{Type: "disabled"},
+				Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+			})
+			require.NoError(t, err)
+			chat = claudeConverted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Equal(t, "low", chat.ReasoningEffort)
+
+			// Claude /v1/messages: Thinking=disabled + output_config.effort="medium" strips disabled and keeps "medium".
+			claudeConverted, err = (&TokenHubAdaptor{}).ConvertClaudeRequest(c, claudeInfo, &dto.ClaudeRequest{
+				Model:        modelName,
+				MaxTokens:    &maxTokens,
+				Thinking:     &dto.Thinking{Type: "disabled"},
+				OutputConfig: json.RawMessage(`{"effort":"medium"}`),
+				Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+			})
+			require.NoError(t, err)
+			chat = claudeConverted.(*dto.GeneralOpenAIRequest)
+			require.Empty(t, chat.THINKING)
+			require.Equal(t, "medium", chat.ReasoningEffort)
+
+			// Claude /v1/messages: Thinking=enabled + budget_tokens + effort="max" converts to adaptive + max without budget_tokens.
+			claudeConverted, err = (&TokenHubAdaptor{}).ConvertClaudeRequest(c, claudeInfo, &dto.ClaudeRequest{
+				Model:        modelName,
+				MaxTokens:    &maxTokens,
+				Thinking:     &dto.Thinking{Type: "enabled", BudgetTokens: &budget},
+				OutputConfig: json.RawMessage(`{"effort":"max"}`),
+				Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+			})
+			require.NoError(t, err)
+			chat = claudeConverted.(*dto.GeneralOpenAIRequest)
+			require.Equal(t, "adaptive", gjson.GetBytes(chat.THINKING, "type").String())
+			require.False(t, gjson.GetBytes(chat.THINKING, "budget_tokens").Exists())
+			require.Equal(t, "max", chat.ReasoningEffort)
+
+			// Responses /v1/responses: reasoning.effort="none" maps to "low".
+			respInfo := tokenHubTestRelayInfo(false)
+			respInfo.OriginModelName = modelName
+			respInfo.ChannelMeta.UpstreamModelName = modelName
+			respConverted, err := (&TokenHubAdaptor{}).ConvertOpenAIResponsesRequest(c, respInfo, dto.OpenAIResponsesRequest{
+				Model:     modelName,
+				Input:     []byte(`"1+1"`),
+				Reasoning: &dto.Reasoning{Effort: "none"},
+			})
+			require.NoError(t, err)
+			require.Equal(t, "low", respConverted.(*dto.GeneralOpenAIRequest).ReasoningEffort)
+		})
+	}
+
+	// minimax-m3 supports thinking.type="disabled" on TokenHub and must keep it untouched.
+	infoM3 := makeInfo(relayconstant.RelayModeChatCompletions, "minimax-m3")
+	converted, err := (&TokenHubAdaptor{}).ConvertOpenAIRequest(c, infoM3, &dto.GeneralOpenAIRequest{
+		Model:    "minimax-m3",
+		THINKING: []byte(`{"type":"disabled"}`),
+	})
+	require.NoError(t, err)
+	chatM3 := converted.(*dto.GeneralOpenAIRequest)
+	require.Equal(t, "disabled", gjson.GetBytes(chatM3.THINKING, "type").String())
+	require.Empty(t, chatM3.ReasoningEffort)
 }
 
 func TestFilterTokenHubChatToolsKeepsFunctionsOnly(t *testing.T) {

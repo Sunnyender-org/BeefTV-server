@@ -107,6 +107,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 		}
 		applyImageModelCapabilities(c, &entry, []string{source})
 		applyDeclaredModelContextWindow(&entry)
+		applyDeclaredModelInputModalities(&entry)
 		applyEnterpriseModelDisplayNameWithOverrides(&entry, displayOverrides)
 		out = append(out, entry)
 	}

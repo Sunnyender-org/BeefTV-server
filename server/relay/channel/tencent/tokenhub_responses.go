@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const tokenHubNamespaceMapContextKey = "tokenhub_responses_namespace_map" // #nosec G101 -- Gin context key label only; no credential value is embedded.
@@ -173,6 +174,21 @@ func (a *TokenHubAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo,
 	return response, nil
 }
 
+func (a *TokenHubAdaptor) ConvertOpenAIRequest(
+	c *gin.Context,
+	info *relaycommon.RelayInfo,
+	request *dto.GeneralOpenAIRequest,
+) (any, error) {
+	converted, err := a.Adaptor.ConvertOpenAIRequest(c, info, request)
+	if err != nil {
+		return nil, err
+	}
+	if chatRequest, ok := converted.(*dto.GeneralOpenAIRequest); ok {
+		normalizeTokenHubChatThinkingPolicy(chatRequest)
+	}
+	return converted, nil
+}
+
 func (a *TokenHubAdaptor) ConvertClaudeRequest(
 	c *gin.Context,
 	info *relaycommon.RelayInfo,
@@ -186,7 +202,7 @@ func (a *TokenHubAdaptor) ConvertClaudeRequest(
 	if info.SupportStreamOptions && info.IsStream {
 		chatRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 	}
-	return a.Adaptor.ConvertOpenAIRequest(c, info, chatRequest)
+	return a.ConvertOpenAIRequest(c, info, chatRequest)
 }
 
 func (a *TokenHubAdaptor) ConvertOpenAIResponsesRequest(
@@ -299,6 +315,38 @@ func (a *TokenHubAdaptor) DoResponse(
 	return a.Adaptor.DoResponse(c, resp, info)
 }
 
+func isTokenHubAlwaysOnThinkingMiniMax(model string) bool {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "minimax-m4", "minimax-m3.1-flash":
+		return true
+	default:
+		return false
+	}
+}
+
+// TokenHub's MiniMax-M4 and MiniMax-M3.1-Flash keep adaptive thinking always on
+// (defaulting to max when effort is omitted) and reject thinking.type="disabled"
+// or reasoning_effort="none" with 400001. Strip unsupported disable flags and
+// fall back to the lowest supported effort ("low") unless the caller explicitly
+// chose another supported effort.
+func normalizeTokenHubChatThinkingPolicy(request *dto.GeneralOpenAIRequest) {
+	if request == nil || !isTokenHubAlwaysOnThinkingMiniMax(request.Model) {
+		return
+	}
+	requestedDisable := false
+	if len(request.THINKING) > 0 && strings.EqualFold(strings.TrimSpace(gjson.GetBytes(request.THINKING, "type").String()), "disabled") {
+		request.THINKING = nil
+		requestedDisable = true
+	}
+	if strings.EqualFold(strings.TrimSpace(request.ReasoningEffort), "none") {
+		request.ReasoningEffort = ""
+		requestedDisable = true
+	}
+	if requestedDisable && strings.TrimSpace(request.ReasoningEffort) == "" {
+		request.ReasoningEffort = "low"
+	}
+}
+
 func applyTokenHubResponsesChatPolicy(request *dto.GeneralOpenAIRequest) {
 	if request == nil {
 		return
@@ -310,6 +358,7 @@ func applyTokenHubResponsesChatPolicy(request *dto.GeneralOpenAIRequest) {
 	if strings.HasPrefix(model, "kimi-k2.7-code") && tokenHubForcedToolChoice(request.ToolChoice) {
 		request.ToolChoice = "auto"
 	}
+	normalizeTokenHubChatThinkingPolicy(request)
 }
 
 func applyTokenHubClaudeThinkingPolicy(chatRequest *dto.GeneralOpenAIRequest, request *dto.ClaudeRequest) {
@@ -317,8 +366,11 @@ func applyTokenHubClaudeThinkingPolicy(chatRequest *dto.GeneralOpenAIRequest, re
 		return
 	}
 	model := strings.ToLower(strings.TrimSpace(chatRequest.Model))
+	if effort := strings.TrimSpace(request.GetEfforts()); effort != "" {
+		chatRequest.ReasoningEffort = effort
+	}
 	if request.Thinking == nil {
-		if model == "glm-5.2" {
+		if model == "glm-5.2" && strings.TrimSpace(chatRequest.ReasoningEffort) == "" {
 			chatRequest.ReasoningEffort = "none"
 		}
 		return
@@ -335,9 +387,6 @@ func applyTokenHubClaudeThinkingPolicy(chatRequest *dto.GeneralOpenAIRequest, re
 		thinking["budget_tokens"] = *request.Thinking.BudgetTokens
 	}
 	chatRequest.THINKING, _ = common.Marshal(thinking)
-	if effort := strings.TrimSpace(request.GetEfforts()); effort != "" {
-		chatRequest.ReasoningEffort = effort
-	}
 }
 
 func tokenHubForcedToolChoice(choice any) bool {

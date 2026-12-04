@@ -429,15 +429,16 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 	out := defaultOfficialVideoTokenPrices()
 
 	const (
-		falH3Source       = "https://fal.ai/models/minimax/h3/text-to-video"
-		falFlashVSRSource = "https://fal.ai/models/openimaginglab/flashvsr-plus"
-		aliyunSource      = "https://help.aliyun.com/zh/model-studio/model-pricing"
-		tencentMaaSSource = "https://cloud.tencent.com/document/product/1729"
-		tencentHunyuanImg = "https://cloud.tencent.com/document/product/1729/97731"
-		tencentVODSource  = "https://cloud.tencent.com/document/product/266"
-		tencentMPSSource  = "https://cloud.tencent.com/document/product/862/34173"
-		minimaxSource     = "https://platform.minimaxi.com/document/Price"
-		byteplusSource    = "https://docs.byteplus.com/en/docs/ModelArk/model-pricing"
+		falH3Source           = "https://fal.ai/models/minimax/h3/text-to-video"
+		falFlashVSRSource     = "https://fal.ai/models/openimaginglab/flashvsr-plus"
+		aliyunSource          = "https://help.aliyun.com/zh/model-studio/model-pricing"
+		tencentMaaSSource     = "https://cloud.tencent.com/document/product/1729"
+		tencentTokenHubSource = "https://cloud.tencent.com/document/product/1823/130055"
+		tencentHunyuanImg     = "https://cloud.tencent.com/document/product/1729/97731"
+		tencentVODSource      = "https://cloud.tencent.com/document/product/266"
+		tencentMPSSource      = "https://cloud.tencent.com/document/product/862/34173"
+		minimaxSource         = "https://platform.minimaxi.com/document/Price"
+		byteplusSource        = "https://docs.byteplus.com/en/docs/ModelArk/model-pricing"
 	)
 
 	flashVSR1080pCNY := roundOfficialFinePrice(1920.0 * 1080.0 * 24.0 / 1_000_000.0 * 0.0005 * fx)
@@ -539,6 +540,11 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 	}
 
 	// Vision-Language / Text models (CNY / 1M tokens)
+	out["minimax-m4"] = OfficialModelPrice{
+		Input:  5.00,
+		Output: 20.00,
+		Source: tencentTokenHubSource,
+	}
 	out["wand-vega-vl-1.0-lite"] = OfficialModelPrice{
 		Input:  0.70,
 		Output: 2.60,

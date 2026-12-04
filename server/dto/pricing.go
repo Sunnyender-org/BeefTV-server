@@ -13,6 +13,7 @@ type OpenAIModels struct {
 	Created                   int                            `json:"created"`
 	OwnedBy                   string                         `json:"owned_by"`
 	SupportedEndpointTypes    []constant.EndpointType        `json:"supported_endpoint_types"`
+	InputModalities           []string                       `json:"input_modalities,omitempty"`
 	VideoCapabilities         map[string]any                 `json:"video_capabilities,omitempty"`
 	VideoCapabilitiesVersion  string                         `json:"video_capabilities_version,omitempty"`
 	VideoPricing              map[string]any                 `json:"video_pricing,omitempty"`

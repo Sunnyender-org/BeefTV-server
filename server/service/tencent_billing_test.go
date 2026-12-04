@@ -305,6 +305,9 @@ func TestCanonicalTencentModelKeyCatalogRoundTrip(t *testing.T) {
 	}
 	audioKey, _, _, _ := CanonicalTencentModelKey("custom-model-sa-1.0")
 	require.Equal(t, "seed-audio-1.0", audioKey)
+	m4Key, _, m4Line, _ := CanonicalTencentModelKey("minimax-m4")
+	require.Equal(t, "minimax-m4", m4Key)
+	require.Equal(t, "p_maas", m4Line)
 }
 
 func TestReconcileTencentUpstreamMarginReviewFixesAndWireContract(t *testing.T) {

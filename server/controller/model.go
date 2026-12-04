@@ -265,6 +265,7 @@ func ListModels(c *gin.Context, modelType int) {
 			}
 			applyImageModelCapabilities(c, &userOpenAiModels[i], imageGroups)
 			applyDeclaredModelContextWindow(&userOpenAiModels[i])
+			applyDeclaredModelInputModalities(&userOpenAiModels[i])
 		}
 	}
 
@@ -364,6 +365,7 @@ func ListPublicModels(c *gin.Context) {
 		applyVideoModelCapabilities(&entry, ratio_setting.GlobalUSDPricebookGroup)
 		applyImageModelCapabilities(c, &entry, []string{ratio_setting.GlobalUSDPricebookGroup})
 		applyDeclaredModelContextWindow(&entry)
+		applyDeclaredModelInputModalities(&entry)
 		out = append(out, entry)
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -399,12 +401,13 @@ func isGrokResidualGroup(group string) bool {
 }
 
 const (
-	cursorKimiK3ContextWindow     = 1000000
-	cursorKimiK27ContextWindow    = 240000
-	cursorGLM52ContextWindow      = 1000000
-	cursorComposer25ContextWindow = 200000
-	cursorLunaContextWindow       = 1000000
-	cursorGemini31ContextWindow   = 1000000
+	cursorKimiK3ContextWindow      = 1000000
+	cursorKimiK27ContextWindow     = 240000
+	cursorGLM52ContextWindow       = 1000000
+	cursorComposer25ContextWindow  = 200000
+	cursorLunaContextWindow        = 1000000
+	cursorGemini31ContextWindow    = 1000000
+	tokenHubMiniMaxM4ContextWindow = 1024000
 )
 
 func declaredModelContextWindow(modelName string) int {
@@ -421,8 +424,19 @@ func declaredModelContextWindow(modelName string) int {
 		return cursorLunaContextWindow
 	case "gemini-3.1-pro":
 		return cursorGemini31ContextWindow
+	case "minimax-m4":
+		return tokenHubMiniMaxM4ContextWindow
 	default:
 		return 0
+	}
+}
+
+func declaredModelInputModalities(modelName string) []string {
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "minimax-m4":
+		return []string{"text", "image", "video"}
+	default:
+		return nil
 	}
 }
 
@@ -435,6 +449,17 @@ func applyDeclaredModelContextWindow(entry *dto.OpenAIModels) {
 		return
 	}
 	entry.ContextWindow = window
+}
+
+func applyDeclaredModelInputModalities(entry *dto.OpenAIModels) {
+	if entry == nil || len(entry.InputModalities) > 0 {
+		return
+	}
+	modalities := declaredModelInputModalities(entry.Id)
+	if len(modalities) == 0 {
+		return
+	}
+	entry.InputModalities = append([]string(nil), modalities...)
 }
 
 func toAnthropicModel(m dto.OpenAIModels) dto.AnthropicModel {
@@ -566,6 +591,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 			catalogGroup, _ = model.GetUserGroup(c.GetInt("id"), false)
 		}
 		applyDeclaredModelContextWindow(&aiModel)
+		applyDeclaredModelInputModalities(&aiModel)
 		switch modelType {
 		case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeWeb:
 			c.JSON(200, toAnthropicModel(aiModel))
