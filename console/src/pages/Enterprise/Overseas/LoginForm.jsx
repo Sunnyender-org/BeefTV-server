@@ -281,6 +281,7 @@ const LoginForm = () => {
           fallback: globalSite
             ? GLOBAL_LOGIN_FEEDBACK.signInRetryFailed
             : '登录失败，请重试',
+          bannedFallback: globalSite ? 'User has been banned' : '用户已被封禁',
         }),
       );
     } finally {
@@ -359,6 +360,7 @@ const LoginForm = () => {
           credentialFallback: globalSite
             ? GLOBAL_LOGIN_FEEDBACK.signInFailed
             : '登录失败，请重试',
+          bannedFallback: globalSite ? 'User has been banned' : '用户已被封禁',
         }),
       );
     } finally {
@@ -407,6 +409,7 @@ const LoginForm = () => {
           fallback: globalSite
             ? GLOBAL_LOGIN_FEEDBACK.signInRetryFailed
             : '登录失败，请重试',
+          bannedFallback: globalSite ? 'User has been banned' : '用户已被封禁',
         }),
       );
     }

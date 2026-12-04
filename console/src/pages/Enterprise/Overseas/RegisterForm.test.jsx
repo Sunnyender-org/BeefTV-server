@@ -121,17 +121,30 @@ describe('extractAuthErrorMessage', () => {
     ).toBe('操作过于频繁，请稍后再试。');
   });
 
-  test('preserves backend Chinese messages and only uses credentialFallback on HTTP 200 non-Chinese auth failures', () => {
+  test('preserves backend Chinese messages and maps HTTP 200 English auth/ban failures', () => {
     const wrongPasswordZh = Object.assign(
-      new Error('用户名或密码错误，或用户已被封禁'),
+      new Error('用户名或密码错误'),
       { status: 200 },
     );
     expect(
       extractAuthErrorMessage(wrongPasswordZh, {
         fallback: '登录失败，请稍后重试。',
         credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
       }),
-    ).toBe('用户名或密码错误，或用户已被封禁');
+    ).toBe('用户名或密码错误');
+
+    const bannedZh = Object.assign(
+      new Error('用户已被封禁'),
+      { status: 200 },
+    );
+    expect(
+      extractAuthErrorMessage(bannedZh, {
+        fallback: '登录失败，请稍后重试。',
+        credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
+      }),
+    ).toBe('用户已被封禁');
 
     const turnstileZh = Object.assign(
       new Error('Turnstile 校验失败，请刷新重试！'),
@@ -141,19 +154,45 @@ describe('extractAuthErrorMessage', () => {
       extractAuthErrorMessage(turnstileZh, {
         fallback: '登录失败，请稍后重试。',
         credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
       }),
     ).toBe('Turnstile 校验失败，请刷新重试！');
 
     const wrongPasswordEn = Object.assign(
-      new Error('Username or password is incorrect, or user has been banned'),
+      new Error('Username or password is incorrect'),
       { status: 200 },
     );
     expect(
       extractAuthErrorMessage(wrongPasswordEn, {
         fallback: '登录失败，请稍后重试。',
         credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
       }),
     ).toBe('登录失败，请核对账号和密码。');
+
+    const legacyWrongPasswordEn = Object.assign(
+      new Error('Username or password is incorrect, or user has been banned'),
+      { status: 200 },
+    );
+    expect(
+      extractAuthErrorMessage(legacyWrongPasswordEn, {
+        fallback: '登录失败，请稍后重试。',
+        credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
+      }),
+    ).toBe('登录失败，请核对账号和密码。');
+
+    const bannedEn = Object.assign(
+      new Error('User has been banned'),
+      { status: 200 },
+    );
+    expect(
+      extractAuthErrorMessage(bannedEn, {
+        fallback: '登录失败，请稍后重试。',
+        credentialFallback: '登录失败，请核对账号和密码。',
+        bannedFallback: '用户已被封禁',
+      }),
+    ).toBe('用户已被封禁');
 
     for (const nonCredentialEn of [
       Object.assign(new Error('Database error'), { status: 200 }),

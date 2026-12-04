@@ -120,10 +120,19 @@ describe('LoginForm 429 and auth error feedback', () => {
             headers: { 'Retry-After': '540' },
           });
         }
+        if (mode === 'banned') {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              message: '用户已被封禁',
+            }),
+            { status: 200 },
+          );
+        }
         return new Response(
           JSON.stringify({
             success: false,
-            message: '用户名或密码错误，或用户已被封禁',
+            message: '用户名或密码错误',
           }),
           { status: 200 },
         );
@@ -194,9 +203,18 @@ describe('LoginForm 429 and auth error feedback', () => {
       });
 
       expect(toastSpy).toHaveBeenCalledTimes(1);
-      expect(String(toastSpy.mock.calls[0][0])).toContain(
-        '用户名或密码错误，或用户已被封禁',
-      );
+      expect(String(toastSpy.mock.calls[0][0])).toContain('用户名或密码错误');
+      expect(String(toastSpy.mock.calls[0][0])).not.toContain('封禁');
+
+      toastSpy.mockClear();
+      mode = 'banned';
+      await act(async () => {
+        env.dom.window.document.querySelector('button[type="submit"]').click();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(toastSpy).toHaveBeenCalledTimes(1);
+      expect(String(toastSpy.mock.calls[0][0])).toContain('用户已被封禁');
     } finally {
       await act(async () => {
         root.unmount();

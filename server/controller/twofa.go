@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 
@@ -439,6 +440,13 @@ func Verify2FALogin(c *gin.Context) {
 			"success": false,
 			"message": "用户不存在",
 		})
+		return
+	}
+	if user.Status != common.UserStatusEnabled {
+		session.Delete("pending_username")
+		session.Delete("pending_user_id")
+		_ = session.Save()
+		common.ApiErrorI18n(c, i18n.MsgAuthUserBanned)
 		return
 	}
 
