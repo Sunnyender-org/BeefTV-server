@@ -597,3 +597,33 @@ func TestFormatReferenceAssetPrepErrorMasksUpstreamQuotaAndRateLimit(t *testing.
 		require.Equal(t, "Reference image #2 (@image2) could not be fetched by upstream; no video generation was submitted, please re-upload and retry", gotEN)
 	}
 }
+
+func TestNormalizeTaskPublicErrorLocalizesSelfHostedQueueFull(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		fallback string
+	}{
+		{
+			name:     "h3_gateway_json_envelope_with_fallback",
+			raw:      `{"error": {"message": "Queue for partition 'ref2va' is full (max 20)", "type": "rate_limit_error", "code": "queue_full", "queue_depth": 20, "max_queue_depth": 20, "retry_after_seconds": 90}}`,
+			fallback: "video_generation_failed",
+		},
+		{
+			name:     "h3_gateway_plain_text",
+			raw:      `Queue for partition 'fl2va' is full (max 20)`,
+			fallback: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, ShouldNormalizeTaskPublicError(tc.fallback, tc.raw))
+			msg, code := NormalizeTaskPublicError(tc.raw, tc.fallback)
+			require.Equal(t, CrowdedTaskPublicMessage, msg)
+			require.Equal(t, "upstream_crowded", code)
+			againMsg, againCode := NormalizeTaskPublicError(msg, "")
+			require.Equal(t, CrowdedTaskPublicMessage, againMsg)
+			require.Equal(t, "upstream_crowded", againCode)
+		})
+	}
+}

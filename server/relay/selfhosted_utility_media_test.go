@@ -168,6 +168,18 @@ func TestSelfHostedBiRefNetAndQwen3TTSEndpointsAndGuards(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "stream_format")
 
+		// Reject unsupported commercial voice and include every allowed self-hosted speaker in the error message.
+		_, err = adaptor.ConvertAudioRequest(c, info, dto.AudioRequest{
+			Model: service.SelfHostedQwen3TTSModel,
+			Input: "你好世界",
+			Voice: "Cherry",
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `unsupported voice "Cherry" for qwen3-tts-beeftv`)
+		for _, allowed := range service.SelfHostedQwen3TTSSpeakers {
+			require.Contains(t, err.Error(), allowed)
+		}
+
 		// OpenaiTTSHandler must emit character-only usage (PromptTokens=4, AudioTokens=0) — never duration-derived AudioTokens!
 		resp := &http.Response{
 			StatusCode: http.StatusOK,

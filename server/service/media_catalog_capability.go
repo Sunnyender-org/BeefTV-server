@@ -181,7 +181,12 @@ func ValidateSelfHostedQwen3TTSRequest(req dto.AudioRequest) (input string, voic
 			voice = "vivian"
 		}
 	} else if !common.StringsContains(SelfHostedQwen3TTSSpeakers, voice) {
-		return "", "", "", 0, fmt.Errorf("unsupported voice %q for %s", req.Voice, SelfHostedQwen3TTSModel)
+		return "", "", "", 0, fmt.Errorf(
+			"unsupported voice %q for %s (supported voices: %s; use \"auto\" for 3s reference-audio cloning)",
+			req.Voice,
+			SelfHostedQwen3TTSModel,
+			strings.Join(SelfHostedQwen3TTSSpeakers, ", "),
+		)
 	}
 	return input, voice, refAudioURL, charCount, nil
 }

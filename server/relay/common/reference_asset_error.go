@@ -1136,6 +1136,8 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		"exhausted balance",
 		"locked balance",
 		"account_queue_full",
+		"queue_full",
+		"queue for partition",
 		"not enough credits",
 		"insufficient credits",
 		"reached the maximum concurrency",
@@ -1157,7 +1159,8 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		strings.Contains(lowerCode, "downloadfailed") ||
 		lowerCode == "internalserviceerror" ||
 		lowerCode == "content_moderation_rejected" ||
-		lowerCode == "video_canceled"
+		lowerCode == "video_canceled" ||
+		lowerCode == "queue_full"
 }
 
 func isPlaceholderTaskErrorCode(code string) bool {
@@ -1194,6 +1197,10 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		strings.Contains(lowerMsg, "reached the maximum concurrency") ||
 		strings.Contains(lowerMsg, "reached the account concurrency limit") ||
 		strings.Contains(lowerMsg, "account_queue_full") ||
+		strings.Contains(lowerMsg, "queue_full") ||
+		strings.EqualFold(code, "queue_full") ||
+		strings.EqualFold(envelopeCode, "queue_full") ||
+		(strings.Contains(lowerMsg, "queue for partition") && strings.Contains(lowerMsg, "is full")) ||
 		strings.Contains(lowerMsg, "not enough credits") ||
 		strings.Contains(lowerMsg, "insufficient credits") ||
 		strings.Contains(lowerMsg, "cannot access application") ||
