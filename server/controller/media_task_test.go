@@ -31,6 +31,8 @@ func exportMediaHandlerFixture(t *testing.T, name string, body []byte) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, name+".json"), append(body, '\n'), 0600))
 }
 func TestManagedMediaQueryHandlerLegacyPunctuationScopeAndSessionReload(t *testing.T) {
+	service.ResetMediaTaskNotFoundGuardForTest()
+	t.Cleanup(service.ResetMediaTaskNotFoundGuardForTest)
 	db := setupBeefTVControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.ImageSubmission{}))
 	caller := service.MediaTaskCaller{UserID: 41, TokenID: 42, Market: model.WalletMarketDomestic}
@@ -74,6 +76,8 @@ func TestManagedMediaQueryHandlerLegacyPunctuationScopeAndSessionReload(t *testi
 	require.Equal(t, 404, denied.Code)
 }
 func TestManagedMediaModelsHandlerDiscoveryAndOpaqueImageCapabilities(t *testing.T) {
+	service.ResetMediaTaskNotFoundGuardForTest()
+	t.Cleanup(service.ResetMediaTaskNotFoundGuardForTest)
 	db := setupBeefTVControllerTestDB(t)
 	oldSelfUse := operation_setting.SelfUseModeEnabled
 	operation_setting.SelfUseModeEnabled = true
@@ -103,6 +107,8 @@ func TestManagedMediaModelsHandlerDiscoveryAndOpaqueImageCapabilities(t *testing
 }
 
 func TestManagedMediaQueryWithoutMediaTypeAutoResolvesAndDetectsAmbiguity(t *testing.T) {
+	service.ResetMediaTaskNotFoundGuardForTest()
+	t.Cleanup(service.ResetMediaTaskNotFoundGuardForTest)
 	db := setupBeefTVControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoBatch{}, &model.Task{}))
 	caller := service.MediaTaskCaller{UserID: 51, TokenID: 52, Market: model.WalletMarketDomestic}
@@ -167,4 +173,54 @@ func TestManagedMediaQueryWithoutMediaTypeAutoResolvesAndDetectsAmbiguity(t *tes
 			require.Equal(t, tc.wantErr, gjson.Get(w.Body.String(), "error.code").String(), tc.path)
 		}
 	}
+}
+
+func TestGetMediaTaskNegativeCacheAndRateLimitsRepeated404Polls(t *testing.T) {
+	service.ResetMediaTaskNotFoundGuardForTest()
+	t.Cleanup(service.ResetMediaTaskNotFoundGuardForTest)
+
+	db := setupBeefTVControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ImageSubmission{}))
+	caller := service.MediaTaskCaller{UserID: 77, TokenID: 88, Market: model.WalletMarketEnterprise}
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("id", caller.UserID)
+		c.Set("token_id", caller.TokenID)
+		c.Set("token_site_scope", caller.Market)
+	})
+	r.GET("/v1/media/tasks/*task_ref", GetMediaTask)
+
+	missingRef := "ec8a8b0f-71a8-5bac-858f-60166df3166a"
+	for i := 0; i < 6; i++ {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/v1/media/tasks/"+missingRef+"?media_type=image", nil))
+		require.Equal(t, 404, w.Code, "attempt %d: %s", i+1, w.Body.String())
+		require.Equal(t, "media_task_not_found", gjson.Get(w.Body.String(), "error.code").String())
+	}
+
+	// 7th poll inside 60s window receives HTTP 429 + Retry-After: 60 without hitting DB.
+	limited := httptest.NewRecorder()
+	r.ServeHTTP(limited, httptest.NewRequest("GET", "/v1/media/tasks/"+missingRef+"?media_type=image", nil))
+	require.Equal(t, 429, limited.Code, limited.Body.String())
+	require.Equal(t, "60", limited.Header().Get("Retry-After"))
+	require.Equal(t, "media_task_poll_rate_limited", gjson.Get(limited.Body.String(), "error.code").String())
+	require.Equal(t, "rate_limit", gjson.Get(limited.Body.String(), "error.category").String())
+
+	// Normal existing task for same caller stays 200 unaffected by dead-task rate limit.
+	validRef := "valid-live-task"
+	require.NoError(t, db.Create(&model.ImageSubmission{
+		ID: service.ImageSubmissionIdentity(caller, validRef), CreatedAt: time.Now().Unix(), RequestID: "live-req",
+	}).Error)
+	okRec := httptest.NewRecorder()
+	r.ServeHTTP(okRec, httptest.NewRequest("GET", "/v1/media/tasks/"+validRef+"?media_type=image", nil))
+	require.Equal(t, 200, okRec.Code, okRec.Body.String())
+
+	// Once submission is claimed and cache invalidated, previously-404 ref immediately returns 200.
+	require.NoError(t, db.Create(&model.ImageSubmission{
+		ID: service.ImageSubmissionIdentity(caller, missingRef), CreatedAt: time.Now().Unix(), RequestID: "late-req",
+	}).Error)
+	service.InvalidateMediaTaskNotFound(caller, missingRef)
+	recovered := httptest.NewRecorder()
+	r.ServeHTTP(recovered, httptest.NewRequest("GET", "/v1/media/tasks/"+missingRef+"?media_type=image", nil))
+	require.Equal(t, 200, recovered.Code, recovered.Body.String())
 }

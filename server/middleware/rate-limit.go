@@ -334,6 +334,13 @@ func DesktopTopUpStatusRateLimit() gin.HandlerFunc {
 	)
 }
 
+// BeefTVDesktopReconcileRateLimit bounds authenticated desktop top-up reconcile
+// calls per user so legacy 4-second desktop clients can receive cached pending
+// responses without hitting HTTP 429 while abusive bursts remain capped.
+func BeefTVDesktopReconcileRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(20, 60, "desktop-topup-reconcile")
+}
+
 func AuthenticatedCriticalRateLimit() func(c *gin.Context) {
 	if common.CriticalRateLimitEnable {
 		return userRateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "UCT")

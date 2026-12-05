@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -867,11 +868,14 @@ func TestBeefTVWeChatNativeCheckoutLaunchPollAndReconcileLifecycle(t *testing.T)
 	require.Contains(t, resumeRec.Body.String(), checkoutResp.Data.QRCodeURL)
 
 	// 6. Reconcile handles NOTPAY -> PAYERROR -> SUCCESS (even after mode=off rollback!).
+	resetDesktopTopUpReconcilePendingCacheForTest()
+	t.Cleanup(resetDesktopTopUpReconcilePendingCacheForTest)
 	notPayRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
 	require.Equal(t, http.StatusOK, notPayRec.Code)
 	require.Contains(t, notPayRec.Body.String(), `"status":"pending"`)
 
 	queryState.Store("PAYERROR")
+	resetDesktopTopUpReconcilePendingCacheForTest()
 	payErrRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
 	require.Equal(t, http.StatusOK, payErrRec.Code)
 	require.Contains(t, payErrRec.Body.String(), `"status":"pending"`)
@@ -884,6 +888,7 @@ func TestBeefTVWeChatNativeCheckoutLaunchPollAndReconcileLifecycle(t *testing.T)
 	defer restoreOff()
 
 	queryState.Store("SUCCESS")
+	resetDesktopTopUpReconcilePendingCacheForTest()
 	paidRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, checkoutResp.Data.TradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
 	require.Equal(t, http.StatusOK, paidRec.Code, paidRec.Body.String())
 	var paidResp struct {
@@ -1026,4 +1031,196 @@ func TestBeefTVWeChatNativeFailureAndExpirySafety(t *testing.T) {
 
 	dbErrDesktopStatus := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.app", "/v1/beeftv/topup/status?trade_no="+url.QueryEscape(expiredOrder.TradeNo), "", user.Id, token.Id, GetBeefTVTopUpStatus)
 	require.Equal(t, http.StatusServiceUnavailable, dbErrDesktopStatus.Code)
+}
+
+func TestBeefTVDesktopReconcilePendingCacheSkipsUpstreamAndBypassesOnSettlement(t *testing.T) {
+	resetDesktopTopUpReconcilePendingCacheForTest()
+	t.Cleanup(resetDesktopTopUpReconcilePendingCacheForTest)
+
+	now := time.Date(2026, 12, 5, 19, 30, 0, 0, time.UTC)
+	defaultDesktopTopUpReconcileCache.now = func() time.Time { return now }
+
+	var queryCalls atomic.Int32
+	var queryState atomic.Value
+	queryState.Store("NOTPAY")
+
+	user, token, _ := setupBeefTVDesktopWeChatNativeFixture(t, operation_setting.WeChatPayNativeModeOn, func(fix *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/pay/transactions/native":
+			fix.writeSignedWeChatResponse(t, w, http.StatusOK, []byte(`{"code_url":"weixin://wxpay/bizpayurl?pr=cachetest"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"):
+			queryCalls.Add(1)
+			tradeNo := strings.Split(strings.TrimPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"), "/")[0]
+			state, _ := queryState.Load().(string)
+			tx := map[string]any{
+				"appid":        fix.cfg.AppID,
+				"mchid":        fix.cfg.MchID,
+				"out_trade_no": tradeNo,
+				"trade_type":   "NATIVE",
+				"trade_state":  state,
+				"amount":       map[string]any{"total": 5000, "payer_total": 5000, "currency": "CNY", "payer_currency": "CNY"},
+			}
+			if state == "SUCCESS" {
+				tx["transaction_id"] = "42000024992026120599998888"
+			}
+			raw, _ := json.Marshal(tx)
+			fix.writeSignedWeChatResponse(t, w, http.StatusOK, raw)
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+
+	checkoutRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, checkoutRec.Code, checkoutRec.Body.String())
+	var checkoutResp struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(checkoutRec.Body.Bytes(), &checkoutResp))
+	tradeNo := checkoutResp.Data.TradeNo
+
+	// 1. First reconcile hits upstream once and caches pending outcome for 8s.
+	r1 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, r1.Code, r1.Body.String())
+	require.Contains(t, r1.Body.String(), `"status":"pending"`)
+	require.Equal(t, int32(1), queryCalls.Load())
+
+	// 2. Second reconcile 4s later serves cached pending result with 0 extra upstream calls.
+	now = now.Add(4 * time.Second)
+	r2 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, r2.Code, r2.Body.String())
+	require.Contains(t, r2.Body.String(), `"status":"pending"`)
+	require.Equal(t, int32(1), queryCalls.Load())
+
+	// 3. After 8s TTL expires, next call queries upstream again and settles paid order.
+	now = now.Add(5 * time.Second)
+	queryState.Store("SUCCESS")
+	r3 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, r3.Code, r3.Body.String())
+	require.Contains(t, r3.Body.String(), `"status":"success"`)
+	require.Contains(t, r3.Body.String(), `"credited":true`)
+	require.Equal(t, int32(2), queryCalls.Load())
+
+	// 4. Separate pending order settled asynchronously in DB (e.g. webhook) immediately bypasses cache.
+	queryState.Store("NOTPAY")
+	checkoutRec2 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, checkoutRec2.Code)
+	var checkoutResp2 struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(checkoutRec2.Body.Bytes(), &checkoutResp2))
+	tradeNo2 := checkoutResp2.Data.TradeNo
+
+	r4 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo2), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, r4.Code)
+	require.Equal(t, int32(3), queryCalls.Load())
+
+	// Simulate async webhook marking the DB order as success 1s later (still within 8s cache TTL).
+	require.NoError(t, model.DB.Model(&model.TopUp{}).Where("trade_no = ?", tradeNo2).Update("status", common.TopUpStatusSuccess).Error)
+	now = now.Add(1 * time.Second)
+	r5 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo2), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, r5.Code, r5.Body.String())
+	require.Contains(t, r5.Body.String(), `"status":"success"`)
+	require.Contains(t, r5.Body.String(), `"settled":true`)
+	require.Equal(t, int32(3), queryCalls.Load(), "DB-settled order should return immediately without upstream call")
+}
+
+func TestBeefTVDesktopReconcileSingleflightAndUpstreamErrorCooldown(t *testing.T) {
+	resetDesktopTopUpReconcilePendingCacheForTest()
+	t.Cleanup(resetDesktopTopUpReconcilePendingCacheForTest)
+	now := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	defaultDesktopTopUpReconcileCache.now = func() time.Time { return now }
+
+	var queryCalls atomic.Int32
+	var upstreamMode atomic.Value
+	upstreamMode.Store("block-pending")
+	queryStarted := make(chan struct{}, 4)
+	releaseQuery := make(chan struct{})
+
+	user, token, _ := setupBeefTVDesktopWeChatNativeFixture(t, operation_setting.WeChatPayNativeModeOn, func(fix *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/pay/transactions/native":
+			fix.writeSignedWeChatResponse(t, w, http.StatusOK, []byte(`{"code_url":"weixin://wxpay/bizpayurl?pr=sfcachetest"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"):
+			queryCalls.Add(1)
+			mode, _ := upstreamMode.Load().(string)
+			if mode == "block-pending" {
+				queryStarted <- struct{}{}
+				<-releaseQuery
+			}
+			if mode == "error-502" {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"code":"SYSTEM_ERROR","message":"upstream unavailable"}`))
+				return
+			}
+			tradeNo := strings.Split(strings.TrimPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/"), "/")[0]
+			raw, _ := json.Marshal(map[string]any{
+				"appid":        fix.cfg.AppID,
+				"mchid":        fix.cfg.MchID,
+				"out_trade_no": tradeNo,
+				"trade_type":   "NATIVE",
+				"trade_state":  "NOTPAY",
+				"amount":       map[string]any{"total": 5000, "payer_total": 5000, "currency": "CNY", "payer_currency": "CNY"},
+			})
+			fix.writeSignedWeChatResponse(t, w, http.StatusOK, raw)
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+
+	checkoutRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/checkout", `{"payment_method":"wxpay","amount":50}`, user.Id, token.Id, CreateBeefTVTopUpCheckout)
+	require.Equal(t, http.StatusOK, checkoutRec.Code, checkoutRec.Body.String())
+	var checkoutResp struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(checkoutRec.Body.Bytes(), &checkoutResp))
+	tradeNo := checkoutResp.Data.TradeNo
+
+	// 1. Two concurrent polls for the same pending order coalesce into 1 upstream query.
+	var wg sync.WaitGroup
+	results := make([]*httptest.ResponseRecorder, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		results[0] = callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	}()
+	<-queryStarted
+	go func() {
+		defer wg.Done()
+		results[1] = callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	close(releaseQuery)
+	wg.Wait()
+	require.Equal(t, int32(1), queryCalls.Load(), "concurrent polls for the same order must coalesce into 1 upstream query")
+	for i, rec := range results {
+		require.Equal(t, http.StatusOK, rec.Code, "poll %d: %s", i, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"status":"pending"`)
+	}
+
+	// 2. Transient upstream error caches an 8s cooldown so 4s retries do not hammer upstream.
+	now = now.Add(10 * time.Second)
+	upstreamMode.Store("error-502")
+	errRec1 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, int32(2), queryCalls.Load())
+	require.Contains(t, errRec1.Body.String(), `"success":false`)
+
+	now = now.Add(4 * time.Second)
+	errRec2 := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, int32(2), queryCalls.Load(), "transient error cooldown should suppress repeat upstream call within 8s")
+	require.Equal(t, errRec1.Code, errRec2.Code)
+	require.Contains(t, errRec2.Body.String(), `"success":false`)
+
+	// 3. Webhook settling the DB order bypasses cached error cooldown immediately.
+	require.NoError(t, model.DB.Model(&model.TopUp{}).Where("trade_no = ?", tradeNo).Update("status", common.TopUpStatusSuccess).Error)
+	settledRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.app", "/v1/beeftv/topup/reconcile", fmt.Sprintf(`{"trade_no":%q}`, tradeNo), user.Id, token.Id, ReconcileBeefTVTopUp)
+	require.Equal(t, http.StatusOK, settledRec.Code, settledRec.Body.String())
+	require.Contains(t, settledRec.Body.String(), `"status":"success"`)
+	require.Contains(t, settledRec.Body.String(), `"settled":true`)
+	require.Equal(t, int32(2), queryCalls.Load())
 }

@@ -208,6 +208,88 @@ func TestDashboardBeefTVConnectionRejectsWrongToken(t *testing.T) {
 	}
 }
 
+func TestDashboardBeefTVTopUpReconcileRateLimit(t *testing.T) {
+	db := setupDashboardBeefTVTestDB(t)
+	if err := db.Create(&model.User{
+		Id:          77,
+		Username:    "reconcile-limit-user",
+		DisplayName: "对账限流测试",
+		Email:       "reconcile-limit@example.com",
+		Password:    "password",
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+	}).Error; err != nil {
+		t.Fatalf("failed to create user: %v", err)
+	}
+	if err := db.Create(&model.Token{
+		Id:             77,
+		UserId:         77,
+		Key:            "beeftvreconcilelimitkey",
+		Name:           "BeefTV - Reconcile",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error; err != nil {
+		t.Fatalf("failed to create token: %v", err)
+	}
+	if err := db.Create(&model.DesktopAuthDevice{
+		TokenId:        77,
+		UserId:         77,
+		DeviceCodeHash: "beeftv-reconcile-limit-hash",
+		UserCode:       "TVRL-CODE",
+		ClientId:       model.DesktopAuthBeefTVClientID,
+		Market:         service.SiteMarketEnterprise,
+		Status:         model.DesktopAuthStatusConsumed,
+		ExpiresTime:    common.GetTimestamp() + 60,
+	}).Error; err != nil {
+		t.Fatalf("failed to create provenance: %v", err)
+	}
+
+	router := gin.New()
+	prevGlobalLimit := common.GlobalApiRateLimitNum
+	prevGlobalEnable := common.GlobalApiRateLimitEnable
+	common.GlobalApiRateLimitEnable = true
+	common.GlobalApiRateLimitNum = 2
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitNum = prevGlobalLimit
+		common.GlobalApiRateLimitEnable = prevGlobalEnable
+	})
+	SetDashboardRouter(router)
+
+	// Reconcile is outside shared per-IP GlobalAPIRateLimit (set to 2 above) and
+	// uses its dedicated per-user 20/60s limiter instead.
+	for i := 1; i <= 20; i++ {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{}`))
+		req.Host = "enterprise.beefapi.com"
+		req.Header.Set("Authorization", "Bearer sk-beeftvreconcilelimitkey")
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("call #%d unexpectedly hit 429 under desktop reconcile limiter: %s", i, rec.Body.String())
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("call #%d status = %d, want 400 (body=%s)", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{}`))
+	req.Host = "enterprise.beefapi.com"
+	req.Header.Set("Authorization", "Bearer sk-beeftvreconcilelimitkey")
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("call #21 status = %d, want 429 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-RateLimit-Policy"); got != "desktop-topup-reconcile" {
+		t.Fatalf("X-RateLimit-Policy = %q, want desktop-topup-reconcile", got)
+	}
+}
+
 func setupDashboardBeefTVTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	if err := i18n.Init(); err != nil {

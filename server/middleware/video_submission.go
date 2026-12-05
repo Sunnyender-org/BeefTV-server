@@ -159,6 +159,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			videoSubmitError(c, 503, "video_submission_unavailable", "Video submission is temporarily unavailable.")
 			return
 		}
+		service.InvalidateMediaTaskNotFoundOnClaim(service.MediaTaskCallerFromContext(c), key)
 		c.Header("Cache-Control", "no-store")
 		if !owned {
 			c.Header("Idempotency-Replayed", "true")

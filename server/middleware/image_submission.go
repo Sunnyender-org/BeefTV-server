@@ -251,6 +251,7 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 503, "image_submission_unavailable", "Cannot safely accept the image request. Retry with the same Idempotency-Key.")
 			return
 		}
+		service.InvalidateMediaTaskNotFoundOnClaim(service.MediaTaskCallerFromContext(c), key)
 		c.Header("Cache-Control", "no-store")
 		c.Header("X-Image-Request-Id", row.RequestID)
 		c.Set("image_submission_id", id)

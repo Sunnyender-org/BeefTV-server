@@ -575,3 +575,31 @@ func TestManagedMediaDirectDeliveryDetachedWorkerAndIdempotencyConflict(t *testi
 	require.Contains(t, h2Rec.Body.String(), "idempotency_conflict")
 	require.Equal(t, int32(2), workerCalls.Load())
 }
+
+func TestImageSubmissionGuardInvalidatesMediaTaskNotFoundCache(t *testing.T) {
+	service.ResetMediaTaskNotFoundGuardForTest()
+	t.Cleanup(service.ResetMediaTaskNotFoundGuardForTest)
+
+	r := imageGuardFixture(t, func(c *gin.Context) {
+		c.Data(200, "application/json", []byte(`{"data":[{"url":"https://example.invalid/ok.png"}]}`))
+	})
+	ref := "claim-clears-negative-cache"
+	req := imageGuardRequest(`{"prompt":"cat"}`, ref)
+	caller := service.MediaTaskCaller{UserID: 1, TokenID: 2, Market: service.ResolveSiteContext(req.Host).Market}
+
+	// Populate cached 404 before submission claim arrives.
+	_, _, _, gen := service.CheckMediaTaskNotFoundGuard(caller, ref, "image")
+	service.RecordMediaTaskNotFound(caller, ref, "image", gen)
+	cached, _, _, preClaimGen := service.CheckMediaTaskNotFoundGuard(caller, ref, "image")
+	require.True(t, cached)
+
+	// Claiming via ImageSubmissionGuard must invalidate the cached 404 and advance claimGen.
+	res := imageGuardCall(r, req)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+
+	// Even a stale concurrent pre-claim 404 record must be ignored after claim.
+	service.RecordMediaTaskNotFound(caller, ref, "image", preClaimGen)
+	cachedAfter, limitedAfter, _, _ := service.CheckMediaTaskNotFoundGuard(caller, ref, "image")
+	require.False(t, cachedAfter)
+	require.False(t, limitedAfter)
+}

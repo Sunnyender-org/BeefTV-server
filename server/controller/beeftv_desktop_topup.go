@@ -906,10 +906,37 @@ func ReconcileBeefTVTopUp(c *gin.Context) {
 		return
 	}
 	tradeNo := strings.TrimSpace(req.TradeNo)
-	var order model.TopUp
-	if err := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&order).Error; err != nil || order.WalletMarket() != model.WalletMarketEnterprise {
+	loadOrder := func() (model.TopUp, bool) {
+		var item model.TopUp
+		if err := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&item).Error; err != nil || item.WalletMarket() != model.WalletMarketEnterprise {
+			return model.TopUp{}, false
+		}
+		return item, true
+	}
+	order, exists := loadOrder()
+	if !exists {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
 		return
+	}
+	if serveDesktopTopUpReconcileCacheIfPending(c, user.Id, order) {
+		return
+	}
+	if order.Status == common.TopUpStatusPending {
+		release, waited, ctxErr := acquireDesktopTopUpReconcileFlight(c.Request.Context(), order)
+		if ctxErr != nil {
+			return
+		}
+		defer release()
+		if waited {
+			order, exists = loadOrder()
+			if !exists {
+				c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+				return
+			}
+			if serveDesktopTopUpReconcileCacheIfPending(c, user.Id, order) {
+				return
+			}
+		}
 	}
 	if order.PaymentMethod == "anyway" {
 		reconcileBeefTVCardOrder(c, user.Id, tradeNo)
@@ -929,6 +956,9 @@ func ReconcileBeefTVTopUp(c *gin.Context) {
 func reconcileBeefTVAlipayDirectOrder(c *gin.Context, userID int, order *model.TopUp) {
 	outcome, errStatus, errMsg := reconcileAlipayDirectOrder(c.Request.Context(), order)
 	if errStatus != 0 {
+		if errStatus != http.StatusBadRequest && errStatus != http.StatusNotFound {
+			storeDesktopTopUpReconcileTransientErrorCache(*order, errStatus, errMsg)
+		}
 		if errStatus == http.StatusOK {
 			common.ApiErrorMsg(c, errMsg)
 		} else {
@@ -937,6 +967,7 @@ func reconcileBeefTVAlipayDirectOrder(c *gin.Context, userID int, order *model.T
 		return
 	}
 	payload := outcome.toPayload(true)
+	storeDesktopTopUpReconcilePendingCache(*order, payload)
 	appendBeefTVWalletFields(payload, userID)
 	common.ApiSuccess(c, payload)
 }
@@ -944,6 +975,9 @@ func reconcileBeefTVAlipayDirectOrder(c *gin.Context, userID int, order *model.T
 func reconcileBeefTVWeChatNativeOrder(c *gin.Context, userID int, order *model.TopUp) {
 	outcome, errStatus, errMsg := reconcileWeChatNativeOrder(c.Request.Context(), order)
 	if errStatus != 0 {
+		if errStatus != http.StatusBadRequest && errStatus != http.StatusNotFound {
+			storeDesktopTopUpReconcileTransientErrorCache(*order, errStatus, errMsg)
+		}
 		if errStatus == http.StatusOK {
 			common.ApiErrorMsg(c, errMsg)
 		} else {
@@ -952,6 +986,7 @@ func reconcileBeefTVWeChatNativeOrder(c *gin.Context, userID int, order *model.T
 		return
 	}
 	payload := outcome.toPayload(true)
+	storeDesktopTopUpReconcilePendingCache(*order, payload)
 	appendBeefTVWalletFields(payload, userID)
 	common.ApiSuccess(c, payload)
 }
@@ -963,6 +998,7 @@ func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {
 		return
 	}
 	respond := func(payload gin.H) {
+		storeDesktopTopUpReconcilePendingCache(*order, payload)
 		appendBeefTVWalletFields(payload, userID)
 		common.ApiSuccess(c, payload)
 	}
@@ -981,7 +1017,9 @@ func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {
 	config := setting.GetGlobalAnywayConfiguration()
 	session, err := enterpriseCardSession(c, payment, order, config)
 	if err != nil {
-		common.ApiErrorMsg(c, "暂时无法确认付款，请勿重复支付，稍后可重试查询")
+		msg := "暂时无法确认付款，请勿重复支付，稍后可重试查询"
+		storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, msg)
+		common.ApiErrorMsg(c, msg)
 		return
 	}
 	if session.OrderID == "" {
@@ -1003,7 +1041,9 @@ func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {
 	}
 	verified, err := getAnywayOrder(session.OrderID, config)
 	if err != nil {
-		common.ApiErrorMsg(c, "暂时无法确认付款，请稍后重试")
+		msg := "暂时无法确认付款，请稍后重试"
+		storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, msg)
+		common.ApiErrorMsg(c, msg)
 		return
 	}
 	if verified.OrderID != session.OrderID || verified.MerchantReference != order.TradeNo {
@@ -1048,6 +1088,7 @@ func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {
 
 func reconcileBeefTVEpayOrder(c *gin.Context, userID int, order *model.TopUp) {
 	respond := func(payload gin.H) {
+		storeDesktopTopUpReconcilePendingCache(*order, payload)
 		appendBeefTVWalletFields(payload, userID)
 		common.ApiSuccess(c, payload)
 	}
@@ -1064,7 +1105,9 @@ func reconcileBeefTVEpayOrder(c *gin.Context, userID int, order *model.TopUp) {
 	result, err := queryEpayOrder(queryContext, order.TradeNo)
 	if err != nil {
 		log.Printf("beeftv epay 查单失败: trade_no=%s user_id=%d err=%v", order.TradeNo, userID, err)
-		common.ApiErrorMsg(c, "查询支付结果失败，请稍后重试")
+		msg := "查询支付结果失败，请稍后重试"
+		storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, msg)
+		common.ApiErrorMsg(c, msg)
 		return
 	}
 	if result.Code != 1 || result.Status != 1 {
