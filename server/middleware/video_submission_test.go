@@ -264,3 +264,97 @@ func TestVideoSubmissionSmartEraseRecoveredReceiptUsesSmartEraseEnvelope(t *test
 	require.Contains(t, w2.Body.String(), `"/v1/video-smart-erase/tasks/`+task.TaskID+`"`)
 	require.Equal(t, "true", w2.Header().Get("Idempotency-Replayed"))
 }
+
+func TestVideoSubmissionDirectVideoDeliveryValidationConflictAndReplayHeader(t *testing.T) {
+	videoGuardDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	t.Setenv("VIDEO_SUBMISSION_ACCEPT_ENABLED", "true")
+
+	r := gin.New()
+	calls := 0
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyTokenId, 2)
+	})
+	r.POST("/v1/videos", VideoSubmissionGuard(), func(c *gin.Context) {
+		calls++
+		sub := service.VideoSubmissionFromContext(c)
+		direct := service.DirectVideoDeliveryRequested(c)
+		task := model.Task{
+			TaskID:     sub.PublicTaskID,
+			UserId:     sub.UserID,
+			Platform:   model.DoubaoVideoTaskPlatform(),
+			Status:     model.TaskStatusQueued,
+			Properties: model.Properties{OriginModelName: "seedance-2.0-fast"},
+			PrivateData: model.TaskPrivateData{
+				TokenId:             sub.TokenID,
+				DirectVideoDelivery: direct,
+			},
+		}
+		require.NoError(t, model.DB.Create(&task).Error)
+		sub.TaskID = task.ID
+		require.NoError(t, model.DB.Model(&model.VideoSubmission{}).Where("id = ?", sub.ID).Update("task_id", task.ID).Error)
+		if pref, _ := service.VideoDeliveryPreference(c); pref != "" {
+			if direct {
+				c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceDirect)
+			} else {
+				c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceManaged)
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"id": task.TaskID, "status": "queued"})
+	})
+
+	call := func(idemKey, deliveryHeader string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"seedance-2.0-fast","prompt":"waves"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", idemKey)
+		if deliveryHeader != "" {
+			req.Header.Set(service.DirectVideoDeliveryHeader, deliveryHeader)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Invalid header rejected with 400 invalid_video_delivery before hitting handler.
+	bad := call("idem-bad-delivery", "origin")
+	require.Equal(t, http.StatusBadRequest, bad.Code)
+	require.Contains(t, bad.Body.String(), "invalid_video_delivery")
+	require.Zero(t, calls)
+
+	// 2. Direct submission succeeds, replays with X-Beeftv-Video-Delivery: direct, and conflicts with omitted/managed.
+	directFirst := call("idem-direct-1", "direct")
+	require.Equal(t, http.StatusOK, directFirst.Code)
+	require.Equal(t, "direct", directFirst.Header().Get(service.DirectVideoDeliveryHeader))
+	require.Equal(t, 1, calls)
+
+	directReplay := call("idem-direct-1", "direct")
+	require.Equal(t, http.StatusOK, directReplay.Code)
+	require.Equal(t, "true", directReplay.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, "direct", directReplay.Header().Get(service.DirectVideoDeliveryHeader))
+	require.Equal(t, 1, calls)
+
+	directVsOmitted := call("idem-direct-1", "")
+	require.Equal(t, http.StatusConflict, directVsOmitted.Code)
+	require.Contains(t, directVsOmitted.Body.String(), "idempotency_conflict")
+
+	directVsManaged := call("idem-direct-1", "managed")
+	require.Equal(t, http.StatusConflict, directVsManaged.Code)
+	require.Contains(t, directVsManaged.Body.String(), "idempotency_conflict")
+
+	// 3. Omitted and explicit managed share the same legacy fingerprint; direct conflicts.
+	managedFirst := call("idem-managed-1", "")
+	require.Equal(t, http.StatusOK, managedFirst.Code)
+	require.Empty(t, managedFirst.Header().Get(service.DirectVideoDeliveryHeader))
+	require.Equal(t, 2, calls)
+
+	managedReplay := call("idem-managed-1", "managed")
+	require.Equal(t, http.StatusOK, managedReplay.Code)
+	require.Equal(t, "true", managedReplay.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, "managed", managedReplay.Header().Get(service.DirectVideoDeliveryHeader))
+	require.Equal(t, 2, calls)
+
+	managedVsDirect := call("idem-managed-1", "direct")
+	require.Equal(t, http.StatusConflict, managedVsDirect.Code)
+	require.Contains(t, managedVsDirect.Body.String(), "idempotency_conflict")
+}

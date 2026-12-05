@@ -253,6 +253,7 @@ func applyVideoSubmitPlanToRelayInfo(info *relaycommon.RelayInfo, plan *model.Vi
 		info.ReferenceVideoObjectKeys = append([]string(nil), task.PrivateData.ReferenceVideoObjectKeys...)
 		info.ManagedVideoObjectKey = task.PrivateData.ResultObjectKey
 		info.ExternalVideoOutput = task.PrivateData.ExternalVideoOutput
+		info.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery
 		if data := priceDataFromTask(task); data != nil {
 			info.PriceData = *data
 		}

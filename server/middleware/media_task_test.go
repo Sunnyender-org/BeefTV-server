@@ -275,3 +275,73 @@ func TestManagedMediaEnvelopeDirectImageDeliveryContract(t *testing.T) {
 		require.False(t, gjson.Get(seenBodies[len(seenBodies)-1], "delivery").Exists(), "gateway-only delivery option must never leak to upstream payload")
 	}
 }
+
+func TestManagedMediaEnvelopeDirectVideoDeliveryContract(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	var seenDelivery []string
+	var seenBodies []string
+	r := gin.New()
+	r.POST("/v1/media/tasks", MediaTaskEnvelope(), func(c *gin.Context) {
+		seenDelivery = append(seenDelivery, c.Request.Header.Get(service.DirectVideoDeliveryHeader))
+		raw, _ := c.Get(service.MediaTaskRequestContextKey)
+		if b, ok := raw.([]byte); ok {
+			seenBodies = append(seenBodies, string(b))
+		}
+		c.Status(http.StatusOK)
+	})
+
+	videoPayload := `{"media_type":"video","model":"seedance-2.0-fast","operation":"text_to_video","input":{"prompt":"ocean waves"}}`
+	videoOptDirectPayload := `{"media_type":"video","model":"seedance-2.0-fast","operation":"text_to_video","input":{"prompt":"ocean waves"},"options":{"duration":5,"delivery":"direct"}}`
+	videoOptManagedPayload := `{"media_type":"video","model":"seedance-2.0-mini","operation":"text_to_video","input":{"prompt":"ocean waves"},"options":{"delivery":"managed"}}`
+	videoOptBadPayload := `{"media_type":"video","model":"seedance-2.0-fast","operation":"text_to_video","input":{"prompt":"ocean waves"},"options":{"delivery":"origin"}}`
+	imgPayload := `{"media_type":"image","model":"dola-seedream-5-5-261028","operation":"generate","async":true,"input":{"prompt":"sun"}}`
+
+	// Reject malformed header, conflicting header/option, invalid option value, and video direct header on non-video media_type.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		header string
+		code   string
+	}{
+		{"invalid video header", videoPayload, "invalid", "invalid_video_delivery"},
+		{"conflict header vs option", videoOptDirectPayload, "managed", "invalid_video_delivery"},
+		{"conflict direct header vs managed option", videoOptManagedPayload, "direct", "invalid_video_delivery"},
+		{"invalid options.delivery", videoOptBadPayload, "", "invalid_media_request"},
+		{"video direct header on image", imgPayload, "direct", "invalid_video_delivery"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.header != "" {
+			req.Header.Set(service.DirectVideoDeliveryHeader, tc.header)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, tc.name+": "+rec.Body.String())
+		require.Equal(t, tc.code, gjson.Get(rec.Body.String(), "error.code").String(), tc.name)
+	}
+	require.Empty(t, seenDelivery)
+
+	// Accept header direct, options.delivery direct (normalizing to header & stripping upstream body), and explicit managed.
+	for _, tc := range []struct {
+		body         string
+		header       string
+		wantDelivery string
+	}{
+		{videoPayload, "direct", "direct"},
+		{videoOptDirectPayload, "", "direct"},
+		{videoOptDirectPayload, "direct", "direct"},
+		{videoOptManagedPayload, "", "managed"},
+		{videoPayload, "managed", "managed"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.header != "" {
+			req.Header.Set(service.DirectVideoDeliveryHeader, tc.header)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, tc.wantDelivery, seenDelivery[len(seenDelivery)-1])
+		require.False(t, gjson.Get(seenBodies[len(seenBodies)-1], "delivery").Exists(), "gateway-only delivery option must never leak to upstream payload")
+	}
+}

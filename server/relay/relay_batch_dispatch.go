@@ -114,6 +114,7 @@ func dispatchVideoBatchItem(ctx context.Context, claim model.VideoBatchDispatchI
 	info.TokenId = claim.Batch.TokenID
 	info.UsingGroup = claim.Batch.RoutingGroup
 	info.ForcePreConsume = false
+	info.DirectVideoDelivery = claim.Task.PrivateData.DirectVideoDelivery
 	if data := priceDataFromTask(&claim.Task); data != nil {
 		info.PriceData = *data
 	}

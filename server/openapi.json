@@ -63,7 +63,7 @@
           "统一媒体任务"
         ],
         "summary": "提交统一媒体任务",
-        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存（或官链直出）并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如 Seedream 系列、混元等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **可选生图官链直出（`options.delivery: \"direct\"` 或请求头 `X-Beeftv-Image-Delivery: direct`）**：仅适用于 `media_type: \"image\"`（非图片媒体类型携带 `X-Beeftv-Image-Delivery: direct` 返回 `400 invalid_image_delivery`，传 `options.delivery` 返回 `400 invalid_media_request`）。对 `GET /v1/models` 中 `image_capabilities.directDelivery.supported === true` 的型号（当前覆盖全部 Seedream 系列，含多图层拆解），服务端跳过广州 COS 转存，在完成后的 `GET /v1/media/tasks/{task_ref}` 与 Webhook 回调中直接返回上游官方临时 HTTPS 链接（有效期约 24 小时），并在任务顶层附带 `metadata.delivery: \"direct\"`；非 Seedream 型号自动安全回退广州 COS 交付（不带 `metadata.delivery: \"direct\"`）。同一 `task_ref` 重试时须保持请求体与交付方式不变（否则返回 `409 idempotency_conflict`）。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
+        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存（或官链直出）并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如 Seedream 系列、混元等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **可选官链直出（`options.delivery: \"direct\"`，或请求头 `X-Beeftv-Image-Delivery: direct` / `X-Beeftv-Video-Delivery: direct`）**：\n  - 图片任务（`media_type: \"image\"`）：检查 `GET /v1/models` 中 `image_capabilities.directDelivery.supported === true`（当前覆盖全部 Seedream 系列，含多图层拆解）。对非图片 `media_type` 携带 `X-Beeftv-Image-Delivery: direct` 返回 `400 invalid_image_delivery`。\n  - 视频任务（`media_type: \"video\"`）：检查 `GET /v1/models` 中 `video_capabilities.directDelivery.supported === true`（当前仅在官方直连路由下支持 `seedance-2.0-fast` 与 `seedance-2.0-mini`；`seedance-2.0`、`seedance-2.5` 及其他视频型号继续走默认广州 COS 交付）。对非视频 `media_type` 携带 `X-Beeftv-Video-Delivery: direct` 返回 `400 invalid_video_delivery`。\n  - 命中支持型号时，服务端跳过广州 COS 转存，在完成后的 `GET /v1/media/tasks/{task_ref}` 与 Webhook 回调中直接返回上游官方临时 HTTPS 链接（有效期约 24 小时），并在任务顶层附带 `metadata.delivery: \"direct\"`；不支持的型号或路由自动安全回退广州 COS 交付（不带 `metadata.delivery: \"direct\"`）。同一 `task_ref` 重试时须保持请求体与交付方式不变（否则返回 `409 idempotency_conflict`）。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -81,6 +81,19 @@
             "in": "header",
             "required": false,
             "description": "可选生图交付方式（仅适用于 `media_type: \"image\"`，等价于请求体 `options.delivery`，两者同时传入时须一致）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对支持官链直出的型号（Seedream 系列）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，完成态返回 `metadata.delivery: \"direct\"`），其他型号自动回退广州 COS 交付；对 `video`/`upscale`/`audio` 传 `direct` 返回 `400 invalid_image_delivery`。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "direct"
+              ]
+            }
+          },
+          {
+            "name": "X-Beeftv-Video-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "可选视频交付方式（仅适用于 `media_type: \"video\"`，等价于请求体 `options.delivery`，两者同时传入时须一致）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对支持官链直出的官方路由型号（`seedance-2.0-fast`、`seedance-2.0-mini`）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，完成态返回 `metadata.delivery: \"direct\"`），其他型号自动回退广州 COS 交付；对 `image`/`upscale`/`audio` 传 `direct` 返回 `400 invalid_video_delivery`。",
             "schema": {
               "type": "string",
               "enum": [
@@ -3850,7 +3863,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`；不要传 `stream: true`。\n\n- **可选官链直出（`X-Beeftv-Video-Delivery: direct`）**：仅在 `POST` 建单时生效（`GET` 查询会忽略该请求头）。命中支持官方直连路由的 `seedance-2.0-fast` / `seedance-2.0-mini` 时，响应头返回 `X-Beeftv-Video-Delivery: direct`，出片后跳过广州 COS 转存并直接交付 24 小时有效期的上游官方链接；其他型号或路由自动安全回退广州 COS（响应头返回 `X-Beeftv-Video-Delivery: managed`）。同一 `Idempotency-Key` 不可混用 `direct` 与 `managed`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3861,6 +3874,19 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 255
+            }
+          },
+          {
+            "name": "X-Beeftv-Video-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "可选视频交付方式（仅 `POST` 建单生效）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 跳过 COS 转存并直接返回约 24 小时有效的上游官方链接，其他型号自动回退广州 COS（响应头返回 `managed`）。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "direct"
+              ]
             }
           }
         ],
@@ -3922,6 +3948,9 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Beeftv-Video-Delivery": {
+                "$ref": "#/components/headers/VideoDelivery"
               }
             },
             "content": {
@@ -4083,7 +4112,7 @@
           "视频兼容接口"
         ],
         "summary": "查询视频任务状态（兼容接口）",
-        "description": "轮询视频任务执行进度与最终结果（建议每 5 秒轮询一次）。当 `status` 为 `completed` 时调用 `GET /v1/videos/{task_id}/content` 下载 MP4。",
+        "description": "轮询视频任务执行进度与最终结果（建议每 5 秒轮询一次）。当 `status` 为 `completed` 时，默认调用 `GET /v1/videos/{task_id}/content` 下载 MP4；若建单时已启用并命中官链直出，响应头返回 `X-Beeftv-Video-Delivery: direct`，`video_url` 与 `metadata.url` 直接返回约 24 小时有效的上游官方链接并附带 `metadata.delivery: \"direct\"`。",
         "parameters": [
           {
             "name": "task_id",
@@ -4108,6 +4137,9 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Beeftv-Video-Delivery": {
+                "$ref": "#/components/headers/VideoDelivery"
               }
             },
             "content": {
@@ -4315,7 +4347,7 @@
           "视频兼容接口"
         ],
         "summary": "下载视频成片（兼容接口）",
-        "description": "下载已完成视频的 MP4 文件。启用广州 COS 交付时返回 `302` / `307` 重定向至短期签名地址（请使用 `curl --location`，**切勿使用 `--location-trusted`**，避免把 `Authorization` 头转发给对象存储）。\n\n若任务刚完成、云存储转存尚在收尾，接口会返回 `503 video_delivery_pending` 与 `Retry-After` 响应头，等待对应秒数后重试即可。",
+        "description": "下载已完成视频的 MP4 文件。默认广州 COS 交付时返回 `302` / `307` 重定向至短期签名地址；若该任务建单时命中官链直出，则直接 `302` 重定向至上游官方临时链接（附带 `X-Beeftv-Video-Delivery: direct`）。下载时请使用 `curl --location`，**切勿使用 `--location-trusted`**，避免把 `Authorization` 头转发给对象存储。\n\n若任务刚完成、云存储转存尚在收尾，接口会返回 `503 video_delivery_pending` 与 `Retry-After` 响应头，等待对应秒数后重试即可。",
         "parameters": [
           {
             "name": "task_id",
@@ -4346,14 +4378,17 @@
             }
           },
           "302": {
-            "description": "重定向至腾讯云广州 COS 短期签名地址（15 分钟有效）下载 `video/mp4`。",
+            "description": "重定向至腾讯云广州 COS 短期签名地址（15 分钟有效）或官链直出任务的上游官方临时链接（约 24 小时有效）下载 `video/mp4`。",
             "headers": {
               "Location": {
-                "description": "腾讯云广州 COS 短期签名下载链接。",
+                "description": "腾讯云广州 COS 短期签名下载链接或官链直出上游官方链接。",
                 "schema": {
                   "type": "string",
                   "format": "uri"
                 }
+              },
+              "X-Beeftv-Video-Delivery": {
+                "$ref": "#/components/headers/VideoDelivery"
               },
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -5413,6 +5448,16 @@
           ]
         }
       },
+      "VideoDelivery": {
+        "description": "当兼容视频建单请求携带 `X-Beeftv-Video-Delivery` 头或查询/下载官链直出视频任务时，返回本次实际生效的视频交付方式：`direct` 表示直接返回上游官方临时链接（当前仅官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 支持，有效期约 24 小时），`managed` 表示走默认广州 COS 转存交付。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "direct"
+          ]
+        }
+      },
       "TaskLocation": {
         "description": "该统一媒体任务对应的轮询路径（如 `/v1/media/tasks/mtask_...?media_type=image`）。",
         "schema": {
@@ -5661,7 +5706,7 @@
           "options": {
             "type": "object",
             "additionalProperties": true,
-            "description": "型号业务参数（如生图的 `size`/`delivery`（可选 `managed` 或 `direct`，仅 Seedream 系列触发官链直出）/`output_format`/`background`/`layer_decomposition`，视频的 `seconds`/`resolution`/`aspect_ratio`/`generate_audio`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "description": "型号业务参数（如生图的 `size`/`delivery`（可选 `managed` 或 `direct`，Seedream 系列触发官链直出）/`output_format`/`background`/`layer_decomposition`，视频的 `seconds`/`resolution`/`aspect_ratio`/`generate_audio`/`seed`/`delivery`（可选 `managed` 或 `direct`，官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 触发官链直出），超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -5820,7 +5865,7 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，命中生图官链直出时返回 `delivery: \"direct\"`，视频去字幕返回 `subtitles`）。"
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，命中生图或生视频官链直出时返回 `delivery: \"direct\"`，视频去字幕返回 `subtitles`）。"
           },
           "usage": {
             "type": "object",
@@ -6119,7 +6164,7 @@
                 "video_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "视频型号的操作类型、分辨率、画幅、时长与素材约束。"
+                  "description": "视频型号的操作类型、分辨率、画幅、时长、素材约束以及是否支持直出官链（`directDelivery.supported`）。"
                 },
                 "media_capabilities": {
                   "type": "object",

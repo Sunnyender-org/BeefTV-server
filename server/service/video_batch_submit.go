@@ -131,6 +131,22 @@ func VideoBatchReceiptFor(ctx context.Context, batch *model.VideoBatch, items []
 	if err != nil {
 		return nil, err
 	}
+	directURLs := make(map[int64]string, len(views))
+	for i := range views {
+		if views[i].Status != model.VideoBatchItemCompleted {
+			continue
+		}
+		task := tasks[views[i].TaskID]
+		directURL, directState := ResolveDirectVideoDelivery(task)
+		switch directState {
+		case DirectVideoStatePending:
+			views[i].Status = model.VideoBatchItemSaving
+		case DirectVideoStateReady:
+			directURLs[views[i].TaskID] = directURL
+		case DirectVideoStateInvalid, DirectVideoStateHidden:
+			views[i].Status = model.VideoBatchItemDeliveryFailed
+		}
+	}
 	receipt := &VideoBatchReceipt{
 		Object:         "video.batch",
 		BatchID:        batch.ID,
@@ -153,8 +169,15 @@ func VideoBatchReceiptFor(ctx context.Context, batch *model.VideoBatch, items []
 		switch view.Status {
 		case model.VideoBatchItemCompleted:
 			url := "/v1/videos/" + view.PublicTaskID + "/content"
+			if directURL := directURLs[view.TaskID]; directURL != "" {
+				url = directURL
+			}
 			entry.VideoURL = &url
 			receipt.CompletedCount++
+		case model.VideoBatchItemDeliveryFailed:
+			if _, directState := ResolveDirectVideoDelivery(tasks[view.TaskID]); directState == DirectVideoStateInvalid {
+				entry.Error = &dto.OpenAIVideoError{Code: "video_delivery_failed", Message: "The direct media result URL is invalid and cannot be delivered."}
+			}
 		case model.VideoBatchItemFailed:
 			receipt.FailedCount++
 			message := view.FailReason

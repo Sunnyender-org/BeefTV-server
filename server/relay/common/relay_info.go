@@ -1062,6 +1062,7 @@ type TaskRelayInfo struct {
 	ManagedVideoObjectKey    string
 	ManagedVideoUploadURL    string
 	ExternalVideoOutput      bool
+	DirectVideoDelivery      bool
 	ReferenceVideoObjectKeys []string
 
 	ConsumeQuota bool

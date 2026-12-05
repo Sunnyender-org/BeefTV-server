@@ -689,3 +689,111 @@ func TestMediaWebhookDirectImageDeliveryCompletedAndTerminalFailed(t *testing.T)
 	require.Equal(t, "failed", gjson.Get(payloads[1], "data.status").String())
 	require.Equal(t, "media_delivery_failed", gjson.Get(payloads[1], "data.error.code").String())
 }
+
+func TestMediaWebhookDirectVideoDeliveryCompletedAndTerminalFailed(t *testing.T) {
+	caller, _, task := videoProjectionFixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaWebhookDelivery{}))
+
+	var mu sync.Mutex
+	var payloads []string
+	var events []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		payloads = append(payloads, string(body))
+		events = append(events, r.Header.Get("X-Webhook-Event"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	t.Cleanup(setMediaWebhookNetworkForTest(imagefetch.Network{
+		LookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, server.Listener.Addr().String())
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}))
+
+	sealed, err := sealMediaWebhookSecret("whsec_direct_video_test_secret")
+	require.NoError(t, err)
+	now := time.Now().Unix()
+
+	// 1. Valid direct video task delivers media.task.completed immediately with BytePlus URL and metadata.delivery="direct".
+	const directURL = "https://ark-content-generation-ap-southeast-1.tos-ap-southeast-1.volces.com/webhook-direct.mp4?X-Tos-Expires=86400"
+	task.Status = model.TaskStatusSuccess
+	task.PrivateData.BillingState = model.TaskBillingSettled
+	task.PrivateData.DirectVideoDelivery = true
+	task.PrivateData.ResultURL = directURL
+	task.PrivateData.ResultObjectKey = ""
+	task.PrivateData.VideoDeliveryState = ""
+	require.NoError(t, task.Update())
+
+	okSubKey := model.MediaWebhookSubmissionKey(caller.Market, caller.UserID, caller.TokenID, "video", "video/attempt")
+	require.NoError(t, model.StageMediaWebhookDelivery(context.Background(), &model.MediaWebhookDelivery{
+		SubmissionKey: okSubKey, UserID: caller.UserID, TokenID: caller.TokenID, Market: caller.Market,
+		TaskRef: "video/attempt", MediaType: "video", WebhookURL: "https://hooks.example.com/direct-video-ok", WebhookSecret: sealed,
+	}))
+	require.NoError(t, model.ActivateMediaWebhookDelivery(context.Background(), okSubKey, now))
+	claimedOK, err := model.ClaimDueMediaWebhookDelivery(model.DB, now)
+	require.NoError(t, err)
+	require.NotNil(t, claimedOK)
+	processMediaWebhookDelivery(context.Background(), claimedOK)
+
+	var afterOK model.MediaWebhookDelivery
+	require.NoError(t, model.DB.First(&afterOK, claimedOK.ID).Error)
+	require.Equal(t, model.MediaWebhookStatusDelivered, afterOK.Status)
+	require.Equal(t, "media.task.completed", afterOK.TerminalEvent)
+	require.Empty(t, afterOK.WebhookSecret)
+
+	// 2. Unservable direct video URL delivers terminal media.task.failed (never loops in waiting).
+	badRef := "video/direct-bad"
+	badSubID := VideoSubmissionIdentity(caller, badRef)
+	badTask := &model.Task{
+		TaskID:   "task_direct_video_bad_wh",
+		UserId:   caller.UserID,
+		Platform: model.DoubaoVideoTaskPlatform(),
+		Status:   model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			TokenId:             caller.TokenID,
+			WalletMarket:        caller.Market,
+			VideoSubmissionID:   badSubID,
+			BillingState:        model.TaskBillingSettled,
+			DirectVideoDelivery: true,
+			ResultURL:           "https://127.0.0.1/private.mp4",
+		},
+	}
+	require.NoError(t, model.DB.Create(badTask).Error)
+	badRow := model.VideoSubmission{
+		ID: badSubID, UserID: caller.UserID, TokenID: caller.TokenID, Market: caller.Market,
+		PublicTaskID: badTask.TaskID, TaskID: badTask.ID, State: "accepted", RequestedCount: 1, ReservedQuota: 100, CreatedAt: now,
+	}
+	require.NoError(t, model.DB.Create(&badRow).Error)
+
+	badSubKey := model.MediaWebhookSubmissionKey(caller.Market, caller.UserID, caller.TokenID, "video", badRef)
+	require.NoError(t, model.StageMediaWebhookDelivery(context.Background(), &model.MediaWebhookDelivery{
+		SubmissionKey: badSubKey, UserID: caller.UserID, TokenID: caller.TokenID, Market: caller.Market,
+		TaskRef: badRef, MediaType: "video", WebhookURL: "https://hooks.example.com/direct-video-bad", WebhookSecret: sealed,
+	}))
+	require.NoError(t, model.ActivateMediaWebhookDelivery(context.Background(), badSubKey, now))
+	claimedBad, err := model.ClaimDueMediaWebhookDelivery(model.DB, now)
+	require.NoError(t, err)
+	require.NotNil(t, claimedBad)
+	processMediaWebhookDelivery(context.Background(), claimedBad)
+
+	var afterBad model.MediaWebhookDelivery
+	require.NoError(t, model.DB.First(&afterBad, claimedBad.ID).Error)
+	require.Equal(t, model.MediaWebhookStatusDelivered, afterBad.Status)
+	require.Equal(t, "media.task.failed", afterBad.TerminalEvent)
+	require.Empty(t, afterBad.WebhookSecret)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"media.task.completed", "media.task.failed"}, events)
+	require.Equal(t, directURL, gjson.Get(payloads[0], "data.outputs.0.url").String())
+	require.Equal(t, "direct", gjson.Get(payloads[0], "data.metadata.delivery").String())
+	require.Equal(t, "failed", gjson.Get(payloads[1], "data.status").String())
+	require.Equal(t, "media_delivery_failed", gjson.Get(payloads[1], "data.error.code").String())
+}

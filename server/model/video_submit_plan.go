@@ -64,6 +64,7 @@ func SaveVideoSubmitPlan(ctx context.Context, plan *VideoSubmitPlan, task *Task)
 		owned.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), task.PrivateData.ReferenceVideoObjectKeys...)
 		owned.PrivateData.ResultObjectKey = task.PrivateData.ResultObjectKey
 		owned.PrivateData.ExternalVideoOutput = task.PrivateData.ExternalVideoOutput
+		owned.PrivateData.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery
 		return tx.Model(&Task{}).Where("id = ?", owned.ID).Update("private_data", owned.PrivateData).Error
 	})
 }

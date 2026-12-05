@@ -626,6 +626,13 @@ function buildVideoSpecs(modelId, cap) {
       note: '随机种子（用于复现构图与运镜）',
     });
   }
+  if (cap.directDelivery?.supported) {
+    rows.push({
+      field: 'options.delivery / X-Beeftv-Video-Delivery',
+      values: 'managed（默认）/ direct',
+      note: '统一 /v1/media/tasks 与兼容 POST /v1/videos 均支持；传 direct 跳过 COS 转存直出上游 24h 临时链接',
+    });
+  }
 
   const options = {};
   if (cap.defaultResolution) options.resolution = cap.defaultResolution;

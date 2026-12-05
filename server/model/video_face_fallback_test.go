@@ -212,3 +212,39 @@ func TestBalanceFallbackCannotReplayAcceptedTaskOrVisitedChannel(t *testing.T) {
 	require.ErrorIs(t, err, ErrVideoCapacity)
 	require.False(t, won)
 }
+
+func TestFaceFallbackDirectVideoDeliveryPreservedOnlyOnOfficialArk(t *testing.T) {
+	t.Run("official byteplus fallback preserves direct delivery", func(t *testing.T) {
+		task, plan := fundedFaceFallbackTask(t, WalletMarketDomestic)
+		task.PrivateData.DirectVideoDelivery = true
+		require.NoError(t, DB.Save(task).Error)
+		bpURL := "https://ark.ap-southeast.bytepluses.com/api/v3"
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 255).Updates(map[string]any{"type": 54, "base_url": &bpURL}).Error)
+
+		won, err := QueueVideoFaceFallback(context.Background(), task, plan, "target-key", "InputImageSensitiveContentDetected.PrivacyInformation", 0)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.True(t, task.PrivateData.DirectVideoDelivery)
+
+		var saved Task
+		require.NoError(t, DB.First(&saved, task.ID).Error)
+		require.True(t, saved.PrivateData.DirectVideoDelivery)
+	})
+
+	t.Run("non-official fallback clears direct delivery", func(t *testing.T) {
+		task, plan := fundedFaceFallbackTask(t, WalletMarketDomestic)
+		task.PrivateData.DirectVideoDelivery = true
+		require.NoError(t, DB.Save(task).Error)
+		proxyURL := "https://proxy.example/v1"
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 255).Updates(map[string]any{"type": 54, "base_url": &proxyURL}).Error)
+
+		won, err := QueueVideoFaceFallback(context.Background(), task, plan, "target-key", "InputImageSensitiveContentDetected.PrivacyInformation", 0)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.False(t, task.PrivateData.DirectVideoDelivery)
+
+		var saved Task
+		require.NoError(t, DB.First(&saved, task.ID).Error)
+		require.False(t, saved.PrivateData.DirectVideoDelivery)
+	})
+}

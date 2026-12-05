@@ -37,6 +37,7 @@ type TaskSubmitResult struct {
 	Quota               int
 	ResultObjectKey     string
 	ExternalVideoOutput bool
+	DirectVideoDelivery bool
 	// A batch accepts every item before any provider call, so the submit result
 	// carries the batch identity instead of one upstream task.
 	Batch      *model.VideoBatch
@@ -228,6 +229,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.UsingGroup = autoGroup
 	}
 
+	if _, deliveryErr := service.VideoDeliveryPreference(c); deliveryErr != nil {
+		return nil, service.TaskErrorWrapperLocal(deliveryErr, "invalid_video_delivery", http.StatusBadRequest)
+	}
 	// 0. 视频请求数量合同（n）：在计费估算/预扣与出网之前判定，
 	// 只有 router 标记过的 OpenAI 兼容视频创建入口参与。
 	requestedVideoCount, countErr := validateRequestedVideoCount(c)
@@ -274,11 +278,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, taskErr
 	}
 
+	info.DirectVideoDelivery = service.DirectVideoDeliveryRequested(c) && service.IsDirectVideoDeliveryRoute(info)
 	// Managed video and audio both require owned COS delivery before a
 	// reservation can be deducted; the guard is shared because both write
-	// through the same keyring, store and delivery URL.
+	// through the same keyring, store and delivery URL. Opt-in direct official
+	// URL delivery skips COS output storage.
 	if mediaType := c.GetString(service.MediaTaskTypeContextKey); mediaType == "video" || mediaType == "audio" {
-		if !service.ManagedMediaStorageReady() {
+		if !(mediaType == "video" && info.DirectVideoDelivery) && !service.ManagedMediaStorageReady() {
 			return nil, service.TaskErrorWrapperLocal(errors.New("managed media cloud storage unavailable"), "media_delivery_unavailable", 503)
 		}
 		if mediaType == "video" {
@@ -634,10 +640,14 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 	}
 	ratiosJSON, _ := common.Marshal(otherRatios)
 	c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
+	service.SetCompatVideoDeliveryHeader(c, info.DirectVideoDelivery)
 
 	// 11. 解析响应
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
 	if taskErr != nil {
+		if c.Writer != nil && !c.Writer.Written() {
+			c.Writer.Header().Del(service.DirectVideoDeliveryHeader)
+		}
 		return nil, taskErr
 	}
 
@@ -659,6 +669,7 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 		Quota:               finalQuota,
 		ResultObjectKey:     info.ManagedVideoObjectKey,
 		ExternalVideoOutput: info.ExternalVideoOutput,
+		DirectVideoDelivery: info.DirectVideoDelivery,
 	}, nil
 }
 
@@ -794,14 +805,19 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		return
 	}
 	service.EnsureOfficialVideoTaskID(c.Request.Context(), originTask)
-	if originTask.Status == model.TaskStatusSuccess && !originTask.ResultHidden() && !originTask.PrivateData.ExternalVideoOutput {
+	if originTask.Status == model.TaskStatusSuccess && !originTask.ResultHidden() && !originTask.PrivateData.ExternalVideoOutput && !originTask.PrivateData.DirectVideoDelivery {
 		if err := model.EnsureVideoDelivery(model.DB.WithContext(c.Request.Context()), originTask); err != nil {
 			logger.LogWarn(c.Request.Context(), "Original video backup could not be queued")
 		}
 	}
+	if originTask.PrivateData.DirectVideoDelivery && strings.TrimSpace(originTask.PrivateData.ResultObjectKey) == "" {
+		c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceDirect)
+	}
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
-	if service.VideoPollingEnabled() && ((originTask.Status != model.TaskStatusSuccess && originTask.Status != model.TaskStatusFailure) || originTask.PrivateData.VideoDeliveryState == "pending") {
+	if service.VideoPollingEnabled() && ((originTask.Status != model.TaskStatusSuccess && originTask.Status != model.TaskStatusFailure) ||
+		originTask.PrivateData.VideoDeliveryState == "pending" ||
+		(originTask.Status == model.TaskStatusSuccess && originTask.PrivateData.DirectVideoDelivery && originTask.PrivateData.BillingState != "" && originTask.PrivateData.BillingState != model.TaskBillingSettled)) {
 		c.Header("Retry-After", strconv.Itoa(service.VideoPollSuggestedInterval()))
 		c.Header("Cache-Control", "no-store")
 	}
@@ -1054,6 +1070,27 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 	if task.Platform == constant.TaskPlatformArkSeedAudio && task.Action == "video_translation" {
 		publicPlatform = "video"
 	}
+	status := string(task.Status)
+	failReason := task.PublicFailReason()
+	resultURL := task.GetResultURL()
+	if directURL, directState := service.ResolveDirectVideoDelivery(task); directState != service.DirectVideoStateNone {
+		switch directState {
+		case service.DirectVideoStateHidden:
+			resultURL = ""
+			data = nil
+		case service.DirectVideoStatePending:
+			status = string(model.TaskStatusInProgress)
+			resultURL = ""
+			data = nil
+		case service.DirectVideoStateReady:
+			resultURL = directURL
+		case service.DirectVideoStateInvalid:
+			status = string(model.TaskStatusFailure)
+			resultURL = ""
+			data = nil
+			failReason = "The direct media result URL is invalid and cannot be delivered."
+		}
+	}
 	return &dto.TaskDto{
 		VideoSecondBilling: secondBilling,
 		Market:             task.PrivateData.WalletMarket,
@@ -1074,9 +1111,9 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		UsageState:         usage.State,
 		ReconcileDeadline:  model.VideoTaskReconcileDeadline(task),
 		Action:             model.PublicTaskAction(task),
-		Status:             string(task.Status),
-		FailReason:         task.PublicFailReason(),
-		ResultURL:          task.GetResultURL(),
+		Status:             status,
+		FailReason:         failReason,
+		ResultURL:          resultURL,
 		SubmitTime:         task.SubmitTime,
 		StartTime:          task.StartTime,
 		FinishTime:         task.FinishTime,

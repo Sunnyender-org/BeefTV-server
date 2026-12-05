@@ -877,3 +877,85 @@ func TestManagedVideoTaskUsageProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, outFailed.Usage)
 }
+
+func TestManagedVideoProjectionDirectDeliveryAndAntiSpoofing(t *testing.T) {
+	caller, _, task := videoProjectionFixture(t)
+	const directURL = "https://ark-content-generation-ap-southeast-1.tos-ap-southeast-1.volces.com/direct-video.mp4?X-Tos-Expires=86400"
+
+	// 1. Settled direct video task returns official URL with metadata.delivery="direct" and usage, with zero COS store configured.
+	task.PrivateData.DirectVideoDelivery = true
+	task.PrivateData.ResultURL = directURL
+	task.PrivateData.ResultObjectKey = ""
+	task.PrivateData.VideoDeliveryState = ""
+	task.PrivateData.BillingState = model.TaskBillingSettled
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		BillingCurrency: "CNY",
+		VideoSecondBilling: map[string]any{
+			"billing_mode":   "video_tokens",
+			"total_tokens":   108900,
+			"resolution":     "720p",
+			"output_seconds": 5.0,
+		},
+	}
+	require.NoError(t, task.Update())
+
+	out, err := ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "completed", out.Status)
+	require.Nil(t, out.Error)
+	require.Len(t, out.Outputs, 1)
+	require.Equal(t, "video", out.Outputs[0].Kind)
+	require.Equal(t, directURL, out.Outputs[0].URL)
+	require.Equal(t, `"direct"`, string(out.Metadata["delivery"]))
+	require.NotEmpty(t, out.Usage)
+
+	// 2. Anti-spoofing: without DirectVideoDelivery=true, the exact same official URL stays in_progress (never leaked).
+	task.PrivateData.DirectVideoDelivery = false
+	require.NoError(t, task.Update())
+	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", out.Status)
+	require.NotNil(t, out.Error)
+	require.Equal(t, "media_delivery_pending", out.Error.Code)
+	require.Empty(t, out.Outputs)
+
+	// 3. Unsettled billing keeps direct video in_progress even with valid URL.
+	task.PrivateData.DirectVideoDelivery = true
+	task.PrivateData.BillingState = "pending"
+	require.NoError(t, task.Update())
+	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", out.Status)
+	require.Empty(t, out.Outputs)
+
+	// 4. Invalid/unsafe direct URL fails terminally with media_delivery_failed (never loops in pending).
+	task.PrivateData.BillingState = model.TaskBillingSettled
+	task.PrivateData.ResultURL = "https://127.0.0.1/private.mp4"
+	require.NoError(t, task.Update())
+	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "failed", out.Status)
+	require.NotNil(t, out.Error)
+	require.Equal(t, "media_delivery_failed", out.Error.Code)
+	require.Empty(t, out.Outputs)
+
+	// 5. Direct-flagged task that already has a managed ResultObjectKey serves managed COS without metadata.delivery.
+	api := newFakeS3()
+	keyring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x2c), nil)
+	require.NoError(t, err)
+	store := NewR2ObjectStoreWithClients(api, &fakeS3Presigner{}, ObjectStorageSettings{Bucket: "owned", Keyring: keyring, DeliveryBaseURL: "https://bucket.example.invalid"})
+	t.Cleanup(SetManagedVideoObjectStoreForTest(store))
+	key, _, err := PrepareManagedVideoUpload(context.Background())
+	require.NoError(t, err)
+	_, err = store.Put(context.Background(), key, bytes.NewReader([]byte("video bytes")), "video/mp4")
+	require.NoError(t, err)
+	task.PrivateData.ResultURL = directURL
+	task.PrivateData.ResultObjectKey = key
+	require.NoError(t, task.Update())
+	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "completed", out.Status)
+	require.Len(t, out.Outputs, 1)
+	require.Contains(t, out.Outputs[0].URL, "https://bucket.example.invalid/o/")
+	require.NotContains(t, out.Metadata, "delivery")
+}

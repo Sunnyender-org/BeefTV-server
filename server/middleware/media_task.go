@@ -30,6 +30,11 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 			mediaTaskIngressError(c, 400, "invalid_image_delivery", err.Error())
 			return
 		}
+		videoHeaderDelivery, err := service.VideoDeliveryPreference(c)
+		if err != nil {
+			mediaTaskIngressError(c, 400, "invalid_video_delivery", err.Error())
+			return
+		}
 		kind, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 		if err != nil || kind != "application/json" {
 			mediaTaskIngressError(c, 400, "invalid_media_request", "Media tasks require application/json.")
@@ -45,12 +50,12 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 			mediaTaskIngressError(c, 400, "invalid_media_request", err.Error())
 			return
 		}
-		if req.MediaType != "image" {
-			if headerDelivery == service.ImageDeliveryPreferenceDirect {
-				mediaTaskIngressError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported for image media tasks.")
+		switch req.MediaType {
+		case "image":
+			if videoHeaderDelivery == service.VideoDeliveryPreferenceDirect {
+				mediaTaskIngressError(c, 400, "invalid_video_delivery", "Direct video delivery is only supported for video media tasks.")
 				return
 			}
-		} else {
 			optionDelivery := ""
 			if rawDelivery, ok := req.Options["delivery"]; ok {
 				var parsed string
@@ -64,6 +69,34 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 			}
 			if optionDelivery != "" && headerDelivery == "" {
 				c.Request.Header.Set(service.DirectImageDeliveryHeader, optionDelivery)
+			}
+		case "video":
+			if headerDelivery == service.ImageDeliveryPreferenceDirect {
+				mediaTaskIngressError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported for image media tasks.")
+				return
+			}
+			optionDelivery := ""
+			if rawDelivery, ok := req.Options["delivery"]; ok {
+				var parsed string
+				if common.Unmarshal(rawDelivery, &parsed) == nil {
+					optionDelivery, _ = service.NormalizeVideoDeliveryOption(parsed)
+				}
+			}
+			if videoHeaderDelivery != "" && optionDelivery != "" && videoHeaderDelivery != optionDelivery {
+				mediaTaskIngressError(c, 400, "invalid_video_delivery", "X-Beeftv-Video-Delivery header must agree with options.delivery.")
+				return
+			}
+			if optionDelivery != "" && videoHeaderDelivery == "" {
+				c.Request.Header.Set(service.DirectVideoDeliveryHeader, optionDelivery)
+			}
+		default:
+			if headerDelivery == service.ImageDeliveryPreferenceDirect {
+				mediaTaskIngressError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported for image media tasks.")
+				return
+			}
+			if videoHeaderDelivery == service.VideoDeliveryPreferenceDirect {
+				mediaTaskIngressError(c, 400, "invalid_video_delivery", "Direct video delivery is only supported for video media tasks.")
+				return
 			}
 		}
 		if service.IsManagedAsyncMedia(req.MediaType) && !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {

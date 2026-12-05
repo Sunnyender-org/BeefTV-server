@@ -900,6 +900,19 @@ describe('GlobalPricing', () => {
     const proLayerRow = specsPro.rows.find((r) => r.field === 'layer_decomposition');
     expect(proLayerRow?.note).toContain('不支持传 layer_decomposition_options');
 
+    const specsSeedance20 = buildModelParameterSpecs('seedance-2.0', capabilities['seedance-2.0']);
+    expect(specsSeedance20.rows.find((r) => r.field === 'options.delivery / X-Beeftv-Video-Delivery')).toBeUndefined();
+
+    const specsSeedanceFast = buildModelParameterSpecs('seedance-2.0-fast', {
+      video_capabilities: {
+        ...capabilities['seedance-2.0'].video_capabilities,
+        directDelivery: { supported: true },
+      },
+    });
+    const videoDirectRow = specsSeedanceFast.rows.find((r) => r.field === 'options.delivery / X-Beeftv-Video-Delivery');
+    expect(videoDirectRow).toBeDefined();
+    expect(videoDirectRow?.note).toContain('POST /v1/videos');
+
     const dom = new JSDOM(
       renderToStaticMarkup(
         <GlobalPricingView

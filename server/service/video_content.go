@@ -77,7 +77,7 @@ func openVideoTaskContent(ctx context.Context, task *model.Task, rangeHeader str
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if task == nil || task.Status != model.TaskStatusSuccess || task.ResultHidden() || task.PrivateData.ExternalVideoOutput {
+	if task == nil || task.Status != model.TaskStatusSuccess || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || (task.PrivateData.DirectVideoDelivery && strings.TrimSpace(task.PrivateData.ResultObjectKey) == "") {
 		return nil, model.ErrVideoDeliveryUnavailable
 	}
 	if key := strings.TrimSpace(task.PrivateData.ResultObjectKey); key != "" {

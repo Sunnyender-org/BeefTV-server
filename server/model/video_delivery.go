@@ -37,7 +37,7 @@ func RetryFailedVideoDelivery(db *gorm.DB, publicID string) (string, error) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ?", publicID).First(&task).Error; err != nil {
 			return err
 		}
-		if task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
+		if task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
 			return ErrVideoDeliveryUnavailable
 		}
 		var job VideoDelivery
@@ -135,7 +135,7 @@ func enqueueVideoDelivery(tx *gorm.DB, task *Task) error {
 	if task.Platform == constant.TaskPlatformFalUpscale && task.Action == "upscale_image" {
 		return nil
 	}
-	if (!common.GetEnvOrDefaultBool("SEEDANCE_MANAGED_DELIVERY", false) && task.PrivateData.MediaProtocol != constant.ManagedMediaProtocolV1) || task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.PrivateData.ExternalVideoOutput || task.PrivateData.VideoDeliveryState != "" || task.ResultHidden() || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
+	if (!common.GetEnvOrDefaultBool("SEEDANCE_MANAGED_DELIVERY", false) && task.PrivateData.MediaProtocol != constant.ManagedMediaProtocolV1) || task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || task.PrivateData.VideoDeliveryState != "" || task.ResultHidden() || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
 		return nil
 	}
 	now := time.Now().Unix()
@@ -172,7 +172,7 @@ func EnsureVideoDelivery(db *gorm.DB, task *Task) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, task.ID).Error; err != nil {
 			return err
 		}
-		if !IsVideoTaskPlatform(current.Platform) || current.Status != TaskStatusSuccess || (current.PrivateData.BillingState != "" && current.PrivateData.BillingState != TaskBillingSettled) || current.ResultHidden() || current.PrivateData.ExternalVideoOutput {
+		if !IsVideoTaskPlatform(current.Platform) || current.Status != TaskStatusSuccess || (current.PrivateData.BillingState != "" && current.PrivateData.BillingState != TaskBillingSettled) || current.ResultHidden() || current.PrivateData.ExternalVideoOutput || current.PrivateData.DirectVideoDelivery {
 			return ErrVideoDeliveryUnavailable
 		}
 		before := current.PrivateData.VideoDeliveryState

@@ -110,6 +110,7 @@ type TaskPrivateData struct {
 	MediaDispatchStarted          bool                `json:"media_dispatch_started,omitempty"`
 	MediaDispatchStartedAt        int64               `json:"media_dispatch_started_at,omitempty"`
 	DirectImageDelivery           bool                `json:"direct_image_delivery,omitempty"`
+	DirectVideoDelivery           bool                `json:"direct_video_delivery,omitempty"`
 	ImageRecovery                 *ImageRecovery      `json:"image_recovery,omitempty"`
 	VideoFallbackHistory          []VideoFaceFallback `json:"video_fallback_history,omitempty"`
 	VideoSubmitAttempt            int                 `json:"video_submit_attempt,omitempty"`
@@ -211,6 +212,15 @@ func (t *Task) GetUpstreamTaskID() string {
 // GetResultURL 获取任务结果 URL（视频地址等）
 // 新数据存在 PrivateData.ResultURL 中；旧数据回退到 FailReason（历史兼容）
 func (t *Task) GetResultURL() string {
+	if t.ResultHidden() {
+		return ""
+	}
+	if t.PrivateData.DirectVideoDelivery && strings.TrimSpace(t.PrivateData.ResultObjectKey) == "" {
+		if t.Status != TaskStatusSuccess || (t.PrivateData.BillingState != "" && t.PrivateData.BillingState != TaskBillingSettled) {
+			return ""
+		}
+		return t.DirectVideoSource()
+	}
 	source := t.PrivateData.ResultURL
 	if source == "" {
 		source = t.FailReason

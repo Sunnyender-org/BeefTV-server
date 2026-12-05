@@ -123,6 +123,7 @@ func WriteVideoSubmitReceipt(c *gin.Context, task *model.Task, modelName string,
 			c.Header("X-New-Api-Other-Ratios", string(encoded))
 		}
 	}
+	SetCompatVideoDeliveryHeader(c, task.PrivateData.DirectVideoDelivery)
 	c.JSON(http.StatusOK, out)
 }
 
@@ -148,6 +149,7 @@ func snapshotVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform con
 	task.Quota = info.PriceData.Quota
 	task.PrivateData.TokenId = info.TokenId
 	_, task.PrivateData.VideoRoutePinned = c.Get("specific_channel_id")
+	task.PrivateData.DirectVideoDelivery = info.DirectVideoDelivery || (DirectVideoDeliveryRequested(c) && IsDirectVideoDeliveryRoute(info))
 	pricebookID := c.GetString("pricebook_id")
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		PricebookID:         pricebookID,
@@ -200,6 +202,7 @@ func prepareVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform cons
 		task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)
 		task.PrivateData.ResultObjectKey = info.ManagedVideoObjectKey
 		task.PrivateData.ExternalVideoOutput = info.ExternalVideoOutput
+		task.PrivateData.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery || info.DirectVideoDelivery
 		reserve = func(ctx context.Context, id string, task *model.Task, preference, order string) error {
 			return model.ReserveVideoTaskWithPlan(ctx, id, task, preference, order, plan)
 		}
@@ -242,6 +245,13 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 	task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)
 	task.PrivateData.ResultObjectKey = info.ManagedVideoObjectKey
 	task.PrivateData.ExternalVideoOutput = info.ExternalVideoOutput
+	if info != nil {
+		if info.ChannelMeta != nil {
+			task.PrivateData.DirectVideoDelivery = info.DirectVideoDelivery
+		} else if info.DirectVideoDelivery {
+			task.PrivateData.DirectVideoDelivery = true
+		}
+	}
 	if err := model.MarkVideoTaskDispatched(c.Request.Context(), task); err != nil {
 		return err
 	}

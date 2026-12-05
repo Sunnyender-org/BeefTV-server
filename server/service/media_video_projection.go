@@ -203,6 +203,27 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 			}
 			break
 		}
+		if resolvedKind == "video" {
+			if directURL, directState := ResolveDirectVideoDelivery(&task); directState != DirectVideoStateNone {
+				if directState == DirectVideoStateReady {
+					out.Status, out.Error = "completed", nil
+					out.Outputs = []dto.MediaTaskOutput{{Kind: "video", URL: directURL}}
+					if out.Metadata == nil {
+						out.Metadata = map[string]json.RawMessage{}
+					}
+					out.Metadata["delivery"] = json.RawMessage(`"direct"`)
+					if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
+						out.Usage = usageJSON
+					}
+					break
+				}
+				if directState == DirectVideoStateInvalid {
+					out.Status = "failed"
+					out.Error = mediaTaskError("media_delivery_failed", "delivery", "The direct media result URL is invalid and cannot be delivered.")
+					break
+				}
+			}
+		}
 		outputKind := "video"
 		var resultURL string
 		var deliveryErr error

@@ -523,7 +523,7 @@ func transferVideoJob(ctx context.Context, job *model.VideoDelivery) (int64, err
 	if err := model.DB.WithContext(ctx).First(&task, job.TaskID).Error; err != nil {
 		return 0, err
 	}
-	if task.Status != model.TaskStatusSuccess || task.ResultHidden() || task.PrivateData.ExternalVideoOutput {
+	if task.Status != model.TaskStatusSuccess || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery {
 		return 0, model.ErrVideoDeliveryUnavailable
 	}
 	if time.Now().Unix() >= job.Deadline {

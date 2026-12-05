@@ -85,7 +85,16 @@ func videoSubmitError(c *gin.Context, status int, code, message string) {
 // so replay does not require the original provider to still be routable.
 func VideoSubmissionGuard() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Method != http.MethodPost || !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {
+		if c.Request.Method != http.MethodPost {
+			c.Next()
+			return
+		}
+		videoDeliveryPref, deliveryErr := service.VideoDeliveryPreference(c)
+		if deliveryErr != nil {
+			videoSubmitError(c, 400, "invalid_video_delivery", deliveryErr.Error())
+			return
+		}
+		if !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {
 			c.Next()
 			return
 		}
@@ -119,6 +128,9 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 		fingerprintScope := scope
 		if managed {
 			fingerprintScope += "\x00media-protocol:" + c.GetHeader(service.MediaProtocolHeader)
+		}
+		if videoDeliveryPref == service.VideoDeliveryPreferenceDirect {
+			fingerprintScope += "\x00video-delivery:" + videoDeliveryPref
 		}
 		fingerprint, err := videoRequestFingerprint(fingerprintScope, c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
 		if err != nil {
@@ -177,6 +189,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					videoSubmitError(c, 503, "video_submission_unavailable", "Cannot retrieve this submission.")
 					return
 				}
+				setVideoSubmissionReplayDeliveryHeader(c, videoDeliveryPref, items[0].TaskID)
 				service.VideoBatchResponse(c, http.StatusAccepted, receipt)
 				c.Abort()
 				return
@@ -213,6 +226,13 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					out.Model = task.Properties.OriginModelName
 					out.Status = task.Status.ToVideoStatus()
 					out.CreatedAt = task.SubmitTime
+					if videoDeliveryPref != "" {
+						if task.PrivateData.DirectVideoDelivery {
+							c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceDirect)
+						} else {
+							c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceManaged)
+						}
+					}
 					c.JSON(200, out)
 					c.Abort()
 					return
@@ -226,6 +246,9 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			}
 			if row.ResponseRatios != "" {
 				c.Header("X-New-Api-Other-Ratios", row.ResponseRatios)
+			}
+			if row.ResponseCode >= 200 && row.ResponseCode < 300 {
+				setVideoSubmissionReplayDeliveryHeader(c, videoDeliveryPref, row.TaskID)
 			}
 			c.Data(row.ResponseCode, row.ResponseType, []byte(row.ResponseBody))
 			c.Abort()
@@ -270,6 +293,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			_, _ = buffered.body.Write(payload)
 			buffered.header.Set("Location", "/v1/videos/"+row.PublicTaskID)
 			buffered.header.Set("Retry-After", "5")
+			buffered.header.Del(service.DirectVideoDeliveryHeader)
 		}
 		if state == "rejected" && row.TaskID == 0 && !managed {
 			// Client cancellation must not cancel durable rejection cleanup.
@@ -307,6 +331,20 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 		original.WriteHeader(buffered.Status())
 		_, _ = original.Write(buffered.body.Bytes())
 	}
+}
+
+func setVideoSubmissionReplayDeliveryHeader(c *gin.Context, pref string, taskID int64) {
+	if pref == "" {
+		return
+	}
+	if taskID > 0 && model.DB != nil {
+		var task model.Task
+		if err := model.DB.WithContext(c.Request.Context()).Select("private_data").First(&task, taskID).Error; err == nil && task.PrivateData.DirectVideoDelivery {
+			c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceDirect)
+			return
+		}
+	}
+	c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceManaged)
 }
 
 func writeManagedVideoProjection(c *gin.Context) {

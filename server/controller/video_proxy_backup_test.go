@@ -96,3 +96,65 @@ func TestVideoProxyBackupRetainsTaskPermissionAndIdentity(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 	require.Empty(t, header.Get("Location"))
 }
+
+func TestVideoProxyDirectVideoDeliveryRedirectsWithoutEnqueuingCOS(t *testing.T) {
+	setupArtifactControllerTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.VideoDelivery{}))
+	t.Setenv("SEEDANCE_MANAGED_DELIVERY", "true")
+	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "true")
+
+	const directURL = "https://ark-content-generation-ap-southeast-1.tos-ap-southeast-1.volces.com/direct-fast.mp4?X-Tos-Expires=86400"
+	task := model.Task{
+		TaskID: "direct-fast-proxy", SiteMarket: "enterprise", UserId: 1, Quota: 123,
+		Platform: model.DoubaoVideoTaskPlatform(), Status: model.TaskStatusSuccess, FinishTime: time.Now().Unix(),
+		Properties: model.Properties{OriginModelName: "seedance-2.0-fast"},
+		PrivateData: model.TaskPrivateData{
+			TokenId:             7,
+			WalletMarket:        "enterprise",
+			BillingState:        model.TaskBillingSettled,
+			DirectVideoDelivery: true,
+			ResultURL:           directURL,
+		},
+	}
+	require.NoError(t, model.DB.Create(&task).Error)
+
+	call := func(userID, tokenID int, host string) (int, http.Header) {
+		c, rec := newAuthenticatedContext(t, http.MethodGet, "/v1/videos/"+task.TaskID+"/content", nil, userID)
+		c.Request.Host = host
+		c.Set("token_id", tokenID)
+		c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+		VideoProxy(c)
+		return rec.Code, rec.Header()
+	}
+
+	// 1. Authorized caller gets 302 Found straight to official BytePlus TOS URL with zero COS outbox created.
+	status, hdr := call(1, 7, "enterprise.beefapi.com")
+	require.Equal(t, http.StatusFound, status)
+	require.Equal(t, directURL, hdr.Get("Location"))
+	require.Equal(t, "no-store", hdr.Get("Cache-Control"))
+	require.Equal(t, service.VideoDeliveryPreferenceDirect, hdr.Get(service.DirectVideoDeliveryHeader))
+
+	var deliveryCount int64
+	require.NoError(t, model.DB.Model(&model.VideoDelivery{}).Count(&deliveryCount).Error)
+	require.Zero(t, deliveryCount)
+
+	// 2. Wrong user/token/market still gets 404.
+	status, hdr = call(2, 7, "enterprise.beefapi.com")
+	require.Equal(t, http.StatusNotFound, status)
+	require.Empty(t, hdr.Get("Location"))
+
+	// 3. Unsettled billing returns 503 pending (never leaks URL early).
+	task.PrivateData.BillingState = "pending"
+	require.NoError(t, model.DB.Model(&task).Update("private_data", task.PrivateData).Error)
+	status, hdr = call(1, 7, "enterprise.beefapi.com")
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	require.Empty(t, hdr.Get("Location"))
+
+	// 4. Invalid/unsafe URL returns 502 video_delivery_failed.
+	task.PrivateData.BillingState = model.TaskBillingSettled
+	task.PrivateData.ResultURL = "https://127.0.0.1/internal.mp4"
+	require.NoError(t, model.DB.Model(&task).Update("private_data", task.PrivateData).Error)
+	status, hdr = call(1, 7, "enterprise.beefapi.com")
+	require.Equal(t, http.StatusBadGateway, status)
+	require.Empty(t, hdr.Get("Location"))
+}

@@ -78,3 +78,35 @@ func TestVideoDeliveryRetainsCredentialOnlyInPrivateOriginalSource(t *testing.T)
 	require.Empty(t, task.DirectVideoSource())
 	require.Equal(t, "https://provider.example/video?key=secret%2fkey", task.PrivateData.ResultURL)
 }
+
+func TestVideoDeliverySkipsDirectDeliveryTasks(t *testing.T) {
+	t.Setenv("SEEDANCE_MANAGED_DELIVERY", "true")
+	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "true")
+	t.Setenv("COS_VIDEO_PRIMARY_ENABLED", "true")
+	db := deliveryDB(t)
+
+	task := Task{
+		TaskID:   "direct-seedance-fast",
+		Platform: DoubaoVideoTaskPlatform(),
+		Status:   TaskStatusSuccess,
+		Properties: Properties{
+			OriginModelName: "seedance-2.0-fast",
+		},
+		PrivateData: TaskPrivateData{
+			MediaProtocol:       constant.ManagedMediaProtocolV1,
+			BillingState:        TaskBillingSettled,
+			DirectVideoDelivery: true,
+			ResultURL:           "https://ark-content-generation-ap-southeast-1.tos-ap-southeast-1.volces.com/video.mp4?X-Tos-Expires=86400",
+		},
+	}
+	require.NoError(t, db.Create(&task).Error)
+	require.NoError(t, enqueueVideoDelivery(db, &task))
+	require.Empty(t, task.PrivateData.VideoDeliveryState)
+	require.ErrorIs(t, EnsureVideoDelivery(db, &task), ErrVideoDeliveryUnavailable)
+	_, err := RetryFailedVideoDelivery(db, task.TaskID)
+	require.ErrorIs(t, err, ErrVideoDeliveryUnavailable)
+
+	var count int64
+	require.NoError(t, db.Model(&VideoDelivery{}).Count(&count).Error)
+	require.Zero(t, count, "direct video delivery must never create a COS transfer outbox row")
+}

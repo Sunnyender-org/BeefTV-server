@@ -85,10 +85,26 @@ func VideoProxy(c *gin.Context) {
 		}
 		return
 	}
-	if !task.PrivateData.ExternalVideoOutput {
+	if !task.PrivateData.ExternalVideoOutput && !task.PrivateData.DirectVideoDelivery {
 		if err := model.EnsureVideoDelivery(model.DB.WithContext(c.Request.Context()), task); err != nil {
 			logger.LogWarn(c.Request.Context(), "Original video backup could not be queued")
 		}
+	}
+	if directURL, directState := service.ResolveDirectVideoDelivery(task); directState != service.DirectVideoStateNone {
+		switch directState {
+		case service.DirectVideoStateHidden:
+			videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+		case service.DirectVideoStatePending:
+			c.Header("Retry-After", "5")
+			videoProxyError(c, http.StatusServiceUnavailable, "video_delivery_pending", "Video is being finalized; retry later")
+		case service.DirectVideoStateInvalid:
+			videoProxyError(c, http.StatusBadGateway, "video_delivery_failed", "Direct video result URL is invalid and cannot be delivered")
+		case service.DirectVideoStateReady:
+			c.Header("Cache-Control", "no-store")
+			c.Header(service.DirectVideoDeliveryHeader, service.VideoDeliveryPreferenceDirect)
+			c.Redirect(http.StatusFound, directURL)
+		}
+		return
 	}
 	if task.PrivateData.VideoDeliveryState != "" && (task.PrivateData.ResultObjectKey == "" || (c.Query("delivery") == "proxy" && task.PrivateData.VideoDeliveryState != "ready")) {
 		if task.PrivateData.VideoDeliveryState == "failed" {

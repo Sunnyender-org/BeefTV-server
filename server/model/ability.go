@@ -96,6 +96,10 @@ func GetOpenAIChannelSettings(channelIDs []int) (map[int]string, error) {
 	return settingsByID, nil
 }
 
+func IsOfficialVolcengineOrBytePlusBaseURL(baseURL string) bool {
+	return isOfficialVolcengineOrBytePlusBaseURL(baseURL)
+}
+
 func isOfficialVolcengineOrBytePlusBaseURL(baseURL string) bool {
 	raw := strings.TrimSpace(baseURL)
 	if raw == "" {
@@ -195,6 +199,21 @@ func GetEnabledAbilitiesWithChannels(group, modelName string) ([]AbilityWithChan
 		Select("abilities.*, channels.type as channel_type, COALESCE(channels.base_url, '') as channel_base_url").
 		Joins("left join channels on abilities.channel_id = channels.id").
 		Where("abilities.enabled = ? and abilities."+quotedGroupColumn()+" = ? and abilities.model = ?", true, group, modelName).
+		Scan(&abilities).Error
+	return abilities, err
+}
+
+// GetActiveAbilitiesWithChannels lists enabled abilities whose channel is also
+// enabled, with channel type and base URL joined.
+func GetActiveAbilitiesWithChannels(group, modelName string) ([]AbilityWithChannel, error) {
+	if DB == nil {
+		return nil, nil
+	}
+	var abilities []AbilityWithChannel
+	err := DB.Table("abilities").
+		Select("abilities.*, channels.type as channel_type, COALESCE(channels.base_url, '') as channel_base_url").
+		Joins("join channels on abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? and channels.status = ? and abilities."+quotedGroupColumn()+" = ? and abilities.model = ?", true, common.ChannelStatusEnabled, group, modelName).
 		Scan(&abilities).Error
 	return abilities, err
 }

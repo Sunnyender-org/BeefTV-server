@@ -342,6 +342,9 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		"operations":      operations, "defaultOperation": "text_to_video",
 		"taskTypeConstraints": common.StringsContains(spec.TaskTypes, "edit") || common.StringsContains(spec.TaskTypes, "extend"),
 	}
+	if videoDirectDeliverySupported(entry.Id, group) {
+		capability["directDelivery"] = map[string]any{"supported": true}
+	}
 	setVideoModelCapabilities(entry, capability)
 }
 
@@ -379,6 +382,16 @@ func h3MuteSupported(modelName, group string) bool {
 	}
 	channelType, ok := service.ExclusiveTopRouteChannelType(group, modelName)
 	return ok && channelType == constant.ChannelTypeTencent
+}
+
+// videoDirectDeliverySupported reports whether the model's top-priority route
+// exclusively serves an approved direct-delivery Seedance model over an
+// official Volcengine/BytePlus Ark channel.
+func videoDirectDeliverySupported(modelName, group string) bool {
+	if group == "" {
+		return false
+	}
+	return service.ExclusiveTopRouteDirectVideoSupported(group, modelName)
 }
 
 func setVideoModelCapabilities(entry *dto.OpenAIModels, capability map[string]any) {

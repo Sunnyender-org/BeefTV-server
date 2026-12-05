@@ -1130,6 +1130,7 @@ func RelayTask(c *gin.Context) {
 			return
 		}
 		service.RecordChannelAffinity(c, successChannelID)
+		service.SetCompatVideoDeliveryHeader(c, relayInfo.DirectVideoDelivery)
 		service.VideoBatchResponse(c, http.StatusAccepted, receipt)
 		dispatcher := service.VideoBatchDispatcher
 		if dispatcher == nil {
@@ -1174,6 +1175,7 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		task.PrivateData.ResultObjectKey = result.ResultObjectKey
 		task.PrivateData.ExternalVideoOutput = result.ExternalVideoOutput
+		task.PrivateData.DirectVideoDelivery = result.DirectVideoDelivery
 		task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), relayInfo.ReferenceVideoObjectKeys...)
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId

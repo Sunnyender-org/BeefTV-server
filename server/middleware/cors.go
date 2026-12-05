@@ -19,6 +19,7 @@ func CORS() gin.HandlerFunc {
 		"Idempotency-Replayed",
 		constant.MediaProtocolHeader,
 		constant.DirectImageDeliveryHeader,
+		constant.DirectVideoDeliveryHeader,
 		"X-BeefTV-Catalog-ETag",
 		"X-BeefTV-Catalog-Pricing",
 		"X-Image-Submission-Protocol",

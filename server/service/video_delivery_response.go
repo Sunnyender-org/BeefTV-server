@@ -56,6 +56,46 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 		}
 		return body, nil
 	}
+	if directURL, directState := ResolveDirectVideoDelivery(task); directState != DirectVideoStateNone {
+		switch directState {
+		case DirectVideoStatePending:
+			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url"} {
+				var err error
+				body, err = sjson.DeleteBytes(body, path)
+				if err != nil {
+					return nil, err
+				}
+			}
+			body, err := sjson.SetBytes(body, "status", dto.VideoStatusInProgress)
+			if err != nil {
+				return nil, err
+			}
+			return sjson.SetBytes(body, "metadata.stage", "fetching_result")
+		case DirectVideoStateReady:
+			body, err := setVideoDeliveryResult(body, task, directURL, dto.VideoStatusCompleted)
+			if err != nil {
+				return nil, err
+			}
+			body, err = sjson.DeleteBytes(body, "metadata.delivery_status")
+			if err != nil {
+				return nil, err
+			}
+			return sjson.SetBytes(body, "metadata.delivery", VideoDeliveryPreferenceDirect)
+		case DirectVideoStateInvalid:
+			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url"} {
+				var err error
+				body, err = sjson.DeleteBytes(body, path)
+				if err != nil {
+					return nil, err
+				}
+			}
+			body, err := sjson.SetBytes(body, "status", dto.VideoStatusFailed)
+			if err != nil {
+				return nil, err
+			}
+			return sjson.SetBytes(body, "error", dto.OpenAIVideoError{Code: "video_delivery_failed", Message: "The direct media result URL is invalid and cannot be delivered."})
+		}
+	}
 	state := task.PrivateData.VideoDeliveryState
 	if state == "" && task.PrivateData.ResultObjectKey == "" {
 		return body, nil

@@ -136,6 +136,9 @@ func QueueVideoFaceFallback(ctx context.Context, expected *Task, plan *VideoSubm
 		task.PrivateData.VideoAcceptanceBillingContext = nil
 		task.ChannelId = plan.ChannelID
 		task.Properties.UpstreamModelName = plan.UpstreamModelName
+		if task.PrivateData.DirectVideoDelivery && (channel.Type != constant.ChannelTypeDoubaoVideo || !IsOfficialVolcengineOrBytePlusBaseURL(channel.GetBaseURL())) {
+			task.PrivateData.DirectVideoDelivery = false
+		}
 		task.Status, task.Progress, task.FailReason = TaskStatusSubmitting, "0%", ""
 		task.StartTime, task.FinishTime, task.Data = 0, 0, nil
 		plan.Attempt, plan.DispatchedAt, plan.CreatedAt = task.PrivateData.VideoSubmitAttempt, 0, time.Now().Unix()

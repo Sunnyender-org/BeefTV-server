@@ -317,3 +317,65 @@ func TestWanRatiosFollowRoute(t *testing.T) {
 	seed("wan-legacy", 200, constant.ChannelTypeTencent, priorityHigh)
 	require.Equal(t, ratio_setting.Wan3VODRatios(), enterpriseRatios(), "legacy enterprise source group follows Tencent VOD route")
 }
+
+func TestSeedanceDirectDeliveryCapabilityFollowsExclusiveOfficialRoute(t *testing.T) {
+	db := setupVideoLifecycleControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+
+	specFor := func(modelID string) ratio_setting.VideoModelSpec {
+		spec := ratio_setting.VideoTemplate("seedance")
+		spec.ID = modelID
+		return spec
+	}
+	hasDirect := func(modelID, group string) bool {
+		entry := dto.OpenAIModels{Id: modelID}
+		projectVideoModelCapabilitiesForGroup(&entry, specFor(modelID), group)
+		require.NotNil(t, entry.VideoCapabilities)
+		raw, ok := entry.VideoCapabilities["directDelivery"].(map[string]any)
+		return ok && raw["supported"] == true
+	}
+
+	high, low := int64(50), int64(10)
+	seed := func(id int, chType, status int, baseURL, group, modelName string, enabled bool, priority int64) {
+		t.Helper()
+		b := baseURL
+		require.NoError(t, db.Create(&model.Channel{Id: id, Type: chType, Key: "k", Status: status, BaseURL: &b}).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: group, Model: modelName, ChannelId: id, Enabled: enabled, Priority: &priority, Weight: 1}).Error)
+	}
+
+	// Empty DB / empty group / auto group all stay false.
+	require.False(t, hasDirect("seedance-2.0-fast", "企业"))
+	require.False(t, hasDirect("seedance-2.0-fast", ""))
+	require.False(t, hasDirect("seedance-2.0-fast", "auto"))
+
+	// Official BytePlus top route enables directDelivery for fast & mini, but NEVER for seedance-2.0 or seedance-2.5.
+	seed(101, constant.ChannelTypeDoubaoVideo, common.ChannelStatusEnabled, "https://ark.ap-southeast.bytepluses.com/api/v3", "企业", "seedance-2.0-fast", true, high)
+	seed(102, constant.ChannelTypeDoubaoVideo, common.ChannelStatusEnabled, "https://ark.cn-beijing.volces.com/api/v3", "企业", "seedance-2.0-mini", true, high)
+	seed(103, constant.ChannelTypeDoubaoVideo, common.ChannelStatusEnabled, "https://ark.ap-southeast.bytepluses.com/api/v3", "企业", "seedance-2.0", true, high)
+	seed(104, constant.ChannelTypeDoubaoVideo, common.ChannelStatusEnabled, "https://ark.ap-southeast.bytepluses.com/api/v3", "企业", "seedance-2.5", true, high)
+
+	require.True(t, hasDirect("seedance-2.0-fast", "企业"))
+	require.True(t, hasDirect("seedance-2.0-mini", "企业"))
+	require.False(t, hasDirect("seedance-2.0", "企业"))
+	require.False(t, hasDirect("seedance-2.5", "企业"))
+
+	// Lower-priority non-official fallback does not invalidate an exclusive top official tier.
+	seed(105, constant.ChannelTypeTencent, common.ChannelStatusEnabled, "https://vod.tencentcloudapi.com", "企业", "seedance-2.0-fast", true, low)
+	require.True(t, hasDirect("seedance-2.0-fast", "企业"))
+
+	// Tying a non-official channel at the top tier disables directDelivery.
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", 105, "seedance-2.0-fast").Update("priority", high).Error)
+	require.False(t, hasDirect("seedance-2.0-fast", "企业"))
+
+	// Disabling the tied non-official channel restores directDelivery.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 105).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.True(t, hasDirect("seedance-2.0-fast", "企业"))
+
+	// Third-party proxy DoubaoVideo channel at top tier disables directDelivery.
+	seed(106, constant.ChannelTypeDoubaoVideo, common.ChannelStatusEnabled, "https://proxy.example/v1", "企业", "seedance-2.0-mini", true, high)
+	require.False(t, hasDirect("seedance-2.0-mini", "企业"))
+
+	// Disabling the only official channel leaves no active top route -> false.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 101).Update("status", common.ChannelStatusAutoDisabled).Error)
+	require.False(t, hasDirect("seedance-2.0-fast", "企业"))
+}
