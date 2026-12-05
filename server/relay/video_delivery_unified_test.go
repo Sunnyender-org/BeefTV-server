@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestEveryRegisteredVideoAdaptorUsesSharedDeliveryProjection(t *testing.T) {
@@ -48,12 +49,17 @@ func TestEveryRegisteredVideoAdaptorUsesSharedDeliveryProjection(t *testing.T) {
 			require.NoError(t, common.Unmarshal(body, &response))
 			require.Equal(t, "same-original-task", response.ID)
 			require.Equal(t, dto.VideoStatusInProgress, response.Status)
-			require.Equal(t, "https://enterprise.beefapi.com/v1/videos/same-original-task/content", response.Metadata["url"])
+			require.Empty(t, response.Metadata["url"])
+			require.Empty(t, response.Metadata["generation_status"])
+			require.False(t, gjson.GetBytes(body, "video_url").Exists())
+			require.Zero(t, response.CompletedAt)
 			task.PrivateData.ResultObjectKey, task.PrivateData.VideoDeliveryState = "same-object", "ready"
 			body, err = service.ApplyVideoDeliveryResponse(body, task, "https://enterprise.beefapi.com/v1")
 			require.NoError(t, err)
 			require.NoError(t, common.Unmarshal(body, &response))
 			require.Equal(t, dto.VideoStatusCompleted, response.Status)
+			require.Equal(t, "https://enterprise.beefapi.com/v1/videos/same-original-task/content", response.Metadata["url"])
+			require.Equal(t, "https://enterprise.beefapi.com/v1/videos/same-original-task/content", gjson.GetBytes(body, "video_url").String())
 		})
 	}
 }
@@ -196,4 +202,59 @@ func TestTaskModel2DtoDirectVideoDeliveryGates(t *testing.T) {
 	require.Empty(t, invalidDTO.ResultURL)
 	require.Empty(t, invalidDTO.Data)
 	require.NotEmpty(t, invalidDTO.FailReason)
+}
+
+func TestTaskModel2DtoManagedVideoDeliveryGates(t *testing.T) {
+	baseTask := func() *model.Task {
+		return &model.Task{
+			TaskID:     "task_dto_managed",
+			Platform:   model.DoubaoVideoTaskPlatform(),
+			Status:     model.TaskStatusSuccess,
+			Progress:   "100%",
+			FinishTime: 1700000100,
+			FailReason: "https://legacy-provider.example/secret.mp4",
+			Data:       []byte(`{"content":{"video_url":"https://provider.example/raw.mp4"}}`),
+			Properties: model.Properties{OriginModelName: "seedance-2.0-fast"},
+			PrivateData: model.TaskPrivateData{
+				WalletMarket:       model.WalletMarketEnterprise,
+				BillingState:       model.TaskBillingSettled,
+				VideoDeliveryState: "pending",
+			},
+		}
+	}
+
+	// 1. Pending managed video delivery stays IN_PROGRESS and withholds ResultURL, FinishTime, and FailReason until ResultObjectKey is ready.
+	pendingDTO := TaskModel2Dto(baseTask())
+	require.Equal(t, string(model.TaskStatusInProgress), pendingDTO.Status)
+	require.Equal(t, "99%", pendingDTO.Progress)
+	require.Zero(t, pendingDTO.FinishTime)
+	require.Empty(t, pendingDTO.FailReason)
+	require.Empty(t, pendingDTO.ResultURL)
+	require.Empty(t, pendingDTO.Data)
+
+	// 2. Failed managed video delivery projects FAILURE without broken ResultURL or legacy raw URL in FailReason.
+	failed := baseTask()
+	failed.PrivateData.VideoDeliveryState = "failed"
+	failedDTO := TaskModel2Dto(failed)
+	require.Equal(t, string(model.TaskStatusFailure), failedDTO.Status)
+	require.Empty(t, failedDTO.ResultURL)
+	require.Empty(t, failedDTO.Data)
+	require.Equal(t, "Video generated but could not be saved; retain the original task", failedDTO.FailReason)
+
+	// 3. Deleted/hidden pending task must not stay permanently stuck in IN_PROGRESS.
+	deleted := baseTask()
+	deleted.Properties.Deleted = true
+	deletedDTO := TaskModel2Dto(deleted)
+	require.Equal(t, string(model.TaskStatusSuccess), deletedDTO.Status)
+	require.Empty(t, deletedDTO.ResultURL)
+
+	// 4. Ready managed video delivery exposes SUCCESS and the /content endpoint.
+	ready := baseTask()
+	ready.PrivateData.VideoDeliveryState = "ready"
+	ready.PrivateData.ResultObjectKey = "transient/video/v1/cos/1234567890abcdef1234567890abcdef"
+	readyDTO := TaskModel2Dto(ready)
+	require.Equal(t, string(model.TaskStatusSuccess), readyDTO.Status)
+	require.Equal(t, "100%", readyDTO.Progress)
+	require.EqualValues(t, 1700000100, readyDTO.FinishTime)
+	require.Contains(t, readyDTO.ResultURL, "/v1/videos/task_dto_managed/content")
 }

@@ -611,6 +611,131 @@ func TestReferenceValidatorUpstreamProxyRequiresExplicitHostAllowlist(t *testing
 	require.Equal(t, int32(1), pinnedHit.Load(), "unallowlisted source URL must use pinned source transport (status=%d body=%s)", w.Code, w.Body.String())
 }
 
+func TestReferenceValidatorCOSTransferAbortsStalledSourceStream(t *testing.T) {
+	oldLookup := validatorTransferLookupIP
+	t.Cleanup(func() { validatorTransferLookupIP = oldLookup })
+	validatorTransferLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.IPv4(203, 0, 113, 9)}}, nil
+	}
+
+	origStall := validatorImageStallTimeout
+	validatorImageStallTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { validatorImageStallTimeout = origStall })
+
+	keys, key := validatorTestKeys(t)
+	handler, err := NewReferenceValidatorHandler(keys, "owned-1234567890.cos.ap-guangzhou.myqcloud.com")
+	require.NoError(t, err)
+
+	makeRequest := func(sourceURL string) *http.Request {
+		job := validatorCOSTransferJob{
+			ObjectKey: validatorTestKey,
+			SourceURL: sourceURL,
+			TargetURL: "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/" + validatorTestKey + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=ok&X-Amz-SignedHeaders=host%3Bx-cos-forbid-overwrite",
+			ExpiresAt: time.Now().Add(time.Minute).Unix(),
+		}
+		body, mErr := common.Marshal(job)
+		require.NoError(t, mErr)
+		req := httptest.NewRequest(http.MethodPost, "https://validator.example.invalid/internal/cos-image-transfer", bytes.NewReader(body))
+		req.Header.Set("X-Transfer-Key-Id", "k1")
+		req.Header.Set("X-Transfer-Signature", base64.RawURLEncoding.EncodeToString(referenceValidationMAC(key, "cos-image-transfer-v1", body)))
+		return req
+	}
+
+	// 1. Stalled source stream (sends 1 chunk then freezes) aborts promptly with source_read_timeout.
+	oldSrc := referenceValidatorSourceTransport
+	oldDst := referenceValidatorTransport
+	t.Cleanup(func() {
+		referenceValidatorSourceTransport = oldSrc
+		referenceValidatorTransport = oldDst
+	})
+
+	referenceValidatorSourceTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			defer pw.Close()
+			_, _ = pw.Write([]byte("12345678"))
+			<-r.Context().Done()
+			_ = pw.CloseWithError(r.Context().Err())
+		}()
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 64,
+			Header:        http.Header{"Content-Type": []string{"image/png"}},
+			Body:          pr,
+		}, nil
+	})
+	referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		_, readErr := io.Copy(io.Discard, r.Body)
+		if readErr != nil {
+			return nil, readErr
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+
+	started := time.Now()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, makeRequest("https://stalled.example/file.png"))
+	require.Equal(t, http.StatusBadGateway, w.Code)
+	require.Contains(t, w.Body.String(), `"error":"source_read_timeout"`)
+	require.Less(t, time.Since(started), 2*time.Second)
+
+	// 2. Steady stream whose total duration exceeds stall timeout still succeeds because every read resets the watchdog.
+	referenceValidatorSourceTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			defer pw.Close()
+			for i := 0; i < 6; i++ {
+				select {
+				case <-r.Context().Done():
+					_ = pw.CloseWithError(r.Context().Err())
+					return
+				case <-time.After(25 * time.Millisecond):
+				}
+				if _, wErr := pw.Write([]byte("12345678")); wErr != nil {
+					return
+				}
+			}
+		}()
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 48,
+			Header:        http.Header{"Content-Type": []string{"image/png"}},
+			Body:          pr,
+		}, nil
+	})
+	w2 := httptest.NewRecorder()
+	handler.ServeHTTP(w2, makeRequest("https://steady.example/file.png"))
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	require.Contains(t, w2.Body.String(), `"size":48`)
+
+	// 3. Once 100% of source bytes are read, slow COS PUT finalization (> stallTimeout) must not trip source_read_timeout.
+	referenceValidatorSourceTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 48,
+			Header:        http.Header{"Content-Type": []string{"image/png"}},
+			Body:          io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("a"), 48))),
+		}, nil
+	})
+	referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		// Simulate net/http's ContentLength LimitReader stopping after exact size without calling Read again.
+		_, readErr := io.Copy(io.Discard, io.LimitReader(r.Body, r.ContentLength))
+		if readErr != nil {
+			return nil, readErr
+		}
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	w3 := httptest.NewRecorder()
+	handler.ServeHTTP(w3, makeRequest("https://slow-cos-commit.example/file.png"))
+	require.Equal(t, http.StatusOK, w3.Code, w3.Body.String())
+	require.Contains(t, w3.Body.String(), `"size":48`)
+}
+
 func TestReferenceValidatorToolVideoCompleteUsesExtendedTTLAndPublishes(t *testing.T) {
 	store, api, signer := setupCOSObjectFixture(t)
 	store.bucket = "owned-12345678"

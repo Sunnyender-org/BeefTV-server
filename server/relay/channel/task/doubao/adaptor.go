@@ -511,7 +511,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 	}
 	if state := originTask.PrivateData.VideoDeliveryState; state != "" {
 		openAIVideo.SetMetadata("delivery_status", state)
-		openAIVideo.SetMetadata("generation_status", originTask.Status.ToVideoStatus())
+		if state == "ready" || originTask.PrivateData.ResultObjectKey != "" {
+			openAIVideo.SetMetadata("generation_status", originTask.Status.ToVideoStatus())
+		}
 		if state == "pending" {
 			openAIVideo.Status = dto.VideoStatusInProgress
 			openAIVideo.SetMetadata("stage", "saving")

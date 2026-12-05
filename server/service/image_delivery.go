@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,13 +22,28 @@ import (
 )
 
 const (
-	MaxStableOpenAIImageBytes int64 = 15 * 1024 * 1024
-	maxStableOpenAIImageWait        = 15 * time.Second
+	MaxStableOpenAIImageBytes          int64 = 15 * 1024 * 1024
+	maxStableOpenAIImageWait                 = 15 * time.Second
+	defaultCOSImageSyncTransferTimeout       = 28 * time.Second
 
 	defaultShadowWorkers           = 2
 	defaultShadowQueue             = 8
 	maxConcurrentImageURLTransfers = 8
 )
+
+var cosImageSyncTransferTimeout = defaultCOSImageSyncTransferTimeout
+
+func effectiveCOSImageSyncTransferTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("COS_IMAGE_SYNC_TRANSFER_TIMEOUT_SECONDS")); raw != "" {
+		if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	if cosImageSyncTransferTimeout > 0 {
+		return cosImageSyncTransferTimeout
+	}
+	return defaultCOSImageSyncTransferTimeout
+}
 
 type ImageDelivery struct {
 	mode                    string
@@ -296,14 +313,15 @@ func ShadowOpenAIImageURL(rawURL string) (bool, error) {
 	return getImageDelivery().ShadowURL(deliveryNamespaceOpenAIImage, ObjectKindTransientImage, rawURL)
 }
 
-// StableOpenAIImageContext preserves the caller deadline for CF-to-COS
-// control requests. Legacy byte downloads retain their original short budget.
+// StableOpenAIImageContext bounds synchronous image transfer wait so a stalled
+// CF-to-COS transfer cannot hold an HTTP response past edge proxy cutoffs.
+// Background RecoverImageTransfers runs without this cap.
 func StableOpenAIImageContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if COSImageTransferEnabled() {
-		return context.WithCancel(ctx)
+		return context.WithTimeout(ctx, effectiveCOSImageSyncTransferTimeout())
 	}
 	return context.WithTimeout(ctx, maxStableOpenAIImageWait)
 }

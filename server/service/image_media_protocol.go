@@ -151,7 +151,9 @@ func NormalizeDirectImageResponse(ctx context.Context, requestID string, body []
 	for i, item := range items {
 		urls[i] = item.Get("url").String()
 	}
-	results := StabilizeOpenAIImageURLs(WithImageTransferRequest(ctx, requestID), urls, nil)
+	stabilizeCtx, cancelStabilize := StableOpenAIImageContext(ctx)
+	defer cancelStabilize()
+	results := StabilizeOpenAIImageURLs(WithImageTransferRequest(stabilizeCtx, requestID), urls, nil)
 	for i, res := range results {
 		if res.Err != nil || !res.Handled || res.Token == "" {
 			continue

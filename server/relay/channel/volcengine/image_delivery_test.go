@@ -82,7 +82,8 @@ func TestSeedreamCOSDeliveryPreservesLayersUsageAndFailedOriginalURL(t *testing.
 	require.True(t, allHaveDL)
 	parentDeadline, _ := c.Request.Context().Deadline()
 	for _, deadline := range deadlines {
-		require.Equal(t, parentDeadline, deadline, "CF transfer keeps the parent deadline without a 15-second cap")
+		require.True(t, deadline.Before(parentDeadline), "sync CF transfer caps long parent deadlines below edge proxy cutoffs")
+		require.LessOrEqual(t, time.Until(deadline), 29*time.Second)
 	}
 	require.Equal(t, 20000, usage.TotalTokens)
 	require.InDelta(t, .0675, info.PriceData.ModelPrice*info.PriceData.OtherRatios["n"], 1e-12)
@@ -181,7 +182,8 @@ func TestSeedreamCOSStreamBuffersWholeEventAndRetainsUnknownFields(t *testing.T)
 		deadline, bounded := ctx.Deadline()
 		require.True(t, bounded)
 		parentDeadline, _ := c.Request.Context().Deadline()
-		require.Equal(t, parentDeadline, deadline)
+		require.True(t, deadline.Before(parentDeadline), "sync stream CF transfer caps long parent deadlines")
+		require.LessOrEqual(t, time.Until(deadline), 29*time.Second)
 		return "cos-token", true, nil
 	}
 	usage, failure := seedreamImageResponse(c, seedreamResponse(first+failed+completed, "text/event-stream"), info)

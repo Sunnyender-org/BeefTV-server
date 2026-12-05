@@ -1071,6 +1071,8 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		publicPlatform = "video"
 	}
 	status := string(task.Status)
+	progress := task.Progress
+	finishTime := task.FinishTime
 	failReason := task.PublicFailReason()
 	resultURL := task.GetResultURL()
 	if directURL, directState := service.ResolveDirectVideoDelivery(task); directState != service.DirectVideoStateNone {
@@ -1089,6 +1091,28 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 			resultURL = ""
 			data = nil
 			failReason = "The direct media result URL is invalid and cannot be delivered."
+		}
+	} else if task.Status == model.TaskStatusSuccess &&
+		model.IsVideoTaskPlatform(task.Platform) &&
+		!task.ResultHidden() &&
+		!task.PrivateData.ExternalVideoOutput &&
+		!task.PrivateData.DirectVideoDelivery &&
+		strings.TrimSpace(task.PrivateData.ResultObjectKey) == "" {
+		switch task.PrivateData.VideoDeliveryState {
+		case "pending":
+			status = string(model.TaskStatusInProgress)
+			resultURL = ""
+			data = nil
+			finishTime = 0
+			failReason = ""
+			if trimmed := strings.TrimSpace(progress); trimmed == "100%" || trimmed == "100" {
+				progress = "99%"
+			}
+		case "failed":
+			status = string(model.TaskStatusFailure)
+			resultURL = ""
+			data = nil
+			failReason = "Video generated but could not be saved; retain the original task"
 		}
 	}
 	return &dto.TaskDto{
@@ -1116,8 +1140,8 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		ResultURL:          resultURL,
 		SubmitTime:         task.SubmitTime,
 		StartTime:          task.StartTime,
-		FinishTime:         task.FinishTime,
-		Progress:           task.Progress,
+		FinishTime:         finishTime,
+		Progress:           progress,
 		Properties:         properties,
 		Username:           task.Username,
 		Data:               data,

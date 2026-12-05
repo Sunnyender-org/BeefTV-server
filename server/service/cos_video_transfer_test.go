@@ -317,3 +317,127 @@ func TestCOSVideoTransferDualRouteAndFallback(t *testing.T) {
 		require.False(t, isDomesticMediaSourceURL(overseasSrc), overseasSrc)
 	}
 }
+
+func TestCOSVideoTransferOverseasFastRetriesPrimaryBeforeFallback(t *testing.T) {
+	store := primaryCOSFixture(t)
+	fake := store.api.(*fakeS3)
+	ring, err := NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+
+	origBackoff := cosVideoPrimaryRetryBackoff
+	cosVideoPrimaryRetryBackoff = 5 * time.Millisecond
+	t.Cleanup(func() { cosVideoPrimaryRetryBackoff = origBackoff })
+
+	writeCOSObject := func(key string) {
+		fake.mu.Lock()
+		fake.objects[key] = memoryStoredObject{Body: []byte("original-video"), ContentType: "video/mp4"}
+		fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+		fake.mu.Unlock()
+	}
+
+	var overseasCalls, domesticCalls int
+	var overseasMode string
+	overseasServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		overseasCalls++
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		switch overseasMode {
+		case "fail-once-522":
+			if overseasCalls == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":522}`)
+				return
+			}
+		case "always-522":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":522}`)
+			return
+		case "deterministic-403":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":403}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(overseasServer.Close)
+
+	domesticServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		domesticCalls++
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(domesticServer.Close)
+
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	imageDelivery.deliveryBaseURL = overseasServer.URL
+	imageDelivery.domesticTransferURL = domesticServer.URL
+	t.Cleanup(func() { imageDelivery = previous })
+
+	// 1. Transient COS 522 retries overseas Worker once and avoids cross-border domestic fallback.
+	overseasMode = "fail-once-522"
+	size, err := store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("a", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 2, overseasCalls)
+	require.Equal(t, 0, domesticCalls)
+
+	// 2. Persistent COS 522 tries overseas twice then falls back to domestic.
+	overseasCalls, domesticCalls = 0, 0
+	overseasMode = "always-522"
+	size, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("b", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 2, overseasCalls)
+	require.Equal(t, 1, domesticCalls)
+
+	// 3. Deterministic 403 from COS does not fast-retry overseas primary before falling back.
+	overseasCalls, domesticCalls = 0, 0
+	overseasMode = "deterministic-403"
+	size, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("c", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 14, size)
+	require.Equal(t, 1, overseasCalls)
+	require.Equal(t, 1, domesticCalls)
+
+	// 4. Validator source_read_timeout error code is preserved through sendMediaTransferWithProxy and eligible for fallback.
+	timeoutServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"source_read_timeout"}`)
+	}))
+	t.Cleanup(timeoutServer.Close)
+	_, timeoutErr := transferVideoControlWithProxy(context.Background(), timeoutServer.URL, ring, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{"source_url": "https://example.com/a.png"}, false)
+	require.Error(t, timeoutErr)
+	var controlErr *videoTransferError
+	require.ErrorAs(t, timeoutErr, &controlErr)
+	require.Equal(t, "source_read_timeout", controlErr.Code)
+	require.True(t, shouldFallbackCOSTransfer(timeoutErr))
+
+	// 5. refreshTransferControlExpiry extends near-expiry control timestamps without mutating the original payload.
+	nearExp := time.Now().Unix() + 10
+	origPayload := map[string]any{"object_key": "k", "expires_at": nearExp}
+	refreshed := refreshTransferControlExpiry(origPayload)
+	require.Equal(t, nearExp, origPayload["expires_at"], "original payload map must not be mutated")
+	require.GreaterOrEqual(t, refreshed["expires_at"].(int64), time.Now().Unix()+85)
+}

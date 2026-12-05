@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -59,7 +60,7 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 	if directURL, directState := ResolveDirectVideoDelivery(task); directState != DirectVideoStateNone {
 		switch directState {
 		case DirectVideoStatePending:
-			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url"} {
+			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url", "metadata.generation_status"} {
 				var err error
 				body, err = sjson.DeleteBytes(body, path)
 				if err != nil {
@@ -82,7 +83,7 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 			}
 			return sjson.SetBytes(body, "metadata.delivery", VideoDeliveryPreferenceDirect)
 		case DirectVideoStateInvalid:
-			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url"} {
+			for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url", "metadata.generation_status"} {
 				var err error
 				body, err = sjson.DeleteBytes(body, path)
 				if err != nil {
@@ -100,29 +101,47 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 	if state == "" && task.PrivateData.ResultObjectKey == "" {
 		return body, nil
 	}
-	content := strings.TrimRight(apiBase, "/") + "/videos/" + url.PathEscape(task.TaskID) + "/content"
-	status := dto.VideoStatusCompleted
 	if task.PrivateData.ResultObjectKey == "" {
-		status = dto.VideoStatusInProgress
+		status := dto.VideoStatusInProgress
 		if state == "failed" {
 			status = dto.VideoStatusFailed
 		}
-	}
-	body, err := setVideoDeliveryResult(body, task, content, status)
-	if err != nil {
-		return nil, err
-	}
-	body, err = sjson.SetBytes(body, "metadata.delivery_status", state)
-	if err != nil {
-		return nil, err
-	}
-	if status == dto.VideoStatusInProgress {
-		return sjson.SetBytes(body, "metadata.stage", "fetching_result")
-	}
-	if status == dto.VideoStatusFailed {
+		for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url", "metadata.generation_status", "completed_at", "error"} {
+			var err error
+			body, err = sjson.DeleteBytes(body, path)
+			if err != nil {
+				return nil, err
+			}
+		}
+		body, err := sjson.SetBytes(body, "status", status)
+		if err != nil {
+			return nil, err
+		}
+		body, err = sjson.SetBytes(body, "metadata.delivery_status", state)
+		if err != nil {
+			return nil, err
+		}
+		if status == dto.VideoStatusInProgress {
+			if prog := gjson.GetBytes(body, "progress"); prog.Exists() && prog.Float() >= 100 {
+				body, err = sjson.SetBytes(body, "progress", 99)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return sjson.SetBytes(body, "metadata.stage", "fetching_result")
+		}
+		body, err = sjson.DeleteBytes(body, "metadata.stage")
+		if err != nil {
+			return nil, err
+		}
 		return sjson.SetBytes(body, "error", dto.OpenAIVideoError{Code: "video_delivery_failed", Message: "Video generated but could not be saved; retain the original task"})
 	}
-	return body, nil
+	content := strings.TrimRight(apiBase, "/") + "/videos/" + url.PathEscape(task.TaskID) + "/content"
+	body, err := setVideoDeliveryResult(body, task, content, dto.VideoStatusCompleted)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetBytes(body, "metadata.delivery_status", state)
 }
 
 func setVideoDeliveryResult(body []byte, task *model.Task, source, status string) ([]byte, error) {

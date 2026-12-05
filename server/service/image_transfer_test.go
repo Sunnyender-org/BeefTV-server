@@ -301,19 +301,46 @@ func TestImageTransferHeartbeatCancelsLostLeaseDuringSlowControlRequest(t *testi
 	require.Zero(t, f.api.mediaPuts.Load())
 }
 
-func TestImageTransferCOSDeadlineUsesCallerBudget(t *testing.T) {
+func TestImageTransferCOSDeadlineBoundsSyncWait(t *testing.T) {
 	_, _, _ = imageTransferFixture(t)
+	orig := cosImageSyncTransferTimeout
+	cosImageSyncTransferTimeout = 25 * time.Second
+	t.Cleanup(func() { cosImageSyncTransferTimeout = orig })
+
+	before := time.Now()
 	ctx, cancel := StableOpenAIImageContext(context.Background())
 	defer cancel()
-	_, bounded := ctx.Deadline()
-	require.False(t, bounded, "CF-to-COS has no artificial 15-second total timeout")
-	parent, parentCancel := context.WithTimeout(context.Background(), time.Hour)
-	defer parentCancel()
-	ctx, cancel = StableOpenAIImageContext(parent)
+	deadline, bounded := ctx.Deadline()
+	require.True(t, bounded, "sync CF-to-COS image transfer must be bounded below edge proxy cutoffs")
+	remaining := time.Until(deadline)
+	require.Greater(t, remaining, 20*time.Second)
+	require.LessOrEqual(t, deadline.Sub(before), 26*time.Second)
+
+	// A shorter parent deadline must be preserved.
+	shortParent, shortCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shortCancel()
+	ctx, cancel = StableOpenAIImageContext(shortParent)
 	defer cancel()
-	want, _ := parent.Deadline()
-	got, _ := ctx.Deadline()
-	require.Equal(t, want, got)
+	wantShort, _ := shortParent.Deadline()
+	gotShort, _ := ctx.Deadline()
+	require.Equal(t, wantShort, gotShort)
+
+	// A longer parent deadline must be capped to the sync transfer budget.
+	longParent, longCancel := context.WithTimeout(context.Background(), time.Hour)
+	defer longCancel()
+	ctx, cancel = StableOpenAIImageContext(longParent)
+	defer cancel()
+	gotLong, _ := ctx.Deadline()
+	require.Less(t, time.Until(gotLong), 26*time.Second)
+
+	// Environment override is respected when positive.
+	t.Setenv("COS_IMAGE_SYNC_TRANSFER_TIMEOUT_SECONDS", "12")
+	ctx, cancel = StableOpenAIImageContext(context.Background())
+	defer cancel()
+	gotEnv, bounded := ctx.Deadline()
+	require.True(t, bounded)
+	require.Greater(t, time.Until(gotEnv), 9*time.Second)
+	require.LessOrEqual(t, time.Until(gotEnv), 13*time.Second)
 }
 
 func TestImageTransferCFReceiptSizeMismatchCannotPublish(t *testing.T) {

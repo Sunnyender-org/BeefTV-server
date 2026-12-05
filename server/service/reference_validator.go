@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -49,7 +50,79 @@ var validatorSourceTransferTransport http.RoundTripper = &http.Transport{
 		Dialer:      &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
 		AllowHostIP: common.IsAllowedGuangzhouInternalCOS,
 	}),
-	TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8,
+	TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8,
+}
+
+var (
+	validatorImageTransferTimeout = 45 * time.Second
+	validatorImageStallTimeout    = 20 * time.Second
+	validatorVideoStallTimeout    = 30 * time.Second
+)
+
+type stallTimeoutReader struct {
+	r        io.Reader
+	timeout  time.Duration
+	mu       sync.Mutex
+	timer    *time.Timer
+	stopped  bool
+	timedOut bool
+}
+
+func newStallTimeoutReader(r io.Reader, timeout time.Duration, cancel context.CancelFunc) *stallTimeoutReader {
+	sr := &stallTimeoutReader{r: r, timeout: timeout}
+	if timeout > 0 && cancel != nil {
+		sr.timer = time.AfterFunc(timeout, func() {
+			sr.mu.Lock()
+			if sr.stopped {
+				sr.mu.Unlock()
+				return
+			}
+			sr.stopped = true
+			sr.timedOut = true
+			sr.mu.Unlock()
+			cancel()
+		})
+	}
+	return sr
+}
+
+func (s *stallTimeoutReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil {
+		s.Stop()
+		return n, err
+	}
+	if n > 0 {
+		s.mu.Lock()
+		if !s.stopped && s.timer != nil {
+			s.timer.Reset(s.timeout)
+		}
+		s.mu.Unlock()
+	}
+	return n, nil
+}
+
+func (s *stallTimeoutReader) Stop() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.stopped {
+		s.stopped = true
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *stallTimeoutReader) TimedOut() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timedOut
 }
 
 // referenceValidatorSourceTransport is explicitly separated from
@@ -724,16 +797,23 @@ func validValidatorMPSStageTransferJob(job validatorCOSTransferJob) (int64, []st
 }
 
 type exactTransferBody struct {
-	r        io.Reader
-	expected int64
-	read     int64
+	r          io.Reader
+	expected   int64
+	read       int64
+	onComplete func()
 }
 
 func (b *exactTransferBody) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
 	b.read += int64(n)
 	if b.read > b.expected {
+		if b.onComplete != nil {
+			b.onComplete()
+		}
 		return n, errors.New("transfer body overflow")
+	}
+	if b.read == b.expected && b.onComplete != nil {
+		b.onComplete()
 	}
 	if err == io.EOF && b.read != b.expected {
 		return n, io.ErrUnexpectedEOF
@@ -822,10 +902,14 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 		return
 	}
 	started := time.Now()
-	transferTimeout := 300 * time.Second
+	transferTimeout := validatorImageTransferTimeout
+	stallTimeout := validatorImageStallTimeout
 	if isVideo {
 		transferTimeout = mediaTransferStreamTimeout
+		stallTimeout = validatorVideoStallTimeout
 	}
+	streamCtx, cancelStream := context.WithCancel(r.Context())
+	defer cancelStream()
 	client := &http.Client{
 		Transport:     referenceValidatorTransport,
 		Timeout:       transferTimeout,
@@ -851,8 +935,11 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 			srcClient = &http.Client{
 				Transport: &http.Transport{
 					Proxy: http.ProxyURL(proxyURL), DisableCompression: true, ForceAttemptHTTP2: true,
-					DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-					TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8,
+					DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+					TLSHandshakeTimeout:   10 * time.Second,
+					ResponseHeaderTimeout: 15 * time.Second,
+					IdleConnTimeout:       60 * time.Second,
+					MaxIdleConns:          8,
 				},
 				Timeout:       transferTimeout,
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -867,12 +954,12 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 			writeValidatorTransferJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "source_redirect_invalid"})
 			return
 		}
-		if !validValidatorTransferSourceDNS(r.Context(), sourceURL) {
+		if !validValidatorTransferSourceDNS(streamCtx, sourceURL) {
 			writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "source_fetch_failed"})
 			return
 		}
 		visited[sourceURL] = true
-		srcReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodGet, sourceURL, nil) // #nosec G704 -- source URL passed HMAC verification, safeImageTransferSource, and public DNS validation above.
+		srcReq, reqErr := http.NewRequestWithContext(streamCtx, http.MethodGet, sourceURL, nil) // #nosec G704 -- source URL passed HMAC verification, safeImageTransferSource, and public DNS validation above.
 		if reqErr != nil {
 			writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "source_fetch_failed"})
 			return
@@ -926,20 +1013,26 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 		mime = "video/mp4"
 	}
 	sourceHeadersMS := time.Since(started).Milliseconds()
+	stallReader := newStallTimeoutReader(srcResp.Body, stallTimeout, cancelStream)
+	defer stallReader.Stop()
 	var bodyReader io.Reader
 	if size > 0 {
-		bodyReader = &exactTransferBody{r: io.LimitReader(srcResp.Body, size+1), expected: size}
+		bodyReader = &exactTransferBody{r: io.LimitReader(stallReader, size+1), expected: size, onComplete: stallReader.Stop}
 	} else {
 		bufLimit := min(maxBytes, MaxGeneratedImageBytes)
-		data, readErr := io.ReadAll(io.LimitReader(srcResp.Body, bufLimit+1))
+		data, readErr := io.ReadAll(io.LimitReader(stallReader, bufLimit+1))
 		if readErr != nil || len(data) == 0 || int64(len(data)) > bufLimit {
-			writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "cos_stream_failed"})
+			errCode := "cos_stream_failed"
+			if stallReader.TimedOut() {
+				errCode = "source_read_timeout"
+			}
+			writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": errCode})
 			return
 		}
 		size = int64(len(data))
 		bodyReader = bytes.NewReader(data)
 	}
-	putReq, err := http.NewRequestWithContext(r.Context(), http.MethodPut, job.TargetURL, bodyReader) // #nosec G704 -- target URL passed exact COS host, path, and AWS4 signature validation above.
+	putReq, err := http.NewRequestWithContext(streamCtx, http.MethodPut, job.TargetURL, bodyReader) // #nosec G704 -- target URL passed exact COS host, path, and AWS4 signature validation above.
 	if err != nil {
 		writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "cos_stream_failed"})
 		return
@@ -950,7 +1043,11 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 	putReq.Header.Set("x-cos-meta-expected-bytes", strconv.FormatInt(size, 10))
 	putResp, err := client.Do(putReq) // #nosec G704 -- redirects and environment proxies are disabled on client.
 	if err != nil {
-		writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "cos_stream_failed"})
+		errCode := "cos_stream_failed"
+		if stallReader.TimedOut() {
+			errCode = "source_read_timeout"
+		}
+		writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": errCode})
 		return
 	}
 	defer putResp.Body.Close()

@@ -220,7 +220,8 @@ func TestApplyVideoDeliveryResponseDirectDelivery(t *testing.T) {
 	require.Equal(t, "video_delivery_failed", out.Error.Code)
 	require.Empty(t, gjson.GetBytes(body, "video_url").String())
 
-	// 4. Anti-spoofing: managed task stays on managed /content even with official TOS URL.
+	// 4. Anti-spoofing: managed task stays on managed /content even with official TOS URL,
+	// withholding URLs while pending and exposing /content once ready.
 	managed := videoDeliveryTestTask(t, directURL)
 	managed.PrivateData.ResultURL = directURL
 	managed.PrivateData.DirectVideoDelivery = false
@@ -230,6 +231,16 @@ func TestApplyVideoDeliveryResponseDirectDelivery(t *testing.T) {
 	out = dto.OpenAIVideo{}
 	require.NoError(t, common.Unmarshal(body, &out))
 	require.Equal(t, dto.VideoStatusInProgress, out.Status)
+	require.Empty(t, out.Metadata["url"])
+	require.False(t, gjson.GetBytes(body, "video_url").Exists())
+	managed.PrivateData.ResultObjectKey = "transient/video/v1/cos/1234567890abcdef1234567890abcdef"
+	managed.PrivateData.VideoDeliveryState = "ready"
+	body, err = ApplyVideoDeliveryResponse(body, managed, "https://beeftv.cn/v1")
+	require.NoError(t, err)
+	require.NotContains(t, string(body), directURL)
+	out = dto.OpenAIVideo{}
+	require.NoError(t, common.Unmarshal(body, &out))
+	require.Equal(t, dto.VideoStatusCompleted, out.Status)
 	require.Equal(t, "https://beeftv.cn/v1/videos/original-paid-task/content", out.Metadata["url"])
 }
 
