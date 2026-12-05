@@ -286,3 +286,69 @@ func TestAlipayVerifyCallbackParams(t *testing.T) {
 	wrongType.Set("sign_type", "RSA")
 	require.Error(t, client.VerifyCallbackParams(wrongType))
 }
+
+func TestAlipayDirectBuildPagePayFormCustomQRMode(t *testing.T) {
+	client, merchantPriv, _ := testAlipayClientAndKeys(t)
+	expires := time.Now().Add(20 * time.Minute)
+
+	form, err := client.BuildPagePayForm(AlipayPagePayRequest{
+		OutTradeNo:  "ALT1234567890ABCDEF",
+		Subject:     "BeefTV 创作额度充值",
+		TotalCents:  100,
+		NotifyURL:   "https://beeftv.cn/api/payments/alipay/notify",
+		ReturnURL:   "https://beeftv.cn/api/payments/alipay/return",
+		TimeExpire:  expires,
+		QRPayMode:   AlipayQRPayModeCustom,
+		QRCodeWidth: 184,
+	})
+	require.NoError(t, err)
+	require.Contains(t, form.Fields["biz_content"], `"qr_pay_mode":"4"`)
+	require.Contains(t, form.Fields["biz_content"], `"qrcode_width":"184"`)
+
+	// Verify RSA2 signature covers biz_content including qr_pay_mode & qrcode_width
+	verifyParams := make(map[string]string, len(form.Fields)+1)
+	for k, v := range form.Fields {
+		verifyParams[k] = v
+	}
+	verifyParams["charset"] = "utf-8"
+	keys := make([]string, 0, len(verifyParams))
+	for k, v := range verifyParams {
+		if k == "sign" || v == "" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(verifyParams[k])
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(form.Fields["sign"])
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte(b.String()))
+	require.NoError(t, rsa.VerifyPKCS1v15(&merchantPriv.PublicKey, crypto.SHA256, digest[:], sigBytes))
+
+	// Unsupported qr_pay_mode and out-of-range qrcode_width must fail closed
+	_, err = client.BuildPagePayForm(AlipayPagePayRequest{
+		OutTradeNo:  "ALT1234567890ABCDEF",
+		TotalCents:  100,
+		TimeExpire:  expires,
+		QRPayMode:   "9",
+		QRCodeWidth: 184,
+	})
+	require.Error(t, err)
+
+	_, err = client.BuildPagePayForm(AlipayPagePayRequest{
+		OutTradeNo:  "ALT1234567890ABCDEF",
+		TotalCents:  100,
+		TimeExpire:  expires,
+		QRPayMode:   AlipayQRPayModeCustom,
+		QRCodeWidth: 80,
+	})
+	require.Error(t, err)
+}

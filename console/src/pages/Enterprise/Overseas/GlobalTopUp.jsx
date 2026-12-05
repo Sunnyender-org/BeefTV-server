@@ -41,9 +41,130 @@ import {
 import './enterprise-wallet.css';
 import { useTranslation } from 'react-i18next';
 
-const WECHAT_NATIVE_RECONCILE_INITIAL_DELAY_MS = 20000;
-const WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC = 20;
-const WECHAT_NATIVE_MAX_POLL_MS = 30 * 60 * 1000;
+const INLINE_QR_RECONCILE_INITIAL_DELAY_MS = 20000;
+const INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC = 20;
+const INLINE_QR_MAX_POLL_MS = 30 * 60 * 1000;
+const ALIPAY_ALLOWED_HOSTS = new Set([
+  'openapi.alipay.com',
+  'openapi.alipaydev.com',
+  'openapi-sandbox.dl.alipaydev.com',
+]);
+
+function isMobileWalletViewport() {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+    return true;
+  }
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 767;
+}
+
+function resolveAllowedAlipayGatewayURL(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let target;
+  try {
+    target = new URL(rawUrl, location.origin);
+  } catch {
+    return null;
+  }
+  if (target.username || target.password) return null;
+  const localPreview =
+    import.meta.env.DEV &&
+    ['127.0.0.1', 'localhost'].includes(location.hostname) &&
+    target.origin === location.origin &&
+    target.pathname === '/api/preview/checkout';
+  if (
+    !localPreview &&
+    (target.protocol !== 'https:' ||
+      target.port !== '' ||
+      !ALIPAY_ALLOWED_HOSTS.has(target.hostname))
+  ) {
+    return null;
+  }
+  return target.href;
+}
+
+function validateAlipayEmbedForm(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const actionUrl = resolveAllowedAlipayGatewayURL(raw.action_url);
+  if (!actionUrl) return null;
+  if (!raw.fields || typeof raw.fields !== 'object' || Array.isArray(raw.fields)) {
+    return null;
+  }
+  const entries = Object.entries(raw.fields);
+  if (entries.length === 0 || entries.length > 32) return null;
+  const fields = {};
+  for (const [k, v] of entries) {
+    if (typeof k !== 'string' || !k || typeof v !== 'string') return null;
+    fields[k] = v;
+  }
+  if (!fields.sign || !fields.biz_content || fields.method !== 'alipay.trade.page.pay') {
+    return null;
+  }
+  return { actionUrl, fields };
+}
+
+function AlipayEmbedQRCode({ embed, tradeNo, loadingLabel, title }) {
+  const formRef = useRef(null);
+  const submittedRef = useRef(false);
+  const [loaded, setLoaded] = useState(false);
+  const frameName = `beeftv-alipay-qr-${String(tradeNo || 'order').replace(/[^A-Za-z0-9_-]/g, '')}`;
+
+  useEffect(() => {
+    submittedRef.current = true;
+    setLoaded(false);
+    if (formRef.current) {
+      const nativeSubmit = window.HTMLFormElement?.prototype?.submit;
+      if (typeof nativeSubmit === 'function') {
+        nativeSubmit.call(formRef.current);
+      } else {
+        formRef.current.submit();
+      }
+    }
+  }, [embed, tradeNo]);
+
+  function handleFrameLoad(event) {
+    if (!submittedRef.current) return;
+    try {
+      if (event.currentTarget.contentWindow?.location?.href === 'about:blank') {
+        return;
+      }
+    } catch {
+      // Cross-origin Alipay document throws SecurityError on location access, confirming load.
+    }
+    setLoaded(true);
+  }
+
+  return (
+    <div className='enterprise-alipay-qr-frame-wrap'>
+      {!loaded && (
+        <span className='enterprise-alipay-qr-loading' aria-live='polite'>
+          {loadingLabel}
+        </span>
+      )}
+      <iframe
+        name={frameName}
+        title={title}
+        className='enterprise-alipay-qr-iframe'
+        sandbox='allow-scripts allow-forms allow-same-origin'
+        referrerPolicy='no-referrer'
+        scrolling='no'
+        onLoad={handleFrameLoad}
+      />
+      <form
+        ref={formRef}
+        method='POST'
+        action={embed.actionUrl}
+        target={frameName}
+        acceptCharset='utf-8'
+        className='enterprise-alipay-qr-form'
+      >
+        {Object.entries(embed.fields).map(([key, value]) => (
+          <input key={key} type='hidden' name={key} value={value} />
+        ))}
+      </form>
+    </div>
+  );
+}
 
 // The gateway's domestic Epay API returns its legacy signed form envelope.
 async function epay(path, body) {
@@ -91,9 +212,9 @@ export default function EnterpriseWallet() {
   const [cardRetry, setCardRetry] = useState(null);
   const [checkoutAttempt, setCheckoutAttempt] = useState(0);
   const [activeOrder, setActiveOrder] = useState('');
-  const [wechatQr, setWechatQr] = useState(null);
-  const [wechatReconciling, setWechatReconciling] = useState(false);
-  const wechatQrExpiryRef = useRef(0);
+  const [inlineQr, setInlineQr] = useState(null);
+  const [qrReconciling, setQrReconciling] = useState(false);
+  const inlineQrExpiryRef = useRef(0);
   const returnOrder = useRef(new URLSearchParams(location.search).get('order_id') || '');
   async function loadInfo({ forceRefresh = false } = {}) {
     const seq = ++infoLoadSeq.current;
@@ -190,42 +311,46 @@ export default function EnterpriseWallet() {
     wechatNative || alipayDirect ? Number(selectedMethodInfo?.min_topup) : NaN;
   const hasPending = orders.some((o) => o.status === 'pending');
 
-  function applyWeChatOrderTerminalState(tradeNo, status) {
+  function applyInlineQrOrderTerminalState(tradeNo, status, qrMethod) {
     if (!tradeNo) return false;
     if (status === 'success') {
-      setWechatQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      setInlineQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
       setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
-      wechatQrExpiryRef.current = 0;
+      inlineQrExpiryRef.current = 0;
       setError('');
       setNotice('充值已到账');
       return true;
     }
     if (status === 'expired' || status === 'failed') {
-      setWechatQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      setInlineQr((prev) => (prev?.tradeNo === tradeNo ? null : prev));
       setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
-      wechatQrExpiryRef.current = 0;
+      inlineQrExpiryRef.current = 0;
       setNotice('');
-      setError('微信支付订单已过期或已关闭，请重新发起充值。');
+      setError(
+        qrMethod === 'alipay_direct'
+          ? '支付宝订单已过期或已关闭，请重新发起充值。'
+          : '微信支付订单已过期或已关闭，请重新发起充值。',
+      );
       return true;
     }
     return false;
   }
 
-  function closeWeChatQr() {
-    const closedTradeNo = wechatQr?.tradeNo;
-    setWechatQr(null);
-    wechatQrExpiryRef.current = 0;
+  function closeInlineQr() {
+    const closedTradeNo = inlineQr?.tradeNo;
+    setInlineQr(null);
+    inlineQrExpiryRef.current = 0;
     if (closedTradeNo) {
       setActiveOrder((prev) => (prev === closedTradeNo ? '' : prev));
     }
   }
 
   useEffect(() => {
-    if (!wechatQr?.tradeNo) return;
-    const matched = orders.find((o) => o.trade_no === wechatQr.tradeNo);
+    if (!inlineQr?.tradeNo) return;
+    const matched = orders.find((o) => o.trade_no === inlineQr.tradeNo);
     if (!matched) return;
-    applyWeChatOrderTerminalState(wechatQr.tradeNo, matched.status);
-  }, [orders, wechatQr]);
+    applyInlineQrOrderTerminalState(inlineQr.tradeNo, matched.status, inlineQr.method);
+  }, [orders, inlineQr]);
   useEffect(() => {
     let attempts = 0;
     const check = () => {
@@ -256,50 +381,57 @@ export default function EnterpriseWallet() {
     let cancelled = false,
       timer,
       attempts = 0;
-    if (activeMethod === 'wechat_native') {
+    if (
+      activeMethod === 'wechat_native' ||
+      (activeMethod === 'alipay_direct' && inlineQr?.tradeNo === activeOrder)
+    ) {
+      const reconcilePath =
+        activeMethod === 'alipay_direct'
+          ? '/api/payments/enterprise/alipay/reconcile'
+          : '/api/payments/enterprise/wechat/reconcile';
       const deadlineMs =
-        wechatQrExpiryRef.current > Date.now()
-          ? wechatQrExpiryRef.current
-          : Date.now() + WECHAT_NATIVE_MAX_POLL_MS;
-      const reconcileWeChat = async () => {
+        inlineQrExpiryRef.current > Date.now()
+          ? inlineQrExpiryRef.current
+          : Date.now() + INLINE_QR_MAX_POLL_MS;
+      const reconcileInlineQr = async () => {
         if (document.visibilityState === 'hidden') {
           if (Date.now() < deadlineMs) {
-            timer = setTimeout(reconcileWeChat, 5000);
+            timer = setTimeout(reconcileInlineQr, 5000);
           }
           return;
         }
         const expiredBeforeCall = Date.now() >= deadlineMs;
-        let retrySec = WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC;
+        let retrySec = INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC;
         try {
-          const data = await enterpriseRequest('/api/payments/enterprise/wechat/reconcile', {
+          const data = await enterpriseRequest(reconcilePath, {
             method: 'POST',
             body: JSON.stringify({ trade_no: activeOrder }),
           });
           if (cancelled) return;
-          if (applyWeChatOrderTerminalState(activeOrder, data?.status)) {
+          if (applyInlineQrOrderTerminalState(activeOrder, data?.status, activeMethod)) {
             refresh().catch(() => {});
             return;
           }
           retrySec = Math.max(
-            WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
-            Number(data?.retry_after) || WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+            INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC,
+            Number(data?.retry_after) || INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC,
           );
           refresh().catch(() => {});
         } catch (err) {
           if (cancelled) return;
           const headerRetry = Number.parseInt(err?.retryAfter, 10);
           retrySec = Math.max(
-            WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
-            Number.isFinite(headerRetry) ? headerRetry : WECHAT_NATIVE_RECONCILE_DEFAULT_RETRY_SEC,
+            INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC,
+            Number.isFinite(headerRetry) ? headerRetry : INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC,
           );
         }
         if (cancelled || expiredBeforeCall) return;
-        timer = setTimeout(reconcileWeChat, (retrySec + 1) * 1000);
+        timer = setTimeout(reconcileInlineQr, (retrySec + 1) * 1000);
       };
       // Leave the initial 20s EpayReconcileRateLimit window free for manual
       // "我已付款，立即查单" clicks; normal webhook settlement is already caught
       // every 5s by the hasPending refresh loop.
-      timer = setTimeout(reconcileWeChat, WECHAT_NATIVE_RECONCILE_INITIAL_DELAY_MS);
+      timer = setTimeout(reconcileInlineQr, INLINE_QR_RECONCILE_INITIAL_DELAY_MS);
       return () => {
         cancelled = true;
         clearTimeout(timer);
@@ -337,7 +469,7 @@ export default function EnterpriseWallet() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeOrder, activeMethod, checkoutAttempt]);
+  }, [activeOrder, activeMethod, checkoutAttempt, inlineQr?.tradeNo]);
   const min = card
       ? Number(info?.anyway_card?.min_amount || 5)
       : (wechatNative || alipayDirect) &&
@@ -397,18 +529,23 @@ export default function EnterpriseWallet() {
       clearTimeout(timer);
     };
   }, [amount, info, valid, card, method]);
-  async function checkWeChatPaymentNow() {
-    if (!wechatQr?.tradeNo || wechatReconciling) return;
-    const targetTradeNo = wechatQr.tradeNo;
-    setWechatReconciling(true);
+  async function checkInlineQrPaymentNow() {
+    if (!inlineQr?.tradeNo || qrReconciling) return;
+    const targetTradeNo = inlineQr.tradeNo;
+    const targetMethod = inlineQr.method;
+    const reconcilePath =
+      targetMethod === 'alipay_direct'
+        ? '/api/payments/enterprise/alipay/reconcile'
+        : '/api/payments/enterprise/wechat/reconcile';
+    setQrReconciling(true);
     setError('');
     try {
-      const data = await enterpriseRequest('/api/payments/enterprise/wechat/reconcile', {
+      const data = await enterpriseRequest(reconcilePath, {
         method: 'POST',
         body: JSON.stringify({ trade_no: targetTradeNo }),
       });
       if (!mounted.current) return;
-      if (applyWeChatOrderTerminalState(targetTradeNo, data?.status)) {
+      if (applyInlineQrOrderTerminalState(targetTradeNo, data?.status, targetMethod)) {
         refresh().catch(() => {});
         return;
       }
@@ -421,13 +558,25 @@ export default function EnterpriseWallet() {
     } catch (e) {
       if (mounted.current) setError(e?.message || '查询支付状态失败，请稍后重试。');
     } finally {
-      if (mounted.current) setWechatReconciling(false);
+      if (mounted.current) setQrReconciling(false);
+    }
+  }
+  function openAlipayFallbackWindow() {
+    if (!inlineQr?.fallbackForm) return;
+    setError('');
+    let fallbackPopup;
+    try {
+      fallbackPopup = openPaymentWindow();
+      submitPaymentWindow(fallbackPopup, inlineQr.fallbackForm);
+    } catch (e) {
+      fallbackPopup?.close();
+      setError(e?.message || '无法打开支付窗口，请检查浏览器拦截设置。');
     }
   }
   async function pay() {
     if (paying.current) return;
     paying.current = true;
-    closeWeChatQr();
+    closeInlineQr();
     setBusy(true);
     setError('');
     setNotice('');
@@ -451,10 +600,11 @@ export default function EnterpriseWallet() {
           throw new Error('微信支付二维码获取失败，请稍后重试');
         }
         const parsedExpiry = res.expires_at ? Date.parse(res.expires_at) : NaN;
-        wechatQrExpiryRef.current = Number.isFinite(parsedExpiry)
+        inlineQrExpiryRef.current = Number.isFinite(parsedExpiry)
           ? parsedExpiry
-          : Date.now() + WECHAT_NATIVE_MAX_POLL_MS;
-        setWechatQr({
+          : Date.now() + INLINE_QR_MAX_POLL_MS;
+        setInlineQr({
+          method: 'wechat_native',
           tradeNo: res.trade_no,
           codeUrl: res.code_url,
           amountCny: serverAmountCny,
@@ -463,6 +613,72 @@ export default function EnterpriseWallet() {
         setActiveMethod('wechat_native');
         setActiveOrder(res.trade_no);
         setCheckoutAttempt((value) => value + 1);
+        return;
+      }
+      if (alipayDirect) {
+        const preferInlineAlipayQR =
+          selectedMethodInfo?.inline_qr === 'true' && !isMobileWalletViewport();
+        if (!preferInlineAlipayQR) {
+          // Reserve the tab synchronously during the click when using redirect/popup
+          // checkout (older server without inline_qr capability or mobile browsers).
+          popup = openPaymentWindow();
+        }
+        const res = await enterpriseRequest('/api/payments/enterprise/alipay/checkout', {
+          method: 'POST',
+          body: JSON.stringify({ amount: Number(amount) }),
+        });
+        if (!mounted.current) {
+          popup?.close();
+          return;
+        }
+        const serverAmountCny =
+          typeof res?.amount_cny === 'string' ? res.amount_cny.trim() : '';
+        if (
+          typeof res?.trade_no !== 'string' ||
+          !res.trade_no ||
+          typeof res?.url !== 'string' ||
+          !res.url ||
+          !res?.data ||
+          typeof res.data !== 'object' ||
+          Array.isArray(res.data) ||
+          !/^\d+\.\d{2}$/.test(serverAmountCny)
+        ) {
+          throw new Error('支付宝付款信息不完整，请稍后重试');
+        }
+        const targetHref = resolveAllowedAlipayGatewayURL(res.url);
+        if (!targetHref) {
+          throw new Error('支付宝付款地址无效');
+        }
+        if (preferInlineAlipayQR && res.qr_embed !== undefined && res.qr_embed !== null) {
+          const qrEmbed = validateAlipayEmbedForm(res.qr_embed);
+          if (!qrEmbed) {
+            throw new Error('支付宝付款地址无效');
+          }
+          const parsedExpiry = res.expires_at ? Date.parse(res.expires_at) : NaN;
+          inlineQrExpiryRef.current = Number.isFinite(parsedExpiry)
+            ? parsedExpiry
+            : Date.now() + INLINE_QR_MAX_POLL_MS;
+          setInlineQr({
+            method: 'alipay_direct',
+            tradeNo: res.trade_no,
+            amountCny: serverAmountCny,
+            expiresAt: typeof res.expires_at === 'string' ? res.expires_at : '',
+            qrEmbed,
+            fallbackForm: { url: targetHref, data: res.data },
+          });
+          setActiveMethod('alipay_direct');
+          setActiveOrder(res.trade_no);
+          setCheckoutAttempt((value) => value + 1);
+          return;
+        }
+        if (!popup) {
+          popup = openPaymentWindow();
+        }
+        submitPaymentWindow(popup, { url: targetHref, data: res.data });
+        setActiveMethod('alipay_direct');
+        setActiveOrder(res.trade_no);
+        setCheckoutAttempt((value) => value + 1);
+        setNotice(`本次付款 ¥${serverAmountCny}，请在新打开的支付宝页面完成付款，完成后余额将自动到账。`);
         return;
       }
       // Reserve the tab during the click, before awaiting the signed checkout.
@@ -486,49 +702,6 @@ export default function EnterpriseWallet() {
         setActiveOrder(checkout.trade_no);
         setCheckoutAttempt(value => value + 1);
         setNotice(`本次付款 $${Number(checkout.amount.value).toFixed(2)} USD，到账 ¥${Number(checkout.credit.value).toFixed(2)}。请在新窗口完成付款，然后返回本页查看到账。`);
-        return;
-      }
-      if (alipayDirect) {
-        const res = await enterpriseRequest('/api/payments/enterprise/alipay/checkout', {
-          method: 'POST',
-          body: JSON.stringify({ amount: Number(amount) }),
-        });
-        const serverAmountCny =
-          typeof res?.amount_cny === 'string' ? res.amount_cny.trim() : '';
-        if (
-          typeof res?.trade_no !== 'string' ||
-          !res.trade_no ||
-          typeof res?.url !== 'string' ||
-          !res.url ||
-          !res?.data ||
-          typeof res.data !== 'object' ||
-          Array.isArray(res.data) ||
-          !/^\d+\.\d{2}$/.test(serverAmountCny)
-        ) {
-          throw new Error('支付宝付款信息不完整，请稍后重试');
-        }
-        const target = new URL(res.url, location.origin);
-        const localPreview =
-          import.meta.env.DEV &&
-          ['127.0.0.1', 'localhost'].includes(location.hostname) &&
-          target.origin === location.origin &&
-          target.pathname === '/api/preview/checkout';
-        if (
-          !localPreview &&
-          (target.protocol !== 'https:' ||
-            ![
-              'openapi.alipay.com',
-              'openapi.alipaydev.com',
-              'openapi-sandbox.dl.alipaydev.com',
-            ].includes(target.hostname))
-        ) {
-          throw new Error('支付宝付款地址无效');
-        }
-        submitPaymentWindow(popup, { url: target.href, data: res.data });
-        setActiveMethod('alipay_direct');
-        setActiveOrder(res.trade_no);
-        setCheckoutAttempt((value) => value + 1);
-        setNotice(`本次付款 ¥${serverAmountCny}，请在新打开的支付宝页面完成付款，完成后余额将自动到账。`);
         return;
       }
       const r = await epay('/api/user/pay', {
@@ -607,7 +780,7 @@ export default function EnterpriseWallet() {
                           }
                           onClick={() => {
                             if (m.type !== method) {
-                              closeWeChatQr();
+                              closeInlineQr();
                             }
                             setMethod(m.type);
                           }}
@@ -720,7 +893,7 @@ export default function EnterpriseWallet() {
                       onClick={() => pay()}
                     >
                       {busy
-                        ? wechatNative
+                        ? wechatNative || alipayDirect
                           ? '正在生成二维码…'
                           : '正在打开…'
                         : card && cardRetry?.amount === cardAmount
@@ -745,45 +918,68 @@ export default function EnterpriseWallet() {
                 title='充值暂未开放，请联系客户支持。'
               />
             )}
-            {wechatQr && (() => {
-              const expiryDate = wechatQr.expiresAt ? new Date(wechatQr.expiresAt) : null;
+            {inlineQr && (() => {
+              const isAlipayQr = inlineQr.method === 'alipay_direct';
+              const expiryDate = inlineQr.expiresAt ? new Date(inlineQr.expiresAt) : null;
               const expiryValid =
                 expiryDate instanceof Date && !Number.isNaN(expiryDate.getTime());
               return (
               <section
                 className='enterprise-wechat-qr'
-                aria-label={t('微信扫码支付')}
+                aria-label={t(isAlipayQr ? '支付宝扫码支付' : '微信扫码支付')}
               >
                 <div className='enterprise-wechat-qr-inner'>
                   <div className='enterprise-wechat-qr-code'>
-                    <QRCodeSVG
-                      value={wechatQr.codeUrl}
-                      size={192}
-                      bgColor='#ffffff'
-                      fgColor='#111111'
-                      level='M'
-                    />
+                    {isAlipayQr && inlineQr.qrEmbed ? (
+                      <AlipayEmbedQRCode
+                        key={inlineQr.tradeNo}
+                        embed={inlineQr.qrEmbed}
+                        tradeNo={inlineQr.tradeNo}
+                        loadingLabel={t('正在加载二维码…')}
+                        title={t('支付宝支付二维码')}
+                      />
+                    ) : (
+                      <QRCodeSVG
+                        value={inlineQr.codeUrl}
+                        size={192}
+                        bgColor='#ffffff'
+                        fgColor='#111111'
+                        level='M'
+                      />
+                    )}
                   </div>
                   <div className='enterprise-wechat-qr-body'>
                     <div className='enterprise-wechat-qr-head'>
-                      <RiWechatPayFill
-                        className='workspace-payment-icon workspace-payment-icon--wechat'
-                        aria-hidden='true'
-                        focusable='false'
-                      />
-                      <h2>{t('微信扫码支付')}</h2>
+                      {isAlipayQr ? (
+                        <RiAlipayFill
+                          className='workspace-payment-icon workspace-payment-icon--alipay'
+                          aria-hidden='true'
+                          focusable='false'
+                        />
+                      ) : (
+                        <RiWechatPayFill
+                          className='workspace-payment-icon workspace-payment-icon--wechat'
+                          aria-hidden='true'
+                          focusable='false'
+                        />
+                      )}
+                      <h2>{t(isAlipayQr ? '支付宝扫码支付' : '微信扫码支付')}</h2>
                     </div>
                     <p className='enterprise-wechat-qr-amount'>
-                      ¥{wechatQr.amountCny}
+                      ¥{inlineQr.amountCny}
                     </p>
                     <p className='enterprise-wechat-qr-guide'>
-                      {t('请使用微信扫一扫完成付款，付款成功后余额将自动到账。')}
+                      {t(
+                        isAlipayQr
+                          ? '请使用支付宝扫一扫完成付款，付款成功后余额将自动到账。'
+                          : '请使用微信扫一扫完成付款，付款成功后余额将自动到账。',
+                      )}
                     </p>
                     <dl className='enterprise-wechat-qr-meta'>
                       <div>
                         <dt>{t('订单号')}</dt>
                         <dd className='enterprise-wechat-qr-trade-no'>
-                          {wechatQr.tradeNo}
+                          {inlineQr.tradeNo}
                         </dd>
                       </div>
                       {expiryValid && (
@@ -805,18 +1001,27 @@ export default function EnterpriseWallet() {
                       <button
                         type='button'
                         className='global-button enterprise-wechat-qr-check'
-                        disabled={wechatReconciling}
-                        onClick={() => checkWeChatPaymentNow()}
+                        disabled={qrReconciling}
+                        onClick={() => checkInlineQrPaymentNow()}
                       >
-                        {wechatReconciling ? t('正在查单…') : t('我已付款，立即查单')}
+                        {qrReconciling ? t('正在查单…') : t('我已付款，立即查单')}
                       </button>
                       <button
                         type='button'
                         className='enterprise-wechat-qr-close'
-                        onClick={() => closeWeChatQr()}
+                        onClick={() => closeInlineQr()}
                       >
                         {t('关闭二维码')}
                       </button>
+                      {isAlipayQr && inlineQr.fallbackForm && (
+                        <button
+                          type='button'
+                          className='enterprise-wechat-qr-close'
+                          onClick={() => openAlipayFallbackWindow()}
+                        >
+                          {t('新窗口打开收银台')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -860,7 +1065,7 @@ export default function EnterpriseWallet() {
                             {order.status === 'pending' && order.payment_method === 'anyway' && <button
                               type='button' className='workspace-order-resume' disabled={busy}
                               onClick={() => {
-                                closeWeChatQr();
+                                closeInlineQr();
                                 setMethod('card');
                                 setCardAmount(String(order.money));
                                 setCardRetry({ tradeNo: order.trade_no, amount: String(order.money) });

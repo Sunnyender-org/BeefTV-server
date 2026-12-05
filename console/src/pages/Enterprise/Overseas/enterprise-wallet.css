@@ -347,6 +347,38 @@
 .enterprise-wechat-qr-code svg {
   display: block;
 }
+.enterprise-alipay-qr-frame-wrap {
+  position: relative;
+  width: 192px;
+  height: 192px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.enterprise-alipay-qr-iframe {
+  width: 192px;
+  height: 192px;
+  border: 0;
+  display: block;
+  overflow: hidden;
+  background: #ffffff;
+}
+.enterprise-alipay-qr-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  color: #4b5563;
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+}
+.enterprise-alipay-qr-form {
+  display: none;
+}
 .enterprise-wechat-qr-body {
   grid-column: 3;
   min-width: 0;

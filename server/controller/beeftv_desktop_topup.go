@@ -203,6 +203,7 @@ func desktopAvailableCNYPayMethods(c *gin.Context, userID int) []map[string]stri
 			"type":      "alipay",
 			"color":     "rgba(var(--semi-blue-5), 1)",
 			"min_topup": strconv.Itoa(operation_setting.GetAlipayDirectMinTopUp()),
+			"inline_qr": "true",
 		}, false)
 	}
 	return filtered
@@ -412,7 +413,7 @@ func resumeBeefTVWeChatNativeCheckout(c *gin.Context, origin string, existing *m
 
 func createBeefTVAlipayDirectCheckout(c *gin.Context, userID int, origin string, req beefTVTopUpCheckoutRequest) {
 	site := middleware.GetSiteContext(c)
-	created, errStatus, errMsg := createAlipayDirectOrder(site, userID, req.Amount)
+	created, errStatus, errMsg := createAlipayDirectOrder(site, userID, req.Amount, alipayDesktopInlineQRWidth)
 	if errStatus != 0 {
 		c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
 		return
@@ -423,13 +424,21 @@ func createBeefTVAlipayDirectCheckout(c *gin.Context, userID int, origin string,
 		return
 	}
 	quota := decimal.NewFromInt(created.TopUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
-	common.ApiSuccess(c, gin.H{
+	resp := gin.H{
 		"checkout_url":   launchURL,
 		"trade_no":       created.TopUp.TradeNo,
 		"payment_method": "alipay",
+		"qr_expires_at":  created.Form.ExpiresAt.In(enterpriseWeChatLaunchBeijingZone).Format(time.RFC3339),
 		"amount":         gin.H{"currency": "CNY", "value": created.AmountCNY},
 		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(created.TopUp.Amount).StringFixed(2), "quota": quota},
-	})
+	}
+	if created.QRForm != nil {
+		resp["qr_embed"] = gin.H{
+			"action_url": created.QRForm.ActionURL,
+			"fields":     created.QRForm.Fields,
+		}
+	}
+	common.ApiSuccess(c, resp)
 }
 
 func resumeBeefTVAlipayDirectCheckout(c *gin.Context, origin string, existing *model.TopUp) {
@@ -451,14 +460,31 @@ func resumeBeefTVAlipayDirectCheckout(c *gin.Context, origin string, existing *m
 		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "支付链接已过期，请重新发起充值"})
 		return
 	}
+	orderSite := service.SiteContextForTopUp(existing)
+	brand := orderSite.Brand
+	if brand == "" {
+		brand = middleware.GetSiteContext(c).Brand
+	}
+	qrForm, qrErr := buildAlipayDirectQREmbedForm(cfg, brand, existing, expiresAt, alipayDesktopInlineQRWidth)
+	if qrErr != nil {
+		log.Printf("beeftv alipay resume 构建内嵌二维码失败: trade_no=%s err=%v", existing.TradeNo, qrErr)
+	}
 	quota := decimal.NewFromInt(existing.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
-	common.ApiSuccess(c, gin.H{
+	resp := gin.H{
 		"checkout_url":   launchURL,
 		"trade_no":       existing.TradeNo,
 		"payment_method": "alipay",
+		"qr_expires_at":  expiresAt.In(enterpriseWeChatLaunchBeijingZone).Format(time.RFC3339),
 		"amount":         gin.H{"currency": "CNY", "value": fmt.Sprintf("%.2f", existing.Money)},
 		"credit":         gin.H{"currency": "CNY", "value": decimal.NewFromInt(existing.Amount).StringFixed(2), "quota": quota},
-	})
+	}
+	if qrForm != nil {
+		resp["qr_embed"] = gin.H{
+			"action_url": qrForm.ActionURL,
+			"fields":     qrForm.Fields,
+		}
+	}
+	common.ApiSuccess(c, resp)
 }
 
 func createBeefTVEpayCheckout(c *gin.Context, userID int, method string, req beefTVTopUpCheckoutRequest) {

@@ -179,6 +179,7 @@ func GetTopUpInfo(c *gin.Context) {
 				"type":      PaymentMethodAlipayDirect,
 				"color":     "rgba(var(--semi-blue-5), 1)",
 				"min_topup": strconv.Itoa(operation_setting.GetAlipayDirectMinTopUp()),
+				"inline_qr": "true",
 			}, false)
 			data["enable_online_topup"] = true
 		}

@@ -35,7 +35,69 @@ const (
 	alipayDirectTradeNoMaxLength       = 32
 	alipayDirectReconcileRetryAfterSec = 20
 	enterpriseAlipayLaunchDomain       = "beeftv-enterprise-alipay-launch-v1"
+	alipayWebInlineQRWidth             = 192
+	alipayDesktopInlineQRWidth         = 184
 )
+
+const alipayIframeReturnSuccessHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>付款成功</title>
+<style>
+html,body{margin:0;height:100%;background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;box-sizing:border-box;text-align:center}
+.check{width:40px;height:40px;border-radius:999px;background:#e8f7ef;color:#07a85a;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;line-height:1}
+strong{font-size:15px;font-weight:600}
+p{margin:0;font-size:12px;line-height:1.45;color:#4b5563}
+</style>
+</head>
+<body>
+<main>
+<div class="check" aria-hidden="true">&#10003;</div>
+<strong>付款成功</strong>
+<p>余额正在自动同步</p>
+</main>
+</body>
+</html>`
+
+const alipayIframeReturnUpdatedHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>订单状态已更新</title>
+<style>
+html,body{margin:0;height:100%;background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;box-sizing:border-box;text-align:center}
+strong{font-size:15px;font-weight:600}
+p{margin:0;font-size:12px;line-height:1.45;color:#4b5563}
+</style>
+</head>
+<body>
+<main>
+<strong>订单状态已更新</strong>
+<p>请返回账户中心查看最新状态</p>
+</main>
+</body>
+</html>`
+
+func appendAlipayReturnEmbedMarker(rawReturnURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawReturnURL))
+	if err != nil {
+		return "", err
+	}
+	trimmedPath := strings.TrimRight(u.Path, "/")
+	if !strings.HasSuffix(trimmedPath, "/embed") {
+		u.Path = trimmedPath + "/embed"
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
 
 var newAlipayDirectClient = service.NewAlipayDirectClient
 
@@ -49,7 +111,39 @@ func alipayDirectOrderSubject(brand string) string {
 type alipayDirectCreatedOrder struct {
 	TopUp     *model.TopUp
 	Form      *service.AlipayPagePayForm
+	QRForm    *service.AlipayPagePayForm
 	AmountCNY string
+}
+
+func buildAlipayDirectQREmbedForm(cfg operation_setting.AlipayDirectConfig, brand string, order *model.TopUp, expiresAt time.Time, qrWidth int) (*service.AlipayPagePayForm, error) {
+	if order == nil {
+		return nil, errors.New("missing alipay order")
+	}
+	totalCents, err := wechatOrderMoneyToCents(order.Money)
+	if err != nil || totalCents <= 0 {
+		return nil, errors.New("invalid alipay order amount")
+	}
+	baseReturnURL, err := cfg.ResolveReturnURL(service.GetCallbackAddress())
+	if err != nil {
+		return nil, err
+	}
+	embedReturnURL, err := appendAlipayReturnEmbedMarker(baseReturnURL)
+	if err != nil {
+		return nil, err
+	}
+	client, err := newAlipayDirectClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return client.BuildPagePayForm(service.AlipayPagePayRequest{
+		OutTradeNo:  order.TradeNo,
+		Subject:     alipayDirectOrderSubject(brand),
+		TotalCents:  totalCents,
+		ReturnURL:   embedReturnURL,
+		TimeExpire:  expiresAt,
+		QRPayMode:   service.AlipayQRPayModeCustom,
+		QRCodeWidth: qrWidth,
+	})
 }
 
 func newAlipayDirectTradeNo() (string, error) {
@@ -135,9 +229,10 @@ func buildEnterpriseAlipayLaunchURL(origin string, order *model.TopUp, now int64
 }
 
 // createAlipayDirectOrder validates eligibility and amount, signs an Alipay PC
-// web checkout form (alipay.trade.page.pay), and persists a pending enterprise
-// credit TopUp order. Shared by web and desktop checkout handlers.
-func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64) (*alipayDirectCreatedOrder, int, string) {
+// web checkout form (alipay.trade.page.pay) and its embedded QR variant
+// (qr_pay_mode="4"), and persists a pending enterprise credit TopUp order.
+// Shared by web and desktop checkout handlers.
+func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64, qrWidth int) (*alipayDirectCreatedOrder, int, string) {
 	cfg := operation_setting.GetAlipayDirectConfig()
 	if !cfg.Configured() {
 		return nil, http.StatusServiceUnavailable, "支付宝支付暂不可用，请稍后重试"
@@ -205,6 +300,28 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64)
 		log.Printf("alipay direct 签名下单表单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
 		return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
 	}
+	var qrForm *service.AlipayPagePayForm
+	if qrWidth > 0 {
+		embedReturnURL, embedErr := appendAlipayReturnEmbedMarker(returnURL)
+		if embedErr != nil {
+			log.Printf("alipay direct 构建内嵌返回地址失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, embedErr)
+			return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
+		}
+		qrForm, err = client.BuildPagePayForm(service.AlipayPagePayRequest{
+			OutTradeNo:  tradeNo,
+			Subject:     alipayDirectOrderSubject(site.Brand),
+			TotalCents:  totalCents,
+			NotifyURL:   notifyURL,
+			ReturnURL:   embedReturnURL,
+			TimeExpire:  expiresAt,
+			QRPayMode:   service.AlipayQRPayModeCustom,
+			QRCodeWidth: qrWidth,
+		})
+		if err != nil {
+			log.Printf("alipay direct 签名内嵌二维码表单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
+			return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
+		}
+	}
 
 	topUp := &model.TopUp{
 		UserId:               userID,
@@ -226,6 +343,7 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64)
 	return &alipayDirectCreatedOrder{
 		TopUp:     topUp,
 		Form:      form,
+		QRForm:    qrForm,
 		AmountCNY: amountCNY,
 	}, 0, ""
 }
@@ -258,20 +376,27 @@ func CreateEnterpriseAlipayDirectTopUp(c *gin.Context) {
 		return
 	}
 
-	created, errStatus, errMsg := createAlipayDirectOrder(site, userID, req.Amount)
+	created, errStatus, errMsg := createAlipayDirectOrder(site, userID, req.Amount, alipayWebInlineQRWidth)
 	if errStatus != 0 {
 		c.JSON(errStatus, gin.H{"success": false, "message": errMsg})
 		return
 	}
 
-	common.ApiSuccess(c, gin.H{
+	resp := gin.H{
 		"trade_no":       created.TopUp.TradeNo,
 		"url":            created.Form.ActionURL,
 		"data":           created.Form.Fields,
 		"amount_cny":     created.AmountCNY,
 		"expires_at":     created.Form.ExpiresAt.Format(time.RFC3339),
 		"payment_method": PaymentMethodAlipayDirect,
-	})
+	}
+	if created.QRForm != nil {
+		resp["qr_embed"] = gin.H{
+			"action_url": created.QRForm.ActionURL,
+			"fields":     created.QRForm.Fields,
+		}
+	}
+	common.ApiSuccess(c, resp)
 }
 
 func isAlipayPositiveFee(raw string) bool {
@@ -670,6 +795,7 @@ func AlipayDirectNotify(c *gin.Context) {
 func AlipayDirectReturn(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
 
 	cfg := operation_setting.GetAlipayDirectConfig()
 	if !cfg.Configured() {
@@ -702,6 +828,25 @@ func AlipayDirectReturn(c *gin.Context) {
 	order := model.GetTopUpByTradeNo(outTradeNo)
 	if order == nil || order.WalletMarket() != model.WalletMarketEnterprise || order.PaymentMethod != PaymentMethodAlipayDirect {
 		c.String(http.StatusBadRequest, "无法确认充值订单，请返回原付款页面查看支付结果。")
+		return
+	}
+	// When Alipay's qr_pay_mode="4" iframe finishes payment and navigates to
+	// the signed /return/embed return_url (or Sec-Fetch-Dest=iframe fallback),
+	// render a compact confirmation card instead of loading the full console
+	// wallet inside a 184px/192px QR container.
+	cleanPath := strings.TrimRight(c.Request.URL.Path, "/")
+	isEmbedReturn := strings.HasSuffix(cleanPath, "/return/embed") ||
+		strings.EqualFold(strings.TrimSpace(c.GetHeader("Sec-Fetch-Dest")), "iframe")
+	if isEmbedReturn {
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'")
+		tradeStatus := strings.TrimSpace(queryValues.Get("trade_status"))
+		showSuccess := (order.Status == common.TopUpStatusPending || order.Status == common.TopUpStatusSuccess) &&
+			(tradeStatus == "" || tradeStatus == "TRADE_SUCCESS" || tradeStatus == "TRADE_FINISHED")
+		if showSuccess {
+			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(alipayIframeReturnSuccessHTML))
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(alipayIframeReturnUpdatedHTML))
 		return
 	}
 	origin := service.SiteContextForTopUp(order).AppOrigin

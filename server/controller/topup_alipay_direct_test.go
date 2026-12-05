@@ -233,6 +233,7 @@ func TestEnterpriseTopUpInfoReplacesAlipayInPlaceAndQuotesMinTopUp(t *testing.T)
 	require.Len(t, deskAllowMethods, 1)
 	require.Equal(t, "alipay", deskAllowMethods[0]["type"])
 	require.Equal(t, "支付宝", deskAllowMethods[0]["name"])
+	require.Equal(t, "true", deskAllowMethods[0]["inline_qr"])
 	require.Equal(t, "1", deskAllowMethods[0]["min_topup"])
 
 	cDeskOther, _ := enterpriseContextForAlipay(http.MethodGet, "/v1/beeftv/topup/info", nil, fix.otherUser.Id)
@@ -272,6 +273,10 @@ func TestAlipayDirectCheckoutNotifyReturnAndIdempotency(t *testing.T) {
 			Fields        map[string]string `json:"data"`
 			AmountCNY     string            `json:"amount_cny"`
 			PaymentMethod string            `json:"payment_method"`
+			QREmbed       *struct {
+				ActionURL string            `json:"action_url"`
+				Fields    map[string]string `json:"fields"`
+			} `json:"qr_embed"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wCreate.Body.Bytes(), &createResp))
@@ -282,6 +287,11 @@ func TestAlipayDirectCheckoutNotifyReturnAndIdempotency(t *testing.T) {
 	require.Equal(t, PaymentMethodAlipayDirect, createResp.Data.PaymentMethod)
 	require.Equal(t, "alipay.trade.page.pay", createResp.Data.Fields["method"])
 	require.NotEmpty(t, createResp.Data.Fields["sign"])
+	require.NotNil(t, createResp.Data.QREmbed)
+	require.Equal(t, "https://openapi.alipay.com/gateway.do?charset=utf-8", createResp.Data.QREmbed.ActionURL)
+	require.Equal(t, "https://beeftv.cn/api/payments/alipay/return/embed", createResp.Data.QREmbed.Fields["return_url"])
+	require.Contains(t, createResp.Data.QREmbed.Fields["biz_content"], `"qr_pay_mode":"4"`)
+	require.Contains(t, createResp.Data.QREmbed.Fields["biz_content"], `"qrcode_width":"192"`)
 
 	tradeNo := createResp.Data.TradeNo
 
@@ -385,7 +395,7 @@ func TestAlipayDirectCheckoutNotifyReturnAndIdempotency(t *testing.T) {
 		Brand:     "beeftv",
 		EntryHost: "beeftv.cn",
 		AppOrigin: "https://beeftv.cn",
-	}, fix.user.Id, 1)
+	}, fix.user.Id, 1, alipayWebInlineQRWidth)
 	require.Equal(t, 0, errStatus, errMsg)
 
 	refundNotify := fix.signAlipayCallback(t, map[string]string{
@@ -476,6 +486,11 @@ func TestAlipayDirectReconcileStatesAndDesktopLinkage(t *testing.T) {
 			CheckoutURL   string `json:"checkout_url"`
 			TradeNo       string `json:"trade_no"`
 			PaymentMethod string `json:"payment_method"`
+			QRExpiresAt   string `json:"qr_expires_at"`
+			QREmbed       *struct {
+				ActionURL string            `json:"action_url"`
+				Fields    map[string]string `json:"fields"`
+			} `json:"qr_embed"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wDesktop.Body.Bytes(), &deskResp))
@@ -483,6 +498,11 @@ func TestAlipayDirectReconcileStatesAndDesktopLinkage(t *testing.T) {
 	require.Equal(t, "alipay", deskResp.Data.PaymentMethod)
 	require.True(t, operation_setting.IsAlipayDirectTradeNo(deskResp.Data.TradeNo))
 	require.Contains(t, deskResp.Data.CheckoutURL, "/api/payments/enterprise/topup-launch?")
+	require.NotEmpty(t, deskResp.Data.QRExpiresAt)
+	require.NotNil(t, deskResp.Data.QREmbed)
+	require.Contains(t, deskResp.Data.QREmbed.ActionURL, "charset=utf-8")
+	require.Contains(t, deskResp.Data.QREmbed.Fields["biz_content"], `"qr_pay_mode":"4"`)
+	require.Contains(t, deskResp.Data.QREmbed.Fields["biz_content"], `"qrcode_width":"184"`)
 	targetTradeNo = deskResp.Data.TradeNo
 
 	// Turn rollout mode OFF before launch/resume/reconcile: already-created
@@ -497,6 +517,8 @@ func TestAlipayDirectReconcileStatesAndDesktopLinkage(t *testing.T) {
 	cResume, wResume := enterpriseContextForAlipay(http.MethodPost, "/v1/beeftv/topup/checkout", nil, fix.user.Id)
 	resumeBeefTVAlipayDirectCheckout(cResume, "https://beeftv.cn", &persistedOrder)
 	require.Equal(t, http.StatusOK, wResume.Code, wResume.Body.String())
+	require.Contains(t, wResume.Body.String(), `"qr_embed"`)
+	require.Contains(t, wResume.Body.String(), `\"qr_pay_mode\":\"4\"`)
 
 	// Opening the signed launch URL after mode=off STILL renders auto-submit POST form
 	parsedLaunch, err := url.Parse(deskResp.Data.CheckoutURL)
@@ -557,8 +579,9 @@ func TestAlipayDirectReconcileStatesAndDesktopLinkage(t *testing.T) {
 		Brand:     "beeftv",
 		EntryHost: "beeftv.cn",
 		AppOrigin: "https://beeftv.cn",
-	}, fix.user.Id, 1)
+	}, fix.user.Id, 1, alipayDesktopInlineQRWidth)
 	require.Equal(t, 0, errStatus, errMsg)
+	require.NotNil(t, created2.QRForm)
 	targetTradeNo = created2.TopUp.TradeNo
 	queryMode = "closed"
 
@@ -571,4 +594,47 @@ func TestAlipayDirectReconcileStatesAndDesktopLinkage(t *testing.T) {
 	require.NoError(t, model.DB.Where("trade_no = ?", targetTradeNo).First(&refreshed).Error)
 	require.Equal(t, common.TopUpStatusExpired, refreshed.Status)
 	require.Greater(t, refreshed.PaymentCodeExpiresAt, time.Now().Unix()-60)
+
+	// Dedicated /return/embed route works without Sec-Fetch-Dest header: expired order renders neutral card with strict CSP.
+	expiredReturnVals := fix.signAlipayCallback(t, map[string]string{
+		"app_id":       fix.cfg.AppID,
+		"out_trade_no": targetTradeNo,
+		"trade_no":     "2026120522001499999999999999",
+		"total_amount": "1.00",
+		"seller_id":    fix.cfg.SellerID,
+	})
+	cIframeExp, wIframeExp := enterpriseContextForAlipay(http.MethodGet, "/api/payments/alipay/return/embed?"+expiredReturnVals.Encode(), nil, 0)
+	AlipayDirectReturn(cIframeExp)
+	require.Equal(t, http.StatusOK, wIframeExp.Code)
+	require.Equal(t, "nosniff", wIframeExp.Header().Get("X-Content-Type-Options"))
+	require.Contains(t, wIframeExp.Header().Get("Content-Security-Policy"), "form-action 'none'")
+	require.Contains(t, wIframeExp.Body.String(), "订单状态已更新")
+	require.NotContains(t, wIframeExp.Body.String(), "付款成功")
+
+	// Dedicated /return/embed route on a paid/pending order renders compact success card without Sec-Fetch-Dest header.
+	paidReturnVals := fix.signAlipayCallback(t, map[string]string{
+		"app_id":       fix.cfg.AppID,
+		"out_trade_no": deskResp.Data.TradeNo,
+		"trade_no":     "2026120522001488888888888888",
+		"total_amount": "1.00",
+		"seller_id":    fix.cfg.SellerID,
+	})
+	cIframePaid, wIframePaid := enterpriseContextForAlipay(http.MethodGet, "/api/payments/alipay/return/embed?"+paidReturnVals.Encode(), nil, 0)
+	AlipayDirectReturn(cIframePaid)
+	require.Equal(t, http.StatusOK, wIframePaid.Code)
+	require.Contains(t, wIframePaid.Body.String(), "付款成功")
+	require.NotContains(t, wIframePaid.Body.String(), "/console/topup")
+
+	// Tampered signature on /return/embed must still fail closed with 400.
+	badIframeVals := url.Values{}
+	for k, vs := range paidReturnVals {
+		badIframeVals[k] = append([]string(nil), vs...)
+	}
+	badIframeVals.Set("total_amount", "999.00")
+	cIframeBad, wIframeBad := enterpriseContextForAlipay(http.MethodGet, "/api/payments/alipay/return/embed?"+badIframeVals.Encode(), nil, 0)
+	cIframeBad.Request.Header.Set("Sec-Fetch-Dest", "iframe")
+	AlipayDirectReturn(cIframeBad)
+	require.Equal(t, http.StatusBadRequest, wIframeBad.Code)
+	require.Equal(t, "nosniff", wIframeBad.Header().Get("X-Content-Type-Options"))
+	require.NotContains(t, wIframeBad.Body.String(), "付款成功")
 }

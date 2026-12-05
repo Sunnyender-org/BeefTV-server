@@ -35,6 +35,12 @@ const (
 	alipayMethodTradeQuery  = "alipay.trade.query"
 	alipayTimeLayout        = "2006-01-02 15:04:05"
 	alipayResponseNodeQuery = "alipay_trade_query_response"
+
+	// AlipayQRPayModeCustom requests Alipay's official iframe-embeddable QR
+	// checkout view ("前置模式 - 订单码 - 自定义大小") for alipay.trade.page.pay.
+	AlipayQRPayModeCustom = "4"
+	alipayQRCodeWidthMin  = 120
+	alipayQRCodeWidthMax  = 400
 )
 
 var alipayBeijingZone = time.FixedZone("CST", 8*3600)
@@ -51,12 +57,14 @@ type AlipayDirectClient struct {
 }
 
 type AlipayPagePayRequest struct {
-	OutTradeNo string
-	Subject    string
-	TotalCents int64
-	NotifyURL  string
-	ReturnURL  string
-	TimeExpire time.Time
+	OutTradeNo  string
+	Subject     string
+	TotalCents  int64
+	NotifyURL   string
+	ReturnURL   string
+	TimeExpire  time.Time
+	QRPayMode   string
+	QRCodeWidth int
 }
 
 type AlipayPagePayForm struct {
@@ -157,6 +165,8 @@ type alipayPagePayBizContent struct {
 	TotalAmount string `json:"total_amount"`
 	Subject     string `json:"subject"`
 	TimeExpire  string `json:"time_expire"`
+	QRPayMode   string `json:"qr_pay_mode,omitempty"`
+	QRCodeWidth string `json:"qrcode_width,omitempty"`
 }
 
 // BuildPagePayForm constructs a signed POST form payload for Alipay PC web
@@ -210,6 +220,18 @@ func (c *AlipayDirectClient) BuildPagePayForm(req AlipayPagePayRequest) (*Alipay
 		return nil, errors.New("alipay order time_expire must be in the future")
 	}
 
+	qrPayMode := strings.TrimSpace(req.QRPayMode)
+	qrCodeWidth := ""
+	if qrPayMode != "" {
+		if qrPayMode != AlipayQRPayModeCustom {
+			return nil, errors.New("unsupported alipay qr_pay_mode")
+		}
+		if req.QRCodeWidth < alipayQRCodeWidthMin || req.QRCodeWidth > alipayQRCodeWidthMax {
+			return nil, errors.New("alipay qrcode_width out of range")
+		}
+		qrCodeWidth = fmt.Sprintf("%d", req.QRCodeWidth)
+	}
+
 	totalAmount := decimal.New(req.TotalCents, -2).StringFixed(2)
 	bizBytes, err := json.Marshal(alipayPagePayBizContent{
 		OutTradeNo:  req.OutTradeNo,
@@ -217,6 +239,8 @@ func (c *AlipayDirectClient) BuildPagePayForm(req AlipayPagePayRequest) (*Alipay
 		TotalAmount: totalAmount,
 		Subject:     subject,
 		TimeExpire:  expiresAt.Format(alipayTimeLayout),
+		QRPayMode:   qrPayMode,
+		QRCodeWidth: qrCodeWidth,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal alipay biz_content: %w", err)

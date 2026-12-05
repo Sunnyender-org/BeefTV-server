@@ -913,8 +913,9 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
 
     const env = setupWalletDom(fakeFetch);
     const submittedForms = [];
-    let closedPopups = 0;
+    let openedPopups = 0;
     env.dom.window.open = () => {
+      openedPopups++;
       const popupDoc = env.dom.window.document.implementation.createHTMLDocument('');
       const popup = {
         closed: false,
@@ -922,7 +923,6 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
         document: popupDoc,
         close() {
           this.closed = true;
-          closedPopups++;
         },
       };
       const origCreate = popupDoc.createElement.bind(popupDoc);
@@ -1012,15 +1012,264 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       );
       expect(env.dom.window.document.body.textContent).toContain('本次付款 ¥2.00');
 
-      // Untrusted gateway host must be rejected and popup closed
+      // Untrusted gateway host must be rejected and synchronously-reserved popup closed
+      const popupsBeforeBadHost = openedPopups;
       await act(async () => {
         payBtn().click();
       });
       await flushTimersAndMicrotasks(100);
       expect(submittedForms).toHaveLength(2);
-      expect(closedPopups).toBeGreaterThanOrEqual(1);
+      expect(openedPopups).toBe(popupsBeforeBadHost + 1);
       expect(env.dom.window.document.body.textContent).toContain('支付宝付款地址无效');
     } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('renders alipay_direct inline QR iframe (no popup) when qr_embed is returned, supports manual reconcile & fallback window, and rejects untrusted embed host', async () => {
+    let checkoutCall = 0;
+    let reconcileCalls = 0;
+    let orderSettled = false;
+
+    const fakeFetch = async (input, init) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: false,
+            min_topup: 20,
+            pay_methods: [
+              { type: 'wechat_native', name: '微信支付', min_topup: '20' },
+              { type: 'alipay_direct', name: '支付宝', min_topup: '1', inline_qr: 'true' },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({
+          success: true,
+          data: {
+            items:
+              checkoutCall > 0
+                ? [
+                    {
+                      id: 109,
+                      trade_no: 'ALTINLINEQR0000001tpf1q0',
+                      payment_method: 'alipay_direct',
+                      money: 1,
+                      status: orderSettled ? 'success' : 'pending',
+                      create_time: 1796389200,
+                    },
+                  ]
+                : [],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({
+          success: true,
+          data: { id: 1, quota: orderSettled ? 500000 : 0 },
+        });
+      }
+      if (url.pathname === '/api/user/amount') {
+        const body = JSON.parse(init?.body || '{}');
+        return Response.json({
+          message: 'success',
+          data: Number(body.amount || 0).toFixed(2),
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/alipay/checkout') {
+        checkoutCall++;
+        if (checkoutCall === 1) {
+          return Response.json({
+            success: true,
+            data: {
+              trade_no: 'ALTINLINEQR0000001tpf1q0',
+              url: 'https://openapi.alipay.com/gateway.do?charset=utf-8',
+              data: {
+                app_id: '2021007129684094',
+                method: 'alipay.trade.page.pay',
+                biz_content: '{"out_trade_no":"ALTINLINEQR0000001tpf1q0"}',
+                sign: 'mock-page-sig',
+              },
+              qr_embed: {
+                action_url: 'https://openapi.alipay.com/gateway.do?charset=utf-8',
+                fields: {
+                  app_id: '2021007129684094',
+                  method: 'alipay.trade.page.pay',
+                  sign_type: 'RSA2',
+                  biz_content:
+                    '{"out_trade_no":"ALTINLINEQR0000001tpf1q0","qr_pay_mode":"4","qrcode_width":"192"}',
+                  sign: 'mock-qr-sig',
+                },
+              },
+              amount_cny: '1.00',
+              expires_at: '2026-12-05T15:30:00+08:00',
+              payment_method: 'alipay_direct',
+            },
+          });
+        }
+        return Response.json({
+          success: true,
+          data: {
+            trade_no: 'ALTINLINEQR0000002tpf1q0',
+            url: 'https://openapi.alipay.com/gateway.do?charset=utf-8',
+            data: { method: 'alipay.trade.page.pay' },
+            qr_embed: {
+              action_url: 'https://evil.example.com/gateway.do?charset=utf-8',
+              fields: {
+                method: 'alipay.trade.page.pay',
+                biz_content: '{}',
+                sign: 'bad',
+              },
+            },
+            amount_cny: '1.00',
+            payment_method: 'alipay_direct',
+          },
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/alipay/reconcile') {
+        reconcileCalls++;
+        orderSettled = true;
+        return Response.json({
+          success: true,
+          data: { status: 'success', credited: true },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    const iframeSubmissions = [];
+    const popupSubmissions = [];
+    let popupOpens = 0;
+
+    const origFormSubmit = env.dom.window.HTMLFormElement.prototype.submit;
+    env.dom.window.HTMLFormElement.prototype.submit = function submitSpy() {
+      const fields = {};
+      for (const input of this.querySelectorAll('input[type="hidden"]')) {
+        fields[input.name] = input.value;
+      }
+      iframeSubmissions.push({
+        action: this.action,
+        target: this.target,
+        acceptCharset: this.acceptCharset,
+        fields,
+      });
+    };
+
+    env.dom.window.open = () => {
+      popupOpens++;
+      const popupDoc = env.dom.window.document.implementation.createHTMLDocument('');
+      const popup = { closed: false, opener: env.dom.window, document: popupDoc, close() {} };
+      const origCreate = popupDoc.createElement.bind(popupDoc);
+      popupDoc.createElement = (tag) => {
+        const el = origCreate(tag);
+        if (String(tag).toLowerCase() === 'form') {
+          el.submit = () => {
+            popupSubmissions.push({ action: el.action, acceptCharset: el.acceptCharset });
+          };
+        }
+        return el;
+      };
+      return popup;
+    };
+    globalThis.window.open = env.dom.window.open;
+
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const alipayBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button[role="radio"]'),
+      ).find((b) => b.textContent?.includes('支付宝'));
+      await act(async () => {
+        alipayBtn.click();
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const amountInput = env.dom.window.document.querySelector('input[aria-label="充值金额（元）"]');
+      const propsKey = Object.keys(amountInput).find((k) => k.startsWith('__reactProps$'));
+      await act(async () => {
+        amountInput.value = '1';
+        amountInput[propsKey].onChange({ target: amountInput });
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const payBtn = () =>
+        Array.from(env.dom.window.document.querySelectorAll('button')).find(
+          (b) => b.textContent?.trim() === '前往付款',
+        );
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(80);
+
+      // Zero popup opened; sandboxed Alipay QR iframe mounted and POST form submitted to it
+      expect(popupOpens).toBe(0);
+      expect(iframeSubmissions).toHaveLength(1);
+      expect(iframeSubmissions[0].action).toBe('https://openapi.alipay.com/gateway.do?charset=utf-8');
+      expect(iframeSubmissions[0].acceptCharset).toBe('utf-8');
+      expect(iframeSubmissions[0].target).toBe('beeftv-alipay-qr-ALTINLINEQR0000001tpf1q0');
+      expect(iframeSubmissions[0].fields.biz_content).toContain('"qr_pay_mode":"4"');
+
+      const iframe = env.dom.window.document.querySelector('iframe.enterprise-alipay-qr-iframe');
+      expect(iframe).toBeTruthy();
+      expect(iframe.getAttribute('name')).toBe('beeftv-alipay-qr-ALTINLINEQR0000001tpf1q0');
+      expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-same-origin');
+      expect(env.dom.window.document.body.textContent).toContain('支付宝扫码支付');
+
+      // Fallback button opens standard Alipay page in a new window when clicked explicitly
+      const fallbackBtn = Array.from(env.dom.window.document.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === '新窗口打开收银台',
+      );
+      expect(fallbackBtn).toBeTruthy();
+      await act(async () => {
+        fallbackBtn.click();
+      });
+      expect(popupOpens).toBe(1);
+      expect(popupSubmissions).toHaveLength(1);
+
+      // Manual reconcile settles order and dismisses QR card
+      const checkBtn = Array.from(env.dom.window.document.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === '我已付款，立即查单',
+      );
+      await act(async () => {
+        checkBtn.click();
+      });
+      await flushTimersAndMicrotasks(80);
+      expect(reconcileCalls).toBe(1);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+      expect(env.dom.window.document.body.textContent).toContain('充值已到账');
+
+      // Untrusted qr_embed host fails closed without opening popup or mounting iframe
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(80);
+      expect(popupOpens).toBe(1);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+      expect(env.dom.window.document.body.textContent).toContain('支付宝付款地址无效');
+
+      // Mobile viewport bypasses un-scannable QR and uses synchronous popup checkout instead
+      const origInnerWidth = env.dom.window.innerWidth;
+      Object.defineProperty(env.dom.window, 'innerWidth', { value: 390, configurable: true });
+      checkoutCall = 0;
+      await act(async () => {
+        payBtn().click();
+      });
+      await flushTimersAndMicrotasks(80);
+      Object.defineProperty(env.dom.window, 'innerWidth', { value: origInnerWidth, configurable: true });
+      expect(popupOpens).toBe(2);
+      expect(popupSubmissions).toHaveLength(2);
+      expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
+    } finally {
+      env.dom.window.HTMLFormElement.prototype.submit = origFormSubmit;
       await env.cleanup();
     }
   });

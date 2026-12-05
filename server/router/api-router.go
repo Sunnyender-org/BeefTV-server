@@ -112,6 +112,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/payments/wechat/notify", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.WeChatPayNativeNotify)
 		apiRouter.POST("/payments/alipay/notify", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.AlipayDirectNotify)
 		apiRouter.GET("/payments/alipay/return", middleware.CriticalRateLimit(), controller.AlipayDirectReturn)
+		apiRouter.GET("/payments/alipay/return/embed", middleware.CriticalRateLimit(), controller.AlipayDirectReturn)
 		apiRouter.POST("/infini/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.InfiniWebhook)
 		apiRouter.POST("/creem/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.CreemWebhook)
 		apiRouter.POST("/paypal/webhook", middleware.WebhookRateLimit(), anonymousRequestBodyLimit, controller.PayPalWebhook)
