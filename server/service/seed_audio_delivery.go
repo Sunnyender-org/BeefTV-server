@@ -551,16 +551,20 @@ func DescribeArkSeedAudioError(statusCode int, body []byte) string {
 	switch {
 	case statusCode == http.StatusTooManyRequests || strings.Contains(lower, "ratelimit") || strings.Contains(lower, "concurrency") || strings.Contains(lower, "too many requests"):
 		return "音频生成当前并发较高，请稍后重试"
+	case strings.Contains(lower, "copyright"):
+		return "输入或生成内容可能涉及版权限制，请更换参考素材或调整内容后重试"
 	case strings.Contains(lower, "sensitive") || strings.Contains(lower, "moderation") || strings.Contains(lower, "safety") || strings.Contains(lower, "policy"):
 		return "内容未通过安全审核，请调整提示词或参考素材后重试"
-	case strings.Contains(lower, "readabletext") || strings.Contains(lower, "no readable text") || strings.Contains(lower, "dialogue"):
-		return "提示词中缺少可朗读的台词内容，请补充具体台词后重试"
+	case strings.Contains(lower, "speechcontentnotspecifiedbyprompt") || strings.Contains(lower, "speech content") || strings.Contains(lower, "readabletext") || strings.Contains(lower, "no readable text") || strings.Contains(lower, "dialogue"):
+		return "提示词中缺少完整的朗读台词，请在提示词中写明要说出的具体文本后重试"
 	case strings.Contains(lower, "duration"):
 		return "输入音视频时长超出要求（参考音频 2–30 秒、分轨音频 2–360 秒、视频 4–360 秒），请调整后重试"
 	case strings.Contains(lower, "download"):
 		return "参考素材下载超时或不可访问，请重新上传素材后重试"
 	case strings.Contains(lower, "subtitle") || strings.Contains(lower, "srt"):
 		return "外部 SRT 字幕格式或时间轴不符合要求（需 UTF-8 编码、顺序不重叠、单句 ≤15 秒），请检查后重试"
+	case strings.Contains(lower, "could not be read") || strings.Contains(lower, "decoded") || strings.Contains(lower, "supported format"):
+		return "输入音视频无法读取或解码，请确认文件未损坏且为受支持格式（音频 MP3/WAV、视频 MP4/MOV）后重试"
 	case strings.Contains(lower, "resolution") || strings.Contains(lower, "pixel") || strings.Contains(lower, "aspect ratio") || strings.Contains(lower, "fps"):
 		return "输入视频或图片规格超出要求（视频 360p–1080p、12–60 fps、宽高比 0.4–2.5），请调整后重试"
 	}

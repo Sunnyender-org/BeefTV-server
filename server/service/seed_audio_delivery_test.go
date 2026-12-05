@@ -106,4 +106,21 @@ func TestDescribeArkSeedAudioErrorSanitizesRequestID(t *testing.T) {
 
 	rateMsg := DescribeArkSeedAudioError(429, []byte(`{"error":{"code":"RateLimitExceeded","message":"too many requests"}}`))
 	require.Contains(t, rateMsg, "并发")
+
+	speechMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"SpeechContentNotSpecifiedByPrompt","message":"The speech content to be synthesized is not fully specified in your prompt. Please include the complete text you want the model to speak. Request id: 0217964618442478823a6d9d4020aa2a4c8e545461b44d","param":"","type":"BadRequest"}}`))
+	require.Contains(t, speechMsg, "完整的朗读台词")
+	require.NotContains(t, speechMsg, "Request id")
+
+	decodeMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"The input media could not be read or decoded. Check that the URL is accessible and the file uses a supported format. Request id: 0217963546534450958c43c09b2d8895d306984ebab65858ed395","param":"content[1].audio_url.url","type":"BadRequest"}}`))
+	require.Contains(t, decodeMsg, "无法读取或解码")
+	require.NotContains(t, decodeMsg, "Request id")
+
+	copyrightMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InputSensitiveContentDetected.PolicyViolation","message":"The request failed because the input may be related to copyright restrictions. Request id: 0217964618327658823a6d9d4020aa2a4c8e545461b44d57f5219","param":"","type":"BadRequest"}}`))
+	require.Contains(t, copyrightMsg, "版权限制")
+
+	safetyMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InputAudioSensitiveContentDetected.PolicyViolation","message":"The request failed because the input audio violates policy. Request id: 02179630176748036582de0ab192f8b1710090b8a2fff5cbc9bf9","param":"","type":"BadRequest"}}`))
+	require.Contains(t, safetyMsg, "安全审核")
+
+	subtitleDecodeMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"The subtitle file could not be read or decoded","param":"subtitle_url","type":"BadRequest"}}`))
+	require.Contains(t, subtitleDecodeMsg, "SRT 字幕")
 }
