@@ -29,6 +29,71 @@ func ValidateManagedUpscaleSource(ctx context.Context, imageURL, videoURL string
 	return err
 }
 
+// CanInspectManagedUpscaleSource reports whether the isolated reference
+// validator is configured and can inspect the given upscale source URL over the
+// managed transient COS path. External public URLs, generated delivery URLs,
+// and non-matching buckets return false so callers fall back to bounded direct
+// source inspection.
+func CanInspectManagedUpscaleSource(imageURL, videoURL string) bool {
+	if !referenceValidatorConfigured() || (imageURL == "") == (videoURL == "") {
+		return false
+	}
+	source, expected := imageURL, ObjectKindTransientImage
+	if videoURL != "" {
+		source, expected = videoURL, ObjectKindTransientVideo
+	}
+	u, err := url.Parse(source)
+	if err != nil {
+		return false
+	}
+	return isManagedUpscaleValidatorHost(u.Host) && isSignedCOSReferenceURL(u, strings.TrimPrefix(u.Path, "/"), expected)
+}
+
+func isManagedUpscaleValidatorHost(host string) bool {
+	if !validReferenceValidatorHost(host) {
+		return false
+	}
+	if configuredHost := strings.TrimSpace(os.Getenv("REFERENCE_VALIDATOR_COS_HOST")); configuredHost != "" {
+		return host == configuredHost
+	}
+	if region := strings.TrimSpace(os.Getenv("COS_OBJECT_REGION")); region != "" && region != "ap-guangzhou" {
+		return false
+	}
+	if cosObjectStore != nil && cosObjectStore.R2ObjectStore != nil {
+		if bucket := strings.TrimSpace(cosObjectStore.bucket); bucket != "" {
+			return host == bucket+".cos.ap-guangzhou.myqcloud.com"
+		}
+	}
+	if bucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET")); bucket != "" {
+		return host == bucket+".cos.ap-guangzhou.myqcloud.com"
+	}
+	return false
+}
+
+// InspectUpscaleSource inspects an upscale image or video source, routing only
+// signed managed Guangzhou COS transient uploads to the isolated reference
+// validator and all other public HTTPS URLs to bounded direct inspection.
+func InspectUpscaleSource(ctx context.Context, imageURL, videoURL string) (UpscaleSourceMeta, error) {
+	if CanInspectManagedUpscaleSource(imageURL, videoURL) {
+		return InspectManagedUpscaleSource(ctx, imageURL, videoURL)
+	}
+	return InspectFalUpscaleSource(ctx, imageURL, videoURL)
+}
+
+func isManagedUpscaleClientSourceFailure(failure *referenceValidationFailure) bool {
+	if failure == nil || failure.Stage != "source_http" {
+		return false
+	}
+	if failure.Code == "etag_invalid" {
+		return true
+	}
+	if failure.Code == "response_invalid" && failure.Status == http.StatusOK {
+		// referenceCapabilitySource.get rejects Content-Length > job.Bytes with HTTP 200.
+		return true
+	}
+	return failure.Status >= http.StatusBadRequest && failure.Status < http.StatusInternalServerError && !isTransientValidatorHTTPStatus(failure.Status)
+}
+
 func InspectManagedUpscaleSource(ctx context.Context, imageURL, videoURL string) (UpscaleSourceMeta, error) {
 	source, kind, limit := imageURL, "upscale_image", int64(falUpscaleMaxImageBytes)
 	if videoURL != "" {
@@ -36,24 +101,34 @@ func InspectManagedUpscaleSource(ctx context.Context, imageURL, videoURL string)
 	}
 	receipt, err := queryManagedSource(ctx, source, kind, limit)
 	if err != nil {
+		var failure *referenceValidationFailure
+		if errors.As(err, &failure) && isManagedUpscaleClientSourceFailure(failure) {
+			return UpscaleSourceMeta{}, errors.New("source does not meet format, size, pixel or duration limits")
+		}
 		return UpscaleSourceMeta{}, err
 	}
 	if kind == "upscale_image" && receipt.Mime != "image/png" && receipt.Mime != "image/jpeg" && receipt.Mime != "image/webp" || kind == "upscale_video" && receipt.Mime != "video/mp4" && receipt.Mime != "video/quicktime" {
 		return UpscaleSourceMeta{}, ErrUpscaleSourceUnavailable
 	}
-	if kind == "upscale_video" && receipt.Video != nil {
+	if kind == "upscale_video" {
+		if receipt.Video == nil {
+			return UpscaleSourceMeta{}, ErrUpscaleSourceUnavailable
+		}
 		return UpscaleSourceMeta{Width: receipt.Video.Width, Height: receipt.Video.Height, DurationSeconds: receipt.Video.DurationSeconds, FrameRate: receipt.Video.FrameRate, Mime: receipt.Mime}, nil
 	}
-	return UpscaleSourceMeta{Width: receipt.ImageWidth, Height: receipt.ImageHeight}, nil
+	return UpscaleSourceMeta{Width: receipt.ImageWidth, Height: receipt.ImageHeight, Mime: receipt.Mime}, nil
 }
 
 func queryManagedSource(ctx context.Context, source, kind string, limit int64) (referenceValidationReceipt, error) {
 	fail := func(err error) (referenceValidationReceipt, error) { return referenceValidationReceipt{}, err }
+	input, sourceErr := url.Parse(source)
+	if sourceErr != nil || input.Scheme != "https" || input.Hostname() == "" || input.User != nil || input.Fragment != "" {
+		return fail(errors.New("source must be a public HTTPS URL without credentials"))
+	}
 	endpoint := strings.TrimSpace(os.Getenv("REFERENCE_VALIDATOR_URL"))
 	target, err := url.Parse(endpoint)
-	input, sourceErr := url.Parse(source)
 	delivery := getImageDelivery()
-	if err != nil || sourceErr != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || delivery.keyring == nil {
+	if err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || delivery.keyring == nil {
 		return fail(ErrUpscaleSourceUnavailable)
 	}
 	var nonce [16]byte

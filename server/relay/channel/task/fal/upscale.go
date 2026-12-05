@@ -61,7 +61,19 @@ type upscalePlan struct {
 var (
 	upscaleBareIPPortPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
 	upscaleUnixPathPattern   = regexp.MustCompile(`/(?:app|data|opt|tmp|home|var|usr|etc)/[^\s,;:'"]+`)
+	inspectUpscaleSourceFunc = service.InspectUpscaleSource
 )
+
+func inspectUpscaleSource(c *gin.Context, p *upscalePlan) (service.UpscaleSourceMeta, *dto.TaskError) {
+	sourceMeta, err := inspectUpscaleSourceFunc(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
+	if err != nil {
+		if service.IsUpscaleSourceUnavailable(err) {
+			return service.UpscaleSourceMeta{}, service.TaskErrorWrapperLocal(err, "upscale_unavailable", http.StatusServiceUnavailable)
+		}
+		return service.UpscaleSourceMeta{}, service.TaskErrorWrapperLocal(err, "invalid_upscale_source", http.StatusBadRequest)
+	}
+	return sourceMeta, nil
+}
 
 func sanitizeUpscaleFailureReason(raw string, fallback string) string {
 	cleaned := relaycommon.SanitizePollFailureReason(raw)
@@ -273,16 +285,12 @@ func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relay
 		if !estimateOnly || p.spec.MediaType == "video" {
 			if estimateOnly && p.estimateMeta != nil {
 				sourceMeta = *p.estimateMeta
-			} else if c.GetString(service.MediaTaskTypeContextKey) == "upscale" {
-				sourceMeta, err = service.InspectManagedUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
 			} else {
-				sourceMeta, err = service.InspectFalUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
-			}
-			if err != nil {
-				if service.IsUpscaleSourceUnavailable(err) {
-					return service.TaskErrorWrapperLocal(err, "upscale_unavailable", http.StatusServiceUnavailable)
+				var taskErr *dto.TaskError
+				sourceMeta, taskErr = inspectUpscaleSource(c, p)
+				if taskErr != nil {
+					return taskErr
 				}
-				return service.TaskErrorWrapperLocal(err, "invalid_upscale_source", http.StatusBadRequest)
 			}
 		} else if p.estimateMeta != nil {
 			sourceMeta = *p.estimateMeta
@@ -315,16 +323,12 @@ func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relay
 	var sourceMeta service.UpscaleSourceMeta
 	if estimateOnly && p.estimateMeta != nil {
 		sourceMeta = *p.estimateMeta
-	} else if c.GetString(service.MediaTaskTypeContextKey) == "upscale" {
-		sourceMeta, err = service.InspectManagedUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
 	} else {
-		sourceMeta, err = service.InspectFalUpscaleSource(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
-	}
-	if err != nil {
-		if service.IsUpscaleSourceUnavailable(err) {
-			return service.TaskErrorWrapperLocal(err, "upscale_unavailable", http.StatusServiceUnavailable)
+		var taskErr *dto.TaskError
+		sourceMeta, taskErr = inspectUpscaleSource(c, p)
+		if taskErr != nil {
+			return taskErr
 		}
-		return service.TaskErrorWrapperLocal(err, "invalid_upscale_source", http.StatusBadRequest)
 	}
 	reserveUSD := ratio_setting.EstimateFalUpscaleReserveUSD(info.OriginModelName, *p.request.UpscaleFactor, sourceMeta.Width, sourceMeta.Height, sourceMeta.DurationSeconds, maxReserveUSD, sourceMeta.FrameRate)
 	p.cost, err = ratio_setting.FalUpscaleReservation(info.OriginModelName, settings.USDCNY, reserveUSD)

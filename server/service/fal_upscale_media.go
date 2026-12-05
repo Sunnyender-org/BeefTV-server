@@ -142,11 +142,11 @@ func inspectFalUpscaleImageWithClient(ctx context.Context, imageURL string, clie
 	}
 	// Dimensions alone cannot prove a partial image is decodable. Keep full
 	// validation bounded by bytes and decoded pixels before admitting a source.
-	_, width, height, err := imagefetch.ValidateWithDimensions(body)
+	contentType, width, height, err := imagefetch.ValidateWithDimensions(body)
 	if err != nil {
 		return UpscaleSourceMeta{}, invalidErr
 	}
-	return UpscaleSourceMeta{Width: width, Height: height}, nil
+	return UpscaleSourceMeta{Width: width, Height: height, Mime: contentType}, nil
 }
 
 func ValidateFalUpscaleSource(ctx context.Context, imageURL, videoURL string) error {
@@ -168,7 +168,7 @@ func InspectFalUpscaleSource(ctx context.Context, imageURL, videoURL string) (Up
 	if meta.DurationSeconds <= 0 || meta.DurationSeconds > FalUpscaleMaxVideoSeconds {
 		return UpscaleSourceMeta{}, fmt.Errorf("video input must be a readable public MP4/MOV of at most five minutes and 1 GiB")
 	}
-	return UpscaleSourceMeta{Width: meta.Width, Height: meta.Height, DurationSeconds: meta.DurationSeconds, FrameRate: meta.FrameRate}, nil
+	return UpscaleSourceMeta{Width: meta.Width, Height: meta.Height, DurationSeconds: meta.DurationSeconds, FrameRate: meta.FrameRate, Mime: meta.Mime}, nil
 }
 
 // Upscaled images can exceed the ordinary image-generation decode limit.

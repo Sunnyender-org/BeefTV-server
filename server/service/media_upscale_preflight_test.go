@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -440,4 +441,267 @@ func TestInspectMPSSourceVideoUses1GiBToolVideoProbe(t *testing.T) {
 
 	_, err = InspectMPSSourceVideo(context.Background(), cosVideoURL, 120)
 	require.ErrorContains(t, err, "1 GiB")
+}
+
+func TestCanInspectManagedUpscaleSourcePredicate(t *testing.T) {
+	prevCOS := cosObjectStore
+	cosObjectStore = nil
+	t.Cleanup(func() { cosObjectStore = prevCOS })
+
+	imgKey, err := BuildCOSObjectKey(ObjectKindTransientImage, bytes.Repeat([]byte{0x11}, 16))
+	require.NoError(t, err)
+	vidKey, err := BuildCOSObjectKey(ObjectKindTransientVideo, bytes.Repeat([]byte{0x22}, 16))
+	require.NoError(t, err)
+	artKey, err := BuildCOSObjectKey(ObjectKindArtifactImage, bytes.Repeat([]byte{0x33}, 16))
+	require.NoError(t, err)
+
+	cosHost := "owned-1234567890.cos.ap-guangzhou.myqcloud.com"
+	sigQuery := "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=synthetic&X-Amz-Expires=3600"
+	cosImgURL := "https://" + cosHost + "/" + imgKey + sigQuery
+	cosVidURL := "https://" + cosHost + "/" + vidKey + sigQuery
+	artImgURL := "https://" + cosHost + "/" + artKey + sigQuery
+	deliveryVidURL := "https://" + cosHost + "/" + common.COSPrimaryVideoPrefix + strings.Repeat("a", 32) + sigQuery
+	otherBucketImgURL := "https://other-9999999999.cos.ap-guangzhou.myqcloud.com/" + imgKey + sigQuery
+
+	t.Setenv("REFERENCE_VALIDATOR_URL", "")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+	t.Setenv("COS_OBJECT_BUCKET", "")
+	t.Setenv("COS_OBJECT_REGION", "")
+	require.False(t, CanInspectManagedUpscaleSource(cosImgURL, ""), "validator unconfigured must fall back")
+	require.False(t, CanInspectManagedUpscaleSource("", cosVidURL), "validator unconfigured must fall back")
+
+	// Fail closed when validator is configured but managed COS bucket/host cannot be resolved:
+	// third-party Guangzhou COS buckets must fall through to bounded direct inspection.
+	t.Setenv("REFERENCE_VALIDATOR_URL", "https://validator.example.invalid/validate")
+	require.False(t, CanInspectManagedUpscaleSource(cosImgURL, ""))
+	require.False(t, CanInspectManagedUpscaleSource("", cosVidURL))
+	require.False(t, CanInspectManagedUpscaleSource(otherBucketImgURL, ""))
+
+	// Respect configured COS_OBJECT_BUCKET and COS_OBJECT_REGION.
+	t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-shanghai")
+	require.False(t, CanInspectManagedUpscaleSource(cosImgURL, ""), "non-guangzhou region must not hit guangzhou validator")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	require.True(t, CanInspectManagedUpscaleSource(cosImgURL, ""))
+	require.True(t, CanInspectManagedUpscaleSource("", cosVidURL))
+	require.False(t, CanInspectManagedUpscaleSource(otherBucketImgURL, ""))
+
+	// Public external HTTPS URLs, generated artifacts, and delivery-bucket keys must use InspectFalUpscaleSource.
+	require.False(t, CanInspectManagedUpscaleSource("https://cdn.example.com/photo.png", ""))
+	require.False(t, CanInspectManagedUpscaleSource("", "https://cdn.example.com/clip.mp4"))
+	require.False(t, CanInspectManagedUpscaleSource(artImgURL, ""))
+	require.False(t, CanInspectManagedUpscaleSource("", deliveryVidURL))
+	// Kind mismatches, unsigned URLs, and missing/ambiguous inputs must not hit validator.
+	require.False(t, CanInspectManagedUpscaleSource(cosVidURL, ""))
+	require.False(t, CanInspectManagedUpscaleSource("", cosImgURL))
+	require.False(t, CanInspectManagedUpscaleSource("https://"+cosHost+"/"+imgKey, ""))
+	require.False(t, CanInspectManagedUpscaleSource("", ""))
+	require.False(t, CanInspectManagedUpscaleSource(cosImgURL, cosVidURL))
+
+	// Respect in-memory cosObjectStore bucket when env bucket is empty.
+	t.Setenv("COS_OBJECT_BUCKET", "")
+	cosObjectStore = &COSObjectStore{R2ObjectStore: &R2ObjectStore{bucket: "owned-1234567890"}}
+	require.True(t, CanInspectManagedUpscaleSource(cosImgURL, ""))
+	require.False(t, CanInspectManagedUpscaleSource(otherBucketImgURL, ""))
+	cosObjectStore = nil
+
+	// Respect explicit REFERENCE_VALIDATOR_COS_HOST.
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", cosHost)
+	require.True(t, CanInspectManagedUpscaleSource(cosImgURL, ""))
+	require.False(t, CanInspectManagedUpscaleSource(otherBucketImgURL, ""))
+}
+
+func TestInspectManagedUpscaleSourceMapsRealValidatorOutcomes(t *testing.T) {
+	keys, _ := validatorTestKeys(t)
+	handler, err := NewReferenceValidatorHandler(keys, validatorTestHost)
+	require.NoError(t, err)
+
+	ring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x55), nil)
+	require.NoError(t, err)
+	prevDelivery := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	t.Cleanup(func() { imageDelivery = prevDelivery })
+	t.Setenv("REFERENCE_VALIDATOR_URL", "https://validator.example.invalid/validate")
+
+	imgKey, err := BuildCOSObjectKey(ObjectKindTransientImage, bytes.Repeat([]byte{0x44}, 16))
+	require.NoError(t, err)
+	sigQuery := "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=synthetic&X-Amz-Expires=3600"
+	cosImgURL := "https://" + validatorTestHost + "/" + imgKey + sigQuery
+	otherHostImgURL := "https://other-9999999999.cos.ap-guangzhou.myqcloud.com/" + imgKey + sigQuery
+
+	t.Run("expired, deleted, changed, or oversized managed COS source maps to client 4xx (non-503)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			respond func(w http.ResponseWriter, r *http.Request)
+		}{
+			{
+				name: "COS 403 expired signature",
+				respond: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusForbidden)
+				},
+			},
+			{
+				name: "COS 404 deleted object",
+				respond: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+				},
+			},
+			{
+				name: "COS 410 gone",
+				respond: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusGone)
+				},
+			},
+			{
+				name: "COS 200 oversized Content-Length exceeds 30 MiB",
+				respond: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "image/png")
+					w.Header().Set("ETag", `"big-object"`)
+					w.Header().Set("Content-Length", fmt.Sprintf("%d", falUpscaleMaxImageBytes+1))
+					w.WriteHeader(http.StatusOK)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prevTransport := referenceValidatorTransport
+				referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host == "validator.example.invalid" {
+						w := httptest.NewRecorder()
+						handler.ServeHTTP(w, r)
+						return w.Result(), nil
+					}
+					w := httptest.NewRecorder()
+					tc.respond(w, r)
+					return w.Result(), nil
+				})
+				t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+				_, inspectErr := InspectManagedUpscaleSource(context.Background(), cosImgURL, "")
+				require.Error(t, inspectErr)
+				require.False(t, IsUpscaleSourceUnavailable(inspectErr), "client/object failure must map to 4xx, not 503")
+				require.Equal(t, "source does not meet format, size, pixel or duration limits", inspectErr.Error())
+			})
+		}
+	})
+
+	t.Run("control-plane validator 400/403/5xx, COS 503/429, and transport timeout stay 503 unavailable", func(t *testing.T) {
+		t.Run("non-managed host rejected by NewReferenceValidatorHandler with validator_http 400 stays 503", func(t *testing.T) {
+			prevTransport := referenceValidatorTransport
+			referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w.Result(), nil
+			})
+			t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+			_, inspectErr := InspectManagedUpscaleSource(context.Background(), otherHostImgURL, "")
+			require.Error(t, inspectErr)
+			require.True(t, IsUpscaleSourceUnavailable(inspectErr))
+		})
+
+		for _, cosStatus := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("COS_HTTP_%d", cosStatus), func(t *testing.T) {
+				prevTransport := referenceValidatorTransport
+				referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host == "validator.example.invalid" {
+						w := httptest.NewRecorder()
+						handler.ServeHTTP(w, r)
+						return w.Result(), nil
+					}
+					w := httptest.NewRecorder()
+					w.WriteHeader(cosStatus)
+					return w.Result(), nil
+				})
+				t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+				_, inspectErr := InspectManagedUpscaleSource(context.Background(), cosImgURL, "")
+				require.Error(t, inspectErr)
+				require.True(t, IsUpscaleSourceUnavailable(inspectErr))
+			})
+		}
+
+		for _, validatorStatus := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("validator_HTTP_%d", validatorStatus), func(t *testing.T) {
+				prevTransport := referenceValidatorTransport
+				referenceValidatorTransport = validatorRoundTrip(func(*http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					w.WriteHeader(validatorStatus)
+					return w.Result(), nil
+				})
+				t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+				_, inspectErr := InspectManagedUpscaleSource(context.Background(), cosImgURL, "")
+				require.Error(t, inspectErr)
+				require.True(t, IsUpscaleSourceUnavailable(inspectErr))
+			})
+		}
+
+		t.Run("transport_timeout", func(t *testing.T) {
+			prevTransport := referenceValidatorTransport
+			referenceValidatorTransport = validatorRoundTrip(func(*http.Request) (*http.Response, error) {
+				return nil, context.DeadlineExceeded
+			})
+			t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+			_, inspectErr := InspectManagedUpscaleSource(context.Background(), cosImgURL, "")
+			require.Error(t, inspectErr)
+			require.True(t, IsUpscaleSourceUnavailable(inspectErr))
+		})
+	})
+}
+
+func TestInspectFalUpscaleSourcePublicHTTPSImageAndVideo(t *testing.T) {
+	pngBytes := tinyPNG(t)
+	mp4Bytes, err := os.ReadFile("testdata/reference-4-seconds.mp4")
+	require.NoError(t, err)
+
+	var videoRangeSeen bool
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/photo.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/clip.mp4":
+			if r.Header.Get("Range") != "" {
+				videoRangeSeen = true
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(mp4Bytes))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer target.Close()
+
+	settings := setupProtectedDownloadTest(t)
+	parsed, err := url.Parse(target.URL)
+	require.NoError(t, err)
+	settings.AllowedPorts = []string{parsed.Port()}
+	httpClient = target.Client()
+	httpClient.Transport.(*http.Transport).TLSClientConfig.ServerName = "example.com"
+	// Resolve media.example.com to a public unicast IP so strict SSRF policy passes,
+	// then dial the local TLS test server through the test dial hook.
+	downloadTestDNS(t, func(int32) [4]byte { return [4]byte{93, 184, 216, 34} })
+	prevDial := protectedDownloadDial
+	protectedDownloadDial = func() func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, target.Listener.Addr().String())
+		}
+	}
+	t.Cleanup(func() { protectedDownloadDial = prevDial })
+
+	imgMeta, err := InspectFalUpscaleSource(context.Background(), "https://media.example.com:"+parsed.Port()+"/photo.png", "")
+	require.NoError(t, err)
+	require.Positive(t, imgMeta.Width)
+	require.Positive(t, imgMeta.Height)
+	require.Equal(t, "image/png", imgMeta.Mime)
+
+	vidMeta, err := InspectFalUpscaleSource(context.Background(), "", "https://media.example.com:"+parsed.Port()+"/clip.mp4")
+	require.NoError(t, err)
+	require.True(t, videoRangeSeen, "external video inspection must probe via HTTP Range requests")
+	require.Positive(t, vidMeta.Width)
+	require.Positive(t, vidMeta.Height)
+	require.InDelta(t, 4.0, vidMeta.DurationSeconds, 0.2)
+	require.Equal(t, "video/mp4", vidMeta.Mime)
 }

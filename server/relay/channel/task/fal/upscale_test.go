@@ -1,7 +1,9 @@
 package fal
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -383,4 +385,119 @@ func TestFalUpscaleEstimateMetadataOnlyAndLegacyHybridPayload(t *testing.T) {
 		_, err := buildUpscaleRequest(c, modelName)
 		require.Error(t, err, body)
 	}
+}
+
+func TestFalUpscaleMediaTasksSmartPreflightRouting(t *testing.T) {
+	t.Setenv("REFERENCE_VALIDATOR_URL", "https://validator.example.invalid/validate")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "owned-1234567890.cos.ap-guangzhou.myqcloud.com")
+
+	cosImgKey, err := service.BuildCOSObjectKey(service.ObjectKindTransientImage, bytes.Repeat([]byte{0x12}, 16))
+	require.NoError(t, err)
+	cosVidKey, err := service.BuildCOSObjectKey(service.ObjectKindTransientVideo, bytes.Repeat([]byte{0x34}, 16))
+	require.NoError(t, err)
+	sigQuery := "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=synthetic&X-Amz-Expires=3600"
+	managedImgURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/" + cosImgKey + sigQuery
+	managedVidURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/" + cosVidKey + sigQuery
+	externalImgURL := "https://cdn.example.com/photos/portrait.png"
+	externalVidURL := "https://cdn.example.com/videos/clip.mp4"
+	generatedDeliveryVidURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/" + common.COSPrimaryVideoPrefix + strings.Repeat("b", 32) + sigQuery
+
+	falSettings := &dto.FalUpscaleSettings{
+		USDCNY: 7.0,
+		ReserveUSD: map[string]float64{
+			ratio_setting.TopazStandard: 2.0,
+			ratio_setting.TopazProteus:  10.0,
+		},
+	}
+
+	cases := []struct {
+		name        string
+		model       string
+		refKind     string
+		sourceURL   string
+		selfHosted  bool
+		wantManaged bool
+	}{
+		{"seedvr2 public HTTPS image uses fal preflight", ratio_setting.SeedVR2BeefTV, "image", externalImgURL, true, false},
+		{"flashvsr public HTTPS video uses fal preflight", ratio_setting.FlashVSRPlusBeefTV, "video", externalVidURL, true, false},
+		{"flashvsr generated delivery COS video uses fal preflight", ratio_setting.FlashVSRPlusBeefTV, "video", generatedDeliveryVidURL, true, false},
+		{"topaz image public HTTPS URL uses fal preflight", ratio_setting.TopazStandard, "image", externalImgURL, false, false},
+		{"topaz video public HTTPS URL uses fal preflight", ratio_setting.TopazProteus, "video", externalVidURL, false, false},
+		{"seedvr2 managed COS transient image stays on validator", ratio_setting.SeedVR2BeefTV, "image", managedImgURL, true, true},
+		{"flashvsr managed COS transient video stays on validator", ratio_setting.FlashVSRPlusBeefTV, "video", managedVidURL, true, true},
+		{"topaz image managed COS transient stays on validator", ratio_setting.TopazStandard, "image", managedImgURL, false, true},
+		{"topaz video managed COS transient stays on validator", ratio_setting.TopazProteus, "video", managedVidURL, false, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prevInspect := inspectUpscaleSourceFunc
+			t.Cleanup(func() { inspectUpscaleSourceFunc = prevInspect })
+			inspectCalls := 0
+			var seenManaged bool
+			inspectUpscaleSourceFunc = func(_ context.Context, imgURL, vidURL string) (service.UpscaleSourceMeta, error) {
+				inspectCalls++
+				seenManaged = service.CanInspectManagedUpscaleSource(imgURL, vidURL)
+				if vidURL != "" {
+					return service.UpscaleSourceMeta{Width: 1280, Height: 720, DurationSeconds: 5, FrameRate: 24, Mime: "video/mp4"}, nil
+				}
+				return service.UpscaleSourceMeta{Width: 1024, Height: 1024, Mime: "image/png"}, nil
+			}
+
+			envelope := `{"task_ref":"upscale-routing-test","media_type":"upscale","model":"` + tc.model + `","operation":"upscale","input":{"references":[{"kind":"` + tc.refKind + `","role":"source","url":"` + tc.sourceURL + `"}]},"options":{"upscale_factor":2}}`
+			req, normalized, path, decodeErr := service.DecodeMediaTaskRequest([]byte(envelope))
+			require.NoError(t, decodeErr)
+			require.Equal(t, "/v1/media-upscale/tasks", path)
+
+			c, info := requestContext(string(normalized))
+			c.Set("platform", string(constant.TaskPlatformFalUpscale))
+			c.Set(service.MediaTaskTypeContextKey, req.MediaType)
+			info.OriginModelName, info.UpstreamModelName = tc.model, tc.model
+			info.WalletMarket = model.WalletMarketEnterprise
+			if tc.selfHosted {
+				info.ChannelBaseUrl = "https://h3-gateway.example.test"
+			} else {
+				info.ChannelSetting.FalUpscale = falSettings
+			}
+
+			a := &UpscaleAdaptor{}
+			a.Init(info)
+			taskErr := a.ValidateRequestAndSetAction(c, info)
+			require.Nil(t, taskErr)
+			require.Equal(t, "upscale_"+tc.refKind, info.Action)
+			require.Equal(t, 1, inspectCalls)
+			require.Equal(t, tc.wantManaged, seenManaged)
+			billing := a.EstimateBilling(c, info)
+			require.Positive(t, billing["billable_units"])
+		})
+	}
+
+	t.Run("client validation error maps to 400 invalid_upscale_source and unavailable error maps to 503 upscale_unavailable", func(t *testing.T) {
+		prevInspect := inspectUpscaleSourceFunc
+		t.Cleanup(func() { inspectUpscaleSourceFunc = prevInspect })
+
+		for _, tc := range []struct {
+			name       string
+			probeErr   error
+			wantStatus int
+			wantCode   string
+		}{
+			{"client validation error", errors.New("source does not meet format, size, pixel or duration limits"), http.StatusBadRequest, "invalid_upscale_source"},
+			{"unavailable error", service.ErrUpscaleSourceUnavailable, http.StatusServiceUnavailable, "upscale_unavailable"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inspectUpscaleSourceFunc = func(context.Context, string, string) (service.UpscaleSourceMeta, error) {
+					return service.UpscaleSourceMeta{}, tc.probeErr
+				}
+				c, info := selfHostedUpscaleContext(`{"model":"seedvr2-beeftv","image_url":"`+managedImgURL+`","upscale_factor":2}`, ratio_setting.SeedVR2BeefTV, "https://h3-gateway.example.test", false)
+				c.Set(service.MediaTaskTypeContextKey, "upscale")
+				a := &UpscaleAdaptor{}
+				a.Init(info)
+				taskErr := a.ValidateRequestAndSetAction(c, info)
+				require.NotNil(t, taskErr)
+				require.Equal(t, tc.wantStatus, taskErr.StatusCode)
+				require.Equal(t, tc.wantCode, taskErr.Code)
+			})
+		}
+	})
 }
