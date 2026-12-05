@@ -251,6 +251,9 @@ func applyVideoSubmitPlanToRelayInfo(info *relaycommon.RelayInfo, plan *model.Vi
 		}
 		info.Action = task.Action
 		info.ReferenceVideoObjectKeys = append([]string(nil), task.PrivateData.ReferenceVideoObjectKeys...)
+		if len(task.PrivateData.ReferenceMediaKinds) > 0 {
+			info.ReferenceMediaKinds = append([]string(nil), task.PrivateData.ReferenceMediaKinds...)
+		}
 		info.ManagedVideoObjectKey = task.PrivateData.ResultObjectKey
 		info.ExternalVideoOutput = task.PrivateData.ExternalVideoOutput
 		info.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery

@@ -118,7 +118,10 @@ func referenceKindZh(plural string) string {
 // Matching stays narrow on purpose: only known media constraints are
 // rewritten, so unrelated upstream request errors keep their raw text.
 func upstreamMediaValidationCopy(c *gin.Context, apiErr *types.NewAPIError) (string, bool) {
-	if apiErr == nil {
+	if apiErr == nil || apiErr.IsUserFacingMessage() {
+		return "", false
+	}
+	if _, allowed := upstreamRequestErrorPassthroughStatuses[apiErr.StatusCode]; !allowed {
 		return "", false
 	}
 	return mediaValidationCopy(c, string(apiErr.GetErrorCode()), apiErr.RawError())
@@ -155,6 +158,9 @@ func mediaValidationCopy(c *gin.Context, code, raw string) (string, bool) {
 	}
 	if policyMsg, _, ok := relaycommon.TranslateUpstreamMediaPolicyErrorWithCode(code, raw, !isEn); ok {
 		return policyMsg, true
+	}
+	if localMsg, ok := relaycommon.LocalizeMediaValidationError(code, raw, !isEn); ok {
+		return localMsg, true
 	}
 	if strings.Contains(raw, "@图片") || strings.Contains(lowerRaw, "@image") ||
 		strings.Contains(raw, "本次未扣费") || strings.Contains(lowerRaw, "no video generation was submitted") {

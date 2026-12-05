@@ -138,6 +138,7 @@ type TaskPrivateData struct {
 	FailureErrorCode              string              `json:"failure_error_code,omitempty"`
 	ExternalVideoOutput           bool                `json:"external_video_output,omitempty"` // 调用方自管存储；不得持久化其预签名 URL
 	ReferenceVideoObjectKeys      []string            `json:"reference_video_object_keys,omitempty"`
+	ReferenceMediaKinds           []string            `json:"reference_media_kinds,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	BillingSource           string `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
 	SubscriptionId          int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
@@ -236,6 +237,10 @@ func (t *Task) GetResultURL() string {
 }
 
 func (t *Task) PublicFailReason() string {
+	return t.PublicFailReasonForLang(true)
+}
+
+func (t *Task) PublicFailReasonForLang(zh bool) string {
 	if IsVideoTaskPlatform(t.Platform) && videoSourceContainsCredential(t.FailReason, t.PrivateData.Key) {
 		return ""
 	}
@@ -248,17 +253,26 @@ func (t *Task) PublicFailReason() string {
 		if code := strings.TrimSpace(t.PrivateData.FailureErrorCode); code != "" {
 			fallbackCode = code
 		}
-		msg, code := commonRelay.NormalizeTaskPublicError(trimmed, fallbackCode)
+		msg, code := commonRelay.NormalizeTaskPublicErrorForLang(trimmed, fallbackCode, t.PrivateData.ReferenceMediaKinds, zh)
 		if msg != "" {
 			isPureVideo := IsVideoTaskPlatform(t.Platform) &&
 				!constant.IsMediaUpscalePlatform(t.Platform) &&
 				!constant.IsMPSTaskPlatform(t.Platform)
 			if !isPureVideo {
-				switch code {
-				case "upstream_crowded":
-					return commonRelay.NeutralCrowdedTaskPublicMessage
-				case "upstream_error":
-					return commonRelay.NeutralInternalTaskPublicMessage
+				if zh {
+					switch code {
+					case "upstream_crowded":
+						return commonRelay.NeutralCrowdedTaskPublicMessage
+					case "upstream_error":
+						return commonRelay.NeutralInternalTaskPublicMessage
+					}
+				} else {
+					switch code {
+					case "upstream_crowded":
+						return "The generation channel is currently busy; no charge was incurred, please retry later"
+					case "upstream_error":
+						return "Upstream service encountered an internal error; no charge was incurred, please retry later"
+					}
 				}
 			}
 			return msg

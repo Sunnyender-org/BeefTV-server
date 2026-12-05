@@ -1177,6 +1177,9 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.ExternalVideoOutput = result.ExternalVideoOutput
 		task.PrivateData.DirectVideoDelivery = result.DirectVideoDelivery
 		task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), relayInfo.ReferenceVideoObjectKeys...)
+		if len(relayInfo.ReferenceMediaKinds) > 0 {
+			task.PrivateData.ReferenceMediaKinds = append([]string(nil), relayInfo.ReferenceMediaKinds...)
+		}
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
 		task.PrivateData.SubscriptionPreConsumed = relayInfo.SubscriptionPreConsumed

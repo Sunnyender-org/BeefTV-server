@@ -55,8 +55,10 @@ func buildStylePlan(raw, meta map[string]any, spec ratio_setting.VideoModelSpec,
 			break
 		}
 	}
-	if p.Duration < float64(max(5, spec.Seconds.Min)) || p.Duration > float64(min(15, spec.Seconds.Max)) || p.Duration != math.Trunc(p.Duration) {
-		return nil, fmt.Errorf("duration is outside the model's configured whole-second range")
+	minSec := max(5, spec.Seconds.Min)
+	maxSec := min(15, spec.Seconds.Max)
+	if p.Duration < float64(minSec) || p.Duration > float64(maxSec) || p.Duration != math.Trunc(p.Duration) {
+		return nil, fmt.Errorf("duration is outside the model's configured whole-second range (%d-%ds)", minSec, maxSec)
 	}
 	if v := value("resolution"); v != nil && v != "768p" && v != "768P" {
 		return nil, fmt.Errorf("H3 Styles outputs 768p")

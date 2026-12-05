@@ -372,6 +372,10 @@ func FormatUpstreamImageReferenceError(code, raw string, slots []ReferenceMediaS
 		return "Reference image could not be fetched by upstream or its link expired; no charge was incurred, please re-upload and retry", "media_download_failed", true
 	}
 
+	if imgMsg, imgCode, ok := NormalizeImageConstraintUpstreamError(normalized, cls.EffectiveCode, label, zh); ok {
+		return imgMsg, imgCode, true
+	}
+
 	if matchedSlot != nil {
 		if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(cls.EffectiveCode, normalized, zh); ok {
 			if label != "" && !strings.Contains(policyMsg, "@图片") && !strings.Contains(strings.ToLower(policyMsg), "@image") && !strings.Contains(strings.ToLower(policyMsg), "mask") {

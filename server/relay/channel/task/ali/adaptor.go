@@ -155,6 +155,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 				return service.TaskErrorWrapperLocal(err, "invalid_reference_video", http.StatusBadRequest)
 			}
 			info.Action = Wan3TaskAction(aliReq)
+			info.ReferenceMediaKinds = Wan3MediaKinds(aliReq)
 		}
 	}
 	return nil
@@ -738,9 +739,10 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		rawMsg = taskcommon.DefaultString(rawMsg, aliResp.Error.Message)
 	}
 	if rawCode != "" || rawMsg != "" || task.Status == model.TaskStatusFailure {
-		msg, code := relaycommon.NormalizeTaskPublicError(
+		msg, code := relaycommon.NormalizeTaskPublicErrorWithMediaKinds(
 			taskcommon.DefaultString(rawMsg, task.FailReason),
 			taskcommon.DefaultString(rawCode, "failed"),
+			task.PrivateData.ReferenceMediaKinds,
 		)
 		openAIResp.Error = &dto.OpenAIVideoError{
 			Code:    code,

@@ -105,7 +105,7 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 			out.Status = "in_progress"
 		case model.TaskStatusFailure:
 			out.Status = "failed"
-			text, code, generic := publicProjectedTaskFailCause(task)
+			text, code, generic := publicProjectedTaskFailCauseForLang(task, callerUsesChinese(caller.Lang))
 			msg := "The original media task failed."
 			if text != "" {
 				msg = text
@@ -190,7 +190,7 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 			// A sync image task saves only the presented text of the same
 			// response, so a template receipt keeps the task text a template.
 			receiptTemplate := text != "" && !specific
-			if taskText, taskCode, generic := publicProjectedTaskFailCause(task); taskText != "" {
+			if taskText, taskCode, generic := publicProjectedTaskFailCauseForLang(task, callerUsesChinese(caller.Lang)); taskText != "" {
 				text, specific = taskText, !generic && !receiptTemplate
 				if taskCode != "" {
 					reason = taskCode

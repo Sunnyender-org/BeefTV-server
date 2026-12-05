@@ -540,8 +540,10 @@ func describeManagedAudioUpstreamRejection(upstream tokenHubAudioResponse) strin
 		return "参考素材文件大小超出限制，请压缩或裁剪后重试"
 	case strings.Contains(lower, "llmsafetyfiltertriggered") || strings.Contains(lower, "sensitivecontentdetected") || strings.Contains(lower, "safety filter") || strings.Contains(lower, "audit") || strings.Contains(lower, "45001130") || strings.Contains(lower, "45001127") || strings.Contains(lower, "sensitive"):
 		return "提示词或参考素材触发安全审核拦截，请调整内容后重试"
-	case strings.Contains(lower, "invalid voice") || strings.Contains(lower, "invalid speaker") || strings.Contains(lower, "45002000") || strings.Contains(lower, "access to this voice_id") || (strings.Contains(lower, "speaker") && strings.Contains(lower, "not found")):
-		return "所选音色不可用，请切换其他预设音色或使用全能参考模式"
+	case strings.Contains(lower, "429005") || strings.Contains(lower, "concurrency limit reached"):
+		return "当前语音服务并发已满，本次未扣费，请稍后重试"
+	case strings.Contains(lower, "invalid voice") || strings.Contains(lower, "invalid speaker") || strings.Contains(lower, "45002000") || strings.Contains(lower, "access to this voice_id") || strings.Contains(lower, "voice id not exist") || strings.Contains(lower, "voice_id not exist") || strings.Contains(lower, "voice does not exist") || (strings.Contains(lower, "speaker") && strings.Contains(lower, "not found")):
+		return "所选音色不存在或不可用，本次未扣费，请切换其他预设音色或使用全能参考模式"
 	case strings.Contains(lower, "image") && (strings.Contains(lower, "invalid") || strings.Contains(lower, "decode") || strings.Contains(lower, "download")):
 		return "参考图片无法识别，请更换清晰的人物或角色图片后重试"
 	case strings.Contains(lower, "audio") && (strings.Contains(lower, "decode") || strings.Contains(lower, "download") || strings.Contains(lower, "format")):

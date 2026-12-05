@@ -34,7 +34,7 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 				}
 			}
 			if rawMsg != "" {
-				msg, code := relaycommon.NormalizeTaskPublicError(rawMsg, rawCode)
+				msg, code := relaycommon.NormalizeTaskPublicErrorWithMediaKinds(rawMsg, rawCode, task.PrivateData.ReferenceMediaKinds)
 				if current.Error == nil || msg != current.Error.Message || (code != "" && code != current.Error.Code) {
 					if updated, err := sjson.SetBytes(body, "error", dto.OpenAIVideoError{Code: code, Message: msg}); err == nil {
 						body = updated

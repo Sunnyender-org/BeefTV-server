@@ -311,6 +311,9 @@ func applyVideoTaskAcceptanceWithDB(tx *gorm.DB, pending *Task, quota int, fromS
 	task.PrivateData.ExternalVideoOutput = pending.PrivateData.ExternalVideoOutput
 	task.PrivateData.DirectVideoDelivery = pending.PrivateData.DirectVideoDelivery
 	task.PrivateData.ReferenceVideoObjectKeys = pending.PrivateData.ReferenceVideoObjectKeys
+	if len(pending.PrivateData.ReferenceMediaKinds) > 0 {
+		task.PrivateData.ReferenceMediaKinds = append([]string(nil), pending.PrivateData.ReferenceMediaKinds...)
+	}
 	task.PrivateData.BillingContext = pending.PrivateData.BillingContext
 	task.PrivateData.VideoAcceptanceQuota = nil
 	task.PrivateData.VideoAcceptanceBillingContext = nil

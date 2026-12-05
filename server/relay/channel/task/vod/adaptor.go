@@ -75,6 +75,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return service.TaskErrorWrapperLocal(err, "invalid_video_parameters", http.StatusBadRequest)
 	}
 	info.Action = ali.Wan3TaskAction(a.plan)
+	info.ReferenceMediaKinds = ali.Wan3MediaKinds(a.plan)
 	return nil
 }
 
@@ -439,6 +440,9 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 				} else {
 					r.Reason = "视频生成失败，请保留任务编号联系支持"
 				}
+			} else if _, _, isWanMedia := relaycommon.NormalizeWan3MediaError(r.Reason, t.ErrCodeExt, nil, true); isWanMedia {
+				// Preserve sanitized raw Wan 3.0 media[N] reason so read-time
+				// projection can attribute exact ReferenceMediaKinds slots and zh/en copy.
 			} else if normalized, _ := relaycommon.NormalizeTaskPublicError(r.Reason, t.ErrCodeExt); normalized != "" {
 				r.Reason = normalized
 			}
@@ -586,7 +590,7 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		if fallbackCode == "" {
 			fallbackCode = "video_generation_failed"
 		}
-		msg, code := relaycommon.NormalizeTaskPublicError(task.FailReason, fallbackCode)
+		msg, code := relaycommon.NormalizeTaskPublicErrorWithMediaKinds(task.FailReason, fallbackCode, task.PrivateData.ReferenceMediaKinds)
 		video.Error = &dto.OpenAIVideoError{Code: code, Message: msg}
 	}
 	return common.Marshal(video)

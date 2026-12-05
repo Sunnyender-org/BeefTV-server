@@ -172,7 +172,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.Status = "in_progress"
 	case model.TaskStatusFailure:
 		out.Status = "failed"
-		text, code, specific := specificMediaTaskReason(&task, row.ResponseBody)
+		text, code, specific := specificMediaTaskReasonForLang(&task, row.ResponseBody, callerUsesChinese(caller.Lang))
 		msg := text
 		if msg == "" {
 			msg = "The original media task failed. Check its billing state before starting another attempt."
@@ -341,7 +341,7 @@ func projectedRejection(caller MediaTaskCaller, statusCategory string, status in
 			return MediaErrorCategoryQuotaUser, code, "", false
 		}
 	}
-	text, generic := projectedResponseReason(body)
+	text, generic := projectedResponseReasonForLang(body, callerUsesChinese(caller.Lang))
 	for _, code := range codes {
 		generic = generic || genericReasonCodes[code]
 	}
@@ -361,12 +361,20 @@ func sanitizeProjectedMediaErrorMessage(raw string) string {
 // projectedMediaReason sanitizes a stored reason and reports whether the
 // gateway's own normalization replaced it with a template.
 func projectedMediaReason(raw string) (string, bool) {
+	return projectedMediaReasonForLang(raw, true)
+}
+
+func projectedMediaReasonForLang(raw string, zh bool) (string, bool) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return "", false
 	}
-	text, code := relaycommon.NormalizeTaskPublicError(text, "")
+	text, code := relaycommon.NormalizeTaskPublicErrorForLang(text, "", nil, zh)
 	return cleanProjectedMediaErrorMessage(text), genericReasonCodes[code]
+}
+
+func callerUsesChinese(lang string) bool {
+	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
 }
 
 // Our quota copy says 请充值, which NormalizeTaskPublicError reads as a busy
@@ -523,10 +531,14 @@ func PublicTaskFailureErrorCode(task *model.Task) string {
 // may already have normalized a JSON reason, so ResolvedTaskFailureCode reads
 // PrivateData.FailureErrorCode first and FailReason JSON as fallback.
 func publicProjectedTaskFailCause(task *model.Task) (text, code string, generic bool) {
+	return publicProjectedTaskFailCauseForLang(task, true)
+}
+
+func publicProjectedTaskFailCauseForLang(task *model.Task, zh bool) (text, code string, generic bool) {
 	if task == nil {
 		return "", "", false
 	}
-	reason := strings.TrimSpace(task.PublicFailReason())
+	reason := strings.TrimSpace(task.PublicFailReasonForLang(zh))
 	if reason == "" {
 		return "", "", false
 	}
@@ -537,15 +549,19 @@ func publicProjectedTaskFailCause(task *model.Task) (text, code string, generic 
 	saved := strings.TrimSpace(task.FailReason)
 	code = ResolvedTaskFailureCode(task, false)
 	// The normalized code only marks a template; reason stays the original code.
-	_, normalized := relaycommon.NormalizeTaskPublicError(saved, code)
-	text, generic = projectedMediaReason(reason)
+	_, normalized := relaycommon.NormalizeTaskPublicErrorForLang(saved, code, task.PrivateData.ReferenceMediaKinds, zh)
+	text, generic = projectedMediaReasonForLang(reason, zh)
 	generic = generic || genericReasonCodes[normalized] || genericReasonCodes[code]
 	return text, code, generic
 }
 
 func projectedResponseReason(responseBody string) (string, bool) {
+	return projectedResponseReasonForLang(responseBody, true)
+}
+
+func projectedResponseReasonForLang(responseBody string, zh bool) (string, bool) {
 	for _, path := range []string{"error.message", "message"} {
-		if text, generic := projectedMediaReason(gjson.Get(responseBody, path).String()); text != "" {
+		if text, generic := projectedMediaReasonForLang(gjson.Get(responseBody, path).String(), zh); text != "" {
 			return text, generic
 		}
 	}
@@ -555,9 +571,13 @@ func projectedResponseReason(responseBody string) (string, bool) {
 // specificMediaTaskReason returns the failure text for message, the task's
 // original code, and whether the text is a specific cause for user_message.
 func specificMediaTaskReason(task *model.Task, responseBody string) (text, code string, specific bool) {
-	text, code, generic := publicProjectedTaskFailCause(task)
+	return specificMediaTaskReasonForLang(task, responseBody, true)
+}
+
+func specificMediaTaskReasonForLang(task *model.Task, responseBody string, zh bool) (text, code string, specific bool) {
+	text, code, generic := publicProjectedTaskFailCauseForLang(task, zh)
 	if text == "" {
-		text, generic = projectedResponseReason(responseBody)
+		text, generic = projectedResponseReasonForLang(responseBody, zh)
 	}
 	return text, code, text != "" && !generic
 }

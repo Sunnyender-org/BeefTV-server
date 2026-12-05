@@ -1,0 +1,823 @@
+package common
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var (
+	taskFailedCodePrefixPattern = regexp.MustCompile(`(?i)^task\s+failed\s*,\s*code\s*:\s*([a-z0-9_.-]*)\s*,\s*message\s*:\s*`)
+	wan3MediaIndexPattern       = regexp.MustCompile(`(?i)\(\s*media\[(\d+)\][^)]*\)`)
+	wan3DurationAtMostPattern   = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3DurationAtLeastPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+least\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3DurationBetweenPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s*s\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3ImageResAtLeastPattern  = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+least\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
+	wan3ImageResAtMostPattern   = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+most\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
+	wan3MediaFormatPattern      = regexp.MustCompile(`(?i)\b(image|video|audio)\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
+
+	seedreamPixelAtMostPattern    = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	seedreamPixelAtLeastPattern   = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	seedreamImageSizeLimitPattern = regexp.MustCompile(`(?i)size\s+of\s+the\s+input\s+image\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)\s+exceeds\s+the\s+limit\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)`)
+	downloadHTTP5xxPattern        = regexp.MustCompile(`(?i)error\s+while\s+downloading\b[^\n]*?\bstatus\s+code\s*:\s*(5\d{2})\b`)
+	zhImageSlotAnchorPattern      = regexp.MustCompile(`^第\s*(\d+)\s*张参考图（@图片\d+）`)
+	enImageSlotAnchorPattern      = regexp.MustCompile(`(?i)^Reference\s+image\s+#(\d+)\s*\(@image\d+\)`)
+	maskSlotAnchorPattern         = regexp.MustCompile(`(?i)^(?:遮罩图（mask）|Mask\s+image\b)`)
+
+	localWan3DurationPattern       = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?wan3\.0-video\s+duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
+	localWan3TooManyPattern        = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?too\s+many\s+wan\s*3\s+([a-z_]+)\s+items\b`)
+	localCatalogDurationPattern    = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
+	localRefAudioDurationPattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+is\s+([0-9]+(?:\.[0-9]+)?)\s+seconds;\s+use\s+audio\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
+	localRefAudioBytesPattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+exceeds\s+the\s+model's\s+(\d+)\s+byte\s+limit\b`)
+	localRefAudioTotalPattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+is\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\s+in\s+total;\s+this\s+model\s+accepts\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\s+of\s+reference\s+audio\b`)
+	localFalDurationRangePattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?duration\s+is\s+outside\s+the\s+model's\s+configured(?:\s+whole-second)?\s+range(?:\s*\(([0-9]+(?:\.[0-9]+)?)[–-]([0-9]+(?:\.[0-9]+)?)s(?:,\s*whole\s+seconds)?\))?`)
+	localFalRefDurPattern          = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+(video|audio)\s+#?(\d+)\s+duration\s+is\s+([0-9]+(?:\.[0-9]+)?)s;\s+must\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
+	localFalRefSizePattern         = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+(video|audio)\s+#?(\d+)\s+exceeds\s+the\s+size\s+limit(?:\s*\(max\s+([0-9]+(?:\.[0-9]+)?)\s*MB\))?`)
+	localFalRefUnreadablePattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+(video|audio)\s+#?(\d+)\s+cannot\s+be\s+read\b`)
+	localFalRefTotalPattern        = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+(videos|audio|audios)\s+must\s+total\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
+	localFalUnsupportedKeyPattern  = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?([a-z0-9_]+)\s+is\s+not\s+supported\s+by\s+(?:fal\s+H3|H3\s+Styles)\b`)
+	localMusicLyricsLimitPattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?music\s+input\s+must\s+not\s+exceed\s+(\d+)\s+characters;\s+lyrics\s+must\s+not\s+exceed\s+(\d+)\s+characters\b`)
+	localSeedanceUnsupportedField  = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?(seed|camera_fixed|frames|draft|service_tier)\s+is\s+not\s+supported\b`)
+	localSeedanceToolsUnsupported  = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?tools\s+is\s+not\s+supported\.?$`)
+	localPriorityRangePattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?priority\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\b`)
+)
+
+// formatCompactSeconds renders a floating-point duration string cleanly for
+// user copy without ever rounding a non-integer boundary value onto an integer
+// limit (e.g. "16.747" -> "16.7", "0.966667" -> "0.97", "0.998" -> "0.998",
+// "15.04" -> "15.04", "19.0" -> "19").
+func formatCompactSeconds(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 86400 {
+		return trimmed
+	}
+	roundedInt := math.Round(v)
+	if math.Abs(v-roundedInt) < 1e-6 {
+		return strconv.FormatInt(int64(roundedInt), 10)
+	}
+	if v < 1 {
+		s := fmt.Sprintf("%.2f", v)
+		if parsed, parseErr := strconv.ParseFloat(s, 64); parseErr == nil && math.Abs(parsed-roundedInt) < 1e-6 {
+			s = fmt.Sprintf("%.3f", v)
+		}
+		s = strings.TrimRight(s, "0")
+		return strings.TrimRight(s, ".")
+	}
+	s := fmt.Sprintf("%.1f", v)
+	if parsed, parseErr := strconv.ParseFloat(s, 64); parseErr == nil && math.Abs(parsed-roundedInt) < 1e-6 {
+		s = fmt.Sprintf("%.2f", v)
+		if parsed2, parseErr2 := strconv.ParseFloat(s, 64); parseErr2 == nil && math.Abs(parsed2-roundedInt) < 1e-6 {
+			s = fmt.Sprintf("%.3f", v)
+		}
+	}
+	s = strings.TrimRight(s, "0")
+	return strings.TrimRight(s, ".")
+}
+
+func resolveAnchoredSlotLabel(trimmed string, zh bool) string {
+	if maskSlotAnchorPattern.MatchString(trimmed) {
+		if zh {
+			return "遮罩图（mask）"
+		}
+		return "Mask image"
+	}
+	if m := zhImageSlotAnchorPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		if ord := atoiPositive(m[1]); ord > 0 {
+			return ReferenceAssetSlotLabel("image", ord, zh)
+		}
+	}
+	if m := enImageSlotAnchorPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		if ord := atoiPositive(m[1]); ord > 0 {
+			return ReferenceAssetSlotLabel("image", ord, zh)
+		}
+	}
+	return ""
+}
+
+func formatPixelBoundLabel(rawPixels string, zh bool) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(rawPixels), 10, 64)
+	if err != nil || n <= 0 {
+		return rawPixels + " px"
+	}
+	side := int64(math.Round(math.Sqrt(float64(n))))
+	isSquare := side*side == n
+	if zh {
+		if n >= 10000 && n%10000 == 0 {
+			if isSquare {
+				return fmt.Sprintf("%d 万像素（约 %d×%d）", n/10000, side, side)
+			}
+			return fmt.Sprintf("%d 万像素", n/10000)
+		}
+		if isSquare {
+			return fmt.Sprintf("%d 像素（约 %d×%d）", n, side, side)
+		}
+		return fmt.Sprintf("%d 像素", n)
+	}
+	if isSquare {
+		return fmt.Sprintf("%d px (~%dx%d)", n, side, side)
+	}
+	return fmt.Sprintf("%d px", n)
+}
+
+func extractWan3MediaIndex(msg string) int {
+	m := wan3MediaIndexPattern.FindStringSubmatch(msg)
+	if len(m) != 2 {
+		return 0
+	}
+	idx, err := strconv.Atoi(m[1])
+	if err != nil || idx <= 0 {
+		return 0
+	}
+	return idx
+}
+
+// ResolveMediaSlotLabel maps a 1-based mixed input.media index (such as
+// Wan 3.0's media[2]) to the exact per-kind reference slot label using
+// mediaKinds recorded at submission time. When mediaKinds is absent (historical
+// tasks), it never guesses a wrong @图片N/@视频N/@音频N mention.
+func ResolveMediaSlotLabel(mediaKinds []string, mixedOneBased int, hintKind string, zh bool) string {
+	if mixedOneBased > 0 && mixedOneBased <= len(mediaKinds) {
+		rawKind := strings.ToLower(strings.TrimSpace(mediaKinds[mixedOneBased-1]))
+		switch rawKind {
+		case "first_frame":
+			if zh {
+				return "首帧参考图"
+			}
+			return "First frame image"
+		case "last_frame":
+			if zh {
+				return "尾帧参考图"
+			}
+			return "Last frame image"
+		case "image", "reference_image":
+			ordinal := 0
+			for i := 0; i < mixedOneBased; i++ {
+				k := strings.ToLower(strings.TrimSpace(mediaKinds[i]))
+				if k == "image" || k == "reference_image" {
+					ordinal++
+				}
+			}
+			return ReferenceAssetSlotLabel("image", ordinal, zh)
+		case "video", "reference_video":
+			ordinal := 0
+			for i := 0; i < mixedOneBased; i++ {
+				k := strings.ToLower(strings.TrimSpace(mediaKinds[i]))
+				if k == "video" || k == "reference_video" {
+					ordinal++
+				}
+			}
+			return ReferenceAssetSlotLabel("video", ordinal, zh)
+		case "audio", "reference_audio":
+			ordinal := 0
+			for i := 0; i < mixedOneBased; i++ {
+				k := strings.ToLower(strings.TrimSpace(mediaKinds[i]))
+				if k == "audio" || k == "reference_audio" {
+					ordinal++
+				}
+			}
+			return ReferenceAssetSlotLabel("audio", ordinal, zh)
+		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(hintKind)) {
+	case "image":
+		if mixedOneBased == 1 {
+			return ReferenceAssetSlotLabel("image", 1, zh)
+		}
+		if mixedOneBased > 1 {
+			if zh {
+				return fmt.Sprintf("参考图（第 %d 个参考素材）", mixedOneBased)
+			}
+			return fmt.Sprintf("Reference image (media #%d)", mixedOneBased)
+		}
+		if zh {
+			return "参考图"
+		}
+		return "Reference image"
+	case "video":
+		if mixedOneBased > 0 {
+			if zh {
+				return fmt.Sprintf("参考视频（第 %d 个参考素材）", mixedOneBased)
+			}
+			return fmt.Sprintf("Reference video (media #%d)", mixedOneBased)
+		}
+		if zh {
+			return "参考视频"
+		}
+		return "Reference video"
+	case "audio":
+		if mixedOneBased > 0 {
+			if zh {
+				return fmt.Sprintf("参考音频（第 %d 个参考素材）", mixedOneBased)
+			}
+			return fmt.Sprintf("Reference audio (media #%d)", mixedOneBased)
+		}
+		if zh {
+			return "参考音频"
+		}
+		return "Reference audio"
+	default:
+		if mixedOneBased > 0 {
+			if zh {
+				return fmt.Sprintf("第 %d 个参考素材（视频或音频）", mixedOneBased)
+			}
+			return fmt.Sprintf("Reference media #%d (video or audio)", mixedOneBased)
+		}
+		if zh {
+			return "参考素材"
+		}
+		return "Reference media"
+	}
+}
+
+func stripTaskFailureWrappers(raw string) (msg, capturedCode string, hadWrapper bool) {
+	msg = strings.TrimSpace(raw)
+	if m := taskFailedCodePrefixPattern.FindStringSubmatchIndex(msg); m != nil {
+		capturedCode = strings.TrimSpace(msg[m[2]:m[3]])
+		msg = strings.TrimSpace(msg[m[1]:])
+		hadWrapper = true
+	}
+	if taskFailedStatusPrefixPattern.MatchString(msg) {
+		msg = strings.TrimSpace(taskFailedStatusPrefixPattern.ReplaceAllString(msg, ""))
+		hadWrapper = true
+	}
+	return msg, capturedCode, hadWrapper
+}
+
+// NormalizeWan3MediaError translates Wan 3.0 (Ali DashScope & Tencent VOD)
+// reference media constraint errors into actionable zh/en copy, using
+// mediaKinds when available to identify the exact @图片N / @视频N / @音频N slot.
+func NormalizeWan3MediaError(raw, code string, mediaKinds []string, zh bool) (string, string, bool) {
+	msg, _, _ := stripTaskFailureWrappers(raw)
+	if msg == "" {
+		return "", "", false
+	}
+	mediaIdx := extractWan3MediaIndex(msg)
+
+	if m := wan3DurationAtMostPattern.FindStringSubmatch(msg); len(m) == 3 {
+		maxSec := formatCompactSeconds(m[1])
+		gotSec := formatCompactSeconds(m[2])
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "", zh)
+		if zh {
+			return fmt.Sprintf("%s时长超出上限（当前约 %s 秒，上限 %s 秒），本次未扣费，请裁剪到 %s 秒以内后重试", subject, gotSec, maxSec, maxSec), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s duration exceeds the limit (current %ss, max %ss); no charge was incurred, please trim to at most %ss and retry", subject, gotSec, maxSec, maxSec), "InvalidParameter", true
+	}
+
+	if m := wan3DurationAtLeastPattern.FindStringSubmatch(msg); len(m) == 3 {
+		minSec := formatCompactSeconds(m[1])
+		gotSec := formatCompactSeconds(m[2])
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "", zh)
+		if zh {
+			return fmt.Sprintf("%s时长过短（当前约 %s 秒，至少需要 %s 秒），本次未扣费，请更换或延长至 %s 秒以上后重试", subject, gotSec, minSec, minSec), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s duration is too short (current %ss, min %ss); no charge was incurred, please use at least %ss and retry", subject, gotSec, minSec, minSec), "InvalidParameter", true
+	}
+
+	if m := wan3DurationBetweenPattern.FindStringSubmatch(msg); len(m) == 4 {
+		minSec := formatCompactSeconds(m[1])
+		maxSec := formatCompactSeconds(m[2])
+		gotSec := formatCompactSeconds(m[3])
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "", zh)
+		if zh {
+			return fmt.Sprintf("%s时长不符合要求（当前约 %s 秒，需在 %s–%s 秒之间），本次未扣费，请裁剪或更换后重试", subject, gotSec, minSec, maxSec), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s duration is outside the allowed range (current %ss, required %s–%ss); no charge was incurred, please adjust and retry", subject, gotSec, minSec, maxSec), "InvalidParameter", true
+	}
+
+	if m := wan3ImageResAtLeastPattern.FindStringSubmatch(msg); len(m) == 5 {
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "image", zh)
+		if zh {
+			return fmt.Sprintf("%s分辨率过低（当前 %s×%s，最低要求 %s×%s），本次未扣费，请更换更高清的图片后重试", subject, m[3], m[4], m[1], m[2]), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("%s resolution is too low (current %sx%s, min %sx%s); no charge was incurred, please use a higher-resolution image and retry", subject, m[3], m[4], m[1], m[2]), "invalid_reference_media", true
+	}
+
+	if m := wan3ImageResAtMostPattern.FindStringSubmatch(msg); len(m) == 5 {
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "image", zh)
+		if zh {
+			return fmt.Sprintf("%s分辨率超出上限（当前 %s×%s，上限 %s×%s），本次未扣费，请缩小图片尺寸后重试", subject, m[3], m[4], m[1], m[2]), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("%s resolution exceeds the limit (current %sx%s, max %sx%s); no charge was incurred, please resize the image and retry", subject, m[3], m[4], m[1], m[2]), "invalid_reference_media", true
+	}
+
+	if m := wan3MediaFormatPattern.FindStringSubmatch(msg); len(m) == 3 {
+		kind := strings.ToLower(m[1])
+		fmtName := strings.ToLower(m[2])
+		if kind == "image" {
+			if len(mediaKinds) > 0 && mediaIdx > 0 {
+				subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "image", zh)
+				if zh {
+					return fmt.Sprintf("%s格式不受支持（不支持 %s），本次未扣费，请转换为 JPG/PNG/WEBP 后重试", subject, fmtName), "invalid_reference_media", true
+				}
+				return fmt.Sprintf("%s format (%s) is not supported; no charge was incurred, please convert to JPG/PNG/WEBP and retry", subject, fmtName), "invalid_reference_media", true
+			}
+			if zh {
+				return fmt.Sprintf("参考图片格式不受支持（不支持 %s），本次未扣费，请转换为 JPG/PNG/WEBP 后重试", fmtName), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("Reference image format (%s) is not supported; no charge was incurred, please convert to JPG/PNG/WEBP and retry", fmtName), "invalid_reference_media", true
+		}
+		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, kind, zh)
+		if kind == "audio" {
+			if zh {
+				return fmt.Sprintf("%s格式不受支持（不支持 %s），本次未扣费，请转换为 MP3/WAV 后重试", subject, fmtName), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s format (%s) is not supported; no charge was incurred, please convert to MP3/WAV and retry", subject, fmtName), "invalid_reference_media", true
+		}
+		if zh {
+			return fmt.Sprintf("%s格式不受支持（不支持 %s），本次未扣费，请转换为 MP4 后重试", subject, fmtName), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("%s format (%s) is not supported; no charge was incurred, please convert to MP4 and retry", subject, fmtName), "invalid_reference_media", true
+	}
+
+	return "", "", false
+}
+
+// NormalizeImageConstraintUpstreamError translates Seedream, HY Image, and
+// other image-provider parameter/moderation rejections into actionable copy
+// regardless of whether the upstream echoed a URL or matched a single slot.
+func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool) (string, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	if slotLabel == "" {
+		slotLabel = resolveAnchoredSlotLabel(trimmed, zh)
+	}
+	subject := slotLabel
+	if subject == "" {
+		if zh {
+			subject = "参考图"
+		} else {
+			subject = "Reference image"
+		}
+	}
+	lower := strings.ToLower(trimmed)
+
+	if m := seedreamPixelAtMostPattern.FindStringSubmatch(trimmed); len(m) == 4 {
+		bound := formatPixelBoundLabel(m[1], zh)
+		if zh {
+			return fmt.Sprintf("%s总像素过高（当前 %s×%s，超过上限 %s），本次未扣费，请缩小图片分辨率后重试", subject, m[2], m[3], bound), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s has too many pixels (current %sx%s, max %s); no charge was incurred, please resize and retry", subject, m[2], m[3], bound), "InvalidParameter", true
+	}
+
+	if m := seedreamPixelAtLeastPattern.FindStringSubmatch(trimmed); len(m) == 4 {
+		bound := formatPixelBoundLabel(m[1], zh)
+		if zh {
+			return fmt.Sprintf("%s分辨率过低（当前 %s×%s，低于最低要求 %s），本次未扣费，请更换更高清的图片后重试", subject, m[2], m[3], bound), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s resolution is too low (current %sx%s, min %s); no charge was incurred, please use a higher-resolution image and retry", subject, m[2], m[3], bound), "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "transparent background requires a png input with at least one transparent pixel") {
+		if zh {
+			return "透明背景生成要求 PNG 参考图包含透明区域（当前图片不含透明像素），本次未扣费，请更换带透明通道的 PNG 图片后重试", "InvalidParameter", true
+		}
+		return "Transparent background requires a PNG reference image with at least one transparent pixel; no charge was incurred, please upload a transparent PNG and retry", "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "transparent background requires a png input") {
+		if zh {
+			return "透明背景生成仅支持 PNG 格式的参考图（当前图片不是 PNG 文件），本次未扣费，请转换为 PNG 后重试", "InvalidParameter", true
+		}
+		return "Transparent background requires a PNG reference image; no charge was incurred, please convert the image to PNG and retry", "InvalidParameter", true
+	}
+
+	if m := seedreamImageSizeLimitPattern.FindStringSubmatch(trimmed); len(m) == 3 {
+		if zh {
+			return fmt.Sprintf("%s文件体积过大（当前 %s，超过上限 %s），本次未扣费，请压缩图片后重试", subject, strings.TrimSpace(m[1]), strings.TrimSpace(m[2])), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s file size (%s) exceeds the limit (%s); no charge was incurred, please compress the image and retry", subject, strings.TrimSpace(m[1]), strings.TrimSpace(m[2])), "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "could not be processed for layer decomposition") {
+		if zh {
+			return fmt.Sprintf("%s内容无法进行图层拆分，本次未扣费，请更换主体更清晰的参考图后重试", subject), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s could not be processed for layer decomposition; no charge was incurred, please try another image with clearer subjects", subject), "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "generated image hit security rule") {
+		if zh {
+			return "生成图片未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试", "content_policy_violation", true
+		}
+		return "Generated image did not pass content safety checks; no charge was incurred, please adjust your prompt or reference media and retry", "content_policy_violation", true
+	}
+
+	if !blamesOutputDelivery(lower) {
+		if m := downloadHTTP5xxPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+			if zh {
+				return fmt.Sprintf("%s在模型服务拉取时出现临时网络波动（HTTP %s），本次未扣费，请稍后直接重试", subject, m[1]), "media_download_timeout", true
+			}
+			return fmt.Sprintf("%s hit a temporary network error while upstream fetched it (HTTP %s); no charge was incurred, please retry", subject, m[1]), "media_download_timeout", true
+		}
+	}
+
+	return "", "", false
+}
+
+// NormalizeProviderOrLifecycleTaskError translates provider runtime, managed
+// audio, and gateway reconciliation lifecycle errors observed in production.
+func NormalizeProviderOrLifecycleTaskError(raw, code string, zh bool) (string, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" && strings.TrimSpace(code) == "" {
+		return "", "", false
+	}
+	lower := strings.ToLower(trimmed)
+	lowerCode := strings.ToLower(strings.TrimSpace(code))
+
+	if strings.Contains(lower, "voice id not exist") || strings.Contains(lower, "voice_id not exist") || strings.Contains(lower, "voice does not exist") {
+		if zh {
+			return "当前选择的音色不存在或已失效，本次未扣费，请重新选择音色后重试", "invalid_voice", true
+		}
+		return "The selected voice does not exist or is no longer available; no charge was incurred, please choose another voice and retry", "invalid_voice", true
+	}
+
+	if lowerCode == "429005" || strings.Contains(lower, "concurrency limit reached") {
+		if zh {
+			return CrowdedTaskPublicMessage, "upstream_crowded", true
+		}
+		return "The generation channel is currently busy; no charge was incurred, please retry later", "upstream_crowded", true
+	}
+
+	if strings.EqualFold(trimmed, "model_unavailable") || lowerCode == "model_unavailable" {
+		if zh {
+			return "当前模型服务暂时不可用，本次未扣费，请稍后重试或切换其他模型", "model_unavailable", true
+		}
+		return "This model service is temporarily unavailable; no charge was incurred, please retry later or switch models", "model_unavailable", true
+	}
+
+	if strings.EqualFold(strings.TrimRight(trimmed, "."), "generation failed") {
+		if zh {
+			return InternalTaskPublicMessage, "upstream_error", true
+		}
+		return "Generation failed on the upstream service; no charge was incurred, please retry later", "upstream_error", true
+	}
+
+	if strings.Contains(lower, "gateway restarted while job was in flight") || strings.Contains(lower, "gpu host migrated during execution") {
+		if zh {
+			return "任务执行期间计算节点临时重启或迁移，本次未扣费，请直接重试", "provider_restarted", true
+		}
+		return "The compute node restarted or migrated during execution; no charge was incurred, please retry", "provider_restarted", true
+	}
+
+	if strings.EqualFold(trimmed, "http error 404: not found") {
+		if zh {
+			return "模型任务状态不存在或已过期，本次未扣费，请重新提交生成", "task_not_found", true
+		}
+		return "The upstream task could not be found or has expired; no charge was incurred, please submit again", "task_not_found", true
+	}
+
+	if strings.Contains(lower, "submission interrupted before contacting provider") {
+		if zh {
+			return "请求在提交到模型服务前中断，本次未扣费，请直接重试", "submission_interrupted", true
+		}
+		return "The request was interrupted before reaching the model provider; no charge was incurred, please retry", "submission_interrupted", true
+	}
+
+	if strings.Contains(lower, "provider did not confirm acceptance before the reconciliation deadline") {
+		if zh {
+			return "模型服务未在规定时间内确认接收任务，预扣费用已自动退回，请直接重试", "provider_acceptance_timeout", true
+		}
+		return "The model provider did not confirm acceptance in time; the reservation was refunded, please retry", "provider_acceptance_timeout", true
+	}
+
+	if strings.Contains(lower, "the original submission did not start and was not charged") {
+		if zh {
+			return "原请求未实际开始且未扣费，请直接重新点击生成", "video_submission_not_started", true
+		}
+		return "The original submission did not start and was not charged; please submit a new request", "video_submission_not_started", true
+	}
+
+	if strings.Contains(lower, "role must be specified for image contents") {
+		if zh {
+			return "参考图缺少用途角色设置（首帧/尾帧/参考图），本次未扣费，请重新选择参考模式后重试", "InvalidParameter", true
+		}
+		return "Each image input must specify a role (first frame, last frame, or reference); no charge was incurred, please check your mode and retry", "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "do request failed: upstream error") {
+		if zh {
+			return InternalTaskPublicMessage, "upstream_error", true
+		}
+		return "Upstream service request failed; no charge was incurred, please retry later", "upstream_error", true
+	}
+
+	return "", "", false
+}
+
+// ShouldNormalizeExtraTaskPublicError reports whether rawReason/errCode matches
+// any pattern handled by media_validation_error.go so ShouldNormalizeTaskPublicError
+// never drifts behind newly added normalizations.
+func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
+	trimmed := strings.TrimSpace(rawReason)
+	if trimmed == "" {
+		return false
+	}
+	if taskFailedCodePrefixPattern.MatchString(trimmed) {
+		return true
+	}
+	if wan3DurationAtMostPattern.MatchString(trimmed) ||
+		wan3DurationAtLeastPattern.MatchString(trimmed) ||
+		wan3DurationBetweenPattern.MatchString(trimmed) ||
+		wan3ImageResAtLeastPattern.MatchString(trimmed) ||
+		wan3ImageResAtMostPattern.MatchString(trimmed) ||
+		wan3MediaFormatPattern.MatchString(trimmed) {
+		return true
+	}
+	if seedreamPixelAtMostPattern.MatchString(trimmed) ||
+		seedreamPixelAtLeastPattern.MatchString(trimmed) ||
+		seedreamImageSizeLimitPattern.MatchString(trimmed) ||
+		downloadHTTP5xxPattern.MatchString(trimmed) {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
+	if lowerCode == "429005" || lowerCode == "model_unavailable" {
+		return true
+	}
+	for _, needle := range []string{
+		"transparent background requires a png input",
+		"could not be processed for layer decomposition",
+		"generated image hit security rule",
+		"voice id not exist",
+		"voice_id not exist",
+		"voice does not exist",
+		"concurrency limit reached",
+		"model_unavailable",
+		"gateway restarted while job was in flight",
+		"gpu host migrated during execution",
+		"http error 404: not found",
+		"submission interrupted before contacting provider",
+		"provider did not confirm acceptance before the reconciliation deadline",
+		"the original submission did not start and was not charged",
+		"role must be specified for image contents",
+		"do request failed: upstream error",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimRight(trimmed, "."), "generation failed")
+}
+
+func wan3MediaItemLabelZh(rawType string) string {
+	switch strings.ToLower(strings.TrimSpace(rawType)) {
+	case "reference_image":
+		return "参考图片"
+	case "reference_video":
+		return "参考视频"
+	case "reference_audio":
+		return "参考音频"
+	case "first_frame":
+		return "首帧图片"
+	case "last_frame":
+		return "尾帧图片"
+	default:
+		return "参考素材"
+	}
+}
+
+func unsupportedParamLabelZh(field string) string {
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "seed":
+		return "随机种子（seed）"
+	case "camera_fixed":
+		return "固定镜头（camera_fixed）"
+	case "frames":
+		return "帧数（frames）"
+	case "draft":
+		return "草稿模式（draft）"
+	case "service_tier":
+		return "服务档位（service_tier）"
+	case "tools":
+		return "联网搜索/扩展工具（tools）"
+	case "generate_audio":
+		return "音频生成开关（generate_audio）"
+	case "audio_url", "audio_urls", "target_audio_url", "reference_audio_urls":
+		return "参考音频"
+	case "end_image_url", "last_frame_url":
+		return "尾帧图片"
+	case "middle_image_url", "middle_frame_time":
+		return "中间帧图片"
+	case "reference_video_urls", "video_urls":
+		return "参考视频"
+	case "reference_image_urls":
+		return "参考图片"
+	case "scene_preset":
+		return "场景预设（scene_preset）"
+	default:
+		return field
+	}
+}
+
+// LocalizeMediaValidationError translates local gateway media validation errors
+// (Wan 3.0, Seedance, MiniMax H3 / fal, Kling, Managed Audio) and synchronous
+// upstream parameter rejections into clear, actionable copy for Chinese callers
+// while preserving clean English copy for English callers.
+func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	// First check deterministic Wan 3.0 and image-parameter constraints that can
+	// arrive synchronously on 400 rejections. Never match uncertain 5xx/transport
+	// or async lifecycle strings here (those belong only in NormalizeTaskPublicErrorForLang).
+	if msg, _, ok := NormalizeWan3MediaError(trimmed, code, nil, zh); ok {
+		return msg, true
+	}
+	if !downloadHTTP5xxPattern.MatchString(trimmed) {
+		if msg, _, ok := NormalizeImageConstraintUpstreamError(trimmed, code, "", zh); ok {
+			return msg, true
+		}
+	}
+	lowerRaw := strings.ToLower(trimmed)
+	if strings.Contains(lowerRaw, "voice id not exist") || strings.Contains(lowerRaw, "voice_id not exist") || strings.Contains(lowerRaw, "voice does not exist") {
+		if zh {
+			return "当前选择的音色不存在或已失效，本次未扣费，请重新选择音色后重试", true
+		}
+		return "The selected voice does not exist or is no longer available; no charge was incurred, please choose another voice and retry", true
+	}
+	if strings.Contains(lowerRaw, "role must be specified for image contents") {
+		if zh {
+			return "参考图缺少用途角色设置（首帧/尾帧/参考图），本次未扣费，请重新选择参考模式后重试", true
+		}
+		return "Each image input must specify a role (first frame, last frame, or reference); no charge was incurred, please check your mode and retry", true
+	}
+
+	if !zh {
+		return "", false
+	}
+
+	cleaned := strings.TrimSpace(statusCodeLeadPattern.ReplaceAllString(trimmed, ""))
+	lower := strings.ToLower(cleaned)
+
+	// 1. Wan 3.0 (Ali & VOD) local validations
+	if m := localWan3DurationPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("Wan 3.0 生成时长需在 %s–%s 秒之间，本次未扣费，请调整时长后重试", m[1], m[2]), true
+	}
+	if m := localWan3TooManyPattern.FindStringSubmatch(cleaned); len(m) == 2 {
+		return fmt.Sprintf("Wan 3.0 传入的%s数量超过上限，本次未扣费，请减少数量后重试", wan3MediaItemLabelZh(m[1])), true
+	}
+	switch {
+	case strings.Contains(lower, "wan3.0-video supports 480p, 720p or 1080p"):
+		return "Wan 3.0 仅支持 480P、720P 或 1080P 分辨率，本次未扣费，请切换分辨率后重试", true
+	case strings.Contains(lower, "unsupported wan3.0-video ratio") || strings.Contains(lower, "vod wan supports adaptive, 16:9, 9:16"):
+		return "当前画幅比例不受 Wan 3.0 支持（支持自适应、16:9、9:16、4:3、3:4、1:1），本次未扣费，请调整画幅比例后重试", true
+	case strings.Contains(lower, "unsupported wan3.0-video size"):
+		return "当前输出尺寸不受 Wan 3.0 支持，本次未扣费，请改用 480P/720P/1080P 与标准画幅比例后重试", true
+	case strings.Contains(lower, "last frame requires first frame"):
+		return "使用尾帧时必须同时提供首帧图片，本次未扣费，请补充首帧图片后重试", true
+	case strings.Contains(lower, "frame and reference modes cannot be mixed"):
+		return "首尾帧模式不能与参考素材同时混用，本次未扣费，请仅保留首尾帧或切换为全能参考模式后重试", true
+	case strings.Contains(lower, "wan 3 image_to_video accepts at most two frame images"):
+		return "图生视频模式最多支持 2 张首尾帧图片，本次未扣费，请移除多余素材或切换为全能参考模式后重试", true
+	case strings.Contains(lower, "wan 3 reference mode cannot use frame roles"):
+		return "全能参考模式不支持设置首尾帧角色，本次未扣费，请将图片设为普通参考图或切换为首尾帧模式后重试", true
+	case strings.Contains(lower, "wan 3 operation and references disagree"):
+		return "当前生成模式与参考素材不匹配（文生视频不可附带素材，图生或参考模式需至少传入一个素材），本次未扣费，请检查后重试", true
+	case strings.Contains(lower, "unsupported wan 3 operation"):
+		return "Wan 3.0 不支持当前生成模式，本次未扣费，请切换为文生视频、图生视频或全能参考模式", true
+	case strings.Contains(lower, "vod wan does not document seed support"):
+		return "当前 Wan 3.0 通道暂不支持固定随机种子（seed），本次未扣费，请清空随机种子后重试", true
+	case strings.Contains(lower, "unsupported wan 3 media url") || strings.Contains(lower, "invalid wan 3 media type or url"):
+		return "参考素材链接或类型无效，本次未扣费，请重新上传参考素材后重试", true
+	case strings.Contains(lower, "file/link requires prompt_extend"):
+		return "传入文档或链接素材时需要开启提示词优化（prompt_extend），本次未扣费，请开启后重试", true
+	}
+
+	// 2. Measured reference audio / video validations (Seedance & fal H3)
+	if m := localRefAudioDurationPattern.FindStringSubmatch(cleaned); len(m) == 5 {
+		return fmt.Sprintf("第 %s 段参考音频（@音频%s）时长不符合要求（当前约 %s 秒，需在 %s–%s 秒之间），本次未扣费，请裁剪或更换该音频后重试", m[1], m[1], formatCompactSeconds(m[2]), formatCompactSeconds(m[3]), formatCompactSeconds(m[4])), true
+	}
+	if m := localRefAudioBytesPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		if maxBytes, err := strconv.ParseInt(m[2], 10, 64); err == nil && maxBytes > 0 {
+			maxMB := float64(maxBytes) / (1024 * 1024)
+			return fmt.Sprintf("第 %s 段参考音频（@音频%s）文件体积超出上限（最大 %.0f MB），本次未扣费，请压缩后重试", m[1], m[1], maxMB), true
+		}
+		return fmt.Sprintf("第 %s 段参考音频（@音频%s）文件体积超出上限，本次未扣费，请压缩后重试", m[1], m[1]), true
+	}
+	if m := localRefAudioTotalPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("参考音频总时长超出上限（当前合计约 %s 秒，最多支持 %s 秒），本次未扣费，请缩短或减少参考音频后重试", formatCompactSeconds(m[1]), formatCompactSeconds(m[2])), true
+	}
+	if m := localFalRefDurPattern.FindStringSubmatch(cleaned); len(m) == 6 {
+		kind := strings.ToLower(m[1])
+		label := ReferenceAssetSlotLabel(kind, atoiPositive(m[2]), true)
+		return fmt.Sprintf("%s时长不符合要求（当前约 %s 秒，需在 %s–%s 秒之间），本次未扣费，请裁剪或更换后重试", label, formatCompactSeconds(m[3]), formatCompactSeconds(m[4]), formatCompactSeconds(m[5])), true
+	}
+	if m := localFalRefSizePattern.FindStringSubmatch(cleaned); len(m) == 4 {
+		kind := strings.ToLower(m[1])
+		label := ReferenceAssetSlotLabel(kind, atoiPositive(m[2]), true)
+		if m[3] != "" {
+			return fmt.Sprintf("%s文件体积超出上限（最大 %s MB），本次未扣费，请压缩后重试", label, m[3]), true
+		}
+		return fmt.Sprintf("%s文件体积超出上限，本次未扣费，请压缩后重试", label), true
+	}
+	if m := localFalRefUnreadablePattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		kind := strings.ToLower(m[1])
+		label := ReferenceAssetSlotLabel(kind, atoiPositive(m[2]), true)
+		return fmt.Sprintf("%s无法读取或格式不受支持，本次未扣费，请检查素材链接或重新上传后重试", label), true
+	}
+	if m := localFalRefTotalPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		if strings.HasPrefix(strings.ToLower(m[1]), "video") {
+			return fmt.Sprintf("参考视频总时长超出上限（最多支持 %s 秒），本次未扣费，请缩短或减少参考视频后重试", formatCompactSeconds(m[2])), true
+		}
+		return fmt.Sprintf("参考音频总时长超出上限（最多支持 %s 秒），本次未扣费，请缩短或减少参考音频后重试", formatCompactSeconds(m[2])), true
+	}
+
+	// 3. Generic catalog, Seedance, fal H3, Kling, and Music validations
+	if m := localCatalogDurationPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("生成时长需在 %s–%s 秒之间，本次未扣费，请调整时长后重试", m[1], m[2]), true
+	}
+	if m := localFalDurationRangePattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		if m[1] != "" && m[2] != "" {
+			if strings.Contains(lower, "whole-second") || strings.Contains(lower, "whole seconds") {
+				return fmt.Sprintf("生成时长需在 %s–%s 秒之间且为整数秒，本次未扣费，请调整时长后重试", formatCompactSeconds(m[1]), formatCompactSeconds(m[2])), true
+			}
+			return fmt.Sprintf("生成时长需在 %s–%s 秒之间，本次未扣费，请调整时长后重试", formatCompactSeconds(m[1]), formatCompactSeconds(m[2])), true
+		}
+		return "生成时长超出当前模型支持的范围，本次未扣费，请调整时长后重试", true
+	}
+	if m := localFalUnsupportedKeyPattern.FindStringSubmatch(cleaned); len(m) == 2 {
+		return fmt.Sprintf("当前模型不支持 %s，本次未扣费，请取消该设置后重试", unsupportedParamLabelZh(m[1])), true
+	}
+	if m := localSeedanceUnsupportedField.FindStringSubmatch(cleaned); len(m) == 2 {
+		return fmt.Sprintf("当前模型暂不支持 %s，本次未扣费，请关闭该选项后重试", unsupportedParamLabelZh(m[1])), true
+	}
+	if localSeedanceToolsUnsupported.MatchString(cleaned) {
+		return fmt.Sprintf("当前模型暂不支持 %s，本次未扣费，请关闭该选项后重试", unsupportedParamLabelZh("tools")), true
+	}
+	if m := localMusicLyricsLimitPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("音乐描述不能超过 %s 字，歌词不能超过 %s 字，本次未扣费，请精简文字后重试", m[1], m[2]), true
+	}
+	if m := localPriorityRangePattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("任务优先级需在 %s–%s 之间，本次未扣费，请调整后重试", m[1], m[2]), true
+	}
+
+	switch {
+	case strings.Contains(lower, "video resolution is not supported") || strings.Contains(lower, "unsupported fal h3 resolution"):
+		return "当前模型不支持所选分辨率，本次未扣费，请切换其他分辨率后重试", true
+	case strings.Contains(lower, "h3 styles outputs 768p"):
+		return "当前风格模型仅支持 768P 分辨率，本次未扣费，请切换为 768P 后重试", true
+	case strings.Contains(lower, "resolution with images is not supported"):
+		return "带参考图生成时不支持当前分辨率，本次未扣费，请切换为模型支持的分辨率后重试", true
+	case strings.Contains(lower, "video ratio is not supported") || strings.Contains(lower, "unsupported reference aspect ratio"):
+		return "当前模型不支持所选画幅比例，本次未扣费，请切换其他画幅比例后重试", true
+	case strings.Contains(lower, "audio generation is not supported"):
+		return "当前模型不支持生成音频，本次未扣费，请关闭声音开关或更换支持有声的模型后重试", true
+	case strings.Contains(lower, "automatic duration is not supported"):
+		return "当前模型不支持自动时长，本次未扣费，请手动选择具体秒数后重试", true
+	case strings.Contains(lower, "this frame task requires ratio adaptive"):
+		return "首尾帧模式要求画幅比例设为「自适应（adaptive）」，本次未扣费，请切换画幅比例后重试", true
+	case strings.Contains(lower, "draft mode requires 480p resolution"):
+		return "草稿模式仅支持 480P 分辨率，本次未扣费，请将分辨率切换为 480P 后重试", true
+	case strings.Contains(lower, "draft mode does not support reference videos"):
+		return "草稿模式暂不支持传入参考视频，本次未扣费，请移除参考视频或关闭草稿模式后重试", true
+	case strings.Contains(lower, "draft_task_id requires 720p or 1080p resolution"):
+		return "从草稿精修生成仅支持 720P 或 1080P 分辨率，本次未扣费，请切换分辨率后重试", true
+	case strings.Contains(lower, "draft_task_id does not accept media references"):
+		return "从草稿精修生成时不能额外传入参考素材，本次未扣费，请清空参考素材后重试", true
+	case strings.Contains(lower, "draft cannot be combined with draft_task_id"):
+		return "不能同时开启草稿模式与草稿精修，本次未扣费，请取消其中一项后重试", true
+	case strings.Contains(lower, "draft_task_id is not supported"):
+		return "当前模型不支持草稿精修（draft_task_id），本次未扣费，请更换支持的模型后重试", true
+	case strings.Contains(lower, "web_search requires a text-only request"):
+		return "开启联网搜索时仅支持纯文生视频，不能附带参考素材，本次未扣费，请移除参考素材或关闭联网搜索后重试", true
+	case strings.Contains(lower, "edit requires a reference video, ratio adaptive, and duration -1"):
+		return "视频编辑模式需要传入参考视频、将画幅设为自适应并选择自动时长，本次未扣费，请检查参数后重试", true
+	case strings.Contains(lower, "extend requires a reference video and ratio adaptive"):
+		return "视频续写模式需要传入参考视频并将画幅设为自适应，本次未扣费，请检查参数后重试", true
+	case strings.Contains(lower, "video output format is not supported"):
+		return "当前模型不支持所选视频输出格式，本次未扣费，请切换为默认格式后重试", true
+	case strings.Contains(lower, "reference_to_video requires references without frame roles"):
+		return "全能参考模式需要传入参考素材且不能设置首尾帧角色，本次未扣费，请检查参考素材设置后重试", true
+	case strings.Contains(lower, "image_to_video requires first_frame or last_frame"):
+		return "首尾帧/图生视频模式至少需要提供首帧图片，本次未扣费，请上传首帧图片后重试", true
+	case strings.Contains(lower, "tokenhub kling image-to-video accepts a single first frame image"):
+		return "当前 Kling 模型图生视频仅支持 1 张首帧图片，本次未扣费，请保留 1 张图片后重试", true
+	case strings.Contains(lower, "h3 styles accepts one first frame") || strings.Contains(lower, "h3 styles content requires a first_frame image"):
+		return "当前风格模型最多支持 1 张首帧图片，本次未扣费，请移除多余素材后重试", true
+	case strings.Contains(lower, "unsupported media in h3 frame mode"):
+		return "首尾帧模式仅支持图片作为首/尾帧，不能混入视频或音频，本次未扣费，请切换为全能参考模式或移除多余素材后重试", true
+	case strings.EqualFold(cleaned, "prompt is required"):
+		return "请先输入提示词后再生成", true
+	case strings.Contains(lower, "reference video must be 2–15 seconds within the size limit") || strings.Contains(lower, "reference video must be 2-15 seconds within the size limit"):
+		return "参考视频时长需在 2–15 秒之间且不超过体积上限，本次未扣费，请裁剪或压缩参考视频后重试", true
+	case strings.Contains(lower, "reference audio must be 2–15 seconds within the size limit") || strings.Contains(lower, "reference audio must be 2-15 seconds within the size limit"):
+		return "参考音频时长需在 2–15 秒之间且不超过体积上限，本次未扣费，请裁剪或压缩参考音频后重试", true
+	}
+
+	return "", false
+}
+
+func atoiPositive(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}

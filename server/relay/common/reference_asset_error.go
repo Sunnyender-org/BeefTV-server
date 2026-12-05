@@ -1095,6 +1095,9 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 	if trimmed == "" {
 		return false
 	}
+	if ShouldNormalizeExtraTaskPublicError(errCode, trimmed) {
+		return true
+	}
 	if strings.HasPrefix(trimmed, "{") ||
 		ContainsTaskPublicRequestID(trimmed) ||
 		IsUpstreamMediaPolicyError(errCode, trimmed) {
@@ -1171,12 +1174,28 @@ func isPlaceholderTaskErrorCode(code string) bool {
 // upstream failure reasons, strips request IDs, and removes embedded URLs across
 // all task channels.
 func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
+	return NormalizeTaskPublicErrorForLang(rawReason, fallbackCode, nil, true)
+}
+
+// NormalizeTaskPublicErrorWithMediaKinds is like NormalizeTaskPublicError but
+// uses the ordered input media kinds saved on the task (e.g. Wan 3.0's
+// input.media array) so mixed-index errors like media[2] resolve to the exact
+// per-kind reference slot (@图片N / @视频N / @音频N).
+func NormalizeTaskPublicErrorWithMediaKinds(rawReason, fallbackCode string, mediaKinds []string) (string, string) {
+	return NormalizeTaskPublicErrorForLang(rawReason, fallbackCode, mediaKinds, true)
+}
+
+// NormalizeTaskPublicErrorForLang normalizes an upstream task failure reason
+// into Chinese (zh=true) or English (zh=false) while preserving exact reference
+// slot attribution when mediaKinds is provided.
+func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds []string, zh bool) (string, string) {
 	msg, envelopeCode, _ := unwrapUpstreamErrorEnvelope(rawReason)
-	hadStatusWrapper := taskFailedStatusPrefixPattern.MatchString(msg)
-	if hadStatusWrapper {
-		msg = strings.TrimSpace(taskFailedStatusPrefixPattern.ReplaceAllString(msg, ""))
-	}
+	strippedMsg, wrapperCode, hadStatusWrapper := stripTaskFailureWrappers(msg)
+	msg = strippedMsg
 	code := strings.TrimSpace(fallbackCode)
+	if isPlaceholderTaskErrorCode(code) && wrapperCode != "" {
+		code = wrapperCode
+	}
 	if code == "" && envelopeCode != "" {
 		code = envelopeCode
 	} else if strings.EqualFold(envelopeCode, "InternalServiceError") {
@@ -1207,6 +1226,9 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		strings.Contains(lowerMsg, "not authorized to access application") ||
 		strings.Contains(lowerMsg, "exhausted balance") ||
 		strings.Contains(lowerMsg, "locked balance") {
+		if !zh {
+			return "The video generation channel is currently busy; no charge was incurred, please retry later", "upstream_crowded"
+		}
 		return CrowdedTaskPublicMessage, "upstream_crowded"
 	}
 	if msg == InternalTaskPublicMessage ||
@@ -1214,26 +1236,38 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		strings.Contains(lowerMsg, "internalserviceerror") ||
 		strings.Contains(lowerMsg, "unexpected internal error") ||
 		isBareSupplierFailureReason(lowerMsg) {
+		if !zh {
+			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+		}
 		return InternalTaskPublicMessage, "upstream_error"
 	}
 	if msg == ManagedAudioInternalTaskPublicMessage ||
 		(strings.Contains(lowerMsg, "seedaudi") && (strings.Contains(lowerMsg, "api status 5") || strings.Contains(lowerMsg, "internal server error"))) ||
 		(strings.HasPrefix(msg, "音频服务拒绝了这次请求") && (strings.Contains(lowerMsg, "api status 5") || strings.Contains(lowerMsg, ", body: {") || strings.Contains(lowerMsg, "internal server error"))) {
+		if !zh {
+			return "Audio generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+		}
 		return ManagedAudioInternalTaskPublicMessage, "upstream_error"
 	}
 	if strings.EqualFold(code, "content_moderation_rejected") ||
 		strings.Contains(lowerMsg, "request or generated output did not pass content moderation") {
+		if !zh {
+			return "Input or generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry", "content_moderation_rejected"
+		}
 		return "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试", "content_moderation_rejected"
 	}
 	if strings.EqualFold(code, "video_canceled") ||
 		strings.Contains(lowerMsg, "video generation request was canceled") {
+		if !zh {
+			return "The video generation task was canceled; no charge was incurred", "video_canceled"
+		}
 		return "视频生成任务已取消，本次未扣费", "video_canceled"
 	}
 	policyInputCode := code
 	if isPlaceholderTaskErrorCode(policyInputCode) && !isPlaceholderTaskErrorCode(envelopeCode) {
 		policyInputCode = envelopeCode
 	}
-	if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(policyInputCode, msg, true); ok {
+	if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(policyInputCode, msg, zh); ok {
 		if isPlaceholderTaskErrorCode(code) {
 			if !isPlaceholderTaskErrorCode(policyInputCode) {
 				code = policyInputCode
@@ -1244,25 +1278,49 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		return policyMsg, code
 	}
 	if hadStatusWrapper && msg == "" {
+		if !zh {
+			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+		}
 		return InternalTaskPublicMessage, "upstream_error"
+	}
+	if wanMsg, wanCode, ok := NormalizeWan3MediaError(msg, code, mediaKinds, zh); ok {
+		return wanMsg, wanCode
+	}
+	if imgMsg, imgCode, ok := NormalizeImageConstraintUpstreamError(msg, code, "", zh); ok {
+		return imgMsg, imgCode
+	}
+	if provMsg, provCode, ok := NormalizeProviderOrLifecycleTaskError(msg, code, zh); ok {
+		return provMsg, provCode
 	}
 	if !blamesOutputDelivery(lowerMsg) && (strings.Contains(lowerMsg, "failed to download media") || strings.Contains(lowerCode, "downloadfailed") || strings.Contains(lowerMsg, "timeout while downloading")) &&
 		(strings.Contains(lowerMsg, "context deadline exceeded") || strings.Contains(lowerMsg, "timeout")) {
+		if !zh {
+			return "Upstream timed out while downloading reference media; no charge was incurred, please retry", "media_download_timeout"
+		}
 		return "上游拉取参考素材超时，本次未扣费，请直接重试", "media_download_timeout"
 	}
 	if !blamesOutputDelivery(lowerMsg) && (strings.Contains(lowerMsg, "failed to download media") || strings.Contains(lowerMsg, "failed to download image") || strings.Contains(lowerMsg, "failed to download mask") || strings.Contains(lowerCode, "downloadfailed")) {
+		if !zh {
+			return "Reference media could not be fetched by upstream or its link expired; no charge was incurred, please re-upload and retry", "media_download_failed"
+		}
 		return "参考素材无法被上游读取或链接已失效，本次未扣费，请重新上传后重试", "media_download_failed"
 	}
 	if match := draftTaskResolutionPattern.FindStringSubmatch(msg); len(match) == 2 {
+		if !zh {
+			return fmt.Sprintf("Draft-to-final generation (draft_task_id) only supports %s resolution; no charge was incurred, please change resolution and retry", strings.ToLower(match[1])), "InvalidParameter"
+		}
 		return fmt.Sprintf("基于样片精修（draft_task_id）仅支持 %s 分辨率，本次未扣费，请调整分辨率后重试", strings.ToLower(match[1])), "InvalidParameter"
 	}
 	if match := inputPlusDurationLimitPattern.FindStringSubmatch(msg); len(match) == 3 {
+		if !zh {
+			return fmt.Sprintf("Combined reference video and output duration exceeds the limit (current %ss, max %ss); no charge was incurred, please shorten the reference video or output duration", match[1], match[2]), "InvalidParameter"
+		}
 		return fmt.Sprintf("参考视频与生成总时长超出上限（当前共 %s 秒，上限 %s 秒），本次未扣费，请缩短参考视频或生成时长后重试", match[1], match[2]), "InvalidParameter"
 	}
-	if match := unsupportedImageFormatTaskPattern.FindStringSubmatch(msg); len(match) == 2 {
-		return fmt.Sprintf("参考图片格式不受支持（不支持 %s），本次未扣费，请转换为 JPG/PNG/WEBP 后重试", strings.ToLower(match[1])), "invalid_reference_media"
-	}
 	if strings.EqualFold(msg, "http error 400: bad request") {
+		if !zh {
+			return "Upstream rejected the request parameters; no charge was incurred, please check your prompt or reference media and retry", "InvalidParameter"
+		}
 		return "上游拒绝了此次请求参数，本次未扣费，请检查提示词或参考素材后重试", "InvalidParameter"
 	}
 	if isReferenceImageDimensionText(msg) {
@@ -1272,6 +1330,12 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 				actual = strings.ReplaceAll(strings.TrimSpace(match[3]), "x", "×")
 				actual = strings.ReplaceAll(actual, "X", "×")
 			}
+			if !zh {
+				if actual != "" {
+					return fmt.Sprintf("Reference image resolution exceeds the limit (current %s px, max %dx%d px); please resize and retry", actual, b.MaxWidth, b.MaxHeight), "invalid_reference_media"
+				}
+				return fmt.Sprintf("Reference image resolution exceeds the limit (max %dx%d px); please resize and retry", b.MaxWidth, b.MaxHeight), "invalid_reference_media"
+			}
 			if actual != "" {
 				return fmt.Sprintf("参考图分辨率超出上限（当前为 %s 像素，最大支持 %d×%d 像素），请压缩或更换该素材后重试", actual, b.MaxWidth, b.MaxHeight), "invalid_reference_media"
 			}
@@ -1279,6 +1343,9 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 		}
 	}
 	if strings.Contains(lowerMsg, "first/last frame content cannot be mixed with reference media content") {
+		if !zh {
+			return "First/last frame mode cannot be mixed with reference media; no charge was incurred, please use either frame mode or multi-reference mode and retry", "InvalidParameter"
+		}
 		return "首尾帧模式不能与参考图、参考视频或参考音频同时混用，本次未扣费，请切换为纯首尾帧或纯多模态参考后重试（建议将客户端更新至最新版）", "InvalidParameter"
 	}
 	msg = StripGatewayRequestID(msg)
@@ -1286,6 +1353,9 @@ func NormalizeTaskPublicError(rawReason, fallbackCode string) (string, string) {
 	msg = strings.TrimRight(strings.TrimSpace(msg), ".")
 	msg = SanitizePollFailureReason(msg)
 	if hadStatusWrapper && msg == "" {
+		if !zh {
+			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+		}
 		return InternalTaskPublicMessage, "upstream_error"
 	}
 	if code == "" {

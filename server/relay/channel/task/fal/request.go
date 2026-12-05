@@ -174,8 +174,13 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 	if spec.Seconds.FractionalMin > 0 {
 		catalogMin = spec.Seconds.FractionalMin
 	}
-	if p.Duration < max(minDuration, catalogMin) || p.Duration > float64(min(15, spec.Seconds.Max)) || ratio_setting.IsFalH3BaseModel(modelName) && p.Duration != math.Trunc(p.Duration) {
-		return nil, fmt.Errorf("duration is outside the model's configured range")
+	effectiveMin := max(minDuration, catalogMin)
+	effectiveMax := float64(min(15, spec.Seconds.Max))
+	if p.Duration < effectiveMin || p.Duration > effectiveMax || ratio_setting.IsFalH3BaseModel(modelName) && p.Duration != math.Trunc(p.Duration) {
+		if ratio_setting.IsFalH3BaseModel(modelName) {
+			return nil, fmt.Errorf("duration is outside the model's configured range (%g-%gs, whole seconds)", effectiveMin, effectiveMax)
+		}
+		return nil, fmt.Errorf("duration is outside the model's configured range (%g-%gs)", effectiveMin, effectiveMax)
 	}
 	if v := value("resolution"); v != nil {
 		s, ok := v.(string)

@@ -259,13 +259,14 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 		c.Set("fal_h3_videos", videos)
 	}
 	total := 0.0
-	for _, u := range p.Request.ReferenceVideoURLs {
+	for idx, u := range p.Request.ReferenceVideoURLs {
+		ordinal := idx + 1
 		v, ok := videos[u]
 		if !ok {
 			var err error
 			if encoded, inline := strings.CutPrefix(u, "data:video/mp4;base64,"); inline {
 				if len(encoded) > base64.StdEncoding.EncodedLen(spec.Videos.MaxBytes) {
-					return fmt.Errorf("reference video exceeds its size limit")
+					return fmt.Errorf("reference video #%d exceeds the size limit (max %.0f MB)", ordinal, float64(spec.Videos.MaxBytes)/(1024*1024))
 				}
 				data, e := base64.StdEncoding.DecodeString(encoded)
 				if e != nil {
@@ -280,12 +281,15 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 				}
 			}
 			if err != nil {
-				return fmt.Errorf("reference video cannot be read: %w", err)
+				return fmt.Errorf("reference video #%d cannot be read: %w", ordinal, err)
 			}
 			videos[u] = v
 		}
-		if v.DurationSeconds < 2 || v.DurationSeconds > 15 || service.ReferenceVideoSize(v) > int64(spec.Videos.MaxBytes) {
-			return fmt.Errorf("reference video must be 2–15 seconds within the size limit")
+		if v.DurationSeconds < 2 || v.DurationSeconds > 15 {
+			return fmt.Errorf("reference video #%d duration is %.2fs; must be between 2 and 15 seconds", ordinal, v.DurationSeconds)
+		}
+		if service.ReferenceVideoSize(v) > int64(spec.Videos.MaxBytes) {
+			return fmt.Errorf("reference video #%d exceeds the size limit (max %.0f MB)", ordinal, float64(spec.Videos.MaxBytes)/(1024*1024))
 		}
 		total += v.DurationSeconds
 	}
@@ -299,7 +303,8 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 		c.Set("fal_h3_audio", audios)
 	}
 	total = 0
-	for _, u := range p.Request.ReferenceAudioURLs {
+	for idx, u := range p.Request.ReferenceAudioURLs {
+		ordinal := idx + 1
 		a, ok := audios[u]
 		if !ok {
 			var err error
@@ -309,12 +314,15 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 				a, err = service.LoadReferenceAudio(c.Request.Context(), u)
 			}
 			if err != nil {
-				return fmt.Errorf("reference audio cannot be read: %w", err)
+				return fmt.Errorf("reference audio #%d cannot be read: %w", ordinal, err)
 			}
 			audios[u] = a
 		}
-		if a.DurationSeconds < 2 || a.DurationSeconds > 15 || a.SizeBytes > int64(spec.Audios.MaxBytes) {
-			return fmt.Errorf("reference audio must be 2–15 seconds within the size limit")
+		if a.DurationSeconds < 2 || a.DurationSeconds > 15 {
+			return fmt.Errorf("reference audio #%d duration is %.2fs; must be between 2 and 15 seconds", ordinal, a.DurationSeconds)
+		}
+		if a.SizeBytes > int64(spec.Audios.MaxBytes) {
+			return fmt.Errorf("reference audio #%d exceeds the size limit (max %.0f MB)", ordinal, float64(spec.Audios.MaxBytes)/(1024*1024))
 		}
 		total += a.DurationSeconds
 	}

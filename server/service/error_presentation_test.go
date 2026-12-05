@@ -532,3 +532,51 @@ func TestPresentLocalizesMediaCopyrightAndSensitiveModerationAndStripsUpstreamRe
 		require.Equal(t, tc.want, other.Error(), tc.raw)
 	}
 }
+
+func TestPresentLocalizesWan3SeedreamAndPreservesUserFacingErrors(t *testing.T) {
+	zhWan := types.NewErrorWithStatusCode(errors.New("wan3.0-video duration must be between 3 and 15 seconds"), "invalid_video_parameters", http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	PresentRelayErrorForUser(presentationCtx(t, "beeftv.cn"), zhWan)
+	require.Equal(t, http.StatusBadRequest, zhWan.StatusCode)
+	require.Contains(t, zhWan.Error(), "Wan 3.0 生成时长需在 3–15 秒之间")
+
+	enWan := types.NewErrorWithStatusCode(errors.New("wan3.0-video duration must be between 3 and 15 seconds"), "invalid_video_parameters", http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	PresentRelayErrorForUser(presentationCtx(t, "global.beefapi.com"), enWan)
+	require.Contains(t, enWan.Error(), "wan3.0-video duration must be between 3 and 15 seconds")
+
+	zhSeedream := upstreamError(
+		"The parameter `image` specified in the request are not valid: expected the pixel to be at most 36000000px, but received a 4168x10063px image instead",
+		"invalid_request_error", "InvalidParameter", http.StatusBadRequest,
+	)
+	PresentRelayErrorForUser(presentationCtx(t, "beeftv.cn"), zhSeedream)
+	require.Contains(t, zhSeedream.Error(), "4168×10063")
+	require.Contains(t, zhSeedream.Error(), "3600 万像素")
+
+	// Author-crafted IsUserFacingMessage errors must never be rewritten by mediaValidationCopy.
+	userFacing := types.WithOpenAIError(types.OpenAIError{
+		Code:    string(types.ErrorCodeVODMusicResultUnknown),
+		Type:    string(types.ErrorCodeVODMusicResultUnknown),
+		Message: "音频提交结果未确认，可能已收费，请勿重试。",
+	}, http.StatusBadGateway, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage())
+	PresentRelayErrorForUser(presentationCtx(t, "beeftv.cn"), userFacing)
+	require.Contains(t, userFacing.Error(), "可能已收费")
+
+	// Non-4xx/401/403 upstream errors carrying validation-looking text must still be redacted,
+	// never bypassing neutralUpstreamPresentation or claiming "本次未扣费".
+	for _, tc := range []struct {
+		status int
+		code   string
+		raw    string
+	}{
+		{http.StatusBadGateway, string(types.ErrorCodeVODMusicResultUnknown), "tts failed: voice id not exist"},
+		{http.StatusBadGateway, "upstream_error", "generated image hit security rule"},
+		{http.StatusServiceUnavailable, "InvalidParameter", "Duration should be at most 15s, got 16.747s (media[2], url: )"},
+		{http.StatusUnauthorized, "InvalidParameter", "role must be specified for image contents"},
+		{http.StatusForbidden, "InvalidParameter", "voice id not exist"},
+	} {
+		errObj := upstreamError(tc.raw, "upstream_error", tc.code, tc.status)
+		PresentRelayErrorForUser(presentationCtx(t, "beeftv.cn"), errObj)
+		require.NotContains(t, errObj.Error(), "本次未扣费", "status=%d raw=%s", tc.status, tc.raw)
+		require.NotContains(t, errObj.Error(), "音色不存在", "status=%d raw=%s", tc.status, tc.raw)
+		require.NotContains(t, errObj.Error(), "16.7 秒", "status=%d raw=%s", tc.status, tc.raw)
+	}
+}

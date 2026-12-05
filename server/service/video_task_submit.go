@@ -150,6 +150,9 @@ func snapshotVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform con
 	task.PrivateData.TokenId = info.TokenId
 	_, task.PrivateData.VideoRoutePinned = c.Get("specific_channel_id")
 	task.PrivateData.DirectVideoDelivery = info.DirectVideoDelivery || (DirectVideoDeliveryRequested(c) && IsDirectVideoDeliveryRoute(info))
+	if len(info.ReferenceMediaKinds) > 0 {
+		task.PrivateData.ReferenceMediaKinds = append([]string(nil), info.ReferenceMediaKinds...)
+	}
 	pricebookID := c.GetString("pricebook_id")
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		PricebookID:         pricebookID,
@@ -200,6 +203,9 @@ func prepareVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform cons
 	reserve := model.ReserveVideoTask
 	if plan != nil {
 		task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)
+		if len(info.ReferenceMediaKinds) > 0 {
+			task.PrivateData.ReferenceMediaKinds = append([]string(nil), info.ReferenceMediaKinds...)
+		}
 		task.PrivateData.ResultObjectKey = info.ManagedVideoObjectKey
 		task.PrivateData.ExternalVideoOutput = info.ExternalVideoOutput
 		task.PrivateData.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery || info.DirectVideoDelivery
@@ -243,6 +249,9 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 		task.PrivateData.Key = info.ApiKey
 	}
 	task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)
+	if len(info.ReferenceMediaKinds) > 0 {
+		task.PrivateData.ReferenceMediaKinds = append([]string(nil), info.ReferenceMediaKinds...)
+	}
 	task.PrivateData.ResultObjectKey = info.ManagedVideoObjectKey
 	task.PrivateData.ExternalVideoOutput = info.ExternalVideoOutput
 	if info != nil {

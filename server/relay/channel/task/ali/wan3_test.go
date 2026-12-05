@@ -306,3 +306,41 @@ func TestWan3PrimeRequestCanonicalMappingAndUsageParse(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, noSR.BillingResolution)
 }
+
+func TestWan3MediaKindsAndPollErrorSlotAttribution(t *testing.T) {
+	operation := "reference_to_video"
+	content, err := common.Marshal([]map[string]any{
+		{"type": "image_url", "role": "reference_image", "url": "https://example.com/portrait.png"},
+		{"type": "audio_url", "role": "reference_audio", "url": "https://example.com/voice.mp3"},
+	})
+	require.NoError(t, err)
+
+	req, err := BuildWan3Request(rc.TaskSubmitReq{
+		Prompt:    "@图片1 配合 @音频1 说话",
+		Operation: &operation,
+		Content:   content,
+	})
+	require.NoError(t, err)
+	kinds := Wan3MediaKinds(req)
+	require.Equal(t, []string{"image", "audio"}, kinds)
+
+	// OpenAI /v1/videos/{id} projection resolves media[2] -> @音频1 using saved ReferenceMediaKinds.
+	failedTask := &model.Task{
+		TaskID:     "task_wan3_audio_too_long",
+		Status:     model.TaskStatusFailure,
+		Progress:   "100%",
+		FailReason: "task failed, code: InvalidParameter , message: Duration should be at most 15s, got 16.747s (media[2], url: )",
+		Properties: model.Properties{OriginModelName: "wan3.0-video-prime"},
+		PrivateData: model.TaskPrivateData{
+			FailureErrorCode:    "InvalidParameter",
+			ReferenceMediaKinds: kinds,
+		},
+	}
+	payload, err := (&TaskAdaptor{}).ConvertToOpenAIVideo(failedTask)
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, common.Unmarshal(payload, &out))
+	errObj, _ := out["error"].(map[string]any)
+	require.Equal(t, "InvalidParameter", errObj["code"])
+	require.Equal(t, "第 1 段参考音频（@音频1）时长超出上限（当前约 16.7 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", errObj["message"])
+}

@@ -52,6 +52,30 @@ func Wan3TaskAction(plan *AliVideoRequest) string {
 	return model.ClassifyVideoTaskAction(items, false)
 }
 
+// Wan3MediaKinds extracts the ordered media kind list matching Wan 3.0's
+// 1-based input.media array so async media[N] errors attribute the exact slot.
+func Wan3MediaKinds(plan *AliVideoRequest) []string {
+	if plan == nil || len(plan.Input.Media) == 0 {
+		return nil
+	}
+	kinds := make([]string, 0, len(plan.Input.Media))
+	for _, media := range plan.Input.Media {
+		switch media.Type {
+		case "first_frame", "last_frame":
+			kinds = append(kinds, media.Type)
+		case "reference_image":
+			kinds = append(kinds, "image")
+		case "reference_video":
+			kinds = append(kinds, "video")
+		case "reference_audio":
+			kinds = append(kinds, "audio")
+		default:
+			kinds = append(kinds, media.Type)
+		}
+	}
+	return kinds
+}
+
 // BuildWan3Request shares the public Wan request contract with VOD without
 // allowing a provider mapping or metadata to change the canonical model.
 func BuildWan3Request(req relaycommon.TaskSubmitReq) (*AliVideoRequest, error) {

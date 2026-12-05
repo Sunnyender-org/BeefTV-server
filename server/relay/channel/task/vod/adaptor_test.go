@@ -390,3 +390,40 @@ func TestVODTaskIdentityBesideErrorStaysUnknown(t *testing.T) {
 	require.False(t, c.GetBool("video_submission_rejected"))
 	require.NotContains(t, taskErr.Error.Error(), "未扣费")
 }
+
+func TestVODWan3PreservesMediaSlotForReadTimeAttribution(t *testing.T) {
+	c, info := wanContext(t, `{"model":"wan3.0-video","prompt":"@图片1 配合 @音频1","operation":"reference_to_video","duration":5,"size":"480p","content":[{"type":"image_url","role":"reference_image","url":"https://example.com/p.png"},{"type":"audio_url","role":"reference_audio","url":"https://example.com/a.mp3"}]}`)
+	a := &TaskAdaptor{}
+	a.Init(info)
+	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+	require.Equal(t, []string{"image", "audio"}, info.ReferenceMediaKinds)
+
+	// ParseTaskResult keeps the sanitized raw Wan 3.0 media[2] reason instead of pre-baking a slot-less zh copy.
+	r, err := a.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"vod-wan3-1","Status":"FINISH","ErrCode":1,"ErrCodeExt":"InvalidParameter","Message":"Duration should be at most 15s, got 19.1s (media[2], url: https://secret.example.com/a.mp3)"}}}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusFailure, r.Status)
+	require.Contains(t, r.Reason, "media[2]")
+	require.NotContains(t, r.Reason, "secret.example.com")
+
+	task := &model.Task{
+		TaskID:     "task_vod_wan3_1",
+		Status:     model.TaskStatusFailure,
+		Progress:   "100%",
+		FailReason: r.Reason,
+		Properties: model.Properties{OriginModelName: "wan3.0-video"},
+		PrivateData: model.TaskPrivateData{
+			FailureErrorCode:    r.ErrorCode,
+			ReferenceMediaKinds: info.ReferenceMediaKinds,
+		},
+	}
+	require.Equal(t, "第 1 段参考音频（@音频1）时长超出上限（当前约 19.1 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", task.PublicFailReasonForLang(true))
+	require.Equal(t, "Reference audio #1 (@audio1) duration exceeds the limit (current 19.1s, max 15s); no charge was incurred, please trim to at most 15s and retry", task.PublicFailReasonForLang(false))
+
+	payload, err := a.ConvertToOpenAIVideo(task)
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, common.Unmarshal(payload, &out))
+	errObj, _ := out["error"].(map[string]any)
+	require.Equal(t, "InvalidParameter", errObj["code"])
+	require.Equal(t, "第 1 段参考音频（@音频1）时长超出上限（当前约 19.1 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", errObj["message"])
+}

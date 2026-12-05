@@ -1064,6 +1064,10 @@ type TaskRelayInfo struct {
 	ExternalVideoOutput      bool
 	DirectVideoDelivery      bool
 	ReferenceVideoObjectKeys []string
+	// ReferenceMediaKinds records the ordered media kinds (image/video/audio/first_frame/last_frame)
+	// sent in mixed upstream arrays (such as Wan 3.0 input.media) so async media[N] errors attribute
+	// the exact per-kind reference slot (@图片N / @视频N / @音频N).
+	ReferenceMediaKinds []string
 
 	ConsumeQuota bool
 

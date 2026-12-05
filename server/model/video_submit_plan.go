@@ -62,6 +62,9 @@ func SaveVideoSubmitPlan(ctx context.Context, plan *VideoSubmitPlan, task *Task)
 			return err
 		}
 		owned.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), task.PrivateData.ReferenceVideoObjectKeys...)
+		if len(task.PrivateData.ReferenceMediaKinds) > 0 {
+			owned.PrivateData.ReferenceMediaKinds = append([]string(nil), task.PrivateData.ReferenceMediaKinds...)
+		}
 		owned.PrivateData.ResultObjectKey = task.PrivateData.ResultObjectKey
 		owned.PrivateData.ExternalVideoOutput = task.PrivateData.ExternalVideoOutput
 		owned.PrivateData.DirectVideoDelivery = task.PrivateData.DirectVideoDelivery

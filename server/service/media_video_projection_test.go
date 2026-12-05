@@ -959,3 +959,49 @@ func TestManagedVideoProjectionDirectDeliveryAndAntiSpoofing(t *testing.T) {
 	require.Contains(t, out.Outputs[0].URL, "https://bucket.example.invalid/o/")
 	require.NotContains(t, out.Metadata, "delivery")
 }
+
+func TestManagedVideoProjectionLocalizesWan3SlotAndHistoricalErrors(t *testing.T) {
+	caller, _, task := videoProjectionFixture(t)
+	task.Status = model.TaskStatusFailure
+	task.PrivateData.BillingState = model.TaskBillingRefunded
+	task.PrivateData.FailureErrorCode = "InvalidParameter"
+	task.PrivateData.ReferenceMediaKinds = []string{"image", "audio"}
+	task.FailReason = "task failed, code: InvalidParameter , message: Duration should be at most 15s, got 16.747s (media[2], url: )"
+	require.NoError(t, task.Update())
+
+	zhCaller := caller
+	zhCaller.Lang = "zh-CN"
+	outZH, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "failed", outZH.Status)
+	require.NotNil(t, outZH.Error)
+	require.Equal(t, "InvalidParameter", outZH.Error.Reason)
+	require.Equal(t, "第 1 段参考音频（@音频1）时长超出上限（当前约 16.7 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", outZH.Error.UserMessage)
+	require.Equal(t, outZH.Error.UserMessage, outZH.Error.Message)
+
+	enCaller := caller
+	enCaller.Lang = "en"
+	outEN, err := ResolveManagedVideoTask(context.Background(), enCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "failed", outEN.Status)
+	require.NotNil(t, outEN.Error)
+	require.Equal(t, "Reference audio #1 (@audio1) duration exceeds the limit (current 16.7s, max 15s); no charge was incurred, please trim to at most 15s and retry", outEN.Error.UserMessage)
+	require.Equal(t, outEN.Error.UserMessage, outEN.Error.Message)
+
+	// Historical task without ReferenceMediaKinds never guesses a wrong @图片2/@音频2.
+	task.PrivateData.ReferenceMediaKinds = nil
+	require.NoError(t, task.Update())
+	outHist, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "第 2 个参考素材（视频或音频）时长超出上限（当前约 16.7 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", outHist.Error.UserMessage)
+	require.NotContains(t, outHist.Error.UserMessage, "@图片")
+	require.NotContains(t, outHist.Error.UserMessage, "@音频")
+
+	// Lifecycle reconciliation refund projects actionable Chinese copy for zh callers.
+	task.PrivateData.FailureErrorCode = ""
+	task.FailReason = VideoReconcileRefundReason
+	require.NoError(t, task.Update())
+	outReconcile, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "模型服务未在规定时间内确认接收任务，预扣费用已自动退回，请直接重试", outReconcile.Error.UserMessage)
+}
