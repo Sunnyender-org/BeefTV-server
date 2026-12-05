@@ -5892,7 +5892,7 @@
             "enum": [
               "media_tool"
             ],
-            "description": "可选业务用途标识：仅在 `kind: \"video\"` 用于视频超分/擦除大文件时传入 `\"media_tool\"`（单文件上限放宽至 1 GiB）；省略时按普通参考素材上限校验（参考视频 200 MiB）。"
+            "description": "可选业务用途标识：在 `kind: \"video\"` 用于视频超分/擦除大文件（单文件上限放宽至 1 GiB）或 `kind: \"audio\"` 用于音频分轨等媒体工具（单文件上限放宽至 90 MiB）时传入 `\"media_tool\"`；省略时按普通参考素材上限校验（参考视频 200 MiB、参考音频 15 MiB；Seed Audio 视频配音与翻译的源视频上限仍为 200 MiB）。"
           },
           "bytes": {
             "type": "integer",
