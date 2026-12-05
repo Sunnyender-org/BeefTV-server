@@ -38,9 +38,72 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
   padding: 16px 20px;
 }
 
+.global-compute-page .compute-model-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-model-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--global-soft);
+  font-family: var(--workspace-font-ui, var(--global-display));
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.global-compute-page .compute-model-tab:hover:not(.is-active) {
+  color: var(--global-ink);
+  border-color: color-mix(in srgb, var(--global-ink) 28%, transparent);
+  background: var(--workspace-hover);
+}
+
+.global-compute-page .compute-model-tab.is-active {
+  background: var(--global-ink);
+  border-color: var(--global-ink);
+  color: var(--global-paper);
+}
+
+.global-compute-page .compute-model-tab:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
+}
+
 .global-compute-page .compute-model-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--global-line);
+}
+
+.global-compute-page .compute-model-head-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.global-compute-page .compute-model-shared-note {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--global-dim);
+  white-space: nowrap;
 }
 
 .global-compute-page .compute-model-head h2 {
@@ -51,11 +114,50 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
   color: var(--global-ink);
 }
 
-.global-compute-page .compute-model-head code {
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--global-dim);
+.global-compute-page .compute-model-id-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--global-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--global-soft);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.global-compute-page .compute-model-id-btn code {
+  font-family: var(--workspace-font-code, var(--global-mono));
+  font-size: 12px;
+  line-height: 18px;
+  color: inherit;
   overflow-wrap: anywhere;
+}
+
+.global-compute-page .compute-model-id-btn svg {
+  flex: none;
+}
+
+.global-compute-page .compute-model-id-btn:hover {
+  color: var(--global-ink);
+  border-color: color-mix(in srgb, var(--global-ink) 28%, transparent);
+  background: var(--workspace-hover);
+}
+
+.global-compute-page .compute-model-id-btn.is-copied {
+  color: var(--workspace-success);
+  border-color: color-mix(in srgb, var(--workspace-success) 45%, transparent);
+}
+
+.global-compute-page .compute-model-id-btn:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
 }
 
 .global-compute-page .compute-model-grid {
@@ -531,7 +633,9 @@ html.dark .global-compute-page .compute-queue-text.is-queuing {
     animation: none;
   }
 
-  .global-compute-page .compute-gpu-fill {
+  .global-compute-page .compute-gpu-fill,
+  .global-compute-page .compute-model-tab,
+  .global-compute-page .compute-model-id-btn {
     transition: none;
   }
 }

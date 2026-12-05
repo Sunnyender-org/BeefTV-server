@@ -209,7 +209,8 @@ func sanitizeComputeClusterStatus(raw string) (string, bool) {
 
 func sanitizeComputeTaskMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "ref2va", "fl2va", "i2v", "t2va":
+	case "ref2va", "fl2va", "i2v", "t2va",
+		"upscale", "image_upscale", "video_depth", "matting", "tts":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return ""

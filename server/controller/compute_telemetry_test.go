@@ -228,3 +228,65 @@ func TestComputeH3StatusUpstreamErrorDoesNotLeakEndpointOrRedirect(t *testing.T)
 	require.NotContains(t, rec.Body.String(), "169.254.169.254")
 	require.NotContains(t, rec.Body.String(), "do-not-leak-token")
 }
+
+func TestComputeH3StatusPreservesUtilityTaskModesAndClearsWhenIdle(t *testing.T) {
+	resetComputeTelemetryCacheForTest()
+	body := map[string]any{
+		"cluster": map[string]any{
+			"name":              "MiniMax H3",
+			"model":             "MiniMax-H3",
+			"gpu_model":         "RTX PRO 5000 72GB",
+			"gpu_count":         7,
+			"healthy_gpu_count": 7,
+			"topology":          "hybrid",
+			"status":            "running",
+		},
+		"queue": map[string]any{
+			"depth":       0,
+			"max_depth":   20,
+			"active_jobs": 6,
+			"eta_seconds": 0,
+		},
+		"gpus": []map[string]any{
+			{"index": 0, "slot_label": "GPU 01", "healthy": true, "running": true, "task_mode": "upscale", "resolution": "2k", "duration_s": 12, "progress_pct": 40, "eta_seconds": 30},
+			{"index": 1, "slot_label": "GPU 02", "healthy": true, "running": true, "task_mode": "image_upscale", "resolution": "", "duration_s": 0, "progress_pct": 55, "eta_seconds": 6},
+			{"index": 2, "slot_label": "GPU 03", "healthy": true, "running": true, "task_mode": " Video_Depth ", "resolution": "source", "duration_s": 18, "progress_pct": 62, "eta_seconds": 19},
+			{"index": 3, "slot_label": "GPU 04", "healthy": true, "running": true, "task_mode": "matting", "resolution": "", "duration_s": 0, "progress_pct": 80, "eta_seconds": 2},
+			{"index": 4, "slot_label": "GPU 05", "healthy": true, "running": true, "task_mode": "tts", "resolution": "", "duration_s": 0, "progress_pct": 50, "eta_seconds": 3},
+			{"index": 5, "slot_label": "GPU 06", "healthy": true, "running": true, "task_mode": "unknown_future_mode", "resolution": "1080p", "duration_s": 5, "progress_pct": 20, "eta_seconds": 10},
+			{"index": 6, "slot_label": "GPU 07", "healthy": true, "running": false, "task_mode": "video_depth", "resolution": "source", "duration_s": 10, "progress_pct": 90, "eta_seconds": 5},
+		},
+		"updated_at": 1795823400,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	t.Setenv("BEEFTV_H3_TELEMETRY_URL", srv.URL)
+	ctx, rec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 1)
+	GetComputeH3Status(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Success bool                   `json:"success"`
+		Data    computeH3PublicPayload `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.Len(t, resp.Data.GPUs, 7)
+	require.Equal(t, "upscale", resp.Data.GPUs[0].TaskMode)
+	require.Equal(t, "image_upscale", resp.Data.GPUs[1].TaskMode)
+	require.Equal(t, "video_depth", resp.Data.GPUs[2].TaskMode)
+	require.Equal(t, "source", resp.Data.GPUs[2].Resolution)
+	require.Equal(t, 18, resp.Data.GPUs[2].DurationS)
+	require.Equal(t, "matting", resp.Data.GPUs[3].TaskMode)
+	require.Equal(t, "tts", resp.Data.GPUs[4].TaskMode)
+	require.Equal(t, "", resp.Data.GPUs[5].TaskMode)
+	require.False(t, resp.Data.GPUs[6].Running)
+	require.Equal(t, "", resp.Data.GPUs[6].TaskMode)
+	require.Equal(t, "", resp.Data.GPUs[6].Resolution)
+	require.Equal(t, 0, resp.Data.GPUs[6].DurationS)
+	require.Equal(t, 0, resp.Data.GPUs[6].ProgressPct)
+}

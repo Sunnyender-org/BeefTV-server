@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
 
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Check, Copy, RefreshCw } from 'lucide-react';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import { UserContext } from '../../../context/User';
 import { API, formatCNY } from './runtime';
@@ -26,6 +26,7 @@ import './enterprise-compute.css';
 
 const POLL_INTERVAL_MS = 5000;
 const SELF_HOSTED_MODEL_ID = 'minimax-h3-beeftv';
+const SELF_HOSTED_SUFFIX = '-beeftv';
 
 const COPY = {
   title: '自部署模型',
@@ -47,11 +48,323 @@ const TASK_MODE_LABELS = {
   fl2va: '首尾帧',
   i2v: '首帧图生',
   t2va: '文生音画',
+  upscale: '视频超分',
+  image_upscale: '图片超分',
+  video_depth: '深度动作捕捉',
+  matting: '图片抠图',
+  tts: '语音合成',
 };
+
+// Presentation order and labels for self-hosted cluster models.
+// Prices and capability limits always come from /api/enterprise/prices.
+const SELF_HOSTED_MODEL_META = {
+  'minimax-h3-beeftv': {
+    order: 0,
+    tabLabel: 'MiniMax H3',
+    name: 'BeefTV 自部署 MiniMax H3',
+    priceHeading: '视频价格',
+    specsHeading: '生成规格',
+  },
+  'flashvsr-plus-beeftv': {
+    order: 1,
+    tabLabel: 'FlashVSR+ 视频超分',
+    name: 'FlashVSR+ 视频超分',
+    priceHeading: '视频超分价格',
+    specsHeading: '能力规格',
+  },
+  'video-depth-anything-small-beeftv': {
+    order: 2,
+    tabLabel: 'Video Depth Anything Small',
+    name: 'Video Depth Anything Small',
+    priceHeading: '深度捕捉价格',
+    specsHeading: '能力规格',
+  },
+  'seedvr2-beeftv': {
+    order: 3,
+    tabLabel: 'SeedVR2 图片超分',
+    name: 'SeedVR2 图片超分',
+    priceHeading: '图片超分价格',
+    specsHeading: '能力规格',
+  },
+  'birefnet-beeftv': {
+    order: 4,
+    tabLabel: 'BiRefNet 图片抠图',
+    name: 'BiRefNet 图片抠图',
+    priceHeading: '图片抠图价格',
+    specsHeading: '能力规格',
+  },
+  'qwen3-tts-beeftv': {
+    order: 5,
+    tabLabel: 'Qwen3 TTS',
+    name: 'Qwen3 TTS',
+    priceHeading: '语音合成价格',
+    specsHeading: '能力规格',
+    characterBilled: true,
+  },
+};
+
+const UNIT_SUFFIXES = {
+  second: '/ 秒',
+  image: '/ 张',
+  minute: '/ 分钟',
+  song: '/ 首',
+  request: '/ 次',
+};
+
+function isValidPrice(value) {
+  return (
+    (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) &&
+    Number.isFinite(Number(value)) &&
+    Number(value) >= 0
+  );
+}
+
+async function copyModelIdText(text) {
+  if (globalThis.navigator?.clipboard?.writeText) {
+    try {
+      await globalThis.navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand copy.
+    }
+  }
+  const doc = globalThis.document;
+  if (!doc?.createElement || !doc?.body) return false;
+  let textarea;
+  try {
+    textarea = doc.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '-9999px';
+    doc.body.appendChild(textarea);
+    textarea.select();
+    return doc.execCommand?.('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    if (textarea?.parentNode) textarea.parentNode.removeChild(textarea);
+  }
+}
 
 export function formatComputeTaskMode(mode) {
   const key = String(mode || '').trim().toLowerCase();
-  return TASK_MODE_LABELS[key] || '视频生成';
+  return TASK_MODE_LABELS[key] || '集群任务';
+}
+
+export function formatComputeResolution(resolution) {
+  const trimmed = String(resolution || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'source') return '原画幅';
+  const parsed = parseVideoResolution(trimmed);
+  return parsed ? parsed.label : trimmed;
+}
+
+export function extractSelfHostedCatalog(catalog) {
+  const rows = Array.isArray(catalog?.models) ? catalog.models : [];
+  const capabilities = catalog?.capabilities && typeof catalog.capabilities === 'object'
+    ? catalog.capabilities
+    : {};
+
+  const models = rows
+    .filter((row) => String(row?.model_name || '').trim().toLowerCase().endsWith(SELF_HOSTED_SUFFIX))
+    .map((row) => {
+      const id = String(row.model_name || '').trim();
+      const key = id.toLowerCase();
+      const meta = SELF_HOSTED_MODEL_META[key] || {};
+      const customName = typeof row.display_name === 'string' ? row.display_name.trim() : '';
+      return {
+        id,
+        order: meta.order ?? 99,
+        tabLabel: customName || meta.tabLabel || id,
+        name: customName || meta.name || id,
+        priceHeading: meta.priceHeading || '模型价格',
+        specsHeading: meta.specsHeading || '能力规格',
+        row,
+        capability: capabilities[id] || capabilities[key] || null,
+      };
+    })
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+
+  const primaryEntry = models.find((m) => m.id.toLowerCase() === SELF_HOSTED_MODEL_ID);
+  return {
+    price: primaryEntry?.row,
+    capability: primaryEntry?.capability?.video_capabilities,
+    models,
+  };
+}
+
+export function formatSelfHostedPrice(row) {
+  if (!row || typeof row !== 'object') return null;
+  const tiers = Object.entries(row.per_second_cny || {})
+    .filter(([, amount]) => isValidPrice(amount))
+    .flatMap(([resolution, amount]) => {
+      const parsed = parseVideoResolution(resolution);
+      return parsed ? [{ ...parsed, amount: Number(amount) }] : [];
+    })
+    .sort((a, b) => a.rank - b.rank);
+  if (tiers.length > 0) {
+    return { kind: 'tiers', tiers, unit: '/ 秒' };
+  }
+  if (row.mode === 'per_request' && isValidPrice(row.per_request_cny)) {
+    const unitKey = String(row.unit || '').trim().toLowerCase();
+    return {
+      kind: 'single',
+      label: '单价',
+      amount: Number(row.per_request_cny),
+      unit: UNIT_SUFFIXES[unitKey] || '/ 次',
+    };
+  }
+  if (row.mode !== 'per_request' && isValidPrice(row.input_cny)) {
+    const key = String(row.model_name || '').trim().toLowerCase();
+    const isChar = Boolean(SELF_HOSTED_MODEL_META[key]?.characterBilled);
+    return {
+      kind: 'single',
+      label: '输入单价',
+      amount: Number(row.input_cny),
+      unit: isChar ? '/ 百万字符' : '/ 百万 Token',
+    };
+  }
+  return null;
+}
+
+export function buildSelfHostedSpecRows(capability) {
+  if (!capability || typeof capability !== 'object') return [];
+  const videoCap = capability.video_capabilities || (capability.resolutions || capability.duration || capability.references ? capability : null);
+  const upscaleCap = capability.media_capabilities?.upscale;
+  const videoMediaCap = capability.media_capabilities?.video;
+  const audioMediaCap = capability.media_capabilities?.audio;
+  const imageCap = capability.image_capabilities;
+
+  if (videoCap && typeof videoCap === 'object') {
+    const resolutions = (videoCap.resolutions || []).map(parseVideoResolution).filter(Boolean);
+    const highestResolution = resolutions.sort((a, b) => b.rank - a.rank)[0]?.label;
+    const duration = videoCap.duration;
+    const maxDuration = Math.max(0, ...[duration?.max, ...(duration?.values || [])].filter(Number.isFinite));
+    const referenceParts = [
+      [videoCap.references?.maxImages, '张图'],
+      [videoCap.references?.maxVideos, '段视频'],
+      [videoCap.references?.maxAudios, '段音频'],
+    ].filter(([count]) => Number.isInteger(count) && count > 0)
+      .map(([count, unit]) => `${count} ${unit}`);
+    return [
+      ['最长生成时长', maxDuration > 0 ? `${maxDuration} 秒` : ''],
+      ['最高分辨率', highestResolution],
+      ['全能参考', referenceParts.length > 0 ? `最多 ${referenceParts.join(' / ')}` : ''],
+    ].filter(([, value]) => value);
+  }
+
+  if (upscaleCap && typeof upscaleCap === 'object') {
+    const rows = [];
+    const factor = upscaleCap.controls?.upscale_factor;
+    if (Number.isFinite(factor?.min) && Number.isFinite(factor?.max)) {
+      rows.push(['放大倍率', `${factor.min}–${factor.max}×`]);
+    }
+    const refKinds = Array.isArray(upscaleCap.reference_kinds) ? upscaleCap.reference_kinds : [];
+    if (refKinds.includes('video')) rows.push(['输入类型', '单段视频']);
+    else if (refKinds.includes('image')) rows.push(['输入类型', '单张图片']);
+    const formats = Array.isArray(upscaleCap.output_formats)
+      ? upscaleCap.output_formats.map((f) => String(f || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (formats.length > 0) {
+      rows.push([
+        '输出格式',
+        upscaleCap.controls?.H264_output && formats.length === 1 && formats[0] === 'MP4'
+          ? 'H.264 MP4'
+          : formats.join(' / '),
+      ]);
+    }
+    return rows;
+  }
+
+  if (videoMediaCap && typeof videoMediaCap === 'object') {
+    const rows = [];
+    const ops = Array.isArray(videoMediaCap.operations) ? videoMediaCap.operations : [];
+    if (ops.includes('depth_capture')) rows.push(['处理类型', '灰度深度参考']);
+    const refKinds = Array.isArray(videoMediaCap.reference_kinds) ? videoMediaCap.reference_kinds : [];
+    if (refKinds.includes('video')) rows.push(['输入类型', '单段视频']);
+    const formats = Array.isArray(videoMediaCap.output_formats)
+      ? videoMediaCap.output_formats.map((f) => String(f || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (formats.length > 0) rows.push(['输出格式', formats.join(' / ')]);
+    return rows;
+  }
+
+  if (imageCap && typeof imageCap === 'object') {
+    const rows = [];
+    if (Number(imageCap.references?.maxImages) === 1) rows.push(['输入限制', '单图输入']);
+    if (imageCap.size?.parameter === 'none') rows.push(['输出尺寸', '原图尺寸']);
+    if (imageCap.transparentBackground?.supported) rows.push(['输出格式', '透明底 RGBA PNG']);
+    return rows;
+  }
+
+  if (audioMediaCap && typeof audioMediaCap === 'object') {
+    const rows = [];
+    const voiceEnum = Array.isArray(audioMediaCap.controls?.voice?.enum)
+      ? audioMediaCap.controls.voice.enum.map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const presetCount = voiceEnum.filter((v) => v !== 'auto').length;
+    const supportsClone =
+      voiceEnum.includes('auto') &&
+      Array.isArray(audioMediaCap.reference_kinds) &&
+      audioMediaCap.reference_kinds.includes('audio');
+    const autoLabel = String(audioMediaCap.controls?.voice?.labels?.auto || '');
+    const cloneLabel = /3\s*秒|三秒/.test(autoLabel) ? '3 秒克隆' : '音色克隆';
+    if (presetCount > 0 && supportsClone) {
+      rows.push(['音色支持', `${presetCount} 种音色 + ${cloneLabel}`]);
+    } else if (presetCount > 0) {
+      rows.push(['音色支持', `${presetCount} 种音色`]);
+    } else if (supportsClone) {
+      rows.push(['音色支持', cloneLabel]);
+    }
+    const maxChars = Number(audioMediaCap.prompt_max_chars);
+    if (Number.isFinite(maxChars) && maxChars > 0) {
+      rows.push(['单次字数', `≤ ${maxChars.toLocaleString('zh-CN')} 字`]);
+    }
+    const formats = Array.isArray(audioMediaCap.output_formats)
+      ? audioMediaCap.output_formats.map((f) => String(f || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (formats.length > 0) rows.push(['输出格式', formats.join(' / ')]);
+    return rows;
+  }
+
+  return [];
+}
+
+function CopyableModelId({ modelId }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  const handleCopy = async () => {
+    if (!modelId) return;
+    const ok = await copyModelIdText(modelId);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <button
+      type='button'
+      className={`compute-model-id-btn${copied ? ' is-copied' : ''}`}
+      onClick={handleCopy}
+      aria-label={copied ? `已复制模型 ID ${modelId}` : `复制模型 ID ${modelId}`}
+      title={copied ? '已复制精确模型 ID' : `点击复制精确模型 ID：${modelId}`}
+    >
+      <code>{modelId}</code>
+      {copied ? (
+        <Check size={12} strokeWidth={2} aria-hidden='true' />
+      ) : (
+        <Copy size={12} strokeWidth={1.75} aria-hidden='true' />
+      )}
+    </button>
+  );
 }
 
 export function formatComputeEta(seconds) {
@@ -109,70 +422,106 @@ function formatMoneyCNY(value) {
   return `¥${num.toFixed(2)}`;
 }
 
-function ComputeModelSummary({ catalog }) {
-  const prices = Object.entries(catalog?.price?.per_second_cny || {})
-    .filter(([, amount]) => Number.isFinite(amount) && amount >= 0)
-    .flatMap(([resolution, amount]) => {
-      const tier = parseVideoResolution(resolution);
-      return tier ? [{ ...tier, amount }] : [];
-    })
-    .sort((a, b) => a.rank - b.rank);
-  const capability = catalog?.capability;
-  const resolutions = (capability?.resolutions || []).map(parseVideoResolution).filter(Boolean);
-  const highestResolution = resolutions.sort((a, b) => b.rank - a.rank)[0]?.label;
-  const duration = capability?.duration;
-  const maxDuration = Math.max(0, ...[duration?.max, ...(duration?.values || [])].filter(Number.isFinite));
-  const referenceParts = [
-    [capability?.references?.maxImages, '张图'],
-    [capability?.references?.maxVideos, '段视频'],
-    [capability?.references?.maxAudios, '段音频'],
-  ].filter(([count]) => Number.isInteger(count) && count > 0)
-    .map(([count, unit]) => `${count} ${unit}`);
-  const specs = [
-    ['最长生成时长', maxDuration > 0 ? `${maxDuration} 秒` : ''],
-    ['最高分辨率', highestResolution],
-    ['全能参考', referenceParts.length > 0 ? `最多 ${referenceParts.join(' / ')}` : ''],
-  ].filter(([, value]) => value);
+function ComputeModelSummary({ catalog, initialModelId = SELF_HOSTED_MODEL_ID }) {
+  const [selectedId, setSelectedId] = useState(initialModelId);
+
+  const catalogModels = Array.isArray(catalog?.models) && catalog.models.length > 0
+    ? catalog.models
+    : [
+        {
+          id: SELF_HOSTED_MODEL_ID,
+          tabLabel: SELF_HOSTED_MODEL_META[SELF_HOSTED_MODEL_ID].tabLabel,
+          name:
+            (typeof catalog?.price?.display_name === 'string' && catalog.price.display_name.trim()) ||
+            SELF_HOSTED_MODEL_META[SELF_HOSTED_MODEL_ID].name,
+          priceHeading: SELF_HOSTED_MODEL_META[SELF_HOSTED_MODEL_ID].priceHeading,
+          specsHeading: SELF_HOSTED_MODEL_META[SELF_HOSTED_MODEL_ID].specsHeading,
+          row: catalog?.price,
+          capability: catalog?.capability,
+        },
+      ];
+
+  const activeModel =
+    catalogModels.find((m) => m.id === selectedId) || catalogModels[0];
+  const hasMultiple = Array.isArray(catalog?.models) && catalog.models.length > 1;
+  const formattedPrice = formatSelfHostedPrice(activeModel?.row);
+  const specs = buildSelfHostedSpecRows(activeModel?.capability);
+  const emptyPriceText = activeModel?.id === SELF_HOSTED_MODEL_ID ? '暂无可用秒价' : '暂无可用报价';
 
   return (
     <section className='compute-panel compute-model-panel' aria-labelledby='compute-model-title'>
-      <header className='compute-model-head'>
-        <div>
-          <h2 id='compute-model-title'>BeefTV 自部署 MiniMax H3</h2>
-          <code>{SELF_HOSTED_MODEL_ID}</code>
+      {!catalog?.error && hasMultiple ? (
+        <div className='compute-model-switcher' role='tablist' aria-label='切换自部署模型'>
+          {catalogModels.map((item) => {
+            const isSelected = item.id === activeModel.id;
+            return (
+              <button
+                key={item.id}
+                type='button'
+                role='tab'
+                aria-selected={isSelected}
+                className={`compute-model-tab${isSelected ? ' is-active' : ''}`}
+                onClick={() => setSelectedId(item.id)}
+              >
+                {item.tabLabel}
+              </button>
+            );
+          })}
         </div>
-      </header>
-      {catalog === null ? (
-        <p className='compute-model-status' role='status'>正在读取模型信息…</p>
-      ) : catalog?.error ? (
-        <p className='compute-model-status' role='alert'>模型价格与规格读取失败，请点击右上角刷新重试。</p>
-      ) : (
-        <div className='compute-model-grid'>
-          <div>
-            <h3>视频价格</h3>
-            {prices.length ? (
-              <dl className='compute-model-prices'>
-                {prices.map(({ label, amount }) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{formatCNY(amount)} <span>/ 秒</span></dd>
+      ) : null}
+
+      <div role={hasMultiple ? 'tabpanel' : undefined}>
+        <header className='compute-model-head'>
+          <div className='compute-model-head-copy'>
+            <h2 id='compute-model-title'>{activeModel.name}</h2>
+            <CopyableModelId key={activeModel.id} modelId={activeModel.id} />
+          </div>
+          {hasMultiple ? (
+            <span className='compute-model-shared-note'>共用下方 GPU 集群</span>
+          ) : null}
+        </header>
+
+        {catalog === null ? (
+          <p className='compute-model-status' role='status'>正在读取模型信息…</p>
+        ) : catalog?.error ? (
+          <p className='compute-model-status' role='alert'>模型价格与规格读取失败，请点击右上角刷新重试。</p>
+        ) : (
+          <div className='compute-model-grid'>
+            <div>
+              <h3>{activeModel.priceHeading}</h3>
+              {formattedPrice?.kind === 'tiers' ? (
+                <dl className='compute-model-prices'>
+                  {formattedPrice.tiers.map(({ label, amount }) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{formatCNY(amount)} <span>{formattedPrice.unit}</span></dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : formattedPrice?.kind === 'single' ? (
+                <dl className='compute-model-prices'>
+                  <div>
+                    <dt>{formattedPrice.label}</dt>
+                    <dd>{formatCNY(formattedPrice.amount)} <span>{formattedPrice.unit}</span></dd>
                   </div>
-                ))}
-              </dl>
-            ) : <p className='compute-model-status'>暂无可用秒价</p>}
+                </dl>
+              ) : (
+                <p className='compute-model-status'>{emptyPriceText}</p>
+              )}
+            </div>
+            <div>
+              <h3>{activeModel.specsHeading}</h3>
+              {specs.length ? (
+                <dl className='compute-model-specs'>
+                  {specs.map(([label, value]) => (
+                    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                  ))}
+                </dl>
+              ) : <p className='compute-model-status'>暂无可用规格</p>}
+            </div>
           </div>
-          <div>
-            <h3>生成规格</h3>
-            {specs.length ? (
-              <dl className='compute-model-specs'>
-                {specs.map(([label, value]) => (
-                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
-                ))}
-              </dl>
-            ) : <p className='compute-model-status'>暂无可用规格</p>}
-          </div>
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 }
@@ -180,6 +529,7 @@ function ComputeModelSummary({ catalog }) {
 export const GlobalComputeView = ({
   data = null,
   modelCatalog = null,
+  initialModelId = SELF_HOSTED_MODEL_ID,
   loading = false,
   refreshing = false,
   error = '',
@@ -230,7 +580,7 @@ export const GlobalComputeView = ({
           </header>
 
           <div className='global-workspace-content'>
-            <ComputeModelSummary catalog={modelCatalog} />
+            <ComputeModelSummary catalog={modelCatalog} initialModelId={initialModelId} />
             {loading && !hasSnapshot ? (
               <section className='global-data-surface'>
                 <FeedbackState kind='loading' title={COPY.loading} />
@@ -298,7 +648,8 @@ export const GlobalComputeView = ({
                           : 0;
                         const etaText = running ? formatComputeEta(gpu.eta_seconds) : '';
                         const specParts = [];
-                        if (gpu.resolution) specParts.push(gpu.resolution);
+                        const formattedRes = formatComputeResolution(gpu.resolution);
+                        if (formattedRes) specParts.push(formattedRes);
                         if (Number(gpu.duration_s) > 0) specParts.push(`${gpu.duration_s}s`);
 
                         return (
@@ -496,8 +847,6 @@ const GlobalCompute = () => {
   );
 
   const catalogSeq = useRef(0);
-  const modelCatalogRef = useRef(null);
-  modelCatalogRef.current = modelCatalog;
 
   const fetchModelCatalog = useCallback(async ({ forceRefresh = false } = {}) => {
     const seq = ++catalogSeq.current;
@@ -507,9 +856,7 @@ const GlobalCompute = () => {
         ...(forceRefresh ? { forceRefresh: true } : {}),
       });
       if (seq !== catalogSeq.current) return;
-      const price = catalog?.models?.find(row => row.model_name === SELF_HOSTED_MODEL_ID);
-      const capability = catalog?.capabilities?.[SELF_HOSTED_MODEL_ID]?.video_capabilities;
-      setModelCatalog({ price, capability });
+      setModelCatalog(extractSelfHostedCatalog(catalog));
     } catch {
       if (seq === catalogSeq.current) {
         setModelCatalog(prev => (prev && !prev.error ? prev : { error: true }));
@@ -559,9 +906,7 @@ const GlobalCompute = () => {
       stale={stale}
       onRefresh={() => {
         fetchStatus({ manual: true });
-        if (!modelCatalogRef.current || modelCatalogRef.current.error) {
-          fetchModelCatalog({ forceRefresh: true });
-        }
+        fetchModelCatalog({ forceRefresh: true });
       }}
     />
   );

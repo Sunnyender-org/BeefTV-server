@@ -20,7 +20,9 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   GlobalComputeView,
+  extractSelfHostedCatalog,
   formatComputeEta,
+  formatComputeResolution,
   formatComputeTaskMode,
 } from './GlobalCompute';
 
@@ -92,11 +94,21 @@ const samplePublicData = {
 };
 
 describe('GlobalComputeView', () => {
-  test('formats craft labels and ETA cleanly', () => {
+  test('formats craft labels, utility task modes, resolution, and ETA cleanly', () => {
     expect(formatComputeTaskMode('ref2va')).toBe('全能参考');
     expect(formatComputeTaskMode('fl2va')).toBe('首尾帧');
     expect(formatComputeTaskMode('i2v')).toBe('首帧图生');
     expect(formatComputeTaskMode('t2va')).toBe('文生音画');
+    expect(formatComputeTaskMode('upscale')).toBe('视频超分');
+    expect(formatComputeTaskMode('image_upscale')).toBe('图片超分');
+    expect(formatComputeTaskMode('video_depth')).toBe('深度动作捕捉');
+    expect(formatComputeTaskMode('matting')).toBe('图片抠图');
+    expect(formatComputeTaskMode('tts')).toBe('语音合成');
+    expect(formatComputeTaskMode('')).toBe('集群任务');
+    expect(formatComputeResolution('source')).toBe('原画幅');
+    expect(formatComputeResolution('2k')).toBe('2K');
+    expect(formatComputeResolution('768p')).toBe('768p');
+    expect(formatComputeResolution('')).toBe('');
     expect(formatComputeEta(21)).toBe('21s');
     expect(formatComputeEta(60)).toBe('1 分');
     expect(formatComputeEta(95)).toBe('1 分 35 秒');
@@ -219,5 +231,126 @@ describe('GlobalComputeView', () => {
     );
     expect(errorHtml).toContain('暂无法连接算力集群状态，请稍后重试。');
     expect(errorHtml).not.toContain('GPU 01');
+  });
+
+  test('switches between all live -beeftv models showing only the selected model details and utility GPU modes', () => {
+    const rawCatalog = {
+      models: [
+        { model_name: 'gpt-4.1', input_cny: 12, output_cny: 48 },
+        { model_name: 'qwen3-tts-beeftv', display_kind: 'audio', mode: 'tokens', input_cny: 20, output_cny: 0 },
+        { model_name: 'birefnet-beeftv', display_kind: 'media_processing', mode: 'per_request', unit: 'image', per_request_cny: 0.02 },
+        { model_name: 'video-depth-anything-small-beeftv', display_kind: 'media_processing', mode: 'per_request', unit: 'second', per_request_cny: 0.02 },
+        { model_name: 'seedvr2-beeftv', display_kind: 'upscale', mode: 'per_request', unit: 'image', per_request_cny: 0.08 },
+        { model_name: 'flashvsr-plus-beeftv', display_kind: 'upscale', mode: 'per_request', per_second_cny: { '4k': 0.15, '1080p': 0.05, '2k': 0.08 } },
+        { model_name: 'minimax-h3-beeftv', display_kind: 'video', mode: 'per_request', per_second_cny: { '480p': 0.05, '768p': 0.08, '1080p': 0.3 } },
+      ],
+      capabilities: {
+        'minimax-h3-beeftv': {
+          video_capabilities: {
+            resolutions: ['480p', '768p', '1080p'],
+            duration: { min: 5, max: 15 },
+            references: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
+          },
+        },
+        'flashvsr-plus-beeftv': {
+          media_capabilities: {
+            upscale: {
+              reference_kinds: ['video'],
+              output_formats: ['mp4'],
+              controls: { upscale_factor: { min: 1, max: 4 }, H264_output: { default: true } },
+            },
+          },
+        },
+        'seedvr2-beeftv': {
+          media_capabilities: {
+            upscale: {
+              reference_kinds: ['image'],
+              output_formats: ['png', 'jpeg'],
+              controls: { upscale_factor: { min: 1, max: 4 } },
+            },
+          },
+        },
+        'video-depth-anything-small-beeftv': {
+          media_capabilities: {
+            video: {
+              operations: ['depth_capture'],
+              reference_kinds: ['video'],
+              output_formats: ['mp4'],
+            },
+          },
+        },
+        'birefnet-beeftv': {
+          image_capabilities: {
+            size: { parameter: 'none' },
+            references: { maxImages: 1 },
+            transparentBackground: { supported: true },
+          },
+        },
+        'qwen3-tts-beeftv': {
+          media_capabilities: {
+            audio: {
+              reference_kinds: ['audio'],
+              prompt_max_chars: 4000,
+              output_formats: ['mp3'],
+              controls: {
+                voice: {
+                  enum: ['auto', 'vivian', 'serena', 'uncle_fu', 'dylan', 'eric', 'ryan', 'aiden', 'ono_anna', 'sohee'],
+                  labels: { auto: '自动（三秒零样本克隆 / 默认）' },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const extracted = extractSelfHostedCatalog(rawCatalog);
+    expect(extracted.models.map((m) => m.id)).toEqual([
+      'minimax-h3-beeftv',
+      'flashvsr-plus-beeftv',
+      'video-depth-anything-small-beeftv',
+      'seedvr2-beeftv',
+      'birefnet-beeftv',
+      'qwen3-tts-beeftv',
+    ]);
+
+    const h3Html = renderToStaticMarkup(
+      <GlobalComputeView
+        modelCatalog={extracted}
+        data={{
+          ...samplePublicData,
+          gpus: [
+            { index: 0, slot_label: 'GPU 01', healthy: true, running: true, task_mode: 'video_depth', resolution: 'source', duration_s: 12, progress_pct: 58, eta_seconds: 14 },
+            { index: 1, slot_label: 'GPU 02', healthy: true, running: true, task_mode: 'tts', resolution: '', duration_s: 0, progress_pct: 33, eta_seconds: 2 },
+          ],
+        }}
+      />,
+    );
+    expect(h3Html).toContain('role="tablist"');
+    expect(h3Html).not.toContain('gpt-4.1');
+    expect(h3Html).toContain('BeefTV 自部署 MiniMax H3');
+    expect(h3Html).toContain('¥0.05');
+    expect(h3Html).not.toContain('¥20');
+    expect(h3Html).toContain('深度动作捕捉');
+    expect(h3Html).toContain('原画幅 · 12s');
+    expect(h3Html).not.toContain('source · 12s');
+    expect(h3Html).toContain('语音合成');
+
+    const depthHtml = renderToStaticMarkup(
+      <GlobalComputeView modelCatalog={extracted} initialModelId='video-depth-anything-small-beeftv' />,
+    );
+    expect(depthHtml).toContain('video-depth-anything-small-beeftv');
+    expect(depthHtml).toContain('¥0.02');
+    expect(depthHtml).toContain('灰度深度参考');
+    expect(depthHtml).not.toContain('最多 9 张图');
+
+    const ttsHtml = renderToStaticMarkup(
+      <GlobalComputeView modelCatalog={extracted} initialModelId='qwen3-tts-beeftv' />,
+    );
+    expect(ttsHtml).toContain('qwen3-tts-beeftv');
+    expect(ttsHtml).toContain('¥20');
+    expect(ttsHtml).toContain('/ 百万字符');
+    expect(ttsHtml).toContain('9 种音色 + 3 秒克隆');
+    expect(ttsHtml).toContain('≤ 4,000 字');
   });
 });
