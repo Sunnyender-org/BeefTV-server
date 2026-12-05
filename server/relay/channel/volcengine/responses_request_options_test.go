@@ -90,7 +90,7 @@ func TestOrdinaryArkAdvisoryFieldsAndRequiredSemantics(t *testing.T) {
 
 func TestOrdinaryArkUnsupportedSemanticsFailClosed(t *testing.T) {
 	for name, field := range map[string]string{
-		"prewarm": `"generate":false`, "conversation": `"conversation":"conv_1"`, "prompt": `"prompt":{"id":"pmpt_1"}`, "moderation": `"moderation":{}`, "preset": `"preset":"fast-search"`, "thinking": `"enable_thinking":false`, "logprobs": `"top_logprobs":1`, "truncation": `"truncation":"auto"`, "compaction": `"context_management":[{"type":"compaction","compact_threshold":10000}]`, "include": `"include":["message.output_text.logprobs"]`, "async": `"tools":[{"type":"function","name":"run","async":true}]`, "filters": `"tools":[{"type":"web_search","filters":{"allowed_domains":["example.com"]}}]`, "custom": `"tools":[{"type":"custom","name":"run"}]`, "tool_search": `"tools":[{"type":"tool_search"}]`,
+		"prewarm": `"generate":false`, "conversation": `"conversation":"conv_1"`, "prompt": `"prompt":{"id":"pmpt_1"}`, "moderation": `"moderation":{}`, "preset": `"preset":"fast-search"`, "thinking": `"enable_thinking":false`, "thinking_budget": `"thinking_budget":1024`, "logprobs": `"top_logprobs":1`, "truncation": `"truncation":"auto"`, "compaction": `"context_management":[{"type":"compaction","compact_threshold":10000}]`, "include": `"include":["message.output_text.logprobs"]`, "async": `"tools":[{"type":"function","name":"run","async":true}]`, "filters": `"tools":[{"type":"web_search","filters":{"allowed_domains":["example.com"]}}]`, "custom": `"tools":[{"type":"custom","name":"run"}]`, "tool_search": `"tools":[{"type":"tool_search"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := convertArkFixture(t, `{"model":"deepseek-v4-pro","input":"hi",`+field+`}`, false)
@@ -153,7 +153,7 @@ func TestOrdinaryArkSharedRequestFieldCoverage(t *testing.T) {
 		"prompt_cache_options": "omit preference", "safety_identifier": "native and channel policy", "moderation": "reject",
 		"stream": "native", "stream_options": "omit unsupported options", "temperature": "native", "text": "preserve format / omit verbosity",
 		"tool_choice": "native or restricted tools conversion", "tools": "tool normalization", "top_p": "native", "truncation": "disabled default / reject auto",
-		"user": "omit advisory", "max_tool_calls": "native", "prompt": "reject", "enable_thinking": "reject provider-specific field", "preset": "reject provider-specific field",
+		"user": "omit advisory", "max_tool_calls": "native", "prompt": "reject", "enable_thinking": "reject provider-specific field", "thinking_budget": "reject provider-specific field", "preset": "reject provider-specific field",
 	}
 	requestType := reflect.TypeOf(dto.OpenAIResponsesRequest{})
 	for i := 0; i < requestType.NumField(); i++ {

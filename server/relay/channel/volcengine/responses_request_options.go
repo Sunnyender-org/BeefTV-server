@@ -22,6 +22,7 @@ func normalizeOrdinaryArkRequestOptions(request *dto.OpenAIResponsesRequest) err
 		{"moderation", request.Moderation},
 		{"preset", request.Preset},
 		{"enable_thinking (use reasoning.effort)", request.EnableThinking},
+		{"thinking_budget (use reasoning.effort)", request.ThinkingBudget},
 	} {
 		if hasArkOption(option.raw) {
 			return unsupportedOrdinaryArkOption(option.name)
