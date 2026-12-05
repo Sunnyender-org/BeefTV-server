@@ -439,9 +439,18 @@ func declaredModelContextWindow(modelName string) int {
 
 func declaredModelInputModalities(modelName string) []string {
 	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "deepseek-v4-pro":
+		return []string{"text"}
+	case "deepseek-v4.1-flash",
+		"wand-vega-vl-1.0-lite":
+		return []string{"text", "image"}
 	case "minimax-m4":
 		return []string{"text", "image", "video"}
-	case "qwen3.8-omni-flash":
+	case "qwen3.8-omni-flash",
+		"wand-vega-vl-1.0-flash",
+		"wand-vega-vl-1.0-pro",
+		"gemini-3.1-pro",
+		"gemini-3.8-flash":
 		return []string{"text", "image", "audio", "video"}
 	default:
 		return nil
