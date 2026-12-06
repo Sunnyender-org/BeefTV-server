@@ -3,7 +3,7 @@ import { authorizeVideoTransfer } from './video-transfer.js';
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 const BRIDGE_TIMEOUT_MS = 28000;
-const COS_HOST_RE = /^[a-z0-9][a-z0-9-]*-[0-9]+\.cos\.ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)\.myqcloud\.com$/;
+const COS_HOST_RE = /^([a-z0-9][a-z0-9-]*-[0-9]+)\.cos\.ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)\.myqcloud\.com$/;
 const OBJECT_KEY_RE = /^transient\/(image|video)\/v1\/([0-9a-f]{32})$/;
 const ALLOWED_MIMES = new Set([
   'image/png',
@@ -28,11 +28,15 @@ function cancelBody(body) {
 }
 
 function allowedBridgeCOSHosts(env) {
-  return new Set(
-    [env?.COS_OBJECT_UPLOAD_HOST, env?.COS_VIDEO_UPLOAD_HOST]
-      .map(h => String(h || '').trim().toLowerCase())
-      .filter(h => COS_HOST_RE.test(h)),
-  );
+  const hosts = new Set();
+  for (const raw of [env?.COS_OBJECT_UPLOAD_HOST, env?.COS_VIDEO_UPLOAD_HOST]) {
+    const host = String(raw || '').trim().toLowerCase();
+    const match = COS_HOST_RE.exec(host);
+    if (!match) continue;
+    hosts.add(host);
+    hosts.add(`${match[1]}.cos.accelerate.myqcloud.com`);
+  }
+  return hosts;
 }
 
 export function validBridgeCOSSource(job, env) {

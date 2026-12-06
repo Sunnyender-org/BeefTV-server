@@ -26,6 +26,7 @@ import (
 const mediaStorageBackendCOS = "cos"
 const cosObjectRetention = 7*24*time.Hour + time.Hour
 const cosGlobalAccelerateEndpoint = "https://cos.accelerate.myqcloud.com"
+const overseasBridgeAccelerateGetTTL = 3 * time.Minute
 
 var cosObjectStore *COSObjectStore
 var mediaStorageBackend = ObjectStorageBackendR2
@@ -78,6 +79,7 @@ type COSObjectStore struct {
 	*R2ObjectStore
 	getPresigner           cosObjectPresigner
 	acceleratePutPresigner r2S3PresignAPI
+	accelerateGetPresigner cosObjectPresigner
 }
 
 func initCOSObjectStore(ctx context.Context) error {
@@ -120,7 +122,9 @@ func initCOSObjectStore(ctx context.Context) error {
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 	store := newCOSObjectStore(client, s3.NewPresignClient(client), bucket)
-	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+	accelPresigner := newCOSAcceleratePutPresigner(cfg)
+	store.acceleratePutPresigner = accelPresigner
+	store.accelerateGetPresigner = accelPresigner
 	cosObjectStore = store
 	return nil
 }
@@ -130,6 +134,26 @@ func (s *COSObjectStore) presignOverseasTransferPut(ctx context.Context, d *Imag
 		return "", nil
 	}
 	return presignCOSPutWithSigner(ctx, s.acceleratePutPresigner, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}, mediaTransferAudioPutTTL)
+}
+
+// presignOverseasBridgeAccelerateGet intentionally shares the bucket-level
+// COS_OVERSEAS_PUT_ACCELERATE opt-in flag and is restricted strictly to
+// internal R2 reference bridge fallback/oversized-video mirroring (never client downloads).
+func (s *COSObjectStore) presignOverseasBridgeAccelerateGet(ctx context.Context, key string) (string, error) {
+	if s == nil || !cosOverseasPutAccelerateEnabled() || s.accelerateGetPresigner == nil {
+		return "", nil
+	}
+	out, err := s.accelerateGetPresigner.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	}, func(o *s3.PresignOptions) { o.Expires = overseasBridgeAccelerateGetTTL })
+	if err != nil {
+		return "", err
+	}
+	if out == nil || strings.TrimSpace(out.URL) == "" {
+		return "", fmt.Errorf("COS accelerate reference GET signing returned empty URL")
+	}
+	return out.URL, nil
 }
 
 func newCOSObjectStore(api r2S3API, signer cosObjectPresigner, bucket string) *COSObjectStore {

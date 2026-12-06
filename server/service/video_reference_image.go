@@ -331,7 +331,7 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 	}
 
 	flightKey := overseasBridgeCache.key(target, cosKey)
-	val, err, _ := overseasBridgeFlight.Do(flightKey, func() (any, error) {
+	ch := overseasBridgeFlight.DoChan(flightKey, func() (any, error) {
 		if ct, hit := overseasBridgeCache.get(target, cosKey, videoReferenceNow()); hit {
 			return ct, nil
 		}
@@ -362,14 +362,22 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 				bridgeErr    error
 			)
 			for attempt := 0; attempt < 2; attempt++ {
-				if attempt > 0 {
-					common.SysLog(fmt.Sprintf("r2 reference bridge transient failure, retrying once err=%v", bridgeErr))
-					if overseasReferenceBridgeRetryBackoff > 0 {
-						timer := time.NewTimer(overseasReferenceBridgeRetryBackoff)
-						<-timer.C
-					}
+				if attempt > 0 && overseasReferenceBridgeRetryBackoff > 0 {
+					timer := time.NewTimer(overseasReferenceBridgeRetryBackoff)
+					<-timer.C
 				}
 				attemptCtx, cancelAttempt := context.WithTimeout(context.WithoutCancel(ctx), overseasReferenceBridgeAttemptTimeout)
+				bridgeSourceURL := sourceURL
+				usedAccelerate := false
+				if attempt > 0 {
+					if accelURL, accelErr := cosObjectStore.presignOverseasBridgeAccelerateGet(attemptCtx, cosKey); accelErr == nil && accelURL != "" {
+						bridgeSourceURL = accelURL
+						usedAccelerate = true
+					} else if accelErr != nil {
+						common.SysLog(fmt.Sprintf("r2 reference bridge accelerate presign failed, retrying regional err=%v", accelErr))
+					}
+					common.SysLog(fmt.Sprintf("r2 reference bridge transient failure, retrying once accelerate=%t err=%v", usedAccelerate, bridgeErr))
+				}
 				mirroredSize, bridgeErr = transferVideoControl(
 					attemptCtx,
 					target.deliveryBaseURL,
@@ -378,7 +386,7 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 					"r2-reference-bridge-v1",
 					map[string]any{
 						"object_key": r2Key,
-						"source_url": sourceURL,
+						"source_url": bridgeSourceURL,
 						"expires_at": videoReferenceNow().Unix() + 90,
 						"max_bytes":  maxBytes,
 					},
@@ -429,8 +437,15 @@ func BridgeOverseasReferenceMediaURL(ctx context.Context, sourceURL string) (str
 		overseasBridgeCache.put(target, cosKey, contentType, videoReferenceNow())
 		return contentType, nil
 	})
-	if err != nil {
-		return "", err
+	var val any
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		val = res.Val
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 	contentType, _ := val.(string)
 	signCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

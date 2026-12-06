@@ -240,10 +240,22 @@ func InvalidateOverseasReferenceReplacements(replacements []OverseasReferenceRep
 }
 
 // ShouldInvalidateOverseasBridgeFailure reports whether an upstream error
-// indicates a failure to download one of the bridged R2 delivery URLs in
-// replacements, so callers can immediately evict the cache entry and (for warm
-// cache hits) fall back to the original COS URL.
+// indicates a failure to fetch one of the bridged R2 delivery URLs in
+// replacements, so callers can immediately evict the cache entry and fall back
+// to the original COS URL.
 func ShouldInvalidateOverseasBridgeFailure(apiErr *types.NewAPIError, replacements []OverseasReferenceReplacement) bool {
+	return shouldInvalidateOverseasBridgeFailure(apiErr, replacements, false)
+}
+
+// ShouldInvalidateExplicitOverseasBridgeFailure matches only when the upstream
+// error explicitly names one of the bridged R2 URLs in replacements. Mixed
+// requests that still contain un-bridged COS references use this check before
+// attempting to bridge the remaining COS inputs.
+func ShouldInvalidateExplicitOverseasBridgeFailure(apiErr *types.NewAPIError, replacements []OverseasReferenceReplacement) bool {
+	return shouldInvalidateOverseasBridgeFailure(apiErr, replacements, true)
+}
+
+func shouldInvalidateOverseasBridgeFailure(apiErr *types.NewAPIError, replacements []OverseasReferenceReplacement, explicitURLOnly bool) bool {
 	if apiErr == nil || len(replacements) == 0 {
 		return false
 	}
@@ -260,7 +272,7 @@ func ShouldInvalidateOverseasBridgeFailure(apiErr *types.NewAPIError, replacemen
 		})
 	}
 	cls := relaycommon.ClassifyUpstreamReferenceDownload(string(apiErr.GetErrorCode()), apiErr.RawError(), slots)
-	if !cls.IsDownloadTimeout && !cls.IsDownloadFailure {
+	if !cls.IsDownloadTimeout && !cls.IsDownloadFailure && !cls.IsUnreadableMediaFetch {
 		return false
 	}
 	if len(cls.EmbeddedURLs) > 0 {
@@ -272,6 +284,9 @@ func ShouldInvalidateOverseasBridgeFailure(apiErr *types.NewAPIError, replacemen
 				return true
 			}
 		}
+		return false
+	}
+	if explicitURLOnly {
 		return false
 	}
 	return cls.BlamesInputMedia
@@ -323,6 +338,36 @@ func isCOSTransientReferenceObjectURL(rawURL string) bool {
 	cosKey := strings.TrimPrefix(u.EscapedPath(), "/")
 	kind, _, keyErr := ParseObjectKey(cosKey)
 	return keyErr == nil && isCOSObjectKey(cosKey) && (kind == ObjectKindTransientImage || kind == ObjectKindTransientVideo)
+}
+
+// IsUpstreamUnreadableMediaFetch recognizes BytePlus/Ark pre-generation 400/422
+// rejections ("could not be read or decoded. Check that the URL is accessible")
+// that can mask cross-border media fetch timeouts.
+func IsUpstreamUnreadableMediaFetch(apiErr *types.NewAPIError, slots []relaycommon.ReferenceMediaSlot) bool {
+	if apiErr == nil || (apiErr.StatusCode != http.StatusBadRequest && apiErr.StatusCode != http.StatusUnprocessableEntity) {
+		return false
+	}
+	cls := relaycommon.ClassifyUpstreamReferenceDownload(string(apiErr.GetErrorCode()), apiErr.RawError(), slots)
+	if !cls.IsUnreadableMediaFetch {
+		return false
+	}
+	if len(cls.EmbeddedURLs) > 0 {
+		if cls.MatchedSlot != nil {
+			for _, candidate := range cls.MatchedSlot.URLs {
+				if _, _, err := parseSignedCOSTransientReference(candidate); err == nil {
+					return true
+				}
+			}
+			return false
+		}
+		for _, embedded := range cls.EmbeddedURLs {
+			if isCOSTransientReferenceObjectURL(embedded) {
+				return true
+			}
+		}
+		return false
+	}
+	return cls.BlamesInputMedia
 }
 
 // ShouldBridgeOverseasReferenceTimeout reuses the shared download classifier and

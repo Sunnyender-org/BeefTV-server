@@ -2,6 +2,7 @@ package doubao
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -305,5 +306,158 @@ func TestDirectOverseasTaskUsesWarmR2CacheAndNeverBridgesExternalOrNonTimeoutErr
 		defer resp.Body.Close()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		require.Equal(t, []string{r2URL, cosURL}, seenURLs)
+	})
+
+	t.Run("mixed image(COS) + proactively bridged video(R2) keeps video on R2 and bridges remaining image on URL-less timeout", func(t *testing.T) {
+		cosImgURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/11111111111111111111111111111111?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig1"
+		cosVidURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/22222222222222222222222222222222?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig2"
+		r2ImgURL := "https://media.beeftv.app/o/img-r2/file.png"
+		r2VidURL := "https://media.beeftv.app/o/vid-r2/video.mp4"
+
+		oldLookup := arkAssetLookupCachedOverseasURL
+		oldBridge := arkAssetOverseasBridgeURL
+		arkAssetLookupCachedOverseasURL = func(_ context.Context, _ string) (string, bool) { return "", false }
+		arkAssetOverseasBridgeURL = func(_ context.Context, raw string) (string, error) {
+			switch raw {
+			case cosVidURL:
+				return r2VidURL, nil
+			case cosImgURL:
+				return r2ImgURL, nil
+			default:
+				return "", nil
+			}
+		}
+		var invalidated []string
+		t.Cleanup(service.SetOverseasReferenceCacheHooksForTest(nil, func(raw string) {
+			invalidated = append(invalidated, raw)
+		}))
+		t.Cleanup(func() {
+			arkAssetLookupCachedOverseasURL = oldLookup
+			arkAssetOverseasBridgeURL = oldBridge
+		})
+
+		type pair struct{ img, vid string }
+		var seen []pair
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			img := gjson.GetBytes(raw, "content.0.image_url.url").String()
+			vid := gjson.GetBytes(raw, "content.1.video_url.url").String()
+			seen = append(seen, pair{img: img, vid: vid})
+			if img == cosImgURL {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":"InvalidParameter","message":"[Failed to download media from the provided URL. Please check if the link is accessible.] tos: request error: Message=tos: read body err:context deadline exceeded"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"cgt-mixed-all-r2-ok"}`)
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newDirectOverseasDoubaoContext(t, server.URL)
+		wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"` + cosImgURL + `"}},{"type":"video_url","role":"reference_video","video_url":{"url":"` + cosVidURL + `"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, []pair{
+			{img: cosImgURL, vid: r2VidURL},
+			{img: r2ImgURL, vid: r2VidURL},
+		}, seen)
+		require.Empty(t, invalidated, "healthy proactively bridged video cache must not be evicted when cold COS image times out")
+	})
+
+	t.Run("mixed external image + proactively bridged video(R2) preserves R2 video on URL-less timeout", func(t *testing.T) {
+		extImgURL := "https://cdn.example.com/external-ref.png"
+		cosVidURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/33333333333333333333333333333333?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig3"
+		r2VidURL := "https://media.beeftv.app/o/vid-r2-ext/video.mp4"
+
+		oldLookup := arkAssetLookupCachedOverseasURL
+		oldBridge := arkAssetOverseasBridgeURL
+		arkAssetLookupCachedOverseasURL = func(_ context.Context, _ string) (string, bool) { return "", false }
+		arkAssetOverseasBridgeURL = func(_ context.Context, raw string) (string, error) {
+			if raw == cosVidURL {
+				return r2VidURL, nil
+			}
+			return "", nil
+		}
+		var invalidated []string
+		t.Cleanup(service.SetOverseasReferenceCacheHooksForTest(nil, func(raw string) {
+			invalidated = append(invalidated, raw)
+		}))
+		t.Cleanup(func() {
+			arkAssetLookupCachedOverseasURL = oldLookup
+			arkAssetOverseasBridgeURL = oldBridge
+		})
+
+		type pair struct{ img, vid string }
+		var seen []pair
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			seen = append(seen, pair{
+				img: gjson.GetBytes(raw, "content.0.image_url.url").String(),
+				vid: gjson.GetBytes(raw, "content.1.video_url.url").String(),
+			})
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"InvalidParameter","message":"[Failed to download media from the provided URL. Please check if the link is accessible.] context deadline exceeded"}}`)
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newDirectOverseasDoubaoContext(t, server.URL)
+		wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"` + extImgURL + `"}},{"type":"video_url","role":"reference_video","video_url":{"url":"` + cosVidURL + `"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		require.Equal(t, []pair{{img: extImgURL, vid: r2VidURL}}, seen, "must not revert healthy R2 video back to COS when an external unbridged ref exists")
+		require.Empty(t, invalidated)
+	})
+
+	t.Run("mixed cold COS image (bridge fails) + proactively bridged video(R2) preserves R2 video on URL-less timeout", func(t *testing.T) {
+		cosImgURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/44444444444444444444444444444444?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig4"
+		cosVidURL := "https://example-objects-prod-1250000002.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/55555555555555555555555555555555?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig5"
+		r2VidURL := "https://media.beeftv.app/o/vid-r2-coldfail/video.mp4"
+
+		oldLookup := arkAssetLookupCachedOverseasURL
+		oldBridge := arkAssetOverseasBridgeURL
+		arkAssetLookupCachedOverseasURL = func(_ context.Context, _ string) (string, bool) { return "", false }
+		arkAssetOverseasBridgeURL = func(_ context.Context, raw string) (string, error) {
+			if raw == cosVidURL {
+				return r2VidURL, nil
+			}
+			return "", errors.New("temporary bridge failure")
+		}
+		var invalidated []string
+		t.Cleanup(service.SetOverseasReferenceCacheHooksForTest(nil, func(raw string) {
+			invalidated = append(invalidated, raw)
+		}))
+		t.Cleanup(func() {
+			arkAssetLookupCachedOverseasURL = oldLookup
+			arkAssetOverseasBridgeURL = oldBridge
+		})
+
+		type pair struct{ img, vid string }
+		var seen []pair
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			seen = append(seen, pair{
+				img: gjson.GetBytes(raw, "content.0.image_url.url").String(),
+				vid: gjson.GetBytes(raw, "content.1.video_url.url").String(),
+			})
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"InvalidParameter","message":"[Failed to download media from the provided URL. Please check if the link is accessible.] context deadline exceeded"}}`)
+		}))
+		defer server.Close()
+
+		c, info, adaptor := newDirectOverseasDoubaoContext(t, server.URL)
+		wire := `{"model":"dreamina-seedance-2-0-fast-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"` + cosImgURL + `"}},{"type":"video_url","role":"reference_video","video_url":{"url":"` + cosVidURL + `"}}]}`
+		resp, err := adaptor.DoRequest(c, info, strings.NewReader(wire))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		require.Equal(t, []pair{{img: cosImgURL, vid: r2VidURL}}, seen, "must not revert healthy R2 video back to COS when bridging the remaining cold COS image fails")
+		require.Empty(t, invalidated)
 	})
 }

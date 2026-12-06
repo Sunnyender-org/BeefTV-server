@@ -184,16 +184,74 @@ describe("r2 reference bridge", () => {
   });
 
   test("returns 404 feature-disabled when no trusted COS upload host is configured", async () => {
-    const env = { ...makeEnv(), COS_OBJECT_UPLOAD_HOST: "", COS_VIDEO_UPLOAD_HOST: "" };
-    const req = await signedBridgeRequest({
-      object_key: OBJECT_KEY,
-      source_url: COS_SOURCE_URL,
-      expires_at: 1_900_000_060,
-      max_bytes: 1024,
-    });
-    const res = await handleDeliveryRequest(req, env);
-    expect(res.status).toBe(404);
-    expect((await res.json()).error).toBe("not_found");
+    const disabledEnvs = [
+      { ...makeEnv(), COS_OBJECT_UPLOAD_HOST: "", COS_VIDEO_UPLOAD_HOST: "" },
+      {
+        ...makeEnv(),
+        COS_OBJECT_UPLOAD_HOST: "example-objects-prod-1250000002.cos.accelerate.myqcloud.com",
+        COS_VIDEO_UPLOAD_HOST: "example-objects-prod-1250000002.cos.accelerate.myqcloud.com",
+      },
+    ];
+    for (const env of disabledEnvs) {
+      const req = await signedBridgeRequest({
+        object_key: OBJECT_KEY,
+        source_url: COS_SOURCE_URL,
+        expires_at: 1_900_000_060,
+        max_bytes: 1024,
+      });
+      const res = await handleDeliveryRequest(req, env);
+      expect(res.status).toBe(404);
+      expect((await res.json()).error).toBe("not_found");
+    }
+  });
+
+  test("accepts same-bucket cos.accelerate source URL and rejects other-bucket accelerate URL", async () => {
+    const bucket = new BridgeMemoryBucket();
+    const env = makeEnv(bucket);
+    const sameBucketAccelURL = `https://example-objects-prod-1250000002.cos.accelerate.myqcloud.com/transient/video/v1/cos-object/${OBJECT_ID}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef`;
+    const otherBucketAccelURL = `https://other-bucket-9999999999.cos.accelerate.myqcloud.com/transient/video/v1/cos-object/${OBJECT_ID}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef`;
+    const videoKey = `transient/video/v1/${OBJECT_ID}`;
+    const videoBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+
+    let fetchedURL = "";
+    const fakeFetch = async (url, init) => {
+      fetchedURL = url;
+      expect(init.redirect).toBe("manual");
+      return new Response(videoBytes, {
+        status: 200,
+        headers: {
+          "content-type": "video/mp4",
+          "content-length": String(videoBytes.byteLength),
+        },
+      });
+    };
+
+    const okRes = await handleR2ReferenceBridge(
+      await signedBridgeRequest({
+        object_key: videoKey,
+        source_url: sameBucketAccelURL,
+        expires_at: 1_900_000_060,
+        max_bytes: 200 * 1024 * 1024,
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(okRes.status).toBe(200);
+    expect(fetchedURL).toBe(sameBucketAccelURL);
+    expect((await okRes.json()).size).toBe(videoBytes.byteLength);
+
+    const badRes = await handleR2ReferenceBridge(
+      await signedBridgeRequest({
+        object_key: videoKey,
+        source_url: otherBucketAccelURL,
+        expires_at: 1_900_000_060,
+        max_bytes: 200 * 1024 * 1024,
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(badRes.status).toBe(400);
+    expect((await badRes.json()).error).toBe("invalid_transfer");
   });
 
   test("rejects disallowed MIME type or oversized source with 422", async () => {

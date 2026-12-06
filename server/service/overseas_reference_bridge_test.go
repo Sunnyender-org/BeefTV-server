@@ -21,6 +21,10 @@ import (
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -375,4 +379,116 @@ func TestBridgeOverseasReferenceMediaURLRetriesOnceOnTransientWorkerError(t *tes
 	_, err = BridgeOverseasReferenceMediaURL(ctx, cosBadURL)
 	require.Error(t, err)
 	require.Equal(t, int32(1), calls.Load())
+}
+
+type failingCOSGetPresigner struct{ r2S3PresignAPI }
+
+func (failingCOSGetPresigner) PresignGetObject(context.Context, *s3.GetObjectInput, ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error) {
+	return nil, errors.New("simulated accelerate GET presign error")
+}
+
+func TestBridgeOverseasReferenceMediaURLAccelerateFallbackOnlyOnRetry(t *testing.T) {
+	cosStore, _, _ := setupCOSObjectFixture(t)
+	accelCfg := aws.Config{
+		Region:      "ap-guangzhou",
+		Credentials: credentials.NewStaticCredentialsProvider("ak", "sk", ""),
+	}
+	cosStore.accelerateGetPresigner = newCOSAcceleratePutPresigner(accelCfg)
+
+	keyBytes := testKeyMaterial(0x7d)
+	keyring, err := NewDeliveryKeyringForTest(keyBytes, nil)
+	require.NoError(t, err)
+	t.Cleanup(SetManagedVideoObjectStoreForTest(nil))
+
+	prevBackoff := overseasReferenceBridgeRetryBackoff
+	overseasReferenceBridgeRetryBackoff = time.Millisecond
+	t.Cleanup(func() {
+		overseasReferenceBridgeRetryBackoff = prevBackoff
+		overseasBridgeCache = overseasReferenceBridgeCache{}
+	})
+
+	ctx := context.Background()
+	var imgBuf bytes.Buffer
+	require.NoError(t, png.Encode(&imgBuf, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	putCOSRef := func(seed byte) string {
+		objID := bytes.Repeat([]byte{seed}, 16)
+		cosKey, keyErr := BuildCOSObjectKey(ObjectKindTransientVideo, objID)
+		require.NoError(t, keyErr)
+		_, putErr := cosStore.Put(ctx, cosKey, bytes.NewReader(imgBuf.Bytes()), "video/mp4")
+		require.NoError(t, putErr)
+		signed, signErr := cosStore.SignedURL(ctx, cosKey, videoReferenceReadTTL)
+		require.NoError(t, signErr)
+		return signed
+	}
+
+	var mu sync.Mutex
+	var seenSources []string
+	var failFirst atomic.Bool
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		src := gjson.GetBytes(raw, "source_url").String()
+		mu.Lock()
+		seenSources = append(seenSources, src)
+		n := len(seenSources)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if failFirst.Load() && n == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"transfer_failed"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"size":%d,"content_type":"video/mp4","transfer_ms":10}`, imgBuf.Len()))
+	}))
+	defer worker.Close()
+
+	t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+		Mode:            ImageDeliveryModeCOSRedirect,
+		Keyring:         keyring,
+		DeliveryBaseURL: worker.URL,
+	})))
+
+	accelHost := cosStore.bucket + ".cos.accelerate.myqcloud.com"
+
+	// 1. Accelerate enabled: attempt 1 stays regional (0 accelerate cost), attempt 2 after 502 uses accelerate.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "true")
+	failFirst.Store(true)
+	seenSources = nil
+	bridgedURL, err := BridgeOverseasReferenceMediaURL(ctx, putCOSRef(0x81))
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(bridgedURL, "/video.mp4"))
+	require.Len(t, seenSources, 2)
+	require.NotContains(t, seenSources[0], accelHost)
+	require.Contains(t, seenSources[1], accelHost)
+	require.Contains(t, seenSources[1], "X-Amz-Signature=")
+	require.Contains(t, seenSources[1], "X-Amz-Expires=180")
+
+	// 2. Accelerate enabled + first attempt succeeds: never uses accelerate.
+	failFirst.Store(false)
+	seenSources = nil
+	_, err = BridgeOverseasReferenceMediaURL(ctx, putCOSRef(0x82))
+	require.NoError(t, err)
+	require.Len(t, seenSources, 1)
+	require.NotContains(t, seenSources[0], accelHost)
+
+	// 3. Accelerate disabled: retry stays regional.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "false")
+	failFirst.Store(true)
+	seenSources = nil
+	_, err = BridgeOverseasReferenceMediaURL(ctx, putCOSRef(0x83))
+	require.NoError(t, err)
+	require.Len(t, seenSources, 2)
+	require.NotContains(t, seenSources[0], accelHost)
+	require.NotContains(t, seenSources[1], accelHost)
+
+	// 4. Accelerate presign error degrades gracefully to regional retry.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "true")
+	cosStore.accelerateGetPresigner = failingCOSGetPresigner{}
+	failFirst.Store(true)
+	seenSources = nil
+	_, err = BridgeOverseasReferenceMediaURL(ctx, putCOSRef(0x84))
+	require.NoError(t, err)
+	require.Len(t, seenSources, 2)
+	require.NotContains(t, seenSources[0], accelHost)
+	require.NotContains(t, seenSources[1], accelHost)
 }

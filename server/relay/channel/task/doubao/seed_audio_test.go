@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -217,57 +218,248 @@ func TestArkSeedAudioDoResponseFetchAndParseRoundTrip(t *testing.T) {
 	})
 }
 
-func TestArkSeedAudioOverseasR2BridgeFallbackOnDownloadTimeout(t *testing.T) {
+func TestArkSeedAudioOverseasR2BridgeProactiveAndFallback(t *testing.T) {
 	service.InitHttpClient()
-	cosURL := "https://test-bucket-1250000000.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Signature=deadbeef"
-	r2URL := "https://media.beeftv.app/o/bridged/0123456789abcdef?sig=ok"
+	cosVideoURL := "https://test-bucket-1250000000.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Signature=deadbeef"
+	cosAudioURL := "https://test-bucket-1250000000.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/11223344556677889900aabbccddeeff?X-Amz-Signature=deadbeef"
+	cosSubURL := "https://test-bucket-1250000000.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/fedcba9876543210fedcba9876543210?X-Amz-Signature=deadbeef"
+	r2VideoURL := "https://media.beeftv.app/o/bridged-video/video.mp4"
+	r2AudioURL := "https://media.beeftv.app/o/bridged-audio/audio.mp3"
+	r2SubURL := "https://media.beeftv.app/o/bridged-sub/subtitle.srt"
 
-	var seenURLs []string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
-		items := body["content"].([]any)
-		vidURL := items[0].(map[string]any)["video_url"].(map[string]any)["url"].(string)
-		seenURLs = append(seenURLs, vidURL)
-		if vidURL == cosURL {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"code":"InvalidParameter","message":"Failed to download video_url: context deadline exceeded"}}`))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"cgt-ok","content":{"video_url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/ok.mp4"},"usage":{"duration_ms":5000}}`))
-	}))
-	defer ts.Close()
+	t.Run("proactively bridges video, audio, and subtitle to R2 before first upstream send", func(t *testing.T) {
+		var seenVideoURLs, seenAudioURLs, seenSubURLs []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			items := body["content"].([]any)
+			seenVideoURLs = append(seenVideoURLs, items[0].(map[string]any)["video_url"].(map[string]any)["url"].(string))
+			seenAudioURLs = append(seenAudioURLs, items[1].(map[string]any)["audio_url"].(map[string]any)["url"].(string))
+			dubbing := body["dubbing_config"].(map[string]any)
+			seenSubURLs = append(seenSubURLs, dubbing["custom_subtitle"].(map[string]any)["url"].(string))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"cgt-ok","content":{"video_url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/ok.mp4"},"usage":{"duration_ms":5000}}`))
+		}))
+		defer ts.Close()
 
-	prevIsOverseas := doubaoIsOverseasEndpoint
-	prevBridge := arkAssetOverseasBridgeURL
-	prevLookup := arkAssetLookupCachedOverseasURL
-	doubaoIsOverseasEndpoint = func(string) bool { return true }
-	arkAssetLookupCachedOverseasURL = nil
-	arkAssetOverseasBridgeURL = func(_ context.Context, src string) (string, error) {
-		if src == cosURL {
-			return r2URL, nil
+		prevIsOverseas := doubaoIsOverseasEndpoint
+		prevBridge := arkAssetOverseasBridgeURL
+		prevLookup := arkAssetLookupCachedOverseasURL
+		doubaoIsOverseasEndpoint = func(string) bool { return true }
+		arkAssetLookupCachedOverseasURL = nil
+		arkAssetOverseasBridgeURL = func(_ context.Context, src string) (string, error) {
+			switch src {
+			case cosVideoURL:
+				return r2VideoURL, nil
+			case cosAudioURL:
+				return r2AudioURL, nil
+			case cosSubURL:
+				return r2SubURL, nil
+			default:
+				return src, nil
+			}
 		}
-		return src, nil
+		defer func() {
+			doubaoIsOverseasEndpoint = prevIsOverseas
+			arkAssetOverseasBridgeURL = prevBridge
+			arkAssetLookupCachedOverseasURL = prevLookup
+		}()
+
+		c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15VideoTranslation, `{}`)
+		info.ChannelBaseUrl = ts.URL
+		a := &SeedAudioAdaptor{}
+		a.Init(info)
+
+		payload := []byte(`{"model":"dola-seed-audio-1-5-261128","content":[{"type":"video_url","video_url":{"url":"` + cosVideoURL + `"},"role":"dubbing_video"},{"type":"audio_url","audio_url":{"url":"` + cosAudioURL + `"},"role":"reference_audio"}],"dubbing_config":{"target_language":"en","custom_subtitle":{"format":"srt","url":"` + cosSubURL + `"}}}`)
+		resp, err := a.DoRequest(c, info, bytes.NewReader(payload))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, []string{r2VideoURL}, seenVideoURLs)
+		require.Equal(t, []string{r2AudioURL}, seenAudioURLs)
+		require.Equal(t, []string{r2SubURL}, seenSubURLs)
+	})
+
+	for _, tc := range []struct {
+		name      string
+		errorBody string
+	}{
+		{
+			name:      "BytePlus unreadable-media fetch error",
+			errorBody: `{"error":{"code":"InvalidParameter","message":"The input media could not be read or decoded. Check that the URL is accessible and the file uses a supported format. Request id: 021796545699","param":"content[1].video_url.url","type":"BadRequest"}}`,
+		},
+		{
+			name:      "genuine download timeout error",
+			errorBody: `{"error":{"code":"InvalidParameter","message":"Failed to download video_url: context deadline exceeded"}}`,
+		},
+	} {
+		t.Run("degrades to COS if proactive bridge fails and retries R2 on "+tc.name, func(t *testing.T) {
+			var seenURLs []string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				items := body["content"].([]any)
+				vidURL := items[0].(map[string]any)["video_url"].(map[string]any)["url"].(string)
+				seenURLs = append(seenURLs, vidURL)
+				if vidURL == cosVideoURL {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(tc.errorBody))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"cgt-ok","content":{"audios":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/ok.mp3"}]},"usage":{"duration_ms":5000}}`))
+			}))
+			defer ts.Close()
+
+			prevIsOverseas := doubaoIsOverseasEndpoint
+			prevBridge := arkAssetOverseasBridgeURL
+			prevLookup := arkAssetLookupCachedOverseasURL
+			var bridgeCalls int
+			doubaoIsOverseasEndpoint = func(string) bool { return true }
+			arkAssetLookupCachedOverseasURL = nil
+			arkAssetOverseasBridgeURL = func(_ context.Context, src string) (string, error) {
+				bridgeCalls++
+				if bridgeCalls == 1 {
+					return "", io.ErrUnexpectedEOF
+				}
+				if src == cosVideoURL {
+					return r2VideoURL, nil
+				}
+				return src, nil
+			}
+			defer func() {
+				doubaoIsOverseasEndpoint = prevIsOverseas
+				arkAssetOverseasBridgeURL = prevBridge
+				arkAssetLookupCachedOverseasURL = prevLookup
+			}()
+
+			c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15VideoDubbing, `{}`)
+			info.ChannelBaseUrl = ts.URL
+			a := &SeedAudioAdaptor{}
+			a.Init(info)
+
+			payload := []byte(`{"model":"dola-seed-audio-1-5-261128","content":[{"type":"video_url","video_url":{"url":"` + cosVideoURL + `"},"role":"reference_video"}]}`)
+			resp, err := a.DoRequest(c, info, bytes.NewReader(payload))
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, 2, bridgeCalls)
+			require.Equal(t, []string{cosVideoURL, r2VideoURL}, seenURLs)
+		})
 	}
-	defer func() {
-		doubaoIsOverseasEndpoint = prevIsOverseas
-		arkAssetOverseasBridgeURL = prevBridge
-		arkAssetLookupCachedOverseasURL = prevLookup
-	}()
 
-	c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15VideoTranslation, `{}`)
-	info.ChannelBaseUrl = ts.URL
-	a := &SeedAudioAdaptor{}
-	a.Init(info)
+	t.Run("proactively bridged R2 returning ambiguous unreadable-media 400 evicts cache and falls back to COS once", func(t *testing.T) {
+		for _, cosSucceeds := range []bool{true, false} {
+			name := "cos_fallback_recovers"
+			if !cosSucceeds {
+				name = "corrupt_media_returns_400_without_looping"
+			}
+			t.Run(name, func(t *testing.T) {
+				var seenURLs []string
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					var body map[string]any
+					_ = json.Unmarshal(raw, &body)
+					items := body["content"].([]any)
+					vidURL := items[0].(map[string]any)["video_url"].(map[string]any)["url"].(string)
+					seenURLs = append(seenURLs, vidURL)
+					if vidURL == cosVideoURL && cosSucceeds {
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(`{"id":"cgt-cos-fallback-ok","content":{"audios":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/ok.mp3"}]},"usage":{"duration_ms":5000}}`))
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"code":"InvalidParameter","message":"The input media could not be read or decoded. Check that the URL is accessible and the file uses a supported format.","param":"content[1].video_url.url","type":"BadRequest"}}`))
+				}))
+				defer ts.Close()
 
-	payload := []byte(`{"model":"dola-seed-audio-1-5-261128","content":[{"type":"video_url","video_url":{"url":"` + cosURL + `"},"role":"dubbing_video"}]}`)
-	resp, err := a.DoRequest(c, info, bytes.NewReader(payload))
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, []string{cosURL, r2URL}, seenURLs)
+				prevIsOverseas := doubaoIsOverseasEndpoint
+				prevBridge := arkAssetOverseasBridgeURL
+				prevLookup := arkAssetLookupCachedOverseasURL
+				doubaoIsOverseasEndpoint = func(string) bool { return true }
+				arkAssetLookupCachedOverseasURL = nil
+				arkAssetOverseasBridgeURL = func(_ context.Context, src string) (string, error) {
+					if src == cosVideoURL {
+						return r2VideoURL, nil
+					}
+					return src, nil
+				}
+				var invalidated []string
+				t.Cleanup(service.SetOverseasReferenceCacheHooksForTest(nil, func(raw string) {
+					invalidated = append(invalidated, raw)
+				}))
+				defer func() {
+					doubaoIsOverseasEndpoint = prevIsOverseas
+					arkAssetOverseasBridgeURL = prevBridge
+					arkAssetLookupCachedOverseasURL = prevLookup
+				}()
+
+				c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15VideoDubbing, `{}`)
+				info.ChannelBaseUrl = ts.URL
+				a := &SeedAudioAdaptor{}
+				a.Init(info)
+
+				payload := []byte(`{"model":"dola-seed-audio-1-5-261128","content":[{"type":"video_url","video_url":{"url":"` + cosVideoURL + `"},"role":"reference_video"}]}`)
+				resp, err := a.DoRequest(c, info, bytes.NewReader(payload))
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				if cosSucceeds {
+					require.Equal(t, http.StatusOK, resp.StatusCode)
+				} else {
+					require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+				}
+				require.Equal(t, []string{r2VideoURL, cosVideoURL}, seenURLs)
+				require.Equal(t, []string{cosVideoURL}, invalidated)
+			})
+		}
+	})
+
+	t.Run("proactive bridge honors request budget timeout and degrades to COS", func(t *testing.T) {
+		prevTimeout := doubaoProactiveBridgeTimeout
+		doubaoProactiveBridgeTimeout = 25 * time.Millisecond
+		defer func() { doubaoProactiveBridgeTimeout = prevTimeout }()
+
+		var seenURLs []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			items := body["content"].([]any)
+			seenURLs = append(seenURLs, items[0].(map[string]any)["video_url"].(map[string]any)["url"].(string))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"cgt-degraded-ok","content":{"audios":[{"url":"https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/ok.mp3"}]},"usage":{"duration_ms":5000}}`))
+		}))
+		defer ts.Close()
+
+		prevIsOverseas := doubaoIsOverseasEndpoint
+		prevBridge := arkAssetOverseasBridgeURL
+		prevLookup := arkAssetLookupCachedOverseasURL
+		doubaoIsOverseasEndpoint = func(string) bool { return true }
+		arkAssetLookupCachedOverseasURL = nil
+		arkAssetOverseasBridgeURL = func(ctx context.Context, _ string) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		defer func() {
+			doubaoIsOverseasEndpoint = prevIsOverseas
+			arkAssetOverseasBridgeURL = prevBridge
+			arkAssetLookupCachedOverseasURL = prevLookup
+		}()
+
+		c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15VideoDubbing, `{}`)
+		info.ChannelBaseUrl = ts.URL
+		a := &SeedAudioAdaptor{}
+		a.Init(info)
+
+		payload := []byte(`{"model":"dola-seed-audio-1-5-261128","content":[{"type":"video_url","video_url":{"url":"` + cosVideoURL + `"},"role":"reference_video"}]}`)
+		resp, err := a.DoRequest(c, info, bytes.NewReader(payload))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, []string{cosVideoURL}, seenURLs)
+	})
 }
 
 func TestArkSeedAudioPricingOriginalRateAndOverride(t *testing.T) {

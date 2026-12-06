@@ -246,14 +246,15 @@ func blamesImageReferenceInput(lower string) bool {
 // ReferenceDownloadClassification is the single shared classification of an
 // upstream error's download/URL signals across retry and error presentation.
 type ReferenceDownloadClassification struct {
-	NormalizedText    string
-	EffectiveCode     string
-	EmbeddedURLs      []string
-	MatchedSlot       *ReferenceMediaSlot
-	HasManagedURL     bool
-	BlamesInputMedia  bool
-	IsDownloadTimeout bool
-	IsDownloadFailure bool
+	NormalizedText         string
+	EffectiveCode          string
+	EmbeddedURLs           []string
+	MatchedSlot            *ReferenceMediaSlot
+	HasManagedURL          bool
+	BlamesInputMedia       bool
+	IsDownloadTimeout      bool
+	IsDownloadFailure      bool
+	IsUnreadableMediaFetch bool
 }
 
 // ClassifyUpstreamReferenceDownload unwraps optional JSON envelopes, extracts
@@ -293,7 +294,10 @@ func ClassifyUpstreamReferenceDownload(code, raw string, slots []ReferenceMediaS
 
 	lower := strings.ToLower(normalized)
 	lowerCode := strings.ToLower(effCode)
-	out.BlamesInputMedia = !blamesOutputDelivery(lower) && (blamesImageReferenceInput(lower) || blamesMaskInput(lower) || strings.Contains(lowerCode, "downloadfailed"))
+	out.IsUnreadableMediaFetch = !blamesOutputDelivery(lower) &&
+		strings.Contains(lower, "could not be read or decoded") &&
+		strings.Contains(lower, "url is accessible")
+	out.BlamesInputMedia = !blamesOutputDelivery(lower) && (blamesImageReferenceInput(lower) || blamesMaskInput(lower) || strings.Contains(lowerCode, "downloadfailed") || out.IsUnreadableMediaFetch)
 
 	if out.MatchedSlot == nil && len(slots) > 0 && len(out.EmbeddedURLs) == 0 {
 		var imageSlots, maskSlots []ReferenceMediaSlot
