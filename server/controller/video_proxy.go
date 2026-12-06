@@ -55,8 +55,8 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
-	limited, allow := service.TokenModelAllowlist(c)
-	if service.DenySeedanceVideoAccess(task, c.GetInt("token_id"), limited, allow) {
+	caller := service.MediaTaskCallerFromContext(c)
+	if service.DenySeedanceVideoAccessForCaller(task, caller) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
@@ -73,8 +73,19 @@ func VideoProxy(c *gin.Context) {
 	// Legacy video-content routes must not reopen an upscale media proxy,
 	// including explicit delivery=proxy. Keep the original task/key scope.
 	if constant.IsMediaUpscalePlatform(task.Platform) || task.Platform == constant.TaskPlatformMPSSubtitleErase {
-		tokenID := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
-		if (tokenID > 0 && tokenID != task.PrivateData.TokenId) || (limited && !allow[task.Properties.OriginModelName]) {
+		if caller.TokenID > 0 {
+			allowed, checkErr := service.ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
+			if checkErr != nil {
+				logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to verify task %s ownership: %s", taskID, checkErr.Error()))
+				videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to verify task access")
+				return
+			}
+			if !allowed {
+				videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+				return
+			}
+		}
+		if caller.ModelLimited && !caller.AllowedModels[task.Properties.OriginModelName] {
 			videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 			return
 		}

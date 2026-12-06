@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/url"
@@ -35,6 +34,7 @@ var (
 type MediaTaskCaller struct {
 	UserID, TokenID int
 	Market          string
+	DesktopManaged  bool
 	// Lang selects user_message copy; it never affects ownership.
 	Lang          string
 	ModelLimited  bool
@@ -47,11 +47,129 @@ func MediaTaskCallerFromContext(c *gin.Context) MediaTaskCaller {
 		market = ResolveSiteContext(c.Request.Host).Market
 	}
 	limited, allowed := TokenModelAllowlist(c)
-	return MediaTaskCaller{UserID: c.GetInt("id"), TokenID: c.GetInt("token_id"), Market: market, Lang: i18n.GetLangFromContext(c), ModelLimited: limited, AllowedModels: allowed}
+	return MediaTaskCaller{
+		UserID:         c.GetInt("id"),
+		TokenID:        c.GetInt("token_id"),
+		Market:         market,
+		DesktopManaged: common.GetContextKeyBool(c, constant.ContextKeyTokenDesktopManaged),
+		Lang:           i18n.GetLangFromContext(c),
+		ModelLimited:   limited,
+		AllowedModels:  allowed,
+	}
 }
+
+func ImageSubmissionScope(caller MediaTaskCaller, ref string) string {
+	return "image:" + VideoSubmissionScope(caller, ref)
+}
+
 func ImageSubmissionIdentity(caller MediaTaskCaller, ref string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("image:%s:%d:%d:%s", caller.Market, caller.UserID, caller.TokenID, ref)))
+	sum := sha256.Sum256([]byte(ImageSubmissionScope(caller, ref)))
 	return hex.EncodeToString(sum[:])
+}
+
+// ManagedTaskTokenAllowed checks whether caller may access a task originally
+// submitted by taskTokenID. Manual Open API keys remain strictly isolated to
+// their own token_id; BeefTV desktop tokens may access any BeefTV desktop
+// submission belonging to the same user (including revoked desktop sessions),
+// never manual Open API keys or other users' tasks. Transient DB errors are
+// returned so callers fail safe (503) instead of treating them as not-found.
+func ManagedTaskTokenAllowed(caller MediaTaskCaller, taskTokenID int) (bool, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || taskTokenID <= 0 {
+		return false, nil
+	}
+	if taskTokenID == caller.TokenID {
+		return true, nil
+	}
+	if !caller.DesktopManaged || model.DB == nil {
+		return false, nil
+	}
+	return model.IsBeefTVManagedToken(taskTokenID, caller.UserID)
+}
+
+// GetOwnedTaskForCaller loads a task by taskID enforcing caller ownership:
+// manual Open API keys stay strictly isolated to their own token_id, while
+// BeefTV desktop sessions may access any desktop-minted task owned by the same user.
+func GetOwnedTaskForCaller(caller MediaTaskCaller, taskID string) (*model.Task, bool, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || taskID == "" {
+		return nil, false, nil
+	}
+	if !caller.DesktopManaged {
+		return model.GetByTaskIdAndToken(caller.UserID, caller.TokenID, taskID)
+	}
+	found, exists, err := model.GetByTaskId(caller.UserID, taskID)
+	if err != nil || !exists {
+		return found, exists, err
+	}
+	allowed, err := ManagedTaskTokenAllowed(caller, found.PrivateData.TokenId)
+	if err != nil {
+		return nil, false, err
+	}
+	if !allowed {
+		return nil, false, nil
+	}
+	return found, true, nil
+}
+
+func legacyDesktopTokenCandidates(caller MediaTaskCaller) ([]int, error) {
+	if !caller.DesktopManaged || caller.UserID <= 0 {
+		return nil, nil
+	}
+	seen := map[int]struct{}{}
+	out := make([]int, 0, 8)
+	if caller.TokenID > 0 {
+		seen[caller.TokenID] = struct{}{}
+		out = append(out, caller.TokenID)
+	}
+	historical, err := model.ListBeefTVManagedTokenIDs(caller.UserID, caller.Market, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range historical {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func FindManagedImageSubmission(ctx context.Context, caller MediaTaskCaller, ref string) (*model.ImageSubmission, string, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
+		return nil, "", gorm.ErrRecordNotFound
+	}
+	db := model.DB.WithContext(ctx)
+	primaryScope := ImageSubmissionScope(caller, ref)
+	primarySum := sha256.Sum256([]byte(primaryScope))
+	var row model.ImageSubmission
+	err := db.First(&row, "id = ?", hex.EncodeToString(primarySum[:])).Error
+	if err == nil {
+		return &row, primaryScope, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) || !caller.DesktopManaged {
+		return nil, "", err
+	}
+	tokenIDs, err := legacyDesktopTokenCandidates(caller)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(tokenIDs) == 0 {
+		return nil, "", gorm.ErrRecordNotFound
+	}
+	candidates := make([]string, 0, len(tokenIDs))
+	scopeByID := make(map[string]string, len(tokenIDs))
+	for _, tid := range tokenIDs {
+		legacyCaller := MediaTaskCaller{UserID: caller.UserID, TokenID: tid, Market: caller.Market}
+		legacyScope := ImageSubmissionScope(legacyCaller, ref)
+		legacySum := sha256.Sum256([]byte(legacyScope))
+		legacyID := hex.EncodeToString(legacySum[:])
+		candidates = append(candidates, legacyID)
+		scopeByID[legacyID] = legacyScope
+	}
+	if err := db.Where("id IN ?", candidates).Order("created_at desc").First(&row).Error; err != nil {
+		return nil, "", err
+	}
+	return &row, scopeByID[row.ID], nil
 }
 
 func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref string) (dto.MediaTaskProjection, error) {
@@ -59,17 +177,18 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
 		return out, ErrMediaTaskNotFound
 	}
-	var row model.ImageSubmission
-	if err := model.DB.WithContext(ctx).First(&row, "id = ?", ImageSubmissionIdentity(caller, ref)).Error; err != nil {
+	foundRow, _, err := FindManagedImageSubmission(ctx, caller, ref)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return out, ErrMediaTaskNotFound
 		}
 		return out, err
 	}
+	row := *foundRow
 	expiry := row.CreatedAt + int64(ImageReceiptRetention/time.Second)
 	var task *model.Task
 	if row.TaskID != "" {
-		found, exists, err := model.GetByTaskIdAndToken(caller.UserID, caller.TokenID, row.TaskID)
+		found, exists, err := GetOwnedTaskForCaller(caller, row.TaskID)
 		if err != nil {
 			return out, err
 		}

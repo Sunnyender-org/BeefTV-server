@@ -36,6 +36,7 @@ import (
 func managedProjectionFixture(t *testing.T, protocol string) (*generatedDeliveryFixture, *model.Task, model.ImageSubmission, MediaTaskCaller) {
 	t.Helper()
 	f, task, row := imageTransferFixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.DesktopAuthDevice{}))
 	caller := MediaTaskCaller{UserID: task.UserId, TokenID: task.PrivateData.TokenId, Market: task.PrivateData.WalletMarket}
 	require.NoError(t, model.DB.Delete(&row).Error)
 	row.ID = ImageSubmissionIdentity(caller, "persisted-attempt")

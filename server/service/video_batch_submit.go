@@ -211,11 +211,10 @@ func GetOwnedVideoBatch(ctx context.Context, c *gin.Context, batchID string) (*V
 	if err != nil {
 		return nil, err
 	}
-	limited, allow := TokenModelAllowlist(c)
-	tokenID := c.GetInt("token_id")
+	caller := MediaTaskCallerFromContext(c)
 	for _, item := range items {
 		task := tasks[item.TaskID]
-		if task == nil || DenySeedanceVideoAccess(task, tokenID, limited, allow) {
+		if task == nil || DenySeedanceVideoAccessForCaller(task, caller) {
 			return nil, ErrVideoBatchNotFound
 		}
 	}

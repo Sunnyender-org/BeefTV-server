@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -110,11 +109,9 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 				return
 			}
 		}
-		market := c.GetString("token_site_scope")
-		if market == "" {
-			market = service.ResolveSiteContext(c.Request.Host).Market
-		}
-		scope := videoSubmissionScope(market, c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), key)
+		caller := service.MediaTaskCallerFromContext(c)
+		market := caller.Market
+		scope := service.VideoSubmissionScope(caller, key)
 		if key == "" {
 			scope += common.GetUUID()
 		}
@@ -125,25 +122,43 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			return
 		}
 		defer common.CleanupBodyStorage(c)
-		fingerprintScope := scope
-		if managed {
-			fingerprintScope += "\x00media-protocol:" + c.GetHeader(service.MediaProtocolHeader)
+		fingerprintFor := func(baseScope string) (string, error) {
+			fScope := baseScope
+			if managed {
+				fScope += "\x00media-protocol:" + c.GetHeader(service.MediaProtocolHeader)
+			}
+			if videoDeliveryPref == service.VideoDeliveryPreferenceDirect {
+				fScope += "\x00video-delivery:" + videoDeliveryPref
+			}
+			return videoRequestFingerprint(fScope, c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
 		}
-		if videoDeliveryPref == service.VideoDeliveryPreferenceDirect {
-			fingerprintScope += "\x00video-delivery:" + videoDeliveryPref
-		}
-		fingerprint, err := videoRequestFingerprint(fingerprintScope, c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
+		fingerprint, err := fingerprintFor(scope)
 		if err != nil {
 			videoSubmitError(c, 400, "invalid_request_body", "Cannot fingerprint request body.")
 			return
 		}
-		c.Request.Body = io.NopCloser(storage)
 		row := &model.VideoSubmission{ID: hex.EncodeToString(id[:]), RequestHash: fingerprint, UserID: c.GetInt("id"), TokenID: common.GetContextKeyInt(c, constant.ContextKeyTokenId), Market: market, PublicTaskID: model.GenerateTaskID(), RequestID: c.GetString(common.RequestIdKey)}
 		owned := false
 		storageUnavailable := c.GetBool(falUpscaleStorageUnavailableKey)
-		if !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_ACCEPT_ENABLED", true) || c.GetBool(videoQuotaReplayOnlyKey) || storageUnavailable {
-			var existing model.VideoSubmission
-			err = model.DB.WithContext(c.Request.Context()).First(&existing, "id = ?", row.ID).Error
+		replayOnly := !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_ACCEPT_ENABLED", true) || c.GetBool(videoQuotaReplayOnlyKey) || storageUnavailable
+		verifyExisting := func(existing *model.VideoSubmission, matchedScope string) error {
+			expectedHash := fingerprint
+			if matchedScope != "" && matchedScope != scope {
+				var fpErr error
+				expectedHash, fpErr = fingerprintFor(matchedScope)
+				if fpErr != nil {
+					return fpErr
+				}
+			}
+			if existing.RequestHash != expectedHash {
+				return model.ErrVideoSubmissionConflict
+			}
+			row = existing
+			return nil
+		}
+		if replayOnly {
+			existing, matchedScope, lookupErr := service.FindManagedVideoSubmission(c.Request.Context(), caller, key)
+			err = lookupErr
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.Header("Retry-After", "30")
 				if storageUnavailable {
@@ -154,15 +169,22 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 				return
 			}
 			if err == nil {
-				if existing.RequestHash != row.RequestHash {
-					err = model.ErrVideoSubmissionConflict
-				} else {
-					row = &existing
-				}
+				err = verifyExisting(existing, matchedScope)
+			}
+		} else if caller.DesktopManaged && key != "" {
+			existing, matchedScope, lookupErr := service.FindManagedVideoSubmission(c.Request.Context(), caller, key)
+			switch {
+			case lookupErr == nil:
+				err = verifyExisting(existing, matchedScope)
+			case errors.Is(lookupErr, gorm.ErrRecordNotFound):
+				owned, err = model.ClaimVideoSubmission(c.Request.Context(), row)
+			default:
+				err = lookupErr
 			}
 		} else {
 			owned, err = model.ClaimVideoSubmission(c.Request.Context(), row)
 		}
+		c.Request.Body = io.NopCloser(storage)
 		if errors.Is(err, model.ErrVideoSubmissionConflict) {
 			videoSubmitError(c, 409, "idempotency_conflict", err.Error())
 			return
@@ -359,10 +381,6 @@ func writeManagedVideoProjection(c *gin.Context) {
 	c.Header(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
 	c.Header("Location", "/v1/media/tasks/"+url.PathEscape(out.TaskRef)+"?media_type="+out.MediaType)
 	c.AbortWithStatusJSON(http.StatusAccepted, out)
-}
-
-func videoSubmissionScope(market string, userID, tokenID int, key string) string {
-	return fmt.Sprintf("%s:%d:%d:%s", market, userID, tokenID, key)
 }
 
 func videoIdempotencyKey(c *gin.Context) (string, error) {

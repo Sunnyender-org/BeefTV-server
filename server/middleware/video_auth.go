@@ -1,8 +1,6 @@
 package middleware
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"strings"
 	"time"
@@ -21,9 +19,11 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 	if !token.AllowsExhaustedQuotaRecovery(time.Now().Unix()) {
 		return false
 	}
-	if _, err := model.EnforceBeefTVMintedTokenLease(token); err != nil {
+	authoritative, err := model.EnforceBeefTVMintedTokenLease(token)
+	if err != nil {
 		return false
 	}
+	token.BeefTVDesktopManaged = authoritative
 	path := c.Request.URL.Path
 	mediaType := c.Query("media_type")
 	managedRead := c.Request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/media/tasks/") && (mediaType == "" || service.IsManagedAsyncMedia(mediaType))
@@ -36,10 +36,8 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 		if err != nil || !service.ValidMediaTaskRef(key) || model.DB == nil {
 			return false
 		}
-		caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope()}
-		var count int64
-		err = model.DB.WithContext(c.Request.Context()).Model(&model.VideoSubmission{}).Where("id = ? AND user_id = ? AND token_id = ? AND market = ?", service.VideoSubmissionIdentity(caller, key), caller.UserID, caller.TokenID, caller.Market).Count(&count).Error
-		if err != nil || count != 1 {
+		caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
+		if _, _, err := service.FindManagedVideoSubmission(c.Request.Context(), caller, key); err != nil {
 			return false
 		}
 		if managedCreate {
@@ -62,11 +60,13 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 	if c.Request.Method != http.MethodPost || !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) || keyErr != nil || key == "" {
 		return false
 	}
-	scope := videoSubmissionScope(token.EffectiveSiteScope(), token.UserId, token.Id, key)
-	hash := sha256.Sum256([]byte(scope))
+	caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
+	if _, _, err := service.FindManagedVideoSubmission(c.Request.Context(), caller, key); err == nil {
+		c.Set(videoQuotaReplayOnlyKey, true)
+		return true
+	}
 	var n int64
-	err := model.DB.WithContext(c.Request.Context()).Model(&model.VideoSubmission{}).Where("id = ?", hex.EncodeToString(hash[:])).Count(&n).Error
-	if err == nil && n == 1 {
+	if model.DB != nil && model.DB.WithContext(c.Request.Context()).Model(&model.VideoSubmission{}).Where("id = ?", service.VideoSubmissionIdentity(caller, key)).Count(&n).Error == nil && n == 1 {
 		c.Set(videoQuotaReplayOnlyKey, true)
 		return true
 	}

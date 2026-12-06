@@ -86,6 +86,42 @@ func GetBeefTVManagedTokenIDs(userID int, tokenIDs []int) (map[int]bool, error) 
 	return out, nil
 }
 
+// ListBeefTVManagedTokenIDs returns BeefTV desktop-minted token IDs
+// (including revoked/soft-deleted ones) for the same user and market so a
+// reconnected desktop session can recover pre-migration tasks.
+// When limit <= 0, all desktop token IDs for the user and market are returned.
+func ListBeefTVManagedTokenIDs(userID int, market string, limit int) ([]int, error) {
+	if userID <= 0 || DB == nil {
+		return nil, nil
+	}
+	q := DB.Unscoped().Model(&DesktopAuthDevice{}).
+		Where("user_id = ? AND client_id = ? AND token_id > 0", userID, DesktopAuthBeefTVClientID)
+	if market != "" {
+		q = q.Where("market = ?", market)
+	}
+	q = q.Order("id desc")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	var ids []int
+	if err := q.Pluck("token_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	seen := make(map[int]struct{}, len(ids))
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 func HashDesktopDeviceCode(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])

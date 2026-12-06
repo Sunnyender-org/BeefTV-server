@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"net/http/httptest"
@@ -25,7 +26,7 @@ func TestVideoExhaustedTokenOnlyReadsOrReplaysExistingSubmission(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/videos", nil)
 	c.Request.Header.Set("Idempotency-Key", "stable-business-operation")
 	require.False(t, videoQuotaReadAllowed(c, token))
-	hash := sha256.Sum256([]byte(videoSubmissionScope("enterprise", 1, 2, "stable-business-operation")))
+	hash := sha256.Sum256([]byte(service.VideoSubmissionScope(service.MediaTaskCaller{UserID: 1, TokenID: 2, Market: "enterprise"}, "stable-business-operation")))
 	require.NoError(t, model.DB.Create(&model.VideoSubmission{ID: hex.EncodeToString(hash[:])}).Error)
 	require.True(t, videoQuotaReadAllowed(c, token))
 	token.Id = 3

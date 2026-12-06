@@ -18,6 +18,7 @@ var mediaTaskNotFoundKinds = [...]string{"", "image", "video", "upscale", "audio
 type mediaTaskNotFoundCacheKey struct {
 	userID  int
 	tokenID int
+	desktop bool
 	market  string
 	ref     string
 	kind    string
@@ -26,6 +27,7 @@ type mediaTaskNotFoundCacheKey struct {
 type mediaTaskNotFoundRateKey struct {
 	userID  int
 	tokenID int
+	desktop bool
 	market  string
 	ref     string
 }
@@ -53,15 +55,21 @@ func mediaTaskNotFoundKeysFor(caller MediaTaskCaller, ref, kind string) (mediaTa
 	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) {
 		return mediaTaskNotFoundCacheKey{}, mediaTaskNotFoundRateKey{}, false
 	}
+	scopeTokenID := caller.TokenID
+	if caller.DesktopManaged {
+		scopeTokenID = 0
+	}
 	rateKey := mediaTaskNotFoundRateKey{
 		userID:  caller.UserID,
-		tokenID: caller.TokenID,
+		tokenID: scopeTokenID,
+		desktop: caller.DesktopManaged,
 		market:  caller.Market,
 		ref:     ref,
 	}
 	cacheKey := mediaTaskNotFoundCacheKey{
 		userID:  caller.UserID,
-		tokenID: caller.TokenID,
+		tokenID: scopeTokenID,
+		desktop: caller.DesktopManaged,
 		market:  caller.Market,
 		ref:     ref,
 		kind:    kind,
@@ -175,7 +183,8 @@ func (g *mediaTaskNotFoundGuard) record(caller MediaTaskCaller, ref, kind string
 }
 
 func (g *mediaTaskNotFoundGuard) invalidate(caller MediaTaskCaller, ref string, advanceClaimGen bool) {
-	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) {
+	baseCacheKey, rateKey, ok := mediaTaskNotFoundKeysFor(caller, ref, "")
+	if !ok {
 		return
 	}
 	g.mu.Lock()
@@ -186,23 +195,14 @@ func (g *mediaTaskNotFoundGuard) invalidate(caller MediaTaskCaller, ref string, 
 	if len(g.entries) == 0 && len(g.misses) == 0 {
 		return
 	}
-	delete(g.misses, mediaTaskNotFoundRateKey{
-		userID:  caller.UserID,
-		tokenID: caller.TokenID,
-		market:  caller.Market,
-		ref:     ref,
-	})
+	delete(g.misses, rateKey)
 	if len(g.entries) == 0 {
 		return
 	}
 	for _, kind := range mediaTaskNotFoundKinds {
-		delete(g.entries, mediaTaskNotFoundCacheKey{
-			userID:  caller.UserID,
-			tokenID: caller.TokenID,
-			market:  caller.Market,
-			ref:     ref,
-			kind:    kind,
-		})
+		cacheKey := baseCacheKey
+		cacheKey.kind = kind
+		delete(g.entries, cacheKey)
 	}
 }
 

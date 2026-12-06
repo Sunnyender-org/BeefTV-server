@@ -28,14 +28,41 @@ func TokenModelAllowlist(c *gin.Context) (bool, map[string]bool) {
 // deleted row or skip token isolation. Other platforms keep user-only access.
 // tokenID 0 is a dashboard session: own tasks are allowed, deleted type-54 is not.
 func DenySeedanceVideoAccess(task *model.Task, tokenID int, limited bool, allowed map[string]bool) bool {
+	return DenySeedanceVideoAccessForCaller(task, MediaTaskCaller{
+		UserID:        taskUserID(task),
+		TokenID:       tokenID,
+		ModelLimited:  limited,
+		AllowedModels: allowed,
+	})
+}
+
+func taskUserID(task *model.Task) int {
+	if task == nil {
+		return 0
+	}
+	return task.UserId
+}
+
+// DenySeedanceVideoAccessForCaller enforces the same isolation as
+// DenySeedanceVideoAccess while allowing a BeefTV desktop session token to
+// access Seedance videos submitted by earlier BeefTV desktop sessions of the
+// same user. Manual Open API keys remain strictly isolated by token_id.
+func DenySeedanceVideoAccessForCaller(task *model.Task, caller MediaTaskCaller) bool {
 	if task == nil || (task.Platform != model.DoubaoVideoTaskPlatform() && task.Properties.VideoProvider != "laoli") {
 		return false
 	}
 	if task.ResultHidden() {
 		return true
 	}
-	if tokenID > 0 && task.PrivateData.TokenId != tokenID {
-		return true
+	if caller.TokenID > 0 {
+		if caller.DesktopManaged {
+			allowed, err := ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
+			if err != nil || !allowed {
+				return true
+			}
+		} else if task.PrivateData.TokenId != caller.TokenID {
+			return true
+		}
 	}
-	return !modelAllowedByToken(limited, allowed, seedanceTaskModelName(task))
+	return !modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(task))
 }

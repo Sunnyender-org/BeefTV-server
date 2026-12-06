@@ -1,8 +1,6 @@
 package middleware
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"github.com/QuantumNous/new-api/service"
 	"net/http"
 	"strings"
@@ -37,17 +35,16 @@ func imageQuotaReplayAllowed(c *gin.Context, token *model.Token) bool {
 	if err != nil || key == "" || validateVideoIdempotencyKey(key) != nil || !service.ValidMediaTaskRef(key) {
 		return false
 	}
-	if _, err := model.EnforceBeefTVMintedTokenLease(token); err != nil {
+	authoritative, leaseErr := model.EnforceBeefTVMintedTokenLease(token)
+	if leaseErr != nil {
 		return false
 	}
+	token.BeefTVDesktopManaged = authoritative
 	if !token.AllowsExhaustedQuotaRecovery(time.Now().Unix()) {
 		return false
 	}
-	scope := "image:" + videoSubmissionScope(token.EffectiveSiteScope(), token.UserId, token.Id, key)
-	hash := sha256.Sum256([]byte(scope))
-	var n int64
-	err = model.DB.WithContext(c.Request.Context()).Model(&model.ImageSubmission{}).Where("id = ?", hex.EncodeToString(hash[:])).Count(&n).Error
-	if err != nil || n != 1 {
+	caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
+	if _, _, err := service.FindManagedImageSubmission(c.Request.Context(), caller, key); err != nil {
 		return false
 	}
 	if !isMediaRead {

@@ -808,8 +808,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
-	limited, allow := service.TokenModelAllowlist(c)
-	if service.DenySeedanceVideoAccess(originTask, c.GetInt("token_id"), limited, allow) {
+	if service.DenySeedanceVideoAccessForCaller(originTask, service.MediaTaskCallerFromContext(c)) {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
 		return
 	}

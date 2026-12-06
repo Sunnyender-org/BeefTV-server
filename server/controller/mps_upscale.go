@@ -331,9 +331,9 @@ func EstimateMPSSubtitleErase(c *gin.Context) {
 }
 
 func ownedMPSSubtitleEraseTask(c *gin.Context) *model.Task {
-	task, exists, err := model.GetByTaskIdAndToken(c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), c.Param("task_id"))
-	limited, allow := service.TokenModelAllowlist(c)
-	if err != nil || !exists || task.Platform != constant.TaskPlatformMPSSubtitleErase || task.ResultHidden() || !model.TaskMatchesEnterpriseBoundary(task, service.ResolveSiteContext(c.Request.Host).Market) || limited && !allow[task.Properties.OriginModelName] {
+	caller := service.MediaTaskCallerFromContext(c)
+	task, exists, err := service.GetOwnedTaskForCaller(caller, c.Param("task_id"))
+	if err != nil || !exists || task.Platform != constant.TaskPlatformMPSSubtitleErase || task.ResultHidden() || !model.TaskMatchesEnterpriseBoundary(task, service.ResolveSiteContext(c.Request.Host).Market) || caller.ModelLimited && !caller.AllowedModels[task.Properties.OriginModelName] {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "task_not_found", "message": "Subtitle erase task not found."}})
 		return nil
 	}

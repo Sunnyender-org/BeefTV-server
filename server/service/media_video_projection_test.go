@@ -25,7 +25,7 @@ import (
 func videoProjectionFixture(t *testing.T) (MediaTaskCaller, *model.VideoSubmission, *model.Task) {
 	t.Helper()
 	setupVideoContentDB(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.VideoSubmission{}, &model.VideoBatch{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.VideoSubmission{}, &model.VideoBatch{}, &model.DesktopAuthDevice{}))
 	caller := MediaTaskCaller{UserID: 1, TokenID: 2, Market: model.WalletMarketDomestic}
 	row := &model.VideoSubmission{ID: VideoSubmissionIdentity(caller, "video/attempt"), UserID: 1, TokenID: 2, Market: caller.Market, PublicTaskID: "task_original", State: "accepted", RequestedCount: 1, ReservedQuota: 123, CreatedAt: time.Now().Unix()}
 	task := &model.Task{TaskID: row.PublicTaskID, UserId: 1, Platform: model.DoubaoVideoTaskPlatform(), Status: model.TaskStatusSuccess, Quota: 100, PrivateData: model.TaskPrivateData{TokenId: 2, WalletMarket: caller.Market, VideoSubmissionID: row.ID, BillingState: model.TaskBillingSettled}, Data: []byte(`{"video_url":"data:video/mp4;base64,bXVzdC1ub3QtcmVhZA=="}`)}

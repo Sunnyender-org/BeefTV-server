@@ -365,11 +365,25 @@ func processMediaWebhookDelivery(ctx context.Context, row *model.MediaWebhookDel
 		}
 	}
 
+	desktopManaged, desktopErr := model.IsBeefTVManagedToken(row.TokenID, row.UserID)
+	if desktopErr != nil {
+		if now-row.CreatedAt >= model.MediaWebhookMaxLifetimeSeconds {
+			finish(func(fctx context.Context) error {
+				return model.RetryOrFailMediaWebhookDelivery(model.DB.WithContext(fctx), row, 0, "delivery_expired", "", true, now)
+			})
+			return
+		}
+		finish(func(fctx context.Context) error {
+			return model.DeferMediaWebhookDelivery(model.DB.WithContext(fctx), row, now+15, now)
+		})
+		return
+	}
 	caller := MediaTaskCaller{
-		UserID:  row.UserID,
-		TokenID: row.TokenID,
-		Market:  row.Market,
-		Lang:    row.Lang,
+		UserID:         row.UserID,
+		TokenID:        row.TokenID,
+		Market:         row.Market,
+		DesktopManaged: desktopManaged,
+		Lang:           row.Lang,
 	}
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, 15*time.Second)
 	projection, err := ResolveManagedTask(resolveCtx, caller, row.TaskRef, row.MediaType)

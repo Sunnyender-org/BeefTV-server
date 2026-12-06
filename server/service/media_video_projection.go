@@ -29,11 +29,78 @@ import (
 	"gorm.io/gorm"
 )
 
+// VideoSubmissionScope builds the durable idempotency scope for a submission.
+// BeefTV desktop sessions scope by account (market + user_id) so reconnecting
+// or rotating desktop tokens on the same account never strands in-flight tasks.
+// Manual Open API keys stay strictly isolated by token_id.
+func VideoSubmissionScope(caller MediaTaskCaller, ref string) string {
+	if caller.DesktopManaged {
+		return fmt.Sprintf("desktop:%s:%d:%s", caller.Market, caller.UserID, ref)
+	}
+	return fmt.Sprintf("%s:%d:%d:%s", caller.Market, caller.UserID, caller.TokenID, ref)
+}
+
 // Identical to the existing video claim, including for legacy attempts. Changing
 // the endpoint or protocol changes its fingerprint, never its paid identity.
 func VideoSubmissionIdentity(caller MediaTaskCaller, ref string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d:%s", caller.Market, caller.UserID, caller.TokenID, ref)))
+	sum := sha256.Sum256([]byte(VideoSubmissionScope(caller, ref)))
 	return hex.EncodeToString(sum[:])
+}
+
+func FindManagedVideoSubmission(ctx context.Context, caller MediaTaskCaller, ref string) (*model.VideoSubmission, string, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
+		return nil, "", gorm.ErrRecordNotFound
+	}
+	db := model.DB.WithContext(ctx)
+	primaryScope := VideoSubmissionScope(caller, ref)
+	primarySum := sha256.Sum256([]byte(primaryScope))
+	var row model.VideoSubmission
+	q := db.Where("id = ? AND user_id = ? AND market = ?", hex.EncodeToString(primarySum[:]), caller.UserID, caller.Market)
+	if !caller.DesktopManaged {
+		q = q.Where("token_id = ?", caller.TokenID)
+	}
+	err := q.First(&row).Error
+	if err == nil {
+		allowed, checkErr := ManagedTaskTokenAllowed(caller, row.TokenID)
+		if checkErr != nil {
+			return nil, "", checkErr
+		}
+		if !allowed {
+			return nil, "", gorm.ErrRecordNotFound
+		}
+		return &row, primaryScope, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) || !caller.DesktopManaged {
+		return nil, "", err
+	}
+	tokenIDs, err := legacyDesktopTokenCandidates(caller)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(tokenIDs) == 0 {
+		return nil, "", gorm.ErrRecordNotFound
+	}
+	candidates := make([]string, 0, len(tokenIDs))
+	scopeByID := make(map[string]string, len(tokenIDs))
+	for _, tid := range tokenIDs {
+		legacyCaller := MediaTaskCaller{UserID: caller.UserID, TokenID: tid, Market: caller.Market}
+		legacyScope := VideoSubmissionScope(legacyCaller, ref)
+		legacySum := sha256.Sum256([]byte(legacyScope))
+		legacyID := hex.EncodeToString(legacySum[:])
+		candidates = append(candidates, legacyID)
+		scopeByID[legacyID] = legacyScope
+	}
+	if err := db.Where("id IN ? AND user_id = ? AND market = ?", candidates, caller.UserID, caller.Market).Order("created_at desc").First(&row).Error; err != nil {
+		return nil, "", err
+	}
+	allowed, checkErr := ManagedTaskTokenAllowed(caller, row.TokenID)
+	if checkErr != nil {
+		return nil, "", checkErr
+	}
+	if !allowed {
+		return nil, "", gorm.ErrRecordNotFound
+	}
+	return &row, scopeByID[row.ID], nil
 }
 
 // Read durable local metadata only. This never polls a supplier, queues a copy,
@@ -85,14 +152,14 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		return out, ErrMediaTaskNotFound
 	}
 	db := model.DB.WithContext(ctx)
-	var row model.VideoSubmission
-	err := db.Where("id = ? AND user_id = ? AND token_id = ? AND market = ?", VideoSubmissionIdentity(caller, ref), caller.UserID, caller.TokenID, caller.Market).First(&row).Error
+	foundRow, _, err := FindManagedVideoSubmission(ctx, caller, ref)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return out, ErrMediaTaskNotFound
 	}
 	if err != nil {
 		return out, err
 	}
+	row := *foundRow
 	// Batch claims point to their first task too. Never silently return one video
 	// and report the entire batch as completed.
 	var batches int64
@@ -147,7 +214,11 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		}
 		out.MediaType = resolvedKind
 	}
-	if task.PrivateData.TokenId != caller.TokenID || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
+	allowed, checkErr := ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
+	if checkErr != nil {
+		return out, checkErr
+	}
+	if !allowed || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
 		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || isAudioTask != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
 		(row.TaskID > 0 && task.ID != row.TaskID) || (task.PrivateData.VideoSubmissionID != "" && task.PrivateData.VideoSubmissionID != row.ID) ||
 		!modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(&task)) {

@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const imageResponseLimit = service.MaxImageReceiptBytes
@@ -206,11 +206,8 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 400, "invalid_idempotency_key", "Idempotency-Key must contain 1–255 printable ASCII characters.")
 			return
 		}
-		market := c.GetString("token_site_scope")
-		if market == "" {
-			market = service.ResolveSiteContext(c.Request.Host).Market
-		}
-		scope := "image:" + videoSubmissionScope(market, c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), key)
+		caller := service.MediaTaskCallerFromContext(c)
+		scope := service.ImageSubmissionScope(caller, key)
 		digest := sha256.Sum256([]byte(scope))
 		id := hex.EncodeToString(digest[:])
 		storage, err := common.GetBodyStorage(c)
@@ -218,31 +215,60 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			imageSubmissionError(c, 400, "invalid_request_body", "Cannot read image request.")
 			return
 		}
-		fingerprint, err := videoRequestFingerprint(imageProtocolFingerprintScope(scope, c.GetHeader(service.MediaProtocolHeader), deliveryPref), c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
+		fingerprintFor := func(baseScope string) (string, error) {
+			return videoRequestFingerprint(imageProtocolFingerprintScope(baseScope, c.GetHeader(service.MediaProtocolHeader), deliveryPref), c.Request.URL.RequestURI(), c.GetHeader("Content-Type"), storage)
+		}
+		fingerprint, err := fingerprintFor(scope)
 		if err != nil {
 			imageSubmissionError(c, 400, "invalid_request_body", "Cannot fingerprint image request.")
 			return
 		}
-		c.Request.Body = io.NopCloser(storage)
+		expectedFingerprint := fingerprint
 		receiptKey, err := service.BuildImageReceiptStorageKey(digest[:16])
 		if err != nil {
 			imageSubmissionError(c, 503, "image_submission_unavailable", "Cannot prepare image response storage.")
 			return
 		}
 		row := &model.ImageSubmission{MediaProtocol: c.GetHeader(service.MediaProtocolHeader), ID: id, RequestHash: fingerprint, RequestID: c.GetString(common.RequestIdKey), StorageKey: receiptKey}
+		verifyPrevious := func(previous *model.ImageSubmission, matchedScope string) error {
+			expected := fingerprint
+			if matchedScope != "" && matchedScope != scope {
+				var fpErr error
+				expected, fpErr = fingerprintFor(matchedScope)
+				if fpErr != nil {
+					return fpErr
+				}
+			}
+			if previous.RequestHash != expected {
+				return model.ErrImageIdempotencyConflict
+			}
+			expectedFingerprint = expected
+			*row = *previous
+			return nil
+		}
 		var owned bool
 		if c.GetBool(imageQuotaReplayOnlyKey) {
 			// Authentication admitted only an existing receipt. Never create a
 			// claim here, even if it disappeared after the authentication read.
-			var previous model.ImageSubmission
-			err = model.DB.WithContext(c.Request.Context()).First(&previous, "id = ?", id).Error
-			if err == nil && previous.RequestHash != fingerprint {
-				err = model.ErrImageIdempotencyConflict
+			previous, matchedScope, lookupErr := service.FindManagedImageSubmission(c.Request.Context(), caller, key)
+			err = lookupErr
+			if err == nil {
+				err = verifyPrevious(previous, matchedScope)
 			}
-			*row = previous
+		} else if caller.DesktopManaged {
+			previous, matchedScope, lookupErr := service.FindManagedImageSubmission(c.Request.Context(), caller, key)
+			switch {
+			case lookupErr == nil:
+				err = verifyPrevious(previous, matchedScope)
+			case errors.Is(lookupErr, gorm.ErrRecordNotFound):
+				owned, err = model.ClaimImageSubmission(c.Request.Context(), row)
+			default:
+				err = lookupErr
+			}
 		} else {
 			owned, err = model.ClaimImageSubmission(c.Request.Context(), row)
 		}
+		c.Request.Body = io.NopCloser(storage)
 		if errors.Is(err, model.ErrImageIdempotencyConflict) {
 			imageSubmissionError(c, 409, "idempotency_conflict", "This key belongs to a different image request.")
 			return
@@ -254,7 +280,7 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 		service.InvalidateMediaTaskNotFoundOnClaim(service.MediaTaskCallerFromContext(c), key)
 		c.Header("Cache-Control", "no-store")
 		c.Header("X-Image-Request-Id", row.RequestID)
-		c.Set("image_submission_id", id)
+		c.Set("image_submission_id", row.ID)
 		if c.GetString(service.MediaTaskRefContextKey) != "" && !owned {
 			writeMediaTaskProjection(c, false)
 			return
@@ -275,7 +301,7 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 				imageSubmissionError(c, 503, "image_result_unavailable", "Cannot retrieve the saved response. Retry with the same Idempotency-Key; no new generation will be started.")
 				return
 			}
-			if row.RequestHash != fingerprint {
+			if row.RequestHash != expectedFingerprint {
 				imageSubmissionError(c, 409, "idempotency_conflict", "This key belongs to a different image request.")
 				return
 			}
