@@ -1026,7 +1026,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
     }
   });
 
-  it('renders alipay_direct inline QR iframe (no popup) when qr_embed is returned, supports manual reconcile & fallback window, and rejects untrusted embed host', async () => {
+  it('renders alipay_direct inline QR iframe (no popup) when qr_embed is returned, omits extra checkout-window button, supports manual reconcile, and rejects untrusted embed host', async () => {
     let checkoutCall = 0;
     let reconcileCalls = 0;
     let orderSettled = false;
@@ -1224,16 +1224,12 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-same-origin');
       expect(env.dom.window.document.body.textContent).toContain('支付宝扫码支付');
 
-      // Fallback button opens standard Alipay page in a new window when clicked explicitly
-      const fallbackBtn = Array.from(env.dom.window.document.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === '新窗口打开收银台',
-      );
-      expect(fallbackBtn).toBeTruthy();
-      await act(async () => {
-        fallbackBtn.click();
-      });
-      expect(popupOpens).toBe(1);
-      expect(popupSubmissions).toHaveLength(1);
+      // Inline QR actions match WeChat Pay: only check & close, no extra checkout-window button
+      const qrActionLabels = Array.from(
+        env.dom.window.document.querySelectorAll('.enterprise-wechat-qr-actions button'),
+      ).map((b) => b.textContent?.trim());
+      expect(qrActionLabels).toEqual(['我已付款，立即查单', '关闭二维码']);
+      expect(env.dom.window.document.body.textContent).not.toContain('新窗口打开收银台');
 
       // Manual reconcile settles order and dismisses QR card
       const checkBtn = Array.from(env.dom.window.document.querySelectorAll('button')).find(
@@ -1252,7 +1248,7 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
         payBtn().click();
       });
       await flushTimersAndMicrotasks(80);
-      expect(popupOpens).toBe(1);
+      expect(popupOpens).toBe(0);
       expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
       expect(env.dom.window.document.body.textContent).toContain('支付宝付款地址无效');
 
@@ -1265,8 +1261,8 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       });
       await flushTimersAndMicrotasks(80);
       Object.defineProperty(env.dom.window, 'innerWidth', { value: origInnerWidth, configurable: true });
-      expect(popupOpens).toBe(2);
-      expect(popupSubmissions).toHaveLength(2);
+      expect(popupOpens).toBe(1);
+      expect(popupSubmissions).toHaveLength(1);
       expect(env.dom.window.document.querySelector('.enterprise-wechat-qr')).toBeNull();
     } finally {
       env.dom.window.HTMLFormElement.prototype.submit = origFormSubmit;

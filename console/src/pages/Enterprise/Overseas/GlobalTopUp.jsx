@@ -561,18 +561,6 @@ export default function EnterpriseWallet() {
       if (mounted.current) setQrReconciling(false);
     }
   }
-  function openAlipayFallbackWindow() {
-    if (!inlineQr?.fallbackForm) return;
-    setError('');
-    let fallbackPopup;
-    try {
-      fallbackPopup = openPaymentWindow();
-      submitPaymentWindow(fallbackPopup, inlineQr.fallbackForm);
-    } catch (e) {
-      fallbackPopup?.close();
-      setError(e?.message || '无法打开支付窗口，请检查浏览器拦截设置。');
-    }
-  }
   async function pay() {
     if (paying.current) return;
     paying.current = true;
@@ -664,7 +652,6 @@ export default function EnterpriseWallet() {
             amountCny: serverAmountCny,
             expiresAt: typeof res.expires_at === 'string' ? res.expires_at : '',
             qrEmbed,
-            fallbackForm: { url: targetHref, data: res.data },
           });
           setActiveMethod('alipay_direct');
           setActiveOrder(res.trade_no);
@@ -1013,15 +1000,6 @@ export default function EnterpriseWallet() {
                       >
                         {t('关闭二维码')}
                       </button>
-                      {isAlipayQr && inlineQr.fallbackForm && (
-                        <button
-                          type='button'
-                          className='enterprise-wechat-qr-close'
-                          onClick={() => openAlipayFallbackWindow()}
-                        >
-                          {t('新窗口打开收银台')}
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>
