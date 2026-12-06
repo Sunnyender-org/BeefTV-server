@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
-	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -57,6 +57,14 @@ func (s *COSVideoStore) transferMedia(ctx context.Context, job *model.VideoDeliv
 		return 0, err
 	}
 	delivery := getImageDelivery()
+	overseasTarget, accelErr := s.presignOverseasTransferPutWithExpiry(ctx, delivery, job.ObjectKey, putTTL)
+	if accelErr != nil {
+		if ctx.Err() != nil {
+			return 0, accelErr
+		}
+		common.SysLog(fmt.Sprintf("COS accelerate video target presign failed; continuing with regional target: %v", accelErr))
+		overseasTarget = ""
+	}
 	control := map[string]any{
 		"object_key": job.ObjectKey, "source_url": job.SourceURL, "target_url": target,
 		"expires_at": time.Now().Unix() + 90, "max_bytes": limit,
@@ -64,7 +72,7 @@ func (s *COSVideoStore) transferMedia(ctx context.Context, job *model.VideoDeliv
 	if audio {
 		control["media_type"] = "audio"
 	}
-	size, err := transferCOSMediaControl(ctx, delivery, "/internal/cos-video-transfer", "cos-video-transfer-v1", control)
+	size, err := transferCOSMediaControlWithOverseasTarget(ctx, delivery, "/internal/cos-video-transfer", "cos-video-transfer-v1", control, overseasTarget)
 
 	if err != nil {
 		var control *videoTransferError
@@ -105,6 +113,17 @@ func (s *COSVideoStore) presignTransferPutWithExpiry(ctx context.Context, key st
 	return presignCOSPutWithExpiry(ctx, s.presigner, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}, expires)
 }
 
+func (s *COSVideoStore) presignOverseasTransferPutWithExpiry(ctx context.Context, d *ImageDelivery, key string, expires time.Duration) (string, error) {
+	if s == nil || !cosOverseasPutAccelerateEnabled() || s.acceleratePutPresigner == nil || !hasDistinctOverseasTransferEndpoint(d) {
+		return "", nil
+	}
+	kind, _, err := ParseObjectKey(key)
+	if err != nil || kind != ObjectKindTransientVideo {
+		return "", fmt.Errorf("COS transfer signing unavailable")
+	}
+	return presignCOSPutWithSigner(ctx, s.acceleratePutPresigner, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}, expires)
+}
+
 func (s *COSVideoStore) presignCOSPut(ctx context.Context, input *s3.PutObjectInput) (string, error) {
 	return presignCOSPut(ctx, s.presigner, input)
 }
@@ -114,10 +133,15 @@ func presignCOSPut(ctx context.Context, presigner cosVideoPresigner, input *s3.P
 }
 
 func presignCOSPutWithExpiry(ctx context.Context, presigner cosVideoPresigner, input *s3.PutObjectInput, expires time.Duration) (string, error) {
-	signer, ok := presigner.(interface {
-		PresignPutObject(context.Context, *s3.PutObjectInput, ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error)
-	})
+	signer, ok := presigner.(r2S3PresignAPI)
 	if !ok {
+		return "", fmt.Errorf("COS transfer signing unavailable")
+	}
+	return presignCOSPutWithSigner(ctx, signer, input, expires)
+}
+
+func presignCOSPutWithSigner(ctx context.Context, signer r2S3PresignAPI, input *s3.PutObjectInput, expires time.Duration) (string, error) {
+	if signer == nil {
 		return "", fmt.Errorf("COS transfer signing unavailable")
 	}
 	if expires <= 0 {

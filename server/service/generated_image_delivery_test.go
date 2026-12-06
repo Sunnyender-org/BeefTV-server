@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -667,4 +668,128 @@ func TestStoreGeneratedGIFOrSVGBytesVerifiesExistingDigest(t *testing.T) {
 	require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
 	require.Equal(t, 10000, getUserQuota(t, task.UserId))
 	require.Equal(t, 10000, getTokenRemainQuota(t, task.PrivateData.TokenId))
+}
+
+func TestGeneratedImageOverseasPutAccelerateAndDomesticFallback(t *testing.T) {
+	setupVideoContentDB(t)
+	f := newGeneratedDeliveryFixture(t)
+	cosObjectStore.acceleratePutPresigner = newCOSAcceleratePutPresigner(aws.Config{
+		Region:      "ap-guangzhou",
+		Credentials: credentials.NewStaticCredentialsProvider("test-id", "test-key", ""),
+	})
+
+	stdHost := cosObjectStore.bucket + ".cos.ap-guangzhou.myqcloud.com"
+	accelHost := cosObjectStore.bucket + ".cos.accelerate.myqcloud.com"
+
+	var overseasHosts, domesticHosts []string
+	var failOverseas, failDomestic bool
+	overseasServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var job struct {
+			Key    string `json:"object_key"`
+			Target string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(raw, &job))
+		u, err := url.Parse(job.Target)
+		require.NoError(t, err)
+		require.Equal(t, "/"+job.Key, u.Path)
+		require.Equal(t, "AWS4-HMAC-SHA256", u.Query().Get("X-Amz-Algorithm"))
+		require.Contains(t, u.Query().Get("X-Amz-Credential"), "/ap-guangzhou/s3/aws4_request")
+		require.Contains(t, u.Query().Get("X-Amz-SignedHeaders"), "x-cos-forbid-overwrite")
+		overseasHosts = append(overseasHosts, u.Host)
+		if failOverseas {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"cos_stream_failed"}`)
+			return
+		}
+		f.api.mu.Lock()
+		f.api.objects[job.Key] = memoryStoredObject{Body: append([]byte(nil), f.png...), ContentType: "image/png"}
+		f.api.mu.Unlock()
+		fmt.Fprintf(w, `{"size":%d}`, len(f.png))
+	}))
+	t.Cleanup(overseasServer.Close)
+
+	domesticServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var job struct {
+			Key    string `json:"object_key"`
+			Target string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(raw, &job))
+		u, err := url.Parse(job.Target)
+		require.NoError(t, err)
+		domesticHosts = append(domesticHosts, u.Host)
+		if failDomestic {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"source_fetch_failed"}`)
+			return
+		}
+		f.api.mu.Lock()
+		f.api.objects[job.Key] = memoryStoredObject{Body: append([]byte(nil), f.png...), ContentType: "image/png"}
+		f.api.mu.Unlock()
+		fmt.Fprintf(w, `{"size":%d}`, len(f.png))
+	}))
+	t.Cleanup(domesticServer.Close)
+
+	d := getImageDelivery()
+	d.deliveryBaseURL = overseasServer.URL
+	d.domesticTransferURL = domesticServer.URL
+
+	// 0. Default disabled: overseas image stays on standard regional host.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "false")
+	_, err := storeGeneratedImageURL(context.Background(), "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result0.png", "accel-img-0")
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, overseasHosts)
+	require.Empty(t, domesticHosts)
+
+	// 1. Accelerate enabled: overseas image goes to overseas Worker with accelerate host.
+	overseasHosts, domesticHosts = nil, nil
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "true")
+	obj, err := storeGeneratedImageURL(context.Background(), "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result.png", "accel-img-1")
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost}, overseasHosts)
+	require.Empty(t, domesticHosts)
+
+	// 2. Overseas image fallback to domestic validator always uses standard regional host.
+	overseasHosts, domesticHosts = nil, nil
+	failOverseas = true
+	_, err = storeGeneratedImageURL(context.Background(), "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result2.png", "accel-img-2")
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost}, overseasHosts)
+	require.Equal(t, []string{stdHost}, domesticHosts)
+	failOverseas = false
+
+	// 3. Domestic image primary stays on domestic validator with standard regional host, and fallback to overseas uses accelerate.
+	overseasHosts, domesticHosts = nil, nil
+	_, err = storeGeneratedImageURL(context.Background(), "https://1250000003.vod2.myqcloud.com/result3.png", "accel-img-3")
+	require.NoError(t, err)
+	require.Empty(t, overseasHosts)
+	require.Equal(t, []string{stdHost}, domesticHosts)
+
+	overseasHosts, domesticHosts = nil, nil
+	failDomestic = true
+	_, err = storeGeneratedImageURL(context.Background(), "https://1250000003.vod2.myqcloud.com/result4.png", "accel-img-4")
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, domesticHosts)
+	require.Equal(t, []string{accelHost}, overseasHosts)
+	failDomestic = false
+
+	// 4. Accelerate presign failure is non-fatal and continues with standard regional PUT.
+	cosObjectStore.acceleratePutPresigner = failingPutPresigner{}
+	overseasHosts, domesticHosts = nil, nil
+	_, err = storeGeneratedImageURL(context.Background(), "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result5.png", "accel-img-5")
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, overseasHosts)
+	require.Empty(t, domesticHosts)
+
+	// 5. Client SignedURL download stays on standard regional host; domestic validator rejects accelerate host.
+	signedDownload, err := cosObjectStore.SignedURL(context.Background(), obj.Key, time.Minute)
+	require.NoError(t, err)
+	downloadURL, err := url.Parse(signedDownload)
+	require.NoError(t, err)
+	require.Equal(t, stdHost, downloadURL.Host)
+	require.False(t, validValidatorTransferTargetHost(accelHost, stdHost, false))
+	require.False(t, validValidatorTransferTargetHost(accelHost, stdHost, true))
 }

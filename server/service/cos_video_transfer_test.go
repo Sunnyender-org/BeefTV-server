@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -440,4 +445,261 @@ func TestCOSVideoTransferOverseasFastRetriesPrimaryBeforeFallback(t *testing.T) 
 	refreshed := refreshTransferControlExpiry(origPayload)
 	require.Equal(t, nearExp, origPayload["expires_at"], "original payload map must not be mutated")
 	require.GreaterOrEqual(t, refreshed["expires_at"].(int64), time.Now().Unix()+85)
+}
+
+func TestCOSOverseasPutAccelerateRoutingAndPresign(t *testing.T) {
+	store := primaryCOSFixture(t)
+	fake := store.api.(*fakeS3)
+	cfg := aws.Config{
+		Region:      "ap-guangzhou",
+		Credentials: credentials.NewStaticCredentialsProvider("test-id", "test-key", ""),
+	}
+	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+
+	origBackoff := cosVideoPrimaryRetryBackoff
+	cosVideoPrimaryRetryBackoff = 5 * time.Millisecond
+	t.Cleanup(func() { cosVideoPrimaryRetryBackoff = origBackoff })
+
+	ring, err := NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+
+	writeCOSObject := func(key string) {
+		fake.mu.Lock()
+		fake.objects[key] = memoryStoredObject{Body: []byte("original-video"), ContentType: "video/mp4"}
+		fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+		fake.mu.Unlock()
+	}
+
+	var overseasHosts, domesticHosts []string
+	var failOverseas522, failDomestic bool
+	overseasServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+			TargetURL string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		u, parseErr := url.Parse(job.TargetURL)
+		require.NoError(t, parseErr)
+		require.Equal(t, "/"+job.ObjectKey, u.Path)
+		require.Equal(t, "AWS4-HMAC-SHA256", u.Query().Get("X-Amz-Algorithm"))
+		require.Contains(t, u.Query().Get("X-Amz-Credential"), "/ap-guangzhou/s3/aws4_request")
+		require.Contains(t, u.Query().Get("X-Amz-SignedHeaders"), "x-cos-forbid-overwrite")
+		overseasHosts = append(overseasHosts, u.Host)
+		if failOverseas522 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":522}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(overseasServer.Close)
+
+	domesticServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+			TargetURL string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		u, parseErr := url.Parse(job.TargetURL)
+		require.NoError(t, parseErr)
+		domesticHosts = append(domesticHosts, u.Host)
+		if failDomestic {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"source_fetch_failed"}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(domesticServer.Close)
+
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	imageDelivery.deliveryBaseURL = overseasServer.URL
+	imageDelivery.domesticTransferURL = domesticServer.URL
+	t.Cleanup(func() { imageDelivery = previous })
+
+	stdHost := store.bucket + ".cos.ap-guangzhou.myqcloud.com"
+	accelHost := store.bucket + ".cos.accelerate.myqcloud.com"
+
+	// 1. Default (unset/false): overseas Worker stays on standard regional host.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "false")
+	keyDefault := common.COSPrimaryVideoPrefix + strings.Repeat("d", 32)
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: keyDefault,
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, overseasHosts)
+	require.Empty(t, domesticHosts)
+
+	// 2. Enabled: overseas Worker uses accelerate host; fast retry stays accelerate; fallback to domestic uses standard host.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "true")
+	overseasHosts, domesticHosts = nil, nil
+	failOverseas522 = true
+	keyFallback := common.COSPrimaryVideoPrefix + strings.Repeat("e", 32)
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: keyFallback,
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost, accelHost}, overseasHosts)
+	require.Equal(t, []string{stdHost}, domesticHosts, "domestic fallback must always use standard regional COS host")
+	failOverseas522 = false
+
+	// 3. Enabled + domestic source: primary domestic uses standard host; fallback to overseas uses accelerate host.
+	overseasHosts, domesticHosts = nil, nil
+	failDomestic = true
+	keyDomFallback := common.COSPrimaryVideoPrefix + strings.Repeat("f", 32)
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: keyDomFallback,
+		SourceURL: "https://bucket.tos-cn-beijing.volces.com/result/video.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, domesticHosts)
+	require.Equal(t, []string{accelHost}, overseasHosts)
+	failDomestic = false
+
+	// 4. SignedURL (client downloads) always remains on standard regional COS host even when accelerate is enabled.
+	signedDownload, err := store.SignedURL(context.Background(), keyFallback, managedVideoReadTTL)
+	require.NoError(t, err)
+	downloadURL, err := url.Parse(signedDownload)
+	require.NoError(t, err)
+	require.Equal(t, stdHost, downloadURL.Host)
+
+	// 5. Invalid boolean value fails closed at startup init.
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "definitely-not-a-bool")
+	require.ErrorContains(t, initCOSVideoStore(context.Background()), "COS_OVERSEAS_PUT_ACCELERATE")
+	require.ErrorContains(t, initCOSObjectStore(context.Background()), "COS_OVERSEAS_PUT_ACCELERATE")
+}
+
+type failingPutPresigner struct{}
+
+func (failingPutPresigner) PresignPutObject(context.Context, *s3.PutObjectInput, ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error) {
+	return nil, errors.New("simulated accelerate presign failure")
+}
+
+func TestCOSOverseasPutAccelerateDegradesToRegionalOnSameWorker(t *testing.T) {
+	store := primaryCOSFixture(t)
+	fake := store.api.(*fakeS3)
+	cfg := aws.Config{
+		Region:      "ap-guangzhou",
+		Credentials: credentials.NewStaticCredentialsProvider("test-id", "test-key", ""),
+	}
+	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+
+	origBackoff := cosVideoPrimaryRetryBackoff
+	cosVideoPrimaryRetryBackoff = 5 * time.Millisecond
+	t.Cleanup(func() { cosVideoPrimaryRetryBackoff = origBackoff })
+
+	ring, err := NewDeliveryKeyringForTest([]byte(strings.Repeat("K", 32)), nil)
+	require.NoError(t, err)
+
+	writeCOSObject := func(key string) {
+		fake.mu.Lock()
+		fake.objects[key] = memoryStoredObject{Body: []byte("original-video"), ContentType: "video/mp4"}
+		fake.metadata[key] = map[string]string{"expected-bytes": "14"}
+		fake.mu.Unlock()
+	}
+
+	stdHost := store.bucket + ".cos.ap-guangzhou.myqcloud.com"
+	accelHost := store.bucket + ".cos.accelerate.myqcloud.com"
+
+	var hosts []string
+	var rejectMode string
+	var regionalFailOnce522 bool
+	overseasServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		var job struct {
+			ObjectKey string `json:"object_key"`
+			TargetURL string `json:"target_url"`
+		}
+		require.NoError(t, common.Unmarshal(body, &job))
+		u, parseErr := url.Parse(job.TargetURL)
+		require.NoError(t, parseErr)
+		hosts = append(hosts, u.Host)
+		if u.Host == accelHost {
+			switch rejectMode {
+			case "old-worker-400":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"invalid_transfer"}`)
+				return
+			case "bucket-accel-403":
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":403}`)
+				return
+			}
+		}
+		if regionalFailOnce522 {
+			regionalFailOnce522 = false
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"cos_put_failed","storage_status":522}`)
+			return
+		}
+		writeCOSObject(job.ObjectKey)
+		_, _ = io.WriteString(w, `{"size":14}`)
+	}))
+	t.Cleanup(overseasServer.Close)
+
+	previous := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	imageDelivery.deliveryBaseURL = overseasServer.URL
+	imageDelivery.domesticTransferURL = "" // Overseas-only topology.
+	t.Cleanup(func() { imageDelivery = previous })
+
+	t.Setenv("COS_OVERSEAS_PUT_ACCELERATE", "true")
+
+	// 1. Old CF Worker returning 400 invalid_transfer degrades to regional on the same overseas Worker even with no domestic endpoint.
+	rejectMode = "old-worker-400"
+	hosts = nil
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("1", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/v1.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost, stdHost}, hosts)
+
+	// 2. Bucket without Global Acceleration enabled (COS 403) degrades to regional on the same overseas Worker.
+	rejectMode = "bucket-accel-403"
+	hosts = nil
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("2", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/v2.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost, stdHost}, hosts)
+
+	// 3. When regional retry hits a transient 522, fast video retry stays on regional instead of re-sending rejected accelerate.
+	domesticServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("regional fast retry should succeed on overseas Worker without invoking domestic fallback")
+	}))
+	t.Cleanup(domesticServer.Close)
+	imageDelivery.domesticTransferURL = domesticServer.URL
+	hosts = nil
+	regionalFailOnce522 = true
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("3", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/v3.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{accelHost, stdHost, stdHost}, hosts)
+
+	// 4. Accelerate presign error is non-fatal and continues with standard regional PUT.
+	store.acceleratePutPresigner = failingPutPresigner{}
+	hosts = nil
+	rejectMode = ""
+	_, err = store.TransferVideo(context.Background(), &model.VideoDelivery{
+		ObjectKey: common.COSPrimaryVideoPrefix + strings.Repeat("4", 32),
+		SourceURL: "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/v4.mp4",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{stdHost}, hosts)
 }

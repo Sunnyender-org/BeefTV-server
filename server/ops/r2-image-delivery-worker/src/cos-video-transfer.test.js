@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { handleCOSVideoTransfer } from './cos-video-transfer.js';
+import { handleCOSVideoTransfer, validCOSTarget } from './cos-video-transfer.js';
 import { activeVideoTransfers } from './video-transfer.js';
 import { encodeBase64Url, hmacSha256 } from './token.js';
 
@@ -139,4 +139,26 @@ test('audio wrong MIME, oversized source and forged media type cannot create a C
  expect((await handleCOSVideoTransfer(await request({media_type:'arbitrary'}),s.env,s.fetcher)).status).toBe(400);
  expect((await handleCOSVideoTransfer(await request({media_type:'audio'}),s.env,s.fetcher)).status).toBe(400);
  expect(s.calls.length).toBe(0);
+});
+test('global acceleration target is allowed only for the configured bucket', async () => {
+  const accelHost = 'video-1234567890.cos.accelerate.myqcloud.com';
+  const accelTarget = target().replace(host, accelHost);
+  const s = setup();
+  const ok = await handleCOSVideoTransfer(await request({ target_url: accelTarget }), s.env, s.fetcher);
+  expect(ok.status).toBe(200);
+  expect(s.calls.length).toBe(2);
+  expect(s.calls[1].url).toBe(accelTarget);
+
+  const sBad = setup();
+  for (const badHost of [
+    'other-1234567890.cos.accelerate.myqcloud.com',
+    accelHost + '.',
+    'evil.' + accelHost,
+  ]) {
+    expect((await handleCOSVideoTransfer(await request({ target_url: target().replace(host, badHost) }), sBad.env, sBad.fetcher)).status).toBe(400);
+  }
+  expect((await handleCOSVideoTransfer(await request({ target_url: accelTarget }), { ...sBad.env, COS_VIDEO_UPLOAD_HOST: accelHost }, sBad.fetcher)).status).toBe(400);
+  expect(validCOSTarget({ object_key: objectKey, target_url: accelTarget }, host)).toBe(false);
+  expect(validCOSTarget({ object_key: objectKey, target_url: accelTarget }, host, ['x-cos-forbid-overwrite'], 600, true)).toBe(true);
+  expect(sBad.calls.length).toBe(0);
 });

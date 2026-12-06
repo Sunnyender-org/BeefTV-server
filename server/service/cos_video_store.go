@@ -32,9 +32,10 @@ type cosVideoPresigner interface {
 }
 
 type COSVideoStore struct {
-	api       cosVideoAPI
-	presigner cosVideoPresigner
-	bucket    string
+	api                    cosVideoAPI
+	presigner              cosVideoPresigner
+	acceleratePutPresigner r2S3PresignAPI
+	bucket                 string
 }
 
 var cosVideoStore *COSVideoStore
@@ -44,6 +45,9 @@ var cosMainlandRegion = regexp.MustCompile(`^ap-(beijing|beijing-1|shanghai|guan
 
 func initCOSVideoStore(ctx context.Context) error {
 	cosVideoStore = nil
+	if _, err := parseCOSOverseasPutAccelerateEnv(); err != nil {
+		return err
+	}
 	for _, name := range []string{"COS_SECRET_ID", "COS_SECRET_KEY"} {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("%s must use a restricted secret file", name)
@@ -88,7 +92,9 @@ func initCOSVideoStore(ctx context.Context) error {
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
-	cosVideoStore = NewCOSVideoStoreWithClients(client, s3.NewPresignClient(client), bucket)
+	store := NewCOSVideoStoreWithClients(client, s3.NewPresignClient(client), bucket)
+	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+	cosVideoStore = store
 	return nil
 }
 

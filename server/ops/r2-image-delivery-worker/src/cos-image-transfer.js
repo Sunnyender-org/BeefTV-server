@@ -55,7 +55,7 @@ export async function handleCOSImageTransfer(request, env, fetchImpl = fetch) {
       typeof job.object_key !== 'string' || typeof job.source_url !== 'string' || typeof job.target_url !== 'string' ||
       !/^transient\/image\/v1\/cos-object\/[0-9a-f]{32}$/.test(job.object_key) ||
       (job.max_bytes !== undefined && (!Number.isSafeInteger(job.max_bytes) || job.max_bytes <= 0 || job.max_bytes > MAX_PUT_BYTES)) ||
-      !allowedVideoSource(job.source_url) || !validCOSTarget(job, env.COS_OBJECT_UPLOAD_HOST)) {
+      !allowedVideoSource(job.source_url) || !validCOSTarget(job, env.COS_OBJECT_UPLOAD_HOST, ['x-cos-forbid-overwrite'], 600, true)) {
     return json(400, { error: 'invalid_transfer' });
   }
   if (activeImageTransfers.has(job.object_key)) return json(409, { error: 'transfer_in_progress' });

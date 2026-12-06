@@ -475,3 +475,43 @@ test('a cancellation that never settles on a redirect body cannot block the next
   });
   expect(r.status).toBe(200); expect(calls).toBe(3);
 });
+
+test('global acceleration target is allowed only for the configured object bucket', async () => {
+  const accelHost = 'objects-1234567890.cos.accelerate.myqcloud.com';
+  const accelTarget = target().replace(host, accelHost);
+  let putURL = '';
+  const ok = await handleCOSImageTransfer(await request({ target_url: accelTarget }), env, async (url, options) => {
+    if (!options.method) return source();
+    putURL = url;
+    return consume(url, options);
+  });
+  expect(ok.status).toBe(200);
+  expect(putURL).toBe(accelTarget);
+
+  let badCalls = 0;
+  for (const badHost of [
+    'other-1234567890.cos.accelerate.myqcloud.com',
+    accelHost + '.',
+    'evil.' + accelHost,
+  ]) {
+    expect((await handleCOSImageTransfer(await request({ target_url: target().replace(host, badHost) }), env, () => { badCalls++; })).status).toBe(400);
+  }
+  expect((await handleCOSImageTransfer(await request({ target_url: accelTarget }), { ...env, COS_OBJECT_UPLOAD_HOST: accelHost }, () => { badCalls++; })).status).toBe(400);
+  // Inline upload endpoints must keep accelerate disabled even for the same configured bucket.
+  const inlineRaw = JSON.stringify({
+    object_key: objectKey,
+    target_url: accelTarget.replace('host%3B', 'host%3Bcontent-md5%3B'),
+    size: 11, content_type: 'image/png', content_md5: 'nXd/OF09/siBXSD3SWAm3A==',
+    expires_at: Math.floor(Date.now() / 1000) + 90,
+  });
+  const inlineReq = new Request('https://delivery.example/internal/cos-image-upload', {
+    method: 'POST', body: 'image-bytes', headers: {
+      'content-type': 'image/png', 'content-length': '11',
+      'x-transfer-metadata': encodeBase64Url(new TextEncoder().encode(inlineRaw)),
+      'x-transfer-key-id': 'k1',
+      'x-transfer-signature': encodeBase64Url(await hmacSha256(key, new TextEncoder().encode('cos-image-upload-v1\n' + inlineRaw))),
+    },
+  });
+  expect((await handleCOSImageUpload(inlineReq, env, () => { badCalls++; })).status).toBe(400);
+  expect(badCalls).toBe(0);
+});

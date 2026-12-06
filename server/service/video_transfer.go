@@ -214,7 +214,34 @@ func waitTransferRetryBackoff(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+func shouldFallbackAccelerateToRegional(err error) bool {
+	var control *videoTransferError
+	if !errors.As(err, &control) {
+		return false
+	}
+	if control.Code == "invalid_transfer" {
+		return true
+	}
+	return control.Code == "cos_put_failed" && (control.StorageStatus == http.StatusBadRequest || control.StorageStatus == http.StatusForbidden)
+}
+
+func transferPayloadForEndpoint(payload map[string]any, isOverseas bool, overseasTargetURL string) map[string]any {
+	if !isOverseas || overseasTargetURL == "" {
+		return payload
+	}
+	cloned := make(map[string]any, len(payload))
+	for k, v := range payload {
+		cloned[k] = v
+	}
+	cloned["target_url"] = overseasTargetURL
+	return cloned
+}
+
 func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain string, payload map[string]any) (int64, error) {
+	return transferCOSMediaControlWithOverseasTarget(ctx, d, path, domain, payload, "")
+}
+
+func transferCOSMediaControlWithOverseasTarget(ctx context.Context, d *ImageDelivery, path, domain string, payload map[string]any, overseasTargetURL string) (int64, error) {
 	if d == nil || d.keyring == nil {
 		return 0, &videoTransferError{Code: "worker_unconfigured"}
 	}
@@ -231,13 +258,28 @@ func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain
 	if first == "" {
 		return 0, &videoTransferError{Code: "worker_unconfigured"}
 	}
+	firstIsOverseas := first != "" && first == overseas && first != domestic
+	secondIsOverseas := second != "" && second == overseas && second != domestic
+	callEndpoint := func(callCtx context.Context, endpoint string, isOverseas bool, tryAccel bool) (int64, bool, error) {
+		useAccel := isOverseas && tryAccel && overseasTargetURL != ""
+		reqPayload := refreshTransferControlExpiry(transferPayloadForEndpoint(payload, useAccel, overseasTargetURL))
+		size, err := transferVideoControlWithProxy(callCtx, endpoint, d.keyring, path, domain, reqPayload, isOverseas)
+		if err != nil && useAccel && callCtx.Err() == nil && shouldFallbackAccelerateToRegional(err) {
+			errCode, workerStatus, storageStatus := transferErrorTelemetry(err)
+			common.SysLog(fmt.Sprintf("COS transfer accelerate rejected domain=%s code=%s worker_status=%d storage_status=%d retrying_regional=true", domain, errCode, workerStatus, storageStatus))
+			regionalPayload := refreshTransferControlExpiry(payload)
+			size, err = transferVideoControlWithProxy(callCtx, endpoint, d.keyring, path, domain, regionalPayload, isOverseas)
+			return size, false, err
+		}
+		return size, useAccel, err
+	}
 	primaryCtx := ctx
 	var cancelPrimary context.CancelFunc
 	if domain == "cos-image-transfer-v1" && second != "" && second != first && cosImageTransferPrimaryTimeout > 0 {
 		primaryCtx, cancelPrimary = context.WithTimeout(ctx, cosImageTransferPrimaryTimeout)
 	}
 	primaryStarted := time.Now()
-	size, err := transferVideoControlWithProxy(primaryCtx, first, d.keyring, path, domain, payload, first == overseas && first != domestic)
+	size, primaryUsedAccel, err := callEndpoint(primaryCtx, first, firstIsOverseas, true)
 	if cancelPrimary != nil {
 		cancelPrimary()
 	}
@@ -247,23 +289,21 @@ func transferCOSMediaControl(ctx context.Context, d *ImageDelivery, path, domain
 	// Overseas video transfers hit occasional transient CF-to-COS 522/egress
 	// glitches while the domestic fallback must pull cross-border from overseas
 	// suppliers. Retry the overseas Worker once quickly before falling back.
-	if domain == "cos-video-transfer-v1" && first == overseas && first != domestic && isRetryableOverseasPrimaryPutError(err) {
+	if domain == "cos-video-transfer-v1" && firstIsOverseas && isRetryableOverseasPrimaryPutError(err) {
 		errCode, workerStatus, storageStatus := transferErrorTelemetry(err)
-		common.SysLog(fmt.Sprintf("COS transfer primary transient failure domain=%s code=%s worker_status=%d storage_status=%d elapsed_ms=%d retrying_primary=true", domain, errCode, workerStatus, storageStatus, time.Since(primaryStarted).Milliseconds()))
+		common.SysLog(fmt.Sprintf("COS transfer primary transient failure domain=%s code=%s worker_status=%d storage_status=%d elapsed_ms=%d accelerate=%t retrying_primary=true", domain, errCode, workerStatus, storageStatus, time.Since(primaryStarted).Milliseconds(), primaryUsedAccel))
 		if waitErr := waitTransferRetryBackoff(ctx, cosVideoPrimaryRetryBackoff); waitErr != nil {
 			return 0, err
 		}
-		retryPayload := refreshTransferControlExpiry(payload)
 		primaryStarted = time.Now()
-		size, err = transferVideoControlWithProxy(ctx, first, d.keyring, path, domain, retryPayload, true)
+		size, primaryUsedAccel, err = callEndpoint(ctx, first, firstIsOverseas, primaryUsedAccel)
 		if err == nil || ctx.Err() != nil || !shouldFallbackCOSTransfer(err) {
 			return size, err
 		}
 	}
 	errCode, workerStatus, storageStatus := transferErrorTelemetry(err)
-	common.SysLog(fmt.Sprintf("COS transfer primary failed domain=%s code=%s worker_status=%d storage_status=%d elapsed_ms=%d falling_back=true", domain, errCode, workerStatus, storageStatus, time.Since(primaryStarted).Milliseconds()))
-	fallbackPayload := refreshTransferControlExpiry(payload)
-	fallbackSize, fallbackErr := transferVideoControlWithProxy(ctx, second, d.keyring, path, domain, fallbackPayload, second == overseas && second != domestic)
+	common.SysLog(fmt.Sprintf("COS transfer primary failed domain=%s code=%s worker_status=%d storage_status=%d elapsed_ms=%d accelerate=%t falling_back=true", domain, errCode, workerStatus, storageStatus, time.Since(primaryStarted).Milliseconds(), primaryUsedAccel))
+	fallbackSize, _, fallbackErr := callEndpoint(ctx, second, secondIsOverseas, true)
 	if fallbackErr != nil {
 		var firstControl, secondControl *videoTransferError
 		if errors.As(err, &firstControl) && errors.As(fallbackErr, &secondControl) && secondControl.Code == "invalid_transfer" && firstControl.Code != "invalid_transfer" {

@@ -2,11 +2,17 @@ import { activeVideoTransfers, allowedVideoSource, authorizeVideoTransfer, MAX_V
 
 const json = (status, value) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
-export function validCOSTarget(job, host, requiredHeaders = ['x-cos-forbid-overwrite'], maxExpires = 600) {
+const cosMainlandHostRe = /^([a-z0-9][a-z0-9-]*-[0-9]+)\.cos\.ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)\.myqcloud\.com$/;
+
+export function validCOSTarget(job, host, requiredHeaders = ['x-cos-forbid-overwrite'], maxExpires = 600, allowAccelerate = false) {
   try {
+    if (typeof host !== 'string') return false;
+    const match = cosMainlandHostRe.exec(host);
+    if (!match) return false;
     const u = new URL(job.target_url);
-    return /^[a-z0-9][a-z0-9-]*-[0-9]+\.cos\.ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)\.myqcloud\.com$/.test(host) &&
-      u.protocol === 'https:' && u.hostname === host && !u.port && !u.username && !u.password && !u.hash &&
+    const allowedHost = u.hostname === host || (allowAccelerate && u.hostname === `${match[1]}.cos.accelerate.myqcloud.com`);
+    return allowedHost &&
+      u.protocol === 'https:' && !u.port && !u.username && !u.password && !u.hash &&
       u.pathname === '/' + job.object_key && u.searchParams.get('X-Amz-Algorithm') === 'AWS4-HMAC-SHA256' &&
       !!u.searchParams.get('X-Amz-Signature') && Number(u.searchParams.get('X-Amz-Expires')) <= maxExpires &&
       Number(u.searchParams.get('X-Amz-Expires')) >= 300 &&
@@ -34,7 +40,7 @@ export async function handleCOSVideoTransfer(request, env, fetchImpl = fetch) {
     : (Number.isSafeInteger(job.max_bytes) && job.max_bytes > 0 && job.max_bytes <= maxBytes);
   if (!Number.isInteger(job.expires_at) || job.expires_at <= now || job.expires_at > now + 120 ||
       !/^transient\/video\/v1\/(?:cos\/)?[0-9a-f]{32}$/.test(job.object_key) || !validMaxBytes || (job.media_type !== undefined && !audio) ||
-      !allowedVideoSource(job.source_url) || !validCOSTarget(job, env.COS_VIDEO_UPLOAD_HOST, ['x-cos-forbid-overwrite'], audio ? 600 : 1200)) return json(400, { error: 'invalid_transfer' });
+      !allowedVideoSource(job.source_url) || !validCOSTarget(job, env.COS_VIDEO_UPLOAD_HOST, ['x-cos-forbid-overwrite'], audio ? 600 : 1200, true)) return json(400, { error: 'invalid_transfer' });
   const effectiveMax = job.max_bytes;
   if (activeVideoTransfers.has(job.object_key)) return json(409, { error: 'transfer_in_progress' });
   if (activeVideoTransfers.size >= 8) return json(429, { error: 'transfer_busy' });

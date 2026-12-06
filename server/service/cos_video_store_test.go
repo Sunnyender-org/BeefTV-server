@@ -84,6 +84,7 @@ func TestCOSVideoConfigurationUsesRestrictedFilesAndSupportsRollback(t *testing.
 	}
 	require.NoError(t, initCOSVideoStore(context.Background()))
 	require.NotNil(t, cosVideoStore)
+	require.NotNil(t, cosVideoStore.acceleratePutPresigner)
 	t.Setenv("COS_VIDEO_DELIVERY_ENABLED", "false")
 	require.NoError(t, initCOSVideoStore(context.Background()))
 	require.NotNil(t, cosVideoStore, "rollback retains cleanup access")

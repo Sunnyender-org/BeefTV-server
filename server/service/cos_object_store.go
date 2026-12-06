@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +25,47 @@ import (
 
 const mediaStorageBackendCOS = "cos"
 const cosObjectRetention = 7*24*time.Hour + time.Hour
+const cosGlobalAccelerateEndpoint = "https://cos.accelerate.myqcloud.com"
 
 var cosObjectStore *COSObjectStore
 var mediaStorageBackend = ObjectStorageBackendR2
+
+func parseCOSOverseasPutAccelerateEnv() (bool, error) {
+	raw := strings.TrimSpace(os.Getenv("COS_OVERSEAS_PUT_ACCELERATE"))
+	if raw == "" {
+		return false, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("COS_OVERSEAS_PUT_ACCELERATE must be a boolean")
+	}
+	return v, nil
+}
+
+func cosOverseasPutAccelerateEnabled() bool {
+	v, err := parseCOSOverseasPutAccelerateEnv()
+	return err == nil && v
+}
+
+func newCOSAcceleratePutPresigner(cfg aws.Config) *s3.PresignClient {
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(cosGlobalAccelerateEndpoint)
+		o.UsePathStyle = false
+		o.AuthSchemePreference = []string{"sigv4"}
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+	return s3.NewPresignClient(client)
+}
+
+func hasDistinctOverseasTransferEndpoint(d *ImageDelivery) bool {
+	if d == nil {
+		return false
+	}
+	overseas := strings.TrimRight(strings.TrimSpace(d.deliveryBaseURL), "/")
+	domestic := strings.TrimRight(strings.TrimSpace(d.domesticTransferURL), "/")
+	return overseas != "" && overseas != domestic
+}
 
 type cosObjectPresigner interface {
 	r2S3PresignAPI
@@ -37,10 +76,14 @@ type cosObjectPresigner interface {
 // remain provider-specific; COS never uses R2's Worker URL or CF copy header.
 type COSObjectStore struct {
 	*R2ObjectStore
-	getPresigner cosObjectPresigner
+	getPresigner           cosObjectPresigner
+	acceleratePutPresigner r2S3PresignAPI
 }
 
 func initCOSObjectStore(ctx context.Context) error {
+	if _, err := parseCOSOverseasPutAccelerateEnv(); err != nil {
+		return err
+	}
 	backend := strings.ToLower(strings.TrimSpace(os.Getenv("MEDIA_STORAGE_BACKEND")))
 	if backend == "" {
 		backend = ObjectStorageBackendR2
@@ -76,8 +119,17 @@ func initCOSObjectStore(ctx context.Context) error {
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
-	cosObjectStore = newCOSObjectStore(client, s3.NewPresignClient(client), bucket)
+	store := newCOSObjectStore(client, s3.NewPresignClient(client), bucket)
+	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+	cosObjectStore = store
 	return nil
+}
+
+func (s *COSObjectStore) presignOverseasTransferPut(ctx context.Context, d *ImageDelivery, key string) (string, error) {
+	if s == nil || !cosOverseasPutAccelerateEnabled() || s.acceleratePutPresigner == nil || !hasDistinctOverseasTransferEndpoint(d) {
+		return "", nil
+	}
+	return presignCOSPutWithSigner(ctx, s.acceleratePutPresigner, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}, mediaTransferAudioPutTTL)
 }
 
 func newCOSObjectStore(api r2S3API, signer cosObjectPresigner, bucket string) *COSObjectStore {

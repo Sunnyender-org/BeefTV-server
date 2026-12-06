@@ -107,10 +107,18 @@ func storeGeneratedImageURLAtKeyWithState(ctx context.Context, source, key strin
 			return GeneratedImageObject{}, false, generatedTransferFailure("target_sign", signErr)
 		}
 		d := getImageDelivery()
-		size, transferErr := transferCOSMediaControl(ctx, d, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{
+		overseasTarget, accelErr := store.presignOverseasTransferPut(ctx, d, key)
+		if accelErr != nil {
+			if ctx.Err() != nil {
+				return GeneratedImageObject{}, false, generatedTransferFailure("target_sign", accelErr)
+			}
+			common.SysLog(fmt.Sprintf("COS accelerate image target presign failed; continuing with regional target: %v", accelErr))
+			overseasTarget = ""
+		}
+		size, transferErr := transferCOSMediaControlWithOverseasTarget(ctx, d, "/internal/cos-image-transfer", "cos-image-transfer-v1", map[string]any{
 			"object_key": key, "source_url": strings.TrimSpace(source), "target_url": target,
 			"expires_at": time.Now().Unix() + 90,
-		})
+		}, overseasTarget)
 		// An ambiguous transport response may follow a committed PUT. The
 		// independent HEAD and full validator read establish the actual result.
 		meta, headErr = store.Head(ctx, key)
