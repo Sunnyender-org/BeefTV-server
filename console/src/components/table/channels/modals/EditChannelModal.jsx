@@ -212,6 +212,7 @@ const EditChannelModal = (props) => {
     system_prompt: '',
     system_prompt_override: false,
     auto_test_disabled: false,
+    media_delivery_mode: 'cos',
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
     vertex_key_type: 'json',
@@ -516,6 +517,7 @@ const EditChannelModal = (props) => {
     pass_through_body_enabled: false,
     system_prompt: '',
     auto_test_disabled: false,
+    media_delivery_mode: 'cos',
   });
   const showApiConfigCard = true; // 控制是否显示 API 配置卡片
   const getInitValues = () => ({ ...originInputs });
@@ -864,6 +866,11 @@ const EditChannelModal = (props) => {
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
           data.auto_test_disabled = parsedSettings.auto_test_disabled || false;
+          data.media_delivery_mode =
+            typeof parsedSettings.media_delivery_mode === 'string' &&
+            parsedSettings.media_delivery_mode.trim().toLowerCase() === 'direct'
+              ? 'direct'
+              : 'cos';
         } catch (error) {
           console.error('解析渠道设置失败:', error);
           data.force_format = false;
@@ -874,6 +881,7 @@ const EditChannelModal = (props) => {
           data.system_prompt = '';
           data.system_prompt_override = false;
           data.auto_test_disabled = false;
+          data.media_delivery_mode = 'cos';
         }
       } else {
         data.force_format = false;
@@ -884,6 +892,7 @@ const EditChannelModal = (props) => {
         data.system_prompt = '';
         data.system_prompt_override = false;
         data.auto_test_disabled = false;
+        data.media_delivery_mode = 'cos';
       }
 
       if (data.settings) {
@@ -1024,6 +1033,7 @@ const EditChannelModal = (props) => {
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
         auto_test_disabled: data.auto_test_disabled || false,
+        media_delivery_mode: data.media_delivery_mode || 'cos',
       });
       initialModelsRef.current = (data.models || [])
         .map((model) => (model || '').trim())
@@ -1394,6 +1404,7 @@ const EditChannelModal = (props) => {
       system_prompt: '',
       system_prompt_override: false,
       auto_test_disabled: false,
+      media_delivery_mode: 'cos',
     });
     // 重置密钥模式状态
     setKeyMode('append');
@@ -1733,6 +1744,11 @@ const EditChannelModal = (props) => {
       system_prompt_override: localInputs.system_prompt_override || false,
       auto_test_disabled: localInputs.auto_test_disabled || false,
     };
+    if (localInputs.media_delivery_mode === 'direct') {
+      channelExtraSettings.media_delivery_mode = 'direct';
+    } else {
+      delete channelExtraSettings.media_delivery_mode;
+    }
     localInputs.setting = JSON.stringify(channelExtraSettings);
 
     // 处理 settings 字段（包括企业账户设置和字段透传控制）
@@ -1856,6 +1872,7 @@ const EditChannelModal = (props) => {
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
     delete localInputs.auto_test_disabled;
+    delete localInputs.media_delivery_mode;
     delete localInputs.is_enterprise_account;
     // 顶层的 vertex_key_type 不应发送给后端
     delete localInputs.vertex_key_type;
@@ -4110,6 +4127,35 @@ const EditChannelModal = (props) => {
                         extraText={t(
                           '开启后该渠道不参与后台周期性自动测试，手动测试不受影响',
                         )}
+                      />
+
+                      {/* Media Delivery Mode - 媒体交付方式 */}
+                      <Form.Select
+                        field='media_delivery_mode'
+                        label={t('媒体交付方式')}
+                        initValue='cos'
+                        optionList={[
+                          {
+                            label: t('COS 托管（默认，适合海外/自建上游）'),
+                            value: 'cos',
+                          },
+                          {
+                            label: t(
+                              '直连上游原链（省 COS 流量，仅推荐国内直连快链）',
+                            ),
+                            value: 'direct',
+                          },
+                        ]}
+                        onChange={(value) =>
+                          handleChannelSettingsChange(
+                            'media_delivery_mode',
+                            value,
+                          )
+                        }
+                        extraText={t(
+                          '直连模式跳过 COS 转存直接返回上游 HTTPS 原链；仅推荐国内直连快链渠道，海外/自建/MPS 渠道请保持 COS 托管',
+                        )}
+                        style={{ width: '100%' }}
                       />
 
                       {/* Test Model - Core Config */}

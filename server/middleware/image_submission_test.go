@@ -443,6 +443,34 @@ func TestImageDeliveryPreferenceFingerprintAndReplayHeaders(t *testing.T) {
 	require.Equal(t, "true", pendingReplayRec.Header().Get("Idempotency-Replayed"))
 	require.Equal(t, service.ImageDeliveryPreferenceManaged, pendingReplayRec.Header().Get(service.DirectImageDeliveryHeader))
 	require.Equal(t, 4, calls)
+
+	// Channel-configured direct response (first call had no request header) replays with X-Beeftv-Image-Delivery: direct
+	// both without a header (in redirect mode) and if replayed with X-Beeftv-Image-Delivery: managed.
+	t.Cleanup(service.SetImageDeliveryForTest(service.NewImageDeliveryForTest(service.ImageDeliveryTestConfig{Mode: service.ImageDeliveryModeCOSRedirect})))
+	channelDirectCalls := 0
+	rDirect := imageGuardFixture(t, func(c *gin.Context) {
+		channelDirectCalls++
+		c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+		c.Data(200, "application/json", []byte(`{"data":[{"url":"https://store.vod-qcloud.com/direct-replay.png"}]}`))
+	})
+	firstChanDirect := imageGuardCall(rDirect, imageGuardRequest(body, "channel-direct-key"))
+	require.Equal(t, 200, firstChanDirect.Code)
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, firstChanDirect.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 1, channelDirectCalls)
+
+	replayNoHeader := imageGuardCall(rDirect, imageGuardRequest(body, "channel-direct-key"))
+	require.Equal(t, 200, replayNoHeader.Code)
+	require.Equal(t, "true", replayNoHeader.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, replayNoHeader.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 1, channelDirectCalls)
+
+	replayWithManaged := imageGuardRequest(body, "channel-direct-key")
+	replayWithManaged.Header.Set(service.DirectImageDeliveryHeader, "managed")
+	replayWithManagedRec := imageGuardCall(rDirect, replayWithManaged)
+	require.Equal(t, 200, replayWithManagedRec.Code)
+	require.Equal(t, "true", replayWithManagedRec.Header().Get("Idempotency-Replayed"))
+	require.Equal(t, service.ImageDeliveryPreferenceDirect, replayWithManagedRec.Header().Get(service.DirectImageDeliveryHeader))
+	require.Equal(t, 1, channelDirectCalls)
 }
 
 func TestManagedMediaDirectDeliveryDetachedWorkerAndIdempotencyConflict(t *testing.T) {

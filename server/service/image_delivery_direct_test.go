@@ -1,10 +1,13 @@
 package service
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -107,4 +110,65 @@ func TestIsDirectImageDeliveryBodyAndStream(t *testing.T) {
 	b64SSE := "event: image_generation.partial_succeeded\n" +
 		"data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"b64_json\":\"abc\"}\n\n"
 	require.False(t, IsDirectImageDeliveryStream([]byte(b64SSE)))
+}
+
+func TestShouldUseDirectImageDeliveryChannelModeAndOverrides(t *testing.T) {
+	newCtx := func(header string, managedProtocol bool, taskRef string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		if header != "" {
+			c.Request.Header.Set(DirectImageDeliveryHeader, header)
+		}
+		if managedProtocol {
+			c.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+		}
+		if taskRef != "" {
+			c.Set(MediaTaskRefContextKey, taskRef)
+		}
+		return c
+	}
+
+	directInfo := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+		},
+	}
+	cosInfo := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeCOS},
+		},
+	}
+
+	require.True(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), directInfo))
+	require.True(t, ShouldUseDirectImageDelivery(newCtx("", true, "task-ref-1"), directInfo))
+	require.False(t, ShouldUseDirectImageDelivery(newCtx("managed", false, ""), directInfo))
+	require.False(t, ShouldUseDirectImageDelivery(newCtx("managed", true, "task-ref-1"), directInfo))
+	require.False(t, ShouldUseDirectImageDelivery(newCtx("", true, ""), directInfo))
+	require.False(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), cosInfo))
+
+	b64Info := *directInfo
+	b64Info.Request = &dto.ImageRequest{ResponseFormat: "b64_json"}
+	require.False(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), &b64Info))
+	require.False(t, ShouldUseSeedreamDirectImageDelivery(newCtx("direct", false, ""), &b64Info))
+
+	// Non-raster gif/svg outputs stay on managed delivery.
+	for _, fmtName := range []string{"gif", "svg", "GIF"} {
+		nrInfo := *directInfo
+		nrInfo.Request = &dto.ImageRequest{OutputFormat: json.RawMessage(`"` + fmtName + `"`)}
+		require.False(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), &nrInfo), fmtName)
+		require.False(t, ShouldUseSeedreamDirectImageDelivery(newCtx("direct", false, ""), &nrInfo), fmtName)
+	}
+
+	// WorkBuddy stable-image contract blocks direct delivery on every adapter.
+	wbCtx := newCtx("", false, "")
+	wbCtx.Request.Header.Set("X-BeefAPI-Require-Stable-Image", "1")
+	wbInfo := *directInfo
+	wbInfo.TokenGroup = "workbuddy"
+	require.False(t, ShouldUseDirectImageDelivery(wbCtx, &wbInfo))
+	wbDirectCtx := newCtx("direct", false, "")
+	wbDirectCtx.Request.Header.Set("X-BeefAPI-Require-Stable-Image", "1")
+	require.False(t, ShouldUseSeedreamDirectImageDelivery(wbDirectCtx, &wbInfo))
+
+	// Mixed url + b64_json arrays are rejected as pure direct bodies.
+	require.False(t, IsDirectImageDeliveryBody([]byte(`{"data":[{"url":"https://store.vod-qcloud.com/a.png"},{"b64_json":"aGVsbG8="}]}`)))
 }

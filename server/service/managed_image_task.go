@@ -49,10 +49,12 @@ func PrepareManagedImageTask(c *gin.Context, info *relaycommon.RelayInfo) error 
 	}
 	// Persist direct-delivery eligibility atomically with the task claim so a
 	// transient audit-update failure after receipt publication never strands a
-	// settled Seedream direct task in media_delivery_pending.
-	task.PrivateData.DirectImageDelivery = DirectImageDeliveryRequested(c) &&
-		info.ApiType == constant.APITypeVolcEngine &&
-		dto.SeedreamFamily(upstreamModel) != ""
+	// settled direct-delivery task in media_delivery_pending.
+	task.PrivateData.DirectImageDelivery = ShouldUseDirectImageDelivery(c, info) ||
+		(!directImageRequestDisallowed(c, info) &&
+			DirectImageDeliveryRequested(c) &&
+			info.ApiType == constant.APITypeVolcEngine &&
+			dto.SeedreamFamily(upstreamModel) != "")
 	task.Quota = info.FinalPreConsumedQuota
 	task.PrivateData.OriginalReservedQuota = int64(info.FinalPreConsumedQuota)
 	task.PrivateData.WalletPreConsumed = info.WalletPreConsumed

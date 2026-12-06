@@ -1005,3 +1005,22 @@ func TestManagedVideoProjectionLocalizesWan3SlotAndHistoricalErrors(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, "模型服务未在规定时间内确认接收任务，预扣费用已自动退回，请直接重试", outReconcile.Error.UserMessage)
 }
+
+func TestManagedAudioProjectionDirectDelivery(t *testing.T) {
+	caller, _, task := videoProjectionFixture(t)
+	const audioURL = "https://store.vod-qcloud.com/generated/audio-1.mp3?sign=abc"
+	task.Platform = constant.TaskPlatformManagedAudio
+	task.PrivateData.DirectVideoDelivery = true
+	task.PrivateData.ResultURL = audioURL
+	task.PrivateData.ResultObjectKey = ""
+	require.NoError(t, task.Update())
+
+	out, err := ResolveManagedTask(context.Background(), caller, "video/attempt", "audio")
+	require.NoError(t, err)
+	require.Equal(t, "completed", out.Status)
+	require.Nil(t, out.Error)
+	require.Len(t, out.Outputs, 1)
+	require.Equal(t, "audio", out.Outputs[0].Kind)
+	require.Equal(t, audioURL, out.Outputs[0].URL)
+	require.Equal(t, `"direct"`, string(out.Metadata["delivery"]))
+}

@@ -287,3 +287,39 @@ func TestHyExplicitZeroSeedAndFalseReviseReachSupplierWire(t *testing.T) {
 	require.NoError(t, response.(*http.Response).Body.Close())
 	require.Equal(t, 1, calls)
 }
+
+func TestTokenHubImageChannelDirectDeliverySkipsCOSAndHonorsManagedOverride(t *testing.T) {
+	t.Setenv("COS_IMAGE_TRANSFER_ENABLED", "true")
+	const directURL = "https://aigc-output-image-1326893053.cos.ap-guangzhou.myqcloud.com/output/img-1.png"
+	body := `{"created":1,"data":[{"url":"` + directURL + `"}],"tokenhub_usage":{"total_tokens":1000}}`
+
+	t.Run("channel direct mode preserves upstream URL without COS", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+		info := tokenHubImageTestInfo("hy-image-v3")
+		info.ChannelSetting = dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect}
+
+		usage, apiErr := handleTokenHubImageV3Response(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
+		require.Nil(t, apiErr)
+		require.Equal(t, 1000, usage.(*dto.Usage).TotalTokens)
+		require.True(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceDirect, recorder.Header().Get(service.DirectImageDeliveryHeader))
+		require.Contains(t, recorder.Body.String(), directURL)
+	})
+
+	t.Run("explicit managed header overrides channel direct mode", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		info := tokenHubImageTestInfo("hy-image-v3")
+		info.ChannelSetting = dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect}
+
+		usage, apiErr := handleTokenHubImageV3Response(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
+		require.Nil(t, apiErr)
+		require.Equal(t, 1000, usage.(*dto.Usage).TotalTokens)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, recorder.Header().Get(service.DirectImageDeliveryHeader))
+	})
+}

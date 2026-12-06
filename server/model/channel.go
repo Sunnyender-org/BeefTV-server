@@ -1183,6 +1183,9 @@ func (channel *Channel) ValidateSettings() error {
 	if seconds := channelParams.CodexResponseHeaderTimeoutSeconds; seconds != nil && (*seconds < 1 || *seconds > 45) {
 		return errors.New("Codex 首响应等待时间须为 1–45 秒，留空使用默认值")
 	}
+	if !dto.IsValidMediaDeliveryMode(channelParams.MediaDeliveryMode) {
+		return errors.New("媒体交付方式仅支持 cos 或 direct")
+	}
 	return nil
 }
 

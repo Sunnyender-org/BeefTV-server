@@ -309,3 +309,49 @@ func TestVideoBatchReceiptDirectDelivery(t *testing.T) {
 	require.Equal(t, 1, receipt.CompletedCount)
 	require.Equal(t, 0, receipt.FailedCount)
 }
+
+func TestShouldUseDirectVideoDeliveryChannelModeAndOverrides(t *testing.T) {
+	newCtx := func(header string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		if header != "" {
+			c.Request.Header.Set(DirectVideoDeliveryHeader, header)
+		}
+		return c
+	}
+
+	directVOD := &relaycommon.RelayInfo{
+		OriginModelName: "wan-3.0",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeTencent,
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+		},
+	}
+	cosVOD := &relaycommon.RelayInfo{
+		OriginModelName: "wan-3.0",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeTencent,
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeCOS},
+		},
+	}
+
+	// Channel configured "direct" enables direct delivery for video & managed audio.
+	vodPlatform := constant.TaskPlatform("23")
+	require.True(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, vodPlatform))
+	require.True(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, constant.TaskPlatformManagedAudio))
+	require.True(t, ShouldUseDirectVideoDelivery(newCtx("direct"), directVOD, vodPlatform))
+
+	// Explicit caller "managed" always overrides channel "direct".
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx("managed"), directVOD, vodPlatform))
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx("managed"), directVOD, constant.TaskPlatformManagedAudio))
+
+	// Excluded COS-owned / multi-artifact platforms stay managed even on a "direct" channel.
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, constant.TaskPlatformMPSUpscale))
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, constant.TaskPlatformMPSSubtitleErase))
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, constant.TaskPlatformArkSeedAudio))
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx(""), directVOD, constant.TaskPlatformFalUpscale))
+
+	// COS-mode channels stay managed unless caller opts in on an approved official Ark route.
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx(""), cosVOD, vodPlatform))
+	require.False(t, ShouldUseDirectVideoDelivery(newCtx("direct"), cosVOD, vodPlatform))
+}

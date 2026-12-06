@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -443,5 +444,60 @@ func TestSeedreamDirectDeliveryStreamSkipsCOSAndRejectsUnsafeURL(t *testing.T) {
 				require.Empty(t, w.Header().Get(service.DirectImageDeliveryHeader))
 			})
 		}
+	})
+}
+
+func TestSeedreamChannelDirectDeliveryAndManagedOverride(t *testing.T) {
+	const upstreamURL = "https://ark-acg-ap-southeast-1.tos-ap-southeast-1.volces.com/channel-direct.png?X-Tos-Expires=86400"
+	body := `{"created":789,"data":[{"url":"` + upstreamURL + `","size":"2048x2048"}],"usage":{"generated_images":1}}`
+
+	t.Run("channel media_delivery_mode direct skips COS without request header", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		info.ChannelMeta = &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+		}
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.True(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceDirect, w.Header().Get(service.DirectImageDeliveryHeader))
+		require.Equal(t, upstreamURL, gjson.Get(w.Body.String(), "data.0.url").String())
+	})
+
+	t.Run("explicit managed header overrides channel direct mode", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		info.ChannelMeta = &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+		}
+		calls := 0
+		seedreamStabilizeURL = func(context.Context, string) (string, bool, error) {
+			calls++
+			return "managed-override", true, nil
+		}
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.Equal(t, 1, calls)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, w.Header().Get(service.DirectImageDeliveryHeader))
+		require.Equal(t, "https://api.example/v1/images/proxy?t=managed-override", gjson.Get(w.Body.String(), "data.0.url").String())
+	})
+
+	t.Run("workbuddy stable-image header overrides channel direct back to COS", func(t *testing.T) {
+		c, w, info := seedreamDeliveryTest(t, true)
+		c.Request.Header.Set("X-BeefAPI-Require-Stable-Image", "1")
+		info.TokenGroup = "workbuddy"
+		info.ChannelMeta = &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+		}
+		calls := 0
+		seedreamStabilizeURL = func(context.Context, string) (string, bool, error) {
+			calls++
+			return "workbuddy-stable", true, nil
+		}
+		_, failure := seedreamImageResponse(c, seedreamResponse(body, "application/json"), info)
+		require.Nil(t, failure)
+		require.Equal(t, 1, calls)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, "https://api.example/v1/images/proxy?t=workbuddy-stable", gjson.Get(w.Body.String(), "data.0.url").String())
 	})
 }

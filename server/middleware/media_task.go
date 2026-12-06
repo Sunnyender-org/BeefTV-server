@@ -70,7 +70,7 @@ func MediaTaskEnvelope() gin.HandlerFunc {
 			if optionDelivery != "" && headerDelivery == "" {
 				c.Request.Header.Set(service.DirectImageDeliveryHeader, optionDelivery)
 			}
-		case "video":
+		case "video", "audio":
 			if headerDelivery == service.ImageDeliveryPreferenceDirect {
 				mediaTaskIngressError(c, 400, "invalid_image_delivery", "Direct image delivery is only supported for image media tasks.")
 				return
@@ -192,7 +192,11 @@ func MediaTaskSubmissionGuard(imageDispatcher ...*service.ManagedImageAsyncDispa
 				}
 				c.Set("platform", string(platform))
 				c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
-				c.Set(falUpscaleStorageUnavailableKey, !service.ManagedAudioTasksEnabled() || !service.ManagedAudioStorageReady())
+				if platform == constant.TaskPlatformArkSeedAudio {
+					c.Set(falUpscaleStorageUnavailableKey, !service.ManagedAudioTasksEnabled() || !service.ManagedAudioStorageReady())
+				} else {
+					c.Set(falUpscaleStorageUnavailableKey, !service.ManagedAudioTasksEnabled())
+				}
 			}
 			op := c.GetString("managed_media_operation")
 			if kind == "video" && (op == "subtitle_erase" || op == "watermark_erase" || op == "privacy_protect" || op == "smart_erase") {

@@ -20,6 +20,19 @@ const (
 	TaskPlatformSyncImage TaskPlatform = "sync_image"
 )
 
+// SupportsDirectMediaTaskPlatform reports whether a task platform yields a
+// single external upstream media URL eligible for direct delivery (bypassing
+// managed COS output storage). Multi-artifact or COS-owned platforms always
+// stay on managed delivery.
+func SupportsDirectMediaTaskPlatform(platform TaskPlatform) bool {
+	if IsMPSTaskPlatform(platform) ||
+		platform == TaskPlatformArkSeedAudio ||
+		platform == TaskPlatformFalUpscale {
+		return false
+	}
+	return true
+}
+
 const (
 	SunoActionMusic  = "MUSIC"
 	SunoActionLyrics = "LYRICS"

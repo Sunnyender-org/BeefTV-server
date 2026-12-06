@@ -163,6 +163,15 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 				return fail("music controls require generate")
 			}
 			metadata[key] = value
+		case "delivery":
+			var delivery string
+			if common.Unmarshal(value, &delivery) != nil {
+				return fail("invalid audio delivery option")
+			}
+			if _, err := NormalizeVideoDeliveryOption(delivery); err != nil {
+				return fail(err.Error())
+			}
+			// Gateway-only delivery preference; never forwarded to upstream payload.
 		default:
 			return fail(fmt.Sprintf("unsupported audio option %s", key))
 		}

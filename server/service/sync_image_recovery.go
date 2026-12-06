@@ -127,6 +127,10 @@ func ReserveSyncImage(c *gin.Context, info *relaycommon.RelayInfo, config model.
 	task.PrivateData.TokenId = info.TokenId
 	task.PrivateData.MediaDispatchStarted = true
 	task.PrivateData.MediaDispatchStartedAt = time.Now().Unix()
+	isNonRaster := config.OutputFormat == "gif" || config.OutputFormat == "svg"
+	task.PrivateData.DirectImageDelivery = ShouldUseDirectImageDelivery(c, info) &&
+		!strings.EqualFold(strings.TrimSpace(config.ResultFormat), "b64_json") &&
+		!isNonRaster
 	task.PrivateData.ImageRecovery = &config
 	task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: info.OriginModelName, PerCallBilling: true, PreConsumed: quota > 0}
 	preference := common.NormalizeBillingPreference(info.UserSetting.BillingPreference)
@@ -151,20 +155,30 @@ type durableImageResult struct {
 	Response []byte                 `json:"response"`
 	Images   []string               `json:"images,omitempty"`
 	Objects  []GeneratedImageObject `json:"objects,omitempty"`
+	Direct   bool                   `json:"direct,omitempty"`
 }
 
 func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error {
+	var response dto.ImageResponse
+	if common.Unmarshal(body, &response) != nil || len(response.Data) == 0 || len(response.Data) > task.PrivateData.ImageRecovery.OutputCount {
+		return errors.New("invalid image recovery response")
+	}
+	isNonRaster := task.PrivateData.ImageRecovery != nil && (task.PrivateData.ImageRecovery.OutputFormat == "gif" || task.PrivateData.ImageRecovery.OutputFormat == "svg")
+	allDirectURLs := len(response.Data) > 0
+	for _, item := range response.Data {
+		if strings.TrimSpace(item.B64Json) != "" || !IsDirectUpstreamImageURL(strings.TrimSpace(item.Url)) {
+			allDirectURLs = false
+			break
+		}
+	}
+	directMode := task.PrivateData.DirectImageDelivery && !isNonRaster && allDirectURLs
 	if task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.MediaProtocol == constant.ManagedMediaProtocolV1 {
-		if !COSImageTransferEnabled() {
+		if !directMode && !COSImageTransferEnabled() {
 			return errors.New("direct-media recovery storage is unavailable")
 		}
 		if err := ValidateDirectImageResponse(body); err != nil {
 			return err
 		}
-	}
-	var response dto.ImageResponse
-	if common.Unmarshal(body, &response) != nil || len(response.Data) == 0 || len(response.Data) > task.PrivateData.ImageRecovery.OutputCount {
-		return errors.New("invalid image recovery response")
 	}
 	response.Created = task.SubmitTime
 	canonicalBody, err := sjson.SetBytes(body, "created", task.SubmitTime)
@@ -172,66 +186,69 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 		return err
 	}
 	saved := durableImageResult{Response: canonicalBody}
-	isNonRaster := task.PrivateData.ImageRecovery != nil && (task.PrivateData.ImageRecovery.OutputFormat == "gif" || task.PrivateData.ImageRecovery.OutputFormat == "svg")
-	for index, item := range response.Data {
-		if COSImageTransferEnabled() {
-			identity := fmt.Sprintf("task:%s:output:%d", task.TaskID, index)
-			var object GeneratedImageObject
-			switch {
-			case isNonRaster:
-				var payload *syncImagePayload
-				if item.B64Json != "" {
-					payload = decodeSyncImageBase64(item.B64Json)
-				} else {
-					payload = downloadSyncImageURL(ctx, item.Url)
-				}
-				if payload == nil {
-					return errors.New("image recovery download failed")
-				}
-				if payload.contentType == "image/gif" || payload.contentType == "image/svg+xml" {
-					object, err = storeGeneratedGIFOrSVGBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
-				} else {
+	if directMode {
+		saved.Direct = true
+	} else {
+		for index, item := range response.Data {
+			if COSImageTransferEnabled() {
+				identity := fmt.Sprintf("task:%s:output:%d", task.TaskID, index)
+				var object GeneratedImageObject
+				switch {
+				case isNonRaster:
+					var payload *syncImagePayload
+					if item.B64Json != "" {
+						payload = decodeSyncImageBase64(item.B64Json)
+					} else {
+						payload = downloadSyncImageURL(ctx, item.Url)
+					}
+					if payload == nil {
+						return errors.New("image recovery download failed")
+					}
+					if payload.contentType == "image/gif" || payload.contentType == "image/svg+xml" {
+						object, err = storeGeneratedGIFOrSVGBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+					} else {
+						object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+					}
+				case item.B64Json != "":
+					payload := decodeSyncImageBase64(item.B64Json)
+					if payload == nil {
+						return errors.New("image recovery input invalid")
+					}
 					object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+				default:
+					object, err = storeGeneratedImageURL(ctx, item.Url, identity)
 				}
-			case item.B64Json != "":
-				payload := decodeSyncImageBase64(item.B64Json)
-				if payload == nil {
-					return errors.New("image recovery input invalid")
+				if err != nil {
+					return fmt.Errorf("image recovery transfer failed: %w", err)
 				}
-				object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
-			default:
-				object, err = storeGeneratedImageURL(ctx, item.Url, identity)
+				saved.Objects = append(saved.Objects, object)
+				// Preserve provider fields/usage/layers while removing volatile URLs
+				// and image bodies from the durable response metadata.
+				for _, field := range []string{"b64_json", "url"} {
+					saved.Response, err = sjson.DeleteBytes(saved.Response, fmt.Sprintf("data.%d.%s", index, field))
+					if err != nil {
+						return err
+					}
+				}
+				recordGeneratedImageTransfer(object)
+				continue
 			}
-			if err != nil {
-				return fmt.Errorf("image recovery transfer failed: %w", err)
+			var payload *syncImagePayload
+			if item.B64Json != "" {
+				payload = decodeSyncImageBase64(item.B64Json)
+			} else {
+				payload = downloadSyncImageURL(ctx, item.Url)
 			}
-			saved.Objects = append(saved.Objects, object)
-			// Preserve provider fields/usage/layers while removing volatile URLs
-			// and image bodies from the durable response metadata.
-			for _, field := range []string{"b64_json", "url"} {
-				saved.Response, err = sjson.DeleteBytes(saved.Response, fmt.Sprintf("data.%d.%s", index, field))
+			if payload == nil {
+				return errors.New("image recovery download failed")
+			}
+			saved.Images = append(saved.Images, base64.StdEncoding.EncodeToString(payload.body))
+			// Store image bytes once; inline requests must not halve receipt capacity.
+			if item.B64Json != "" {
+				saved.Response, err = sjson.DeleteBytes(saved.Response, "data."+fmt.Sprint(index)+".b64_json")
 				if err != nil {
 					return err
 				}
-			}
-			recordGeneratedImageTransfer(object)
-			continue
-		}
-		var payload *syncImagePayload
-		if item.B64Json != "" {
-			payload = decodeSyncImageBase64(item.B64Json)
-		} else {
-			payload = downloadSyncImageURL(ctx, item.Url)
-		}
-		if payload == nil {
-			return errors.New("image recovery download failed")
-		}
-		saved.Images = append(saved.Images, base64.StdEncoding.EncodeToString(payload.body))
-		// Store image bytes once; inline requests must not halve receipt capacity.
-		if item.B64Json != "" {
-			saved.Response, err = sjson.DeleteBytes(saved.Response, "data."+fmt.Sprint(index)+".b64_json")
-			if err != nil {
-				return err
 			}
 		}
 	}
@@ -409,6 +426,12 @@ func ReadDurableImageResult(ctx context.Context, task *model.Task, format string
 	if len(saved.Objects) != 0 {
 		return readGeneratedImageReceipt(ctx, saved, len(response.Data), format)
 	}
+	if saved.Direct && len(saved.Images) == 0 {
+		if format == "b64_json" || !IsDirectImageDeliveryBody(saved.Response) {
+			return nil, errors.New("stored direct image response invalid")
+		}
+		return saved.Response, nil
+	}
 	if len(response.Data) != len(saved.Images) || len(saved.Images) == 0 {
 		return nil, errors.New("stored image response invalid")
 	}
@@ -469,8 +492,12 @@ func WriteDurableImageReplay(c *gin.Context, taskID string) {
 	if task.Status == model.TaskStatusSuccess {
 		body, err := ReadDurableImageResult(c.Request.Context(), &task, task.PrivateData.ImageRecovery.ResultFormat)
 		if err == nil {
-			if pref, prefErr := ImageDeliveryPreference(c); prefErr == nil && pref != "" && !DirectImageMedia(c) {
-				c.Header(DirectImageDeliveryHeader, ImageDeliveryPreferenceManaged)
+			if !DirectImageMedia(c) {
+				if task.PrivateData.DirectImageDelivery && IsDirectImageDeliveryBody(body) {
+					c.Header(DirectImageDeliveryHeader, ImageDeliveryPreferenceDirect)
+				} else if pref, prefErr := ImageDeliveryPreference(c); prefErr == nil && pref != "" {
+					c.Header(DirectImageDeliveryHeader, ImageDeliveryPreferenceManaged)
+				}
 			}
 			c.Data(200, "application/json", body)
 			c.Abort()

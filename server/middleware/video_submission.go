@@ -295,7 +295,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			buffered.header.Set("Retry-After", "5")
 			buffered.header.Del(service.DirectVideoDeliveryHeader)
 		}
-		if state == "rejected" && row.TaskID == 0 && !managed {
+		if state == "rejected" && row.TaskID == 0 && (!managed || c.GetBool(service.VideoSubmissionReleaseClaimKey)) {
 			// Client cancellation must not cancel durable rejection cleanup.
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cleanupCancel()

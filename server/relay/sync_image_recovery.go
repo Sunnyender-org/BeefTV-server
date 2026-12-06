@@ -88,8 +88,12 @@ func durableSyncImage(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 	if task.Status == model.TaskStatusSuccess {
 		body, readErr := service.ReadDurableImageResult(ctx, task, task.PrivateData.ImageRecovery.ResultFormat)
 		if readErr == nil {
-			if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" && !service.DirectImageMedia(c) {
-				c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+			if !service.DirectImageMedia(c) {
+				if task.PrivateData.DirectImageDelivery && service.IsDirectImageDeliveryBody(body) {
+					c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+				} else if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" {
+					c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+				}
 			}
 			c.Data(http.StatusOK, "application/json", body)
 			return nil

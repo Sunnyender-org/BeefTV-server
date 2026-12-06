@@ -149,7 +149,15 @@ func snapshotVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform con
 	task.Quota = info.PriceData.Quota
 	task.PrivateData.TokenId = info.TokenId
 	_, task.PrivateData.VideoRoutePinned = c.Get("specific_channel_id")
-	task.PrivateData.DirectVideoDelivery = info.DirectVideoDelivery || (DirectVideoDeliveryRequested(c) && IsDirectVideoDeliveryRoute(info))
+	pref, prefErr := VideoDeliveryPreference(c)
+	if prefErr == nil && pref == VideoDeliveryPreferenceManaged {
+		task.PrivateData.VideoDeliveryManaged = true
+	}
+	directVideo := !task.PrivateData.VideoDeliveryManaged &&
+		(info.DirectVideoDelivery || ShouldUseDirectVideoDelivery(c, info, platform))
+	task.PrivateData.DirectVideoDelivery = directVideo
+	task.PrivateData.DirectVideoDeliveryByChannel = directVideo &&
+		!(prefErr == nil && pref == VideoDeliveryPreferenceDirect && IsDirectVideoDeliveryRoute(info))
 	if len(info.ReferenceMediaKinds) > 0 {
 		task.PrivateData.ReferenceMediaKinds = append([]string(nil), info.ReferenceMediaKinds...)
 	}

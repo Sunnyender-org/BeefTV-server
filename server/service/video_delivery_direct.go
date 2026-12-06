@@ -15,6 +15,16 @@ const DirectVideoDeliveryHeader = constant.DirectVideoDeliveryHeader
 const VideoDeliveryPreferenceDirect = constant.VideoDeliveryPreferenceDirect
 const VideoDeliveryPreferenceManaged = constant.VideoDeliveryPreferenceManaged
 
+// VideoSubmissionReleaseClaimKey signals VideoSubmissionGuard to release an
+// unstarted managed submission claim (task_id == 0) on transient pre-dispatch
+// 503 rejections such as media_delivery_unavailable so callers can safely retry
+// with the same Idempotency-Key.
+const VideoSubmissionReleaseClaimKey = "video_submission_release_claim"
+
+func init() {
+	model.DirectVideoURLValidator = IsDirectUpstreamVideoURL
+}
+
 // VideoDeliveryPreference reads and validates the optional X-Beeftv-Video-Delivery
 // header on task creation requests. Omitted returns ("", nil) to preserve existing
 // managed COS delivery. GET endpoints ignore this header so older desktop clients
@@ -58,6 +68,31 @@ func NormalizeVideoDeliveryOption(raw string) (string, error) {
 func DirectVideoDeliveryRequested(c *gin.Context) bool {
 	pref, err := VideoDeliveryPreference(c)
 	return err == nil && pref == VideoDeliveryPreferenceDirect
+}
+
+// IsDirectVideoDeliverySupportedPlatform reports whether a task platform yields
+// a single external upstream media URL that can safely bypass managed COS
+// transfer. Multi-artifact or COS-owned platforms (MPS, Ark Seed Audio, Fal
+// Upscale) always stay on managed delivery.
+func IsDirectVideoDeliverySupportedPlatform(platform constant.TaskPlatform) bool {
+	return constant.SupportsDirectMediaTaskPlatform(platform)
+}
+
+// ShouldUseDirectVideoDelivery resolves whether a video or managed audio task
+// should skip COS output storage and deliver its validated upstream HTTPS URL.
+// Explicit caller "managed" overrides channel-level "direct".
+func ShouldUseDirectVideoDelivery(c *gin.Context, info *relaycommon.RelayInfo, platform constant.TaskPlatform) bool {
+	if !IsDirectVideoDeliverySupportedPlatform(platform) {
+		return false
+	}
+	pref, err := VideoDeliveryPreference(c)
+	if err != nil || pref == VideoDeliveryPreferenceManaged {
+		return false
+	}
+	if ChannelDirectMediaDeliveryEnabled(info) {
+		return true
+	}
+	return pref == VideoDeliveryPreferenceDirect && IsDirectVideoDeliveryRoute(info)
 }
 
 // IsDirectVideoDeliveryModelName reports whether name belongs to a Seedance
@@ -121,7 +156,13 @@ func IsDirectUpstreamVideoURL(raw string) bool {
 // DirectUpstreamVideoURL returns the validated official upstream video URL for a
 // task that was server-approved for direct delivery at creation time.
 func DirectUpstreamVideoURL(task *model.Task) string {
-	if task == nil || task.Status != model.TaskStatusSuccess || !task.PrivateData.DirectVideoDelivery || task.ResultHidden() || task.PrivateData.ExternalVideoOutput {
+	if task == nil ||
+		task.Status != model.TaskStatusSuccess ||
+		!task.PrivateData.DirectVideoDelivery ||
+		task.PrivateData.VideoDeliveryManaged ||
+		!constant.SupportsDirectMediaTaskPlatform(task.Platform) ||
+		task.ResultHidden() ||
+		task.PrivateData.ExternalVideoOutput {
 		return ""
 	}
 	source := task.DirectVideoSource()
@@ -145,7 +186,13 @@ const (
 // successful video task can expose its official upstream URL across all read
 // surfaces (/v1/media/tasks, /v1/videos*, /content, batches, webhooks, task DTOs).
 func ResolveDirectVideoDelivery(task *model.Task) (string, DirectVideoDeliveryState) {
-	if task == nil || task.Status != model.TaskStatusSuccess || !task.PrivateData.DirectVideoDelivery || strings.TrimSpace(task.PrivateData.ResultObjectKey) != "" || task.PrivateData.ExternalVideoOutput {
+	if task == nil ||
+		task.Status != model.TaskStatusSuccess ||
+		!task.PrivateData.DirectVideoDelivery ||
+		task.PrivateData.VideoDeliveryManaged ||
+		!constant.SupportsDirectMediaTaskPlatform(task.Platform) ||
+		strings.TrimSpace(task.PrivateData.ResultObjectKey) != "" ||
+		task.PrivateData.ExternalVideoOutput {
 		return "", DirectVideoStateNone
 	}
 	if task.ResultHidden() {

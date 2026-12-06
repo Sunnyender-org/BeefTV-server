@@ -313,9 +313,15 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 				}
 				replay = bytes.NewReader(service.RewriteRecoveredImageURLs(c.Request.Context(), *row, saved))
 			}
-			if deliveryPref != "" && row.ResponseCode >= 200 && row.ResponseCode < 300 {
-				resolvedDelivery := service.ImageDeliveryPreferenceManaged
-				if deliveryPref == service.ImageDeliveryPreferenceDirect && !hasReadyTransfers && !service.HasAnyImageTransfers(c.Request.Context(), *row) {
+			if row.ResponseCode >= 200 && row.ResponseCode < 300 {
+				resolvedDelivery := ""
+				if deliveryPref != "" {
+					resolvedDelivery = service.ImageDeliveryPreferenceManaged
+				}
+				shouldProbeDirect := !hasReadyTransfers &&
+					!service.HasAnyImageTransfers(c.Request.Context(), *row) &&
+					(deliveryPref != "" || service.IsImageRedirectMode(service.ImageDeliveryMode()))
+				if shouldProbeDirect {
 					probe, readErr := io.ReadAll(io.LimitReader(replay, service.MaxDirectImageResponseBytes+1))
 					if readErr != nil {
 						imageSubmissionError(c, 503, "image_result_unavailable", "Cannot retrieve the saved response. Retry with the same Idempotency-Key; no new generation will be started.")
@@ -332,7 +338,9 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 					}
 					replay = io.MultiReader(bytes.NewReader(probe), replay)
 				}
-				c.Header(service.DirectImageDeliveryHeader, resolvedDelivery)
+				if resolvedDelivery != "" {
+					c.Header(service.DirectImageDeliveryHeader, resolvedDelivery)
+				}
 			}
 			c.Header("Content-Type", row.ResponseType)
 			if row.ResponseRatios != "" {

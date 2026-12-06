@@ -312,3 +312,64 @@ func TestDurableImageTerminalLogRetriesWithoutRebilling(t *testing.T) {
 	require.Equal(t, 7000, getUserQuota(t, task.UserId))
 	require.Equal(t, 7000, getTokenRemainQuota(t, task.PrivateData.TokenId))
 }
+
+func TestDurableImageChannelDirectModeSkipsCOSTransferAndProjectsDirect(t *testing.T) {
+	t.Setenv("COS_IMAGE_TRANSFER_ENABLED", "true")
+	task := seedRecoverableImage(t, model.WalletMarketDomestic)
+	task.PrivateData.DirectImageDelivery = true
+	task.PrivateData.ImageRecovery.MediaProtocol = constant.ManagedMediaProtocolV1
+	task.PrivateData.ImageRecovery.ResultFormat = "url"
+	require.NoError(t, task.Update())
+
+	const vodURL = "https://store.vod-qcloud.com/vod-og/direct-output.png?sign=ok"
+	body, err := common.Marshal(map[string]any{
+		"data":       []map[string]string{{"url": vodURL}},
+		"task_id":    "vod-direct-task",
+		"request_id": "vod-direct-req",
+	})
+	require.NoError(t, err)
+	// No COS transfer store or HTTP server is configured: completing without error proves COS image transfer was skipped.
+	require.NoError(t, CompleteSyncImage(context.Background(), task, body))
+
+	persisted := readTask(t, task.ID)
+	require.EqualValues(t, model.TaskStatusSuccess, persisted.Status)
+	require.Equal(t, model.TaskBillingSettled, persisted.PrivateData.BillingState)
+	require.Equal(t, 7000, getUserQuota(t, task.UserId))
+
+	got, err := ReadDurableImageResult(context.Background(), persisted, "url")
+	require.NoError(t, err)
+	require.Contains(t, string(got), vodURL)
+	require.Contains(t, string(got), `"task_id":"vod-direct-task"`)
+
+	// ManagedMediaProtocolV1 forces url format even if caller passed b64_json; non-managed rejects b64_json on a direct-only receipt.
+	nonManaged := *persisted
+	nonManagedRecovery := *persisted.PrivateData.ImageRecovery
+	nonManagedRecovery.MediaProtocol = ""
+	nonManaged.PrivateData.ImageRecovery = &nonManagedRecovery
+	_, err = ReadDurableImageResult(context.Background(), &nonManaged, "b64_json")
+	require.Error(t, err)
+
+	// Managed /v1/media/tasks projection also resolves the durable direct VOD receipt cleanly.
+	caller := MediaTaskCaller{UserID: persisted.UserId, TokenID: persisted.PrivateData.TokenId, Market: persisted.PrivateData.WalletMarket}
+	sub := model.ImageSubmission{
+		ID:            ImageSubmissionIdentity(caller, "vod-direct-ref"),
+		OwnerNonce:    "owner",
+		RequestHash:   "hash",
+		RequestID:     persisted.PrivateData.ImageRecovery.RequestID,
+		TaskID:        persisted.TaskID,
+		MediaProtocol: ManagedMediaProtocolV1,
+		CreatedAt:     time.Now().Unix(),
+		ResponseCode:  200,
+		ResponseType:  "application/json",
+	}
+	require.NoError(t, model.DB.Create(&sub).Error)
+
+	projected, err := ResolveManagedImageTask(context.Background(), caller, "vod-direct-ref")
+	require.NoError(t, err)
+	require.Equal(t, "completed", projected.Status)
+	require.Nil(t, projected.Error)
+	require.Len(t, projected.Outputs, 1)
+	require.Equal(t, "image", projected.Outputs[0].Kind)
+	require.Equal(t, vodURL, projected.Outputs[0].URL)
+	require.Equal(t, `"direct"`, string(projected.Metadata["delivery"]))
+}

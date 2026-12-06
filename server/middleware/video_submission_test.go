@@ -358,3 +358,50 @@ func TestVideoSubmissionDirectVideoDeliveryValidationConflictAndReplayHeader(t *
 	require.Equal(t, http.StatusConflict, managedVsDirect.Code)
 	require.Contains(t, managedVsDirect.Body.String(), "idempotency_conflict")
 }
+
+func TestManagedAudioStorageOutageReleasesClaimForSameIdempotencyKeyRetry(t *testing.T) {
+	videoGuardDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.VideoBatch{}, &model.Task{}))
+	storageAvailable := false
+	calls := 0
+	r := gin.New()
+	r.POST("/v1/media/tasks", func(c *gin.Context) {
+		c.Set("id", 7)
+		common.SetContextKey(c, constant.ContextKeyTokenId, 9)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(service.MediaTaskTypeContextKey, "audio")
+		c.Set(service.MediaTaskRefContextKey, "audio-storage-retry-1")
+		c.Request.Header.Set("Idempotency-Key", "audio-storage-retry-1")
+		c.Next()
+	}, VideoSubmissionGuard(), func(c *gin.Context) {
+		calls++
+		if !storageAvailable {
+			c.Set(service.VideoSubmissionReleaseClaimKey, true)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": "media_delivery_unavailable", "message": "managed media cloud storage unavailable"})
+			return
+		}
+		c.JSON(http.StatusAccepted, gin.H{"status": "queued"})
+	})
+
+	doPost := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(`{"model":"minimax-music-2.5","prompt":"piano"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Transient pre-dispatch 503 with VideoSubmissionReleaseClaimKey must release the claim row.
+	first := doPost()
+	require.Equal(t, http.StatusServiceUnavailable, first.Code)
+	require.Equal(t, 1, calls)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.VideoSubmission{}).Count(&count).Error)
+	require.Zero(t, count, "transient storage outage must release unstarted managed submission claim")
+
+	// Once storage recovers, retrying with the exact same Idempotency-Key succeeds cleanly.
+	storageAvailable = true
+	second := doPost()
+	require.Equal(t, http.StatusAccepted, second.Code)
+	require.Equal(t, 2, calls)
+}

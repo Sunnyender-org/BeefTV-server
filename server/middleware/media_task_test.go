@@ -344,4 +344,23 @@ func TestManagedMediaEnvelopeDirectVideoDeliveryContract(t *testing.T) {
 		require.Equal(t, tc.wantDelivery, seenDelivery[len(seenDelivery)-1])
 		require.False(t, gjson.Get(seenBodies[len(seenBodies)-1], "delivery").Exists(), "gateway-only delivery option must never leak to upstream payload")
 	}
+
+	// Audio tasks accept options.delivery (e.g. managed override for direct channels), normalize to header, and strip from upstream payload.
+	audioManagedPayload := `{"media_type":"audio","model":"minimax-music-2.5","operation":"generate","input":{"prompt":"lo-fi beat"},"options":{"delivery":"managed"}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(audioManagedPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "managed", seenDelivery[len(seenDelivery)-1])
+	require.False(t, gjson.Get(seenBodies[len(seenBodies)-1], "delivery").Exists())
+
+	// Conflicting audio header vs options.delivery is rejected.
+	conflictAudioReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(audioManagedPayload))
+	conflictAudioReq.Header.Set("Content-Type", "application/json")
+	conflictAudioReq.Header.Set(service.DirectVideoDeliveryHeader, "direct")
+	conflictAudioRec := httptest.NewRecorder()
+	r.ServeHTTP(conflictAudioRec, conflictAudioReq)
+	require.Equal(t, http.StatusBadRequest, conflictAudioRec.Code)
+	require.Equal(t, "invalid_video_delivery", gjson.Get(conflictAudioRec.Body.String(), "error.code").String())
 }

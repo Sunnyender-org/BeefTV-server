@@ -98,7 +98,7 @@ var videoSourceHostname = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}
 
 func allowedDeliverySource(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || u.Fragment != "" || !videoSourceHostname.MatchString(u.Hostname()) || strings.HasPrefix(u.Path, "/v1/videos/") {
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || u.Fragment != "" || !videoSourceHostname.MatchString(u.Hostname()) || strings.HasPrefix(u.Path, "/v1/videos/") || strings.HasPrefix(u.Path, "/v1/images/proxy") {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
@@ -130,12 +130,43 @@ type VideoDelivery struct {
 	COSAttempts int
 }
 
+// DirectVideoURLValidator lets package service inject its full read-time URL
+// safety validator (including owned COS buckets and ServerAddress checks) so
+// write-time channel-direct fallback and read-time projection enforce the exact
+// same URL contract without a circular import.
+var DirectVideoURLValidator func(string) bool
+
 func enqueueVideoDelivery(tx *gorm.DB, task *Task) error {
 	// Image upscales share task scheduling and funding, never MP4 delivery.
 	if task.Platform == constant.TaskPlatformFalUpscale && task.Action == "upscale_image" {
 		return nil
 	}
-	if (!common.GetEnvOrDefaultBool("SEEDANCE_MANAGED_DELIVERY", false) && task.PrivateData.MediaProtocol != constant.ManagedMediaProtocolV1) || task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || task.PrivateData.VideoDeliveryState != "" || task.ResultHidden() || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
+	if !common.GetEnvOrDefaultBool("SEEDANCE_MANAGED_DELIVERY", false) && task.PrivateData.MediaProtocol != constant.ManagedMediaProtocolV1 {
+		return nil
+	}
+	// If a channel-configured direct video finishes with an unsafe or
+	// credential-bearing URL while managed outbox delivery is enabled, fall
+	// back to managed COS transfer before terminal settlement rather than
+	// leaving a paid task undeliverable.
+	if task.Status == TaskStatusSuccess &&
+		IsVideoTaskPlatform(task.Platform) &&
+		!task.ResultHidden() &&
+		!task.PrivateData.ExternalVideoOutput &&
+		task.PrivateData.DirectVideoDelivery &&
+		task.PrivateData.DirectVideoDeliveryByChannel &&
+		task.PrivateData.VideoDeliveryState == "" &&
+		strings.TrimSpace(task.PrivateData.ResultObjectKey) == "" {
+		source := task.DirectVideoSource()
+		validDirect := allowedDeliverySource(source) && !videoSourceContainsCredential(source, task.PrivateData.Key)
+		if validDirect && DirectVideoURLValidator != nil {
+			validDirect = DirectVideoURLValidator(source)
+		}
+		if !validDirect {
+			task.PrivateData.DirectVideoDelivery = false
+			task.PrivateData.DirectVideoDeliveryByChannel = false
+		}
+	}
+	if task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || task.PrivateData.VideoDeliveryState != "" || task.ResultHidden() || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
 		return nil
 	}
 	now := time.Now().Unix()

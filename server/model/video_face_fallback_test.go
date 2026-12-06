@@ -247,4 +247,75 @@ func TestFaceFallbackDirectVideoDeliveryPreservedOnlyOnOfficialArk(t *testing.T)
 		require.NoError(t, DB.First(&saved, task.ID).Error)
 		require.False(t, saved.PrivateData.DirectVideoDelivery)
 	})
+
+	t.Run("target channel configured direct enables direct delivery unless caller forced managed", func(t *testing.T) {
+		task, plan := fundedFaceFallbackTask(t, WalletMarketDomestic)
+		task.PrivateData.DirectVideoDelivery = false
+		require.NoError(t, DB.Save(task).Error)
+		wandURL := "https://wand.example/v1"
+		settingsBytes, err := common.Marshal(dto.ChannelSettings{
+			MediaDeliveryMode: dto.MediaDeliveryModeDirect,
+			SeedanceRoutes: map[string]dto.SeedanceRouteSettings{
+				"seedance-2.5": {FacesVerified: true, PricesCNY: map[string]dto.SeedanceRoutePrice{"720p": {WithoutReferenceVideo: 88, WithReferenceVideo: 54}}},
+			},
+		})
+		require.NoError(t, err)
+		directSetting := string(settingsBytes)
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 255).Updates(map[string]any{"type": 54, "base_url": &wandURL, "setting": &directSetting}).Error)
+
+		won, err := QueueVideoFaceFallback(context.Background(), task, plan, "target-key", "InputImageSensitiveContentDetected.PrivacyInformation", 0)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.True(t, task.PrivateData.DirectVideoDelivery)
+
+		var saved Task
+		require.NoError(t, DB.First(&saved, task.ID).Error)
+		require.True(t, saved.PrivateData.DirectVideoDelivery)
+	})
+
+	t.Run("explicit caller managed override blocks target channel direct delivery", func(t *testing.T) {
+		task, plan := fundedFaceFallbackTask(t, WalletMarketDomestic)
+		task.PrivateData.DirectVideoDelivery = false
+		task.PrivateData.VideoDeliveryManaged = true
+		require.NoError(t, DB.Save(task).Error)
+		wandURL := "https://wand.example/v1"
+		settingsBytes, err := common.Marshal(dto.ChannelSettings{
+			MediaDeliveryMode: dto.MediaDeliveryModeDirect,
+			SeedanceRoutes: map[string]dto.SeedanceRouteSettings{
+				"seedance-2.5": {FacesVerified: true, PricesCNY: map[string]dto.SeedanceRoutePrice{"720p": {WithoutReferenceVideo: 88, WithReferenceVideo: 54}}},
+			},
+		})
+		require.NoError(t, err)
+		directSetting := string(settingsBytes)
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 255).Updates(map[string]any{"type": 54, "base_url": &wandURL, "setting": &directSetting}).Error)
+
+		won, err := QueueVideoFaceFallback(context.Background(), task, plan, "target-key", "InputImageSensitiveContentDetected.PrivacyInformation", 0)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.False(t, task.PrivateData.DirectVideoDelivery)
+
+		var saved Task
+		require.NoError(t, DB.First(&saved, task.ID).Error)
+		require.False(t, saved.PrivateData.DirectVideoDelivery)
+	})
+
+	t.Run("channel-imposed direct clears when falling back to cos official byteplus channel", func(t *testing.T) {
+		task, plan := fundedFaceFallbackTask(t, WalletMarketDomestic)
+		task.PrivateData.DirectVideoDelivery = true
+		task.PrivateData.DirectVideoDeliveryByChannel = true
+		require.NoError(t, DB.Save(task).Error)
+		bpURL := "https://ark.ap-southeast.bytepluses.com/api/v3"
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 255).Updates(map[string]any{"type": 54, "base_url": &bpURL}).Error)
+
+		won, err := QueueVideoFaceFallback(context.Background(), task, plan, "target-key", "InputImageSensitiveContentDetected.PrivacyInformation", 0)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.False(t, task.PrivateData.DirectVideoDelivery)
+		require.False(t, task.PrivateData.DirectVideoDeliveryByChannel)
+
+		var saved Task
+		require.NoError(t, DB.First(&saved, task.ID).Error)
+		require.False(t, saved.PrivateData.DirectVideoDelivery)
+		require.False(t, saved.PrivateData.DirectVideoDeliveryByChannel)
+	})
 }

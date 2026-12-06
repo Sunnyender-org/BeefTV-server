@@ -144,6 +144,28 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 								applyMediaResponseMetadata(&out, saved.Response)
 								return out, nil
 							}
+						} else if saved.Direct && task.PrivateData.DirectImageDelivery && len(saved.Objects) == 0 && len(saved.Images) == 0 && len(data) > 0 {
+							for _, item := range data {
+								rawURL := strings.TrimSpace(item.Get("url").String())
+								if !IsDirectUpstreamImageURL(rawURL) {
+									out.Outputs = []dto.MediaTaskOutput{}
+									break
+								}
+								out.Outputs = append(out.Outputs, dto.MediaTaskOutput{Kind: "image", URL: rawURL, Metadata: mediaOutputMetadata([]byte(item.Raw))})
+							}
+							if len(out.Outputs) == len(data) {
+								out.Status = "completed"
+								out.Error = nil
+								applyMediaResponseMetadata(&out, saved.Response)
+								if out.Metadata == nil {
+									out.Metadata = map[string]json.RawMessage{}
+								}
+								out.Metadata["delivery"] = json.RawMessage(`"direct"`)
+								return out, nil
+							}
+							out.Status = "failed"
+							out.Error = mediaTaskError("media_delivery_failed", "delivery", "The direct media result URL is invalid and cannot be delivered.")
+							return out, nil
 						}
 					}
 				}

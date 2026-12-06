@@ -19,6 +19,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
@@ -668,4 +669,83 @@ func TestDirectImageResponseSkipsAllLegacyMediaAndRejectsSupplierBase64(t *testi
 		}
 	}
 	require.Zero(t, downloads)
+}
+
+func TestOpenaiHandlerChannelDirectDeliverySkipsCOSStabilization(t *testing.T) {
+	setStableServerAddress(t)
+	imageBytes := validPNGBytes(t)
+	keyring, err := service.NewDeliveryKeyringForTest(bytes.Repeat([]byte{0x44}, 32), nil)
+	require.NoError(t, err)
+	const upstreamURL = "https://dashscope-a717.oss-accelerate.aliyuncs.com/direct-image.png"
+	payload := `{"created":1784300000,"data":[{"url":"` + upstreamURL + `"}],"usage":{"total_tokens":1}}`
+
+	t.Run("channel direct skips stabilization and echoes direct", func(t *testing.T) {
+		store := service.NewInMemoryObjectStore()
+		delivery := service.NewImageDeliveryForTest(service.ImageDeliveryTestConfig{
+			Mode:    service.ImageDeliveryModeR2Redirect,
+			Store:   store,
+			Keyring: keyring,
+			DownloadURL: func(context.Context, string, int64) ([]byte, string, error) {
+				t.Fatal("channel direct delivery must not download or stabilize upstream image")
+				return nil, "", nil
+			},
+		})
+		t.Cleanup(service.SetImageDeliveryForTest(delivery))
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		info := &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeImagesGenerations,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:    constant.ChannelTypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+			},
+		}
+		usage, apiErr := OpenaiHandlerWithUsage(ctx, info, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(payload)),
+			Header:     make(http.Header),
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.True(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceDirect, recorder.Header().Get(service.DirectImageDeliveryHeader))
+		require.JSONEq(t, payload, recorder.Body.String())
+		require.Zero(t, store.PutCalls)
+	})
+
+	t.Run("explicit managed header overrides channel direct back to proxy URL", func(t *testing.T) {
+		store := service.NewInMemoryObjectStore()
+		delivery := service.NewImageDeliveryForTest(service.ImageDeliveryTestConfig{
+			Mode:    service.ImageDeliveryModeR2Redirect,
+			Store:   store,
+			Keyring: keyring,
+			DownloadURL: func(context.Context, string, int64) ([]byte, string, error) {
+				return imageBytes, "image/png", nil
+			},
+		})
+		t.Cleanup(service.SetImageDeliveryForTest(delivery))
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		ctx.Request.Header.Set(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		info := &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeImagesGenerations,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:    constant.ChannelTypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+			},
+		}
+		usage, apiErr := OpenaiHandlerWithUsage(ctx, info, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(payload)),
+			Header:     make(http.Header),
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.False(t, info.DirectImageDelivery)
+		require.Equal(t, service.ImageDeliveryPreferenceManaged, recorder.Header().Get(service.DirectImageDeliveryHeader))
+		require.Contains(t, recorder.Body.String(), "https://beefapi.example.invalid/v1/images/proxy?t=")
+		require.Equal(t, 1, store.PutCalls)
+	})
 }

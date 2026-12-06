@@ -203,11 +203,11 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 			}
 			break
 		}
-		if resolvedKind == "video" {
+		if resolvedKind == "video" || resolvedKind == "audio" {
 			if directURL, directState := ResolveDirectVideoDelivery(&task); directState != DirectVideoStateNone {
 				if directState == DirectVideoStateReady {
 					out.Status, out.Error = "completed", nil
-					out.Outputs = []dto.MediaTaskOutput{{Kind: "video", URL: directURL}}
+					out.Outputs = []dto.MediaTaskOutput{{Kind: resolvedKind, URL: directURL}}
 					if out.Metadata == nil {
 						out.Metadata = map[string]json.RawMessage{}
 					}

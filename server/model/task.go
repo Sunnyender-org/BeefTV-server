@@ -106,39 +106,41 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	MediaProtocol                 string              `json:"media_protocol,omitempty"`
-	MediaDispatchStarted          bool                `json:"media_dispatch_started,omitempty"`
-	MediaDispatchStartedAt        int64               `json:"media_dispatch_started_at,omitempty"`
-	DirectImageDelivery           bool                `json:"direct_image_delivery,omitempty"`
-	DirectVideoDelivery           bool                `json:"direct_video_delivery,omitempty"`
-	ImageRecovery                 *ImageRecovery      `json:"image_recovery,omitempty"`
-	VideoFallbackHistory          []VideoFaceFallback `json:"video_fallback_history,omitempty"`
-	VideoSubmitAttempt            int                 `json:"video_submit_attempt,omitempty"`
-	VideoRoutePinned              bool                `json:"video_route_pinned,omitempty"`
-	VideoFaceFallback             *VideoFaceFallback  `json:"video_face_fallback,omitempty"`
-	VideoFaceRejection            string              `json:"video_face_rejection,omitempty"`
-	VideoProviderBaseURL          string              `json:"video_provider_base_url,omitempty"`
-	VideoSubmissionDiagnostic     string              `json:"video_submission_diagnostic,omitempty"`
-	VideoSubmissionHTTPStatus     int                 `json:"video_submission_http_status,omitempty"`
-	VideoAcceptanceQuota          *int                `json:"video_acceptance_quota,omitempty"`
-	VideoAcceptanceBillingContext *TaskBillingContext `json:"video_acceptance_billing_context,omitempty"`
-	VideoSubmissionID             string              `json:"video_submission_id,omitempty"`
-	VideoDispatchStarted          bool                `json:"video_dispatch_started,omitempty"`
-	VideoDispatchStartedAt        int64               `json:"video_dispatch_started_at,omitempty"`
-	Key                           string              `json:"key,omitempty"`
-	CredentialFingerprint         string              `json:"credential_fingerprint,omitempty"`
-	UpstreamTaskID                string              `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	UpstreamRequestID             string              `json:"upstream_request_id,omitempty"`
+	MediaProtocol                 string                `json:"media_protocol,omitempty"`
+	MediaDispatchStarted          bool                  `json:"media_dispatch_started,omitempty"`
+	MediaDispatchStartedAt        int64                 `json:"media_dispatch_started_at,omitempty"`
+	DirectImageDelivery           bool                  `json:"direct_image_delivery,omitempty"`
+	DirectVideoDelivery           bool                  `json:"direct_video_delivery,omitempty"`
+	DirectVideoDeliveryByChannel  bool                  `json:"direct_video_delivery_by_channel,omitempty"`
+	VideoDeliveryManaged          bool                  `json:"video_delivery_managed,omitempty"`
+	ImageRecovery                 *ImageRecovery        `json:"image_recovery,omitempty"`
+	VideoFallbackHistory          []VideoFaceFallback   `json:"video_fallback_history,omitempty"`
+	VideoSubmitAttempt            int                   `json:"video_submit_attempt,omitempty"`
+	VideoRoutePinned              bool                  `json:"video_route_pinned,omitempty"`
+	VideoFaceFallback             *VideoFaceFallback    `json:"video_face_fallback,omitempty"`
+	VideoFaceRejection            string                `json:"video_face_rejection,omitempty"`
+	VideoProviderBaseURL          string                `json:"video_provider_base_url,omitempty"`
+	VideoSubmissionDiagnostic     string                `json:"video_submission_diagnostic,omitempty"`
+	VideoSubmissionHTTPStatus     int                   `json:"video_submission_http_status,omitempty"`
+	VideoAcceptanceQuota          *int                  `json:"video_acceptance_quota,omitempty"`
+	VideoAcceptanceBillingContext *TaskBillingContext   `json:"video_acceptance_billing_context,omitempty"`
+	VideoSubmissionID             string                `json:"video_submission_id,omitempty"`
+	VideoDispatchStarted          bool                  `json:"video_dispatch_started,omitempty"`
+	VideoDispatchStartedAt        int64                 `json:"video_dispatch_started_at,omitempty"`
+	Key                           string                `json:"key,omitempty"`
+	CredentialFingerprint         string                `json:"credential_fingerprint,omitempty"`
+	UpstreamTaskID                string                `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	UpstreamRequestID             string                `json:"upstream_request_id,omitempty"`
 	ResultURL                     string                `json:"result_url,omitempty"`           // 任务成功后的结果 URL（视频地址等）
 	ResultObjectKey               string                `json:"result_object_key,omitempty"`    // 受管对象存储 key；禁止返回给用户
 	ResultArtifacts               []ManagedTaskArtifact `json:"result_artifacts,omitempty"`     // 多产物（如分轨多音频、翻译配音视频+音频）的受管对象存储清单
 	Subtitles                     *ManagedTaskSubtitles `json:"subtitles,omitempty"`            // 受管任务的源/目标字幕正文
 	VideoDeliveryState            string                `json:"video_delivery_state,omitempty"` // public delivery projection, updated with its outbox
-	VideoDeliveryErrorCode        string              `json:"video_delivery_error_code,omitempty"`
-	FailureErrorCode              string              `json:"failure_error_code,omitempty"`
-	ExternalVideoOutput           bool                `json:"external_video_output,omitempty"` // 调用方自管存储；不得持久化其预签名 URL
-	ReferenceVideoObjectKeys      []string            `json:"reference_video_object_keys,omitempty"`
-	ReferenceMediaKinds           []string            `json:"reference_media_kinds,omitempty"`
+	VideoDeliveryErrorCode        string                `json:"video_delivery_error_code,omitempty"`
+	FailureErrorCode              string                `json:"failure_error_code,omitempty"`
+	ExternalVideoOutput           bool                  `json:"external_video_output,omitempty"` // 调用方自管存储；不得持久化其预签名 URL
+	ReferenceVideoObjectKeys      []string              `json:"reference_video_object_keys,omitempty"`
+	ReferenceMediaKinds           []string              `json:"reference_media_kinds,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	BillingSource           string `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
 	SubscriptionId          int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
@@ -159,9 +161,9 @@ type TaskPrivateData struct {
 }
 
 type ManagedTaskArtifact struct {
-	Kind        string         `json:"kind"`                   // "audio" or "video"
-	ObjectKey   string         `json:"object_key,omitempty"`   // owned COS object key once transferred
-	SourceURL   string         `json:"source_url,omitempty"`   // internal upstream URL; never returned publicly
+	Kind        string         `json:"kind"`                 // "audio" or "video"
+	ObjectKey   string         `json:"object_key,omitempty"` // owned COS object key once transferred
+	SourceURL   string         `json:"source_url,omitempty"` // internal upstream URL; never returned publicly
 	Bytes       int64          `json:"bytes,omitempty"`
 	ContentType string         `json:"content_type,omitempty"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
@@ -186,19 +188,19 @@ type VideoFaceFallback struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
-	WandVideoBilling   *commonRelay.WandVideoBilling `json:"wand_video_billing,omitempty"`
-	VideoSecondBilling map[string]any                `json:"video_second_billing,omitempty"`
-	PricebookID        string                        `json:"pricebook_id,omitempty"`
-	PricingVersion     string                        `json:"pricing_version,omitempty"`
-	BillingCurrency    string                        `json:"billing_currency,omitempty"`
-	ModelPrice          float64            `json:"model_price,omitempty"`           // 模型单价
-	DowngradeModelPrice float64            `json:"downgrade_model_price,omitempty"` // 降级结算模型单价（如 wan3.0-video-prime 降级为 wan3.0-video）
-	GroupRatio          float64            `json:"group_ratio,omitempty"`           // 分组倍率
-	ModelRatio         float64                       `json:"model_ratio,omitempty"`       // 模型倍率
-	OtherRatios        map[string]float64            `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
-	OriginModelName    string                        `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
-	PerCallBilling     bool                          `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
-	PreConsumed        bool                          `json:"pre_consumed,omitempty"`      // 任务创建时已完成预扣
+	WandVideoBilling    *commonRelay.WandVideoBilling `json:"wand_video_billing,omitempty"`
+	VideoSecondBilling  map[string]any                `json:"video_second_billing,omitempty"`
+	PricebookID         string                        `json:"pricebook_id,omitempty"`
+	PricingVersion      string                        `json:"pricing_version,omitempty"`
+	BillingCurrency     string                        `json:"billing_currency,omitempty"`
+	ModelPrice          float64                       `json:"model_price,omitempty"`           // 模型单价
+	DowngradeModelPrice float64                       `json:"downgrade_model_price,omitempty"` // 降级结算模型单价（如 wan3.0-video-prime 降级为 wan3.0-video）
+	GroupRatio          float64                       `json:"group_ratio,omitempty"`           // 分组倍率
+	ModelRatio          float64                       `json:"model_ratio,omitempty"`           // 模型倍率
+	OtherRatios         map[string]float64            `json:"other_ratios,omitempty"`          // 附加倍率（时长、分辨率等）
+	OriginModelName     string                        `json:"origin_model_name,omitempty"`     // 模型名称，必须为OriginModelName
+	PerCallBilling      bool                          `json:"per_call_billing,omitempty"`      // 按次计费：跳过轮询阶段的差额结算
+	PreConsumed         bool                          `json:"pre_consumed,omitempty"`          // 任务创建时已完成预扣
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）

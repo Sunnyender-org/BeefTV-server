@@ -31,13 +31,15 @@ import (
 )
 
 type TaskSubmitResult struct {
-	UpstreamTaskID      string
-	TaskData            []byte
-	Platform            constant.TaskPlatform
-	Quota               int
-	ResultObjectKey     string
-	ExternalVideoOutput bool
-	DirectVideoDelivery bool
+	UpstreamTaskID               string
+	TaskData                     []byte
+	Platform                     constant.TaskPlatform
+	Quota                        int
+	ResultObjectKey              string
+	ExternalVideoOutput          bool
+	DirectVideoDelivery          bool
+	DirectVideoDeliveryByChannel bool
+	VideoDeliveryManaged         bool
 	// A batch accepts every item before any provider call, so the submit result
 	// carries the batch identity instead of one upstream task.
 	Batch      *model.VideoBatch
@@ -278,13 +280,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, taskErr
 	}
 
-	info.DirectVideoDelivery = service.DirectVideoDeliveryRequested(c) && service.IsDirectVideoDeliveryRoute(info)
+	info.DirectVideoDelivery = service.ShouldUseDirectVideoDelivery(c, info, platform)
 	// Managed video and audio both require owned COS delivery before a
 	// reservation can be deducted; the guard is shared because both write
-	// through the same keyring, store and delivery URL. Opt-in direct official
-	// URL delivery skips COS output storage.
+	// through the same keyring, store and delivery URL. Opt-in or channel-configured
+	// direct upstream URL delivery skips COS output storage.
 	if mediaType := c.GetString(service.MediaTaskTypeContextKey); mediaType == "video" || mediaType == "audio" {
-		if !(mediaType == "video" && info.DirectVideoDelivery) && !service.ManagedMediaStorageReady() {
+		if !info.DirectVideoDelivery && !service.ManagedMediaStorageReady() {
+			c.Set(service.VideoSubmissionReleaseClaimKey, true)
 			return nil, service.TaskErrorWrapperLocal(errors.New("managed media cloud storage unavailable"), "media_delivery_unavailable", 503)
 		}
 		if mediaType == "video" {
@@ -662,14 +665,20 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 		}
 	}
 
+	deliveryPref, deliveryPrefErr := service.VideoDeliveryPreference(c)
+	videoDeliveryManaged := deliveryPrefErr == nil && deliveryPref == service.VideoDeliveryPreferenceManaged
+	directByChannel := info.DirectVideoDelivery &&
+		!(deliveryPrefErr == nil && deliveryPref == service.VideoDeliveryPreferenceDirect && service.IsDirectVideoDeliveryRoute(info))
 	return &TaskSubmitResult{
-		UpstreamTaskID:      upstreamTaskID,
-		TaskData:            taskData,
-		Platform:            platform,
-		Quota:               finalQuota,
-		ResultObjectKey:     info.ManagedVideoObjectKey,
-		ExternalVideoOutput: info.ExternalVideoOutput,
-		DirectVideoDelivery: info.DirectVideoDelivery,
+		UpstreamTaskID:               upstreamTaskID,
+		TaskData:                     taskData,
+		Platform:                     platform,
+		Quota:                        finalQuota,
+		ResultObjectKey:              info.ManagedVideoObjectKey,
+		ExternalVideoOutput:          info.ExternalVideoOutput,
+		DirectVideoDelivery:          info.DirectVideoDelivery,
+		DirectVideoDeliveryByChannel: directByChannel,
+		VideoDeliveryManaged:         videoDeliveryManaged,
 	}, nil
 }
 

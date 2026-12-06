@@ -278,16 +278,32 @@ func handleTokenHubImageV3Response(c *gin.Context, resp *http.Response, info *re
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if service.DirectImageMedia(c) {
-		encoded, err = service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, encoded)
-		if err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	directDelivery := service.ShouldUseDirectImageDelivery(c, info) && service.IsDirectImageDeliveryBody(encoded)
+	if directDelivery {
+		if service.DirectImageMedia(c) {
+			if err = service.ValidateDirectImageResponse(encoded); err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
 		}
-	} else if service.COSImageTransferEnabled() {
-		// Hy previously bypassed public image stabilization. Its envelope and usage
-		// accounting stay unchanged; only URL delivery joins the shared COS path.
-		if normalized, normalizeErr := service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, encoded); normalizeErr == nil {
-			encoded = normalized
+		info.DirectImageDelivery = true
+		if !service.DirectImageMedia(c) {
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+		}
+	} else {
+		if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" && !service.DirectImageMedia(c) {
+			c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+		}
+		if service.DirectImageMedia(c) {
+			encoded, err = service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, encoded)
+			if err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+		} else if service.COSImageTransferEnabled() {
+			// Hy previously bypassed public image stabilization. Its envelope and usage
+			// accounting stay unchanged; only URL delivery joins the shared COS path.
+			if normalized, normalizeErr := service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, encoded); normalizeErr == nil {
+				encoded = normalized
+			}
 		}
 	}
 	service.CaptureDirectImageAudit(c, encoded)

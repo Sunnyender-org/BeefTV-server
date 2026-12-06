@@ -725,11 +725,18 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// OpenAI-compatible channels.
 	usageResponseBody := responseBody
 	if service.DirectImageMedia(c) && (info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits) {
-		normalized, normalizeErr := service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, responseBody)
-		if normalizeErr != nil {
-			return nil, types.NewOpenAIError(normalizeErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		if service.ShouldUseDirectImageDelivery(c, info) && service.IsDirectImageDeliveryBody(responseBody) {
+			if validateErr := service.ValidateDirectImageResponse(responseBody); validateErr != nil {
+				return nil, types.NewOpenAIError(validateErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+			info.DirectImageDelivery = true
+		} else {
+			normalized, normalizeErr := service.NormalizeDirectImageResponse(c.Request.Context(), info.RequestId, responseBody)
+			if normalizeErr != nil {
+				return nil, types.NewOpenAIError(normalizeErr, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+			responseBody = normalized
 		}
-		responseBody = normalized
 		service.CaptureDirectImageAudit(c, responseBody)
 	}
 	stableRequired := false
@@ -772,6 +779,13 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 					http.StatusBadGateway,
 				)
 			}
+			directDelivery := !stableRequired && service.ShouldUseDirectImageDelivery(c, info) && service.IsDirectImageDeliveryBody(responseBody)
+			if directDelivery {
+				info.DirectImageDelivery = true
+				c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceDirect)
+			} else if pref, prefErr := service.ImageDeliveryPreference(c); prefErr == nil && pref != "" {
+				c.Header(service.DirectImageDeliveryHeader, service.ImageDeliveryPreferenceManaged)
+			}
 			stabilizeCtx, cancelStabilize := service.StableOpenAIImageContext(service.WithImageTransferRequest(c.Request.Context(), info.RequestId))
 			defer cancelStabilize()
 			var (
@@ -780,7 +794,7 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 				redirectPublicBaseOK bool
 				stabilizedBatch      []service.StabilizedImageURLResult
 			)
-			if !stableRequired {
+			if !stableRequired && !directDelivery {
 				isRedirect = service.IsImageRedirectMode(service.ImageDeliveryMode())
 				if isRedirect {
 					redirectPublicBase, redirectPublicBaseOK = stableImagePublicBase(system_setting.ServerAddress)
@@ -793,85 +807,87 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 					}
 				}
 			}
-			for index, data := range imageResp.Data {
-				imageURL := strings.TrimSpace(data.Url)
-				encoded := strings.TrimSpace(data.B64Json)
-				if stableRequired && imageURL == "" && encoded == "" {
-					return nil, stableImageDeliveryError("stable image response item contains no image bytes")
-				}
-				if stableRequired && encoded != "" {
-					if validateErr := validateStableImageBase64(encoded); validateErr != nil {
-						return nil, stableImageDeliveryError("stable inline image response is invalid")
+			if !directDelivery {
+				for index, data := range imageResp.Data {
+					imageURL := strings.TrimSpace(data.Url)
+					encoded := strings.TrimSpace(data.B64Json)
+					if stableRequired && imageURL == "" && encoded == "" {
+						return nil, stableImageDeliveryError("stable image response item contains no image bytes")
 					}
-					if rewritten, rewriteErr := sjson.DeleteBytes(responseBody, fmt.Sprintf("data.%d.url", index)); rewriteErr == nil {
+					if stableRequired && encoded != "" {
+						if validateErr := validateStableImageBase64(encoded); validateErr != nil {
+							return nil, stableImageDeliveryError("stable inline image response is invalid")
+						}
+						if rewritten, rewriteErr := sjson.DeleteBytes(responseBody, fmt.Sprintf("data.%d.url", index)); rewriteErr == nil {
+							responseBody = rewritten
+							continue
+						}
+						return nil, stableImageDeliveryError("stable inline image response could not be normalized")
+					}
+					if stableRequired && strings.HasPrefix(strings.ToLower(imageURL), "data:image/") {
+						comma := strings.IndexByte(imageURL, ',')
+						if comma < 0 || len(strings.TrimSpace(imageURL[comma+1:])) > base64.StdEncoding.EncodedLen(int(service.MaxStableOpenAIImageBytes)) {
+							return nil, stableImageDeliveryError("stable inline image response is invalid")
+						}
+						inline, _, inlineErr := parseLegacyResponsesImageDataURL(imageURL)
+						if inlineErr != nil || validateStableImageBase64(inline) != nil {
+							return nil, stableImageDeliveryError("stable inline image response is invalid")
+						}
+						rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.b64_json", index), inline)
+						if rewriteErr == nil {
+							rewritten, rewriteErr = sjson.DeleteBytes(rewritten, fmt.Sprintf("data.%d.url", index))
+						}
+						if rewriteErr != nil {
+							return nil, stableImageDeliveryError("stable inline image response could not be normalized")
+						}
 						responseBody = rewritten
 						continue
 					}
-					return nil, stableImageDeliveryError("stable inline image response could not be normalized")
-				}
-				if stableRequired && strings.HasPrefix(strings.ToLower(imageURL), "data:image/") {
-					comma := strings.IndexByte(imageURL, ',')
-					if comma < 0 || len(strings.TrimSpace(imageURL[comma+1:])) > base64.StdEncoding.EncodedLen(int(service.MaxStableOpenAIImageBytes)) {
-						return nil, stableImageDeliveryError("stable inline image response is invalid")
-					}
-					inline, _, inlineErr := parseLegacyResponsesImageDataURL(imageURL)
-					if inlineErr != nil || validateStableImageBase64(inline) != nil {
-						return nil, stableImageDeliveryError("stable inline image response is invalid")
-					}
-					rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.b64_json", index), inline)
-					if rewriteErr == nil {
-						rewritten, rewriteErr = sjson.DeleteBytes(rewritten, fmt.Sprintf("data.%d.url", index))
-					}
-					if rewriteErr != nil {
-						return nil, stableImageDeliveryError("stable inline image response could not be normalized")
-					}
-					responseBody = rewritten
-					continue
-				}
-				if strings.HasPrefix(strings.ToLower(imageURL), "https://") {
-					if stableRequired {
-						body, _, handled, fetchErr := service.FetchStableOpenAIImageURL(stabilizeCtx, imageURL)
-						if handled && fetchErr == nil && len(body) > 0 {
-							rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.b64_json", index), base64.StdEncoding.EncodeToString(body))
-							if rewriteErr == nil {
-								rewritten, rewriteErr = sjson.DeleteBytes(rewritten, fmt.Sprintf("data.%d.url", index))
-							}
-							if rewriteErr == nil {
-								responseBody = rewritten
-								continue
-							}
-						}
-						return nil, stableImageDeliveryError("stable image delivery is temporarily unavailable")
-					}
-					// In redirect mode, own and verify the bytes before returning a
-					// stable BeefAPI capability URL. Ordinary clients preserve their
-					// provider URL on failure.
-					if isRedirect {
-						if !redirectPublicBaseOK {
-							continue
-						}
-						res := stabilizedBatch[index]
-						if res.Handled && res.Err == nil && res.Token != "" {
-							stableURL := redirectPublicBase + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
-							if rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.url", index), stableURL); rewriteErr == nil {
-								responseBody = rewritten
-								if c.GetString(service.SyncImageAuditResultContextKey) == "" {
-									c.Set(service.SyncImageAuditResultContextKey, res.Token)
+					if strings.HasPrefix(strings.ToLower(imageURL), "https://") {
+						if stableRequired {
+							body, _, handled, fetchErr := service.FetchStableOpenAIImageURL(stabilizeCtx, imageURL)
+							if handled && fetchErr == nil && len(body) > 0 {
+								rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.b64_json", index), base64.StdEncoding.EncodeToString(body))
+								if rewriteErr == nil {
+									rewritten, rewriteErr = sjson.DeleteBytes(rewritten, fmt.Sprintf("data.%d.url", index))
+								}
+								if rewriteErr == nil {
+									responseBody = rewritten
+									continue
 								}
 							}
+							return nil, stableImageDeliveryError("stable image delivery is temporarily unavailable")
 						}
+						// In redirect mode, own and verify the bytes before returning a
+						// stable BeefAPI capability URL. Ordinary clients preserve their
+						// provider URL on failure.
+						if isRedirect {
+							if !redirectPublicBaseOK {
+								continue
+							}
+							res := stabilizedBatch[index]
+							if res.Handled && res.Err == nil && res.Token != "" {
+								stableURL := redirectPublicBase + "/v1/images/proxy?t=" + url.QueryEscape(res.Token)
+								if rewritten, rewriteErr := sjson.SetBytes(responseBody, fmt.Sprintf("data.%d.url", index), stableURL); rewriteErr == nil {
+									responseBody = rewritten
+									if c.GetString(service.SyncImageAuditResultContextKey) == "" {
+										c.Set(service.SyncImageAuditResultContextKey, res.Token)
+									}
+								}
+							}
+							continue
+						}
+						// Shadow mode must never rewrite or delay the user response.
+						_, _ = service.ShadowOpenAIImageURL(imageURL)
 						continue
 					}
-					// Shadow mode must never rewrite or delay the user response.
-					_, _ = service.ShadowOpenAIImageURL(imageURL)
-					continue
-				}
-				if imageURL != "" && stableRequired {
-					return nil, stableImageDeliveryError("stable image delivery requires HTTPS or inline image bytes")
-				}
-				if encoded != "" {
-					// Some compatible providers return inline bytes even when URL was requested.
-					_, _ = service.ShadowOpenAIImageBase64(encoded)
+					if imageURL != "" && stableRequired {
+						return nil, stableImageDeliveryError("stable image delivery requires HTTPS or inline image bytes")
+					}
+					if encoded != "" {
+						// Some compatible providers return inline bytes even when URL was requested.
+						_, _ = service.ShadowOpenAIImageBase64(encoded)
+					}
 				}
 			}
 		} else if stableRequired {

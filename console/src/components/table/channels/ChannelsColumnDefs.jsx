@@ -296,6 +296,30 @@ const isRequestPassThroughEnabled = (record) => {
   }
 };
 
+const isDirectMediaDeliveryEnabled = (record) => {
+  if (!record || record.children !== undefined) {
+    return false;
+  }
+  const settingValue = record.setting;
+  if (!settingValue) {
+    return false;
+  }
+  const mode =
+    typeof settingValue === 'object'
+      ? settingValue.media_delivery_mode
+      : (() => {
+          if (typeof settingValue !== 'string') {
+            return '';
+          }
+          try {
+            return JSON.parse(settingValue)?.media_delivery_mode || '';
+          } catch (error) {
+            return '';
+          }
+        })();
+  return typeof mode === 'string' && mode.trim().toLowerCase() === 'direct';
+};
+
 const getUpstreamUpdateMeta = (record) => {
   const supported =
     !!record &&
@@ -361,6 +385,7 @@ export const getChannelsColumns = ({
       dataIndex: 'name',
       render: (text, record, index) => {
         const passThroughEnabled = isRequestPassThroughEnabled(record);
+        const directMediaEnabled = isDirectMediaDeliveryEnabled(record);
         const upstreamUpdateMeta = getUpstreamUpdateMeta(record);
         const pendingAddCount = upstreamUpdateMeta.pendingAddModels.length;
         const pendingRemoveCount =
@@ -404,13 +429,24 @@ export const getChannelsColumns = ({
             <span>{text}</span>
           );
 
-        if (!passThroughEnabled && !showUpstreamUpdateTag) {
+        if (!passThroughEnabled && !directMediaEnabled && !showUpstreamUpdateTag) {
           return nameNode;
         }
 
         return (
           <Space spacing={6} align='center'>
             {nameNode}
+            {directMediaEnabled && (
+              <Tooltip
+                content={t('媒体交付：直连上游原链（跳过 COS 转存）')}
+                trigger='hover'
+                position='topLeft'
+              >
+                <Tag color='cyan' type='light' size='small' shape='circle'>
+                  {t('直连')}
+                </Tag>
+              </Tooltip>
+            )}
             {passThroughEnabled && (
               <Tooltip
                 content={t(

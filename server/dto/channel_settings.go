@@ -98,6 +98,12 @@ type ChannelSettings struct {
 	// 默认值 false 表示参与自动测试；置为 true 后仅排除自动测试，
 	// 不影响手动单测和手动批量测试。
 	AutoTestDisabled bool `json:"auto_test_disabled,omitempty"`
+	// MediaDeliveryMode controls how this channel delivers generated media outputs
+	// (video, audio, and images):
+	//   - "" or "cos": managed COS transfer/proxy delivery (default, recommended for overseas/self-hosted/MPS upstreams).
+	//   - "direct": return validated public external HTTPS upstream URLs directly without copying output bytes to COS
+	//     (recommended only for fast domestic direct upstreams). Explicit caller managed/b64_json overrides still win.
+	MediaDeliveryMode string `json:"media_delivery_mode,omitempty"`
 	// BeefTVCatalogEnabled explicitly opts an operator-verified OpenAI-compatible
 	// first-party/self-hosted channel into the BeefTV catalog without opening
 	// third-party OpenAI relays by default.
@@ -205,7 +211,29 @@ const (
 	CursorNativeRuntimeProfileSand        = "sand"
 	SeedanceArkAssetModeAlways            = "always"
 	SeedanceArkAssetModePrivacyFallback   = "privacy_fallback"
+	MediaDeliveryModeCOS                  = "cos"
+	MediaDeliveryModeDirect               = "direct"
 )
+
+func IsValidMediaDeliveryMode(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", MediaDeliveryModeCOS, MediaDeliveryModeDirect:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s ChannelSettings) ResolveMediaDeliveryMode() string {
+	if strings.EqualFold(strings.TrimSpace(s.MediaDeliveryMode), MediaDeliveryModeDirect) {
+		return MediaDeliveryModeDirect
+	}
+	return MediaDeliveryModeCOS
+}
+
+func (s ChannelSettings) UsesDirectMediaDelivery() bool {
+	return s.ResolveMediaDeliveryMode() == MediaDeliveryModeDirect
+}
 
 func (s ChannelSettings) ResolveSeedanceArkAssetMode() string {
 	if strings.EqualFold(strings.TrimSpace(s.SeedanceArkAssetMode), SeedanceArkAssetModePrivacyFallback) {
