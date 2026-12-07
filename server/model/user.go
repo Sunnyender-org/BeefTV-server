@@ -1394,6 +1394,82 @@ func (user *User) HardDelete() error {
 	})
 }
 
+// NormalizeEmail canonicalizes an email address using the shared identity rule
+// (trimmed and lowercased) so registration, login, and password reset agree.
+func NormalizeEmail(email string) string {
+	return NormalizeIdentityValue(IdentityKindEmail, email)
+}
+
+// GetUniqueUserByEmail returns the single live (non-deleted) account holding
+// the given email address (case-insensitive and whitespace-trimmed).
+//
+// Fast path uses the unique claim_key index on user_identity_claims (O(1)) so
+// normal email login and password reset avoid scanning users. Unbackfilled or
+// test databases without a claim row fall back to a bounded (Limit 2) narrow
+// projection on users, re-checked in Go so accent-insensitive collations
+// cannot match look-alike addresses.
+func GetUniqueUserByEmail(email string) (*User, error) {
+	normalized := NormalizeEmail(email)
+	if normalized == "" {
+		return nil, ErrEmailIdentityNotFound
+	}
+	var claim UserIdentityClaim
+	claimErr := DB.Where("claim_key = ?", ClaimKeyFor(IdentityKindEmail, normalized)).First(&claim).Error
+	if claimErr == nil {
+		if claim.Status == identityClaimStatusConflicted {
+			return nil, ErrEmailIdentityAmbiguous
+		}
+		if claim.Status == identityClaimStatusClaimed && claim.UserId > 0 && identityBackfillCompleted(DB) {
+			var matched User
+			if err := DB.Where("id = ?", claim.UserId).First(&matched).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, ErrEmailIdentityNotFound
+				}
+				return nil, err
+			}
+			if NormalizeEmail(matched.Email) == normalized {
+				return &matched, nil
+			}
+		}
+	} else if !errors.Is(claimErr, gorm.ErrRecordNotFound) && !isMissingTableError(claimErr) {
+		return nil, claimErr
+	}
+
+	var candidates []User
+	if err := DB.Model(&User{}).Select("id", "email").Where("LOWER(TRIM(email)) = ?", normalized).Limit(2).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	var matchedID int
+	for i := range candidates {
+		if NormalizeEmail(candidates[i].Email) != normalized {
+			continue
+		}
+		if matchedID != 0 {
+			return nil, ErrEmailIdentityAmbiguous
+		}
+		matchedID = candidates[i].Id
+	}
+	if matchedID == 0 {
+		return nil, ErrEmailIdentityNotFound
+	}
+	var matched User
+	if err := DB.First(&matched, matchedID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrEmailIdentityNotFound
+		}
+		return nil, err
+	}
+	return &matched, nil
+}
+
+func isMissingTableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") || strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "does not exist")
+}
+
 // ValidateAndFill check password & user status
 func (user *User) ValidateAndFill() (err error) {
 	// When querying with struct, GORM will only query with non-zero fields,
@@ -1404,13 +1480,24 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// find by username or email
-	err = DB.Where("username = ? OR email = ?", username, username).First(user).Error
+	// First check exact username; if not found and the input looks like an email,
+	// resolve uniquely by normalized email (matching upstream new-api).
+	err = DB.Where("username = ?", username).First(user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+		var matched *User
+		matched, err = GetUniqueUserByEmail(username)
+		if err == nil {
+			*user = *matched
+		}
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailIdentityNotFound) || errors.Is(err, ErrEmailIdentityAmbiguous) {
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
+	}
+	if user.Password == "" {
+		return ErrInvalidCredentials
 	}
 	okay := common.ValidatePasswordAndHash(password, user.Password)
 	if !okay {
@@ -1431,10 +1518,14 @@ func (user *User) FillUserById() error {
 }
 
 func (user *User) FillUserByEmail() error {
-	if user.Email == "" {
+	if strings.TrimSpace(user.Email) == "" {
 		return errors.New("email 为空！")
 	}
-	DB.Where(User{Email: user.Email}).First(user)
+	matched, err := GetUniqueUserByEmail(user.Email)
+	if err != nil {
+		return err
+	}
+	*user = *matched
 	return nil
 }
 
@@ -1589,29 +1680,18 @@ var ErrEmailIdentityNotFound = errors.New("该邮箱未注册")
 // confirmed account id. The previous implementation ran a blanket
 // `Update("password", ...)` over every matching row.
 func ResetUserPasswordByEmail(email string, password string) error {
-	if email == "" || password == "" {
+	if strings.TrimSpace(email) == "" || password == "" {
 		return errors.New("邮箱地址或密码为空！")
+	}
+	user, err := GetUniqueUserByEmail(email)
+	if err != nil {
+		return err
 	}
 	hashedPassword, err := common.Password2Hash(password)
 	if err != nil {
 		return err
 	}
-	normalized := NormalizeIdentityValue(IdentityKindEmail, email)
-	var targets []User
-	// Scoped (live rows only) and bounded to 2 so an ambiguous address is
-	// detected without loading every duplicate.
-	if err := DB.Model(&User{}).Select("id").
-		Where("LOWER(TRIM(email)) = ?", normalized).Limit(2).Find(&targets).Error; err != nil {
-		return err
-	}
-	switch len(targets) {
-	case 0:
-		return ErrEmailIdentityNotFound
-	case 1:
-		return DB.Model(&User{}).Where("id = ?", targets[0].Id).Update("password", hashedPassword).Error
-	default:
-		return ErrEmailIdentityAmbiguous
-	}
+	return DB.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error
 }
 
 func IsAdmin(userId int) bool {

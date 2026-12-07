@@ -193,6 +193,11 @@ var PreConsumedQuota = 500
 
 var RetryTimes = 0
 
+// SameChannelRetryTimes caps bounded retries on the same channel when a model
+// has only one available channel and encounters a transient pre-output failure.
+// Multi-channel pools still fail over to backup channels first.
+var SameChannelRetryTimes = GetEnvOrDefault("SAME_CHANNEL_RETRY_TIMES", 3)
+
 //var RootUserEmail = ""
 
 var IsMasterNode bool

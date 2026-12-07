@@ -297,8 +297,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// Image polling can consume three minutes before a channel returns. Give
 	// those requests their own start budget while retaining the three-attempt cap.
 	retryBudget := relayRetryDeadlineBudget(relayInfo.RelayMode)
+	lastFailedChannelID := 0
+	sameChannelRetriesUsed := 0
+	allowSameChannelNext := false
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	for ; retryParam.GetRetry() <= common.RetryTimes || allowSameChannelNext; retryParam.IncreaseRetry() {
+		sameChannelFallbackTurn := allowSameChannelNext
+		allowSameChannelNext = false
 		// Top-of-loop budget check. An attempt can block in client.Do for up to
 		// perAttemptHeadroom seconds, so we refuse to start one unless that fits
 		// within the remaining budget. Without this, an attempt starting at t=89s
@@ -308,7 +313,38 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		relayInfo.RetryIndex = retryParam.GetRetry()
+		savedAutoGroupIdx, hadAutoGroupIdx := common.GetContextKey(c, constant.ContextKeyAutoGroupIndex)
+		savedAutoGroupRetryIdx, hadAutoGroupRetryIdx := common.GetContextKey(c, constant.ContextKeyAutoGroupRetryIndex)
+		savedRetryCount := retryParam.GetRetry()
+
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		if sameChannelFallbackTurn && channelErr == nil {
+			// Cross-channel RetryTimes was already exhausted; another channel exists,
+			// so this is not a single-channel pool — honor RetryTimes without switching.
+			newAPIError = relayInfo.LastError
+			break
+		}
+		if channelErr != nil && canAttemptSingleChannelTransientRetry(c, relayInfo, channelErr, lastFailedChannelID, sameChannelRetriesUsed) {
+			if existing, lookupErr := model.CacheGetChannel(lastFailedChannelID); lookupErr == nil && existing != nil && existing.Status == common.ChannelStatusEnabled {
+				if !waitSameChannelRetryBackoff(c, sameChannelRetriesUsed) {
+					newAPIError = normalizeClientDisconnectedRelayError(c, relayInfo.LastError)
+					relayInfo.LastError = newAPIError
+					break
+				}
+				restoreAutoGroupSelectionState(c, savedAutoGroupIdx, hadAutoGroupIdx, savedAutoGroupRetryIdx, hadAutoGroupRetryIdx)
+				retryParam.SetRetry(savedRetryCount)
+				service.UnexcludeChannelForRequest(c, lastFailedChannelID)
+				candidate, candidateErr := getChannel(c, relayInfo, retryParam)
+				if candidateErr == nil && candidate != nil && candidate.Id == lastFailedChannelID {
+					sameChannelRetriesUsed++
+					channel = candidate
+					channelErr = nil
+					logger.LogInfo(c, fmt.Sprintf("retrying single available channel #%d (%d/%d) after transient pre-output failure", channel.Id, sameChannelRetriesUsed, effectiveSameChannelRetryTimes()))
+				} else {
+					service.ExcludeChannelForRequest(c, lastFailedChannelID)
+				}
+			}
+		}
 		if channelErr != nil {
 			// Error() may already contain site-specific display copy. Persist the
 			// selection diagnostic before a prior relay error replaces this object.
@@ -406,8 +442,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Excludes ONLY apply to this request — no DB or cache state is
 		// touched, so admin's AutoBan setting is fully respected.
 		service.ExcludeChannelForRequest(c, channel.Id)
+		lastFailedChannelID = channel.Id
 
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+		remainingCrossChannel := common.RetryTimes - retryParam.GetRetry()
+		if remainingCrossChannel <= 0 &&
+			canScheduleSameChannelFallbackNext(c, relayInfo, newAPIError, lastFailedChannelID, sameChannelRetriesUsed) {
+			// When cross-channel RetryTimes is exhausted (including the default 0),
+			// still allow bounded single-channel retry for a transient pre-output
+			// 5xx/overload failure on the sole enabled channel.
+			allowSameChannelNext = true
+			continue
+		}
+		if !shouldRetry(c, newAPIError, remainingCrossChannel) {
 			break
 		}
 	}
@@ -740,6 +786,188 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		return true
 	}
 	return operation_setting.ShouldRetryByStatusCode(code)
+}
+
+const maxSameChannelRetryTimes = 3
+
+var sameChannelRetryBaseBackoff = 400 * time.Millisecond
+
+func effectiveSameChannelRetryTimes() int {
+	n := common.SameChannelRetryTimes
+	if n <= 0 {
+		return 0
+	}
+	if n > maxSameChannelRetryTimes {
+		return maxSameChannelRetryTimes
+	}
+	return n
+}
+
+func restoreAutoGroupSelectionState(c *gin.Context, idx any, hasIdx bool, retryIdx any, hasRetryIdx bool) {
+	if c == nil {
+		return
+	}
+	if hasIdx {
+		common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, idx)
+	} else {
+		delete(c.Keys, string(constant.ContextKeyAutoGroupIndex))
+	}
+	if hasRetryIdx {
+		common.SetContextKey(c, constant.ContextKeyAutoGroupRetryIndex, retryIdx)
+	} else {
+		delete(c.Keys, string(constant.ContextKeyAutoGroupRetryIndex))
+	}
+}
+
+func canScheduleSameChannelFallbackNext(c *gin.Context, relayInfo *relaycommon.RelayInfo, lastErr *types.NewAPIError, lastFailedChannelID int, used int) bool {
+	if c == nil || relayInfo == nil || lastErr == nil || used >= effectiveSameChannelRetryTimes() || lastFailedChannelID <= 0 {
+		return false
+	}
+	excluded := service.GetExcludedChannelsForRequest(c)
+	if len(excluded) != 1 || excluded[0] != lastFailedChannelID {
+		return false
+	}
+	if !sameChannelContextGuardsPass(c, relayInfo) {
+		return false
+	}
+	return isSameChannelTransientRetryable(c, lastErr)
+}
+
+func sameChannelContextGuardsPass(c *gin.Context, relayInfo *relaycommon.RelayInfo) bool {
+	if c == nil || relayInfo == nil {
+		return false
+	}
+	if c.Writer != nil && c.Writer.Written() {
+		return false
+	}
+	if relayInfo.RelayFormat == types.RelayFormatOpenAIRealtime {
+		return false
+	}
+	if c.GetBool(service.ImageNoRetryKey) ||
+		c.GetBool(service.ImagePollingTimeoutKey) ||
+		c.GetBool(service.ImageResultUnknownKey) ||
+		c.GetInt("image_attempt_count") >= service.MaxImageAttempts {
+		return false
+	}
+	if _, pinned := c.Get("specific_channel_id"); pinned {
+		return false
+	}
+	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
+		return false
+	}
+	return true
+}
+
+func canAttemptSingleChannelTransientRetry(c *gin.Context, relayInfo *relaycommon.RelayInfo, channelErr *types.NewAPIError, lastFailedChannelID int, used int) bool {
+	if c == nil || relayInfo == nil || channelErr == nil || relayInfo.LastError == nil {
+		return false
+	}
+	if channelErr.GetErrorCode() != types.ErrorCodeNoAvailableChannel {
+		return false
+	}
+	if used >= effectiveSameChannelRetryTimes() || lastFailedChannelID <= 0 {
+		return false
+	}
+	// Restrict same-channel retry to truly single-channel pools; multi-channel
+	// pools already failed over to backup channels before exhausting selection.
+	excluded := service.GetExcludedChannelsForRequest(c)
+	if len(excluded) != 1 || excluded[0] != lastFailedChannelID {
+		return false
+	}
+	if !sameChannelContextGuardsPass(c, relayInfo) {
+		return false
+	}
+	return isSameChannelTransientRetryable(c, relayInfo.LastError)
+}
+
+func isPermanentNonRetryableForSameChannel(apiErr *types.NewAPIError) bool {
+	if apiErr == nil {
+		return true
+	}
+	errCode := apiErr.GetErrorCode()
+	switch errCode {
+	case types.ErrorCodeInsufficientUserQuota,
+		types.ErrorCodeInvalidRequest,
+		types.ErrorCodeSensitiveWordsDetected,
+		types.ErrorCodeReadResponseBodyFailed,
+		service.RelayErrorCodeClientDisconnected:
+		return true
+	}
+	if operation_setting.IsAlwaysSkipRetryCode(errCode) {
+		return true
+	}
+	raw := strings.ToLower(strings.TrimSpace(apiErr.RawError() + " " + apiErr.Error()))
+	for _, marker := range []string{
+		"insufficient_quota",
+		"insufficient_user_quota",
+		"insufficient balance",
+		"invalid_api_key",
+		"authentication_error",
+		"permission_error",
+		"account_deactivated",
+		"billing_not_active",
+		"quota exceeded",
+		"out of budget",
+		"content_policy",
+	} {
+		if strings.Contains(raw, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSameChannelTransientRetryable(c *gin.Context, apiErr *types.NewAPIError) bool {
+	if apiErr == nil || types.IsSkipRetryError(apiErr) || isPermanentNonRetryableForSameChannel(apiErr) {
+		return false
+	}
+	// Never retry 4xx (400/401/403/404/429 rate-limit or quota) or gateway timeouts (504/524)
+	// against the exact same channel — doing so amplifies rate-limit storms or doubles timeouts.
+	if apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		return false
+	}
+	if operation_setting.IsAlwaysSkipRetryStatusCode(apiErr.StatusCode) {
+		return false
+	}
+	channelType := 0
+	if c != nil {
+		channelType = c.GetInt("channel_type")
+	}
+	// If the error triggers channel cooldown (e.g. rate-limit or dead-host timeout)
+	// and is NOT transient server overload, do not hammer the same channel immediately.
+	if !service.IsServerOverloadedRelayError(apiErr) {
+		if cooldown, _ := service.ShouldCooldownChannelForChannel(channelType, apiErr); cooldown {
+			return false
+		}
+	}
+	if service.IsServerOverloadedRelayError(apiErr) || apiErr.GetErrorCode() == types.ErrorCodeEmptyResponse {
+		return true
+	}
+	switch apiErr.StatusCode {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func waitSameChannelRetryBackoff(c *gin.Context, attempt int) bool {
+	delay := sameChannelRetryBaseBackoff * time.Duration(attempt+1)
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	if c == nil || c.Request == nil {
+		<-timer.C
+		return true
+	}
+	select {
+	case <-timer.C:
+		return true
+	case <-c.Request.Context().Done():
+		return false
+	}
 }
 
 func isUpstreamInputTokenRangeRejection(apiErr *types.NewAPIError) bool {

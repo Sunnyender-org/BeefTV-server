@@ -387,7 +387,10 @@ const RegisterForm = () => {
     try {
       onGoogleOAuthClicked(
         status.google_client_id,
-        oauthOptionsWithAff(inputs.aff_code, { shouldLogout: true }),
+        oauthOptionsWithAff(inputs.aff_code, {
+          shouldLogout: true,
+          redirectUri: status.google_redirect_uri,
+        }),
       );
     } finally {
       setTimeout(() => setGoogleLoading(false), 3000);

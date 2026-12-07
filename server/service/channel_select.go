@@ -237,6 +237,26 @@ func ExcludeChannelForRequest(c *gin.Context, channelId int) {
 	common.SetContextKey(c, constant.ContextKeyRetryExcludedChannelIds, append(existing, channelId))
 }
 
+// UnexcludeChannelForRequest removes channelId from the per-request exclusion
+// set so a bounded single-channel transient retry can re-select it through the
+// standard channel selection path (still respecting DB/cache status & cooldown).
+func UnexcludeChannelForRequest(c *gin.Context, channelId int) {
+	if c == nil || channelId <= 0 {
+		return
+	}
+	existing := GetExcludedChannelsForRequest(c)
+	if len(existing) == 0 {
+		return
+	}
+	kept := make([]int, 0, len(existing))
+	for _, id := range existing {
+		if id != channelId {
+			kept = append(kept, id)
+		}
+	}
+	common.SetContextKey(c, constant.ContextKeyRetryExcludedChannelIds, kept)
+}
+
 // GetExcludedChannelsForRequest returns the per-request exclusion list, or
 // nil if none have been recorded. Safe to call when no exclusions exist.
 func GetExcludedChannelsForRequest(c *gin.Context) []int {

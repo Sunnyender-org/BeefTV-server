@@ -235,6 +235,9 @@ func Register(c *gin.Context) {
 		user.Username = generated
 	}
 
+	if user.Email != "" {
+		user.Email = model.NormalizeEmail(user.Email)
+	}
 	if err := common.Validate.Struct(&user); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
 		return

@@ -393,7 +393,10 @@ const AccountManagement = ({
                       theme='outline'
                       size='small'
                       onClick={() =>
-                        onGoogleOAuthClicked(status.google_client_id)
+                        onGoogleOAuthClicked(status.google_client_id, {
+                          redirectUri: status.google_redirect_uri,
+                          allowOriginSwitch: false,
+                        })
                       }
                       disabled={
                         isBound(userState.user?.google_id) ||

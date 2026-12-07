@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -62,7 +63,7 @@ func BuildPasswordResetLink(site SiteContext, serverAddress, email, token string
 	if site.Market == SiteMarketEnterprise {
 		origin = constant.BeefTVCNOrigin
 	}
-	return fmt.Sprintf("%s/user/reset?email=%s&token=%s", origin, email, token)
+	return fmt.Sprintf("%s/user/reset?email=%s&token=%s", origin, url.QueryEscape(email), url.QueryEscape(token))
 }
 
 func BuildPasswordResetMail(site SiteContext, systemName, resetLink string, validMinutes int) (subject string, content string) {

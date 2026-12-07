@@ -450,7 +450,10 @@ const LoginForm = () => {
     }
     setGoogleLoading(true);
     try {
-      onGoogleOAuthClicked(status.google_client_id, { shouldLogout: true });
+      onGoogleOAuthClicked(status.google_client_id, {
+        shouldLogout: true,
+        redirectUri: status.google_redirect_uri,
+      });
     } finally {
       setTimeout(() => setGoogleLoading(false), 3000);
     }

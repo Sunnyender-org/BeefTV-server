@@ -233,9 +233,16 @@ func TestGetStatusSelectsBeefTVGoogleClientIDOnlyWhenFullyConfigured(t *testing.
 	// Fully configured BeefTV Google OAuth serves BeefTVClientId on both beeftv.cn and beeftv.app.
 	system_setting.GetGoogleSettings().BeefTVClientSecret = "beeftv-client-secret"
 	for _, host := range []string{"beeftv.cn", "beeftv.app"} {
-		if got := callStatus(host)["google_client_id"]; got != "beeftv-client-id" {
+		st := callStatus(host)
+		if got := st["google_client_id"]; got != "beeftv-client-id" {
 			t.Fatalf("expected dedicated client_id on %s, got %#v", host, got)
 		}
+		if got := st["google_redirect_uri"]; got != "https://"+host+"/oauth/google" {
+			t.Fatalf("expected canonical google_redirect_uri on %s, got %#v", host, got)
+		}
+	}
+	if got := callStatus("www.beeftv.cn")["google_redirect_uri"]; got != "https://beeftv.cn/oauth/google" {
+		t.Fatalf("expected www.beeftv.cn google_redirect_uri to normalize to apex, got %#v", got)
 	}
 	for _, host := range []string{"beefapi.com", "enterprise.beefapi.com", "global.beefapi.com"} {
 		if got := callStatus(host)["google_client_id"]; got != "beefapi-client-id" {

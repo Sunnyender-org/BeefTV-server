@@ -28,6 +28,7 @@ import axios from 'axios';
 import { MESSAGE_ROLES } from '../constants/playground.constants';
 import { modelSupportsReasoning } from './model-capabilities';
 import { bindAPIRefresh, configureAPIInstance } from './api-instance';
+import { resolveGoogleOAuthNavigation } from './google-oauth-redirect';
 
 export const BILLING_DATA_CACHE_TTL_MS = 15000;
 
@@ -403,12 +404,20 @@ export async function onGitHubOAuthClicked(github_client_id, options = {}) {
 }
 
 export async function onGoogleOAuthClicked(google_client_id, options = {}) {
+  const nav = resolveGoogleOAuthNavigation(
+    options?.redirectUri,
+    window.location,
+    { allowOriginSwitch: options?.allowOriginSwitch },
+  );
+  if (nav.action === 'switch_origin') {
+    window.location.href = nav.targetUrl;
+    return;
+  }
   const state = await prepareOAuthState(options);
   if (!state) return;
-  const redirect_uri = `${window.location.origin}/oauth/google`;
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   url.searchParams.set('client_id', google_client_id);
-  url.searchParams.set('redirect_uri', redirect_uri);
+  url.searchParams.set('redirect_uri', nav.redirectUri);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('scope', 'openid email profile');
   url.searchParams.set('state', state);

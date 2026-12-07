@@ -9,6 +9,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -747,9 +749,16 @@ func (a *SeedAudioAdaptor) sendArkHTTPRequest(c *gin.Context, info *relaycommon.
 	}
 	proxyURL := ""
 	if info != nil && info.ChannelMeta != nil {
-		proxyURL = info.ChannelSetting.Proxy
+		proxyURL = strings.TrimSpace(info.ChannelSetting.Proxy)
 	}
-	client, err := service.GetHttpClientWithProxy(proxyURL)
+	var client *http.Client
+	if proxyURL != "" {
+		client, err = service.GetHttpClientWithProxy(proxyURL)
+	} else if shouldUseOverseasControlProxyForSeedAudio(targetURL) {
+		client = common.OverseasControlHTTPClient(0)
+	} else {
+		client, err = service.GetHttpClientWithProxy("")
+	}
 	if err != nil || client == nil {
 		return nil, service.WrapVideoSubmitPreSendError(c, errors.New("Seed Audio 1.5 HTTP client unavailable"))
 	}
@@ -759,6 +768,25 @@ func (a *SeedAudioAdaptor) sendArkHTTPRequest(c *gin.Context, info *relaycommon.
 	cloned.Timeout = 0
 	cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return cloned.Do(req)
+}
+
+func shouldUseOverseasControlProxyForSeedAudio(targetURL string) bool {
+	if strings.TrimSpace(os.Getenv("OVERSEAS_CONTROL_PROXY")) == "" {
+		return false
+	}
+	if !doubaoIsOverseasEndpoint(targetURL) {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
+	// Positive allowlist for overseas BytePlus Ark control-plane hosts so domestic
+	// or custom private .com endpoints never send Bearer keys through the overseas proxy.
+	return host == "bytepluses.com" || strings.HasSuffix(host, ".bytepluses.com") ||
+		host == "byteplusapi.com" || strings.HasSuffix(host, ".byteplusapi.com") ||
+		host == "byteplus.com" || strings.HasSuffix(host, ".byteplus.com")
 }
 
 func (a *SeedAudioAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {

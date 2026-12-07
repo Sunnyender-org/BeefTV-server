@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -211,9 +212,35 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if info.StreamStatus != nil {
 			endReason = info.StreamStatus.EndReason
 		}
+		if endReason == relaycommon.StreamEndReasonClientGone || endReason == relaycommon.StreamEndReasonPingFail {
+			cause := info.StreamStatus.EndError
+			if cause == nil {
+				cause = context.Canceled
+			}
+			return nil, types.NewErrorWithStatusCode(
+				cause,
+				service.RelayErrorCodeClientDisconnected,
+				499,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
 		return nil, types.NewOpenAIError(
 			fmt.Errorf("empty stream response from upstream, end_reason=%s", endReason),
 			types.ErrorCodeEmptyResponse,
+			http.StatusBadGateway,
+		)
+	}
+	downstreamDisconnected := info.StreamStatus != nil &&
+		(info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone ||
+			info.StreamStatus.EndReason == relaycommon.StreamEndReasonPingFail)
+	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() && !downstreamDisconnected {
+		streamErr := info.StreamStatus.EndError
+		if streamErr == nil {
+			streamErr = fmt.Errorf("upstream stream interrupted, end_reason=%s", info.StreamStatus.EndReason)
+		}
+		return nil, types.NewOpenAIError(
+			streamErr,
+			types.ErrorCodeReadResponseBodyFailed,
 			http.StatusBadGateway,
 		)
 	}
@@ -249,7 +276,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
+	if !downstreamDisconnected && info.RelayFormat == types.RelayFormatOpenAI {
 		if shouldSendLastResp {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
@@ -266,6 +293,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
+
+	// Downstream disconnected after receiving partial output: still return
+	// computed usage for billing so early disconnects cannot bypass charges,
+	// without writing a fabricated [DONE] terminator.
+	if downstreamDisconnected {
+		return usage, nil
+	}
 
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 

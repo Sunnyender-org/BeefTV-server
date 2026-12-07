@@ -138,7 +138,7 @@ func (p *GoogleProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 		if len(bodyStr) > 500 {
 			bodyStr = bodyStr[:500] + "..."
 		}
-		logger.LogError(ctx, fmt.Sprintf("[OAuth-Google] ExchangeToken failed: status=%d, body=%s", res.StatusCode, bodyStr))
+		logger.LogError(ctx, fmt.Sprintf("[OAuth-Google] ExchangeToken failed: status=%d, host=%s, redirect_uri=%s, body=%s", res.StatusCode, requestHostForLog(c), redirectURI, bodyStr))
 		return nil, NewOAuthErrorWithRaw(i18n.MsgOAuthTokenFailed, providerParams(), fmt.Sprintf("status %d", res.StatusCode))
 	}
 
@@ -148,7 +148,7 @@ func (p *GoogleProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 		return nil, err
 	}
 	if googleResponse.Error != "" {
-		logger.LogError(ctx, fmt.Sprintf("[OAuth-Google] ExchangeToken OAuth error: %s - %s", googleResponse.Error, googleResponse.ErrorDesc))
+		logger.LogError(ctx, fmt.Sprintf("[OAuth-Google] ExchangeToken OAuth error: host=%s, redirect_uri=%s, error=%s - %s", requestHostForLog(c), redirectURI, googleResponse.Error, googleResponse.ErrorDesc))
 		return nil, NewOAuthErrorWithRaw(i18n.MsgOAuthTokenFailed, providerParams(), googleResponse.ErrorDesc)
 	}
 	if googleResponse.IDToken == "" {
@@ -183,6 +183,20 @@ func googleDefaultClientID() string {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 	return strings.TrimSpace(system_setting.GetGoogleSettings().ClientId)
+}
+
+// GoogleRedirectURI returns the canonical server-derived Google OAuth callback
+// URI for the current request host so frontend authorization and backend token
+// exchange always share a single source of truth.
+func GoogleRedirectURI(c *gin.Context) string {
+	return googleRedirectURI(c)
+}
+
+func requestHostForLog(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.Request.Host)
 }
 
 func googleRedirectURI(c *gin.Context) string {

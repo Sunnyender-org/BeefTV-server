@@ -96,21 +96,25 @@ func TestBuildPasswordResetLink(t *testing.T) {
 	email := "user@example.com"
 	token := "reset-token"
 	domestic := BuildPasswordResetLink(ResolveSiteContext("beefapi.com"), "https://beefapi.com", email, token)
-	if domestic != "https://beefapi.com/user/reset?email=user@example.com&token=reset-token" {
+	if domestic != "https://beefapi.com/user/reset?email=user%40example.com&token=reset-token" {
 		t.Fatalf("domestic link = %q", domestic)
 	}
 	// Domestic must keep ServerAddress as-is, including a trailing slash.
 	slashed := BuildPasswordResetLink(SiteContext{}, "https://beefapi.com/", email, token)
-	if slashed != "https://beefapi.com//user/reset?email=user@example.com&token=reset-token" {
+	if slashed != "https://beefapi.com//user/reset?email=user%40example.com&token=reset-token" {
 		t.Fatalf("domestic trailing-slash link = %q", slashed)
 	}
 	global := BuildPasswordResetLink(ResolveSiteContext("global.beefapi.com"), "https://beefapi.com", email, token)
-	if global != "https://global.beefapi.com/user/reset?email=user@example.com&token=reset-token" {
+	if global != "https://global.beefapi.com/user/reset?email=user%40example.com&token=reset-token" {
 		t.Fatalf("global link = %q", global)
 	}
 	beeftv := BuildPasswordResetLink(ResolveSiteContext("beeftv.cn"), "https://beefapi.com", email, token)
-	if beeftv != "https://beeftv.cn/user/reset?email=user@example.com&token=reset-token" {
+	if beeftv != "https://beeftv.cn/user/reset?email=user%40example.com&token=reset-token" {
 		t.Fatalf("beeftv link = %q", beeftv)
+	}
+	plusEmail := BuildPasswordResetLink(ResolveSiteContext("beeftv.cn"), "https://beefapi.com", "alice+tag@example.com", "tok+1")
+	if plusEmail != "https://beeftv.cn/user/reset?email=alice%2Btag%40example.com&token=tok%2B1" {
+		t.Fatalf("plus-escaped link = %q", plusEmail)
 	}
 }
 

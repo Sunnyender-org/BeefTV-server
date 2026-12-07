@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -68,6 +69,7 @@ func GetStatus(c *gin.Context) {
 		"github_client_id":            common.GitHubClientId,
 		"google_oauth":                googleSettings.Enabled && googleClientID != "" && googleClientSecret != "",
 		"google_client_id":            googleClientID,
+		"google_redirect_uri":         oauth.GoogleRedirectURI(c),
 		"discord_oauth":               system_setting.GetDiscordSettings().Enabled,
 		"discord_client_id":           system_setting.GetDiscordSettings().ClientId,
 		"linuxdo_oauth":               common.LinuxDOOAuthEnabled,
@@ -357,8 +359,10 @@ func GetHomePageContent(c *gin.Context) {
 	return
 }
 
+var sendSiteEmailFn = service.SendSiteEmail
+
 func SendEmailVerification(c *gin.Context) {
-	email := c.Query("email")
+	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -403,8 +407,9 @@ func SendEmailVerification(c *gin.Context) {
 	code := common.GenerateVerificationCode(6)
 	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	subject, content := service.BuildEmailVerificationMail(middleware.GetSiteContext(c), common.SystemName, code, common.VerificationValidMinutes)
-	err := service.SendSiteEmail(middleware.GetSiteContext(c), subject, email, content)
+	err := sendSiteEmailFn(middleware.GetSiteContext(c), subject, email, content)
 	if err != nil {
+		common.ConsumeVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 		common.ApiError(c, err)
 		return
 	}
@@ -416,7 +421,7 @@ func SendEmailVerification(c *gin.Context) {
 }
 
 func SendPasswordResetEmail(c *gin.Context) {
-	email := c.Query("email")
+	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -424,16 +429,21 @@ func SendPasswordResetEmail(c *gin.Context) {
 		})
 		return
 	}
-	if model.IsEmailAlreadyTaken(email) {
+	if user, err := model.GetUniqueUserByEmail(email); err == nil {
+		storedEmail := model.NormalizeEmail(user.Email)
 		code := common.GenerateVerificationCode(0)
-		common.RegisterVerificationCodeWithKey(email, code, common.PasswordResetPurpose)
+		common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 		site := middleware.GetSiteContext(c)
-		link := service.BuildPasswordResetLink(site, system_setting.ServerAddress, email, code)
+		link := service.BuildPasswordResetLink(site, system_setting.ServerAddress, storedEmail, code)
 		subject, content := service.BuildPasswordResetMail(site, common.SystemName, link, common.VerificationValidMinutes)
-		err := service.SendSiteEmail(site, subject, email, content)
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send password reset email to %s: %s", email, err.Error()))
+		// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
+		if sendErr := sendSiteEmailFn(site, subject, strings.TrimSpace(user.Email), content); sendErr != nil {
+			// Clean up the unsent code so a failed delivery does not leave an active token behind.
+			common.ConsumeVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+			logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send password reset email to %s: %s", storedEmail, sendErr.Error()))
 		}
+	} else if !errors.Is(err, model.ErrEmailIdentityNotFound) {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("skip password reset email for %s: %s", email, err.Error()))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -449,6 +459,15 @@ type PasswordResetRequest struct {
 func ResetPassword(c *gin.Context) {
 	var req PasswordResetRequest
 	err := json.NewDecoder(c.Request.Body).Decode(&req)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "无效的参数",
+		})
+		return
+	}
+	req.Email = model.NormalizeEmail(req.Email)
+	req.Token = strings.TrimSpace(req.Token)
 	if req.Email == "" || req.Token == "" {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -456,7 +475,7 @@ func ResetPassword(c *gin.Context) {
 		})
 		return
 	}
-	if !common.VerifyCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
+	if !common.ConsumeVerificationCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "重置链接非法或已过期",
@@ -466,10 +485,16 @@ func ResetPassword(c *gin.Context) {
 	password := common.GenerateVerificationCode(12)
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
+		if errors.Is(err, model.ErrEmailIdentityNotFound) || errors.Is(err, model.ErrEmailIdentityAmbiguous) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "重置链接非法或已过期",
+			})
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
-	common.DeleteKey(req.Email, common.PasswordResetPurpose)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
