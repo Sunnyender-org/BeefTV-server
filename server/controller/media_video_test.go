@@ -267,3 +267,345 @@ func TestManagedMediaHiggsfieldMagi2EndToEndWithoutHeaderOrTaskRef(t *testing.T)
 	require.Equal(t, "video", queried.MediaType)
 	require.Equal(t, "queued", queried.Status)
 }
+
+func TestManagedMediaSandAIMagi2EndToEnd(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	t.Setenv("VIDEO_SUBMIT_TIMEOUT_SECONDS", "15")
+
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog)) })
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{
+		"1080p": {Output: 0.5, Input: 0},
+	}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{ratio_setting.SandAIMagi2Model: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+
+	db := setupArtifactControllerTestDB(t)
+	oldLog, oldBatch, oldRedis := model.LOG_DB, common.BatchUpdateEnabled, common.RedisEnabled
+	model.LOG_DB = db
+	common.BatchUpdateEnabled = false
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		model.LOG_DB = oldLog
+		common.BatchUpdateEnabled = oldBatch
+		common.RedisEnabled = oldRedis
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.VideoReconciliation{}, &model.VideoPoll{}, &model.VideoSubmitPlan{}, &model.Token{}, &model.Channel{}, &model.UserWallet{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 20000000).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "synthetic-sandai-token", SiteScope: model.WalletMarketDomestic, RemainQuota: 20000000, Status: 1}).Error)
+	configureManagedVideoHTTPStorage(t)
+
+	var (
+		mu       sync.Mutex
+		calls    int
+		gotPath  string
+		gotAuth  string
+		gotBody  []byte
+		dispatch sync.WaitGroup
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotBody = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"987654321"}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	ch := model.Channel{
+		Id:      305,
+		Type:    constant.ChannelTypeSandAI,
+		Name:    "synthetic-sandai",
+		Key:     "synthetic-sandai-key",
+		BaseURL: &upstream.URL,
+		Models:  ratio_setting.SandAIMagi2Model,
+		Group:   "企业",
+		Status:  1,
+	}
+	require.NoError(t, db.Create(&ch).Error)
+	service.InitHttpClient()
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		c.Set("token_id", 1)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(common.RequestIdKey, common.GetUUID())
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.SandAIMagi2Model)
+	})
+	handler := func(c *gin.Context) {
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &ch, ratio_setting.SandAIMagi2Model))
+		RelayTask(c)
+	}
+	router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), handler)
+	router.GET("/v1/media/tasks/*task_ref", GetMediaTask)
+	srv := httptest.NewServer(router)
+	restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+		dispatch.Add(1)
+		return dispatch.Done
+	})
+	t.Cleanup(func() {
+		srv.Close()
+		dispatch.Wait()
+		restoreDispatch()
+	})
+
+	payload := `{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"misty mountain sunrise"},"options":{"seconds":4,"resolution":"1080p","aspect_ratio":"16:9","generate_audio":true,"enhance_prompt":true,"watermark":true,"seed":42}}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	var first dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(body, &first))
+	require.Equal(t, "video", first.MediaType)
+	require.Equal(t, "queued", first.Status)
+	require.NotNil(t, first.ReservedQuota)
+	// 4s * 0.5 CNY/s = 2.0 CNY = 1,000,000 quota
+	require.Equal(t, 1000000, *first.ReservedQuota)
+
+	var task model.Task
+	require.Eventually(t, func() bool {
+		return db.Where("task_id = ?", first.TaskID).First(&task).Error == nil &&
+			task.PrivateData.UpstreamTaskID == "987654321"
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeSandAI)), task.Platform)
+	require.Equal(t, "synthetic-sandai-key", task.PrivateData.Key)
+
+	mu.Lock()
+	require.Equal(t, 1, calls)
+	require.Equal(t, "/compatible/ark/api/v3/contents/generations/tasks", gotPath)
+	require.Equal(t, "Bearer synthetic-sandai-key", gotAuth)
+	var sent map[string]any
+	require.NoError(t, common.Unmarshal(gotBody, &sent))
+	mu.Unlock()
+	require.Equal(t, "magi-2", sent["model"])
+	require.Equal(t, float64(4), sent["duration"])
+	require.Equal(t, "1080p", sent["resolution"])
+	require.Equal(t, "16:9", sent["ratio"])
+	require.Equal(t, true, sent["generate_audio"])
+	require.Equal(t, true, sent["enhance_prompt"])
+	require.Equal(t, true, sent["watermark"])
+	require.Equal(t, float64(42), sent["seed"])
+}
+
+func TestManagedMediaSandAIMagi2Explicit429FailoverAndAmbiguousStop(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	t.Setenv("VIDEO_SUBMIT_TIMEOUT_SECONDS", "15")
+
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog)) })
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{"1080p": {Output: 0.5}}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{ratio_setting.SandAIMagi2Model: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+
+	db := setupArtifactControllerTestDB(t)
+	oldLog, oldBatch, oldRedis := model.LOG_DB, common.BatchUpdateEnabled, common.RedisEnabled
+	model.LOG_DB = db
+	common.BatchUpdateEnabled = false
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		model.LOG_DB = oldLog
+		common.BatchUpdateEnabled = oldBatch
+		common.RedisEnabled = oldRedis
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.VideoReconciliation{}, &model.VideoPoll{}, &model.VideoSubmitPlan{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.UserWallet{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 40000000).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "synthetic-sandai-token", SiteScope: model.WalletMarketDomestic, RemainQuota: 40000000, Status: 1}).Error)
+	configureManagedVideoHTTPStorage(t)
+	service.InitHttpClient()
+
+	t.Run("explicit 429 fails over to second key and persists winning credential", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			seenAuth []string
+			dispatch sync.WaitGroup
+		)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			mu.Lock()
+			seenAuth = append(seenAuth, auth)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if auth == "Bearer key-org-1" {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"code":"RateLimitExceeded","message":"too many concurrent tasks"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"555002"}`)
+		}))
+		t.Cleanup(upstream.Close)
+
+		ch := model.Channel{
+			Id:      306,
+			Type:    constant.ChannelTypeSandAI,
+			Name:    "sandai-multi",
+			Key:     "key-org-1\nkey-org-2",
+			BaseURL: &upstream.URL,
+			Models:  ratio_setting.SandAIMagi2Model,
+			Group:   "企业",
+			Status:  1,
+			ChannelInfo: model.ChannelInfo{
+				IsMultiKey:   true,
+				MultiKeySize: 2,
+			},
+		}
+		require.NoError(t, db.Create(&ch).Error)
+
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Set("id", 1)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+			c.Set("token_id", 1)
+			c.Set("token_site_scope", model.WalletMarketDomestic)
+			c.Set(common.RequestIdKey, common.GetUUID())
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.SandAIMagi2Model)
+		})
+		router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), func(c *gin.Context) {
+			require.Nil(t, middleware.SetupContextForPinnedChannelCredential(c, &ch, ratio_setting.SandAIMagi2Model, "key-org-1", 0))
+			RelayTask(c)
+		})
+		srv := httptest.NewServer(router)
+		restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+			dispatch.Add(1)
+			return dispatch.Done
+		})
+		t.Cleanup(func() {
+			srv.Close()
+			dispatch.Wait()
+			restoreDispatch()
+		})
+
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(`{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"ocean waves"},"options":{"seconds":4,"resolution":"1080p"}}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+		var proj dto.MediaTaskProjection
+		require.NoError(t, common.Unmarshal(body, &proj))
+		var task model.Task
+		require.Eventually(t, func() bool {
+			return db.Where("task_id = ?", proj.TaskID).First(&task).Error == nil &&
+				task.PrivateData.UpstreamTaskID == "555002"
+		}, 5*time.Second, 20*time.Millisecond)
+		require.Equal(t, "key-org-2", task.PrivateData.Key)
+		require.Equal(t, model.ChannelCredentialFingerprint("key-org-2"), task.PrivateData.CredentialFingerprint)
+		var updatedPlan model.VideoSubmitPlan
+		require.NoError(t, db.Where("task_id = ?", task.ID).First(&updatedPlan).Error)
+		require.Equal(t, 1, updatedPlan.ChannelKeyIndex)
+		require.Equal(t, model.ChannelCredentialFingerprint("key-org-2"), updatedPlan.CredentialFingerprint)
+		mu.Lock()
+		require.Equal(t, []string{"Bearer key-org-1", "Bearer key-org-2"}, seenAuth)
+		mu.Unlock()
+	})
+
+	t.Run("429 then ambiguous 500 stops immediately without calling third key or blindly refunding", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			seenAuth []string
+			dispatch sync.WaitGroup
+		)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			mu.Lock()
+			seenAuth = append(seenAuth, auth)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if auth == "Bearer key-stop-1" {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"code":"RateLimitExceeded","message":"busy"}}`)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":{"code":"InternalError","message":"upstream timeout"}}`)
+		}))
+		t.Cleanup(upstream.Close)
+
+		ch := model.Channel{
+			Id:      307,
+			Type:    constant.ChannelTypeSandAI,
+			Name:    "sandai-multi-stop",
+			Key:     "key-stop-1\nkey-stop-2\nkey-stop-3",
+			BaseURL: &upstream.URL,
+			Models:  ratio_setting.SandAIMagi2Model,
+			Group:   "企业",
+			Status:  1,
+			ChannelInfo: model.ChannelInfo{
+				IsMultiKey:   true,
+				MultiKeySize: 3,
+			},
+		}
+		require.NoError(t, db.Create(&ch).Error)
+
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Set("id", 1)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+			c.Set("token_id", 1)
+			c.Set("token_site_scope", model.WalletMarketDomestic)
+			c.Set(common.RequestIdKey, common.GetUUID())
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.SandAIMagi2Model)
+		})
+		router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), func(c *gin.Context) {
+			require.Nil(t, middleware.SetupContextForPinnedChannelCredential(c, &ch, ratio_setting.SandAIMagi2Model, "key-stop-1", 0))
+			RelayTask(c)
+		})
+		srv := httptest.NewServer(router)
+		restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+			dispatch.Add(1)
+			return dispatch.Done
+		})
+		t.Cleanup(func() {
+			srv.Close()
+			dispatch.Wait()
+			restoreDispatch()
+		})
+
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(`{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"storm clouds"},"options":{"seconds":4,"resolution":"1080p"}}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+		var proj dto.MediaTaskProjection
+		require.NoError(t, common.Unmarshal(body, &proj))
+		dispatch.Wait()
+
+		mu.Lock()
+		require.Equal(t, []string{"Bearer key-stop-1", "Bearer key-stop-2"}, seenAuth)
+		mu.Unlock()
+
+		var task model.Task
+		require.NoError(t, db.Where("task_id = ?", proj.TaskID).First(&task).Error)
+		// Ambiguous 500 on key-stop-2 must enter reconciling (NOT blindly refunded as FAILURE).
+		require.NotEqual(t, model.TaskStatusFailure, task.Status)
+	})
+}

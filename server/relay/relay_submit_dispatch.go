@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -175,6 +176,9 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	applyVideoSubmitPlanToRelayInfo(info, plan, task)
 	adaptor.Init(info)
 	result, taskErr := SendReservedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
+	if taskErr != nil && channel.Type == constant.ChannelTypeSandAI && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+		result, taskErr = trySandAIRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
+	}
 	if taskErr != nil {
 		common.SysLog(fmt.Sprintf("video submit dispatch failed task=%s request_id=%s code=%s", task.TaskID, plan.RequestID, taskErr.Code))
 		if handled, err := service.TryVideoFaceFallback(ctx, service.ReservedVideoTask(relayCtx), taskErr.Code); err != nil || handled {
@@ -190,6 +194,121 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 		common.SysLog(fmt.Sprintf("video submit acceptance failed task=%s request_id=%s", task.TaskID, plan.RequestID))
 		service.FinishFailedVideoSubmit(relayCtx, "video_acceptance_unknown")
 	}
+}
+
+const maxSandAIRateLimitFailovers = 4
+
+type sandAIFailoverTarget struct {
+	channel  *model.Channel
+	key      string
+	keyIndex int
+}
+
+// trySandAIRateLimitFailover handles bounded failover for Sand AI MAGI-2 after
+// an explicit HTTP 429 rejection (never on 5xx/timeout/EOF), rotating across
+// sibling enabled keys on a multi-key Sand AI channel and sibling enabled Sand
+// AI channels in the same routing group.
+func trySandAIRateLimitFailover(
+	ctx context.Context,
+	plan *model.VideoSubmitPlan,
+	initialChannel *model.Channel,
+	initialKey string,
+	relayCtx *gin.Context,
+	info *relaycommon.RelayInfo,
+	adaptor relaychannel.TaskAdaptor,
+	platform constant.TaskPlatform,
+	lastErr *dto.TaskError,
+) (*TaskSubmitResult, *dto.TaskError) {
+	reservedTask := service.ReservedVideoTask(relayCtx)
+	if reservedTask == nil || plan == nil || initialChannel == nil {
+		return nil, lastErr
+	}
+	candidates := collectSandAIFailoverTargets(ctx, plan, initialChannel, initialKey)
+	if len(candidates) == 0 {
+		return nil, lastErr
+	}
+	for i, target := range candidates {
+		if i >= maxSandAIRateLimitFailovers {
+			break
+		}
+		if err := middleware.SetupContextForPinnedChannelCredential(relayCtx, target.channel, plan.ModelName, target.key, target.keyIndex); err != nil {
+			common.SysLog(fmt.Sprintf("sandai failover channel setup failed task=%s channel=%d", reservedTask.TaskID, target.channel.Id))
+			continue
+		}
+		if err := model.ReassignRejectedVideoTaskTarget(ctx, reservedTask, target.channel.Id, target.key, target.keyIndex); err != nil {
+			common.SysLog(fmt.Sprintf("sandai failover reassign skipped task=%s err=%v", reservedTask.TaskID, err))
+			return nil, lastErr
+		}
+		info.InitChannelMeta(relayCtx)
+		applyVideoSubmitPlanToRelayInfo(info, plan, reservedTask)
+		adaptor.Init(info)
+		res, attemptErr := sendDispatchedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
+		if attemptErr == nil {
+			return res, nil
+		}
+		lastErr = attemptErr
+		// Strictly stop on any non-429 or ambiguous failure so a non-idempotent
+		// Sand AI create is never resent after a timeout or 5xx.
+		if !relayCtx.GetBool("video_submission_rejected") || attemptErr.StatusCode != http.StatusTooManyRequests {
+			return nil, attemptErr
+		}
+	}
+	return nil, lastErr
+}
+
+func collectSandAIFailoverTargets(ctx context.Context, plan *model.VideoSubmitPlan, initialChannel *model.Channel, initialKey string) []sandAIFailoverTarget {
+	requiresDomesticWatermark := bytes.Contains(plan.Payload, []byte(`"watermark":true`))
+	seenFingerprints := map[string]bool{}
+	if fp := model.ChannelCredentialFingerprint(initialKey); fp != "" {
+		seenFingerprints[fp] = true
+	}
+	var targets []sandAIFailoverTarget
+	appendChannelKeys := func(ch *model.Channel) {
+		if ch == nil || ch.Type != constant.ChannelTypeSandAI || ch.Status != common.ChannelStatusEnabled {
+			return
+		}
+		if requiresDomesticWatermark && !service.IsDomesticSandAIEndpoint(ch.GetBaseURL()) {
+			return
+		}
+		statusList := ch.ChannelInfo.MultiKeyStatusList
+		for idx, rawKey := range ch.GetKeys() {
+			k := strings.TrimSpace(rawKey)
+			if k == "" {
+				continue
+			}
+			if ch.ChannelInfo.IsMultiKey && statusList != nil {
+				if st, exists := statusList[idx]; exists && st != common.ChannelStatusEnabled {
+					continue
+				}
+			}
+			fp := model.ChannelCredentialFingerprint(k)
+			if fp == "" || seenFingerprints[fp] {
+				continue
+			}
+			seenFingerprints[fp] = true
+			targets = append(targets, sandAIFailoverTarget{channel: ch, key: k, keyIndex: idx})
+		}
+	}
+	// 1. Sibling enabled keys on the same multi-key Sand AI channel.
+	appendChannelKeys(initialChannel)
+	// 2. Sibling enabled Sand AI channels in the same routing group.
+	if plan.RoutingGroup != "" && plan.ModelName != "" {
+		abilities, err := model.GetEnabledAbilitiesWithChannels(plan.RoutingGroup, plan.ModelName)
+		if err == nil {
+			seenChannels := map[int]bool{initialChannel.Id: true}
+			for _, ab := range abilities {
+				if ab.ChannelType != constant.ChannelTypeSandAI || seenChannels[ab.ChannelId] {
+					continue
+				}
+				seenChannels[ab.ChannelId] = true
+				cand := &model.Channel{}
+				if err := model.DB.WithContext(ctx).First(cand, ab.ChannelId).Error; err == nil {
+					appendChannelKeys(cand)
+				}
+			}
+		}
+	}
+	return targets
 }
 
 func resolveVideoSubmitCredential(channel *model.Channel, task *model.Task, plan *model.VideoSubmitPlan) (string, int, bool) {

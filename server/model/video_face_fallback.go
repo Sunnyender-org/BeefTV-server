@@ -200,6 +200,72 @@ func MarkVideoTaskDispatched(ctx context.Context, pending *Task) error {
 	})
 }
 
+// ReassignRejectedVideoTaskTarget atomically moves the dispatched channel,
+// per-task credential + fingerprint, submission/plan routing rows, and channel
+// reservation quota attribution after an explicit upstream rejection (e.g.
+// Sand AI HTTP 429) before any upstream task ID was created.
+func ReassignRejectedVideoTaskTarget(ctx context.Context, pending *Task, channelID int, key string, keyIndex int) error {
+	var updated Task
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task Task
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, pending.ID).Error; err != nil {
+			return err
+		}
+		if task.Status != TaskStatusSubmitting || !task.PrivateData.VideoDispatchStarted || task.PrivateData.UpstreamTaskID != "" || task.PrivateData.VideoFaceRejection != "" || task.PrivateData.VideoSubmitAttempt != pending.PrivateData.VideoSubmitAttempt || task.ChannelId != pending.ChannelId {
+			return errors.New("video dispatch ownership lost")
+		}
+		oldChannel := task.ChannelId
+		fp := ChannelCredentialFingerprint(key)
+		task.ChannelId = channelID
+		task.PrivateData.Key = key
+		task.PrivateData.CredentialFingerprint = fp
+		task.PrivateData.VideoDispatchStartedAt = time.Now().Unix()
+		task.PrivateData.VideoSubmissionDiagnostic = ""
+		task.PrivateData.VideoSubmissionHTTPStatus = 0
+		if err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
+			"channel_id":   task.ChannelId,
+			"private_data": task.PrivateData,
+		}).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&VideoSubmitPlan{}) {
+			if err := tx.Model(&VideoSubmitPlan{}).Where("task_id = ?", task.ID).Updates(map[string]any{
+				"channel_id":             channelID,
+				"channel_key_index":      keyIndex,
+				"credential_fingerprint": fp,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if channelID != oldChannel {
+			if task.PrivateData.VideoSubmissionID != "" && tx.Migrator().HasTable(&VideoSubmission{}) {
+				if err := tx.Model(&VideoSubmission{}).Where("id = ?", task.PrivateData.VideoSubmissionID).Update("channel_id", channelID).Error; err != nil {
+					return err
+				}
+			}
+			_, column := channelUsedQuotaColumn(normalizeWalletMarket(task.PrivateData.WalletMarket))
+			if err := tx.Model(&Channel{}).Where("id = ?", oldChannel).Update(column, gorm.Expr(column+" - ?", task.Quota)).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Update(column, gorm.Expr(column+" + ?", task.Quota)).Error; err != nil {
+				return err
+			}
+			if tx.Migrator().HasTable(&VideoPoll{}) {
+				if err := tx.Model(&VideoPoll{}).Where("task_id = ?", task.ID).Update("channel_id", channelID).Error; err != nil {
+					return err
+				}
+			}
+		}
+		updated = task
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	*pending = updated
+	return nil
+}
+
 // RecordVideoFaceRejection journals a definite provider rejection before routing
 // can fail. Recovery may select a target, but must never send this source again.
 func RecordVideoFaceRejection(ctx context.Context, expected *Task, code string) (bool, error) {

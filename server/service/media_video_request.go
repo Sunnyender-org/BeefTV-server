@@ -43,7 +43,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			}
 			// Delivery preference is gateway-only; never forward it to upstream providers.
 			continue
-		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "seed", "enhance_prompt", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
 			if req.Operation != "video_translation" && !(key == "output_format" && req.Operation == "depth_capture") {
 				return fail(fmt.Sprintf("unsupported video option %s", key))

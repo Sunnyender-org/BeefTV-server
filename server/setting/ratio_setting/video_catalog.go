@@ -26,7 +26,13 @@ const FalH3BaseModel = "minimax-h3"
 const FalH3BeefTVModel = "minimax-h3-beeftv"
 
 const PayloadHiggsfieldMagi2 = "higgsfield-magi2"
+const PayloadSandAIMagi2 = "sandai-magi2"
 const HiggsfieldMagi2Model = "magi-2"
+const SandAIMagi2Model = HiggsfieldMagi2Model
+
+func IsMagi2Payload(payload string) bool {
+	return payload == PayloadHiggsfieldMagi2 || payload == PayloadSandAIMagi2
+}
 
 // IsFalH3BaseModel reports whether id follows the base MiniMax H3 FAL contract
 // (integer 5–15s output seconds, full omni-reference without fal invoice
@@ -300,29 +306,29 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		if s.Pricing.Mode != "seconds" {
 			return fmt.Errorf("TokenHub Kling requires additive second pricing")
 		}
-	case PayloadHiggsfieldMagi2:
+	case PayloadHiggsfieldMagi2, PayloadSandAIMagi2:
 		if s.Seconds == nil || s.Seconds.Min < 4 || s.Seconds.Max > 30 || s.Seconds.Auto || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
-			return fmt.Errorf("invalid Higgsfield MAGI-2 duration configuration")
+			return fmt.Errorf("invalid MAGI-2 duration configuration")
 		}
 		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
-			return fmt.Errorf("Higgsfield MAGI-2 requires output-second pricing")
+			return fmt.Errorf("MAGI-2 requires output-second pricing")
 		}
 		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max > 5 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
-			return fmt.Errorf("invalid Higgsfield MAGI-2 reference capabilities")
+			return fmt.Errorf("invalid MAGI-2 reference capabilities")
 		}
 		for _, ratio := range s.Ratios {
 			if !common.StringsContains([]string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, ratio) {
-				return fmt.Errorf("unsupported Higgsfield MAGI-2 ratio")
+				return fmt.Errorf("unsupported MAGI-2 ratio")
 			}
 		}
 		for _, resolution := range s.Resolutions {
 			if resolution != "1080p" {
-				return fmt.Errorf("unsupported Higgsfield MAGI-2 resolution")
+				return fmt.Errorf("unsupported MAGI-2 resolution")
 			}
 		}
 		for resolution, rate := range s.Pricing.Rates {
 			if resolution != "1080p" || rate.Input != 0 {
-				return fmt.Errorf("invalid Higgsfield MAGI-2 price tier")
+				return fmt.Errorf("invalid MAGI-2 price tier")
 			}
 		}
 	default:
@@ -332,11 +338,11 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		return fmt.Errorf("invalid editing capability")
 	}
 	tokenSeedance := s.Payload == "seedance" && s.Pricing.Mode == "tokens"
-	higgsfieldMagi2 := s.Payload == PayloadHiggsfieldMagi2
+	magi2 := IsMagi2Payload(s.Payload)
 	maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia := 15, 12, 100*1024*1024, 15.0, 12
 	if tokenSeedance {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 30, 200*1024*1024, 30.0, 50
-	} else if higgsfieldMagi2 {
+	} else if magi2 {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 200*1024*1024, 30.0, 20
 	}
 	if !s.InheritsSource {
@@ -380,7 +386,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		if !common.StringsContains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) {
 			return fmt.Errorf("invalid video price for %s/%s", id, resolution)
 		}
-		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && s.Payload != PayloadHiggsfieldMagi2 {
+		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && !IsMagi2Payload(s.Payload) {
 			return fmt.Errorf("reference video price is required")
 		}
 	}
@@ -390,7 +396,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		}
 	}
 	media := s.Images.Max + s.Videos.Max
-	if tokenSeedance || higgsfieldMagi2 {
+	if tokenSeedance || magi2 {
 		media += s.Audios.Max
 	}
 	if media > maxMedia {
@@ -423,7 +429,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 
 func validateSeedanceCapabilityFields(s VideoModelSpec, tokenSeedance bool) error {
 	if !tokenSeedance {
-		audioOnlyAllowed := s.Payload == PayloadHiggsfieldMagi2
+		audioOnlyAllowed := IsMagi2Payload(s.Payload)
 		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || s.FrameRatioAdaptive || s.Seconds != nil && s.Seconds.Auto || len(s.TaskTypes) > 0 || len(s.OutputFormats) > 0 || len(s.Unsupported) > 0 {
 			return fmt.Errorf("extended Seedance token capabilities are not valid for this protocol")
 		}
@@ -626,6 +632,15 @@ func VideoTemplate(kind string) VideoModelSpec {
 			Resolutions: []string{"1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
 			Audio: true, AudioOnly: true, Pricing: VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}}
 	}
+	if kind == PayloadSandAIMagi2 {
+		s = VideoModelSpec{ID: SandAIMagi2Model, Label: "MAGI-2", Family: "sand", Payload: PayloadSandAIMagi2, SourceGroup: "企业",
+			Images:      VideoReferenceLimits{Max: 10, MaxBytes: 30_000_000, MinWidth: 16, MaxWidth: 10000, MinHeight: 16, MaxHeight: 10000, MinAspect: 0.01, MaxAspect: 100},
+			Videos:      VideoReferenceLimits{Max: 5, MaxBytes: 200_000_000, MaxTotalSeconds: 30},
+			Audios:      VideoReferenceLimits{Max: 5, MaxBytes: 15_000_000, MaxTotalSeconds: 30},
+			Seconds:     &VideoSeconds{Min: 4, Max: 30, Default: 5},
+			Resolutions: []string{"1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+			Audio: true, AudioOnly: true, Pricing: VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}}
+	}
 	return s
 }
 
@@ -636,7 +651,7 @@ func (s VideoModelSpec) EffectiveImageDimensionBounds() (minW, maxW, minH, maxH 
 	lim := s.Images
 	if lim.MinWidth == 0 && lim.MaxWidth == 0 && lim.MinHeight == 0 && lim.MaxHeight == 0 && lim.MinAspect == 0 && lim.MaxAspect == 0 {
 		switch s.Payload {
-		case "seedance", PayloadFalH3:
+		case "seedance", PayloadFalH3, PayloadSandAIMagi2:
 			lim = VideoTemplate(s.Payload).Images
 		default:
 			return 0, 0, 0, 0, 0, 0, false
@@ -749,6 +764,8 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 		return channelType == constant.ChannelTypeFal
 	case PayloadHiggsfieldMagi2:
 		return channelType == constant.ChannelTypeHiggsfield
+	case PayloadSandAIMagi2:
+		return channelType == constant.ChannelTypeSandAI
 	}
 	return false
 }

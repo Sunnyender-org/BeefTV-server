@@ -1077,6 +1077,7 @@ func isBareSupplierFailureReason(lower string) bool {
 	switch strings.TrimRight(strings.TrimSpace(lower), ".") {
 	case "fal video generation failed",
 		"higgsfield video generation failed",
+		"sand ai video generation failed",
 		"tokenhub kling task failed",
 		"topaz upscaling failed":
 		return true
@@ -1143,6 +1144,9 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		"queue for partition",
 		"not enough credits",
 		"insufficient credits",
+		"insufficientbalance",
+		"insufficient balance",
+		"ratelimitexceeded",
 		"reached the maximum concurrency",
 		"reached the account concurrency limit",
 		"request or generated output did not pass content moderation",
@@ -1158,6 +1162,8 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 	}
 	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
 	return strings.Contains(lowerCode, "requestlimitexceeded") ||
+		strings.Contains(lowerCode, "ratelimitexceeded") ||
+		strings.Contains(lowerCode, "insufficientbalance") ||
 		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
 		strings.Contains(lowerCode, "downloadfailed") ||
 		lowerCode == "internalserviceerror" ||
@@ -1211,8 +1217,13 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 	}
 	if msg == CrowdedTaskPublicMessage || strings.Contains(msg, "当前余额较低") || strings.Contains(msg, "请充值") ||
 		strings.Contains(lowerCode, "requestlimitexceeded") ||
+		strings.Contains(lowerCode, "ratelimitexceeded") ||
+		strings.Contains(lowerCode, "insufficientbalance") ||
 		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
 		(!isReferenceAssetDownloadError(lowerMsg) && isArkAssetQuotaOrRateLimitReason(lowerMsg)) ||
+		strings.Contains(lowerMsg, "ratelimitexceeded") ||
+		strings.Contains(lowerMsg, "insufficientbalance") ||
+		strings.Contains(lowerMsg, "insufficient balance") ||
 		strings.Contains(lowerMsg, "reached the maximum concurrency") ||
 		strings.Contains(lowerMsg, "reached the account concurrency limit") ||
 		strings.Contains(lowerMsg, "account_queue_full") ||

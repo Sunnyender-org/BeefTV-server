@@ -124,7 +124,7 @@ func enterprisePricebookModelMetaFor(
 		}
 		if spec, inCatalog := videoCatalog[name]; inCatalog {
 			if price.VideoPricing.Mode == "seconds" {
-				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && spec.Payload != ratio_setting.PayloadHiggsfieldMagi2) || spec.Payload == "grok-edit" {
+				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && !ratio_setting.IsMagi2Payload(spec.Payload)) || spec.Payload == "grok-edit" {
 					item.SupportsReferenceVideo = true
 				}
 				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel) {

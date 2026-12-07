@@ -167,11 +167,14 @@ var upstreamCrowdedMessagePatterns = []string{
 	"rate limit reached",
 	"rate limit exceeded",
 	"rate_limit_exceeded",
+	"ratelimitexceeded",
 	"quota_exceeded",
 	"insufficient_quota",
 	// 外部账号/订阅余额：对我方终端用户不是他的账户余额问题。
 	"insufficient account balance",
 	"account balance is insufficient",
+	"insufficientbalance",
+	"insufficient balance",
 	// Anthropic 直连账号欠费时返回的是 400 invalid_request_error，文案里带
 	// "credit balance is too low"，同样是渠道方的问题而不是我方用户的。
 	"credit balance is too low",

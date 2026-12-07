@@ -74,7 +74,8 @@ const (
 	ChannelTypeFal           = 66
 	ChannelTypeNotion        = 67
 	ChannelTypeHiggsfield    = 68
-	ChannelTypeDummy         = 69 // this one is only for count, do not add any channel after this
+	ChannelTypeSandAI        = 69
+	ChannelTypeDummy         = 70 // this one is only for count, do not add any channel after this
 
 )
 
@@ -148,6 +149,7 @@ var ChannelBaseURLs = []string{
 	"https://queue.fal.run",                     //66 fal asynchronous video queue
 	"",                                          //67 removed
 	"https://api.higgsfield.ai",                 //68 Higgsfield asynchronous media API
+	"https://api.sandai.cn",                     //69 Sand AI official MAGI-2 API (Ark-compatible)
 }
 
 var ChannelTypeNames = map[int]string{
@@ -206,6 +208,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeReplicate:      "Replicate",
 	ChannelTypeFal:            "fal.ai",
 	ChannelTypeHiggsfield:     "Higgsfield",
+	ChannelTypeSandAI:         "SandAI",
 }
 
 // UnsupportedChannelTypes returns legacy/removed channel types that must never

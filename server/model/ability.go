@@ -36,7 +36,7 @@ type AbilityWithChannel struct {
 
 // IsBeefTVCatalogChannel reports whether a channel belongs to the approved
 // upstream supplier families exposed on BeefTV (Tencent, official Volcengine/BytePlus,
-// official Alibaba Cloud Model Studio, fal, Higgsfield).
+// official Alibaba Cloud Model Studio, fal, Higgsfield, official Sand AI).
 func IsBeefTVCatalogChannel(channelType int, baseURL string) bool {
 	return IsBeefTVCatalogChannelWithSetting(channelType, baseURL, "")
 }
@@ -46,7 +46,7 @@ func IsBeefTVCatalogChannel(channelType int, baseURL string) bool {
 // into the BeefTV catalog via ChannelSettings.BeefTVCatalogEnabled.
 func IsBeefTVCatalogChannelWithSetting(channelType int, baseURL, settingRaw string) bool {
 	switch channelType {
-	case constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield:
+	case constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI:
 		return true
 	case constant.ChannelTypeVolcEngine, constant.ChannelTypeDoubaoVideo:
 		return isOfficialVolcengineOrBytePlusBaseURL(baseURL)

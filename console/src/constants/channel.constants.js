@@ -190,6 +190,11 @@ export const CHANNEL_OPTIONS = [
     color: 'violet',
     label: 'Higgsfield',
   },
+  {
+    value: 69,
+    color: 'cyan',
+    label: 'Sand AI',
+  },
 ];
 
 // Channel types that support upstream model list fetching in UI.

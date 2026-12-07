@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
+	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	"github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -178,7 +179,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		setVideoModelCapabilities(entry, capability)
 		return
 	}
-	if spec.Payload == ratio_setting.PayloadHiggsfieldMagi2 && spec.Seconds != nil {
+	if ratio_setting.IsMagi2Payload(spec.Payload) && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
 		magiPricing := spec.Pricing
 		if magiPricing.Mode == "" {
@@ -222,31 +223,45 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		if len(spec.Ratios) > 0 {
 			defaultRatio = spec.Ratios[0]
 		}
+		promptMaxChars := taskhiggsfield.MaxPromptChars
+		minMediaSec := int(taskhiggsfield.MinMediaDurationSeconds)
+		maxMediaSec := int(taskhiggsfield.MaxMediaDurationSeconds)
+		maxMediaTotalSec := int(taskhiggsfield.MaxMediaTotalDurationSeconds)
+		if spec.Payload == ratio_setting.PayloadSandAIMagi2 {
+			promptMaxChars = tasksandai.MaxPromptChars
+			minMediaSec = int(tasksandai.MinMediaDurationSeconds)
+			maxMediaSec = int(tasksandai.MaxMediaDurationSeconds)
+			maxMediaTotalSec = int(tasksandai.MaxMediaTotalDurationSeconds)
+		}
 		videoTotalMax := int(spec.Videos.MaxTotalSeconds)
 		if videoTotalMax <= 0 {
-			videoTotalMax = int(taskhiggsfield.MaxMediaTotalDurationSeconds)
+			videoTotalMax = maxMediaTotalSec
 		}
 		audioTotalMax := int(spec.Audios.MaxTotalSeconds)
 		if audioTotalMax <= 0 {
-			audioTotalMax = int(taskhiggsfield.MaxMediaTotalDurationSeconds)
+			audioTotalMax = maxMediaTotalSec
 		}
 		refs := map[string]any{
-			"promptMaxChars":               taskhiggsfield.MaxPromptChars,
+			"promptMaxChars":               promptMaxChars,
 			"minImages":                    spec.Images.Min,
 			"maxImages":                    spec.Images.Max,
 			"maxImageBytes":                spec.Images.MaxBytes,
 			"maxVideos":                    spec.Videos.Max,
 			"maxVideoBytes":                spec.Videos.MaxBytes,
-			"minVideoDurationSeconds":      int(taskhiggsfield.MinMediaDurationSeconds),
-			"maxVideoDurationSeconds":      min(int(taskhiggsfield.MaxMediaDurationSeconds), videoTotalMax),
+			"minVideoDurationSeconds":      minMediaSec,
+			"maxVideoDurationSeconds":      min(maxMediaSec, videoTotalMax),
 			"maxVideoTotalDurationSeconds": videoTotalMax,
 			"maxAudios":                    spec.Audios.Max,
 			"maxAudioBytes":                spec.Audios.MaxBytes,
-			"minAudioDurationSeconds":      int(taskhiggsfield.MinMediaDurationSeconds),
-			"maxAudioDurationSeconds":      min(int(taskhiggsfield.MaxMediaDurationSeconds), audioTotalMax),
+			"minAudioDurationSeconds":      minMediaSec,
+			"maxAudioDurationSeconds":      min(maxMediaSec, audioTotalMax),
 			"maxAudioTotalDurationSeconds": audioTotalMax,
 		}
+		if spec.Payload == ratio_setting.PayloadSandAIMagi2 {
+			refs["maxImagePixels"] = tasksandai.MaxImagePixels
+		}
 		applyVideoImageDimensionCapabilities(refs, spec)
+		watermarkSupported := magi2WatermarkSupported(spec, group)
 		capability := map[string]any{
 			"references":          refs,
 			"duration":            map[string]any{"selection": "range", "min": spec.Seconds.Min, "max": spec.Seconds.Max, "step": 1, "default": spec.Seconds.Default},
@@ -255,11 +270,14 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"resolutions":         spec.Resolutions,
 			"defaultResolution":   spec.DefaultResolution(),
 			"generateAudio":       map[string]any{"supported": spec.Audio, "default": spec.Audio},
-			"watermark":           map[string]any{"supported": false, "default": false},
+			"watermark":           map[string]any{"supported": watermarkSupported, "default": false},
 			"operations":          operations,
 			"defaultOperation":    "text_to_video",
 			"operationReferences": operationReferences,
 			"controls":            map[string]any{"seed": true},
+		}
+		if spec.Payload == ratio_setting.PayloadSandAIMagi2 {
+			capability["referenceOrder"] = true
 		}
 		setVideoModelCapabilities(entry, capability)
 		return
@@ -382,6 +400,13 @@ func h3MuteSupported(modelName, group string) bool {
 	}
 	channelType, ok := service.ExclusiveTopRouteChannelType(group, modelName)
 	return ok && channelType == constant.ChannelTypeTencent
+}
+
+func magi2WatermarkSupported(spec ratio_setting.VideoModelSpec, group string) bool {
+	if spec.Payload != ratio_setting.PayloadSandAIMagi2 || group == "" {
+		return false
+	}
+	return service.ExclusiveTopRouteSandAIDomesticWatermarkSupported(group, spec.ID)
 }
 
 // videoDirectDeliverySupported reports whether the model's top-priority route

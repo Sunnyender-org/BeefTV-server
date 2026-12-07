@@ -11,7 +11,7 @@ func TestIsSupportedChannelTypeRejectsRemovedChannels(t *testing.T) {
 			t.Fatalf("removed channel type %d name = %q, want Unknown", removed, got)
 		}
 	}
-	for _, supported := range []int{ChannelTypeOpenAI, ChannelTypeAnthropic, ChannelTypeVolcEngine, ChannelTypeDoubaoVideo, ChannelTypeTencent, ChannelTypeFal, ChannelTypeHiggsfield} {
+	for _, supported := range []int{ChannelTypeOpenAI, ChannelTypeAnthropic, ChannelTypeVolcEngine, ChannelTypeDoubaoVideo, ChannelTypeTencent, ChannelTypeFal, ChannelTypeHiggsfield, ChannelTypeSandAI} {
 		if !IsSupportedChannelType(supported) {
 			t.Fatalf("channel type %d should be supported", supported)
 		}

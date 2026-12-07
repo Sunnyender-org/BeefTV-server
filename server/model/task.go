@@ -666,6 +666,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeDoubaoVideo ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeHiggsfield ||
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeSandAI ||
 			constant.IsMPSTaskPlatform(platform) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}

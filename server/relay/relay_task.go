@@ -559,10 +559,18 @@ func videoProviderErrorContext(info *relaycommon.RelayInfo) service.VideoProvide
 // A batch reuses the payload it froze at acceptance instead of rebuilding it from
 // a request that no longer exists.
 func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor, platform constant.TaskPlatform, requestBody io.Reader) (*TaskSubmitResult, *dto.TaskError) {
+	// Reset per-attempt rejection state so a 4xx/429 on an earlier attempt can
+	// never leak into an ambiguous failure on a later attempt.
+	c.Set("video_submission_rejected", false)
 	// 9. 发送请求
 	if err := service.MarkVideoDispatch(c, info); err != nil {
 		return nil, service.TaskErrorWrapperLocal(errors.New("video dispatch unavailable"), "video_dispatch_unavailable", 503)
 	}
+	return sendDispatchedVideoTaskBody(c, info, adaptor, platform, requestBody)
+}
+
+func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor, platform constant.TaskPlatform, requestBody io.Reader) (*TaskSubmitResult, *dto.TaskError) {
+	c.Set("video_submission_rejected", false)
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		var preSend *service.VideoSubmitPreSendError
@@ -577,7 +585,7 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 	if resp != nil && resp.StatusCode != http.StatusOK &&
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
-		!(info.ChannelType == constant.ChannelTypeHiggsfield && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
+		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
 		switch resp.StatusCode {
 		case 400, 401, 402, 403, 404, 413, 422, 429:
 			c.Set("video_submission_rejected", true)

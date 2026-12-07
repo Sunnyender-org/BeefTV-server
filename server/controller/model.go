@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/moonshot"
 	taskfal "github.com/QuantumNous/new-api/relay/channel/task/fal"
 	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
+	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -129,6 +130,7 @@ func init() {
 	channelId2Models = make(map[int][]string)
 	channelId2Models[constant.ChannelTypeFal] = []string{taskfal.Model}
 	channelId2Models[constant.ChannelTypeHiggsfield] = []string{taskhiggsfield.Model}
+	channelId2Models[constant.ChannelTypeSandAI] = []string{tasksandai.Model}
 	for i := 1; i <= constant.ChannelTypeDummy; i++ {
 		apiType, success := common.ChannelType2APIType(i)
 		if !success || apiType == constant.APITypeAIProxyLibrary {

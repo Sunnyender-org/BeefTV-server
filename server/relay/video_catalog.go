@@ -33,8 +33,8 @@ func validateCatalogVideoRequest(c *gin.Context, info *relaycommon.RelayInfo) er
 		// same plan without passing it through Seedance's first-frame requirement.
 		return nil
 	}
-	if spec.Payload == ratio_setting.PayloadHiggsfieldMagi2 {
-		// Higgsfield MAGI-2 validates all three endpoints (text/image/reference),
+	if ratio_setting.IsMagi2Payload(spec.Payload) {
+		// MAGI-2 (Sand AI / Higgsfield) validates all modes (text/frame/reference/audio),
 		// integer 4-30s duration, 1080p, 6 ratios, and media counts in its adaptor.
 		return nil
 	}

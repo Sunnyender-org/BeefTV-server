@@ -457,7 +457,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	}
 	if spec, ok := relaycommon.RequestVideoModel(c, info); ok {
 		wand := info.ChannelType == constant.ChannelTypeTencent && info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != ""
-		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || spec.Payload == ratio_setting.PayloadHiggsfieldMagi2) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
+		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || ratio_setting.IsMagi2Payload(spec.Payload)) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
 			return types.PriceData{}, fmt.Errorf("video billing rule does not match channel protocol")
 		}
 		if !wand && !(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil) && (((spec.Payload == "grok" || spec.Payload == "grok-edit") && info.ChannelType != constant.ChannelTypeGrokBuild) || (spec.Payload == "seedance" && spec.Pricing.Mode == "tokens" && info.ChannelType != constant.ChannelTypeDoubaoVideo) ||

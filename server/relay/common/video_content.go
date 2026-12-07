@@ -115,7 +115,7 @@ func validateUnadaptedVideoContent(c *gin.Context, info *RelayInfo, req TaskSubm
 		return nil
 	}
 	switch info.SettlementChannelType() {
-	case constant.ChannelTypeUnknown, constant.ChannelTypeKling, constant.ChannelTypeAli, constant.ChannelTypeTencent, constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeGrokBuild:
+	case constant.ChannelTypeUnknown, constant.ChannelTypeKling, constant.ChannelTypeAli, constant.ChannelTypeTencent, constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI, constant.ChannelTypeGrokBuild:
 		return nil
 	}
 	if info.SettlementChannelType() == constant.ChannelTypeOpenAI && ratio_setting.IsTokenBoxVideoRoute(info.UsingGroup, info.OriginModelName) {

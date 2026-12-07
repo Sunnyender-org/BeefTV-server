@@ -30,6 +30,7 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	switch channelType {
 	case constant.ChannelTypeFal,
 		constant.ChannelTypeHiggsfield,
+		constant.ChannelTypeSandAI,
 		constant.ChannelTypeDoubaoVideo,
 		constant.ChannelTypeSora,
 		constant.ChannelTypeKling,

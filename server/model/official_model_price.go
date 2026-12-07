@@ -62,6 +62,7 @@ func officialPricePointer(v float64) *float64 { return &v }
 var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 	ratio_setting.Wan3VideoModel:      {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方 480P 基准价 ¥0.30/秒，美元参考值按审定口径记为 $0.05/秒；720P 与 1080P 按分辨率倍率换算。"},
 	ratio_setting.Wan3VideoPrimeModel: {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方 480P 基准价 ¥0.45/秒（国际站 480P $0.068/秒、北京 $0.0636/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
+	ratio_setting.SandAIMagi2Model:    {PerRequest: officialPricePointer(0.08), Unit: OfficialPriceUnitSecond, Source: "https://platform.sand.ai/docs/model-pricing/", Note: "Sand AI 官方 1080p 原价 $0.08/秒（国内站 ¥0.50/秒）。"},
 	"qwen3.8-omni-flash":              {Input: 0.113, Output: 0.382, CacheRead: officialPricePointer(0.014), CacheWrite: officialPricePointer(0), Source: "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/model-pricing", Note: "百炼官方北京/全球原价：输入 $0.113/M（¥0.80/M）、缓存命中 $0.014/M（¥0.10/M）、输出 $0.382/M（¥2.70/M）。"},
 	"claude-fable-5-1":           {Input: 10, Output: 50, CacheRead: officialPricePointer(0.25), CacheWrite: officialPricePointer(12.5), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
 	"claude-opus-5":              {Input: 5, Output: 25, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(6.25), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
@@ -441,6 +442,7 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		tencentMPSSource      = "https://cloud.tencent.com/document/product/862/34173"
 		minimaxSource         = "https://platform.minimaxi.com/document/Price"
 		byteplusSource        = "https://docs.byteplus.com/en/docs/ModelArk/model-pricing"
+		sandaiSource          = "https://platform.sandai.cn/docs/model-pricing/"
 	)
 
 	flashVSR1080pCNY := roundOfficialFinePrice(1920.0 * 1080.0 * 24.0 / 1_000_000.0 * 0.0005 * fx)
@@ -488,6 +490,12 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 			"1080p": 1.80,
 		},
 		Source: aliyunSource,
+	}
+	out[ratio_setting.SandAIMagi2Model] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"1080p": 0.50,
+		},
+		Source: sandaiSource,
 	}
 
 	// Self-hosted video upscale: compared against fal.ai openimaginglab/flashvsr-plus

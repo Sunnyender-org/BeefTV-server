@@ -265,6 +265,7 @@ export default function VideoPriceLadderSettings({
                     { value: 'tokenhub-kling', label: 'TokenHub 可灵 V3' },
                     { value: 'fal-h3', label: 'MiniMax H3 (fal.ai / 自部署)' },
                     { value: 'higgsfield-magi2', label: 'MAGI-2 (Higgsfield)' },
+                    { value: 'sandai-magi2', label: 'MAGI-2 (Sand AI 官方)' },
                     { value: 'seedance', label: t('Seedance 视频生成') },
                   ]}
                 />,
@@ -419,6 +420,7 @@ export default function VideoPriceLadderSettings({
                         (v) => nested('seconds', 'min', v),
                         1,
                         draft.payload === 'higgsfield-magi2' ||
+                          draft.payload === 'sandai-magi2' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -431,6 +433,7 @@ export default function VideoPriceLadderSettings({
                         (v) => nested('seconds', 'max', v),
                         1,
                         draft.payload === 'higgsfield-magi2' ||
+                          draft.payload === 'sandai-magi2' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -443,6 +446,7 @@ export default function VideoPriceLadderSettings({
                         (v) => nested('seconds', 'fallback', v),
                         1,
                         draft.payload === 'higgsfield-magi2' ||
+                          draft.payload === 'sandai-magi2' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -456,7 +460,10 @@ export default function VideoPriceLadderSettings({
                     draft.images.max,
                     (v) => nested('images', 'max', v),
                     0,
-                    draft.payload === 'higgsfield-magi2' ? 10 : 9,
+                    draft.payload === 'higgsfield-magi2' ||
+                      draft.payload === 'sandai-magi2'
+                      ? 10
+                      : 9,
                   ),
                 )}
                 {field(
@@ -465,7 +472,10 @@ export default function VideoPriceLadderSettings({
                     draft.videos.max,
                     (v) => nested('videos', 'max', v),
                     draft.videos.min,
-                    draft.payload === 'higgsfield-magi2' ? 5 : 3,
+                    draft.payload === 'higgsfield-magi2' ||
+                      draft.payload === 'sandai-magi2'
+                      ? 5
+                      : 3,
                   ),
                 )}
                 {field(
@@ -475,6 +485,7 @@ export default function VideoPriceLadderSettings({
                     (v) => nested('videos', 'maxTotalSeconds', v),
                     0,
                     draft.payload === 'higgsfield-magi2' ||
+                      draft.payload === 'sandai-magi2' ||
                       draft.pricing.mode === 'tokens'
                       ? 30
                       : 15,
@@ -488,6 +499,7 @@ export default function VideoPriceLadderSettings({
                       (v) => nested('seconds', 'maxWithImages', v),
                       0,
                       draft.payload === 'higgsfield-magi2' ||
+                        draft.payload === 'sandai-magi2' ||
                         draft.pricing.mode === 'tokens'
                         ? 30
                         : 15,

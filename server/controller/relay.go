@@ -1330,7 +1330,7 @@ func RelayTask(c *gin.Context) {
 			break
 		}
 
-		if !taskErr.LocalError {
+		if !taskErr.LocalError && !(channel.Type == constant.ChannelTypeSandAI && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
@@ -1340,6 +1340,7 @@ func RelayTask(c *gin.Context) {
 		if !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
+		service.ExcludeChannelForRequest(c, channel.Id)
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -1494,9 +1495,10 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 	if taskErr == nil {
 		return false
 	}
-	// Higgsfield Idempotency-Key is account-scoped; never rotate to another key/channel
-	// after an ambiguous paid create failure (5xx/transport error without explicit rejection).
-	if c.GetInt("channel_type") == constant.ChannelTypeHiggsfield && !c.GetBool("video_submission_rejected") {
+	// Higgsfield Idempotency-Key is account-scoped and Sand AI task creation is not
+	// idempotent; never rotate to another key/channel after an ambiguous paid create
+	// failure (5xx/transport error without explicit rejection).
+	if (c.GetInt("channel_type") == constant.ChannelTypeHiggsfield || c.GetInt("channel_type") == constant.ChannelTypeSandAI) && !c.GetBool("video_submission_rejected") {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {

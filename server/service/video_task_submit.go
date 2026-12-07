@@ -253,7 +253,7 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 		return nil
 	}
 	task.PrivateData.VideoDispatchStarted = true
-	if info != nil && (constant.IsMPSTaskPlatform(task.Platform) || info.ChannelType == constant.ChannelTypeHiggsfield) && strings.TrimSpace(info.ApiKey) != "" {
+	if info != nil && (constant.IsMPSTaskPlatform(task.Platform) || info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI) && strings.TrimSpace(info.ApiKey) != "" {
 		task.PrivateData.Key = info.ApiKey
 	}
 	task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)

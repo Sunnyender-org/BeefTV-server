@@ -33,6 +33,7 @@ import (
 	taskdoubao "github.com/QuantumNous/new-api/relay/channel/task/doubao"
 	taskfal "github.com/QuantumNous/new-api/relay/channel/task/fal"
 	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
+	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	taskmps "github.com/QuantumNous/new-api/relay/channel/task/mps"
 	taskGemini "github.com/QuantumNous/new-api/relay/channel/task/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/task/hailuo"
@@ -175,6 +176,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 			return &taskfal.TaskAdaptor{}
 		case constant.ChannelTypeHiggsfield:
 			return &taskhiggsfield.TaskAdaptor{}
+		case constant.ChannelTypeSandAI:
+			return &tasksandai.TaskAdaptor{}
 		case constant.ChannelTypeTencent:
 			return tasktokenhub.NewDispatchAdaptor()
 		}
