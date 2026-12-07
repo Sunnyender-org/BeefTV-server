@@ -25,6 +25,7 @@ import PublicHeader from './Overseas/GlobalPublicHeader';
 import PublicFooter from './Overseas/GlobalPublicFooter';
 import CampaignBanner from './CampaignBanner';
 import Sidebar from './Overseas/SiderBar';
+import RouteErrorBoundary from './RouteErrorBoundary';
 import { API } from './Overseas/runtime';
 import {
   AdminRoute,
@@ -127,7 +128,9 @@ function Shell({ children }) {
       </aside>
       <div className='enterprise-main'>
         <div className='workspace-page-transition' key={location.pathname}>
-          {children}
+          <RouteErrorBoundary resetKey={location.pathname}>
+            {children}
+          </RouteErrorBoundary>
         </div>
       </div>
     </div>
@@ -316,8 +319,9 @@ export default function EnterpriseApp() {
             {brandRedirect ? (
               <BrandRedirect to={brandRedirect} />
             ) : (
-              <Suspense fallback={<PageLoading />}>
-                <Routes>
+              <RouteErrorBoundary resetKey={location.pathname}>
+                <Suspense fallback={<PageLoading />}>
+                  <Routes>
                   <Route
                     path='/'
                     element={
@@ -551,7 +555,8 @@ export default function EnterpriseApp() {
                     }
                   />
                 </Routes>
-              </Suspense>
+                </Suspense>
+              </RouteErrorBoundary>
             )}
             <ToastContainer position='top-center' />
           </div>
