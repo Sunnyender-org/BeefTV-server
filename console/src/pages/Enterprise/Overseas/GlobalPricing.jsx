@@ -6,9 +6,29 @@ import {
   visibleSeedanceModels,
 } from '../../../helpers/seedance-presentation';
 export { formatCNY } from './runtime';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
-import { API } from './runtime';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Check, Copy, Pencil, RefreshCw } from 'lucide-react';
+import { UserContext } from '../../../context/User';
+import { ENTERPRISE_PRICEBOOK_URL } from '../../Setting/Ratio/enterprise-cny-pricebook-state';
+import {
+  collectHiddenAdminModels,
+  extractAdminPricingOptions,
+  groupEnterprisePricebookItems,
+} from './pricing-admin-state';
+import { API, invalidateAPIGetCache } from './runtime';
+
+const PricingModelEditorDrawer = lazy(() =>
+  import('./PricingModelEditorDrawer'),
+);
 import '../../GlobalConsole/global-console.css';
 import './enterprise-video-pricing.css';
 import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
@@ -470,6 +490,13 @@ export function buildMediaProcessingEntries(rows = []) {
       showModelId: Boolean(!merged && first.spec.showModelId),
       row: first.row,
       items: priceItems,
+      modelOptions: items.map((entry) => ({
+        modelName: entry.row.model_name,
+        label: merged
+          ? `${featureName} · ${entry.spec.variantLabel || entry.spec.featureName}`
+          : entry.spec.featureName,
+        row: entry.row,
+      })),
     };
   });
 }
@@ -631,6 +658,34 @@ function OfficialComparison({ row, video = false }) {
       <a href={row.official_source} target='_blank' rel='noopener noreferrer'>{text}</a>
     ) : text}
   </span>;
+}
+
+function ComparisonCellContent({
+  row,
+  video = false,
+  editMode = false,
+  editDisabled = false,
+  onEdit,
+  editLabel = '',
+}) {
+  if (!editMode || !onEdit) {
+    return <OfficialComparison row={row} video={video} />;
+  }
+  return (
+    <div className='workspace-pricing-comparison-edit'>
+      <OfficialComparison row={row} video={video} />
+      <button
+        type='button'
+        className='workspace-pricing-edit-btn'
+        disabled={editDisabled}
+        onClick={onEdit}
+        aria-label={`编辑 ${editLabel || row?.model_name || '价格'}`}
+      >
+        <Pencil size={12} strokeWidth={1.75} aria-hidden='true' />
+        <span>编辑</span>
+      </button>
+    </div>
+  );
 }
 
 function ModelName({ row, video = false, fallbackName = '' }) {
@@ -838,7 +893,7 @@ function ModelCapabilityTags({ capability }) {
   );
 }
 
-function VideoTable({ rows, capabilities }) {
+function VideoTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
   const hasTokenVideoRef = rows.some(row =>
     (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
   );
@@ -847,10 +902,20 @@ function VideoTable({ rows, capabilities }) {
       {rows.map(row => {
         const items = videoPriceItems(row);
         const cap = capabilities?.[row.model_name];
-        return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+        const label = row.display_name?.trim() || seedanceDisplayName(row.model_name) || row.model_name;
+        return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
           {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /><ModelCapabilityTags capability={cap} /></th>}
           <td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
-          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
+          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
+            <ComparisonCellContent
+              row={row}
+              video
+              editMode={editMode}
+              editDisabled={editDisabled}
+              editLabel={label}
+              onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+            />
+          </td>}
         </tr>)}</tbody>;
       })}
     </PriceTable>
@@ -858,26 +923,36 @@ function VideoTable({ rows, capabilities }) {
   </>;
 }
 
-function UpscaleTable({ rows, capabilities }) {
+function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
   return <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
     {rows.map(row => {
       const items = upscalePriceItems(row);
       const key = String(row.model_name || '').trim().toLowerCase();
       const fallbackName = UPSCALE_MODELS[key]?.name || '';
+      const label = row.display_name?.trim() || fallbackName || row.model_name;
       const cap = capabilities?.[row.model_name];
-      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+      return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
         <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
         <td>{item.unit}</td>
         <td>{item.spec}</td>
         <td>{item.project}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} video /></td>}
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
+          <ComparisonCellContent
+            row={row}
+            video
+            editMode={editMode}
+            editDisabled={editDisabled}
+            editLabel={label}
+            onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+          />
+        </td>}
       </tr>)}</tbody>;
     })}
   </PriceTable>;
 }
 
-function MediaProcessingTable({ entries }) {
+function MediaProcessingTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
   const notes = entries
     .map((entry) => ({
       key: entry.key,
@@ -887,10 +962,25 @@ function MediaProcessingTable({ entries }) {
     .filter((item) => item.note && !isDemoNote(item.note));
   return <>
     <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
-      {entries.map(entry => <tbody key={entry.key}>{entry.items.map((item, index) => <tr key={index}>
+      {entries.map(entry => <tbody key={entry.key} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{entry.items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
         <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}><OfficialComparison row={entry.row} video /></td>}
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}>
+          <ComparisonCellContent
+            row={entry.row}
+            video
+            editMode={editMode}
+            editDisabled={editDisabled}
+            editLabel={entry.featureName}
+            onEdit={() =>
+              onEditModel?.(
+                entry.modelOptions?.length
+                  ? entry.modelOptions
+                  : [{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }],
+              )
+            }
+          />
+        </td>}
       </tr>)}</tbody>)}
     </PriceTable>
     {notes.map((item) => (
@@ -901,14 +991,22 @@ function MediaProcessingTable({ entries }) {
   </>;
 }
 
-function WebToolsTable({ entries }) {
+function WebToolsTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
   return <PriceTable label='联网搜索价格' columns={['功能', '单价', '单位', '计费项目']}>
-    <tbody>{entries.map(entry => <tr key={entry.key}>
+    <tbody>{entries.map(entry => <tr key={entry.key} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
       <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
       <td><Price value={entry.value} /></td>
       <td>{entry.unit}</td>
       <td>{entry.project}</td>
-      <td className='workspace-pricing-comparison-cell'><OfficialComparison row={entry.row} /></td>
+      <td className='workspace-pricing-comparison-cell'>
+        <ComparisonCellContent
+          row={entry.row}
+          editMode={editMode}
+          editDisabled={editDisabled}
+          editLabel={entry.featureName}
+          onEdit={() => onEditModel?.([{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }])}
+        />
+      </td>
     </tr>)}</tbody>
   </PriceTable>;
 }
@@ -1043,7 +1141,7 @@ function itemPrices(row, kind) {
   }];
 }
 
-function ItemTable({ rows, kind, capabilities }) {
+function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = false, onEditModel }) {
   const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
   const columns = ['模型', '单价', '单位', ...(hasSpecs ? ['规格'] : []), '计费项目'];
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
@@ -1051,13 +1149,22 @@ function ItemTable({ rows, kind, capabilities }) {
       const items = itemPrices(row, kind);
       const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && Boolean(defaultImageTier(row.image_price_table));
       const cap = capabilities?.[row.model_name];
-      return <tbody key={row.model_name}>{items.map((item, index) => <tr key={index}>
+      const label = row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
+      return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} /><ModelCapabilityTags capability={cap} />
         </th>}
         <td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
         {hasSpecs && <td>{item.spec || [row.resolution, row.quality].filter(Boolean).join(' / ') || '—'}{item.autoQuality && <small className='workspace-image-auto-note'>按 {item.autoQuality} 计费</small>}{item.defaultNote && <small className='workspace-image-auto-note'>{item.defaultNote}</small>}</td>}
         <td>{item.project}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}><OfficialComparison row={row} /></td>}
+        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
+          <ComparisonCellContent
+            row={row}
+            editMode={editMode}
+            editDisabled={editDisabled}
+            editLabel={label}
+            onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+          />
+        </td>}
       </tr>)}{hasTiers && <tr className='workspace-pricing-details-row'><td colSpan={columns.length + 1}>
         <ImageBillingDetails row={row} />
       </td></tr>}</tbody>;
@@ -1065,20 +1172,31 @@ function ItemTable({ rows, kind, capabilities }) {
   </PriceTable>;
 }
 
-function TextTable({ groups }) {
+function TextTable({ groups, editMode = false, editDisabled = false, onEditModel }) {
   const rows = groups.flatMap(group => group.rows);
   const tokens = rows.filter(row => row.mode !== 'per_request');
   const requests = rows.filter(row => row.mode === 'per_request');
   return <>
     {tokens.length > 0 && <PriceTable label='文本模型价格' columns={['模型', '输入', '输出', '缓存读取', '缓存写入', '单位']} text>
-      <tbody>{tokens.map(row => <tr key={row.model_name}>
-        <th scope='row'><ModelName row={row} /></th>
-        {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
-        <td>{TOKEN_UNIT}</td>
-        <td className='workspace-pricing-comparison-cell'><OfficialComparison row={row} /></td>
-      </tr>)}</tbody>
+      <tbody>{tokens.map(row => {
+        const label = row.display_name?.trim() || row.model_name;
+        return <tr key={row.model_name} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
+          <th scope='row'><ModelName row={row} /></th>
+          {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
+          <td>{TOKEN_UNIT}</td>
+          <td className='workspace-pricing-comparison-cell'>
+            <ComparisonCellContent
+              row={row}
+              editMode={editMode}
+              editDisabled={editDisabled}
+              editLabel={label}
+              onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+            />
+          </td>
+        </tr>;
+      })}</tbody>
     </PriceTable>}
-    {requests.length > 0 && <ItemTable rows={requests} kind='text' />}
+    {requests.length > 0 && <ItemTable rows={requests} kind='text' editMode={editMode} editDisabled={editDisabled} onEditModel={onEditModel} />}
   </>;
 }
 
@@ -1100,8 +1218,18 @@ export function GlobalPricingView({
   capabilities = {},
   initialFilter = 'all',
   onRetry,
+  canEdit = false,
+  editMode = false,
+  adminLoading = false,
+  adminError = '',
+  hiddenModels = null,
+  onToggleEditMode,
+  onReloadAdmin,
+  onEditModel,
 }) {
   const [activeFilter, setActiveFilter] = useState(initialFilter);
+  const [showHiddenPanel, setShowHiddenPanel] = useState(false);
+  const [hiddenSearch, setHiddenSearch] = useState('');
   const visibleRows = useMemo(() => visibleSeedanceModels(rows), [rows]);
   const filterChips = useMemo(() => PRICING_FILTERS.map(filter => {
     const matches = visibleRows.filter(row =>
@@ -1119,6 +1247,170 @@ export function GlobalPricingView({
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
   const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
   const docsSpecHref = `${beefTVDocsOrigin()}/docs/api/model-specs`;
+  const effectiveEditMode = Boolean(canEdit && editMode);
+  const editDisabled = adminLoading || Boolean(adminError);
+  const hiddenTotal = hiddenModels?.total || 0;
+  const hiddenNeedle = hiddenSearch.trim().toLowerCase();
+  const filteredUnpriced = useMemo(
+    () =>
+      (hiddenModels?.unpricedItems || []).filter(
+        (item) =>
+          !hiddenNeedle ||
+          item.model_name.toLowerCase().includes(hiddenNeedle) ||
+          (item.price_key || '').toLowerCase().includes(hiddenNeedle),
+      ),
+    [hiddenModels?.unpricedItems, hiddenNeedle],
+  );
+  const filteredHiddenPriced = useMemo(
+    () =>
+      (hiddenModels?.hiddenPriced || []).filter(
+        (item) =>
+          !hiddenNeedle || item.model_name.toLowerCase().includes(hiddenNeedle),
+      ),
+    [hiddenModels?.hiddenPriced, hiddenNeedle],
+  );
+
+  const renderAdminBar = () => {
+    if (!effectiveEditMode) return null;
+    return (
+      <div className='workspace-pricing-admin-wrap'>
+        <div className='workspace-pricing-admin-bar' role='region' aria-label='价格编辑模式'>
+          <div className='workspace-pricing-admin-status'>
+            {adminLoading ? (
+              <span>正在加载管理员价目表…</span>
+            ) : adminError ? (
+              <span className='workspace-pricing-admin-error'>
+                加载管理员价目失败：{adminError}
+              </span>
+            ) : (
+              <span>
+                编辑模式 · 点击任意模型右侧「编辑」可修改售价、官方参考价或分类排序
+              </span>
+            )}
+          </div>
+          <div className='workspace-pricing-admin-actions'>
+            {hiddenTotal > 0 && !adminLoading && !adminError ? (
+              <button
+                type='button'
+                className={`workspace-pricing-filter-btn${showHiddenPanel ? ' is-active' : ''}`}
+                aria-pressed={showHiddenPanel}
+                onClick={() => setShowHiddenPanel((prev) => !prev)}
+              >
+                <span>未展示 / 待定价</span>
+                <span className='workspace-pricing-filter-count'>{hiddenTotal}</span>
+              </button>
+            ) : null}
+            <button
+              type='button'
+              className='workspace-pricing-filter-btn'
+              disabled={adminLoading}
+              onClick={onReloadAdmin}
+            >
+              <RefreshCw size={12} strokeWidth={1.75} aria-hidden='true' />
+              <span>{adminError ? '重试' : '刷新'}</span>
+            </button>
+            <a className='workspace-pricing-admin-link' href='/console/setting?tab=ratio'>
+              高级设置
+            </a>
+          </div>
+        </div>
+        {showHiddenPanel && hiddenTotal > 0 && !adminLoading && !adminError ? (
+          <div className='workspace-pricing-hidden-panel'>
+            <div className='workspace-pricing-hidden-head'>
+              <strong>未在上方表格展示的企业模型（{hiddenTotal}）</strong>
+              {hiddenTotal > 6 ? (
+                <input
+                  type='search'
+                  className='workspace-pricing-hidden-search'
+                  placeholder='搜索模型 ID'
+                  aria-label='搜索未展示模型'
+                  value={hiddenSearch}
+                  onChange={(e) => setHiddenSearch(e.target.value)}
+                />
+              ) : null}
+            </div>
+            {filteredUnpriced.length > 0 ? (
+              <div className='workspace-pricing-hidden-group'>
+                <p className='workspace-pricing-hidden-subhead'>
+                  待定价模型（{filteredUnpriced.length}）
+                </p>
+                <div className='workspace-pricing-hidden-list'>
+                  {filteredUnpriced.map((item) => (
+                    <div key={item.model_name} className='workspace-pricing-hidden-item'>
+                      <div className='workspace-pricing-hidden-meta'>
+                        <code>{item.model_name}</code>
+                        <span>
+                          {item.billing === 'tokens'
+                            ? '按 Token'
+                            : item.billing === 'video'
+                              ? '按视频（需高级设置）'
+                              : '按次 / 固定'}
+                        </span>
+                      </div>
+                      {item.billing === 'video' ? (
+                        <a
+                          className='workspace-pricing-edit-btn'
+                          href='/console/setting?tab=ratio'
+                        >
+                          去高级设置
+                        </a>
+                      ) : (
+                        <button
+                          type='button'
+                          className='workspace-pricing-edit-btn'
+                          onClick={() =>
+                            onEditModel?.([
+                              { modelName: item.model_name, label: item.model_name, row: null },
+                            ])
+                          }
+                        >
+                          去定价
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {filteredHiddenPriced.length > 0 ? (
+              <div className='workspace-pricing-hidden-group'>
+                <p className='workspace-pricing-hidden-subhead'>
+                  仅在企业价目表中（{filteredHiddenPriced.length}）
+                </p>
+                <div className='workspace-pricing-hidden-list'>
+                  {filteredHiddenPriced.map((item) => (
+                    <div key={item.model_name} className='workspace-pricing-hidden-item'>
+                      <div className='workspace-pricing-hidden-meta'>
+                        <code>{item.model_name}</code>
+                        {item.kind === 'image-matrix' ? (
+                          <span>{item.keyCount} 个档位</span>
+                        ) : null}
+                      </div>
+                      <button
+                        type='button'
+                        className='workspace-pricing-edit-btn'
+                        onClick={() =>
+                          onEditModel?.([
+                            { modelName: item.model_name, label: item.model_name, row: null },
+                          ])
+                        }
+                      >
+                        <Pencil size={12} strokeWidth={1.75} aria-hidden='true' />
+                        <span>编辑</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {filteredUnpriced.length === 0 && filteredHiddenPriced.length === 0 ? (
+              <p className='workspace-pricing-hidden-empty'>没有匹配的模型</p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <main className='global-console-page workspace-pricing-page beeftv-workspace'>
@@ -1126,15 +1418,36 @@ export function GlobalPricingView({
         <section className='global-workspace' aria-labelledby='pricing-title'>
           <header className='global-workspace-header'>
             <div className='global-workspace-title'><h1 id='pricing-title'>{GLOBAL_PRICING_COPY.title}</h1></div>
+            {canEdit && (
+              <div className='global-workspace-actions'>
+                <button
+                  type='button'
+                  className={
+                    effectiveEditMode
+                      ? 'workspace-pricing-mode-btn is-editing'
+                      : 'global-button workspace-pricing-mode-btn'
+                  }
+                  aria-pressed={effectiveEditMode}
+                  onClick={onToggleEditMode}
+                >
+                  <Pencil size={15} strokeWidth={1.75} aria-hidden='true' />
+                  <span>{effectiveEditMode ? '退出编辑' : '编辑价格'}</span>
+                </button>
+              </div>
+            )}
           </header>
           <div className='global-workspace-content'>
             <section className='global-data-surface' aria-live='polite'>
               {loading ? <FeedbackState kind='loading' title={GLOBAL_PRICING_COPY.loading} /> : error ? (
                 <FeedbackState kind='error' title={GLOBAL_PRICING_COPY.error} onRetry={onRetry} retryLabel={GLOBAL_PRICING_COPY.retry} />
               ) : availableKinds.length === 0 ? (
-                <FeedbackState title={isBeefTVSite() ? '暂时没有可展示的模型价格，请稍后再试。' : GLOBAL_PRICING_COPY.empty} />
+                <div className='workspace-pricing-sections'>
+                  {renderAdminBar()}
+                  <FeedbackState title={isBeefTVSite() ? '暂时没有可展示的模型价格，请稍后再试。' : GLOBAL_PRICING_COPY.empty} />
+                </div>
               ) : <div className='workspace-pricing-sections'>
                 {hasDemoPrices && <p className='workspace-pricing-preview-note'>虚拟演示价格</p>}
+                {renderAdminBar()}
                 <div className='workspace-pricing-toolbar'>
                   <div className='workspace-pricing-filters' role='group' aria-label='筛选模型'>
                     {filterChips.map((chip) => {
@@ -1167,15 +1480,15 @@ export function GlobalPricingView({
                 </div>
                 {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
                   <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
-                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} /> : kind === 'upscale' ? (
-                    <UpscaleTable rows={sections.upscale} capabilities={capabilities} />
+                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} /> : kind === 'upscale' ? (
+                    <UpscaleTable rows={sections.upscale} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'mediaProcessing' ? (
-                    <MediaProcessingTable entries={sections.mediaProcessing} />
+                    <MediaProcessingTable entries={sections.mediaProcessing} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'webTools' ? (
-                    <WebToolsTable entries={sections.webTools} />
+                    <WebToolsTable entries={sections.webTools} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'text' ? (
-                    <TextTable groups={sections.text} />
-                  ) : <ItemTable rows={sections[kind]} kind={kind} capabilities={capabilities} />}
+                    <TextTable groups={sections.text} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
+                  ) : <ItemTable rows={sections[kind]} kind={kind} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />}
                 </section>)}
               </div>}
             </section>
@@ -1186,45 +1499,238 @@ export function GlobalPricingView({
   );
 }
 
-const GlobalPricing = () => {
+const EMPTY_ADMIN_STATE = {
+  loaded: false,
+  loading: false,
+  error: '',
+  prices: {},
+  modelMeta: {},
+  grouped: null,
+  unpriced: [],
+  version: null,
+  displayOverrides: {},
+  officialDraft: {},
+  officialBuiltin: {},
+  reloadNonce: 0,
+};
+
+const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
+  const userContext = useContext(UserContext);
+  const sessionRole = userContext?.[0]?.user?.role;
+  const canEdit = Boolean(
+    allowAdminEdit && typeof sessionRole === 'number' && sessionRole >= 100,
+  );
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [rows, setRows] = useState([]);
   const [capabilities, setCapabilities] = useState({});
+  const [editMode, setEditMode] = useState(false);
+  const [adminState, setAdminState] = useState(EMPTY_ADMIN_STATE);
+  const [editingTarget, setEditingTarget] = useState(null);
 
-  const load = () => {
-    setLoading(true);
-    setError(false);
-    API.get('/api/enterprise/prices', { skipErrorHandler: true })
+  const load = useCallback(({ silent = false, force = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError(false);
+    }
+    if (force) {
+      invalidateAPIGetCache('/api/enterprise/prices');
+    }
+    return API.get('/api/enterprise/prices', {
+      skipErrorHandler: true,
+      forceRefresh: force,
+    })
       .then((response) => {
         const models = response?.data?.models;
         if (!Array.isArray(models)) throw new Error('bad payload');
         setRows(models);
         const caps = response?.data?.capabilities;
         setCapabilities(caps && typeof caps === 'object' ? caps : {});
+        setError(false);
       })
       .catch(() => {
-        setError(true);
-        setRows([]);
-        setCapabilities({});
+        if (!silent) {
+          setError(true);
+          setRows([]);
+          setCapabilities({});
+        }
       })
-      .finally(() => setLoading(false));
-  };
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
+  }, []);
+
+  const loadAdminData = useCallback(async ({ incrementNonce = false } = {}) => {
+    setAdminState((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const { API: AdminAPI } = await import('../../../helpers/api');
+      const [pricebookRes, optionsRes] = await Promise.all([
+        AdminAPI.get(ENTERPRISE_PRICEBOOK_URL, {
+          skipErrorHandler: true,
+          forceRefresh: true,
+        }),
+        AdminAPI.get('/api/option/', {
+          skipErrorHandler: true,
+          forceRefresh: true,
+        }),
+      ]);
+      const pb = pricebookRes?.data;
+      if (
+        !pb?.success ||
+        !pb?.data?.prices ||
+        typeof pb.data.version !== 'string' ||
+        pb.data.currency !== 'CNY'
+      ) {
+        throw new Error(pb?.message || '无法加载企业价目表');
+      }
+      const optPayload = optionsRes?.data;
+      if (!optPayload?.success) {
+        throw new Error(optPayload?.message || '无法加载展示与官方价配置');
+      }
+      const extracted = extractAdminPricingOptions(optPayload.data);
+      const nextPrices = pb.data.prices;
+      setAdminState((prev) => ({
+        loaded: true,
+        loading: false,
+        error: '',
+        prices: nextPrices,
+        modelMeta:
+          pb.data.model_meta && typeof pb.data.model_meta === 'object'
+            ? pb.data.model_meta
+            : {},
+        grouped: groupEnterprisePricebookItems(nextPrices),
+        unpriced: Array.isArray(pb.data.unpriced_models)
+          ? pb.data.unpriced_models
+          : [],
+        version: pb.data.version,
+        displayOverrides: extracted.displayOverrides,
+        officialDraft: extracted.officialDraft,
+        officialBuiltin: extracted.officialBuiltin,
+        reloadNonce: incrementNonce ? prev.reloadNonce + 1 : prev.reloadNonce,
+      }));
+      return true;
+    } catch (err) {
+      setAdminState((prev) => ({
+        ...prev,
+        loading: false,
+        error:
+          err?.response?.data?.message ||
+          err?.message ||
+          '无法加载管理员价目配置',
+      }));
+      return false;
+    }
+  }, []);
 
   useEffect(() => {
     document.title = `模型与价格 | ${siteBrand().title}`;
     document.documentElement.lang = 'zh-CN';
     load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!canEdit) {
+      setEditMode(false);
+      setEditingTarget(null);
+    }
+  }, [canEdit]);
+
+  const handleToggleEditMode = () => {
+    if (!canEdit) return;
+    const next = !editMode;
+    setEditMode(next);
+    if (next && !adminState.loaded && !adminState.loading) {
+      loadAdminData();
+    }
+    if (!next) {
+      setEditingTarget(null);
+    }
+  };
+
+  const handlePricebookSynced = useCallback((pbData) => {
+    if (!pbData?.prices || typeof pbData.version !== 'string') return;
+    setAdminState((prev) => ({
+      ...prev,
+      prices: pbData.prices,
+      modelMeta:
+        pbData.model_meta && typeof pbData.model_meta === 'object'
+          ? pbData.model_meta
+          : prev.modelMeta,
+      grouped: groupEnterprisePricebookItems(pbData.prices),
+      unpriced: Array.isArray(pbData.unpriced_models)
+        ? pbData.unpriced_models
+        : prev.unpriced,
+      version: pbData.version,
+    }));
   }, []);
 
+  const handleOptionsSynced = useCallback((patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    setAdminState((prev) => ({
+      ...prev,
+      ...patch,
+    }));
+  }, []);
+
+  const handleRefreshPublicPrices = useCallback(async () => {
+    await load({ silent: true, force: true });
+  }, [load]);
+
+  const handleAfterSave = useCallback(async () => {
+    await Promise.all([load({ silent: true, force: true }), loadAdminData()]);
+  }, [load, loadAdminData]);
+
+  const hiddenModels = useMemo(() => {
+    if (!canEdit || !editMode || !adminState.loaded) return null;
+    return collectHiddenAdminModels({
+      visibleRows: visibleSeedanceModels(rows),
+      prices: adminState.prices,
+      grouped: adminState.grouped,
+      unpriced: adminState.unpriced,
+    });
+  }, [canEdit, editMode, adminState.loaded, adminState.prices, adminState.grouped, adminState.unpriced, rows]);
+
   return (
-    <GlobalPricingView
-      loading={loading}
-      error={error}
-      rows={rows}
-      capabilities={capabilities}
-      onRetry={load}
-    />
+    <>
+      <GlobalPricingView
+        loading={loading}
+        error={error}
+        rows={rows}
+        capabilities={capabilities}
+        onRetry={() => load()}
+        canEdit={canEdit}
+        editMode={editMode}
+        adminLoading={adminState.loading || (editMode && !adminState.loaded && !adminState.error)}
+        adminError={adminState.error}
+        hiddenModels={hiddenModels}
+        onToggleEditMode={handleToggleEditMode}
+        onReloadAdmin={() => loadAdminData({ incrementNonce: true })}
+        onEditModel={(modelOptions) => {
+          if (!adminState.loaded || !Array.isArray(modelOptions) || modelOptions.length === 0) return;
+          setEditingTarget({
+            modelOptions,
+            initialModelName: modelOptions[0].modelName,
+          });
+        }}
+      />
+      {canEdit && editMode && editingTarget ? (
+        <Suspense fallback={null}>
+          <PricingModelEditorDrawer
+            visible={Boolean(editingTarget)}
+            modelOptions={editingTarget.modelOptions}
+            initialModelName={editingTarget.initialModelName}
+            adminState={adminState}
+            onClose={() => setEditingTarget(null)}
+            onReloadAdmin={() => loadAdminData({ incrementNonce: true })}
+            onAfterSave={handleAfterSave}
+            onRefreshPublicPrices={handleRefreshPublicPrices}
+            onPricebookSynced={handlePricebookSynced}
+            onOptionsSynced={handleOptionsSynced}
+          />
+        </Suspense>
+      ) : null}
+    </>
   );
 };
 

@@ -33,6 +33,11 @@ export default function ModelPricingCombined({ options, refresh }) {
   const { t } = useTranslation();
   const [editMode, setEditMode] = useState('visual');
   const [enterpriseDirty, setEnterpriseDirty] = useState(false);
+  const [enterpriseJump, setEnterpriseJump] = useState(null);
+  const openEnterpriseVideo = () => {
+    setEnterpriseJump({ category: 'video', nonce: Date.now() });
+    setEditMode('enterprise-cny');
+  };
   const changeMode = (next) => {
     if (next === editMode) return;
     if (editMode === 'enterprise-cny' && enterpriseDirty) {
@@ -43,10 +48,14 @@ export default function ModelPricingCombined({ options, refresh }) {
         cancelText: t('取消'),
         onOk: () => {
           setEnterpriseDirty(false);
+          setEnterpriseJump(null);
           setEditMode(next);
         },
       });
-    } else setEditMode(next);
+    } else {
+      setEnterpriseJump(null);
+      setEditMode(next);
+    }
   };
 
   return (
@@ -79,11 +88,18 @@ export default function ModelPricingCombined({ options, refresh }) {
       ) : editMode === 'global-usd' ? (
         <GlobalUSDPricebookSettings options={options} refresh={refresh} />
       ) : editMode === 'enterprise-cny' ? (
-        <EnterpriseCNYPricebookSettings onDirtyChange={setEnterpriseDirty} />
+        <EnterpriseCNYPricebookSettings
+          onDirtyChange={setEnterpriseDirty}
+          categoryJump={enterpriseJump}
+        />
       ) : editMode === 'long-context' ? (
         <LongContextTierSettings options={options} refresh={refresh} />
       ) : (
-        <VideoPriceLadderSettings options={options} refresh={refresh} />
+        <VideoPriceLadderSettings
+          options={options}
+          refresh={refresh}
+          onOpenEnterpriseVideo={openEnterpriseVideo}
+        />
       )}
     </div>
   );

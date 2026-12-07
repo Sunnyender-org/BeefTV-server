@@ -1,6 +1,9 @@
 .enterprise-pricebook .epb-toolbar {
   flex-wrap: wrap;
 }
+.enterprise-pricebook .gpb-header > .semi-tag {
+  flex-shrink: 0;
+}
 .epb-actions {
   display: flex;
   gap: 8px;
@@ -168,4 +171,24 @@
 .epb-pill-red {
   background: var(--semi-color-danger-light-default, rgba(249, 57, 32, 0.12));
   color: var(--semi-color-danger, #f93920);
+}
+.epb-preview {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--semi-color-fill-0);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.epb-preview-values {
+  color: var(--semi-color-text-0);
+  font-weight: 500;
+}
+.epb-preview-official {
+  color: var(--gpb-muted);
 }

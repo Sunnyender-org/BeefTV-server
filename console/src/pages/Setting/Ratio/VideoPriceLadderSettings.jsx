@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Banner,
   Button,
   Input,
   InputNumber,
@@ -29,12 +30,19 @@ import {
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../../helpers';
-import { videoCatalogSaveModels } from './video-catalog-editor-state';
+import {
+  formatVideoCatalogNavItems,
+  sortVideoCatalogRateEntries,
+  videoCatalogSaveModels,
+} from './video-catalog-editor-state';
 
 const RESOLUTIONS = ['480p', '720p', '768p', '1080p', '2k', '4k'];
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-export default function VideoPriceLadderSettings({ refresh }) {
+export default function VideoPriceLadderSettings({
+  refresh,
+  onOpenEnterpriseVideo,
+}) {
   const { t } = useTranslation();
   const [models, setModels] = useState({});
   const [storedModels, setStoredModels] = useState({});
@@ -46,6 +54,11 @@ export default function VideoPriceLadderSettings({ refresh }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState(false);
+  const navItems = useMemo(() => formatVideoCatalogNavItems(models), [models]);
+  const sortedRates = useMemo(
+    () => sortVideoCatalogRateEntries(draft?.pricing?.rates),
+    [draft?.pricing?.rates],
+  );
   const load = async () => {
     setLoading(true);
     try {
@@ -56,10 +69,9 @@ export default function VideoPriceLadderSettings({ refresh }) {
       setTemplates(data.data.templates);
       setVersion(data.data.version);
       setStorageVersion(data.data.storage_version);
+      const sorted = formatVideoCatalogNavItems(data.data.models);
       const id =
-        selected && data.data.models[selected]
-          ? selected
-          : Object.keys(data.data.models)[0];
+        selected && data.data.models[selected] ? selected : sorted[0]?.id;
       setSelected(id || '');
       setDraft(id ? clone(data.data.models[id]) : null);
       setAdding(false);
@@ -160,7 +172,9 @@ export default function VideoPriceLadderSettings({ refresh }) {
           <div>
             <h3 className='text-lg font-semibold'>{t('视频模型价格')}</h3>
             <p className='text-sm text-semi-color-text-2 mt-1'>
-              {t('统一设置视频售价和参数范围，模型开放后自动提供给应用使用。')}
+              {t(
+                '管理视频模型的参数范围（分辨率、时长、参考素材上限）及非企业分组默认售价。',
+              )}
             </p>
           </div>
           <Button
@@ -181,18 +195,43 @@ export default function VideoPriceLadderSettings({ refresh }) {
             {t('添加视频模型')}
           </Button>
         </div>
+        <Banner
+          type='info'
+          bordered
+          fullMode={false}
+          closeIcon={null}
+          description={
+            <div className='flex flex-wrap items-center justify-between gap-3'>
+              <span>
+                {t(
+                  'BeefTV 企业站所有视频模型的实际售价（含 Wan 3.0 / Wan 3.0 Prime、Seedance、MiniMax H3、可灵、MAGI-2 等）统一在「企业站价格 → 视频」中修改；修改本页售价不会覆盖企业站价格。',
+                )}
+              </span>
+              {onOpenEnterpriseVideo && (
+                <Button
+                  size='small'
+                  theme='solid'
+                  onClick={onOpenEnterpriseVideo}
+                >
+                  {t('前往企业站价格（视频）')}
+                </Button>
+              )}
+            </div>
+          }
+        />
         <div
           className='flex flex-wrap gap-2'
           role='navigation'
           aria-label={t('视频模型')}
         >
-          {Object.values(models).map((m) => (
+          {navItems.map((m) => (
             <Button
               key={m.id}
+              title={m.id}
               theme={m.id === selected ? 'solid' : 'light'}
               onClick={() => selectModel(m.id)}
             >
-              {m.label}
+              {m.displayLabel}
             </Button>
           ))}
         </div>
@@ -223,7 +262,8 @@ export default function VideoPriceLadderSettings({ refresh }) {
                   optionList={[
                     { value: 'grok', label: t('Grok 视频生成') },
                     { value: 'grok-edit', label: t('Grok 视频编辑') },
-                    { value: 'fal-h3', label: 'MiniMax H3 Max Turbo (fal.ai)' },
+                    { value: 'tokenhub-kling', label: 'TokenHub 可灵 V3' },
+                    { value: 'fal-h3', label: 'MiniMax H3 (fal.ai / 自部署)' },
                     { value: 'higgsfield-magi2', label: 'MAGI-2 (Higgsfield)' },
                     { value: 'seedance', label: t('Seedance 视频生成') },
                   ]}
@@ -280,7 +320,7 @@ export default function VideoPriceLadderSettings({ refresh }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {Object.entries(draft.pricing.rates).map(([r, rate]) => (
+                    {sortedRates.map(([r, rate]) => (
                       <tr key={r} className='border-t border-semi-color-border'>
                         <td className='py-3 pr-3 font-medium'>
                           {r.toUpperCase()}

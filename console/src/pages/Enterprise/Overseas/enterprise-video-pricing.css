@@ -327,7 +327,13 @@
   padding-block: 10px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .beeftv-workspace :is(.workspace-pricing-model-id, .workspace-pricing-copy-btn, .workspace-pricing-filter-btn) {
+  .beeftv-workspace :is(
+    .workspace-pricing-model-id,
+    .workspace-pricing-copy-btn,
+    .workspace-pricing-filter-btn,
+    .workspace-pricing-edit-btn,
+    .workspace-pricing-mode-btn
+  ) {
     transition: none;
   }
 }
@@ -371,5 +377,225 @@
   }
   .beeftv-workspace .workspace-pricing-table > thead > tr > th:first-child {
     background: color-mix(in srgb, var(--global-ink) 4%, var(--global-paper));
+  }
+}
+
+/* Admin inline edit mode on /console/pricing (visible to root admins only) */
+.beeftv-workspace .workspace-pricing-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--workspace-radius-control, 8px);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.beeftv-workspace .workspace-pricing-mode-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.beeftv-workspace .workspace-pricing-mode-btn.is-editing {
+  background: var(--global-paper);
+  color: var(--global-ink);
+  border: 1px solid var(--global-line);
+  font-family: var(--workspace-font-ui);
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.beeftv-workspace .workspace-pricing-mode-btn.is-editing:hover {
+  background: var(--workspace-hover);
+  color: var(--global-ink);
+  border-color: color-mix(in srgb, var(--global-ink) 32%, transparent);
+}
+.beeftv-workspace .workspace-pricing-mode-btn.is-editing:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
+}
+.beeftv-workspace .workspace-pricing-admin-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.beeftv-workspace .workspace-pricing-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-control, 8px);
+  background: var(--workspace-hover);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--global-soft);
+}
+.beeftv-workspace .workspace-pricing-admin-status {
+  min-width: 0;
+}
+.beeftv-workspace .workspace-pricing-admin-error {
+  color: var(--workspace-danger);
+  font-weight: 500;
+}
+.beeftv-workspace .workspace-pricing-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.beeftv-workspace .workspace-pricing-admin-link {
+  color: var(--global-ink);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--global-line);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.beeftv-workspace .workspace-pricing-admin-link:hover {
+  text-decoration-color: var(--global-ink);
+}
+.beeftv-workspace .workspace-pricing-comparison-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.beeftv-workspace .workspace-pricing-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: var(--global-paper);
+  color: var(--global-ink);
+  font-family: var(--workspace-font-ui);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.beeftv-workspace .workspace-pricing-edit-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--global-ink) 36%, transparent);
+  background: var(--workspace-hover);
+}
+.beeftv-workspace .workspace-pricing-edit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.beeftv-workspace .workspace-pricing-edit-btn:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 2px;
+}
+.beeftv-workspace .workspace-pricing-table tbody.workspace-pricing-group--editable:hover > tr:not(.workspace-pricing-details-row) > :is(th, td),
+.beeftv-workspace .workspace-pricing-table tbody > tr.workspace-pricing-row--editable:hover > :is(th, td) {
+  background: color-mix(in srgb, var(--global-ink) 2.5%, var(--global-paper));
+}
+.beeftv-workspace .workspace-pricing-hidden-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--global-line);
+  border-radius: var(--workspace-radius-control, 8px);
+  background: var(--global-paper);
+}
+.beeftv-workspace .workspace-pricing-hidden-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.beeftv-workspace .workspace-pricing-hidden-head strong {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--global-ink);
+}
+.beeftv-workspace .workspace-pricing-hidden-search {
+  width: min(240px, 100%);
+  padding: 5px 10px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: var(--global-paper);
+  color: var(--global-ink);
+  font-family: var(--workspace-font-ui);
+  font-size: 12px;
+  line-height: 18px;
+}
+.beeftv-workspace .workspace-pricing-hidden-search:focus-visible {
+  outline: 2px solid var(--global-accent);
+  outline-offset: 1px;
+}
+.beeftv-workspace .workspace-pricing-hidden-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.beeftv-workspace .workspace-pricing-hidden-subhead {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--global-soft);
+}
+.beeftv-workspace .workspace-pricing-hidden-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+.beeftv-workspace .workspace-pricing-hidden-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: var(--workspace-hover);
+  min-width: 0;
+}
+.beeftv-workspace .workspace-pricing-hidden-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.beeftv-workspace .workspace-pricing-hidden-meta code {
+  font-family: var(--workspace-font-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--global-ink);
+  overflow-wrap: anywhere;
+}
+.beeftv-workspace .workspace-pricing-hidden-meta span {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--global-soft);
+}
+.beeftv-workspace .workspace-pricing-hidden-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--global-soft);
+}
+@media (max-width: 767px) {
+  .beeftv-workspace .workspace-pricing-mode-btn {
+    min-height: 44px;
+  }
+  .beeftv-workspace .workspace-pricing-admin-bar {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

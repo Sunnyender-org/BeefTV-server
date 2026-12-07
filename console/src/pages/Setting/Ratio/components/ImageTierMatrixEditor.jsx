@@ -67,7 +67,10 @@ export default function ImageTierMatrixEditor({
   const renderInput = (key, configured = true) => {
     const value = getValue(key);
     const changed = isChanged(key);
-    const invalid = configured ? isInvalid(key) : false;
+    const invalid =
+      configured || (value !== undefined && value !== '')
+        ? isInvalid(key)
+        : false;
     const cellClass = [
       'itm-input-wrap',
       changed ? 'itm-changed' : '',

@@ -18,6 +18,9 @@ import { useTranslation } from 'react-i18next';
 import { API, showSuccess } from '../../../helpers';
 import {
   ENTERPRISE_PRICEBOOK_URL,
+  enterpriseCategoryForEntry,
+  enterpriseUnitLabel,
+  computeEnterpriseVideoPreview,
   enterprisePriceFields,
   enterpriseFieldValue,
   updateEnterpriseField,
@@ -42,12 +45,13 @@ import './enterprise-pricebook.css';
 const isFixedCNYEntry = (entry) =>
   Boolean(entry && !entry.video_pricing && 'fixed_cny' in entry);
 
-const categoryForItem = (item, prices) => {
+const categoryForItem = (item, prices, modelMeta) => {
   if (item.kind === 'image-matrix') return 'image';
-  const entry = prices[item.key];
-  if (entry?.video_pricing) return 'video';
-  if (isFixedCNYEntry(entry)) return 'image';
-  return 'tokens';
+  return enterpriseCategoryForEntry(
+    item.key,
+    prices[item.key],
+    modelMeta?.[item.key],
+  );
 };
 
 const categoryForMissing = (item) => {
@@ -56,9 +60,13 @@ const categoryForMissing = (item) => {
   return 'tokens';
 };
 
-export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
+export default function EnterpriseCNYPricebookSettings({
+  onDirtyChange,
+  categoryJump,
+}) {
   const { t } = useTranslation();
   const [prices, setPrices] = useState({});
+  const [modelMeta, setModelMeta] = useState({});
   const [unpriced, setUnpriced] = useState([]);
   const [unpricedDrafts, setUnpricedDrafts] = useState({});
   const [saved, setSaved] = useState({});
@@ -66,7 +74,7 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('all');
+  const [category, setCategory] = useState(categoryJump?.category || 'all');
   const [expandedGroups, setExpandedGroups] = useState({});
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
@@ -109,16 +117,19 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
       unpriced: unpriced.length,
     };
     for (const item of grouped.items) {
-      counts[categoryForItem(item, prices)] += 1;
+      counts[categoryForItem(item, prices, modelMeta)] += 1;
     }
     return counts;
-  }, [grouped.items, prices, unpriced.length]);
+  }, [grouped.items, prices, modelMeta, unpriced.length]);
 
   const visibleItems = useMemo(() => {
     if (category === 'unpriced') return [];
     const needle = search.trim().toLowerCase();
     return grouped.items.filter((item) => {
-      if (category !== 'all' && categoryForItem(item, prices) !== category) {
+      if (
+        category !== 'all' &&
+        categoryForItem(item, prices, modelMeta) !== category
+      ) {
         return false;
       }
       if (!needle) return true;
@@ -127,7 +138,7 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
       }
       return item.key.toLowerCase().includes(needle);
     });
-  }, [grouped.items, prices, search, category]);
+  }, [grouped.items, prices, modelMeta, search, category]);
 
   const missing = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -201,6 +212,11 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
       throw new Error(response?.message || t('加载企业价目失败'));
     setPrices(response.data.prices);
     setSaved(response.data.prices);
+    setModelMeta(
+      response.data.model_meta && typeof response.data.model_meta === 'object'
+        ? response.data.model_meta
+        : {},
+    );
     setUnpricedDrafts({});
     setUnpriced(
       Array.isArray(response.data.unpriced_models)
@@ -224,6 +240,11 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
   useEffect(() => {
     load();
   }, []);
+  useEffect(() => {
+    if (categoryJump?.category) {
+      setCategory(categoryJump.category);
+    }
+  }, [categoryJump?.category, categoryJump?.nonce]);
   useEffect(() => {
     onDirtyChange?.(changed.length > 0);
   }, [changed.length, onDirtyChange]);
@@ -304,14 +325,7 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
     setSearch('');
     setCategory('all');
   };
-  const unit = (entry) =>
-    entry.video_pricing
-      ? entry.video_pricing.mode === 'tokens'
-        ? t('元 / 百万视频 Tokens')
-        : t('元 / 秒')
-      : 'fixed_cny' in entry
-        ? t('元 / 次')
-        : t('元 / 百万 Tokens');
+  const unit = (entry, meta, name) => t(enterpriseUnitLabel(entry, meta, name));
 
   const filterTabs = [
     { key: 'all', label: t('全部'), count: categoryCounts.all },
@@ -333,7 +347,11 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
         <div>
           <div className='gpb-eyebrow'>{t('人民币价格')}</div>
           <h2>{t('企业站价格')}</h2>
-          <p>{t('独立设置企业客户价格，以人民币计费。')}</p>
+          <p>
+            {t(
+              '独立设置企业客户人民币价格，BeefTV 官网与桌面端售价均以此处为准。',
+            )}
+          </p>
         </div>
         <Tag color='blue' size='large'>
           CNY · ¥
@@ -621,6 +639,9 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
 
             const name = item.key;
             const entry = prices[name];
+            const meta = modelMeta[name] || null;
+            const entryUnit = unit(entry, meta, name);
+            const videoPreview = computeEnterpriseVideoPreview(entry, meta);
             return (
               <article
                 className={`gpb-model epb-model ${changedSet.has(name) ? 'gpb-changed' : ''}`}
@@ -628,13 +649,15 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
               >
                 <div className='gpb-name'>
                   <strong>{name}</strong>
-                  <small>{unit(entry)}</small>
+                  <small>{entryUnit}</small>
                   {entry.video_pricing?.mode === 'combined_seconds' && (
                     <small>{t('输出与参考视频合并时长计费')}</small>
                   )}
+                  {meta?.note && <small>{meta.note}</small>}
                 </div>
                 <div className='epb-fields'>
-                  {enterprisePriceFields(entry).map((field) => {
+                  {enterprisePriceFields(entry, meta, name, saved[name]).map(
+                    (field) => {
                     const label = `${field.resolution ? `${field.resolution} · ` : ''}${t(field.label)}`;
                     return (
                       <label className='epb-field' key={field.path.join('.')}>
@@ -670,11 +693,66 @@ export default function EnterpriseCNYPricebookSettings({ onDirtyChange }) {
                                 ? t('秒')
                                 : field.path.at(-1) === 'reference_image'
                                   ? t('元 / 张')
-                                  : unit(entry)}
+                                  : entryUnit}
                         </small>
                       </label>
                     );
                   })}
+                  {videoPreview?.kind === 'multiplier_seconds' && (
+                    <div className='epb-preview'>
+                      <span className='epb-preview-values'>
+                        {t('换算单价')}：
+                        {videoPreview.tiers
+                          .map(
+                            (tier) =>
+                              `${tier.resolution} ¥${tier.price}/${t('秒')}`,
+                          )
+                          .join(' · ')}
+                      </span>
+                      {videoPreview.discountLabel && (
+                        <span className='epb-pill epb-pill-blue'>
+                          {videoPreview.discountLabel}
+                        </span>
+                      )}
+                      {videoPreview.hasOfficial && (
+                        <span className='epb-preview-official'>
+                          {t('官方参考')}：
+                          {videoPreview.tiers
+                            .filter((tier) => tier.official !== null)
+                            .map((tier) => `${tier.resolution} ¥${tier.official}`)
+                            .join(' / ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {videoPreview?.kind === 'video_official' &&
+                    videoPreview.discountLabel && (
+                      <div className='epb-preview'>
+                        <span className='epb-pill epb-pill-blue'>
+                          {videoPreview.discountLabel}
+                        </span>
+                        <span className='epb-preview-official'>
+                          {t('官方参考')}：
+                          {videoPreview.mode === 'tokens'
+                            ? `${videoPreview.tiers
+                                .map((tier) => {
+                                  const parts = [];
+                                  if (tier.officialOutput)
+                                    parts.push(`¥${tier.officialOutput}`);
+                                  if (tier.officialInput)
+                                    parts.push(`含参考 ¥${tier.officialInput}`);
+                                  return `${tier.resolution} ${parts.join(' / ')}`;
+                                })
+                                .join(' · ')}（${t('元 / 百万视频 Tokens')}）`
+                            : videoPreview.tiers
+                                .map(
+                                  (tier) =>
+                                    `${tier.resolution} ¥${tier.official}/${t('秒')}`,
+                                )
+                                .join(' · ')}
+                        </span>
+                      </div>
+                    )}
                 </div>
               </article>
             );

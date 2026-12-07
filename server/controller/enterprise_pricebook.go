@@ -5,10 +5,32 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"net/http"
+	"strings"
 )
+
+type enterprisePricebookOfficialTokenRate struct {
+	Output float64 `json:"output,omitempty"`
+	Input  float64 `json:"input,omitempty"`
+}
+
+// enterprisePricebookModelMeta carries read-only authoritative billing semantics
+// derived from ratio_setting and official display prices so the admin editor
+// classifies, labels, and previews models from the same source of truth as billing.
+type enterprisePricebookModelMeta struct {
+	Category               string                                          `json:"category,omitempty"`
+	Unit                   string                                          `json:"unit,omitempty"`
+	FieldLabel             string                                          `json:"field_label,omitempty"`
+	ResolutionMultipliers  map[string]float64                              `json:"resolution_multipliers,omitempty"`
+	OfficialPerSecond      map[string]float64                              `json:"official_per_second,omitempty"`
+	OfficialVideoTokens    map[string]enterprisePricebookOfficialTokenRate `json:"official_video_tokens,omitempty"`
+	SupportsReferenceVideo bool                                            `json:"supports_reference_video,omitempty"`
+	SupportsReferenceImage bool                                            `json:"supports_reference_image,omitempty"`
+	Note                   string                                          `json:"note,omitempty"`
+}
 
 func GetEnterprisePricebook(c *gin.Context) {
 	prices, version, err := model.GetEnterpriseCNYPricebookOption()
@@ -19,7 +41,148 @@ func GetEnterprisePricebook(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"prices": prices, "version": version, "currency": "CNY",
 		"unpriced_models": enterpriseUnpricedModels(prices),
+		"model_meta":      enterprisePricebookMeta(prices),
 	})
+}
+
+func enterprisePricebookMeta(prices map[string]ratio_setting.EnterpriseCNYModelPrice) map[string]enterprisePricebookModelMeta {
+	if len(prices) == 0 {
+		return map[string]enterprisePricebookModelMeta{}
+	}
+	officialPrices := model.OfficialPricesForDisplay()
+	videoCatalog := ratio_setting.EffectiveVideoCatalog()
+	meta := make(map[string]enterprisePricebookModelMeta)
+	for name, price := range prices {
+		if strings.Contains(name, "/") {
+			continue
+		}
+		if item, ok := enterprisePricebookModelMetaFor(name, price, videoCatalog, officialPrices); ok {
+			meta[name] = item
+		}
+	}
+	return meta
+}
+
+func enterprisePricebookModelMetaFor(
+	name string,
+	price ratio_setting.EnterpriseCNYModelPrice,
+	videoCatalog map[string]ratio_setting.VideoModelSpec,
+	officialPrices map[string]model.OfficialModelPrice,
+) (enterprisePricebookModelMeta, bool) {
+	var item enterprisePricebookModelMeta
+	official, hasOfficial := model.OfficialPriceForModel(name, officialPrices)
+	copyPerSecond := func(src map[string]float64) map[string]float64 {
+		if len(src) == 0 {
+			return nil
+		}
+		dst := make(map[string]float64, len(src))
+		for k, v := range src {
+			if v > 0 {
+				dst[strings.ToLower(strings.TrimSpace(k))] = v
+			}
+		}
+		if len(dst) == 0 {
+			return nil
+		}
+		return dst
+	}
+
+	if ratio_setting.IsWan3VideoModel(name) {
+		item.Category = "video"
+		item.Unit = "second"
+		item.FieldLabel = "480p 基准秒价"
+		if shape, ok := ratio_setting.ResolveVideoUSDShape(name); ok && len(shape.ResolutionMultipliers) > 0 {
+			item.ResolutionMultipliers = copyPerSecond(shape.ResolutionMultipliers)
+		}
+		if hasOfficial {
+			item.OfficialPerSecond = copyPerSecond(official.PerSecond)
+		}
+		if name == ratio_setting.Wan3VideoPrimeModel {
+			item.Note = "按 480p 基准秒价换算（720p ×2、1080p ×4），生成与参考视频按合计秒数计费；高峰降级标准版时按 wan3.0-video 结算"
+		} else {
+			item.Note = "按 480p 基准秒价换算（720p ×2、1080p ×4），生成与参考视频按合计秒数计费"
+		}
+		return item, true
+	}
+
+	if price.VideoPricing != nil {
+		item.Category = "video"
+		if hasOfficial {
+			item.OfficialPerSecond = copyPerSecond(official.PerSecond)
+			if len(official.VideoTokenRates) > 0 {
+				rates := make(map[string]enterprisePricebookOfficialTokenRate, len(official.VideoTokenRates))
+				for _, r := range official.VideoTokenRates {
+					res := strings.ToLower(strings.TrimSpace(r.Resolution))
+					if res != "" && (r.Output > 0 || r.Input > 0) {
+						rates[res] = enterprisePricebookOfficialTokenRate{Output: r.Output, Input: r.Input}
+					}
+				}
+				if len(rates) > 0 {
+					item.OfficialVideoTokens = rates
+				}
+			}
+		}
+		if spec, inCatalog := videoCatalog[name]; inCatalog {
+			if price.VideoPricing.Mode == "seconds" {
+				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && spec.Payload != ratio_setting.PayloadHiggsfieldMagi2) || spec.Payload == "grok-edit" {
+					item.SupportsReferenceVideo = true
+				}
+				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel) {
+					item.SupportsReferenceImage = true
+				}
+			}
+		}
+		if spec, ok := ratio_setting.FalUpscaleForModel(name); ok && spec.SelfHosted && spec.MediaType == "video" {
+			item.Note = "自部署视频超分，按输出分辨率档位与时长固定秒价结算"
+		}
+		return item, true
+	}
+
+	if price.FixedCNY != nil {
+		if spec, ok := ratio_setting.SeedAudioForModel(name); ok {
+			item.Unit = "minute"
+			item.FieldLabel = "每分钟"
+			if spec.ID == ratio_setting.SeedAudio15StemSeparation {
+				item.Note = "按所有输出分轨合计分钟数精确结算"
+			} else {
+				item.Note = "按实际输出音频时长（分钟）精确结算"
+			}
+			return item, true
+		}
+		if spec, ok := ratio_setting.FalUpscaleForModel(name); ok {
+			if spec.SelfHosted {
+				item.Unit = "image"
+				item.FieldLabel = "每张"
+				item.Note = "自部署图片超分，按张固定计费"
+			} else {
+				item.Unit = "request"
+				item.FieldLabel = "预扣上限"
+				item.Note = "上游按实账结算，此处仅设置提交时的预扣上限"
+			}
+			return item, true
+		}
+		if _, ok := ratio_setting.MPSUpscaleForModel(name); ok || ratio_setting.IsMPSSubtitleEraseModel(name) {
+			item.Unit = "request"
+			item.FieldLabel = "启用占位值"
+			item.Note = "按腾讯云 MPS 分辨率档位固定计费，此处仅用于启用模型，修改数值不会改变实际单价"
+			return item, true
+		}
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if strings.Contains(lower, "music") {
+			item.Unit = "song"
+			item.FieldLabel = "每首"
+			return item, true
+		}
+		if strings.EqualFold(strings.TrimSpace(name), service.SelfHostedBiRefNetModel) ||
+			common.IsImageGenerationModel(name) ||
+			strings.Contains(lower, "image") {
+			item.Unit = "image"
+			item.FieldLabel = "每张"
+			return item, true
+		}
+	}
+
+	return enterprisePricebookModelMeta{}, false
 }
 
 func enterpriseUnpricedModels(prices map[string]ratio_setting.EnterpriseCNYModelPrice) []gin.H {

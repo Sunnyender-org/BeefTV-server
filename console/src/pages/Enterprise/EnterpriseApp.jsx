@@ -382,7 +382,7 @@ export default function EnterpriseApp() {
                     path='/invitation'
                     element={gated(<Invitation />)}
                   />
-                  <Route path='/console/pricing' element={gated(<Pricing />)} />
+                  <Route path='/console/pricing' element={gated(<Pricing allowAdminEdit />)} />
                   <Route
                     path='/console/models'
                     element={gated(<ModelsGate />)}

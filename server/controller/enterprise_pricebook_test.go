@@ -153,3 +153,75 @@ func TestEnterprisePricebookExcludesAndRejectsCodeOwnedVideoDepthModel(t *testin
 	SaveEnterprisePricebook(c)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
+
+func TestGetEnterprisePricebookIncludesAuthoritativeModelMeta(t *testing.T) {
+	setupPricebookBindingsTestDB(t)
+	book := ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(book)) })
+
+	rawBook := `{
+		"wan3.0-video": {"fixed_cny": 0.18, "input_cny": 0, "output_cny": 0},
+		"wan3.0-video-prime": {"fixed_cny": 0.315, "input_cny": 0, "output_cny": 0},
+		"seedance-2.0": {"input_cny": 0, "output_cny": 0, "video_pricing": {"mode": "tokens", "rates": {"480p": {"output": 46, "reference_video": 28}, "720p": {"output": 46, "reference_video": 28}}, "reference_image": 0, "min_reference_seconds": 0}},
+		"flashvsr-plus-beeftv": {"input_cny": 0, "output_cny": 0, "video_pricing": {"mode": "seconds", "rates": {"1080p": {"output": 0.05, "reference_video": 0}, "2k": {"output": 0.08, "reference_video": 0}, "4k": {"output": 0.15, "reference_video": 0}}, "reference_image": 0, "min_reference_seconds": 0}},
+		"seed-audio-1.5": {"fixed_cny": 1.0, "input_cny": 0, "output_cny": 0},
+		"minimax-music-v3.0": {"fixed_cny": 1.0, "input_cny": 0, "output_cny": 0},
+		"birefnet-beeftv": {"fixed_cny": 0.02, "input_cny": 0, "output_cny": 0},
+		"hy-image-v3": {"fixed_cny": 0.2, "input_cny": 0, "output_cny": 0},
+		"seedvr2-beeftv": {"fixed_cny": 0.08, "input_cny": 0, "output_cny": 0},
+		"tencent-video-enhance-real": {"fixed_cny": 1.399, "input_cny": 0, "output_cny": 0},
+		"dola-seedream-5-0-flash-260915/standard/2K": {"fixed_cny": 0.15, "input_cny": 0, "output_cny": 0}
+	}`
+	require.NoError(t, model.DB.Create(&model.Option{Key: ratio_setting.EnterpriseCNYPricebookOptionKey, Value: rawBook}).Error)
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(rawBook))
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/option/enterprise_pricebook", nil)
+	GetEnterprisePricebook(c)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ModelMeta map[string]enterprisePricebookModelMeta `json:"model_meta"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+
+	wan := resp.Data.ModelMeta["wan3.0-video"]
+	require.Equal(t, "video", wan.Category)
+	require.Equal(t, "second", wan.Unit)
+	require.Equal(t, "480p 基准秒价", wan.FieldLabel)
+	require.Equal(t, map[string]float64{"480p": 1, "720p": 2, "1080p": 4}, wan.ResolutionMultipliers)
+	require.InDelta(t, 0.30, wan.OfficialPerSecond["480p"], 1e-9)
+	require.InDelta(t, 1.20, wan.OfficialPerSecond["1080p"], 1e-9)
+
+	prime := resp.Data.ModelMeta["wan3.0-video-prime"]
+	require.Equal(t, "video", prime.Category)
+	require.Equal(t, "second", prime.Unit)
+	require.InDelta(t, 0.45, prime.OfficialPerSecond["480p"], 1e-9)
+	require.InDelta(t, 1.80, prime.OfficialPerSecond["1080p"], 1e-9)
+	require.Contains(t, prime.Note, "wan3.0-video")
+
+	seedance := resp.Data.ModelMeta["seedance-2.0"]
+	require.Equal(t, "video", seedance.Category)
+	require.InDelta(t, 46, seedance.OfficialVideoTokens["480p"].Output, 1e-9)
+	require.InDelta(t, 28, seedance.OfficialVideoTokens["480p"].Input, 1e-9)
+
+	flash := resp.Data.ModelMeta["flashvsr-plus-beeftv"]
+	require.Equal(t, "video", flash.Category)
+	require.False(t, flash.SupportsReferenceVideo)
+	require.False(t, flash.SupportsReferenceImage)
+	require.Contains(t, flash.Note, "视频超分")
+
+	require.Equal(t, "minute", resp.Data.ModelMeta["seed-audio-1.5"].Unit)
+	require.Equal(t, "song", resp.Data.ModelMeta["minimax-music-v3.0"].Unit)
+	require.Equal(t, "image", resp.Data.ModelMeta["birefnet-beeftv"].Unit)
+	require.Equal(t, "image", resp.Data.ModelMeta["hy-image-v3"].Unit)
+	require.Equal(t, "image", resp.Data.ModelMeta["seedvr2-beeftv"].Unit)
+	require.Contains(t, resp.Data.ModelMeta["tencent-video-enhance-real"].Note, "MPS")
+	_, hasTierSubkey := resp.Data.ModelMeta["dola-seedream-5-0-flash-260915/standard/2K"]
+	require.False(t, hasTierSubkey)
+}

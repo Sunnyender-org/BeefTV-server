@@ -1365,4 +1365,102 @@ describe('GlobalPricing', () => {
     });
     expect(depthSpecs.examples[0]?.payload.input?.references?.[0]?.role).toBe('source');
   });
+
+  test('hides admin edit controls for non-root users and renders edit controls across sections when root edit mode is enabled', () => {
+    const rows = [
+      {
+        model_name: 'wan3.0-video',
+        display_kind: 'video',
+        mode: 'per_request',
+        per_second_cny: { '480p': 0.18, '720p': 0.36, '1080p': 0.72 },
+        video_official: [{ resolution: '480p', output_ratio: 0.6 }],
+      },
+      {
+        model_name: 'gpt-image-2.5',
+        display_kind: 'image',
+        mode: 'per_request',
+        image_price_table: {
+          currency: 'CNY',
+          default_quality: 'auto',
+          auto_quality: 'medium',
+          default_size: '1K',
+          output: { medium: { '1K': 0.4 } },
+        },
+      },
+      {
+        model_name: 'deepseek-chat',
+        display_kind: 'text',
+        mode: 'tokens',
+        input_cny: 1,
+        output_cny: 2,
+      },
+      {
+        model_name: 'tencent-video-enhance-real',
+        display_kind: 'media_processing',
+        mode: 'per_request',
+        per_second_cny: { '720p': 0.01 },
+      },
+      {
+        model_name: 'tencent-video-enhance-anime',
+        display_kind: 'media_processing',
+        mode: 'per_request',
+        per_second_cny: { '720p': 0.01 },
+      },
+      {
+        model_name: 'beeftv-web-search',
+        display_kind: 'web_tools',
+        mode: 'per_request',
+        per_request_cny: 0.02,
+      },
+    ];
+
+    const normalDom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView loading={false} error={false} rows={rows} canEdit={false} />,
+      ),
+    );
+    expect(normalDom.window.document.querySelector('.workspace-pricing-mode-btn')).toBeNull();
+    expect(normalDom.window.document.querySelector('.workspace-pricing-admin-bar')).toBeNull();
+    expect(normalDom.window.document.querySelector('.workspace-pricing-edit-btn')).toBeNull();
+
+    const adminIdleDom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView loading={false} error={false} rows={rows} canEdit editMode={false} />,
+      ),
+    );
+    expect(adminIdleDom.window.document.querySelector('.workspace-pricing-mode-btn')?.textContent).toContain('编辑价格');
+    expect(adminIdleDom.window.document.querySelector('.workspace-pricing-admin-bar')).toBeNull();
+    expect(adminIdleDom.window.document.querySelector('.workspace-pricing-edit-btn')).toBeNull();
+
+    const adminEditDom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={rows}
+          canEdit
+          editMode
+          hiddenModels={{
+            hiddenPriced: [{ model_name: 'hidden-model', kind: 'single', keyCount: 1 }],
+            unpricedItems: [{ model_name: 'new-unpriced', billing: 'tokens' }],
+            total: 2,
+          }}
+          onEditModel={() => {}}
+        />,
+      ),
+    );
+    expect(adminEditDom.window.document.querySelector('.workspace-pricing-mode-btn')?.textContent).toContain('退出编辑');
+    expect(adminEditDom.window.document.querySelector('.workspace-pricing-admin-bar')?.textContent).toContain('未展示 / 待定价');
+    expect(adminEditDom.window.document.querySelector('.workspace-pricing-admin-link')?.getAttribute('href')).toBe('/console/setting?tab=ratio');
+    const editButtons = [...adminEditDom.window.document.querySelectorAll('.workspace-pricing-edit-btn')];
+    expect(editButtons).toHaveLength(5);
+    const imgTable = adminEditDom.window.document.querySelector('[aria-label="图像模型价格"] table');
+    const imgDetailsColSpan = imgTable.querySelector('.workspace-pricing-details-row td').colSpan;
+    expect(imgDetailsColSpan).toBe(imgTable.querySelector('thead tr').cells.length);
+    const split = splitPricingRows(rows);
+    expect(split.mediaProcessing[0].modelOptions.map((o) => o.modelName)).toEqual([
+      'tencent-video-enhance-real',
+      'tencent-video-enhance-anime',
+    ]);
+  });
 });
