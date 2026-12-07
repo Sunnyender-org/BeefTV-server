@@ -48,7 +48,7 @@ func ApplyVideoDeliveryResponse(body []byte, task *model.Task, apiBase string) (
 		return body, nil
 	}
 	if task.ResultHidden() {
-		for _, path := range []string{"metadata.url", "video_url"} {
+		for _, path := range []string{"metadata.url", "video_url", "metadata.last_frame_url"} {
 			var err error
 			body, err = sjson.DeleteBytes(body, path)
 			if err != nil {

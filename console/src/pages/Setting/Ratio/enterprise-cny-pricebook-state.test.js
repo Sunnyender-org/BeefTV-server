@@ -47,6 +47,18 @@ describe('enterprise-cny-pricebook-state', () => {
       hasOfficial: true,
       discountLabel: '官方 7 折',
     });
+
+    const happyEntry = { fixed_cny: 0.3, input_cny: 0, output_cny: 0 };
+    expect(enterpriseCategoryForEntry('happywan', happyEntry, null)).toBe(
+      'video',
+    );
+    expect(enterpriseCategoryForEntry('happywan-prime', happyEntry, null)).toBe(
+      'video',
+    );
+    expect(enterpriseUnitLabel(happyEntry, null, 'happywan')).toBe('元 / 秒');
+    expect(enterprisePriceFields(happyEntry, null, 'happywan-prime')).toEqual([
+      { path: ['fixed_cny'], label: '480p 基准秒价' },
+    ]);
   });
 
   test('sorts video resolutions canonically and omits unused zero fields', () => {

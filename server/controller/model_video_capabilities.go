@@ -35,7 +35,7 @@ func applyVideoModelCapabilities(entry *dto.OpenAIModels, group string) {
 func applyEnterpriseVideoModelCapabilities(entry *dto.OpenAIModels) {
 	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
 	entry.VideoPricing = nil
-	if ratio_setting.IsWan3VideoModel(entry.Id) {
+	if ratio_setting.IsAliOmniVideoModel(entry.Id) {
 		wanGroup := ratio_setting.EnterpriseBillingGroup
 		if !ratio_setting.EnterpriseCNYPricebookEnabled() {
 			wanGroup, _ = ratio_setting.EnterpriseModelSourceGroup(entry.Id)

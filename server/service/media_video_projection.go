@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -283,6 +284,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 						out.Metadata = map[string]json.RawMessage{}
 					}
 					out.Metadata["delivery"] = json.RawMessage(`"direct"`)
+					attachManagedTaskLastFrameURL(&out, &task)
 					if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
 						out.Usage = usageJSON
 					}
@@ -312,6 +314,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		if deliveryErr == nil {
 			out.Status, out.Error = "completed", nil
 			out.Outputs = []dto.MediaTaskOutput{{Kind: outputKind, URL: resultURL}}
+			attachManagedTaskLastFrameURL(&out, &task)
 			if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
 				out.Usage = usageJSON
 			}
@@ -344,6 +347,33 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission is unconfirmed. Query the same task reference; do not resubmit.")
 	}
 	return out, nil
+}
+
+func attachManagedTaskLastFrameURL(out *dto.MediaTaskProjection, task *model.Task) {
+	if out == nil || task == nil || task.ResultHidden() {
+		return
+	}
+	raw := strings.TrimSpace(task.PrivateData.LastFrameURL)
+	if raw == "" {
+		return
+	}
+	if task.PrivateData.Key != "" {
+		decoded, _ := url.QueryUnescape(raw)
+		if strings.Contains(raw, task.PrivateData.Key) || strings.Contains(decoded, task.PrivateData.Key) {
+			return
+		}
+	}
+	if !IsDirectImageHTTPS(raw) {
+		return
+	}
+	encoded, err := common.Marshal(raw)
+	if err != nil {
+		return
+	}
+	if out.Metadata == nil {
+		out.Metadata = map[string]json.RawMessage{}
+	}
+	out.Metadata["last_frame_url"] = encoded
 }
 
 func MediaErrorCategory(status int) string {

@@ -52,14 +52,17 @@ type AliVideoInput struct {
 
 // AliVideoParameters 视频参数
 type AliVideoParameters struct {
-	Ratio        string `json:"ratio,omitempty"`
-	Resolution   string `json:"resolution,omitempty"`    // 分辨率: 480P/720P/1080P（图生视频、首尾帧生视频）
-	Size         string `json:"size,omitempty"`          // 尺寸: 如 "832*480"（文生视频）
-	Duration     int    `json:"duration,omitempty"`      // 时长: 3-10秒
-	PromptExtend *bool  `json:"prompt_extend,omitempty"` // 是否开启prompt智能改写
-	Watermark    *bool  `json:"watermark,omitempty"`     // 是否添加水印
-	Audio        *bool  `json:"audio,omitempty"`         // 是否添加音频（wan2.5）
-	Seed         *int   `json:"seed,omitempty"`          // 随机数种子
+	ReferenceTaskType string `json:"reference_task_type,omitempty"`
+	Ratio             string `json:"ratio,omitempty"`
+	Resolution        string `json:"resolution,omitempty"`        // 分辨率: 480P/720P/1080P（图生视频、首尾帧生视频）
+	Size              string `json:"size,omitempty"`              // 尺寸: 如 "832*480"（文生视频）
+	Duration          int    `json:"duration,omitempty"`          // 时长: Wan3 2-30秒, HappyWan 2-45秒或-1
+	PromptExtend      *bool  `json:"prompt_extend,omitempty"`     // 是否开启prompt智能改写
+	Watermark         *bool  `json:"watermark,omitempty"`         // 是否添加水印
+	Audio             *bool  `json:"audio,omitempty"`             // 是否添加音频
+	ReturnLastFrame   *bool  `json:"return_last_frame,omitempty"` // 是否返回生成视频尾帧（HappyWan）
+	OutputFormat      string `json:"output_format,omitempty"`     // 输出视频格式: mp4/mov（HappyWan）
+	Seed              *int   `json:"seed,omitempty"`              // 随机数种子
 }
 
 // AliVideoResponse 阿里通义万相响应
@@ -86,6 +89,8 @@ type AliVideoOutput struct {
 	OrigPrompt    string `json:"orig_prompt,omitempty"`
 	ActualPrompt  string `json:"actual_prompt,omitempty"`
 	VideoURL      string `json:"video_url,omitempty"`
+	LastFrameURL  string `json:"last_frame_url,omitempty"`
+	OutputFormat  string `json:"output_format,omitempty"`
 	Code          string `json:"code,omitempty"`
 	Message       string `json:"message,omitempty"`
 }
@@ -99,6 +104,7 @@ type AliUsage struct {
 	SR                  dto.IntValue `json:"SR,omitempty"`
 	FPS                 dto.IntValue `json:"fps,omitempty"`
 	Ratio               string       `json:"ratio,omitempty"`
+	OutputFormat        string       `json:"output_format,omitempty"`
 	ServedModel         string       `json:"served_model,omitempty"`
 }
 
@@ -144,13 +150,19 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return taskErr
 	}
 	req, err := relaycommon.GetTaskRequest(c)
-	isWan3 := err == nil && (ratio_setting.IsWan3VideoModel(req.Model) || ratio_setting.IsWan3VideoModel(info.OriginModelName) || ratio_setting.IsWan3VideoModel(info.UpstreamModelName))
-	if err == nil && (isWan3 || (len(req.Content) > 0 && string(req.Content) != "null")) {
+	isAliOmni := err == nil && (ratio_setting.IsAliOmniVideoModel(req.Model) || ratio_setting.IsAliOmniVideoModel(info.OriginModelName) || ratio_setting.IsAliOmniVideoModel(info.UpstreamModelName))
+	if err == nil && (isAliOmni || (len(req.Content) > 0 && string(req.Content) != "null")) {
 		aliReq, convErr := a.convertToAliRequest(info, req)
 		if convErr != nil {
 			return service.TaskErrorWrapperLocal(convErr, "invalid_video_parameters", http.StatusBadRequest)
 		}
-		if isWan3 {
+		if ratio_setting.IsHappyWanVideoModel(aliReq.Model) {
+			if err := ValidateHappyWanReferenceVideos(c.Request.Context(), aliReq); err != nil {
+				return service.TaskErrorWrapperLocal(err, "invalid_reference_video", http.StatusBadRequest)
+			}
+			info.Action = Wan3TaskAction(aliReq)
+			info.ReferenceMediaKinds = Wan3MediaKinds(aliReq)
+		} else if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 			if err := ValidateWan3ReferenceVideos(c.Request.Context(), aliReq); err != nil {
 				return service.TaskErrorWrapperLocal(err, "invalid_reference_video", http.StatusBadRequest)
 			}
@@ -280,10 +292,10 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 			resolution = resolution + "P"
 		}
 	}
-	if ratio_setting.IsWan3VideoModel(aliReq.Model) {
+	if ratio_setting.IsAliOmniVideoModel(aliReq.Model) {
 		ratio, ok := ratio_setting.Wan3ResolutionRatio(resolution)
 		if !ok {
-			return nil, fmt.Errorf("unpriced Wan 3 resolution")
+			return nil, fmt.Errorf("unpriced %s resolution", aliReq.Model)
 		}
 		otherRatios["resolution-"+resolution] = ratio
 		return otherRatios, nil
@@ -301,7 +313,7 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 	if info.IsModelMapped {
 		upstreamModel = info.UpstreamModelName
 	}
-	if !ratio_setting.IsWan3VideoModel(upstreamModel) && len(req.Content) > 0 && string(req.Content) != "null" {
+	if !ratio_setting.IsAliOmniVideoModel(upstreamModel) && len(req.Content) > 0 && string(req.Content) != "null" {
 		var content []any
 		if err := common.Unmarshal(req.Content, &content); err != nil {
 			return nil, fmt.Errorf("invalid Ali video content")
@@ -369,7 +381,8 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 	}
 
 	// 处理时长
-	if req.Duration > 0 {
+	isHappyWanModel := ratio_setting.IsHappyWanVideoModel(req.Model) || ratio_setting.IsHappyWanVideoModel(info.OriginModelName) || ratio_setting.IsHappyWanVideoModel(upstreamModel)
+	if req.Duration > 0 || (isHappyWanModel && req.Duration == -1) {
 		aliReq.Parameters.Duration = req.Duration
 	} else if req.Seconds != "" {
 		seconds, err := strconv.Atoi(req.Seconds)
@@ -467,18 +480,26 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 		return nil, errors.New("can't change model with metadata")
 	}
 
-	if ratio_setting.IsWan3VideoModel(req.Model) || ratio_setting.IsWan3VideoModel(info.OriginModelName) || ratio_setting.IsWan3VideoModel(upstreamModel) {
-		expectedUpstream := ratio_setting.Wan3VideoModel
-		if info.OriginModelName == ratio_setting.Wan3VideoPrimeModel || (info.OriginModelName == "" && req.Model == ratio_setting.Wan3VideoPrimeModel) {
-			expectedUpstream = ratio_setting.Wan3VideoPrimeModel
-		} else if info.OriginModelName == "" && !ratio_setting.IsWan3VideoModel(req.Model) && ratio_setting.IsWan3VideoModel(upstreamModel) {
+	canonicalOrigin := strings.TrimSpace(info.OriginModelName)
+	if canonicalOrigin == "" {
+		canonicalOrigin = strings.TrimSpace(req.Model)
+	}
+	if ratio_setting.IsAliOmniVideoModel(canonicalOrigin) || ratio_setting.IsAliOmniVideoModel(upstreamModel) {
+		expectedUpstream := canonicalOrigin
+		if !ratio_setting.IsAliOmniVideoModel(expectedUpstream) {
 			expectedUpstream = upstreamModel
 		}
 		if upstreamModel != expectedUpstream {
 			return nil, fmt.Errorf("%s must use its canonical upstream model", expectedUpstream)
 		}
-		if err := normalizeWan3Request(aliReq, req); err != nil {
-			return nil, err
+		if ratio_setting.IsHappyWanVideoModel(expectedUpstream) {
+			if err := normalizeHappyWanRequest(aliReq, req); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := normalizeWan3Request(aliReq, req); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return aliReq, nil
@@ -507,7 +528,16 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	for k, v := range ratios {
 		otherRatios[k] = v
 	}
-	if ratio_setting.IsWan3VideoModel(aliReq.Model) {
+	if ratio_setting.IsHappyWanVideoModel(aliReq.Model) {
+		hasReferenceVideo := false
+		for _, m := range aliReq.Input.Media {
+			if m.Type == "reference_video" {
+				hasReferenceVideo = true
+				break
+			}
+		}
+		otherRatios["seconds"] = ratio_setting.HappyWanEstimatedReserveSeconds(aliReq.Parameters.Duration, hasReferenceVideo, aliReq.Model)
+	} else if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 		hasReferenceVideo := false
 		for _, m := range aliReq.Input.Media {
 			if m.Type == "reference_video" {
@@ -681,6 +711,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Progress = "100%"
 		// 阿里直接返回视频URL，不需要额外的代理端点
 		taskResult.Url = aliResp.Output.VideoURL
+		taskResult.LastFrameURL = strings.TrimSpace(aliResp.Output.LastFrameURL)
 	case "FAILED", "CANCELED", "UNKNOWN":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Progress = "100%"
@@ -730,6 +761,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 设置视频URL（核心字段）
 	openAIResp.SetMetadata("url", aliResp.Output.VideoURL)
+	if lastFrameURL := strings.TrimSpace(aliResp.Output.LastFrameURL); lastFrameURL != "" {
+		openAIResp.SetMetadata("last_frame_url", lastFrameURL)
+	}
 
 	// 错误处理
 	rawCode := taskcommon.DefaultString(aliResp.Code, aliResp.Output.Code)

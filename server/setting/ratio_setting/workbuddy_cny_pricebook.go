@@ -57,6 +57,8 @@ var workBuddyCurrentRouteGroups = map[string]string{
 	constant.MidjourneyV82Model:      SourceGroupSelf,
 	Wan3VideoModel:                   "wan",
 	Wan3VideoPrimeModel:              "wan",
+	HappyWanVideoModel:               "wan",
+	HappyWanVideoPrimeModel:          "wan",
 	"tencent-og-image2":              SourceGroupSelf,
 	"tencent-og-image2.5-flare":      SourceGroupSelf,
 	"tencent-og-image2.5-sunburst":   SourceGroupSelf,

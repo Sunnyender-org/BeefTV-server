@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -81,6 +82,15 @@ func validatePrompt(prompt string) *dto.TaskError {
 // as a billing multiplier, so it must not be unbounded.
 const MaxTaskDurationSeconds = 3600
 
+func isAliHappyWanRequest(info *RelayInfo, req TaskSubmitReq) bool {
+	if info == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAli {
+		return false
+	}
+	return ratio_setting.IsHappyWanVideoModel(req.Model) ||
+		ratio_setting.IsHappyWanVideoModel(info.OriginModelName) ||
+		ratio_setting.IsHappyWanVideoModel(info.UpstreamModelName)
+}
+
 func validateTaskDurationBounds(c *gin.Context, info *RelayInfo, req TaskSubmitReq) *dto.TaskError {
 	seconds := req.Duration
 	if req.Seconds != "" {
@@ -91,7 +101,7 @@ func validateTaskDurationBounds(c *gin.Context, info *RelayInfo, req TaskSubmitR
 		seconds = parsed
 	}
 	if seconds == -1 {
-		if seedanceAllowsAutoDuration(c, info) {
+		if seedanceAllowsAutoDuration(c, info) || isAliHappyWanRequest(info, req) {
 			return nil
 		}
 		return createTaskError(fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
@@ -187,7 +197,7 @@ func ValidateMultipartDirect(c *gin.Context, info *RelayInfo) *dto.TaskError {
 		hasInputReference = true
 	}
 
-	if strings.TrimSpace(req.DraftTaskID) == "" {
+	if strings.TrimSpace(req.DraftTaskID) == "" && !isAliHappyWanRequest(info, req) {
 		if taskErr := validatePrompt(prompt); taskErr != nil {
 			return taskErr
 		}

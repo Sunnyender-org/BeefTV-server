@@ -1,7 +1,12 @@
 export const ENTERPRISE_PRICEBOOK_URL = '/api/option/enterprise_pricebook';
 
 const RESOLUTION_ORDER = ['480p', '720p', '768p', '1080p', '2k', '4k'];
-const WAN3_MODEL_NAMES = new Set(['wan3.0-video', 'wan3.0-video-prime']);
+const WAN3_MODEL_NAMES = new Set([
+  'wan3.0-video',
+  'wan3.0-video-prime',
+  'happywan',
+  'happywan-prime',
+]);
 
 export function sortVideoResolutions(keys = []) {
   return [...keys].sort((a, b) => {

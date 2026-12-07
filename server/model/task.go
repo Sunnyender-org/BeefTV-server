@@ -132,6 +132,7 @@ type TaskPrivateData struct {
 	UpstreamTaskID                string                `json:"upstream_task_id,omitempty"` // 上游真实 task ID
 	UpstreamRequestID             string                `json:"upstream_request_id,omitempty"`
 	ResultURL                     string                `json:"result_url,omitempty"`           // 任务成功后的结果 URL（视频地址等）
+	LastFrameURL                  string                `json:"last_frame_url,omitempty"`       // 可选：任务成功后的尾帧图片 URL
 	ResultObjectKey               string                `json:"result_object_key,omitempty"`    // 受管对象存储 key；禁止返回给用户
 	ResultArtifacts               []ManagedTaskArtifact `json:"result_artifacts,omitempty"`     // 多产物（如分轨多音频、翻译配音视频+音频）的受管对象存储清单
 	Subtitles                     *ManagedTaskSubtitles `json:"subtitles,omitempty"`            // 受管任务的源/目标字幕正文

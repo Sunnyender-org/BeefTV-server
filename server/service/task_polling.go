@@ -558,6 +558,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		if task.PrivateData.ExternalVideoOutput {
 			// The caller owns retrieval. Never persist or proxy its presigned PUT URL.
 			task.PrivateData.ResultURL = ""
+			task.PrivateData.LastFrameURL = ""
 		} else if strings.HasPrefix(taskResult.Url, "data:") {
 			// data: URI (e.g. Vertex base64 encoded video) — keep in Data, not in ResultURL
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
@@ -567,6 +568,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		} else {
 			// No URL from adaptor — construct proxy URL using public task ID
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+		}
+		if !task.PrivateData.ExternalVideoOutput && strings.TrimSpace(taskResult.LastFrameURL) != "" {
+			task.PrivateData.LastFrameURL = strings.TrimSpace(taskResult.LastFrameURL)
 		}
 	case model.TaskStatusFailure:
 		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
@@ -936,6 +940,9 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 func taskBillingOnCompleteQuota(adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) (int, string) {
 	if isWan3Task(task) {
 		q, _ := wan3FinalQuota(task, taskResult)
+		if task.PrivateData.BillingContext != nil && ratio_setting.IsHappyWanVideoModel(task.PrivateData.BillingContext.OriginModelName) {
+			return q, "HappyWan actual video seconds"
+		}
 		return q, "Wan 3 actual video seconds"
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {

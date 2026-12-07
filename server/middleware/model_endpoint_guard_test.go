@@ -90,9 +90,11 @@ func TestValidateModelEndpointCompatibilityMatrix(t *testing.T) {
 			wantMsgExcludes: []string{"-openai-compact"},
 		},
 
-		// Wan 3.0 & Seedance 2.5: video generation only.
+		// Wan 3.0, HappyWan & Seedance 2.5: video generation only.
 		{name: "wan3-videos", channel: aliCh, model: "wan3.0-video", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "wan3-prime-videos", channel: aliCh, model: "wan3.0-video-prime", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
+		{name: "happywan-videos", channel: aliCh, model: "happywan", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
+		{name: "happywan-prime-videos", channel: aliCh, model: "happywan-prime", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "wan3-vod-videos", channel: tencentCh, model: "vod/wan/3.0", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{
 			name: "wan3-chat-blocked", channel: aliCh, model: "wan3.0-video",
@@ -103,6 +105,16 @@ func TestValidateModelEndpointCompatibilityMatrix(t *testing.T) {
 			name: "wan3-prime-chat-blocked", channel: aliCh, model: "wan3.0-video-prime",
 			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
 			wantMsgContains: []string{"wan3.0-video-prime", "POST /v1/videos"},
+		},
+		{
+			name: "happywan-chat-blocked", channel: aliCh, model: "happywan",
+			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
+			wantMsgContains: []string{"happywan", "POST /v1/videos"},
+		},
+		{
+			name: "happywan-prime-chat-blocked", channel: aliCh, model: "happywan-prime",
+			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
+			wantMsgContains: []string{"happywan-prime", "POST /v1/videos"},
 		},
 		{name: "qwen38-omni-flash-chat", channel: aliCh, model: "qwen3.8-omni-flash", method: http.MethodPost, path: "/v1/chat/completions", wantViolated: false},
 		{name: "qwen38-omni-flash-responses", channel: aliCh, model: "qwen3.8-omni-flash", method: http.MethodPost, path: "/v1/responses", wantViolated: false},

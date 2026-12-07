@@ -61,21 +61,33 @@ type enterpriseInvoiceBilling struct {
 const videoTokenReferencePricingNote = "含参考视频时，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频。"
 
 func applyWan3PerSecondRow(row *enterpriseModelPrice, basePrice float64, includeNote bool) {
-	if row == nil || !ratio_setting.IsWan3VideoModel(row.ModelName) {
+	if row == nil || !ratio_setting.IsAliOmniVideoModel(row.ModelName) {
 		return
 	}
 	shape, _ := ratio_setting.ResolveVideoUSDShape(row.ModelName)
 	row.PerRequest = nil
 	row.PerSecond = map[string]float64{}
+	inputRatio := ratio_setting.AliOmniInputVideoRatio(row.ModelName)
+	hasSeparateInput := inputRatio > 0 && inputRatio != 1.0
+	if hasSeparateInput {
+		row.VideoInputPerSecond = map[string]float64{}
+	}
 	for res, mul := range shape.ResolutionMultipliers {
-		row.PerSecond[res] = basePrice * mul
+		outRate := basePrice * mul
+		row.PerSecond[res] = outRate
+		if hasSeparateInput {
+			row.VideoInputPerSecond[res] = outRate * inputRatio
+		}
 	}
 	if !includeNote {
 		return
 	}
-	if row.ModelName == ratio_setting.Wan3VideoPrimeModel {
+	switch row.ModelName {
+	case ratio_setting.Wan3VideoPrimeModel:
 		row.Note = "按生成与参考视频合计秒数计费（资源紧张降级标准版时按标准版单价结算）"
-	} else {
+	case ratio_setting.HappyWanVideoPrimeModel:
+		row.Note = "按生成视频与参考视频秒数分别计费（参考视频输入单价为输出单价的 60%）"
+	default:
 		row.Note = "按生成与参考视频合计秒数计费"
 	}
 }

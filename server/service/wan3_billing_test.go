@@ -529,3 +529,186 @@ func TestEstimateRequestTokenSkipsHostFetchForStreamingOmniMediaURLs(t *testing.
 	require.False(t, fetched, "streaming video/audio/non-OpenAI image URLs must not be fetched by API host during token estimation")
 	require.Greater(t, tokens, 4096*2+256+520)
 }
+
+func TestHappyWanAndPrimeSplitRateSettlementAndReceipts(t *testing.T) {
+	// 1. happywan standard: 45s output + 45s input = 90s @ 720p (¥0.60/s -> ¥54.00).
+	out45, in45 := 45.0, 45.0
+	stdTask := &model.Task{
+		Status: model.TaskStatusSuccess,
+		Properties: model.Properties{
+			OriginModelName:   ratio_setting.HappyWanVideoModel,
+			UpstreamModelName: ratio_setting.HappyWanVideoModel,
+		},
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: ratio_setting.HappyWanVideoModel,
+				BillingCurrency: "CNY",
+				ModelPrice:      0.30,
+				GroupRatio:      1.0,
+				PerCallBilling:  true,
+			},
+		},
+	}
+	stdRes := &rc.TaskInfo{
+		BillableSeconds:       90.0,
+		BillableOutputSeconds: &out45,
+		BillableInputSeconds:  &in45,
+		BillingResolution:     "720P",
+	}
+	stdQuota, err := wan3FinalQuota(stdTask, stdRes)
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(54.0*common.QuotaPerUnit), stdQuota)
+	stdTask.Quota = stdQuota
+	attachWan3VideoSecondBilling(stdTask, stdRes, stdQuota)
+	stdReceipt := model.PublicTaskVideoSecondBilling(stdTask)
+	require.NotNil(t, stdReceipt)
+	require.Equal(t, 0.6, stdReceipt["output_price_cny"])
+	require.NotContains(t, stdReceipt, "video_input_price_cny")
+	require.Equal(t, 54.0, stdReceipt["settled_amount_cny"])
+
+	// Exceeding 91s cap fails closed.
+	_, err = wan3FinalQuota(stdTask, &rc.TaskInfo{BillableSeconds: 92.0, BillingResolution: "480P"})
+	require.Error(t, err)
+
+	// 2. happywan-prime with reference video: 5s output @ ¥0.90/s + 10s input @ ¥0.54/s = ¥9.90.
+	out5, in10 := 5.0, 10.0
+	primeTask := &model.Task{
+		Status: model.TaskStatusSuccess,
+		Properties: model.Properties{
+			OriginModelName:   ratio_setting.HappyWanVideoPrimeModel,
+			UpstreamModelName: ratio_setting.HappyWanVideoPrimeModel,
+		},
+		Data: []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://example.com/v.mp4"},"usage":{"duration":15.0,"output_video_duration":5.0,"input_video_duration":10.0,"SR":720}}`),
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName:     ratio_setting.HappyWanVideoPrimeModel,
+				BillingCurrency:     "CNY",
+				ModelPrice:          0.45,
+				DowngradeModelPrice: 0.30,
+				GroupRatio:          1.0,
+				PerCallBilling:      true,
+			},
+		},
+	}
+	primeRes := &rc.TaskInfo{
+		BillableSeconds:       15.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in10,
+		BillingResolution:     "720P",
+	}
+	primeQuota, err := wan3FinalQuota(primeTask, primeRes)
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(9.90*common.QuotaPerUnit), primeQuota)
+	primeTask.Quota = primeQuota
+	attachWan3VideoSecondBilling(primeTask, primeRes, primeQuota)
+	primeReceipt := model.PublicTaskVideoSecondBilling(primeTask)
+	require.NotNil(t, primeReceipt)
+	require.Equal(t, "720p", primeReceipt["resolution"])
+	require.Equal(t, 5.0, primeReceipt["output_seconds"])
+	require.Equal(t, 10.0, primeReceipt["input_video_seconds"])
+	require.Equal(t, 0.9, primeReceipt["output_price_cny"])
+	require.Equal(t, 0.54, primeReceipt["video_input_price_cny"])
+	require.Equal(t, 9.9, primeReceipt["settled_amount_cny"])
+
+	// Historical fallback (without persisted VideoSecondBilling) reconciles the same split receipt.
+	primeTask.PrivateData.BillingContext.VideoSecondBilling = nil
+	reconstructed := model.PublicTaskVideoSecondBilling(primeTask)
+	require.NotNil(t, reconstructed)
+	require.Equal(t, 0.9, reconstructed["output_price_cny"])
+	require.Equal(t, 0.54, reconstructed["video_input_price_cny"])
+	require.Equal(t, 9.9, reconstructed["settled_amount_cny"])
+
+	// 3. happywan-prime without reference video omits video_input_price_cny.
+	in0 := 0.0
+	noRefRes := &rc.TaskInfo{
+		BillableSeconds:       5.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in0,
+		BillingResolution:     "1080P",
+	}
+	noRefQuota, err := wan3FinalQuota(primeTask, noRefRes)
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(9.0*common.QuotaPerUnit), noRefQuota)
+	primeTask.Quota = noRefQuota
+	attachWan3VideoSecondBilling(primeTask, noRefRes, noRefQuota)
+	noRefReceipt := model.PublicTaskVideoSecondBilling(primeTask)
+	require.NotNil(t, noRefReceipt)
+	require.Equal(t, 1.8, noRefReceipt["output_price_cny"])
+	require.NotContains(t, noRefReceipt, "video_input_price_cny")
+
+	// 4. happywan-prime fail-closed when positive input_video_duration lacks output_video_duration.
+	_, err = wan3FinalQuota(primeTask, &rc.TaskInfo{
+		BillableSeconds:      15.0,
+		BillableInputSeconds: &in10,
+		BillingResolution:    "720P",
+	})
+	require.Error(t, err)
+
+	// 5. happywan-prime downgrade to happywan applies only when strictly cheaper.
+	downgradedOutOnly, err := wan3FinalQuota(primeTask, &rc.TaskInfo{
+		BillableSeconds:       5.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in0,
+		BillingResolution:     "720P",
+		ServedModel:           ratio_setting.HappyWanVideoModel,
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(3.0*common.QuotaPerUnit), downgradedOutOnly)
+
+	out2, in40 := 2.0, 40.0
+	inputHeavyDowngrade, err := wan3FinalQuota(primeTask, &rc.TaskInfo{
+		BillableSeconds:       42.0,
+		BillableOutputSeconds: &out2,
+		BillableInputSeconds:  &in40,
+		BillingResolution:     "720P",
+		ServedModel:           ratio_setting.HappyWanVideoModel,
+	})
+	require.NoError(t, err)
+	// Prime: 2*0.90 + 40*0.54 = ¥23.40; standard would be 42*0.60 = ¥25.20 -> must NOT overcharge.
+	require.Equal(t, common.QuotaFromFloat(23.40*common.QuotaPerUnit), inputHeavyDowngrade)
+
+	// 6. Rate-equal models (happywan / wan3.0-video) never fail settlement when split sum drifts slightly.
+	outDrift, inDrift := 4.83, 5.03
+	driftQuota, err := wan3FinalQuota(stdTask, &rc.TaskInfo{
+		BillableSeconds:       9.87,
+		BillableOutputSeconds: &outDrift,
+		BillableInputSeconds:  &inDrift,
+		BillingResolution:     "720P",
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(9.87*0.60*common.QuotaPerUnit), driftQuota)
+
+	// 7. Split-rate happywan-prime with a submitted reference video fails closed when upstream omits split usage.
+	primeRefTask := *primeTask
+	primeRefTask.PrivateData.ReferenceMediaKinds = []string{"video"}
+	_, err = wan3FinalQuota(&primeRefTask, &rc.TaskInfo{
+		BillableSeconds:   15.0,
+		BillingResolution: "720P",
+	})
+	require.Error(t, err)
+
+	// 8. Managed media task projection exposes validated https last_frame_url and strips hidden tasks.
+	mediaResp := &dto.MediaTaskProjection{}
+	lastFrameTask := &model.Task{
+		Platform: constant.TaskPlatform("ali"),
+		PrivateData: model.TaskPrivateData{
+			LastFrameURL: "https://oss.example.com/last.jpg",
+		},
+	}
+	attachManagedTaskLastFrameURL(mediaResp, lastFrameTask)
+	require.Equal(t, `"https://oss.example.com/last.jpg"`, string(mediaResp.Metadata["last_frame_url"]))
+
+	hiddenBody, err := ApplyVideoDeliveryResponse(
+		[]byte(`{"status":"completed","video_url":"https://oss.example.com/v.mp4","metadata":{"url":"https://oss.example.com/v.mp4","last_frame_url":"https://oss.example.com/last.jpg"}}`),
+		&model.Task{
+			Platform:   constant.TaskPlatform("ali"),
+			Status:     model.TaskStatusSuccess,
+			Properties: model.Properties{Deleted: true},
+		},
+		"https://beeftv.cn/v1",
+	)
+	require.NoError(t, err)
+	require.NotContains(t, string(hiddenBody), "last_frame_url")
+}

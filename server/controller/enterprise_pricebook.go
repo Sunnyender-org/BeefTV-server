@@ -87,7 +87,7 @@ func enterprisePricebookModelMetaFor(
 		return dst
 	}
 
-	if ratio_setting.IsWan3VideoModel(name) {
+	if ratio_setting.IsAliOmniVideoModel(name) {
 		item.Category = "video"
 		item.Unit = "second"
 		item.FieldLabel = "480p 基准秒价"
@@ -97,9 +97,14 @@ func enterprisePricebookModelMetaFor(
 		if hasOfficial {
 			item.OfficialPerSecond = copyPerSecond(official.PerSecond)
 		}
-		if name == ratio_setting.Wan3VideoPrimeModel {
+		switch name {
+		case ratio_setting.Wan3VideoPrimeModel:
 			item.Note = "按 480p 基准秒价换算（720p ×2、1080p ×4），生成与参考视频按合计秒数计费；高峰降级标准版时按 wan3.0-video 结算"
-		} else {
+		case ratio_setting.HappyWanVideoPrimeModel:
+			item.Note = "按 480p 输出基准秒价换算（720p ×2、1080p ×4），参考视频输入按输出单价 60% 单独计费"
+		case ratio_setting.HappyWanVideoModel:
+			item.Note = "按 480p 基准秒价换算（720p ×2、1080p ×4），生成与参考视频按合计秒数计费（最长 45 秒）"
+		default:
 			item.Note = "按 480p 基准秒价换算（720p ×2、1080p ×4），生成与参考视频按合计秒数计费"
 		}
 		return item, true

@@ -18,6 +18,8 @@ var publicVideoSecondBillingKeys = []string{
 	"total_seconds",
 	"output_price_cny",
 	"output_price_usd",
+	"video_input_price_cny",
+	"video_input_price_usd",
 	"per_second_cny",
 	"total_tokens",
 	"price_per_million_cny",
@@ -312,7 +314,25 @@ func reconcilePublicVideoBilling(task *Task, out map[string]any) map[string]any 
 		if !finitePositive(rate) {
 			return nil
 		}
-		expectedQuota = common.QuotaFromFloat(seconds * rate * common.QuotaPerUnit)
+		inputRate := 0.0
+		if strings.EqualFold(strings.TrimSpace(currency), "USD") {
+			inputRate, _ = anyFloat(out["video_input_price_usd"])
+		} else {
+			inputRate, _ = anyFloat(out["video_input_price_cny"])
+		}
+		if finitePositive(inputRate) {
+			outSec, okOut := anyFloat(out["output_seconds"])
+			inSec, okIn := anyFloat(out["billable_input_seconds"])
+			if !okIn || !finiteNonNegative(inSec) {
+				inSec, okIn = anyFloat(out["input_video_seconds"])
+			}
+			if !okOut || !finiteNonNegative(outSec) || !okIn || !finiteNonNegative(inSec) || math.Abs((outSec+inSec)-seconds) > 1e-4 {
+				return nil
+			}
+			expectedQuota = common.QuotaFromFloat((outSec*rate + inSec*inputRate) * common.QuotaPerUnit)
+		} else {
+			expectedQuota = common.QuotaFromFloat(seconds * rate * common.QuotaPerUnit)
+		}
 		tolerance = math.Max(2.0, math.Ceil(seconds*1e-6*common.QuotaPerUnit)+1)
 	case "video_tokens":
 		tokens, okTok := anyFloat(out["total_tokens"])

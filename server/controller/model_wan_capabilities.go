@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"fmt"
+	"math"
+
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
@@ -31,11 +34,33 @@ func enterpriseWanPerSecondRates(fixedCNY float64) (map[string]float64, bool) {
 	return perSecond, true
 }
 
-// Wan uses its existing per-request pricebook, not the CNY video catalog.
-// Only project models already admitted by the caller's model/market filter.
+func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_setting.VideoRate) []string {
+	resolutions := sortedVideoPricingResolutions(rates)
+	lines := make([]string, 0, len(resolutions)+1)
+	splitInput := ratio_setting.AliOmniInputVideoRatio(modelID) != 1.0
+	for _, res := range resolutions {
+		rate := rates[res]
+		if splitInput {
+			lines = append(lines, fmt.Sprintf("%s：输出 ¥%s / 秒，参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+		}
+	}
+	if !splitInput {
+		lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+	}
+	return lines
+}
+
+// Wan 3.0 and HappyWan use the per-request pricebook (480p base CNY/s), not
+// the legacy CNY video catalog. Only project models already admitted by the
+// caller's model/market filter.
 func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
-	if !ratio_setting.IsWan3VideoModel(entry.Id) {
+	if !ratio_setting.IsAliOmniVideoModel(entry.Id) {
 		return false
+	}
+	if ratio_setting.IsHappyWanVideoModel(entry.Id) {
+		return projectHappyWanVideoCapabilities(entry, group)
 	}
 	if entry.DisplayName == "" {
 		if entry.Id == ratio_setting.Wan3VideoPrimeModel {
@@ -79,6 +104,89 @@ func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
 			"reference_to_video": map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
 		},
 		"taskTypeConstraints": false,
+	})
+	return true
+}
+
+func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
+	if entry.DisplayName == "" {
+		if entry.Id == ratio_setting.HappyWanVideoPrimeModel {
+			entry.DisplayName = "HappyWan Prime"
+		} else {
+			entry.DisplayName = "HappyWan"
+		}
+	}
+	if group == ratio_setting.EnterpriseBillingGroup {
+		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(entry.Id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
+			if perSecond, hasRates := enterpriseWanPerSecondRates(*price.FixedCNY); hasRates {
+				inputRatio := ratio_setting.AliOmniInputVideoRatio(entry.Id)
+				rates := make(map[string]ratio_setting.VideoRate, len(perSecond))
+				for res, perSec := range perSecond {
+					rates[res] = ratio_setting.VideoRate{Output: perSec, Input: perSec * inputRatio}
+				}
+				pricingMode := "combined_seconds"
+				if math.Abs(inputRatio-1.0) > 1e-9 {
+					pricingMode = "seconds"
+				}
+				entry.VideoPricing = map[string]any{
+					"currency":      "CNY",
+					"mode":          pricingMode,
+					"rates":         rates,
+					"display_lines": formatAliOmniPricingDisplayLines(entry.Id, rates),
+				}
+			}
+		}
+	}
+	limits := ratio_setting.HappyWanMediaLimits()
+	resolutions := []string{}
+	for _, resolution := range []string{"480p", "720p", "1080p"} {
+		if _, priced := ratio_setting.Wan3ResolutionRatio(resolution); priced {
+			resolutions = append(resolutions, resolution)
+		}
+	}
+	durationValues := make([]int, 0, ratio_setting.HappyWanMaxDuration-ratio_setting.HappyWanMinDuration+2)
+	durationValues = append(durationValues, -1)
+	for sec := ratio_setting.HappyWanMinDuration; sec <= ratio_setting.HappyWanMaxDuration; sec++ {
+		durationValues = append(durationValues, sec)
+	}
+	setVideoModelCapabilities(entry, map[string]any{
+		"references": map[string]any{
+			"promptMaxChars":               ratio_setting.HappyWanPromptMaxChars,
+			"promptMaxUtf16Units":          0,
+			"minImages":                    0,
+			"maxImages":                    limits["reference_image"],
+			"maxImageBytes":                ratio_setting.HappyWanMaxImageBytes,
+			"maxVideos":                    limits["reference_video"],
+			"maxVideoBytes":                ratio_setting.HappyWanMaxVideoBytes,
+			"minVideoDurationSeconds":      ratio_setting.HappyWanMinMediaDurationSeconds,
+			"maxVideoDurationSeconds":      ratio_setting.HappyWanMaxReferenceVideoDuration,
+			"maxVideoTotalDurationSeconds": ratio_setting.HappyWanMaxReferenceVideoDuration,
+			"maxAudios":                    limits["reference_audio"],
+			"maxAudioBytes":                ratio_setting.HappyWanMaxAudioBytes,
+			"minAudioDurationSeconds":      ratio_setting.HappyWanMinMediaDurationSeconds,
+			"maxAudioDurationSeconds":      ratio_setting.HappyWanMaxReferenceVideoDuration,
+			"maxAudioTotalDurationSeconds": ratio_setting.HappyWanMaxReferenceVideoDuration,
+		},
+		"duration":          map[string]any{"selection": "enum", "values": durationValues, "default": ratio_setting.HappyWanDefaultDuration},
+		"ratios":            ratio_setting.HappyWanRatios(),
+		"defaultRatio":      ratio_setting.HappyWanDefaultRatio,
+		"resolutions":       resolutions,
+		"defaultResolution": ratio_setting.HappyWanDefaultResolution,
+		"generateAudio":     map[string]any{"supported": true, "default": ratio_setting.HappyWanDefaultAudio},
+		"returnLastFrame":   map[string]any{"supported": true, "default": false},
+		"watermark":         map[string]any{"supported": true, "default": false},
+		"operations":        []string{"text_to_video", "image_to_video", "reference_to_video", "extend", "inpaint", "replace_element", "style_transfer"},
+		"defaultOperation":  "text_to_video",
+		"operationReferences": map[string]any{
+			"text_to_video":      map[string]any{"maxImages": 0, "maxVideos": 0, "maxAudios": 0},
+			"image_to_video":     map[string]any{"maxImages": limits["first_frame"] + limits["last_frame"], "maxVideos": 0, "maxAudios": 0},
+			"reference_to_video": map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
+			"extend":             map[string]any{"maxImages": 0, "maxVideos": limits["reference_video"], "maxAudios": 0},
+			"inpaint":            map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
+			"replace_element":    map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
+			"style_transfer":     map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
+		},
+		"taskTypeConstraints": true,
 	})
 	return true
 }

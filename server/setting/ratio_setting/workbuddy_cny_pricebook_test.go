@@ -63,6 +63,8 @@ func TestWorkBuddyRoutesOnlyRequireTheWorkBuddyGroup(t *testing.T) {
 		"midjourney-v8.2":                WorkBuddyCNYPricebookGroup,
 		Wan3VideoModel:                   "wan",
 		Wan3VideoPrimeModel:              "wan",
+		HappyWanVideoModel:               "wan",
+		HappyWanVideoPrimeModel:          "wan",
 		"tencent-og-image2":              WorkBuddyCNYPricebookGroup,
 		"tencent-og-image2.5-flare":      WorkBuddyCNYPricebookGroup,
 		"tencent-og-image2.5-sunburst":   WorkBuddyCNYPricebookGroup,

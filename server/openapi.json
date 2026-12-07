@@ -3863,7 +3863,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`；不要传 `stream: true`。\n\n- **可选官链直出（`X-Beeftv-Video-Delivery: direct`）**：仅在 `POST` 建单时生效（`GET` 查询会忽略该请求头）。命中支持官方直连路由的 `seedance-2.0-fast` / `seedance-2.0-mini` 时，响应头返回 `X-Beeftv-Video-Delivery: direct`，出片后跳过广州 COS 转存并直接交付 24 小时有效期的上游官方链接；其他型号或路由自动安全回退广州 COS（响应头返回 `X-Beeftv-Video-Delivery: managed`）。同一 `Idempotency-Key` 不可混用 `direct` 与 `managed`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime`；不要传 `stream: true`。\n\n- **可选官链直出（`X-Beeftv-Video-Delivery: direct`）**：仅在 `POST` 建单时生效（`GET` 查询会忽略该请求头）。命中支持官方直连路由的 `seedance-2.0-fast` / `seedance-2.0-mini` 时，响应头返回 `X-Beeftv-Video-Delivery: direct`，出片后跳过广州 COS 转存并直接交付 24 小时有效期的上游官方链接；其他型号或路由自动安全回退广州 COS（响应头返回 `X-Beeftv-Video-Delivery: managed`）。同一 `Idempotency-Key` 不可混用 `direct` 与 `managed`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -7460,7 +7460,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确视频模型 ID（`magi-2`、`seedance-2.0-mini`、`minimax-h3`、`kling-video-v3`、`wan3.0-video`、`wan3.0-video-prime` 等）。"
+            "description": "精确视频模型 ID（`magi-2`、`seedance-2.0-mini`、`minimax-h3`、`kling-video-v3`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
           },
           "prompt": {
             "type": "string",

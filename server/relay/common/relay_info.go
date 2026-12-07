@@ -1082,11 +1082,14 @@ type TaskRelayInfo struct {
 }
 
 type TaskSubmitReq struct {
-	Media        json.RawMessage `json:"media,omitempty"`
-	Seed         *int            `json:"seed,omitempty"`
-	Watermark    *bool           `json:"watermark,omitempty"`
-	PromptExtend *bool           `json:"prompt_extend,omitempty"`
-	Audio        *bool           `json:"audio,omitempty"`
+	Media             json.RawMessage `json:"media,omitempty"`
+	Seed              *int            `json:"seed,omitempty"`
+	Watermark         *bool           `json:"watermark,omitempty"`
+	PromptExtend      *bool           `json:"prompt_extend,omitempty"`
+	Audio             *bool           `json:"audio,omitempty"`
+	ReturnLastFrame   *dto.BoolValue  `json:"return_last_frame,omitempty"`
+	ReferenceTaskType *string         `json:"reference_task_type,omitempty"`
+	OutputFormat      *string         `json:"output_format,omitempty"`
 
 	Prompt         string                 `json:"prompt"`
 	Model          string                 `json:"model,omitempty"`
@@ -1219,6 +1222,7 @@ type TaskInfo struct {
 	Status           string `json:"status"`
 	Reason           string `json:"reason,omitempty"`
 	Url              string `json:"url,omitempty"`
+	LastFrameURL     string `json:"last_frame_url,omitempty"`
 	RemoteUrl        string `json:"remote_url,omitempty"`
 	Progress         string `json:"progress,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费

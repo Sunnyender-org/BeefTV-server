@@ -12,22 +12,32 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
+func aliOmniUsesDowngradeModel(bc *TaskBillingContext, servedModel string) (string, bool) {
+	if bc == nil {
+		return "", false
+	}
+	target := ratio_setting.AliOmniDowngradeTarget(bc.OriginModelName)
+	if target == "" {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(servedModel), target) {
+		return "", false
+	}
+	if !finitePositive(bc.DowngradeModelPrice) || !finitePositive(bc.ModelPrice) || bc.DowngradeModelPrice >= bc.ModelPrice {
+		return "", false
+	}
+	return target, true
+}
+
 func wan3UsesDowngradePrice(bc *TaskBillingContext, servedModel string) bool {
-	if bc == nil || bc.OriginModelName != ratio_setting.Wan3VideoPrimeModel {
-		return false
-	}
-	if !strings.EqualFold(strings.TrimSpace(servedModel), ratio_setting.Wan3VideoModel) {
-		return false
-	}
-	return finitePositive(bc.DowngradeModelPrice) && finitePositive(bc.ModelPrice) && bc.DowngradeModelPrice < bc.ModelPrice
+	_, ok := aliOmniUsesDowngradeModel(bc, servedModel)
+	return ok
 }
 
 // Wan3UnitPriceRawForServedModel returns the unrounded frozen per-second
-// selling price (basePrice * GroupRatio * resolutionRatio) for a Wan 3.0 task,
-// applying the frozen standard-rate downgrade unit price when a
-// wan3.0-video-prime task reports served_model=wan3.0-video. Both settlement
-// billing (service.wan3FinalQuota) and historical receipt fallback use this
-// single formula so quota and receipt math cannot drift apart.
+// selling price (basePrice * GroupRatio * resolutionRatio) for a Wan 3.0 /
+// HappyWan task, applying the frozen standard-rate downgrade unit price when a
+// prime task reports its standard served_model.
 func Wan3UnitPriceRawForServedModel(bc *TaskBillingContext, resolution, servedModel string) (float64, bool) {
 	if bc == nil || !finitePositive(bc.ModelPrice) || !finitePositive(bc.GroupRatio) {
 		return 0, false
@@ -47,18 +57,87 @@ func Wan3UnitPriceRawForServedModel(bc *TaskBillingContext, resolution, servedMo
 	return raw, true
 }
 
-// BuildWan3VideoSecondBillingForServedModel builds the canonical customer-safe
-// per-second billing receipt for a settled Wan 3.0 task from its frozen
-// submission price and settled usage (recording served_model on prime downgrade).
-func BuildWan3VideoSecondBillingForServedModel(bc *TaskBillingContext, walletMarket, resolution, servedModel string, totalSeconds float64, outputSeconds, inputSeconds *float64) map[string]any {
-	if !finitePositive(totalSeconds) || totalSeconds > float64(ratio_setting.Wan3MaxBillableSeconds) {
-		return nil
+// AliOmniCostRaw computes the exact unrounded settlement cost and per-second
+// output/input rates for Wan 3.0 and HappyWan tasks using frozen submission
+// prices. HappyWan-Prime bills reference video seconds at 60% of the output
+// per-second rate; prime downgrades only apply when the downgraded total is
+// strictly cheaper than the prime calculation.
+func AliOmniCostRaw(bc *TaskBillingContext, resolution, servedModel string, totalSeconds float64, outputSeconds, inputSeconds *float64) (totalCost, outputUnitPrice, inputUnitPrice float64, downgradedModel string, ok bool) {
+	if bc == nil || !finitePositive(bc.ModelPrice) || !finitePositive(bc.GroupRatio) {
+		return 0, 0, 0, "", false
 	}
-	rawUnitPrice, ok := Wan3UnitPriceRawForServedModel(bc, resolution, servedModel)
+	origin := bc.OriginModelName
+	if !finitePositive(totalSeconds) || totalSeconds > float64(ratio_setting.AliOmniMaxBillableSeconds(origin)) {
+		return 0, 0, 0, "", false
+	}
+	resRatio, validRes := ratio_setting.Wan3ResolutionRatio(resolution)
+	if !validRes {
+		return 0, 0, 0, "", false
+	}
+	outRate := bc.ModelPrice * bc.GroupRatio * resRatio
+	if !finitePositive(outRate) {
+		return 0, 0, 0, "", false
+	}
+	inRatio := ratio_setting.AliOmniInputVideoRatio(origin)
+	inRate := outRate * inRatio
+	splitRate := math.Abs(inRatio-1.0) > 1e-9
+
+	hasSplit := false
+	outVal, inVal := 0.0, 0.0
+	if outputSeconds != nil {
+		outVal = *outputSeconds
+		if inputSeconds != nil {
+			inVal = *inputSeconds
+		}
+		if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-totalSeconds) <= 1e-4 {
+			hasSplit = true
+		} else if splitRate {
+			// Split-rate models (e.g. happywan-prime) need an exact split to
+			// price output vs reference video seconds accurately; fail closed.
+			return 0, 0, 0, "", false
+		}
+	}
+
+	var cost float64
+	if !splitRate {
+		cost = outRate * totalSeconds
+	} else if hasSplit {
+		cost = outVal*outRate + inVal*inRate
+	} else if inputSeconds != nil && finitePositive(*inputSeconds) {
+		// Split-rate model reported positive input video duration without
+		// output_video_duration; fail closed instead of guessing the split.
+		return 0, 0, 0, "", false
+	} else {
+		cost = outRate * totalSeconds
+	}
+	if !finitePositive(cost) {
+		return 0, 0, 0, "", false
+	}
+
+	if target, canDowngrade := aliOmniUsesDowngradeModel(bc, servedModel); canDowngrade {
+		stdOutRate := bc.DowngradeModelPrice * bc.GroupRatio * resRatio
+		stdInRatio := ratio_setting.AliOmniInputVideoRatio(target)
+		stdInRate := stdOutRate * stdInRatio
+		stdCost := stdOutRate * totalSeconds
+		if math.Abs(stdInRatio-1.0) > 1e-9 && hasSplit {
+			stdCost = outVal*stdOutRate + inVal*stdInRate
+		}
+		if finitePositive(stdCost) && stdCost < cost {
+			return stdCost, stdOutRate, stdInRate, target, true
+		}
+	}
+	return cost, outRate, inRate, "", true
+}
+
+// BuildWan3VideoSecondBillingForServedModel builds the canonical customer-safe
+// per-second billing receipt for a settled Wan 3.0 / HappyWan task from its
+// frozen submission price and settled usage.
+func BuildWan3VideoSecondBillingForServedModel(bc *TaskBillingContext, walletMarket, resolution, servedModel string, totalSeconds float64, outputSeconds, inputSeconds *float64) map[string]any {
+	_, rawOutRate, rawInRate, downgradedModel, ok := AliOmniCostRaw(bc, resolution, servedModel, totalSeconds, outputSeconds, inputSeconds)
 	if !ok {
 		return nil
 	}
-	unitPrice := roundBillingFloat(rawUnitPrice)
+	unitPrice := roundBillingFloat(rawOutRate)
 	if !finitePositive(unitPrice) {
 		return nil
 	}
@@ -69,26 +148,36 @@ func BuildWan3VideoSecondBillingForServedModel(bc *TaskBillingContext, walletMar
 		"total_seconds": roundBillingFloat(totalSeconds),
 		"currency":      currency,
 	}
-	if wan3UsesDowngradePrice(bc, servedModel) {
-		out["served_model"] = ratio_setting.Wan3VideoModel
+	if downgradedModel != "" {
+		out["served_model"] = downgradedModel
 	}
+	hasSeparateInputRate := false
 	if outputSeconds != nil {
 		outVal := *outputSeconds
 		inVal := 0.0
 		if inputSeconds != nil {
 			inVal = *inputSeconds
 		}
-		if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-totalSeconds) <= 1e-6 {
+		if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-totalSeconds) <= 1e-4 {
 			out["output_seconds"] = roundBillingFloat(outVal)
 			if inVal > 0 {
 				out["input_video_seconds"] = roundBillingFloat(inVal)
+				if math.Abs(rawInRate-rawOutRate) > 1e-9 {
+					hasSeparateInputRate = true
+				}
 			}
 		}
 	}
 	if currency == "USD" {
 		out["output_price_usd"] = unitPrice
+		if hasSeparateInputRate {
+			out["video_input_price_usd"] = roundBillingFloat(rawInRate)
+		}
 	} else {
 		out["output_price_cny"] = unitPrice
+		if hasSeparateInputRate {
+			out["video_input_price_cny"] = roundBillingFloat(rawInRate)
+		}
 	}
 	return out
 }
@@ -175,10 +264,10 @@ func isWan3TaskModel(task *Task) bool {
 	if task == nil {
 		return false
 	}
-	if ratio_setting.IsWan3VideoModel(task.Properties.OriginModelName) || ratio_setting.IsWan3VideoModel(task.Properties.UpstreamModelName) {
+	if ratio_setting.IsAliOmniVideoModel(task.Properties.OriginModelName) || ratio_setting.IsAliOmniVideoModel(task.Properties.UpstreamModelName) {
 		return true
 	}
-	return task.PrivateData.BillingContext != nil && ratio_setting.IsWan3VideoModel(task.PrivateData.BillingContext.OriginModelName)
+	return task.PrivateData.BillingContext != nil && ratio_setting.IsAliOmniVideoModel(task.PrivateData.BillingContext.OriginModelName)
 }
 
 type vodVideoTaskPayload struct {
@@ -439,26 +528,30 @@ func wan3PublicVideoSecondBilling(task *Task) map[string]any {
 		return nil
 	}
 	bc := task.PrivateData.BillingContext
-	resolution, servedModel, total, outputSec, inputSec, hasSplit, ok := parseWan3SettledUsage(task.Data)
-	if !ok {
-		return nil
+	originModel := task.Properties.OriginModelName
+	if bc != nil && bc.OriginModelName != "" {
+		originModel = bc.OriginModelName
 	}
-	rawUnitPrice, ok := Wan3UnitPriceRawForServedModel(bc, resolution, servedModel)
+	resolution, servedModel, total, outputSec, inputSec, hasSplit, ok := parseWan3SettledUsage(task.Data, originModel)
 	if !ok {
-		return nil
-	}
-	// Reconcile the reconstructed total against the settled charged quota within
-	// 1 quota unit of rounding so historical fallback never displays a basis that
-	// contradicts the settled final charge.
-	expectedQuota := common.QuotaFromFloat(rawUnitPrice * total * common.QuotaPerUnit)
-	chargedQuota := task.Quota - int(task.PrivateData.BillingShortfallQuota)
-	if expectedQuota <= 0 || chargedQuota <= 0 || math.Abs(float64(expectedQuota-chargedQuota)) > 1 {
 		return nil
 	}
 	var outPtr, inPtr *float64
 	if hasSplit {
 		outVal, inVal := outputSec, inputSec
 		outPtr, inPtr = &outVal, &inVal
+	}
+	totalCost, _, _, _, ok := AliOmniCostRaw(bc, resolution, servedModel, total, outPtr, inPtr)
+	if !ok {
+		return nil
+	}
+	// Reconcile the reconstructed total against the settled charged quota within
+	// 1 quota unit of rounding so historical fallback never displays a basis that
+	// contradicts the settled final charge.
+	expectedQuota := common.QuotaFromFloat(totalCost * common.QuotaPerUnit)
+	chargedQuota := task.Quota - int(task.PrivateData.BillingShortfallQuota)
+	if expectedQuota <= 0 || chargedQuota <= 0 || math.Abs(float64(expectedQuota-chargedQuota)) > 1 {
+		return nil
 	}
 	out := BuildWan3VideoSecondBillingForServedModel(bc, task.PrivateData.WalletMarket, resolution, servedModel, total, outPtr, inPtr)
 	AttachSettledAmount(out, chargedQuota)
@@ -617,7 +710,8 @@ func parseVideoTokenSettledUsage(raw []byte, bc *TaskBillingContext) (totalToken
 	return 0, "", nil, nil, false
 }
 
-func parseWan3SettledUsage(raw []byte) (resolution, servedModel string, total, outputSec, inputSec float64, hasSplit, ok bool) {
+func parseWan3SettledUsage(raw []byte, originModel string) (resolution, servedModel string, total, outputSec, inputSec float64, hasSplit, ok bool) {
+	maxBillable := float64(ratio_setting.AliOmniMaxBillableSeconds(originModel))
 	var vod vodVideoTaskPayload
 	if common.Unmarshal(raw, &vod) == nil && vod.Response.Task != nil {
 		t := vod.Response.Task
@@ -633,7 +727,7 @@ func parseWan3SettledUsage(raw []byte) (resolution, servedModel string, total, o
 				if t.Output.Usage.InputSeconds != nil {
 					inVal = *t.Output.Usage.InputSeconds
 				}
-				if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-tot) <= 1e-6 {
+				if finiteNonNegative(outVal) && finiteNonNegative(inVal) && math.Abs((outVal+inVal)-tot) <= 1e-4 {
 					return res, "", tot, outVal, inVal, true, true
 				}
 			}
@@ -652,7 +746,7 @@ func parseWan3SettledUsage(raw []byte) (resolution, servedModel string, total, o
 	}
 	if common.Unmarshal(raw, &ali) == nil && ali.Usage != nil {
 		tot, err := ali.Usage.Duration.Float64()
-		if err != nil || !finitePositive(tot) || tot > float64(ratio_setting.Wan3MaxBillableSeconds) {
+		if err != nil || !finitePositive(tot) || tot > maxBillable {
 			return "", "", 0, 0, 0, false, false
 		}
 		sr, err := parsePositiveIntRaw(ali.Usage.SR)
@@ -675,7 +769,7 @@ func parseWan3SettledUsage(raw []byte) (resolution, servedModel string, total, o
 						inOK = false
 					}
 				}
-				if inOK && math.Abs((outVal+inVal)-tot) <= 1e-6 {
+				if inOK && math.Abs((outVal+inVal)-tot) <= 1e-4 {
 					return res, served, tot, outVal, inVal, true, true
 				}
 			}

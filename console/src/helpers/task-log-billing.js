@@ -439,6 +439,18 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
   const rate = Number(isUSD ? billing.output_price_usd : rawCnyRate);
   if (!Number.isFinite(rate) || rate <= 0) return null;
 
+  const rawInputRate = isUSD
+    ? billing.video_input_price_usd
+    : billing.video_input_price_cny;
+  const hasExplicitInputRate = rawInputRate != null;
+  const parsedInputRate = hasExplicitInputRate ? Number(rawInputRate) : null;
+  if (
+    hasExplicitInputRate &&
+    (!Number.isFinite(parsedInputRate) || parsedInputRate <= 0)
+  ) {
+    return null;
+  }
+
   const hasOutput = billing.output_seconds != null;
   const outputSeconds = hasOutput ? Number(billing.output_seconds) : null;
   if (hasOutput && (!Number.isFinite(outputSeconds) || outputSeconds < 0))
@@ -472,7 +484,7 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
   let totalSeconds;
   if (hasSplit) {
     totalSeconds = rawTotal ?? outputSeconds + effectiveInput;
-    if (Math.abs(outputSeconds + effectiveInput - totalSeconds) > 1e-6) {
+    if (Math.abs(outputSeconds + effectiveInput - totalSeconds) > 1e-4) {
       return null;
     }
   } else {
@@ -485,11 +497,26 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
     : outputSeconds > 0
       ? outputSeconds
       : null;
+  const inputRate = parsedInputRate != null ? parsedInputRate : rate;
+  const hasDifferentInputRate = hasSplit && Math.abs(inputRate - rate) > 1e-9;
   const rateStr = formatBillingNumber(rate);
   const rateText = `${symbol}${rateStr}/s`;
+  const inputRateStr = hasDifferentInputRate
+    ? formatBillingNumber(inputRate)
+    : rateStr;
+  const inputRateText = hasDifferentInputRate
+    ? `${symbol}${inputRateStr}/s`
+    : '';
   const totalStr = formatBillingNumber(totalSeconds);
-  const displayedLHS =
-    hasSplit && outputValue > 0
+  const rawCost = hasDifferentInputRate
+    ? outputSeconds * rate + effectiveInput * inputRate
+    : totalSeconds * rate;
+  const displayedLHS = hasDifferentInputRate
+    ? outputValue > 0
+      ? Number(formatBillingNumber(outputValue)) * Number(rateStr) +
+        Number(formatBillingNumber(effectiveInput)) * Number(inputRateStr)
+      : Number(formatBillingNumber(effectiveInput)) * Number(inputRateStr)
+    : hasSplit && outputValue > 0
       ? (Number(formatBillingNumber(outputValue)) +
           Number(formatBillingNumber(effectiveInput))) *
         Number(rateStr)
@@ -506,8 +533,8 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
   const resolved = resolveSettledAmount({
     explicitSettled,
     rawAmount: hasMinimumCharge
-      ? Math.max(totalSeconds * rate, minimumCharge)
-      : totalSeconds * rate,
+      ? Math.max(rawCost, minimumCharge)
+      : rawCost,
     displayedLHS: hasMinimumCharge ? minimumCharge : displayedLHS,
     chargedQuota: chargedQuota != null ? Number(chargedQuota) : null,
     quotaPerUnit,
@@ -521,9 +548,13 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
   const minimumNote = minimumChargeText ? `（最低 ${minimumChargeText}）` : '';
   const amountText = settledStr ? `${symbol}${settledStr}` : '';
   const formulaText = amountText
-    ? hasSplit && outputValue > 0
-      ? `(${formatBillingNumber(outputValue)} + ${formatBillingNumber(effectiveInput)}) s × ${rateText}${minimumNote} ${operator} ${amountText}`
-      : `${totalStr} s × ${rateText}${minimumNote} ${operator} ${amountText}`
+    ? hasDifferentInputRate
+      ? outputValue > 0
+        ? `${formatBillingNumber(outputValue)} s × ${rateText} + ${formatBillingNumber(effectiveInput)} s × ${inputRateText}${minimumNote} ${operator} ${amountText}`
+        : `${formatBillingNumber(effectiveInput)} s × ${inputRateText}${minimumNote} ${operator} ${amountText}`
+      : hasSplit && outputValue > 0
+        ? `(${formatBillingNumber(outputValue)} + ${formatBillingNumber(effectiveInput)}) s × ${rateText}${minimumNote} ${operator} ${amountText}`
+        : `${totalStr} s × ${rateText}${minimumNote} ${operator} ${amountText}`
     : '';
   const inputSecondsText =
     effectiveInput != null
@@ -538,6 +569,7 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
     symbol,
     rate,
     rateText,
+    ...(hasDifferentInputRate ? { inputRate, inputRateText } : {}),
     outputSeconds: outputValue,
     inputSeconds: effectiveInput,
     totalSeconds,
@@ -584,8 +616,11 @@ export const videoSecondBillingLabel = (billing, t, options = {}) => {
     ? `${minSuffix} ${parsed.formulaOperator} ${parsed.amountText}`
     : minSuffix;
   if (parsed.hasSplit) {
-    const breakdown =
-      parsed.outputSeconds > 0
+    const breakdown = parsed.inputRateText
+      ? parsed.outputSeconds > 0
+        ? `${label(t, '生成视频')} ${parsed.outputSecondsText} × ${parsed.rateText} + ${label(t, '参考视频')} ${parsed.inputSecondsText} × ${parsed.inputRateText}${amountSuffix}`
+        : `${label(t, '参考视频')} ${parsed.inputSecondsText} × ${parsed.inputRateText}${amountSuffix}`
+      : parsed.outputSeconds > 0
         ? `${label(t, '生成视频')} ${parsed.outputSecondsText} + ${label(t, '参考视频')} ${parsed.inputSecondsText} = ${parsed.totalSecondsText} × ${parsed.rateText}${amountSuffix}`
         : `${label(t, '参考视频')} ${parsed.inputSecondsText} × ${parsed.rateText}${amountSuffix}`;
     parts.push(breakdown);

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -31,8 +32,9 @@ type GlobalUSDPublicPriceRow struct {
 	PerRequestUSD          float64                `json:"per_request_usd,omitempty"`
 	// Video models charge PerRequestUSD per billable 480p second; the table
 	// below is what a customer actually pays at each resolution.
-	PerSecondUSD      map[string]float64 `json:"per_second_usd,omitempty"`
-	ReferenceImageUSD *float64           `json:"reference_image_usd,omitempty"`
+	PerSecondUSD           map[string]float64 `json:"per_second_usd,omitempty"`
+	VideoInputPerSecondUSD map[string]float64 `json:"video_input_per_second_usd,omitempty"`
+	ReferenceImageUSD      *float64           `json:"reference_image_usd,omitempty"`
 	// Unit names what one PerRequestUSD buys: "image", "second" (480p video)
 	// or "request" when the model is fixed-price but not image or video.
 	Unit string `json:"unit,omitempty"`
@@ -85,17 +87,27 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 	reference, hasReference := model.OfficialUSDPriceReferences()[name]
 	if price.Mode == ratio_setting.GlobalUSDPriceModeRequest {
 		row.Unit = publicPriceUnitRequest
-		if ratio_setting.IsWan3VideoModel(name) {
+		if ratio_setting.IsAliOmniVideoModel(name) {
 			row.Unit = publicPriceUnitSecond
 			if shape, ok := ratio_setting.ResolveVideoUSDShape(name); ok && price.PerRequestUSD > 0 && len(shape.ResolutionMultipliers) > 0 {
 				row.PerSecondUSD = make(map[string]float64, len(shape.ResolutionMultipliers))
+				if shape.InputVideoSecondRatio > 0 && math.Abs(shape.InputVideoSecondRatio-1.0) > 1e-9 {
+					row.VideoInputPerSecondUSD = make(map[string]float64, len(shape.ResolutionMultipliers))
+				}
 				for res, mul := range shape.ResolutionMultipliers {
-					row.PerSecondUSD[res] = price.PerRequestUSD * mul
+					outUSD := price.PerRequestUSD * mul
+					row.PerSecondUSD[res] = outUSD
+					if row.VideoInputPerSecondUSD != nil {
+						row.VideoInputPerSecondUSD[res] = outUSD * shape.InputVideoSecondRatio
+					}
 				}
 			}
-			if name == ratio_setting.Wan3VideoPrimeModel {
+			switch name {
+			case ratio_setting.Wan3VideoPrimeModel:
 				row.PricingNote = "Billed on generated and reference video seconds; degraded tasks bill at standard wan3.0-video rates."
-			} else {
+			case ratio_setting.HappyWanVideoPrimeModel:
+				row.PricingNote = "Billed on generated video seconds plus reference video seconds at 60% of the output rate."
+			default:
 				row.PricingNote = "Billed on generated and reference video seconds."
 			}
 		} else if (hasReference && reference.Unit == model.OfficialPriceUnitImage) || looksLikeImageModel(name) {

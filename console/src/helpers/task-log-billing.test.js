@@ -67,6 +67,45 @@ describe('task-log-billing video billing helpers', () => {
     ).toBe(
       '按秒计费 · 480p · 生成视频 5 s + 参考视频 3.5 s = 8.5 s × $0.059722/s ≈ $0.507638',
     );
+
+    const happyPrime = parseVideoSecondBilling({
+      billing_mode: 'video_seconds',
+      resolution: '720p',
+      output_seconds: 5,
+      input_video_seconds: 10,
+      total_seconds: 15,
+      currency: 'CNY',
+      output_price_cny: 0.9,
+      video_input_price_cny: 0.54,
+      settled_amount_cny: 9.9,
+    });
+    expect(happyPrime).toMatchObject({
+      mode: 'video_seconds',
+      resolution: '720p',
+      rate: 0.9,
+      rateText: '¥0.9/s',
+      inputRate: 0.54,
+      inputRateText: '¥0.54/s',
+      amountText: '¥9.9',
+      formulaOperator: '=',
+      formulaText: '5 s × ¥0.9/s + 10 s × ¥0.54/s = ¥9.9',
+      hasSplit: true,
+    });
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'video_seconds',
+        resolution: '720p',
+        output_seconds: 5,
+        input_video_seconds: 10,
+        total_seconds: 15,
+        currency: 'CNY',
+        output_price_cny: 0.9,
+        video_input_price_cny: 0.54,
+        settled_amount_cny: 9.9,
+      }),
+    ).toBe(
+      '按秒计费 · 720p · 生成视频 5 s × ¥0.9/s + 参考视频 10 s × ¥0.54/s = ¥9.9',
+    );
   });
 
   test('supports per_second_cny, total-only, and channel-agnostic video_tokens receipts', () => {

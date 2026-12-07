@@ -358,7 +358,7 @@ func updatePricing() {
 			pricing.VendorID = meta.VendorID
 		}
 		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
-		if ratio_setting.IsWan3VideoModel(model) {
+		if ratio_setting.IsAliOmniVideoModel(model) {
 			shape, _ := ratio_setting.ResolveVideoUSDShape(model)
 			pricing.VideoSecondMultipliers = shape.ResolutionMultipliers
 		}
