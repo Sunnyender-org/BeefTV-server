@@ -869,3 +869,43 @@ func TestWandVegaVideoTokensProjectionCoversLiveHistoricalShortfallAndPruned(t *
 		require.Equal(t, 0, resSec.CompletionTokens)
 	})
 }
+
+func TestExcludeTaskAdjustmentsForUserScopesReservationSubquery(t *testing.T) {
+	db := setupConsumeLogTestDB(t)
+	require.NoError(t, db.AutoMigrate(&Task{}))
+
+	sql := LOG_DB.ToSQL(func(tx *gorm.DB) *gorm.DB {
+		return excludeTaskAdjustmentsForUser(tx.Model(&Log{}), 42).Find(&[]*Log{})
+	})
+	require.NotContains(t, sql, `%"is_task":true%`)
+	require.Contains(t, sql, "reservation.user_id = 42")
+	require.Contains(t, sql, "reservation.request_id <> ''")
+	require.Contains(t, sql, videoReserveBillingKeyMin)
+	require.Contains(t, sql, videoReserveBillingKeyMax)
+
+	reserve42 := "video-reserve:u42-task"
+	emptyReqReserve42 := "video-reserve:u42-empty-req"
+	require.NoError(t, LOG_DB.Create([]*Log{
+		{UserId: 42, Type: LogTypeConsume, RequestId: "shared-req", Quota: 100, BillingKey: &reserve42, Other: `{"is_task":true,"video_submission":true,"task_id":"u42-task"}`},
+		{UserId: 42, Type: LogTypeConsume, RequestId: "", Quota: 50, BillingKey: &emptyReqReserve42, Other: `{"is_task":true,"video_submission":true}`},
+		{UserId: 42, Type: LogTypeError, RequestId: "shared-req", Other: `{}`},
+		{UserId: 42, Type: LogTypeError, RequestId: "unrelated-err", Other: `{"user_message":"upstream failed"}`},
+		{UserId: 99, Type: LogTypeError, RequestId: "shared-req", Other: `{"user_message":"other user error"}`},
+	}).Error)
+
+	rows42, total42, err := GetUserUsageLogs(42, 0, 0, 0, "", "", 0, 20, "", "", false)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total42)
+	got42 := map[string]int{}
+	for _, r := range rows42 {
+		got42[r.RequestId] = r.Type
+	}
+	require.Equal(t, map[string]int{"shared-req": LogTypeConsume, "": LogTypeConsume, "unrelated-err": LogTypeError}, got42)
+
+	rows99, total99, err := GetUserUsageLogs(99, 0, 0, 0, "", "", 0, 20, "", "", false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total99)
+	require.Len(t, rows99, 1)
+	require.Equal(t, LogTypeError, rows99[0].Type)
+	require.Equal(t, "shared-req", rows99[0].RequestId)
+}

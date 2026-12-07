@@ -27,6 +27,10 @@ const (
 // Hide children by typed identity. Do not correlate JSON blobs against the full
 // log table: `other LIKE '%"is_task":true%'` cannot use an index.
 func excludeTaskAdjustments(tx *gorm.DB) *gorm.DB {
+	return excludeTaskAdjustmentsForUser(tx, 0)
+}
+
+func excludeTaskAdjustmentsForUser(tx *gorm.DB, userID int) *gorm.DB {
 	// Legacy task settlement rows carry task_id plus actual_quota. They are not
 	// receipts; projectTaskUsageLogs still reads them after the page is loaded.
 	tx = tx.Where(`NOT (logs.type IN ? AND logs.other LIKE ? AND logs.other LIKE ? AND logs.request_id <> '')`,
@@ -41,7 +45,11 @@ func excludeTaskAdjustments(tx *gorm.DB) *gorm.DB {
 	// Failed submissions also write a same-request error row with empty other.
 	// Materialize the small reserve-key set once via a unique-index range, then
 	// match error rows by owner and request_id. Do not LIKE-scan the log table.
-	return tx.Where(`NOT (logs.type = ? AND logs.request_id <> '' AND (logs.user_id, logs.request_id) IN (SELECT reservation.user_id, reservation.request_id FROM logs AS reservation WHERE reservation.billing_key >= ? AND reservation.billing_key < ?))`,
+	if userID > 0 {
+		return tx.Where(`NOT (logs.type = ? AND logs.user_id = ? AND logs.request_id <> '' AND logs.request_id IN (SELECT reservation.request_id FROM logs AS reservation WHERE reservation.user_id = ? AND reservation.request_id <> '' AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
+			LogTypeError, userID, userID, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
+	}
+	return tx.Where(`NOT (logs.type = ? AND logs.request_id <> '' AND (logs.user_id, logs.request_id) IN (SELECT reservation.user_id, reservation.request_id FROM logs AS reservation WHERE reservation.request_id <> '' AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
 		LogTypeError, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
 }
 

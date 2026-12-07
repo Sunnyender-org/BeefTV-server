@@ -1059,7 +1059,7 @@ func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	}
 	tx = excludeDeferredCursorHarnessUsage(tx, includeDeferred)
 	if receipts {
-		tx = excludeTaskAdjustments(tx.Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund, LogTypeError}))
+		tx = excludeTaskAdjustmentsForUser(tx.Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund, LogTypeError}), userId)
 	}
 	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
 	if err != nil {

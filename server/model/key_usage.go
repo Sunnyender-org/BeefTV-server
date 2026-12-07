@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -99,7 +100,7 @@ func keyUsageQuery(ctx context.Context, f KeyUsageFilter) (*gorm.DB, error) {
 			tx = tx.Where("logs.request_id = ?", f.RequestID)
 		}
 	}
-	return excludeTaskAdjustments(excludeDeferredCursorHarnessUsage(tx, false)), nil
+	return excludeTaskAdjustmentsForUser(excludeDeferredCursorHarnessUsage(tx, false), f.UserID), nil
 }
 
 func GetKeyUsagePage(ctx context.Context, f KeyUsageFilter) ([]KeyUsageRecord, string, error) {
@@ -167,6 +168,8 @@ func projectKeyUsage(log *Log) (KeyUsageRecord, int64, int64, int64) {
 		r.RefundedAmount = &refund
 		settled = -refunded
 	case LogTypeConsume:
+		// Keep GetKeyUsageSummary's special_id CASE mask in sync if new Other
+		// keys affect settled/pending/refunded/unknown classification here.
 		state, _ := other["task_usage_state"].(string)
 		isPending := state == "pending" || other["usage_receipt_state"] == UsageBillingReceiptStateProvisional
 		isUnknown := (other["is_task"] == true || other["video_submission"] == true) && state == ""
@@ -214,20 +217,45 @@ func projectKeyUsage(log *Log) (KeyUsageRecord, int64, int64, int64) {
 	return r, settled, pending, refunded
 }
 
+const keyUsageSummaryBatchSize = 250
+
+type keyUsageSummaryRow struct {
+	ModelName   string `gorm:"column:model_name"`
+	UTCDay      int64  `gorm:"column:utc_day"`
+	Type        int    `gorm:"column:type"`
+	SpecialID   int    `gorm:"column:special_id"`
+	TotalQuota  int64  `gorm:"column:total_quota"`
+	RecordCount int    `gorm:"column:record_count"`
+}
+
+func isMySQLDialect(tx *gorm.DB) bool {
+	if tx != nil && tx.Config != nil && tx.Dialector != nil {
+		return tx.Dialector.Name() == common.DatabaseTypeMySQL
+	}
+	return common.UsingMySQL
+}
+
+func keyUsageUTCDayExpr(tx *gorm.DB) string {
+	createdAt := "COALESCE(logs.created_at, 0)"
+	if isMySQLDialect(tx) {
+		return "CASE WHEN " + createdAt + " >= 0 THEN " + createdAt + " DIV 86400 ELSE (" + createdAt + " - 86399) DIV 86400 END"
+	}
+	return "CASE WHEN " + createdAt + " >= 0 THEN " + createdAt + " / 86400 ELSE (" + createdAt + " - 86399) / 86400 END"
+}
+
 type keyUsageAccumulator struct {
 	settled, pending, refunded int64
 	records, unknown           int
 }
 
-func (a *keyUsageAccumulator) add(r KeyUsageRecord, settled, pending, refunded int64) {
+func (a *keyUsageAccumulator) addDelta(settled, pending, refunded int64, records, unknown int) {
 	a.settled += settled
 	a.pending += pending
 	a.refunded += refunded
-	a.records++
-	if r.BillingStatus == "unknown" {
-		a.unknown++
-	}
+	a.records += records
+	a.unknown += unknown
 }
+
 func (a keyUsageAccumulator) totals() KeyUsageTotals {
 	return KeyUsageTotals{usageAmount(a.settled), usageAmount(a.pending), usageAmount(a.refunded), a.records, a.unknown}
 }
@@ -237,34 +265,93 @@ func GetKeyUsageSummary(ctx context.Context, f KeyUsageFilter) (*KeyUsageSummary
 	if err != nil {
 		return nil, err
 	}
-	var total keyUsageAccumulator
-	models, days := map[string]*keyUsageAccumulator{}, map[string]*keyUsageAccumulator{}
-	modelOrder, dayOrder := []string{}, []string{}
-	var logs []*Log
-	err = tx.Order("logs.id ASC").FindInBatches(&logs, 250, func(_ *gorm.DB, _ int) error {
-		if err := projectTaskUsageLogs(logs); err != nil {
-			return err
-		}
-		for _, log := range logs {
-			r, settled, pending, refunded := projectKeyUsage(log)
-			total.add(r, settled, pending, refunded)
-			day := time.Unix(log.CreatedAt, 0).UTC().Format("2006-01-02")
-			if models[r.Model] == nil {
-				models[r.Model] = &keyUsageAccumulator{}
-				modelOrder = append(modelOrder, r.Model)
-			}
-			if days[day] == nil {
-				days[day] = &keyUsageAccumulator{}
-				dayOrder = append(dayOrder, day)
-			}
-			models[r.Model].add(r, settled, pending, refunded)
-			days[day].add(r, settled, pending, refunded)
-		}
-		return nil
-	}).Error
+	// Aggregate ordinary consume/refund/error rows in a single SQL pass.
+	// Only consume rows that can trigger task projection or non-settled receipt
+	// classification in projectTaskUsageLogs/projectKeyUsage emit their row ID
+	// so they can be fetched by primary key and projected with identical logic.
+	selectExpr := `COALESCE(logs.model_name, '') AS model_name, ` +
+		keyUsageUTCDayExpr(tx) + ` AS utc_day, ` +
+		`logs.type AS type, ` +
+		`CASE WHEN logs.type = ? AND logs.other IS NOT NULL AND (` +
+		`logs.other LIKE ? OR logs.other LIKE ? OR logs.other LIKE ? OR logs.other LIKE ? OR (logs.other LIKE ? AND logs.other LIKE ?)` +
+		`) THEN logs.id ELSE 0 END AS special_id, ` +
+		`COALESCE(SUM(logs.quota), 0) AS total_quota, ` +
+		`COUNT(*) AS record_count`
+	var rows []keyUsageSummaryRow
+	err = tx.Select(
+		selectExpr,
+		LogTypeConsume,
+		`%"is_task"%`,
+		`%"video_submission"%`,
+		`%"task_usage_state"%`,
+		`%"task_reserved_quota"%`,
+		`%"usage_receipt_state"%`,
+		`%"`+UsageBillingReceiptStateProvisional+`"%`,
+	).Group("1, 2, 3, 4").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
+
+	var total keyUsageAccumulator
+	models, days := map[string]*keyUsageAccumulator{}, map[string]*keyUsageAccumulator{}
+	modelOrder, dayOrder := []string{}, []string{}
+	addBucket := func(modelName, day string, settled, pending, refunded int64, records, unknown int) {
+		total.addDelta(settled, pending, refunded, records, unknown)
+		if models[modelName] == nil {
+			models[modelName] = &keyUsageAccumulator{}
+			modelOrder = append(modelOrder, modelName)
+		}
+		if days[day] == nil {
+			days[day] = &keyUsageAccumulator{}
+			dayOrder = append(dayOrder, day)
+		}
+		models[modelName].addDelta(settled, pending, refunded, records, unknown)
+		days[day].addDelta(settled, pending, refunded, records, unknown)
+	}
+
+	var specialIDs []int
+	for _, row := range rows {
+		if row.SpecialID > 0 {
+			specialIDs = append(specialIDs, row.SpecialID)
+			continue
+		}
+		day := time.Unix(row.UTCDay*86400, 0).UTC().Format("2006-01-02")
+		switch row.Type {
+		case LogTypeConsume:
+			addBucket(row.ModelName, day, row.TotalQuota, 0, 0, row.RecordCount, 0)
+		case LogTypeRefund:
+			addBucket(row.ModelName, day, -row.TotalQuota, 0, row.TotalQuota, row.RecordCount, 0)
+		case LogTypeError:
+			addBucket(row.ModelName, day, 0, 0, 0, row.RecordCount, row.RecordCount)
+		}
+	}
+
+	slices.Sort(specialIDs)
+	for start := 0; start < len(specialIDs); start += keyUsageSummaryBatchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := min(start+keyUsageSummaryBatchSize, len(specialIDs))
+		var specialLogs []*Log
+		if err := LOG_DB.WithContext(ctx).Where("id IN ?", specialIDs[start:end]).Order("id ASC").Find(&specialLogs).Error; err != nil {
+			return nil, err
+		}
+		if err := projectTaskUsageLogs(specialLogs); err != nil {
+			return nil, err
+		}
+		for _, log := range specialLogs {
+			r, settled, pending, refunded := projectKeyUsage(log)
+			unknown := 0
+			if r.BillingStatus == "unknown" {
+				unknown = 1
+			}
+			day := time.Unix(log.CreatedAt, 0).UTC().Format("2006-01-02")
+			addBucket(r.Model, day, settled, pending, refunded, 1, unknown)
+		}
+	}
+
+	slices.Sort(modelOrder)
+	slices.Sort(dayOrder)
 	result := &KeyUsageSummary{KeyUsageTotals: total.totals(), Currency: "USD", StartTime: f.Start, EndTime: f.End, ByModel: []KeyUsageBucket{}, Daily: []KeyUsageBucket{}}
 	for _, name := range modelOrder {
 		result.ByModel = append(result.ByModel, KeyUsageBucket{KeyUsageTotals: models[name].totals(), Model: name})
