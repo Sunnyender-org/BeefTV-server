@@ -151,16 +151,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.PerRequest = ptr(ratio_setting.VideoDepthRateCNY(spec.ID))
 				row.Note = "自部署开源深度动作捕捉（Video-Depth-Anything-Small，Apache-2.0），保持源视频宽高比输出 30fps 灰度深度视频，不区分分辨率按输入视频时长固定人民币秒价结算（最低 ¥0.01），最长 60 秒。"
 			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
-				row.Mode = "per_request"
-				row.Unit = "minute"
-				if rate, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(spec.ID, true, operation_setting.USDExchangeRate); err == nil && rate > 0 {
-					row.PerRequest = ptr(rate)
-				}
-				if spec.ID == ratio_setting.SeedAudio15StemSeparation {
-					row.Note = "按实际输出所有分轨总时长精确结算（复合轨按 1 条音轨计费）；提交时按输入时长预估冻结，完成后按实际输出时长即时退差。"
-				} else {
-					row.Note = "按模型实际输出音频时长（毫秒级）精确结算；提交时按上限预估冻结，完成后按实际输出时长即时退差。"
-				}
+				applySeedAudioPriceRow(&row, spec, true)
 			} else if spec, ok := ratio_setting.MPSUpscaleForModel(p.ModelName); ok {
 				row.Mode = "per_request"
 				row.PerSecond = mpsUpscalePerSecondCNY(spec.ID)
@@ -244,6 +235,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					row.Note = fmt.Sprintf("输入超过 %d Tokens：输入 ×%g，输出 ×%g，缓存 ×%g", tier.ThresholdTokens, tier.InputRatio, tier.OutputRatio, tier.CacheRatio)
 				}
 			}
+			applyAudioTokenPricingUnit(p.ModelName, &row)
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
 			attachOfficialComparison(&row, officialPrices)
 			applyEnterpriseDisplayOverride(&row, displayOverrides)
@@ -346,6 +338,15 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			if includeEnterpriseNotes && spec.Pricing.Mode == "combined_seconds" {
 				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
 			}
+		}
+		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
+		attachOfficialComparison(&row, officialPrices)
+		return row, true
+	}
+
+	if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
+		if !applySeedAudioPriceRow(&row, spec, includeEnterpriseNotes) {
+			return enterpriseModelPrice{}, false
 		}
 		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
 		attachOfficialComparison(&row, officialPrices)
@@ -474,9 +475,36 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 	if strings.EqualFold(strings.TrimSpace(p.ModelName), service.SelfHostedBiRefNetModel) && row.Unit == "" {
 		row.Unit = "image"
 	}
+	applyAudioTokenPricingUnit(p.ModelName, &row)
 	row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
 	attachOfficialComparison(&row, officialPrices)
 	return row, true
+}
+
+func applyAudioTokenPricingUnit(modelName string, row *enterpriseModelPrice) {
+	if row == nil || row.Mode != "tokens" || row.Unit != "" {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(modelName), "seed-audio-1.0") {
+		row.Unit = "audio_tokens"
+	}
+}
+
+func applySeedAudioPriceRow(row *enterpriseModelPrice, spec ratio_setting.SeedAudioModel, includeNote bool) bool {
+	row.Mode = "per_request"
+	row.Unit = "minute"
+	rate, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(spec.ID, true, operation_setting.USDExchangeRate)
+	if err == nil && rate > 0 {
+		row.PerRequest = &rate
+	}
+	if includeNote {
+		if spec.ID == ratio_setting.SeedAudio15StemSeparation {
+			row.Note = "按实际输出所有分轨总时长精确结算（复合轨按 1 条音轨计费）；提交时按输入时长预估冻结，完成后按实际输出时长即时退差。"
+		} else {
+			row.Note = "按模型实际输出音频时长（毫秒级）精确结算；提交时按上限预估冻结，完成后按实际输出时长即时退差。"
+		}
+	}
+	return row.PerRequest != nil && *row.PerRequest > 0
 }
 
 func mpsUpscalePerSecondCNY(modelID string) map[string]float64 {

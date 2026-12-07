@@ -217,6 +217,9 @@ func quotePricingTarget(table *pricingQuoteTable, target PricingEstimateTarget) 
 		}
 		return pricingReserved(reserve, fmt.Sprintf("先扣 %s，账单核对后按实际结算", pricingTotal(reserve)))
 	}
+	if table.Unit == "minute" && table.PerRequest != nil && *table.PerRequest > 0 {
+		return quotePricingPerMinute(table, target, count)
+	}
 	switch target.Kind {
 	case "image":
 		return quotePricingImage(table, target, count)
@@ -396,10 +399,16 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 
 func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
 	if table.Mode == "tokens" && table.InputPerMillion != nil && *table.InputPerMillion > 0 {
+		per := *table.InputPerMillion
+		if table.Unit == "audio_tokens" {
+			return pricingVariableUnknown(
+				fmt.Sprintf("%s/百万 Token", pricingYuan(per)),
+				fmt.Sprintf("按实际音频 Token 结算（%s/百万 Token）", pricingYuan(per)),
+			)
+		}
 		if target.Characters <= 0 {
 			return pricingUnknown("台词为空，暂无价格")
 		}
-		per := *table.InputPerMillion
 		basis := pricingWithCount(fmt.Sprintf("%d 字 × %s/百万字", target.Characters, pricingYuan(per)), count)
 		return pricingKnown(per/1e6*float64(target.Characters)*float64(count), true, basis)
 	}
@@ -407,6 +416,30 @@ func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, c
 		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/次 × %d 次", pricingYuan(*table.PerRequest), count))
 	}
 	return pricingUnknown("暂无价格")
+}
+
+func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	rate := *table.PerRequest
+	modelName := strings.TrimSpace(target.Model)
+	if spec, ok := ratio_setting.SeedAudioForModel(modelName); ok && spec.ID == ratio_setting.SeedAudio15StemSeparation {
+		label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
+		if target.Seconds > 0 {
+			perTrack := pricingRound(rate * (target.Seconds / 60.0))
+			if !pricingFinite(perTrack) {
+				return pricingUnknown("参数超出范围，暂无价格")
+			}
+			reason := fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟；当前素材 %s 秒，每条音轨约 %s）", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds)), pricingTotal(perTrack))
+			return pricingVariableUnknown(label, reason)
+		}
+		return pricingVariableUnknown(label, fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟）", pricingYuan(rate)))
+	}
+	if target.Seconds > 0 {
+		amount := rate * (target.Seconds / 60.0) * float64(count)
+		basis := pricingWithCount(fmt.Sprintf("%s/分钟 × %s 秒，按实际输出时长结算", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds))), count)
+		return pricingKnown(amount, true, basis)
+	}
+	label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
+	return pricingVariableUnknown(label, fmt.Sprintf("按实际输出时长结算（%s/分钟）", pricingYuan(rate)))
 }
 
 func pricingImageQuality(image *pricingImageTable, quality string) string {

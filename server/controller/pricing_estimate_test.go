@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -684,5 +685,144 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 
 		badCount := quotePricingTarget(tbl, PricingEstimateTarget{Model: "midjourney-v8.2", Kind: "image", Size: "1024x1024", Count: 5})
 		require.Nil(t, badCount.Amount)
+	})
+
+	t.Run("per-minute Seed Audio 1.5 modes quote rate or duration estimate across audio and video kinds", func(t *testing.T) {
+		synthRate := 1.0172
+		synthTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  ratio_setting.SeedAudio15,
+			Mode:       "per_request",
+			Unit:       "minute",
+			PerRequest: &synthRate,
+		})
+		require.True(t, ok)
+		synthEst := quotePricingTarget(synthTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15, Kind: "audio"})
+		require.Nil(t, synthEst.Amount)
+		require.True(t, synthEst.Variable)
+		require.Equal(t, "¥1.02/分钟", synthEst.Label)
+		require.Contains(t, synthEst.Text, "¥1.0172/分钟")
+
+		dubRate := 6.1033
+		dubTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  ratio_setting.SeedAudio15VideoDubbing,
+			Mode:       "per_request",
+			Unit:       "minute",
+			PerRequest: &dubRate,
+		})
+		require.True(t, ok)
+		dubNoDur := quotePricingTarget(dubTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15VideoDubbing, Kind: "audio"})
+		require.Nil(t, dubNoDur.Amount)
+		require.True(t, dubNoDur.Variable)
+		require.Equal(t, "¥6.1/分钟", dubNoDur.Label)
+
+		dub15s := quotePricingTarget(dubTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15VideoDubbing, Kind: "audio", Seconds: 15})
+		require.NotNil(t, dub15s.Amount)
+		require.True(t, dub15s.Approx)
+		require.InDelta(t, 1.5258, *dub15s.Amount, 1e-4)
+		require.Equal(t, "约 ¥1.53", dub15s.Label)
+		require.Contains(t, dub15s.Basis, "15 秒")
+
+		transRate := 4.0688
+		transTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  ratio_setting.SeedAudio15VideoTranslation,
+			Mode:       "per_request",
+			Unit:       "minute",
+			PerRequest: &transRate,
+		})
+		require.True(t, ok)
+		transNoDur := quotePricingTarget(transTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15VideoTranslation, Kind: "video"})
+		require.Nil(t, transNoDur.Amount)
+		require.True(t, transNoDur.Variable)
+		require.Equal(t, "¥4.07/分钟", transNoDur.Label)
+
+		trans15s := quotePricingTarget(transTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15VideoTranslation, Kind: "video", Seconds: 15})
+		require.NotNil(t, trans15s.Amount)
+		require.True(t, trans15s.Approx)
+		require.InDelta(t, 1.0172, *trans15s.Amount, 1e-4)
+		require.Equal(t, "约 ¥1.02", trans15s.Label)
+
+		stemRate := 0.3391
+		stemTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  ratio_setting.SeedAudio15StemSeparation,
+			Mode:       "per_request",
+			Unit:       "minute",
+			PerRequest: &stemRate,
+		})
+		require.True(t, ok)
+		stem30s := quotePricingTarget(stemTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15StemSeparation, Kind: "audio", Seconds: 30})
+		require.Nil(t, stem30s.Amount)
+		require.True(t, stem30s.Variable)
+		require.Equal(t, "¥0.3391/分钟", stem30s.Label)
+		require.Contains(t, stem30s.Text, "每条音轨约 ¥0.1696")
+
+		// Kind mismatch (e.g. kind=image) must still honor per-minute unit rather than misquoting per-image.
+		mismatch := quotePricingTarget(synthTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15, Kind: "image"})
+		require.Nil(t, mismatch.Amount)
+		require.True(t, mismatch.Variable)
+		require.Equal(t, "¥1.02/分钟", mismatch.Label)
+	})
+
+	t.Run("buildGroupPriceRow builds minute-unit Seed Audio rows and fails closed on invalid FX without fixed price", func(t *testing.T) {
+		origFX := operation_setting.USDExchangeRate
+		oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+		t.Cleanup(func() {
+			operation_setting.USDExchangeRate = origFX
+			require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		})
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{}`))
+
+		operation_setting.USDExchangeRate = 6.7814
+		row, ok := buildGroupPriceRow(model.Pricing{ModelName: ratio_setting.SeedAudio15VideoTranslation}, "default", nil, true)
+		require.True(t, ok)
+		require.Equal(t, "per_request", row.Mode)
+		require.Equal(t, "minute", row.Unit)
+		require.NotNil(t, row.PerRequest)
+		require.InDelta(t, 0.60*6.7814, *row.PerRequest, 1e-4)
+
+		table, ok := pricingTableFromEnterpriseRow(row)
+		require.True(t, ok)
+		est := quotePricingTarget(table, PricingEstimateTarget{Model: ratio_setting.SeedAudio15VideoTranslation, Kind: "video", Seconds: 15})
+		require.NotNil(t, est.Amount)
+		require.Equal(t, "约 ¥1.02", est.Label)
+
+		// Invalid FX with empty pricebook must fail closed rather than emitting a broken 0/nil row.
+		operation_setting.USDExchangeRate = 0
+		_, ok = buildGroupPriceRow(model.Pricing{ModelName: ratio_setting.SeedAudio15}, "default", nil, false)
+		require.False(t, ok)
+	})
+
+	t.Run("quotes seed-audio-1.0 as variable audio tokens instead of underquoting by characters", func(t *testing.T) {
+		oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+		t.Cleanup(func() {
+			require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		})
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+			"seed-audio-1.0":{"input_cny":20,"output_cny":0,"cache_read_cny":0,"cache_write_cny":0},
+			"minimax-speech-2.8-hd":{"input_cny":350,"output_cny":0,"cache_read_cny":0,"cache_write_cny":0}
+		}`))
+		rows := enterprisePriceRows([]model.Pricing{
+			{ModelName: "seed-audio-1.0"},
+			{ModelName: "minimax-speech-2.8-hd"},
+		})
+		byName := map[string]enterpriseModelPrice{}
+		for _, r := range rows {
+			byName[r.ModelName] = r
+		}
+		require.Equal(t, "audio_tokens", byName["seed-audio-1.0"].Unit)
+		require.Empty(t, byName["minimax-speech-2.8-hd"].Unit)
+
+		saTable, ok := pricingTableFromEnterpriseRow(byName["seed-audio-1.0"])
+		require.True(t, ok)
+		saEst := quotePricingTarget(saTable, PricingEstimateTarget{Model: "seed-audio-1.0", Kind: "audio", Characters: 6})
+		require.Nil(t, saEst.Amount)
+		require.True(t, saEst.Variable)
+		require.Equal(t, "¥20/百万 Token", saEst.Label)
+		require.Contains(t, saEst.Text, "音频 Token")
+
+		mmTable, ok := pricingTableFromEnterpriseRow(byName["minimax-speech-2.8-hd"])
+		require.True(t, ok)
+		mmEst := quotePricingTarget(mmTable, PricingEstimateTarget{Model: "minimax-speech-2.8-hd", Kind: "audio", Characters: 10})
+		require.NotNil(t, mmEst.Amount)
+		require.InDelta(t, 0.0035, *mmEst.Amount, 1e-6)
 	})
 }
