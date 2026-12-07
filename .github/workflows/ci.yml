@@ -49,5 +49,5 @@ jobs:
           go build -o "$RUNNER_TEMP/reference-validator" ./cmd/reference-validator
           go test . ./common ./pkg/imagefetch ./model ./router ./middleware ./relay/helper ./relay/common
           go test ./relay -run 'TestDecodeReferenceImageConfig|TestValidateVideoReferenceImageDimensions'
-          go test ./service -run 'TestProtectedDownload|TestDownload|TestVideoContentProtectedDownloadAndProxyCannotBeBypassed|TestXAdsRegistration'
-          go test ./controller -run 'TestBeefTV|TestDesktopAuth|TestGetUserSession|TestOAuthLoginIntent|TestGetAllTokens|TestSearchTokens|TestGetToken|TestUpdateToken|TestAddAndUpdateToken|TestKeyUsage'
+          go test ./service -run 'TestProtectedDownload|TestDownload|TestVideoContentProtectedDownloadAndProxyCannotBeBypassed|TestXAdsRegistration|TestWeComKF|TestWeComCallback'
+          go test ./controller -run 'TestBeefTV|TestDesktopAuth|TestGetUserSession|TestOAuthLoginIntent|TestGetAllTokens|TestSearchTokens|TestGetToken|TestUpdateToken|TestAddAndUpdateToken|TestKeyUsage|TestWeComKF'

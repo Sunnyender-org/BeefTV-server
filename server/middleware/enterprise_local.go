@@ -37,7 +37,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 		allowed := (c.Request.Method == http.MethodGet && (path == "/api/status" || path == "/api/status-center" || path == "/api/compute/h3" || path == "/api/compute/h3/internal" || path == "/api/user/session" || path == "/api/user/self" || path == "/api/user/self/groups" || path == "/api/user/models" || path == "/api/user/groups" || path == "/api/user/token" || path == "/api/user/token/self" || path == "/api/pricing" || path == "/api/enterprise/prices" || path == "/api/enterprise/workspace" || path == "/api/enterprise/catalog" || path == "/api/user-agreement" || path == "/api/privacy-policy" || path == "/api/user/logout" || path == "/api/log/self" || path == "/api/log/self/stat" || path == "/api/task" || path == "/api/task/self" || path == "/api/user/topup/self" || path == "/api/data/self" || path == "/api/usage/self" || path == "/api/user/passkey" || path == "/api/user/2fa/status" || path == "/api/user/oauth/bindings")) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
-			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path)
+			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/api/payments/enterprise/topup-launch/status" || path == "/api/payments/alipay/return" || path == "/api/payments/alipay/return/embed" || path == "/v1/beeftv/topup/info" || path == "/v1/beeftv/topup/status" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
@@ -271,4 +271,29 @@ func enterpriseWebRoute(method, path string) bool {
 	}
 	// Vite module routes exist only in the isolated local development surface.
 	return os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" && (strings.HasPrefix(path, "/@") || strings.HasPrefix(path, "/src/") || strings.HasPrefix(path, "/node_modules/"))
+}
+
+// Dedicated BeefTV WeCom KF callback, operator, and scheduled-agent support
+// routes are admitted only on BeefTV brand hosts and remain closed (503)
+// unless explicitly configured with dedicated credentials/tokens.
+func enterpriseWeComKFRoute(brand, method, path string) bool {
+	if brand != "beeftv" {
+		return false
+	}
+	if path == "/api/support/wechat/callback" && (method == http.MethodGet || method == http.MethodPost) {
+		return true
+	}
+	switch path {
+	case "/api/support/wechat/feedback", "/api/support/wechat/pending", "/api/support/wechat/messages":
+		return method == http.MethodGet
+	case "/api/support/wechat/reply", "/api/support/wechat/handoff":
+		return method == http.MethodPost
+	}
+	if method == http.MethodGet && strings.HasPrefix(path, "/api/support/wechat/feedback/") && strings.HasSuffix(path, "/media") {
+		rawID := strings.TrimSuffix(strings.TrimPrefix(path, "/api/support/wechat/feedback/"), "/media")
+		if id, err := strconv.ParseInt(rawID, 10, 64); err == nil && id > 0 && !strings.Contains(rawID, "/") {
+			return true
+		}
+	}
+	return false
 }

@@ -397,6 +397,8 @@ type namedMigrationModel struct {
 
 func primaryMigrationModels() []namedMigrationModel {
 	migrations := []namedMigrationModel{
+		{&WeComKFMessage{}, "WeComKFMessage"},
+		{&WeComKFInbox{}, "WeComKFInbox"},
 		{&Channel{}, "Channel"},
 		{&Token{}, "Token"},
 		{&User{}, "User"},

@@ -50,6 +50,14 @@ func SetApiRouter(router *gin.Engine) {
 	// cap so a single anonymous request cannot drive unbounded memory/disk use
 	// (GHSA-v828-m3pf-vq9q).
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
+	apiRouter.GET("/support/wechat/callback", controller.WeComKFCallback)
+	apiRouter.POST("/support/wechat/callback", anonymousRequestBodyLimit, controller.WeComKFCallback)
+	apiRouter.GET("/support/wechat/feedback", controller.WeComKFFeedback)
+	apiRouter.GET("/support/wechat/feedback/:id/media", controller.WeComKFFeedbackMedia)
+	apiRouter.GET("/support/wechat/pending", controller.WeComKFPending)
+	apiRouter.POST("/support/wechat/reply", controller.WeComKFReply)
+	apiRouter.POST("/support/wechat/handoff", controller.WeComKFHandoff)
+	apiRouter.GET("/support/wechat/messages", middleware.RootAuth(), controller.ListWeComKFMessages)
 	apiRouter.GET("/enterprise/workspace", middleware.UserAuth(), controller.GetEnterpriseWorkspace)
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
