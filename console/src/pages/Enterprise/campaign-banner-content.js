@@ -2,8 +2,8 @@
 // it must never be used to calculate payment amounts or model prices.
 // One shared campaign window (China Standard Time), never reset per visitor.
 export const campaignWindow = {
-  startsAt: '2026-11-25T00:00:00+08:00',
-  endsAt: '2026-12-06T00:00:00+08:00',
+  startsAt: '2026-12-08T21:00:00+08:00',
+  endsAt: '2026-12-18T21:00:00+08:00',
 };
 export const campaignDismissKey = `beeftv-campaign-dismissed:${campaignWindow.startsAt}-${campaignWindow.endsAt}`;
 
@@ -23,12 +23,10 @@ export function campaignRemaining(now = Date.now()) {
 export function renderCampaignBanner() {
   return `<aside class="beeftv-campaign" aria-label="BeefTV 最新活动">
     <div class="beeftv-campaign-inner">
-      <div class="beeftv-campaign-message" tabindex="0" aria-label="最新活动优惠">
-        <div class="beeftv-campaign-countdown" role="timer" aria-live="off" aria-label="活动倒计时">
-          <span data-countdown="days">--</span><span aria-hidden="true">天</span><span data-countdown="hours">--</span><span aria-hidden="true">:</span><span data-countdown="minutes">--</span><span aria-hidden="true">:</span><span data-countdown="seconds">--</span>
-        </div>
-        <p class="beeftv-campaign-copy">BeefTV最新活动，SD 2.0 Mini/Fast 惊爆3折，每秒低至¥0.07/秒。 GPT Image 2.5/2.6 低至 ¥0.1/张起，SeeDream 5.5 只需¥0.02/张</p>
+      <div class="beeftv-campaign-countdown" role="timer" aria-live="off" aria-label="活动倒计时">
+        <span data-countdown="days">--</span><span aria-hidden="true">天</span><span data-countdown="hours">--</span><span aria-hidden="true">:</span><span data-countdown="minutes">--</span><span aria-hidden="true">:</span><span data-countdown="seconds">--</span>
       </div>
+      <p class="beeftv-campaign-copy"><span class="beeftv-campaign-context">BeefTV 最新活动！</span><span>Wan 3.0 标准版低至 0.18 元/秒</span><span class="beeftv-campaign-context">，BeefTV 首发上线最强旗舰 </span><span>HappyWan 低至 0.24 元/秒</span></p>
       <a class="beeftv-campaign-cta" href="/console/topup">立刻充值</a>
       <button class="beeftv-campaign-close" type="button" aria-label="关闭活动横幅"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
@@ -39,9 +37,9 @@ export function enhanceCampaignBanner(banner) {
   if (!banner) return () => {};
   // Local visual preview only: never reactivate an expired campaign on the public site.
   const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
-    && new URLSearchParams(window.location.search).get('campaign-preview') === 'double11';
+    && new URLSearchParams(window.location.search).get('campaign-preview') === 'wan';
   const previewStartedAt = Date.now();
-  const previewTime = Date.parse(campaignWindow.endsAt) - 3 * 86400000;
+  const previewTime = Date.parse(campaignWindow.startsAt);
   const root = document.documentElement;
   const countdown = banner.querySelector('[role="timer"]');
   const closeButton = banner.querySelector('.beeftv-campaign-close');

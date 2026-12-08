@@ -31,20 +31,9 @@ html.dark .beeftv-campaign {
   padding: 4px 72px;
 }
 .beeftv-campaign[hidden] { display: none; }
-.beeftv-campaign-message {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-.beeftv-campaign-message::-webkit-scrollbar { display: none; }
 .beeftv-campaign .beeftv-campaign-copy {
-  flex: none;
-  margin: 0;
+  min-width: 0;
+  margin: 0 0 0 4px;
   padding: 0;
   color: inherit;
   font: inherit;
@@ -127,11 +116,30 @@ html.beeftv-campaign-fixed .skip-link:focus { z-index: 100; }
   html.beeftv-campaign-fixed .enterprise-auth-hero { min-height: calc(100dvh - var(--beeftv-campaign-height)); }
 }
 
-@media (max-width: 767px) {
-  .beeftv-campaign-inner { gap: 8px; padding-inline: 56px; }
-  .beeftv-campaign-message { gap: 16px; }
-  .beeftv-campaign .beeftv-campaign-cta { padding-inline: 12px; }
+@media (min-width: 768px) and (max-width: 1120px) {
+  .beeftv-campaign-inner { gap: 12px; padding-inline: 12px 52px; }
   .beeftv-campaign .beeftv-campaign-close { right: 12px; }
+}
+
+@media (max-width: 767px) {
+  .beeftv-campaign-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px 8px;
+    padding: 6px 12px 10px;
+  }
+  .beeftv-campaign-countdown { grid-area: 1 / 1; gap: 3px; }
+  .beeftv-campaign-countdown [data-countdown] { min-width: 26px; padding-inline: 2px; }
+  .beeftv-campaign .beeftv-campaign-copy {
+    grid-area: 2 / 1 / auto / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    margin: 0;
+  }
+  .beeftv-campaign-context { display: none; }
+  .beeftv-campaign .beeftv-campaign-cta { padding-inline: 12px; }
+  .beeftv-campaign .beeftv-campaign-close { position: static; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .beeftv-campaign .beeftv-campaign-cta { transition: none; }
