@@ -10,8 +10,14 @@ import (
 
 var (
 	taskFailedCodePrefixPattern = regexp.MustCompile(`(?i)^task\s+failed\s*,\s*code\s*:\s*([a-z0-9_.-]*)\s*,\s*message\s*:\s*`)
-	wan3MediaIndexPattern       = regexp.MustCompile(`(?i)\(\s*media\[(\d+)\][^)]*\)`)
-	wan3DurationAtMostPattern   = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3MediaIndexPattern            = regexp.MustCompile(`(?i)\(\s*media\[(\d+)\][^)]*\)`)
+	happyWanLeadingMediaIndexPattern = regexp.MustCompile(`(?i)^media\[(\d+)\]\s*:\s*`)
+	happyWanInspectMediaIndexPattern = regexp.MustCompile(`(?i)\bunable\s+to\s+inspect\s+media\[(\d+)\]`)
+	happyWanMediaDimensionsPattern   = regexp.MustCompile(`(?i)\bmedia\s+dimensions\s+are\s+outside\s+the\s+supported\s+range\b`)
+	happyWanAspectRatioPattern       = regexp.MustCompile(`(?i)\bmedia\s+aspect\s+ratio\s+exceeds\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)`)
+	happyWanDurationRangePattern     = regexp.MustCompile(`(?i)\b(audio|video)\s+duration\s+must\s+be\s+([0-9]+(?:\.[0-9]+)?)\s+to\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
+	happyWanFileTypePattern          = regexp.MustCompile(`(?i)\bcannot\s+determine\s+media\s+file\s+type(?:\s+from\s+file\s+header)?\b`)
+	wan3DurationAtMostPattern        = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
 	wan3DurationAtLeastPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+least\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
 	wan3DurationBetweenPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s*s\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
 	wan3ImageResAtLeastPattern  = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+least\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
@@ -28,6 +34,9 @@ var (
 
 	localWan3DurationPattern       = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?wan3\.0-video\s+duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
 	localWan3TooManyPattern        = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?too\s+many\s+wan\s*3\s+([a-z_]+)\s+items\b`)
+	localHappyWanDurationPattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?happywan\s+duration\s+must\s+be\s+-1\s+or\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
+	localHappyWanTooManyPattern    = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?too\s+many\s+happywan\s+([a-z_]+)\s+items\b`)
+	localOwnedRefVideoLimitPattern = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+video\s+exceeds\s+(\d+)\s+mib\s+limit\b`)
 	localCatalogDurationPattern    = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
 	localRefAudioDurationPattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+is\s+([0-9]+(?:\.[0-9]+)?)\s+seconds;\s+use\s+audio\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
 	localRefAudioBytesPattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+exceeds\s+the\s+model's\s+(\d+)\s+byte\s+limit\b`)
@@ -134,6 +143,42 @@ func extractWan3MediaIndex(msg string) int {
 	return idx
 }
 
+// extractHappyWanMediaOneBased extracts a 0-based HappyWan media index from
+// messages like "media[4]: Media dimensions are outside the supported range" or
+// "Unable to inspect media[0]" and converts it to a 1-based slot position for
+// ResolveMediaSlotLabel.
+func extractHappyWanMediaOneBased(msg string) (oneBased int, body string, matched bool) {
+	if loc := happyWanLeadingMediaIndexPattern.FindStringSubmatchIndex(msg); len(loc) == 4 {
+		idx, err := strconv.Atoi(msg[loc[2]:loc[3]])
+		if err == nil && idx >= 0 && idx < 1000 {
+			return idx + 1, strings.TrimSpace(msg[loc[1]:]), true
+		}
+	}
+	if m := happyWanInspectMediaIndexPattern.FindStringSubmatch(msg); len(m) == 2 {
+		idx, err := strconv.Atoi(m[1])
+		if err == nil && idx >= 0 && idx < 1000 {
+			return idx + 1, msg, true
+		}
+	}
+	return 0, msg, false
+}
+
+func resolvedMediaSlotKind(mediaKinds []string, mixedOneBased int) string {
+	if mixedOneBased <= 0 || mixedOneBased > len(mediaKinds) {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaKinds[mixedOneBased-1])) {
+	case "image", "reference_image", "first_frame", "last_frame":
+		return "image"
+	case "video", "reference_video":
+		return "video"
+	case "audio", "reference_audio":
+		return "audio"
+	default:
+		return ""
+	}
+}
+
 // ResolveMediaSlotLabel maps a 1-based mixed input.media index (such as
 // Wan 3.0's media[2]) to the exact per-kind reference slot label using
 // mediaKinds recorded at submission time. When mediaKinds is absent (historical
@@ -219,6 +264,17 @@ func ResolveMediaSlotLabel(mediaKinds []string, mixedOneBased int, hintKind stri
 			return "参考音频"
 		}
 		return "Reference audio"
+	case "media":
+		if mixedOneBased > 0 {
+			if zh {
+				return fmt.Sprintf("第 %d 个参考素材", mixedOneBased)
+			}
+			return fmt.Sprintf("Reference media #%d", mixedOneBased)
+		}
+		if zh {
+			return "参考素材"
+		}
+		return "Reference media"
 	default:
 		if mixedOneBased > 0 {
 			if zh {
@@ -247,9 +303,10 @@ func stripTaskFailureWrappers(raw string) (msg, capturedCode string, hadWrapper 
 	return msg, capturedCode, hadWrapper
 }
 
-// NormalizeWan3MediaError translates Wan 3.0 (Ali DashScope & Tencent VOD)
-// reference media constraint errors into actionable zh/en copy, using
-// mediaKinds when available to identify the exact @图片N / @视频N / @音频N slot.
+// NormalizeWan3MediaError translates Wan 3.0 (Ali DashScope & Tencent VOD) and
+// HappyWan (Ali DashScope) reference media constraint errors into actionable
+// zh/en copy, using mediaKinds when available to identify the exact
+// @图片N / @视频N / @音频N slot.
 func NormalizeWan3MediaError(raw, code string, mediaKinds []string, zh bool) (string, string, bool) {
 	msg, _, _ := stripTaskFailureWrappers(raw)
 	if msg == "" {
@@ -331,6 +388,86 @@ func NormalizeWan3MediaError(raw, code string, mediaKinds []string, zh bool) (st
 			return fmt.Sprintf("%s格式不受支持（不支持 %s），本次未扣费，请转换为 MP4 后重试", subject, fmtName), "invalid_reference_media", true
 		}
 		return fmt.Sprintf("%s format (%s) is not supported; no charge was incurred, please convert to MP4 and retry", subject, fmtName), "invalid_reference_media", true
+	}
+
+	// HappyWan (Ali DashScope) 0-based media[N]: / Unable to inspect media[N] errors.
+	hwOneBased, hwBody, hwMatched := extractHappyWanMediaOneBased(msg)
+	hwKind := resolvedMediaSlotKind(mediaKinds, hwOneBased)
+
+	if hwMatched && happyWanMediaDimensionsPattern.MatchString(hwBody) {
+		subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, "media", zh)
+		switch hwKind {
+		case "image":
+			if zh {
+				return fmt.Sprintf("%s尺寸超出模型支持范围（单边像素需在 240–8000 之间，且长宽比不超过 8:1），本次未扣费，请调整该图片分辨率或裁切比例后重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s pixel dimensions are out of range (each side must be 240–8000 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the image and retry", subject), "invalid_reference_media", true
+		case "video":
+			if zh {
+				return fmt.Sprintf("%s画面尺寸超出模型支持范围（单边像素需在 240–4096 之间，且长宽比不超过 8:1），本次未扣费，请调整该视频分辨率或裁切比例后重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s video frame dimensions are out of range (each side must be 240–4096 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the video and retry", subject), "invalid_reference_media", true
+		default:
+			if zh {
+				return fmt.Sprintf("%s尺寸超出模型支持范围（图片单边需 240–8000 像素、视频单边需 240–4096 像素，且长宽比不超过 8:1），本次未扣费，请调整该素材分辨率或比例后重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s pixel dimensions are out of range (images: 240–8000 px per side, videos: 240–4096 px per side, aspect ratio <= 8:1); no charge was incurred, please resize or crop the media and retry", subject), "invalid_reference_media", true
+		}
+	}
+
+	if m := happyWanAspectRatioPattern.FindStringSubmatch(hwBody); len(m) == 2 {
+		subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, "media", zh)
+		if zh {
+			return fmt.Sprintf("%s长宽比超出上限（最大支持 %s），本次未扣费，请裁切或调整该素材比例后重试", subject, m[1]), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("%s aspect ratio is beyond the %s limit; no charge was incurred, please crop or resize the media and retry", subject, m[1]), "invalid_reference_media", true
+	}
+
+	if hwMatched {
+		if m := happyWanDurationRangePattern.FindStringSubmatch(hwBody); len(m) == 4 {
+			hintKind := strings.ToLower(m[1])
+			minSec := formatCompactSeconds(m[2])
+			maxSec := formatCompactSeconds(m[3])
+			subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, hintKind, zh)
+			if zh {
+				return fmt.Sprintf("%s时长不符合要求（需在 %s–%s 秒之间），本次未扣费，请裁剪或更换该素材后重试", subject, minSec, maxSec), "InvalidParameter", true
+			}
+			return fmt.Sprintf("%s duration must stay within %s–%s seconds; no charge was incurred, please trim or replace it and retry", subject, minSec, maxSec), "InvalidParameter", true
+		}
+	}
+
+	if happyWanFileTypePattern.MatchString(hwBody) {
+		subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, "media", zh)
+		switch hwKind {
+		case "image":
+			if zh {
+				return fmt.Sprintf("%s文件格式无法识别或不受支持，本次未扣费，请转换为 JPG/PNG/WEBP 后重新上传重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s file format is unreadable or unsupported; no charge was incurred, please convert it to JPG/PNG/WEBP and retry", subject), "invalid_reference_media", true
+		case "video":
+			if zh {
+				return fmt.Sprintf("%s文件格式无法识别或不受支持，本次未扣费，请转换为 MP4/MOV 后重新上传重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s file format is unreadable or unsupported; no charge was incurred, please convert it to MP4/MOV and retry", subject), "invalid_reference_media", true
+		case "audio":
+			if zh {
+				return fmt.Sprintf("%s文件格式无法识别或不受支持，本次未扣费，请转换为 MP3/WAV 后重新上传重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s file format is unreadable or unsupported; no charge was incurred, please convert it to MP3/WAV and retry", subject), "invalid_reference_media", true
+		default:
+			if zh {
+				return fmt.Sprintf("%s文件格式无法识别或不受支持，本次未扣费，请转换为常见格式（图片 JPG/PNG/WEBP、视频 MP4/MOV、音频 MP3/WAV）后重新上传重试", subject), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("%s file format is unreadable or unsupported; no charge was incurred, please convert it to a supported format (JPG/PNG/WEBP, MP4/MOV, or MP3/WAV) and retry", subject), "invalid_reference_media", true
+		}
+	}
+
+	if happyWanInspectMediaIndexPattern.MatchString(msg) {
+		subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, "media", zh)
+		if zh {
+			return fmt.Sprintf("%s无法读取或链接已失效，本次未扣费，请检查素材并重新上传后重试", subject), "media_download_failed", true
+		}
+		return fmt.Sprintf("%s could not be read by upstream or its link expired; no charge was incurred, please re-upload the media and retry", subject), "media_download_failed", true
 	}
 
 	return "", "", false
@@ -526,7 +663,15 @@ func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
 		wan3DurationBetweenPattern.MatchString(trimmed) ||
 		wan3ImageResAtLeastPattern.MatchString(trimmed) ||
 		wan3ImageResAtMostPattern.MatchString(trimmed) ||
-		wan3MediaFormatPattern.MatchString(trimmed) {
+		wan3MediaFormatPattern.MatchString(trimmed) ||
+		happyWanAspectRatioPattern.MatchString(trimmed) ||
+		happyWanFileTypePattern.MatchString(trimmed) ||
+		happyWanInspectMediaIndexPattern.MatchString(trimmed) {
+		return true
+	}
+	unwrapped, _, _ := stripTaskFailureWrappers(trimmed)
+	if _, hwBody, hwMatched := extractHappyWanMediaOneBased(unwrapped); hwMatched &&
+		(happyWanMediaDimensionsPattern.MatchString(hwBody) || happyWanDurationRangePattern.MatchString(hwBody)) {
 		return true
 	}
 	if seedreamPixelAtMostPattern.MatchString(trimmed) ||
@@ -616,26 +761,28 @@ func unsupportedParamLabelZh(field string) string {
 }
 
 // LocalizeMediaValidationError translates local gateway media validation errors
-// (Wan 3.0, Seedance, MiniMax H3 / fal, Kling, Managed Audio) and synchronous
-// upstream parameter rejections into clear, actionable copy for Chinese callers
-// while preserving clean English copy for English callers.
+// (Wan 3.0, HappyWan, Seedance, MiniMax H3 / fal, Kling, Managed Audio) and
+// synchronous upstream parameter rejections into clear, actionable copy for
+// Chinese callers while preserving clean English copy for English callers.
 func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", false
 	}
-	// First check deterministic Wan 3.0 and image-parameter constraints that can
-	// arrive synchronously on 400 rejections. Never match uncertain 5xx/transport
-	// or async lifecycle strings here (those belong only in NormalizeTaskPublicErrorForLang).
-	if msg, _, ok := NormalizeWan3MediaError(trimmed, code, nil, zh); ok {
+	cleaned := strings.TrimSpace(statusCodeLeadPattern.ReplaceAllString(trimmed, ""))
+	// First check deterministic Wan 3.0 / HappyWan and image-parameter constraints
+	// that can arrive synchronously on 400 rejections. Never match uncertain
+	// 5xx/transport or async lifecycle strings here (those belong only in
+	// NormalizeTaskPublicErrorForLang).
+	if msg, _, ok := NormalizeWan3MediaError(cleaned, code, nil, zh); ok {
 		return msg, true
 	}
-	if !downloadHTTP5xxPattern.MatchString(trimmed) {
-		if msg, _, ok := NormalizeImageConstraintUpstreamError(trimmed, code, "", zh); ok {
+	if !downloadHTTP5xxPattern.MatchString(cleaned) {
+		if msg, _, ok := NormalizeImageConstraintUpstreamError(cleaned, code, "", zh); ok {
 			return msg, true
 		}
 	}
-	lowerRaw := strings.ToLower(trimmed)
+	lowerRaw := strings.ToLower(cleaned)
 	if strings.Contains(lowerRaw, "voice id not exist") || strings.Contains(lowerRaw, "voice_id not exist") || strings.Contains(lowerRaw, "voice does not exist") {
 		if zh {
 			return "当前选择的音色不存在或已失效，本次未扣费，请重新选择音色后重试", true
@@ -653,7 +800,6 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 		return "", false
 	}
 
-	cleaned := strings.TrimSpace(statusCodeLeadPattern.ReplaceAllString(trimmed, ""))
 	lower := strings.ToLower(cleaned)
 
 	// 1. Wan 3.0 (Ali & VOD) local validations
@@ -688,6 +834,68 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 		return "参考素材链接或类型无效，本次未扣费，请重新上传参考素材后重试", true
 	case strings.Contains(lower, "file/link requires prompt_extend"):
 		return "传入文档或链接素材时需要开启提示词优化（prompt_extend），本次未扣费，请开启后重试", true
+	}
+
+	// 1b. HappyWan (Ali DashScope) & owned reference video local validations
+	if m := localHappyWanDurationPattern.FindStringSubmatch(cleaned); len(m) == 3 {
+		return fmt.Sprintf("HappyWan 生成时长需为自动（-1）或在 %s–%s 秒之间，本次未扣费，请调整时长后重试", m[1], m[2]), true
+	}
+	if m := localHappyWanTooManyPattern.FindStringSubmatch(cleaned); len(m) == 2 {
+		return fmt.Sprintf("HappyWan 传入的%s数量超过上限，本次未扣费，请减少数量后重试", wan3MediaItemLabelZh(m[1])), true
+	}
+	if m := localOwnedRefVideoLimitPattern.FindStringSubmatch(cleaned); len(m) == 2 {
+		return fmt.Sprintf("参考视频文件体积超出上限（最大 %s MB），本次未扣费，请压缩或裁剪视频后重试", m[1]), true
+	}
+	switch {
+	case strings.Contains(lower, "reference video metadata could not be verified"):
+		return "参考视频文件信息校验失败，本次未扣费，请重新上传参考视频后重试", true
+	case strings.Contains(lower, "happywan supports 480p, 720p or 1080p"):
+		return "HappyWan 仅支持 480P、720P 或 1080P 分辨率，本次未扣费，请切换分辨率后重试", true
+	case strings.Contains(lower, "unsupported happywan ratio"):
+		return "当前画幅比例不受 HappyWan 支持（支持自适应、21:9、16:9、4:3、1:1、3:4、9:16），本次未扣费，请调整画幅比例后重试", true
+	case strings.Contains(lower, "unsupported happywan size"):
+		return "当前输出尺寸不受 HappyWan 支持，本次未扣费，请改用 480P/720P/1080P 与标准画幅比例后重试", true
+	case strings.Contains(lower, "happywan edit task requires duration -1"):
+		return "HappyWan 视频编辑模式仅支持自动时长（-1），本次未扣费，请将时长设为自动后重试", true
+	case strings.Contains(lower, "happywan edit task requires at least one reference_video"):
+		return "HappyWan 视频编辑模式需要至少传入 1 段参考视频，本次未扣费，请添加参考视频后重试", true
+	case strings.Contains(lower, "happywan edit task requires ratio adaptive"):
+		return "HappyWan 视频编辑模式要求画幅比例设为「自适应（adaptive）」，本次未扣费，请切换画幅比例后重试", true
+	case strings.Contains(lower, "happywan extend task accepts only reference_video media"):
+		return "HappyWan 视频续写模式仅支持传入参考视频，不能混入图片或音频，本次未扣费，请仅保留参考视频后重试", true
+	case strings.Contains(lower, "happywan extend task requires ratio adaptive"):
+		return "HappyWan 视频续写模式要求画幅比例设为「自适应（adaptive）」，本次未扣费，请切换画幅比例后重试", true
+	case strings.Contains(lower, "happywan reference task requires at least one reference media item"):
+		return "HappyWan 全能参考模式至少需要传入 1 个参考素材（图片、视频或音频），本次未扣费，请添加参考素材后重试", true
+	case strings.Contains(lower, "happywan requires at least prompt or media"):
+		return "HappyWan 生成至少需要提供提示词或参考素材，本次未扣费，请补充后重试", true
+	case strings.Contains(lower, "happywan output_format must be mp4 or mov"):
+		return "HappyWan 仅支持 mp4 或 mov 输出格式，本次未扣费，请调整输出格式后重试", true
+	case strings.Contains(lower, "happywan image_to_video accepts at most two frame images"):
+		return "HappyWan 首尾帧模式最多支持 2 张图片，本次未扣费，请移除多余素材或切换为全能参考模式后重试", true
+	case strings.Contains(lower, "happywan image_to_video requires first_frame and/or last_frame images"):
+		return "HappyWan 首尾帧模式需要提供首帧或尾帧图片，本次未扣费，请添加首尾帧图片后重试", true
+	case strings.Contains(lower, "happywan reference/edit/extend mode cannot use frame roles"):
+		return "HappyWan 参考/编辑/续写模式不支持设置首尾帧角色，本次未扣费，请将图片设为普通参考图或切换为首尾帧模式后重试", true
+	case strings.Contains(lower, "happywan text_to_video does not accept media"):
+		return "HappyWan 文生视频模式不能附带参考素材，本次未扣费，请清空参考素材或切换为参考/首尾帧模式后重试", true
+	case strings.Contains(lower, "happywan operation and references disagree"):
+		return "HappyWan 当前生成模式与参考素材不匹配（文生视频不可附带素材，图生或参考模式需至少传入一个素材），本次未扣费，请检查后重试", true
+	case strings.Contains(lower, "unsupported happywan operation"):
+		return "HappyWan 不支持当前生成模式，本次未扣费，请切换为模型支持的生成模式后重试", true
+	case strings.Contains(lower, "unsupported happywan reference_task_type") ||
+		strings.Contains(lower, "happywan frame-guided tasks require reference_task_type auto") ||
+		(strings.Contains(lower, "happywan ") && (strings.Contains(lower, "requires reference_task_type") || strings.Contains(lower, "cannot use reference_task_type"))):
+		return "HappyWan 任务类型参数与当前模式不匹配，本次未扣费，请检查生成模式设置后重试", true
+	case strings.Contains(lower, "invalid happywan media type or url") ||
+		strings.Contains(lower, "unsupported happywan media url") ||
+		strings.Contains(lower, "invalid happywan media") ||
+		strings.Contains(lower, "invalid happywan content"):
+		return "参考素材链接或格式无效，本次未扣费，请重新上传参考素材后重试", true
+	case strings.Contains(lower, "supply happywan media once") ||
+		strings.Contains(lower, "supply media once") ||
+		strings.Contains(lower, "do not mix images and media"):
+		return "请勿在同一次请求中重复传入多种格式的参考素材字段，本次未扣费，请调整参数后重试", true
 	}
 
 	// 2. Measured reference audio / video validations (Seedance & fal H3)

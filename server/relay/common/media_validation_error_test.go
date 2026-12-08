@@ -235,6 +235,68 @@ func TestNormalizeTaskPublicErrorCovers14DayProductionSamples(t *testing.T) {
 			wantEN:       "Each image input must specify a role (first frame, last frame, or reference); no charge was incurred, please check your mode and retry",
 			wantCode:     "InvalidParameter",
 		},
+		{
+			name:         "happywan_media4_image_dimensions_0based",
+			raw:          "task failed, code: InvalidParameter , message: media[4]: Media dimensions are outside the supported range",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"image", "image", "image", "image", "image", "image", "image", "video"},
+			wantZH:       "第 5 张参考图（@图片5）尺寸超出模型支持范围（单边像素需在 240–8000 之间，且长宽比不超过 8:1），本次未扣费，请调整该图片分辨率或裁切比例后重试",
+			wantEN:       "Reference image #5 (@image5) pixel dimensions are out of range (each side must be 240–8000 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the image and retry",
+			wantCode:     "invalid_reference_media",
+		},
+		{
+			name:         "happywan_media1_video_dimensions_0based",
+			raw:          "media[1]: Media dimensions are outside the supported range",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"image", "video"},
+			wantZH:       "第 1 个参考视频（@视频1）画面尺寸超出模型支持范围（单边像素需在 240–4096 之间，且长宽比不超过 8:1），本次未扣费，请调整该视频分辨率或裁切比例后重试",
+			wantEN:       "Reference video #1 (@video1) video frame dimensions are out of range (each side must be 240–4096 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the video and retry",
+			wantCode:     "invalid_reference_media",
+		},
+		{
+			name:         "happywan_dimensions_without_kinds",
+			raw:          "media[0]: Media dimensions are outside the supported range",
+			fallbackCode: "InvalidParameter",
+			wantZH:       "第 1 个参考素材尺寸超出模型支持范围（图片单边需 240–8000 像素、视频单边需 240–4096 像素，且长宽比不超过 8:1），本次未扣费，请调整该素材分辨率或比例后重试",
+			wantEN:       "Reference media #1 pixel dimensions are out of range (images: 240–8000 px per side, videos: 240–4096 px per side, aspect ratio <= 8:1); no charge was incurred, please resize or crop the media and retry",
+			wantCode:     "invalid_reference_media",
+		},
+		{
+			name:         "happywan_aspect_ratio_exceeds_8_to_1",
+			raw:          "task failed, code: InvalidParameter , message: media[0]: Media aspect ratio exceeds 8:1",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"first_frame"},
+			wantZH:       "首帧参考图长宽比超出上限（最大支持 8:1），本次未扣费，请裁切或调整该素材比例后重试",
+			wantEN:       "First frame image aspect ratio is beyond the 8:1 limit; no charge was incurred, please crop or resize the media and retry",
+			wantCode:     "invalid_reference_media",
+		},
+		{
+			name:         "happywan_audio_duration_range",
+			raw:          "task failed, code: InvalidParameter , message: media[2]: Audio duration must be 2 to 45 seconds",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"image", "image", "audio"},
+			wantZH:       "第 1 段参考音频（@音频1）时长不符合要求（需在 2–45 秒之间），本次未扣费，请裁剪或更换该素材后重试",
+			wantEN:       "Reference audio #1 (@audio1) duration must stay within 2–45 seconds; no charge was incurred, please trim or replace it and retry",
+			wantCode:     "InvalidParameter",
+		},
+		{
+			name:         "happywan_unreadable_file_header",
+			raw:          "task failed, code: InvalidParameter , message: media[0]: Cannot determine media file type from file header",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"image"},
+			wantZH:       "第 1 张参考图（@图片1）文件格式无法识别或不受支持，本次未扣费，请转换为 JPG/PNG/WEBP 后重新上传重试",
+			wantEN:       "Reference image #1 (@image1) file format is unreadable or unsupported; no charge was incurred, please convert it to JPG/PNG/WEBP and retry",
+			wantCode:     "invalid_reference_media",
+		},
+		{
+			name:         "happywan_unable_to_inspect_media",
+			raw:          "Unable to inspect media[1]",
+			fallbackCode: "InvalidParameter",
+			mediaKinds:   []string{"image", "video"},
+			wantZH:       "第 1 个参考视频（@视频1）无法读取或链接已失效，本次未扣费，请检查素材并重新上传后重试",
+			wantEN:       "Reference video #1 (@video1) could not be read by upstream or its link expired; no charge was incurred, please re-upload the media and retry",
+			wantCode:     "media_download_failed",
+		},
 	}
 
 	for _, tc := range cases {
@@ -273,6 +335,29 @@ func TestNormalizeTaskPublicErrorCovers14DayProductionSamples(t *testing.T) {
 	// Output delivery 502 must not be blamed on reference image download.
 	out502, _ := NormalizeTaskPublicErrorWithMediaKinds("Error while downloading video result: status code: 502", "", nil)
 	require.NotContains(t, out502, "参考图")
+
+	// Bare output-duration errors without HappyWan media[N]: prefix must not be
+	// misattributed to reference video/audio media.
+	bareDur := "Video duration must be 2 to 10 seconds"
+	require.False(t, ShouldNormalizeTaskPublicError("InvalidParameter", bareDur))
+	_, matchedZH := LocalizeMediaValidationError("InvalidParameter", bareDur, true)
+	require.False(t, matchedZH)
+	_, matchedEN := LocalizeMediaValidationError("InvalidParameter", bareDur, false)
+	require.False(t, matchedEN)
+	gotBareZH, _ := NormalizeTaskPublicErrorForLang(bareDur, "InvalidParameter", nil, true)
+	require.Equal(t, bareDur, gotBareZH)
+	gotBareEN, _ := NormalizeTaskPublicErrorForLang(bareDur, "InvalidParameter", nil, false)
+	require.Equal(t, bareDur, gotBareEN)
+
+	// Proxy-wrapped status_code=400 prefix still resolves 0-based HappyWan media[N]: slot.
+	wrappedDur, ok := LocalizeMediaValidationError("InvalidParameter", "status_code=400, media[2]: Audio duration must be 2 to 45 seconds", true)
+	require.True(t, ok)
+	require.Contains(t, wrappedDur, "参考音频（第 3 个参考素材）")
+	require.Contains(t, wrappedDur, "2–45 秒")
+
+	// Unknown-kind HappyWan unreadable file header keeps clean Chinese spacing.
+	unknownFmt, _ := NormalizeTaskPublicErrorForLang("media[0]: Cannot determine media file type from file header", "InvalidParameter", nil, true)
+	require.Contains(t, unknownFmt, "请转换为常见格式（图片 JPG/PNG/WEBP、视频 MP4/MOV、音频 MP3/WAV）后重新上传重试")
 }
 
 func TestLocalizeMediaValidationError(t *testing.T) {
@@ -307,6 +392,30 @@ func TestLocalizeMediaValidationError(t *testing.T) {
 		{"tokenhub kling image-to-video accepts a single first frame image", "仅支持 1 张首帧图片"},
 		{"music input must not exceed 2000 characters; lyrics must not exceed 3500 characters", "2000 字"},
 		{"prompt is required", "请先输入提示词"},
+		{"happywan duration must be -1 or between 2 and 45 seconds", "自动（-1）或在 2–45 秒之间"},
+		{"happywan supports 480p, 720p or 1080p", "HappyWan 仅支持 480P、720P 或 1080P"},
+		{"unsupported happywan ratio", "画幅比例不受 HappyWan 支持"},
+		{"unsupported happywan size", "输出尺寸不受 HappyWan 支持"},
+		{"too many happywan reference_image items", "参考图片数量超过上限"},
+		{"happywan edit task requires duration -1", "视频编辑模式仅支持自动时长（-1）"},
+		{"happywan edit task requires at least one reference_video", "至少传入 1 段参考视频"},
+		{"happywan edit task requires ratio adaptive", "自适应（adaptive）"},
+		{"happywan extend task accepts only reference_video media", "视频续写模式仅支持传入参考视频"},
+		{"happywan extend task requires ratio adaptive", "视频续写模式要求画幅比例"},
+		{"happywan reference task requires at least one reference media item", "至少需要传入 1 个参考素材"},
+		{"happywan requires at least prompt or media", "至少需要提供提示词或参考素材"},
+		{"happywan output_format must be mp4 or mov", "仅支持 mp4 或 mov 输出格式"},
+		{"happywan image_to_video accepts at most two frame images", "最多支持 2 张图片"},
+		{"happywan image_to_video requires first_frame and/or last_frame images", "需要提供首帧或尾帧图片"},
+		{"happywan reference/edit/extend mode cannot use frame roles", "不支持设置首尾帧角色"},
+		{"happywan text_to_video does not accept media", "文生视频模式不能附带参考素材"},
+		{"happywan operation and references disagree", "生成模式与参考素材不匹配"},
+		{"unsupported happywan operation", "不支持当前生成模式"},
+		{"happywan frame-guided tasks require reference_task_type auto", "任务类型参数与当前模式不匹配"},
+		{"unsupported happywan media URL", "参考素材链接或格式无效"},
+		{"supply happywan media once", "请勿在同一次请求中重复传入"},
+		{"reference video exceeds 200 MiB limit", "最大 200 MB"},
+		{"reference video metadata could not be verified", "参考视频文件信息校验失败"},
 	}
 
 	for _, tc := range zhCases {

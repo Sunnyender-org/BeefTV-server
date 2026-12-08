@@ -1004,6 +1004,23 @@ func TestManagedVideoProjectionLocalizesWan3SlotAndHistoricalErrors(t *testing.T
 	outReconcile, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
 	require.NoError(t, err)
 	require.Equal(t, "模型服务未在规定时间内确认接收任务，预扣费用已自动退回，请直接重试", outReconcile.Error.UserMessage)
+
+	// HappyWan 0-based media[4] maps to @图片5 with actionable zh/en pixel guidance.
+	task.PrivateData.FailureErrorCode = "InvalidParameter"
+	task.PrivateData.ReferenceMediaKinds = []string{"image", "image", "image", "image", "image", "image", "image", "video"}
+	task.FailReason = "task failed, code: InvalidParameter , message: media[4]: Media dimensions are outside the supported range"
+	require.NoError(t, task.Update())
+	outHWZH, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "failed", outHWZH.Status)
+	require.NotNil(t, outHWZH.Error)
+	require.Equal(t, "第 5 张参考图（@图片5）尺寸超出模型支持范围（单边像素需在 240–8000 之间，且长宽比不超过 8:1），本次未扣费，请调整该图片分辨率或裁切比例后重试", outHWZH.Error.UserMessage)
+	require.Equal(t, outHWZH.Error.UserMessage, outHWZH.Error.Message)
+
+	outHWEN, err := ResolveManagedVideoTask(context.Background(), enCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "Reference image #5 (@image5) pixel dimensions are out of range (each side must be 240–8000 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the image and retry", outHWEN.Error.UserMessage)
+	require.Equal(t, outHWEN.Error.UserMessage, outHWEN.Error.Message)
 }
 
 func TestManagedAudioProjectionDirectDelivery(t *testing.T) {
