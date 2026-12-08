@@ -424,7 +424,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 	if privateData.Key != "" {
 		key = privateData.Key
-	} else if (ch.Type == constant.ChannelTypeDoubaoVideo || ch.Type == constant.ChannelTypeHiggsfield || ch.Type == constant.ChannelTypeSandAI || constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
+	} else if (ch.Type == constant.ChannelTypeDoubaoVideo ||
+		ch.Type == constant.ChannelTypeHiggsfield ||
+		ch.Type == constant.ChannelTypeSandAI ||
+		ratio_setting.IsTokenHubMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
+		constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
 		return fmt.Errorf("video task is missing its stored channel credential")
 	}
 	taskModel := task.Properties.UpstreamModelName

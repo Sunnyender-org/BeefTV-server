@@ -21,16 +21,11 @@ const (
 )
 
 var (
-	firstFrameFields = []string{
-		"image", "image_url", "input_image", "input_reference",
-		"first_frame", "first_frame_url", "first_frame_image", "firstFrameUrl",
-	}
-	endFrameFields = []string{
-		"end_image_url", "last_frame", "last_frame_url", "last_frame_image", "lastFrameUrl", "image_tail",
-	}
-	referenceImageArrayFields = []string{"image_urls", "reference_image_urls", "reference_images", "images"}
-	referenceVideoArrayFields = []string{"video_urls", "reference_video_urls", "reference_videos"}
-	referenceAudioArrayFields = []string{"audio_urls", "reference_audio_urls"}
+	firstFrameFields          = relaycommon.Magi2FirstFrameFields
+	endFrameFields            = relaycommon.Magi2EndFrameFields
+	referenceImageArrayFields = relaycommon.Magi2ReferenceImageArrayFields
+	referenceVideoArrayFields = relaycommon.Magi2ReferenceVideoArrayFields
+	referenceAudioArrayFields = relaycommon.Magi2ReferenceAudioArrayFields
 
 	allowedImageDataMIMEs = map[string]bool{
 		"image/jpeg": true,
@@ -378,7 +373,7 @@ func populateFromDirectFields(value func(string) any, operation string, p *submi
 	return nil
 }
 
-func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_setting.VideoModelSpec) error {
+func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_setting.VideoModelSpec, requireHTTPS bool) error {
 	maxImages := min(MaxImages, spec.Images.Max)
 	maxVideos := min(MaxVideos, spec.Videos.Max)
 	maxAudios := min(MaxAudios, spec.Audios.Max)
@@ -392,14 +387,14 @@ func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_s
 		if maxImages < 1 {
 			return fmt.Errorf("reference images are not supported by this model")
 		}
-		if err := validateMediaInputURL(p.FirstFrame, "image", maxImageBytes); err != nil {
+		if err := validateMediaInputURL(p.FirstFrame, "image", maxImageBytes, requireHTTPS); err != nil {
 			return &relaycommon.ReferenceAssetPrepError{Kind: "image", Ordinal: 1, Role: "first_frame", Err: err}
 		}
 		if p.EndFrame != "" {
 			if maxImages < 2 {
 				return fmt.Errorf("too many keyframes for this model")
 			}
-			if err := validateMediaInputURL(p.EndFrame, "image", maxImageBytes); err != nil {
+			if err := validateMediaInputURL(p.EndFrame, "image", maxImageBytes, requireHTTPS); err != nil {
 				return &relaycommon.ReferenceAssetPrepError{Kind: "image", Ordinal: 2, Role: "last_frame", Err: err}
 			}
 		}
@@ -445,7 +440,7 @@ func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_s
 	}
 
 	for idx, u := range imageURLs {
-		if err := validateMediaInputURL(u, "image", maxImageBytes); err != nil {
+		if err := validateMediaInputURL(u, "image", maxImageBytes, requireHTTPS); err != nil {
 			return &relaycommon.ReferenceAssetPrepError{Kind: "image", Ordinal: idx + 1, Role: "reference_image", Err: err}
 		}
 	}
@@ -463,7 +458,7 @@ func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_s
 		}
 		totalVideoSec := 0.0
 		for idx, u := range videoURLs {
-			if err := validateMediaInputURL(u, "video", maxVideoBytes); err != nil {
+			if err := validateMediaInputURL(u, "video", maxVideoBytes, requireHTTPS); err != nil {
 				return &relaycommon.ReferenceAssetPrepError{Kind: "video", Ordinal: idx + 1, Role: "reference_video", Err: err}
 			}
 			v, ok := videos[u]
@@ -512,7 +507,7 @@ func validateMediaLimitsAndDurations(c *gin.Context, p *submitPlan, spec ratio_s
 		totalAudioSec := 0.0
 		seenAudioURLs := make(map[string]bool, len(audioURLs))
 		for idx, u := range audioURLs {
-			if err := validateMediaInputURL(u, "audio", maxAudioBytes); err != nil {
+			if err := validateMediaInputURL(u, "audio", maxAudioBytes, requireHTTPS); err != nil {
 				return &relaycommon.ReferenceAssetPrepError{Kind: "audio", Ordinal: idx + 1, Role: "reference_audio", Err: err}
 			}
 			a, ok := audios[u]
@@ -622,7 +617,7 @@ func parseBase64DataURI(raw string) (mimeType, encoded string, ok bool) {
 	return mimeType, body, true
 }
 
-func validateMediaInputURL(raw, kind string, maxBytes int) error {
+func validateMediaInputURL(raw, kind string, maxBytes int, requireHTTPS bool) error {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return fmt.Errorf("media URL must not be empty")
@@ -631,8 +626,8 @@ func validateMediaInputURL(raw, kind string, maxBytes int) error {
 		return fmt.Errorf("client asset:// reference is not allowed")
 	}
 	if strings.HasPrefix(s, "data:") {
-		if kind == "video" {
-			return fmt.Errorf("reference video requires a public HTTPS URL")
+		if kind == "video" || requireHTTPS {
+			return fmt.Errorf("reference %s requires a public HTTPS URL", kind)
 		}
 		mimeType, encoded, ok := parseBase64DataURI(s)
 		if !ok {

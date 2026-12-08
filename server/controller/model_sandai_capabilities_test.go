@@ -11,7 +11,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestSandAIMagi2ProjectsBeefTVCatalogCapabilitiesAndOfficialPrice(t *testing.T) {
@@ -127,4 +129,116 @@ func TestSandAIMagi2EnterpriseAndGlobalPricingMetadata(t *testing.T) {
 	})
 	require.Equal(t, publicPriceUnitSecond, usdRow.Unit)
 	require.InDelta(t, 1.0, usdRow.OfficialPriceRatios["Per second"], 1e-9)
+}
+
+func TestTokenHubMagi2CapabilitiesAndRetryGuard(t *testing.T) {
+	t.Run("non-idempotent TokenHub MAGI-2 retry guard covers canonical and mapped aliases", func(t *testing.T) {
+		c500, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c500.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c500.Set("channel_type", constant.ChannelTypeTencent)
+		common.SetContextKey(c500, constant.ContextKeyOriginalModel, "magi-2")
+		require.False(t, shouldRetryTaskRelay(c500, 405, &dto.TaskError{StatusCode: http.StatusInternalServerError, Code: "do_request_failed"}, 2))
+
+		// Renamed public alias mapped to custom-model-magi-v2 must also block ambiguous retry.
+		cAlias, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cAlias.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		cAlias.Set("channel_type", constant.ChannelTypeTencent)
+		common.SetContextKey(cAlias, constant.ContextKeyOriginalModel, "my-magi-alias")
+		cAlias.Set("task_upstream_model", "custom-model-magi-v2")
+		require.False(t, shouldRetryTaskRelay(cAlias, 405, &dto.TaskError{StatusCode: http.StatusInternalServerError, Code: "do_request_failed"}, 2))
+
+		c429, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c429.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c429.Set("channel_type", constant.ChannelTypeTencent)
+		common.SetContextKey(c429, constant.ContextKeyOriginalModel, "magi-2")
+		c429.Set("video_submission_rejected", true)
+		require.True(t, shouldRetryTaskRelay(c429, 405, &dto.TaskError{StatusCode: http.StatusTooManyRequests, Code: "upstream_crowded"}, 2))
+	})
+
+	t.Run("capability projection matches active distributor fallback across mixed, disabled, Higgsfield, and auto routes", func(t *testing.T) {
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		require.NoError(t, err)
+		require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+		prevDB := model.DB
+		model.DB = db
+		t.Cleanup(func() { model.DB = prevDB })
+
+		prio90 := int64(90)
+		th := model.Channel{Id: 405, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled, Group: "企业", Models: "magi-2", Priority: &prio90}
+		require.NoError(t, db.Create(&th).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "magi-2", ChannelId: 405, Enabled: true, Priority: &prio90, Weight: 10}).Error)
+
+		// Adding a Higgsfield channel (not allowed for PayloadSandAIMagi2) must NOT advertise image_to_video.
+		hf := model.Channel{Id: 535, Type: constant.ChannelTypeHiggsfield, Status: common.ChannelStatusEnabled, Group: "企业", Models: "magi-2", Priority: &prio90}
+		require.NoError(t, db.Create(&hf).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "magi-2", ChannelId: 535, Enabled: true, Priority: &prio90, Weight: 10}).Error)
+
+		spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+		spec.Pricing.Rates["1080p"] = ratio_setting.VideoRate{Output: 0.5}
+
+		entryOnlyTH := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryOnlyTH, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "reference_to_video", "audio_to_video"}, entryOnlyTH.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryOnlyTH.VideoCapabilities["watermark"])
+
+		// auto group stays conservative (no false image_to_video or watermark claims).
+		entryAuto := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryAuto, spec, "auto")
+		require.Equal(t, []string{"text_to_video", "reference_to_video", "audio_to_video"}, entryAuto.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryAuto.VideoCapabilities["watermark"])
+
+		// Disabled Sand AI channel must NOT unlock image_to_video or watermark.
+		prio10 := int64(10)
+		sandBase := "https://api.sandai.cn"
+		sa := model.Channel{Id: 540, Type: constant.ChannelTypeSandAI, Status: common.ChannelStatusManuallyDisabled, Group: "企业", BaseURL: &sandBase, Models: "magi-2", Priority: &prio10}
+		require.NoError(t, db.Create(&sa).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "magi-2", ChannelId: 540, Enabled: true, Priority: &prio10, Weight: 100}).Error)
+
+		entryDisabledSA := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryDisabledSA, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "reference_to_video", "audio_to_video"}, entryDisabledSA.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryDisabledSA.VideoCapabilities["watermark"])
+
+		// Enable domestic Sand AI (and disable non-catalog Higgsfield) -> TokenHub@90 + SandAI@10 advertises BOTH image_to_video and watermark!
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 535).Update("status", common.ChannelStatusManuallyDisabled).Error)
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 540).Update("status", common.ChannelStatusEnabled).Error)
+
+		entryMixed := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryMixed, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "image_to_video", "reference_to_video", "audio_to_video"}, entryMixed.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": true, "default": false}, entryMixed.VideoCapabilities["watermark"])
+
+		// Legacy NULL cooldown_until must still be treated as active (not filtered out by SQL NULL comparison).
+		require.NoError(t, db.Exec("UPDATE channels SET cooldown_until = NULL WHERE id = 540").Error)
+		entryNullCooldown := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryNullCooldown, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "image_to_video", "reference_to_video", "audio_to_video"}, entryNullCooldown.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": true, "default": false}, entryNullCooldown.VideoCapabilities["watermark"])
+
+		// Three-tier priority (TokenHub@90, overseas SandAI@50, domestic SandAI@10):
+		// watermark=true would hit overseas@50 first, so watermark MUST report false!
+		prio50 := int64(50)
+		overseasBase := "https://api.sand.ai"
+		saOverseas := model.Channel{Id: 541, Type: constant.ChannelTypeSandAI, Status: common.ChannelStatusEnabled, Group: "企业", BaseURL: &overseasBase, Models: "magi-2", Priority: &prio50}
+		require.NoError(t, db.Create(&saOverseas).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "magi-2", ChannelId: 541, Enabled: true, Priority: &prio50, Weight: 100}).Error)
+		entryThreeTier := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryThreeTier, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "image_to_video", "reference_to_video", "audio_to_video"}, entryThreeTier.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryThreeTier.VideoCapabilities["watermark"])
+
+		// Only-disabled / only-Higgsfield / no-active-route group must NOT advertise image_to_video.
+		require.NoError(t, db.Model(&model.Channel{}).Where("id IN ?", []int{405, 540, 541}).Update("status", common.ChannelStatusManuallyDisabled).Error)
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 535).Update("status", common.ChannelStatusEnabled).Error)
+		entryHiggsfieldOnly := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryHiggsfieldOnly, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "reference_to_video", "audio_to_video"}, entryHiggsfieldOnly.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryHiggsfieldOnly.VideoCapabilities["watermark"])
+
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 535).Update("status", common.ChannelStatusManuallyDisabled).Error)
+		entryNoRoute := dto.OpenAIModels{Id: spec.ID}
+		projectVideoModelCapabilitiesForGroup(&entryNoRoute, spec, "企业")
+		require.Equal(t, []string{"text_to_video", "reference_to_video", "audio_to_video"}, entryNoRoute.VideoCapabilities["operations"])
+		require.Equal(t, map[string]any{"supported": false, "default": false}, entryNoRoute.VideoCapabilities["watermark"])
+	})
 }

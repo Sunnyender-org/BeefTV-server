@@ -183,13 +183,9 @@ func videoProviderErrorFields(body string) (code, message string) {
 	if err := core.UnmarshalJsonStr(body, &envelope); err != nil {
 		return "", ""
 	}
-	if s, ok := envelope.Error.Code.(string); ok {
-		code = strings.TrimSpace(s)
-	}
+	code = videoProviderCodeString(envelope.Error.Code)
 	if code == "" {
-		if s, ok := envelope.Code.(string); ok {
-			code = strings.TrimSpace(s)
-		}
+		code = videoProviderCodeString(envelope.Code)
 	}
 	message = strings.TrimSpace(envelope.Error.Message)
 	if message == "" {
@@ -234,6 +230,26 @@ func videoProviderErrorFields(body string) (code, message string) {
 		}
 	}
 	return code, message
+}
+
+func videoProviderCodeString(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if v != 0 && v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+	case int:
+		if v != 0 {
+			return strconv.Itoa(v)
+		}
+	case int64:
+		if v != 0 {
+			return strconv.FormatInt(v, 10)
+		}
+	}
+	return ""
 }
 
 // videoProviderMessage is either a localized key with arguments or literal copy for

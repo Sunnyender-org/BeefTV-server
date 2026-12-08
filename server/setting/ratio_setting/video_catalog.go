@@ -765,9 +765,42 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 	case PayloadHiggsfieldMagi2:
 		return channelType == constant.ChannelTypeHiggsfield
 	case PayloadSandAIMagi2:
-		return channelType == constant.ChannelTypeSandAI
+		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
 	}
 	return false
+}
+
+// IsTokenHubMagiModel reports whether any supplied model name targets MAGI-2
+// (either by canonical name / custom-model-magi-* prefix or by a configured
+// catalog entry using PayloadSandAIMagi2).
+func IsTokenHubMagiModel(group string, names ...string) bool {
+	for _, raw := range names {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if common.IsTokenHubMagiModel(m) {
+			return true
+		}
+		if group != "" {
+			if spec, ok := ResolveVideoCapability(m, group); ok && spec.Payload == PayloadSandAIMagi2 {
+				return true
+			}
+		}
+		if spec, ok := ConfiguredVideoModel(m); ok && spec.Payload == PayloadSandAIMagi2 {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTokenHubMagiRoute reports whether a request or task targets TokenHub's
+// native MAGI-2 video API on ChannelTypeTencent (excluding TC3 "vod|" keys).
+func IsTokenHubMagiRoute(channelType int, apiKey, group string, names ...string) bool {
+	if channelType != constant.ChannelTypeTencent || strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
+		return false
+	}
+	return IsTokenHubMagiModel(group, names...)
 }
 
 // Capability defaults are shared by the legacy catalog and enterprise pricing.

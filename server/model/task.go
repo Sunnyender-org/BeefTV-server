@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
@@ -668,6 +669,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeDoubaoVideo ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeHiggsfield ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeSandAI ||
+			ratio_setting.IsTokenHubMagiRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
 			constant.IsMPSTaskPlatform(platform) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}

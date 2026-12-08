@@ -24,6 +24,7 @@ func TestTencentAndGrokVideoModelsAdvertiseOnlyVideoEndpoint(t *testing.T) {
 		{constant.ChannelTypeTencent, "vod/wand-vega-video/1.5-pro", "/v1/videos"},
 		{constant.ChannelTypeAli, "wan3.0-video", "/v1/videos"},
 		{constant.ChannelTypeTencent, "kling-video-v3", "/v1/videos"},
+		{constant.ChannelTypeTencent, "magi-2", "/v1/videos"},
 		{constant.ChannelTypeGrokBuild, "grok-imagine-video-1.5", "/v1/videos"},
 		{constant.ChannelTypeXai, "grok-imagine-video", "/v1/videos/edits"},
 		{constant.ChannelTypeOpenAI, "sora-2", "/v1/videos"},
@@ -41,10 +42,18 @@ func TestTencentAndGrokVideoModelsAdvertiseOnlyVideoEndpoint(t *testing.T) {
 
 	require.Equal(
 		t,
+		[]constant.EndpointType{constant.EndpointTypeOpenAIVideo},
+		GetEndpointTypesByChannelType(constant.ChannelTypeTencent, "custom-model-magi-v2"),
+	)
+	_, ok := VideoOnlyTaskRoute("custom-model-magi-v2")
+	require.False(t, ok, "upstream TokenHub MAGI model ID must not be advertised as a public route")
+
+	require.Equal(
+		t,
 		[]constant.EndpointType{constant.EndpointTypeOpenAI},
 		GetEndpointTypesByChannelType(constant.ChannelTypeTencent, "wand-vega-vl-1.0-lite"),
 	)
-	_, ok := VideoOnlyTaskRoute("wand-vega-vl-1.0-lite")
+	_, ok = VideoOnlyTaskRoute("wand-vega-vl-1.0-lite")
 	require.False(t, ok)
 }
 

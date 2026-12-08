@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/vod"
@@ -21,17 +23,46 @@ type DispatchAdaptor struct{ channel.TaskAdaptor }
 func NewDispatchAdaptor() *DispatchAdaptor { return &DispatchAdaptor{TaskAdaptor: &TaskAdaptor{}} }
 
 func (a *DispatchAdaptor) Init(info *relaycommon.RelayInfo) {
+	if info == nil {
+		return
+	}
 	if strings.HasPrefix(info.ApiKey, "vod|") {
 		a.TaskAdaptor = &vod.TaskAdaptor{}
+	} else if ratio_setting.IsTokenHubMagiRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
+		a.TaskAdaptor = &MagiTaskAdaptor{}
 	} else {
 		a.TaskAdaptor = &TaskAdaptor{}
 	}
 	a.TaskAdaptor.Init(info)
 }
 
+func (a *DispatchAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
+	if _, isVOD := a.TaskAdaptor.(*vod.TaskAdaptor); !isVOD {
+		if _, isMagi := a.TaskAdaptor.(*MagiTaskAdaptor); !isMagi && info != nil && ratio_setting.IsTokenHubMagiRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
+			m := &MagiTaskAdaptor{}
+			m.Init(info)
+			a.TaskAdaptor = m
+		}
+	}
+	return a.TaskAdaptor.ValidateRequestAndSetAction(c, info)
+}
+
+func bodyString(body map[string]any, key string) string {
+	if body == nil {
+		return ""
+	}
+	s, _ := body[key].(string)
+	return s
+}
+
 func (a *DispatchAdaptor) FetchTaskWithContext(ctx context.Context, base, key string, body map[string]any, proxy string) (*http.Response, error) {
 	if strings.HasPrefix(key, "vod|") {
 		v := &vod.TaskAdaptor{}
+		a.TaskAdaptor = v
+		return v.FetchTaskWithContext(ctx, base, key, body, proxy)
+	}
+	if IsMagiModel(bodyString(body, "model"), bodyString(body, "origin_model")) {
+		v := &MagiTaskAdaptor{}
 		a.TaskAdaptor = v
 		return v.FetchTaskWithContext(ctx, base, key, body, proxy)
 	}
@@ -45,6 +76,9 @@ func (a *DispatchAdaptor) FetchTask(base, key string, body map[string]any, proxy
 }
 
 func (a *DispatchAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
+	if IsMagiModel(task.Properties.OriginModelName, task.Properties.UpstreamModelName) {
+		return (&MagiTaskAdaptor{}).ConvertToOpenAIVideo(task)
+	}
 	if task.Properties.OriginModelName == ratio_setting.Wan3VideoModel || strings.HasPrefix(task.Properties.UpstreamModelName, "vod/Wan/") || strings.HasPrefix(task.Properties.UpstreamModelName, relaycommon.WandVideoPrefix) {
 		return (&vod.TaskAdaptor{}).ConvertToOpenAIVideo(task)
 	}

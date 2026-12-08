@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 // ExclusiveTopRouteChannelType reports the channel type shared by every
@@ -81,6 +82,133 @@ func ExclusiveTopRouteDirectVideoSupported(group, modelName string) bool {
 		found = true
 	}
 	return found
+}
+
+// HasActiveVideoRouteChannelType reports whether at least one active (enabled,
+// non-cooling) and catalog-allowed channel for group and model matches any of
+// channelTypes. Returns false when model.DB is nil or no matching channel is active.
+func HasActiveVideoRouteChannelType(group, modelName string, channelTypes ...int) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" || len(channelTypes) == 0 {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	for _, ability := range abilities {
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		for _, ct := range channelTypes {
+			if ability.ChannelType == ct {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasActiveDomesticSandAIRoute reports whether at least one active (enabled,
+// non-cooling) domestic Sand AI channel (e.g. https://api.sandai.cn) is
+// available for group and model.
+func HasActiveDomesticSandAIRoute(group, modelName string) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	for _, ability := range abilities {
+		if ability.ChannelType == constant.ChannelTypeSandAI && IsDomesticSandAIEndpoint(ability.ChannelBaseURL) {
+			return true
+		}
+	}
+	return false
+}
+
+// Magi2RouteSupportsDomesticWatermark reports whether a watermark=true MAGI-2
+// request in group is guaranteed to reach a domestic Sand AI channel: every
+// channel at the highest priority tier must be domestic Sand AI or TokenHub,
+// and the highest priority non-TokenHub tier (which receives TokenHub's
+// watermark=true fallback) must consist exclusively of domestic Sand AI channels.
+func Magi2RouteSupportsDomesticWatermark(group, modelName string) bool {
+	if model.DB == nil {
+		return true
+	}
+	if group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	allowed := make([]model.AbilityWithChannel, 0, len(abilities))
+	nonTokenHub := make([]model.AbilityWithChannel, 0, len(abilities))
+	for _, ability := range abilities {
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		allowed = append(allowed, ability)
+		if ability.ChannelType != constant.ChannelTypeTencent {
+			nonTokenHub = append(nonTokenHub, ability)
+		}
+	}
+	if len(allowed) == 0 || len(nonTokenHub) == 0 {
+		return false
+	}
+	// Check overall highest priority tier: must only contain domestic Sand AI or TokenHub.
+	var top int64
+	for i, ability := range allowed {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if i == 0 || priority > top {
+			top = priority
+		}
+	}
+	for _, ability := range allowed {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if priority != top || ability.ChannelType <= 0 {
+			continue
+		}
+		isDomesticSand := ability.ChannelType == constant.ChannelTypeSandAI && IsDomesticSandAIEndpoint(ability.ChannelBaseURL)
+		isTokenHub := ability.ChannelType == constant.ChannelTypeTencent
+		if !isDomesticSand && !isTokenHub {
+			return false
+		}
+	}
+	// Check highest priority non-TokenHub tier (where TokenHub delegates watermark=true):
+	// every channel at that tier must be domestic Sand AI (no intervening overseas Sand AI).
+	var fallbackTop int64
+	for i, ability := range nonTokenHub {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if i == 0 || priority > fallbackTop {
+			fallbackTop = priority
+		}
+	}
+	foundDomestic := false
+	for _, ability := range nonTokenHub {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if priority != fallbackTop || ability.ChannelType <= 0 {
+			continue
+		}
+		if ability.ChannelType != constant.ChannelTypeSandAI || !IsDomesticSandAIEndpoint(ability.ChannelBaseURL) {
+			return false
+		}
+		foundDomestic = true
+	}
+	return foundDomestic
 }
 
 // ExclusiveTopRouteSandAIDomesticWatermarkSupported reports whether every

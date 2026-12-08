@@ -204,7 +204,7 @@ func GetEnabledAbilitiesWithChannels(group, modelName string) ([]AbilityWithChan
 }
 
 // GetActiveAbilitiesWithChannels lists enabled abilities whose channel is also
-// enabled, with channel type and base URL joined.
+// enabled and not currently cooling down, with channel type and base URL joined.
 func GetActiveAbilitiesWithChannels(group, modelName string) ([]AbilityWithChannel, error) {
 	if DB == nil {
 		return nil, nil
@@ -213,7 +213,7 @@ func GetActiveAbilitiesWithChannels(group, modelName string) ([]AbilityWithChann
 	err := DB.Table("abilities").
 		Select("abilities.*, channels.type as channel_type, COALESCE(channels.base_url, '') as channel_base_url").
 		Joins("join channels on abilities.channel_id = channels.id").
-		Where("abilities.enabled = ? and channels.status = ? and abilities."+quotedGroupColumn()+" = ? and abilities.model = ?", true, common.ChannelStatusEnabled, group, modelName).
+		Where("abilities.enabled = ? and channels.status = ? and (channels.cooldown_until IS NULL or channels.cooldown_until <= ?) and abilities."+quotedGroupColumn()+" = ? and abilities.model = ?", true, common.ChannelStatusEnabled, common.GetTimestamp(), group, modelName).
 		Scan(&abilities).Error
 	return abilities, err
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	tasktokenhub "github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -582,10 +583,11 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
+	isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
 	if resp != nil && resp.StatusCode != http.StatusOK &&
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
-		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
+		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
 		switch resp.StatusCode {
 		case 400, 401, 402, 403, 404, 413, 422, 429:
 			c.Set("video_submission_rejected", true)
@@ -632,6 +634,10 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		}
 		if info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != "" {
 			return nil, service.TaskErrorWrapper(errors.New("Video request could not be completed. Contact support with the task ID."), "video_provider_error", resp.StatusCode)
+		}
+		if isTokenHubMagi {
+			msg, code, status := tasktokenhub.SanitizeMagiSubmitError(resp.StatusCode, responseBody)
+			return nil, service.TaskErrorWrapper(errors.New(msg), code, status)
 		}
 		if platform == constant.TaskPlatformManagedAudio && info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" {
 			msg := sanitizeSelfHostedManagedAudioError(resp.StatusCode, responseBody)
@@ -926,10 +932,11 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	}
 
 	resp, err := adaptor.FetchTask(baseURL, channelModel.Key, map[string]any{
-		"task_id":    task.GetUpstreamTaskID(),
-		"action":     task.Action,
-		"channel_id": task.ChannelId,
-		"model":      task.Properties.UpstreamModelName,
+		"task_id":      task.GetUpstreamTaskID(),
+		"action":       task.Action,
+		"channel_id":   task.ChannelId,
+		"model":        task.Properties.UpstreamModelName,
+		"origin_model": task.Properties.OriginModelName,
 		// Lets the adaptor apply TokenBox-only status quirks without guessing from model names.
 		"tokenbox_video": ratio_setting.IsTokenBoxVideoRoute(task.Group, task.Properties.OriginModelName),
 		"laoli_video":    task.Properties.VideoProvider == "laoli",

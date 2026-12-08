@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -1330,7 +1331,9 @@ func RelayTask(c *gin.Context) {
 			break
 		}
 
-		if !taskErr.LocalError && !(channel.Type == constant.ChannelTypeSandAI && taskErr.StatusCode == http.StatusTooManyRequests) {
+		c.Set("task_upstream_model", relayInfo.UpstreamModelName)
+		isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(channel.Type, common.GetContextKeyString(c, constant.ContextKeyChannelKey), relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
+		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || isTokenHubMagi) && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
@@ -1495,10 +1498,20 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 	if taskErr == nil {
 		return false
 	}
-	// Higgsfield Idempotency-Key is account-scoped and Sand AI task creation is not
-	// idempotent; never rotate to another key/channel after an ambiguous paid create
-	// failure (5xx/transport error without explicit rejection).
-	if (c.GetInt("channel_type") == constant.ChannelTypeHiggsfield || c.GetInt("channel_type") == constant.ChannelTypeSandAI) && !c.GetBool("video_submission_rejected") {
+	// Higgsfield Idempotency-Key is account-scoped and Sand AI / TokenHub MAGI-2
+	// task creation is not idempotent; never rotate to another key/channel after an
+	// ambiguous paid create failure (5xx/transport error without explicit rejection).
+	channelType := c.GetInt("channel_type")
+	isNonIdempotentMagi := channelType == constant.ChannelTypeHiggsfield ||
+		channelType == constant.ChannelTypeSandAI ||
+		ratio_setting.IsTokenHubMagiRoute(
+			channelType,
+			common.GetContextKeyString(c, constant.ContextKeyChannelKey),
+			common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+			common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
+			c.GetString("task_upstream_model"),
+		)
+	if isNonIdempotentMagi && !c.GetBool("video_submission_rejected") {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {

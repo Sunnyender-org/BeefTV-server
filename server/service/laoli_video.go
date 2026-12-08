@@ -37,6 +37,9 @@ func VideoChannelAllowsRequest(c *gin.Context, group, name string, channel *mode
 	if handled, allowed := wandVideoAllowsRequest(c, name, channel); handled {
 		return allowed
 	}
+	if handled, allowed := tokenHubMagi2AllowsRequest(c, group, name, channel); handled {
+		return allowed
+	}
 	if !whatsTokenVideoAllowsRequest(c, group, name, channel) {
 		return false
 	}

@@ -292,17 +292,21 @@ type arkTaskResponse struct {
 	Duration int `json:"duration,omitempty"`
 }
 
+func ParseTaskID(raw json.RawMessage) string {
+	return parseTaskID(raw)
+}
+
 func parseTaskID(raw json.RawMessage) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ""
 	}
 	var asString string
-	if json.Unmarshal(trimmed, &asString) == nil {
+	if common.Unmarshal(trimmed, &asString) == nil {
 		return strings.TrimSpace(asString)
 	}
 	var asInt int64
-	if json.Unmarshal(trimmed, &asInt) == nil && asInt > 0 {
+	if common.Unmarshal(trimmed, &asInt) == nil && asInt > 0 {
 		return strconv.FormatInt(asInt, 10)
 	}
 	return ""
@@ -502,6 +506,10 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		v.Error = &dto.OpenAIVideoError{Code: code, Message: msg}
 	}
 	return common.Marshal(v)
+}
+
+func ValidTaskID(id string) bool {
+	return validTaskID(id)
 }
 
 func validTaskID(id string) bool {

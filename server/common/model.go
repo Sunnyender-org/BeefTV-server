@@ -60,6 +60,25 @@ func IsOpenAITextModel(modelName string) bool {
 	return false
 }
 
+// TokenHubMagiUpstreamModelPrefix identifies TokenHub's native MAGI-2 video
+// model family (e.g. custom-model-magi-v2).
+const TokenHubMagiUpstreamModelPrefix = "custom-model-magi-"
+
+// IsTokenHubMagiModel reports whether any supplied model name targets MAGI-2 on
+// TokenHub (either the public magi-2 alias or the custom-model-magi-* family).
+func IsTokenHubMagiModel(names ...string) bool {
+	for _, raw := range names {
+		m := strings.ToLower(strings.TrimSpace(raw))
+		if m == "" {
+			continue
+		}
+		if m == "magi-2" || strings.HasPrefix(m, TokenHubMagiUpstreamModelPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // VideoOnlyTaskRoute returns the canonical async task submission path for
 // models that only accept video or media enhancement task APIs (never chat).
 func VideoOnlyTaskRoute(modelName string) (string, bool) {

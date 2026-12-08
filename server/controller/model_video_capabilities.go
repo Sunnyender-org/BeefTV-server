@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
 	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	"github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
@@ -195,7 +196,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		}
 		operations := []string{"text_to_video"}
 		operationReferences := map[string]any{}
-		if spec.Images.Max > 0 {
+		if magi2ImageToVideoSupported(spec, group) {
 			operations = append(operations, "image_to_video")
 			operationReferences["image_to_video"] = map[string]any{
 				"maxImages": min(spec.Images.Max, 2),
@@ -403,10 +404,26 @@ func h3MuteSupported(modelName, group string) bool {
 }
 
 func magi2WatermarkSupported(spec ratio_setting.VideoModelSpec, group string) bool {
-	if spec.Payload != ratio_setting.PayloadSandAIMagi2 || group == "" {
+	if spec.Payload != ratio_setting.PayloadSandAIMagi2 || group == "" || group == "auto" {
 		return false
 	}
-	return service.ExclusiveTopRouteSandAIDomesticWatermarkSupported(group, spec.ID)
+	return service.Magi2RouteSupportsDomesticWatermark(group, spec.ID)
+}
+
+func magi2ImageToVideoSupported(spec ratio_setting.VideoModelSpec, group string) bool {
+	if spec.Images.Max <= 0 {
+		return false
+	}
+	if spec.Payload != ratio_setting.PayloadSandAIMagi2 || group == "" {
+		return true
+	}
+	if group == "auto" {
+		return false
+	}
+	if model.DB == nil {
+		return true
+	}
+	return service.HasActiveVideoRouteChannelType(group, spec.ID, constant.ChannelTypeSandAI)
 }
 
 // videoDirectDeliverySupported reports whether the model's top-priority route

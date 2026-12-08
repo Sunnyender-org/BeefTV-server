@@ -71,3 +71,76 @@ func TestDispatchFreshWandPollUsesFrozenModel(t *testing.T) {
 		PrivateData: model.TaskPrivateData{UpstreamTaskID: "stored-original"}})
 	require.True(t, deleted)
 }
+
+func TestDispatchRoutesMagi2IndependentlyFromKlingAndVOD(t *testing.T) {
+	service.InitHttpClient()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.Header.Get("X-TC-Action") == "DescribeTaskDetail":
+			_, _ = io.WriteString(w, `{"Response":{"AigcVideoTask":{"TaskId":"vod-1","Status":"PROCESSING"}}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/wand/magi-video/tasks/magi-98765":
+			require.Equal(t, "Bearer tokenhub-key", r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"id":"magi-98765","status":"succeeded","output":{"videoUrl":"https://files.tokenhub.tencentmaas.com/ok.mp4"},"tokenhub_usage":{"total_tokens":120000}}`)
+		default:
+			require.Equal(t, "Bearer tokenhub-key", r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"code":0,"data":[{"id":"kling-1","status":"processing"}]}`)
+		}
+	}))
+	defer server.Close()
+
+	a := NewDispatchAdaptor()
+	a.Init(&relaycommon.RelayInfo{
+		OriginModelName: "magi-2",
+		ChannelMeta:     &relaycommon.ChannelMeta{ApiKey: "tokenhub-key"},
+	})
+	_, isMagi := a.TaskAdaptor.(*MagiTaskAdaptor)
+	require.True(t, isMagi)
+
+	// Poll alternating across MAGI-2, Kling, and VOD on the same DispatchAdaptor instance.
+	resp, err := a.FetchTaskWithContext(context.Background(), server.URL, "tokenhub-key", map[string]any{
+		"task_id":      "magi-98765",
+		"model":        "custom-model-magi-v2",
+		"origin_model": "magi-2",
+	}, "")
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	res, err := a.ParseTaskResult(body)
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusSuccess, res.Status)
+	require.Equal(t, "https://files.tokenhub.tencentmaas.com/ok.mp4", res.Url)
+
+	resp, err = a.FetchTaskWithContext(context.Background(), server.URL, "tokenhub-key", map[string]any{
+		"task_id":      "kling-1",
+		"model":        "kling-video-v3",
+		"origin_model": "kling-video-v3",
+	}, "")
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	res, err = a.ParseTaskResult(body)
+	require.NoError(t, err)
+	require.Equal(t, "kling-1", res.TaskID)
+	require.Equal(t, model.TaskStatusInProgress, res.Status)
+
+	resp, err = a.FetchTaskWithContext(context.Background(), server.URL, "vod|123|id|secret", map[string]any{"task_id": "vod-1"}, "")
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	res, err = a.ParseTaskResult(body)
+	require.NoError(t, err)
+	require.Equal(t, "vod-1", res.TaskID)
+
+	// OpenAI projection uses persisted model, not current adaptor state.
+	projected, err := a.ConvertToOpenAIVideo(&model.Task{
+		TaskID:     "task_magi_proj",
+		Status:     model.TaskStatusSuccess,
+		Progress:   "100%",
+		Properties: model.Properties{OriginModelName: "magi-2", UpstreamModelName: "custom-model-magi-v2"},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(projected), "/v1/videos/task_magi_proj/content")
+}

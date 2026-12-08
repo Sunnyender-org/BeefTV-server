@@ -41,6 +41,7 @@ func TestSandAIMagi2CatalogValidationPricingAndChannelGate(t *testing.T) {
 	require.InDelta(t, 2.5, cost, 1e-12)
 
 	require.True(t, VideoSpecAllowsChannel(got, constant.ChannelTypeSandAI))
+	require.True(t, VideoSpecAllowsChannel(got, constant.ChannelTypeTencent))
 	require.False(t, VideoSpecAllowsChannel(got, constant.ChannelTypeHiggsfield))
 	require.False(t, VideoSpecAllowsChannel(got, constant.ChannelTypeFal))
 	require.False(t, VideoSpecAllowsChannel(got, constant.ChannelTypeOpenAI))

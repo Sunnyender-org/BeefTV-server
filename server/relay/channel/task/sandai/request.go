@@ -18,9 +18,13 @@ const (
 	ArkBasePath = "/compatible/ark/api/v3"
 	TasksPath   = "/contents/generations/tasks"
 
-	modeTextToVideo      = "text_to_video"
-	modeImageToVideo     = "image_to_video"
-	modeReferenceToVideo = "reference_to_video"
+	ModeTextToVideo      = "text_to_video"
+	ModeImageToVideo     = "image_to_video"
+	ModeReferenceToVideo = "reference_to_video"
+
+	modeTextToVideo      = ModeTextToVideo
+	modeImageToVideo     = ModeImageToVideo
+	modeReferenceToVideo = ModeReferenceToVideo
 
 	MinDurationSeconds           = 4
 	MaxDurationSeconds           = 30
@@ -74,6 +78,16 @@ type createTaskRequest struct {
 	EnhancePrompt *bool            `json:"enhance_prompt,omitempty"`
 	Seed          *int64           `json:"seed,omitempty"`
 	Watermark     *bool            `json:"watermark,omitempty"`
+}
+
+type SubmitPlan = submitPlan
+
+type PlanOptions struct {
+	AllowWatermark       bool
+	DisallowImageToVideo bool
+	RequirePrompt        bool
+	RequireHTTPSMedia    bool
+	AllowUpstreamModel   func(modelName, specID string) bool
 }
 
 type orderedMediaItem struct {
@@ -188,16 +202,30 @@ func supportedUpstreamModel(modelName, specID string) bool {
 }
 
 func buildPlan(c *gin.Context, info *relaycommon.RelayInfo, baseURL string) (*submitPlan, error) {
+	return BuildMagi2Plan(c, info, PlanOptions{
+		AllowWatermark:     !sandaiIsOverseasEndpoint(baseURL),
+		AllowUpstreamModel: supportedUpstreamModel,
+	})
+}
+
+// BuildMagi2Plan validates and prices a MAGI-2 submission using the canonical
+// Sand AI / MAGI-2 catalog contract so sibling suppliers (e.g. TokenHub) share
+// identical request parsing, media duration/size probing, and CNY pricing.
+func BuildMagi2Plan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*SubmitPlan, error) {
 	spec, ok := relaycommon.RequestVideoModel(c, info)
 	if !ok || spec.Payload != ratio_setting.PayloadSandAIMagi2 || spec.Seconds == nil {
-		return nil, fmt.Errorf("Sand AI MAGI-2 requires a configured CNY video catalog price")
+		return nil, fmt.Errorf("MAGI-2 requires a configured CNY video catalog price")
 	}
 	modelName := strings.TrimSpace(info.UpstreamModelName)
 	if modelName == "" {
 		modelName = strings.TrimSpace(info.OriginModelName)
 	}
-	if !supportedUpstreamModel(modelName, spec.ID) {
-		return nil, fmt.Errorf("unsupported Sand AI video model")
+	allowUpstream := opts.AllowUpstreamModel
+	if allowUpstream == nil {
+		allowUpstream = supportedUpstreamModel
+	}
+	if !allowUpstream(modelName, spec.ID) {
+		return nil, fmt.Errorf("unsupported MAGI-2 video model")
 	}
 	if modelName == "" {
 		modelName = Model
@@ -254,7 +282,7 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo, baseURL string) (*su
 		}
 	}
 	if !common.StringsContains(AllowedResolutions, resolution) || !common.StringsContains(spec.Resolutions, resolution) {
-		return nil, fmt.Errorf("unsupported Sand AI MAGI-2 resolution")
+		return nil, fmt.Errorf("unsupported MAGI-2 resolution")
 	}
 
 	aspectRatio := "16:9"
@@ -272,7 +300,7 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo, baseURL string) (*su
 		}
 	}
 	if !common.StringsContains(AllowedAspectRatios, aspectRatio) || (len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, aspectRatio)) {
-		return nil, fmt.Errorf("unsupported Sand AI MAGI-2 aspect ratio")
+		return nil, fmt.Errorf("unsupported MAGI-2 aspect ratio")
 	}
 
 	generateAudio := true
@@ -313,7 +341,7 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo, baseURL string) (*su
 			return nil, fmt.Errorf("watermark must be a boolean")
 		}
 		if b {
-			if sandaiIsOverseasEndpoint(baseURL) {
+			if !opts.AllowWatermark {
 				return nil, fmt.Errorf("watermark is not supported on this MAGI-2 route")
 			}
 			enabled := true
@@ -371,11 +399,15 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo, baseURL string) (*su
 		return nil, err
 	}
 
-	if p.Mode == modeTextToVideo && strings.TrimSpace(p.Prompt) == "" {
+	if opts.DisallowImageToVideo && p.Mode == modeImageToVideo {
+		return nil, fmt.Errorf("first_frame and last_frame are not supported on this MAGI-2 route; use reference_image instead")
+	}
+
+	if (p.Mode == modeTextToVideo || opts.RequirePrompt) && strings.TrimSpace(p.Prompt) == "" {
 		return nil, fmt.Errorf("prompt is required")
 	}
 
-	if err := validateMediaLimitsAndDurations(c, p, spec); err != nil {
+	if err := validateMediaLimitsAndDurations(c, p, spec, opts.RequireHTTPSMedia); err != nil {
 		return nil, err
 	}
 
@@ -473,7 +505,7 @@ func extractPromptFromContent(raw, meta map[string]any) (string, error) {
 func priceSubmitPlan(p *submitPlan, spec ratio_setting.VideoModelSpec) (float64, error) {
 	cost, err := spec.Pricing.CostSeconds(p.Resolution, float64(p.Duration), 0, p.imageCount())
 	if err != nil || cost <= 0 {
-		return 0, fmt.Errorf("Sand AI MAGI-2 price is not configured")
+		return 0, fmt.Errorf("MAGI-2 price is not configured")
 	}
 	return cost, nil
 }
@@ -502,7 +534,7 @@ func parseOperation(raw, meta map[string]any) (string, error) {
 	case "", "text_to_video", "image_to_video", "reference_to_video", "audio_to_video":
 		return op, nil
 	default:
-		return "", fmt.Errorf("unsupported Sand AI MAGI-2 operation")
+		return "", fmt.Errorf("unsupported MAGI-2 operation")
 	}
 }
 

@@ -65,10 +65,10 @@ type TaskAdaptor struct {
 // the Hunyuan TC3 endpoint, and the polling scheduler passes that default, so the
 // same resolver has to run on both the submit and the query path.
 func resolveBaseURL(apiKey, baseURL string) string {
-	if resolved := tencent.ResolveBaseURL(apiKey, baseURL); resolved != "" {
+	if resolved := strings.TrimRight(strings.TrimSpace(tencent.ResolveBaseURL(apiKey, baseURL)), "/"); resolved != "" {
 		return resolved
 	}
-	return tencent.TokenHubBaseURL
+	return strings.TrimRight(tencent.TokenHubBaseURL, "/")
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
