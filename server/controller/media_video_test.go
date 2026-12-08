@@ -2,6 +2,8 @@ package controller
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +16,14 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -607,5 +612,210 @@ func TestManagedMediaSandAIMagi2Explicit429FailoverAndAmbiguousStop(t *testing.T
 		require.NoError(t, db.Where("task_id = ?", proj.TaskID).First(&task).Error)
 		// Ambiguous 500 on key-stop-2 must enter reconciling (NOT blindly refunded as FAILURE).
 		require.NotEqual(t, model.TaskStatusFailure, task.Status)
+	})
+}
+
+func TestRespondTaskErrorPreservesVideoReservation402ForManagedProjection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	i18n.SetSiteLangResolver(service.SiteLocaleForHost)
+	db := setupArtifactControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.UserWallet{}, &model.VideoSubmission{}, &model.VideoBatch{}, &model.Task{}))
+	require.NoError(t, db.Create(&model.UserWallet{UserID: 77, Market: model.WalletMarketEnterprise, Quota: 863019}).Error)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/media/tasks", nil)
+	c.Request.Host = "beeftv.cn"
+	c.Set("site_brand", "beeftv")
+	c.Set(common.RequestIdKey, "req-wallet-402")
+	i18n.PinLang(c, "zh-CN")
+
+	info := &relaycommon.RelayInfo{UserId: 77, TokenId: 12, WalletMarket: model.WalletMarketEnterprise}
+	taskErr := service.VideoReservationTaskError(c, info, model.ErrInsufficientWalletQuota, 880414)
+	require.True(t, taskErr.LocalError)
+	require.True(t, taskErr.UserFacing)
+	respondTaskError(c, taskErr)
+
+	// 503 reservation failure must NOT be marked UserFacing and must stay redacted.
+	rec503 := httptest.NewRecorder()
+	c503, _ := gin.CreateTestContext(rec503)
+	c503.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/media/tasks", nil)
+	c503.Request.Host = "beeftv.cn"
+	c503.Set("site_brand", "beeftv")
+	c503.Set(common.RequestIdKey, "req-wallet-503")
+	i18n.PinLang(c503, "zh-CN")
+	dbErr := service.VideoReservationTaskError(c503, info, errors.New("private db timeout"), 880414)
+	require.False(t, dbErr.UserFacing)
+	respondTaskError(c503, dbErr)
+	require.Equal(t, http.StatusServiceUnavailable, rec503.Code)
+	require.NotContains(t, rec503.Body.String(), "private db timeout")
+	require.NotContains(t, rec503.Body.String(), "video submission is temporarily unavailable")
+
+	require.Equal(t, http.StatusPaymentRequired, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"code":"video_reservation_failed"`)
+	require.Contains(t, rec.Body.String(), `"reason":"wallet_quota_insufficient"`)
+	require.NotContains(t, rec.Body.String(), "upstream_crowded")
+
+	caller := service.MediaTaskCaller{UserID: 77, TokenID: 12, Market: model.WalletMarketEnterprise, Lang: "zh-CN"}
+	sub := model.VideoSubmission{
+		ID:           service.VideoSubmissionIdentity(caller, "wallet-shortfall-ref"),
+		UserID:       77,
+		TokenID:      12,
+		Market:       model.WalletMarketEnterprise,
+		PublicTaskID: "task_wallet_shortfall",
+		RequestID:    "req-wallet-402",
+		State:        "rejected",
+		ResponseCode: rec.Code,
+		ResponseBody: rec.Body.String(),
+		ResponseType: "application/json",
+	}
+	require.NoError(t, db.Create(&sub).Error)
+
+	proj, err := service.ResolveManagedVideoTask(context.Background(), caller, "wallet-shortfall-ref")
+	require.NoError(t, err)
+	require.Equal(t, "failed", proj.Status)
+	require.NotNil(t, proj.Error)
+	require.Equal(t, service.MediaErrorCategoryQuotaUser, proj.Error.Category)
+	require.Equal(t, "wallet_quota_insufficient", proj.Error.Reason)
+	require.Contains(t, proj.Error.Message, "账户余额不足")
+	require.Contains(t, proj.Error.Message, "¥1.726038")
+	require.Contains(t, proj.Error.Message, "¥1.760828")
+	require.Equal(t, proj.Error.Message, proj.Error.UserMessage)
+	require.NotContains(t, proj.Error.Message, "模型服务暂时繁忙")
+}
+
+func TestTaskGetChannelFailurePreservesNoAvailableChannelAndRedactsInternal(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	i18n.SetSiteLangResolver(service.SiteLocaleForHost)
+
+	t.Run("no_available_channel", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+		c.Request.Host = "beeftv.cn"
+		c.Set("site_brand", "beeftv")
+		c.Set(common.RequestIdKey, "req-no-ch")
+		i18n.PinLang(c, "zh-CN")
+
+		channelErr := types.NewErrorWithStatusCode(
+			errors.New(i18n.T(c, i18n.MsgRelayNoAvailableChannelRetry, map[string]any{"Group": "private-group", "Model": "seedance-2.0-fast"})),
+			types.ErrorCodeNoAvailableChannel,
+			http.StatusServiceUnavailable,
+			types.ErrOptionWithSkipRetry(),
+		)
+		channelErr.SetMessage(i18n.TForSite(c, i18n.MsgRelayNoAvailableChannelRetry, map[string]any{"Group": "private-group", "Model": "seedance-2.0-fast"}))
+
+		respondTaskError(c, service.TaskErrorFromAPIError(channelErr))
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"code":"no_available_channel"`)
+		require.Contains(t, rec.Body.String(), "seedance-2.0-fast")
+		require.NotContains(t, rec.Body.String(), "private-group")
+	})
+
+	t.Run("internal_get_channel_failed_stays_redacted", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+		c.Request.Host = "beeftv.cn"
+		c.Set("site_brand", "beeftv")
+		c.Set(common.RequestIdKey, "req-int-ch")
+		i18n.PinLang(c, "zh-CN")
+
+		channelErr := types.NewError(errors.New("sqlite: database is locked for channel #42"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		respondTaskError(c, service.TaskErrorFromAPIError(channelErr))
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"code":"upstream_error"`)
+		require.NotContains(t, rec.Body.String(), "sqlite")
+		require.NotContains(t, rec.Body.String(), "#42")
+	})
+
+	t.Run("retry_exhausted_keeps_primary_upstream_error_and_hides_group", func(t *testing.T) {
+		service.InitHttpClient()
+		db := setupArtifactControllerTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.Token{}, &model.UserSubscription{}, &model.UserWallet{}))
+		require.NoError(t, db.Create(&model.User{Id: 78, Username: "retry-user", AffCode: "retry78", Quota: 10000000}).Error)
+		require.NoError(t, db.Create(&model.Token{Id: 78, UserId: 78, Key: "retry-tok", UnlimitedQuota: true}).Error)
+		oldCache, oldRedis, oldRetry := common.MemoryCacheEnabled, common.RedisEnabled, common.RetryTimes
+		oldModelRatios := ratio_setting.ModelRatio2JSONString()
+		oldGroupRatios := ratio_setting.GroupRatio2JSONString()
+		common.MemoryCacheEnabled, common.RedisEnabled, common.RetryTimes = true, false, 1
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"doubao-seedance-2-0-260128":0}`))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"private-group":1}`))
+		t.Cleanup(func() {
+			common.MemoryCacheEnabled, common.RedisEnabled, common.RetryTimes = oldCache, oldRedis, oldRetry
+			_ = ratio_setting.UpdateModelRatioByJSONString(oldModelRatios)
+			_ = ratio_setting.UpdateGroupRatioByJSONString(oldGroupRatios)
+		})
+
+		var upstreamCalls int
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamCalls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"RateLimitExceeded","message":"too many requests"}}`))
+		}))
+		defer upstream.Close()
+
+		ch := model.Channel{
+			Id:      91,
+			Type:    constant.ChannelTypeDoubaoVideo,
+			Name:    "single-retry-ch",
+			Status:  common.ChannelStatusEnabled,
+			Key:     "key-91",
+			BaseURL: common.GetPointer(upstream.URL),
+			Models:  "doubao-seedance-2-0-260128",
+			Group:   "private-group",
+		}
+		require.NoError(t, db.Create(&ch).Error)
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://global.beefapi.com/v1/videos", bytes.NewBufferString(`{"model":"doubao-seedance-2-0-260128","prompt":"waves"}`))
+		c.Request.Host = "global.beefapi.com"
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 78)
+		c.Set("token_id", 78)
+		c.Set("group", "private-group")
+		c.Set("token_group", "private-group")
+		c.Set(common.RequestIdKey, "req-retry-primary")
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "private-group")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, "doubao-seedance-2-0-260128")
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &ch, "doubao-seedance-2-0-260128"))
+
+		RelayTask(c)
+		require.Equal(t, 1, upstreamCalls, "must actually hit upstream before retry exhausts getChannel")
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"code":"upstream_crowded"`)
+		require.NotContains(t, rec.Body.String(), "no_available_channel")
+		require.NotContains(t, rec.Body.String(), "private-group")
+	})
+
+	t.Run("ark_seed_audio_upstream_auth_or_balance_redacted", func(t *testing.T) {
+		for _, tc := range []struct {
+			status     int
+			body       string
+			wantStatus int
+			wantCode   string
+		}{
+			{http.StatusUnauthorized, `{"error":{"code":"Unauthorized","message":"invalid api key"}}`, http.StatusBadGateway, `"code":"upstream_unavailable"`},
+			{http.StatusPaymentRequired, `{"error":{"code":"InsufficientBalance","message":"insufficient balance"}}`, http.StatusTooManyRequests, `"code":"upstream_crowded"`},
+			{http.StatusForbidden, `{"error":{"code":"Forbidden","message":"account suspended"}}`, http.StatusBadGateway, `"code":"upstream_unavailable"`},
+			{http.StatusInternalServerError, `{"error":{"code":"InternalError","message":"upstream storage panic"}}`, http.StatusInternalServerError, `"code":"upstream_error"`},
+			{http.StatusBadGateway, `{"error":{"code":"BadGateway","message":"bad gateway"}}`, http.StatusBadGateway, `"code":"upstream_crowded"`},
+		} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/media/tasks", nil)
+			c.Request.Host = "beeftv.cn"
+			c.Set("site_brand", "beeftv")
+			c.Set(common.RequestIdKey, "req-audio-up")
+			i18n.PinLang(c, "zh-CN")
+			respondTaskError(c, service.TaskErrorWrapper(errors.New(tc.body), "seed_audio_upstream_error", tc.status))
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), tc.wantCode)
+			require.NotContains(t, rec.Body.String(), "音频生成参数不符合要求")
+			require.NotContains(t, rec.Body.String(), "invalid api key")
+		}
 	})
 }

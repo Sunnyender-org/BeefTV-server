@@ -380,14 +380,14 @@ func TaskErrorWrapper(err error, code string, statusCode int) *dto.TaskError {
 	return taskError
 }
 
-// TaskErrorFromAPIError 将 PreConsumeBilling 返回的 NewAPIError 转换为 TaskError。
+// TaskErrorFromAPIError converts a gateway NewAPIError (e.g., billing or channel selection) into a TaskError.
 func TaskErrorFromAPIError(apiErr *types.NewAPIError) *dto.TaskError {
 	if apiErr == nil {
 		return nil
 	}
 	return &dto.TaskError{
 		Code:       string(apiErr.GetErrorCode()),
-		Message:    apiErr.Err.Error(),
+		Message:    apiErr.Error(),
 		StatusCode: apiErr.StatusCode,
 		Error:      apiErr.Err,
 		// Errors we construct ourselves (insufficient quota, billing session
@@ -396,5 +396,6 @@ func TaskErrorFromAPIError(apiErr *types.NewAPIError) *dto.TaskError {
 		// against the channel, retried on every channel, and then redacted
 		// to a 502 upstream_unavailable that told the user nothing.
 		LocalError: apiErr.GetErrorType() == types.ErrorTypeNewAPIError,
+		UserFacing: apiErr.IsUserFacingMessage(),
 	}
 }

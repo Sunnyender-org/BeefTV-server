@@ -420,6 +420,11 @@ var genericReasonCodes = map[string]bool{
 // are redacted before they are stored, so their codes never reach this check.
 func projectedRejection(caller MediaTaskCaller, statusCategory string, status int, body string) (category, reason, text string, specific bool) {
 	codes := extractJSONErrorCodes(body, "error.code", "data.reason", "code")
+	for _, code := range codes {
+		if isInternalFailureCode(types.ErrorCode(code)) {
+			return "upstream", string(types.ErrorCodeUpstreamError), "", false
+		}
+	}
 	if status == http.StatusPaymentRequired || status == http.StatusForbidden {
 		for _, code := range codes {
 			if !callerQuotaRejectionReasons[code] {

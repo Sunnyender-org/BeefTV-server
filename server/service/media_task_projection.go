@@ -320,14 +320,7 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 		}
 		if out.Status != "unknown" {
 			out.Status = "failed"
-			category := "upstream"
-			if row.ResponseCode == 400 || row.ResponseCode == 413 || row.ResponseCode == 422 {
-				category = "input"
-			}
-			if row.ResponseCode == 401 || row.ResponseCode == 403 {
-				category = "authorization"
-			}
-			category, reason, text, specific := projectedRejection(caller, category, row.ResponseCode, body)
+			category, reason, text, specific := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, body)
 			// A sync image task saves only the presented text of the same
 			// response, so a template receipt keeps the task text a template.
 			receiptTemplate := text != "" && !specific

@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -29,10 +30,11 @@ func VideoReservationTaskError(c *gin.Context, info *relaycommon.RelayInfo, err 
 	if IsVideoFundingInsufficient(err) {
 		status = http.StatusPaymentRequired
 	}
-	result := TaskErrorWrapperLocal(VideoSubmissionError(err), "video_reservation_failed", status)
+	result := TaskErrorWrapperLocal(VideoSubmissionError(err), string(types.ErrorCodeVideoReservationFailed), status)
 	if status != http.StatusPaymentRequired {
 		return result
 	}
+	result.UserFacing = true
 	details := &VideoReservationDetails{RequiredQuota: requiredQuota}
 	switch {
 	case errors.Is(err, model.ErrTokenQuotaInsufficient):

@@ -292,11 +292,16 @@ func TestManagedImageFailureProjectsSavedReasonAndCallerQuota(t *testing.T) {
 	require.Equal(t, MediaErrorCategoryQuotaUser, negative.Error.Category)
 	require.Equal(t, "insufficient_user_quota", negative.Error.Reason)
 
-	// Other rejections keep their status category: a failed token read/write and
-	// the reserved-task 503 that reuses the quota code are not the caller's balance.
-	tokenWrite := project(403, `{"error":{"message":"database is locked","type":"new_api_error","code":"pre_consume_token_quota_failed"}}`)
-	require.Equal(t, "authorization", tokenWrite.Error.Category)
-	require.Equal(t, "pre_consume_token_quota_failed", tokenWrite.Error.Reason)
+	// Internal token-quota DB failures (both historical 403 receipts and new 500
+	// receipts) must project as generic upstream failures without leaking raw DB
+	// errors or misclassifying as authorization/quota_user.
+	for _, status := range []int{403, 500} {
+		tokenWrite := project(status, `{"error":{"message":"database is locked","type":"new_api_error","code":"pre_consume_token_quota_failed"}}`)
+		require.Equal(t, "upstream", tokenWrite.Error.Category)
+		require.Equal(t, "upstream_error", tokenWrite.Error.Reason)
+		require.NotContains(t, tokenWrite.Error.Message, "database is locked")
+		require.Empty(t, tokenWrite.Error.UserMessage)
+	}
 	denied := project(403, `{"error":{"message":"该令牌无权使用此模型","type":"new_api_error","code":"access_denied"}}`)
 	require.Equal(t, "authorization", denied.Error.Category)
 	require.Equal(t, "access_denied", denied.Error.Reason)
@@ -307,6 +312,10 @@ func TestManagedImageFailureProjectsSavedReasonAndCallerQuota(t *testing.T) {
 	template := project(502, `{"error":{"message":"上游服务暂时异常，请稍后重试","type":"new_api_error","code":"upstream_unavailable"}}`)
 	require.Equal(t, "上游服务暂时异常，请稍后重试", template.Error.Message)
 	require.Empty(t, template.Error.UserMessage, "a gateway template is not a specific cause")
+	rateLimited := project(429, `{"error":{"message":"模型服务暂时繁忙，本次请求未能完成，请稍后重试。","type":"new_api_error","code":"upstream_crowded"}}`)
+	require.Equal(t, "rate_limit", rateLimited.Error.Category)
+	require.Equal(t, "upstream_crowded", rateLimited.Error.Reason)
+	require.Empty(t, rateLimited.Error.UserMessage)
 	input := project(400, `{"error":{"message":"size is not supported: https://internal.example.invalid/v1/images","code":"invalid_request"}}`)
 	require.Equal(t, "input", input.Error.Category)
 	require.Equal(t, "invalid_request", input.Error.Reason)

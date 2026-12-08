@@ -135,6 +135,7 @@ const (
 	// quota error
 	ErrorCodeInsufficientUserQuota      ErrorCode = "insufficient_user_quota"
 	ErrorCodePreConsumeTokenQuotaFailed ErrorCode = "pre_consume_token_quota_failed"
+	ErrorCodeVideoReservationFailed     ErrorCode = "video_reservation_failed"
 
 	// Stable codes presented to end users in place of raw upstream / internal
 	// failures. The original error is only kept in server logs.

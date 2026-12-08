@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/sjson"
 )
@@ -469,7 +470,7 @@ func readVideoSubmitPayload(c *gin.Context, body io.Reader, info *relaycommon.Re
 func deferReservedVideoSubmit(c *gin.Context, info *relaycommon.RelayInfo, payload []byte, platform constant.TaskPlatform) (*TaskSubmitResult, *dto.TaskError) {
 	submission := service.VideoSubmissionFromContext(c)
 	if submission == nil {
-		return nil, service.TaskErrorWrapperLocal(errors.New("video reservation missing"), "video_reservation_failed", http.StatusServiceUnavailable)
+		return nil, service.TaskErrorWrapperLocal(errors.New("video reservation missing"), string(types.ErrorCodeVideoReservationFailed), http.StatusServiceUnavailable)
 	}
 	contentType := c.Request.Header.Get("Content-Type")
 	if strings.TrimSpace(contentType) == "" {
@@ -600,6 +601,9 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 			c.Set("video_submission_rejected", true)
 		}
 		if platform == constant.TaskPlatformArkSeedAudio {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden || resp.StatusCode >= http.StatusInternalServerError {
+				return nil, service.TaskErrorWrapper(fmt.Errorf("status_code=%d, %s", resp.StatusCode, strings.TrimSpace(string(responseBody))), "seed_audio_upstream_error", resp.StatusCode)
+			}
 			return nil, service.TaskErrorWrapperLocal(errors.New(service.DescribeArkSeedAudioError(resp.StatusCode, responseBody)), "seed_audio_rejected", resp.StatusCode)
 		}
 		if resp.StatusCode == http.StatusPaymentRequired && responseReadErr == nil && len(responseBody) <= 1<<20 && info.ChannelType == constant.ChannelTypeDoubaoVideo {

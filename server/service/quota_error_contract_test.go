@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -67,4 +68,96 @@ func TestTaskErrorFromInsufficientQuotaStaysLocal402(t *testing.T) {
 	// Upstream-shaped errors are still not local.
 	upstream := TaskErrorFromAPIError(types.NewOpenAIError(errors.New("boom"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway))
 	require.False(t, upstream.LocalError)
+}
+
+func TestVideoReservation402StaysActionableWhile503AndUpstreamStayRedacted(t *testing.T) {
+	for _, host := range []string{"beeftv.cn", "global.beefapi.com"} {
+		c := newBillingTestContext(t, host)
+		c.Set(common.RequestIdKey, "req-video-402")
+		if host == "beeftv.cn" {
+			c.Set("site_brand", "beeftv")
+		}
+		local402 := types.NewErrorWithStatusCode(
+			errors.New("insufficient balance for this video request"),
+			types.ErrorCodeVideoReservationFailed,
+			http.StatusPaymentRequired,
+			types.ErrOptionWithSkipRetry(),
+		)
+		PresentRelayErrorForUser(c, local402)
+		require.Equal(t, http.StatusPaymentRequired, local402.StatusCode)
+		require.Equal(t, types.ErrorCodeVideoReservationFailed, local402.GetErrorCode())
+		require.Contains(t, local402.Error(), "insufficient balance for this video request")
+		if host == "beeftv.cn" {
+			require.Contains(t, local402.Error(), "(请求编号: req-video-402)")
+		} else {
+			require.Contains(t, local402.Error(), "(request id: req-video-402)")
+		}
+		require.NotContains(t, local402.Error(), "模型服务暂时繁忙")
+		require.NotContains(t, local402.Error(), "channel is busy")
+	}
+
+	// Internal 503 video_reservation_failed must stay redacted.
+	for _, raw := range []string{"video submission is temporarily unavailable", "video reservation missing"} {
+		c := newBillingTestContext(t, "beeftv.cn")
+		c.Set("site_brand", "beeftv")
+		c.Set(common.RequestIdKey, "req-video-503")
+		local503 := types.NewErrorWithStatusCode(
+			errors.New(raw),
+			types.ErrorCodeVideoReservationFailed,
+			http.StatusServiceUnavailable,
+			types.ErrOptionWithSkipRetry(),
+		)
+		PresentRelayErrorForUser(c, local503)
+		require.Equal(t, http.StatusServiceUnavailable, local503.StatusCode)
+		require.Equal(t, types.ErrorCodeUpstreamCrowded, local503.GetErrorCode())
+		require.NotContains(t, local503.Error(), raw)
+		require.Contains(t, local503.Error(), "(请求编号: req-video-503)")
+	}
+
+	// Upstream-shaped 402 with the same code/message must never spoof local 402.
+	c := newBillingTestContext(t, "beeftv.cn")
+	c.Set("site_brand", "beeftv")
+	c.Set(common.RequestIdKey, "req-upstream-402")
+	upstream402 := types.NewOpenAIError(
+		errors.New("insufficient balance for this video request"),
+		types.ErrorCodeVideoReservationFailed,
+		http.StatusPaymentRequired,
+		types.ErrOptionWithSkipRetry(),
+	)
+	PresentRelayErrorForUser(c, upstream402)
+	require.Equal(t, http.StatusTooManyRequests, upstream402.StatusCode)
+	require.Equal(t, types.ErrorCodeUpstreamCrowded, upstream402.GetErrorCode())
+	require.Contains(t, upstream402.Error(), "模型服务暂时繁忙")
+	require.Contains(t, upstream402.Error(), "(请求编号: req-upstream-402)")
+
+	// Internal pre_consume_token_quota_failed (DB/IO failure, not quota shortfall)
+	// must never leak raw database text like "database is locked" or masquerade
+	// as upstream_crowded / authorization.
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusForbidden} {
+		dbCtx := newBillingTestContext(t, "beeftv.cn")
+		dbCtx.Set("site_brand", "beeftv")
+		dbCtx.Set(common.RequestIdKey, "req-token-db")
+		dbErr := types.NewErrorWithStatusCode(
+			errors.New("database is locked"),
+			types.ErrorCodePreConsumeTokenQuotaFailed,
+			status,
+			types.ErrOptionWithSkipRetry(),
+		)
+		PresentRelayErrorForUser(dbCtx, dbErr)
+		require.Equal(t, http.StatusInternalServerError, dbErr.StatusCode)
+		require.Equal(t, types.ErrorCodeUpstreamError, dbErr.GetErrorCode())
+		require.NotContains(t, dbErr.Error(), "database is locked")
+		require.Contains(t, dbErr.Error(), "(请求编号: req-token-db)")
+	}
+
+	// TaskErrorFromAPIError must preserve explicit user-facing provenance.
+	userFacingAPI := types.NewErrorWithStatusCode(
+		errors.New("caller-actionable message"),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithUserFacingMessage(),
+	)
+	converted := TaskErrorFromAPIError(userFacingAPI)
+	require.True(t, converted.LocalError)
+	require.True(t, converted.UserFacing)
 }

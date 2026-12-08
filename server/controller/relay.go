@@ -1308,7 +1308,9 @@ func RelayTask(c *gin.Context) {
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
 				logger.LogError(c, channelErr.RawError())
-				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", http.StatusInternalServerError)
+				if taskErr == nil {
+					taskErr = service.TaskErrorFromAPIError(channelErr)
+				}
 				break
 			}
 		}
@@ -1376,7 +1378,7 @@ func RelayTask(c *gin.Context) {
 		task := service.ReservedVideoTask(c)
 		if task == nil {
 			c.Set(service.VideoSubmissionUnknownKey, true)
-			respondTaskError(c, service.TaskErrorWrapperLocal(errors.New("video reservation missing"), "video_reservation_failed", http.StatusServiceUnavailable))
+			respondTaskError(c, service.TaskErrorWrapperLocal(errors.New("video reservation missing"), string(types.ErrorCodeVideoReservationFailed), http.StatusServiceUnavailable))
 			return
 		}
 		service.WriteVideoSubmitReceipt(c, task, result.ModelName, relayInfo.PriceData.OtherRatios)
@@ -1470,7 +1472,11 @@ func finishFailedTaskRelay(c *gin.Context, info *relaycommon.RelayInfo, taskErr 
 func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
 	var apiErr *types.NewAPIError
 	if taskErr.LocalError {
-		apiErr = types.NewErrorWithStatusCode(taskErrorCause(taskErr), types.ErrorCode(taskErr.Code), taskErr.StatusCode, types.ErrOptionWithSkipRetry())
+		opts := []types.NewAPIErrorOptions{types.ErrOptionWithSkipRetry()}
+		if taskErr.UserFacing {
+			opts = append(opts, types.ErrOptionWithUserFacingMessage())
+		}
+		apiErr = types.NewErrorWithStatusCode(taskErrorCause(taskErr), types.ErrorCode(taskErr.Code), taskErr.StatusCode, opts...)
 	} else {
 		apiErr = types.NewOpenAIError(taskErrorCause(taskErr), types.ErrorCode(taskErr.Code), taskErr.StatusCode, types.ErrOptionWithSkipRetry())
 	}

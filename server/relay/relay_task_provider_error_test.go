@@ -2,14 +2,17 @@ package relay
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -163,5 +166,51 @@ func TestSeedanceBytePlusRealPersonRejectionLocalizesWithoutLeakingJSONOrRequest
 			require.NotContains(t, taskErr.Message, "{")
 			require.Equal(t, rawBody, c.GetString(service.VideoProviderDiagnosticKey))
 		})
+	}
+}
+
+type stubArkAudioTaskAdaptor struct {
+	channel.TaskAdaptor
+	status int
+	body   string
+}
+
+func (s *stubArkAudioTaskAdaptor) DoRequest(_ *gin.Context, _ *relaycommon.RelayInfo, _ io.Reader) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: s.status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(s.body)),
+	}, nil
+}
+
+func TestSendDispatchedVideoTaskBodyArkSeedAudioErrorRouting(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		body         string
+		wantLocal    bool
+		wantCode     string
+		wantRejected bool
+	}{
+		{http.StatusUnauthorized, `{"error":{"message":"invalid api key"}}`, false, "seed_audio_upstream_error", true},
+		{http.StatusPaymentRequired, `{"error":{"message":"insufficient balance"}}`, false, "seed_audio_upstream_error", true},
+		{http.StatusForbidden, `{"error":{"message":"account suspended"}}`, false, "seed_audio_upstream_error", true},
+		{http.StatusInternalServerError, `{"error":{"message":"upstream panic"}}`, false, "seed_audio_upstream_error", false},
+		{http.StatusBadGateway, `{"error":{"message":"bad gateway"}}`, false, "seed_audio_upstream_error", false},
+		{http.StatusBadRequest, `{"error":{"message":"unsupported format"}}`, true, "seed_audio_rejected", true},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta:   &relaycommon.ChannelMeta{},
+			TaskRelayInfo: &relaycommon.TaskRelayInfo{},
+		}
+		adaptor := &stubArkAudioTaskAdaptor{status: tc.status, body: tc.body}
+
+		_, taskErr := sendDispatchedVideoTaskBody(c, info, adaptor, constant.TaskPlatformArkSeedAudio, strings.NewReader(`{}`))
+		require.NotNil(t, taskErr)
+		require.Equal(t, tc.wantLocal, taskErr.LocalError, "status=%d", tc.status)
+		require.Equal(t, tc.wantCode, taskErr.Code, "status=%d", tc.status)
+		require.Equal(t, tc.status, taskErr.StatusCode, "status=%d", tc.status)
+		require.Equal(t, tc.wantRejected, c.GetBool("video_submission_rejected"), "status=%d", tc.status)
 	}
 }

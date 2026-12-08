@@ -43,7 +43,6 @@ var userActionableErrorCodes = map[types.ErrorCode]struct{}{
 	types.ErrorCodePromptBlocked:                                {},
 	types.ErrorCodeResponsesEncryptedContextMismatch:            {},
 	types.ErrorCodeInsufficientUserQuota:                        {},
-	types.ErrorCodePreConsumeTokenQuotaFailed:                   {},
 	types.ErrorCodeUpstreamCrowded:                              {},
 	types.ErrorCodeUpstreamUnavailable:                          {},
 	types.ErrorCodeUpstreamRejected:                             {},
@@ -386,6 +385,14 @@ func isUserActionableRelayError(apiErr *types.NewAPIError) bool {
 		if _, ok := userActionableErrorCodes[code]; ok {
 			return true
 		}
+		// Local 402 video_reservation_failed carries our own balance-shortfall
+		// message ("insufficient balance for this video request") and structured
+		// VideoReservationDetails for desktop clients and managed-media projection;
+		// it must not be caught by the upstream "insufficient balance" crowding mask.
+		// Non-402 video_reservation_failed (e.g. 503 storage/DB errors) stays redacted.
+		if code == types.ErrorCodeVideoReservationFailed && apiErr.StatusCode == http.StatusPaymentRequired {
+			return true
+		}
 		if IsUpstreamCrowdedRelayError(apiErr) {
 			return false
 		}
@@ -415,7 +422,8 @@ func isInternalFailureCode(code types.ErrorCode) bool {
 		types.ErrorCodeEmptyResponse,
 		types.ErrorCodeAwsInvokeError,
 		types.ErrorCodeQueryDataError,
-		types.ErrorCodeUpdateDataError:
+		types.ErrorCodeUpdateDataError,
+		types.ErrorCodePreConsumeTokenQuotaFailed:
 		return true
 	}
 	return false
@@ -430,6 +438,9 @@ func looksLikeUpstreamBodyDump(message string) bool {
 }
 
 func neutralUpstreamPresentation(c *gin.Context, apiErr *types.NewAPIError) (message string, code types.ErrorCode, status int) {
+	if apiErr.GetErrorType() == types.ErrorTypeNewAPIError && apiErr.GetErrorCode() == types.ErrorCodePreConsumeTokenQuotaFailed {
+		return i18n.TForSite(c, i18n.MsgRelayUpstreamFailed), types.ErrorCodeUpstreamError, http.StatusInternalServerError
+	}
 	status = apiErr.StatusCode
 	_, crowdedStatus := crowdedUpstreamStatuses[status]
 	if IsUpstreamCrowdedRelayError(apiErr) {
