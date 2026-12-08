@@ -220,6 +220,8 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					}
 					if video.Pricing.Mode == "combined_seconds" {
 						row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
+					} else if ratio_setting.IsMagi2Payload(video.Payload) {
+						row.Note = "按生成视频实际秒数计费（1080p，参考图/参考视频/参考音频不额外计费）"
 					}
 				}
 			} else if price.FixedCNY != nil {
@@ -349,6 +351,8 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			}
 			if includeEnterpriseNotes && spec.Pricing.Mode == "combined_seconds" {
 				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
+			} else if includeEnterpriseNotes && ratio_setting.IsMagi2Payload(spec.Payload) {
+				row.Note = "按生成视频实际秒数计费（1080p，参考图/参考视频/参考音频不额外计费）"
 			}
 		}
 		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)

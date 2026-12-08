@@ -110,6 +110,8 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 			default:
 				row.PricingNote = "Billed on generated and reference video seconds."
 			}
+		} else if hasReference && reference.Unit == model.OfficialPriceUnitSecond {
+			row.Unit = publicPriceUnitSecond
 		} else if (hasReference && reference.Unit == model.OfficialPriceUnitImage) || looksLikeImageModel(name) {
 			row.Unit = publicPriceUnitImage
 		}

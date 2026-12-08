@@ -720,9 +720,9 @@
                         "total_seconds": 5
                       },
                       "billing_state": "settled",
-                      "quota": 1500000,
-                      "reserved_quota": 1500000,
-                      "charged_quota": 1500000,
+                      "quota": 1250000,
+                      "reserved_quota": 1250000,
+                      "charged_quota": 1250000,
                       "adjustment_quota": 0,
                       "usage_state": "completed"
                     }
@@ -1624,10 +1624,10 @@
                       "text": "图层拆分按实际拆出的图层数计费，每层 ¥0.0237 + 参考图 1 张 × ¥0.0054"
                     },
                     {
-                      "amount": 3,
-                      "label": "预计 ¥3",
-                      "basis": "1080p ¥0.6/秒 × 5 秒",
-                      "text": "预计 ¥3（1080p ¥0.6/秒 × 5 秒）"
+                      "amount": 2.5,
+                      "label": "预计 ¥2.5",
+                      "basis": "1080p ¥0.5/秒 × 5 秒",
+                      "text": "预计 ¥2.5（1080p ¥0.5/秒 × 5 秒）"
                     },
                     {
                       "amount": 0.02,
@@ -1638,11 +1638,11 @@
                     }
                   ],
                   "summary": {
-                    "amount": 3.0682,
+                    "amount": 2.5682,
                     "priced": 4,
                     "unknown": 1,
                     "approx": true,
-                    "text": "预计费用：已知部分约 ¥3.07，另有 1 项暂无价格"
+                    "text": "预计费用：已知部分约 ¥2.57，另有 1 项暂无价格"
                   }
                 }
               }
@@ -7496,9 +7496,17 @@
             "type": "boolean",
             "description": "是否生成同步音频。"
           },
+          "enhance_prompt": {
+            "type": "boolean",
+            "description": "可选提示词增强开关（如 `magi-2`，省略时沿用模型默认策略）。"
+          },
+          "watermark": {
+            "type": "boolean",
+            "description": "可选水印开关（默认 `false`）。"
+          },
           "seed": {
             "type": "integer",
-            "description": "可选随机种子。"
+            "description": "可选随机种子（如 `magi-2` 支持 `-1` 或 `0–4294967295`）。"
           },
           "image": {
             "oneOf": [

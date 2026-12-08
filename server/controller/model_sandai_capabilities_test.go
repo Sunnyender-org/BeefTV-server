@@ -93,3 +93,38 @@ func TestSandAIShouldNotRetryAmbiguousCreateWithoutGuard(t *testing.T) {
 	require.False(t, magi2WatermarkSupported(spec, ""))
 	require.True(t, magi2WatermarkSupported(spec, "企业"))
 }
+
+func TestSandAIMagi2EnterpriseAndGlobalPricingMetadata(t *testing.T) {
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	prevBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog))
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(prevBook))
+	})
+
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+	spec.Pricing.Rates["1080p"] = ratio_setting.VideoRate{Output: 0.5}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{"magi-2":{"video_pricing":{"mode":"seconds","rates":{"1080p":{"output":0.5}}}}}`))
+
+	rows := enterprisePriceRows([]model.Pricing{{ModelName: ratio_setting.SandAIMagi2Model}})
+	var magiRow *enterpriseModelPrice
+	for i := range rows {
+		if rows[i].ModelName == ratio_setting.SandAIMagi2Model {
+			magiRow = &rows[i]
+			break
+		}
+	}
+	require.NotNil(t, magiRow)
+	require.Equal(t, 0.5, magiRow.PerSecond["1080p"])
+	require.Contains(t, magiRow.Note, "参考图/参考视频/参考音频不额外计费")
+
+	usdRow := buildGlobalUSDPublicPriceRow(ratio_setting.SandAIMagi2Model, ratio_setting.GlobalUSDModelPrice{
+		Mode:          ratio_setting.GlobalUSDPriceModeRequest,
+		PerRequestUSD: 0.08,
+	})
+	require.Equal(t, publicPriceUnitSecond, usdRow.Unit)
+	require.InDelta(t, 1.0, usdRow.OfficialPriceRatios["Per second"], 1e-9)
+}

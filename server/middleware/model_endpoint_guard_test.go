@@ -48,6 +48,7 @@ func TestValidateModelEndpointCompatibilityMatrix(t *testing.T) {
 	azureCh := &model.Channel{Id: 116, Name: "internal-azure", Type: constant.ChannelTypeAzure}
 	gptImageCh := &model.Channel{Id: 117, Name: "internal-gpt-image", Type: constant.ChannelTypeGptImage}
 	zhipuCh := &model.Channel{Id: 118, Name: "internal-zhipu", Type: constant.ChannelTypeZhipu_v4}
+	sandaiCh := &model.Channel{Id: 119, Name: "internal-sandai", Type: constant.ChannelTypeSandAI}
 
 	type expectation struct {
 		name            string
@@ -95,6 +96,13 @@ func TestValidateModelEndpointCompatibilityMatrix(t *testing.T) {
 		{name: "wan3-prime-videos", channel: aliCh, model: "wan3.0-video-prime", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "happywan-videos", channel: aliCh, model: "happywan", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{name: "happywan-prime-videos", channel: aliCh, model: "happywan-prime", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
+		{name: "magi2-videos", channel: sandaiCh, model: "magi-2", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
+		{
+			name: "magi2-chat-blocked", channel: sandaiCh, model: "magi-2",
+			method: http.MethodPost, path: "/v1/chat/completions", wantViolated: true,
+			wantMsgContains: []string{"magi-2", "POST /v1/videos"},
+			wantMsgExcludes: []string{"internal-sandai", "119"},
+		},
 		{name: "wan3-vod-videos", channel: tencentCh, model: "vod/wan/3.0", method: http.MethodPost, path: "/v1/videos", wantViolated: false},
 		{
 			name: "wan3-chat-blocked", channel: aliCh, model: "wan3.0-video",
