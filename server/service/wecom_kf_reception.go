@@ -127,18 +127,23 @@ func downloadWeComKFMedia(ctx context.Context, client *http.Client, token, accou
 		if offset == 0 {
 			headers = resp.Header.Clone()
 		}
-		if resp.StatusCode == http.StatusOK && offset == 0 && resp.Header.Get("Content-Range") == "" {
+		rangeHeader := resp.Header.Get("Content-Range")
+		if resp.StatusCode == http.StatusOK && offset == 0 && rangeHeader == "" {
 			// Servers may ignore Range for small files and send the complete object.
 			data = part
 			break
 		}
-		if resp.StatusCode != http.StatusPartialContent {
+		// WeCom returns HTTP 200 with a full-object Content-Range when Range covers the entire file.
+		fullObjectOK := resp.StatusCode == http.StatusOK && offset == 0 && rangeHeader != ""
+		if resp.StatusCode != http.StatusPartialContent && !fullObjectOK {
 			return weComKFMedia{}, errors.New("media unavailable")
 		}
 		var start, end, size int64
-		rangeHeader := resp.Header.Get("Content-Range")
 		n, scanErr := fmt.Sscanf(rangeHeader, "bytes %d-%d/%d", &start, &end, &size)
 		if scanErr != nil || n != 3 || rangeHeader != fmt.Sprintf("bytes %d-%d/%d", start, end, size) || start != offset || end < start || end >= size || size <= 0 || end-start+1 != int64(len(part)) || (total != 0 && total != size) {
+			return weComKFMedia{}, errors.New("invalid media range")
+		}
+		if fullObjectOK && end+1 != size {
 			return weComKFMedia{}, errors.New("invalid media range")
 		}
 		if size > maxBytes {

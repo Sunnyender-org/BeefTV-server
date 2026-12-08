@@ -325,3 +325,56 @@ func TestWeComKFMultiServicerAndDepartmentListHandoff(t *testing.T) {
 	require.NoError(t, assignWeComKFHuman(context.Background(), WeComKFConfig{AccountID: "account", ServicerID: "servicer-1"}, client, "token", "customer"))
 	require.Equal(t, 1, transCalls)
 }
+
+func TestWeComKFMediaAcceptsHTTP200WithFullContentRange(t *testing.T) {
+	t.Setenv("WECOM_KF_MEDIA_DIR", t.TempDir())
+	body := "\x89PNG\r\n\x1a\nwecom-full-range-payload"
+	requests := 0
+	client := &http.Client{Transport: weComTestTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		require.Equal(t, "bytes=0-1048575", r.Header.Get("Range"))
+		header := http.Header{
+			"Content-Type":        {"image/png"},
+			"Content-Range":       {fmt.Sprintf("bytes 0-%d/%d", len(body)-1, len(body))},
+			"Content-Disposition": {`attachment; filename*=utf-8''shot.png; filename="shot.png"`},
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	asset, err := downloadWeComKFMedia(context.Background(), client, "token", "account", "full-200", "media", 10<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, requests)
+	require.Equal(t, "image/png", asset.Type)
+	require.Equal(t, "shot.png", asset.Name)
+	require.EqualValues(t, len(body), asset.Size)
+	file, err := OpenWeComKFMedia(context.Background(), asset.Key)
+	require.NoError(t, err)
+	defer file.Close()
+	got, err := io.ReadAll(file)
+	require.NoError(t, err)
+	require.Equal(t, body, string(got))
+
+	// HTTP 200 with partial or inconsistent Content-Range must be rejected.
+	for _, badRange := range []string{"bytes 0-3/10", "bytes 0-4/5", "bytes 1-4/5", "invalid"} {
+		badClient := &http.Client{Transport: weComTestTransport(func(*http.Request) (*http.Response, error) {
+			header := http.Header{"Content-Range": {badRange}}
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader("abcd"))}, nil
+		})}
+		_, err := downloadWeComKFMedia(context.Background(), badClient, "token", "account", "bad-200", "media", 10<<20)
+		require.Error(t, err)
+	}
+
+	// HTTP 200 on a continuation chunk (offset > 0) must still be rejected.
+	chunkCalls := 0
+	contClient := &http.Client{Transport: weComTestTransport(func(*http.Request) (*http.Response, error) {
+		chunkCalls++
+		if chunkCalls == 1 {
+			header := http.Header{"Content-Range": {"bytes 0-15/32"}}
+			return &http.Response{StatusCode: http.StatusPartialContent, Header: header, Body: io.NopCloser(strings.NewReader(strings.Repeat("a", 16)))}, nil
+		}
+		header := http.Header{"Content-Range": {"bytes 16-31/32"}}
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(strings.Repeat("b", 16)))}, nil
+	})}
+	_, err = downloadWeComKFMedia(context.Background(), contClient, "token", "account", "bad-cont", "media", 10<<20)
+	require.Error(t, err)
+	require.Equal(t, 2, chunkCalls)
+}
