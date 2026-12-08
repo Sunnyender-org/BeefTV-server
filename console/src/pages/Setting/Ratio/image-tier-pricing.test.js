@@ -226,8 +226,49 @@ describe('image tier key parsing and grouping', () => {
     expect(inferImageTierFamily('gpt-image-2.5')).toBe('quality');
     expect(inferImageTierFamily('tencent-og-image2')).toBe('quality');
     expect(inferImageTierFamily('dola-seedream-5-5-261028')).toBe('seedream');
+    expect(inferImageTierFamily('kling-image-4.0')).toBe('kling');
+    expect(inferImageTierFamily('kling-long-image-4.0')).toBe('kling_long');
     expect(inferImageTierFamily('black-forest-labs/flux-1.1-pro')).toBeNull();
     expect(inferImageTierFamily('gpt-5.5')).toBeNull();
+
+    const { groups: klingLongGroups } = groupImageTierKeys([
+      'kling-long-image-4.0/webpage/1K',
+      'kling-long-image-4.0/webpage/2K',
+      'kling-long-image-4.0/ecommerce_short/1K',
+      'kling-long-image-4.0/ecommerce_medium/2K',
+      'kling-long-image-4.0/ecommerce_long/2K',
+      'kling-long-image-4.0/reference',
+    ]);
+    const klingLong = klingLongGroups.get('kling-long-image-4.0');
+    expect(klingLong.family).toBe('kling_long');
+    expect(klingLong.qualities).toEqual(['webpage', 'ecommerce_short', 'ecommerce_medium', 'ecommerce_long']);
+    expect(klingLong.resolutions).toEqual(['1K', '2K']);
+    expect(klingLong.referenceKey).toBe('kling-long-image-4.0/reference');
+    expect(parseImageTierKey('kling-long-image-4.0/webpage/4K')).toBeNull();
+
+    const { groups: klingGroups } = groupImageTierKeys([
+      'kling-image-4.0/standard/2K',
+      'kling-image-4.0/standard/4K',
+      'kling-image-4.0/standard/8K',
+      'kling-image-4.0/reference',
+    ]);
+    const kling = klingGroups.get('kling-image-4.0');
+    expect(kling.family).toBe('kling');
+    expect(kling.qualities).toEqual(['standard']);
+    expect(kling.resolutions).toEqual(['2K', '4K', '8K']);
+    expect(kling.referenceKey).toBe('kling-image-4.0/reference');
+    expect(resolveImageTierGrid(kling)).toEqual({
+      qualities: ['standard'],
+      resolutions: ['2K', '4K', '8K'],
+    });
+    expect(parseImageTierKey('kling-image-4.0/standard/1K')).toBeNull();
+    expect(parseImageTierKey('custom-model/standard/1K')).toEqual({
+      base: 'custom-model',
+      kind: 'tier',
+      family: 'seedream',
+      quality: 'standard',
+      resolution: '1K',
+    });
 
     const { groups, items } = groupImageTierKeys(['gpt-image-2.5', 'gpt-5.5'], {
       includeEmptyKnownBases: true,

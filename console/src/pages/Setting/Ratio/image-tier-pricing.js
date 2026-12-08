@@ -39,15 +39,37 @@ export const IMAGE_TIER_FAMILIES = {
       layers: '分层',
     },
   },
+  kling: {
+    qualities: ['standard'],
+    resolutions: ['2K', '4K', '8K'],
+    headerLabel: '模式',
+    labels: {
+      standard: '标准',
+    },
+  },
+  kling_long: {
+    qualities: ['webpage', 'ecommerce_short', 'ecommerce_medium', 'ecommerce_long'],
+    resolutions: ['1K', '2K'],
+    headerLabel: '技能/长度',
+    labels: {
+      webpage: '网页设计',
+      ecommerce_short: '电商·短',
+      ecommerce_medium: '电商·中',
+      ecommerce_long: '电商·长',
+    },
+  },
 };
 
 const THREE_QUALITY_MODELS = new Set(['gpt-image-2', 'tencent-og-image2']);
 
-const FAMILY_BY_QUALITY = Object.fromEntries(
-  Object.entries(IMAGE_TIER_FAMILIES).flatMap(([family, spec]) =>
-    spec.qualities.map((quality) => [quality, family]),
-  ),
-);
+const FAMILY_BY_QUALITY = {};
+for (const [family, spec] of Object.entries(IMAGE_TIER_FAMILIES)) {
+  for (const quality of spec.qualities) {
+    if (!FAMILY_BY_QUALITY[quality]) {
+      FAMILY_BY_QUALITY[quality] = family;
+    }
+  }
+}
 
 export function parseImageTierKey(key) {
   if (typeof key !== 'string' || !key.includes('/')) return null;
@@ -61,7 +83,11 @@ export function parseImageTierKey(key) {
   const base = key.slice(0, prevSlash);
   const quality = key.slice(prevSlash + 1, lastSlash);
   const resolution = key.slice(lastSlash + 1);
-  const family = FAMILY_BY_QUALITY[quality];
+  const inferred = inferImageTierFamily(base);
+  const family =
+    inferred && IMAGE_TIER_FAMILIES[inferred]?.qualities.includes(quality)
+      ? inferred
+      : FAMILY_BY_QUALITY[quality];
   if (!family) return null;
   if (!IMAGE_TIER_FAMILIES[family].resolutions.includes(resolution)) {
     return null;
@@ -82,6 +108,12 @@ export function inferImageTierFamily(modelName) {
   }
   if (lower.startsWith('dola-seedream-') || lower.startsWith('seedream-')) {
     return 'seedream';
+  }
+  if (lower === 'kling-image-4.0') {
+    return 'kling';
+  }
+  if (lower === 'kling-long-image-4.0') {
+    return 'kling_long';
   }
   return null;
 }

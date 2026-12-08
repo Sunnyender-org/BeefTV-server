@@ -28,6 +28,9 @@ var publicVideoSecondBillingKeys = []string{
 	"settled_amount_usd",
 	"currency",
 	"served_model",
+	"dynamic_range",
+	"hdr_price_cny",
+	"hdr_price_usd",
 }
 
 // PublicTaskPlatform maps supplier-bearing internal media platforms to
@@ -174,7 +177,7 @@ func sanitizeVideoSecondBilling(raw map[string]any) map[string]any {
 	rawMode, hasMode := raw["billing_mode"]
 	if hasMode {
 		mode, ok := rawMode.(string)
-		if !ok || (mode != "video_seconds" && mode != "video_tokens") {
+		if !ok || (mode != "video_seconds" && mode != "video_tokens" && mode != "kling_v4_seconds") {
 			return nil
 		}
 	} else {
@@ -231,9 +234,11 @@ func hasCompletePublicVideoBilling(out map[string]any) bool {
 		return false
 	}
 	switch mode, _ := out["billing_mode"].(string); mode {
-	case "video_seconds":
+	case "video_seconds", "kling_v4_seconds":
 		hasPrice := positiveAnyFloat(out["output_price_cny"]) ||
 			positiveAnyFloat(out["output_price_usd"]) ||
+			positiveAnyFloat(out["video_input_price_cny"]) ||
+			positiveAnyFloat(out["video_input_price_usd"]) ||
 			positiveAnyFloat(out["per_second_cny"])
 		hasSeconds := positiveAnyFloat(out["total_seconds"]) || positiveAnyFloat(out["output_seconds"])
 		return hasPrice && hasSeconds
@@ -356,6 +361,50 @@ func reconcilePublicVideoBilling(task *Task, out map[string]any) map[string]any 
 		}
 		expectedQuota = common.QuotaFromFloat((tokens / 1e6) * rate * common.QuotaPerUnit)
 		tolerance = math.Max(2.0, math.Ceil((tokens/1e6)*1e-6*common.QuotaPerUnit)+1)
+	case "kling_v4_seconds":
+		outSec, okOut := anyFloat(out["output_seconds"])
+		if !okOut || !finitePositive(outSec) {
+			return nil
+		}
+		inSec, _ := anyFloat(out["input_video_seconds"])
+		if !finiteNonNegative(inSec) {
+			return nil
+		}
+		currency, _ := out["currency"].(string)
+		isUSD := strings.EqualFold(strings.TrimSpace(currency), "USD")
+		var outRate, inRate, hdrRate float64
+		if isUSD {
+			outRate, _ = anyFloat(out["output_price_usd"])
+			inRate, _ = anyFloat(out["video_input_price_usd"])
+			hdrRate, _ = anyFloat(out["hdr_price_usd"])
+		} else {
+			outRate, _ = anyFloat(out["output_price_cny"])
+			inRate, _ = anyFloat(out["video_input_price_cny"])
+			hdrRate, _ = anyFloat(out["hdr_price_cny"])
+		}
+		var baseSec, cost float64
+		if inSec > 0 {
+			if !finitePositive(inRate) {
+				return nil
+			}
+			baseSec = math.Max(outSec*2, inSec+outSec)
+			cost = baseSec * inRate
+		} else {
+			if !finitePositive(outRate) {
+				return nil
+			}
+			baseSec = outSec
+			cost = outSec * outRate
+		}
+		dr, _ := out["dynamic_range"].(string)
+		if strings.EqualFold(strings.TrimSpace(dr), "hdr") {
+			if !finitePositive(hdrRate) {
+				return nil
+			}
+			cost += outSec * hdrRate
+		}
+		expectedQuota = common.QuotaFromFloat(cost * common.QuotaPerUnit)
+		tolerance = math.Max(2.0, math.Ceil(baseSec*1e-6*common.QuotaPerUnit)+1)
 	default:
 		return nil
 	}

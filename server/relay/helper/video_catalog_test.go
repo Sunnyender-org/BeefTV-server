@@ -51,7 +51,7 @@ func TestVideoCatalogPriceHelperUsesMappedUpstreamTokenPrice(t *testing.T) {
 	s.Label = "Seedance 2.0"
 	s.Resolutions = []string{"720p", "1080p", "2k", "4k"}
 	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
-		"720p": {42.72282, 26.244018}, "1080p": {46.995102, 28.685322}, "2k": {46.995102, 28.685322}, "4k": {24.41304, 14.647824},
+		"720p": {Output: 42.72282, Input: 26.244018}, "1080p": {Output: 46.995102, Input: 28.685322}, "2k": {Output: 46.995102, Input: 28.685322}, "4k": {Output: 24.41304, Input: 14.647824},
 	}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, err)

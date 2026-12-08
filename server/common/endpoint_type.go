@@ -52,6 +52,13 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		default:
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeOpenAIVideo}
 		}
+	case constant.ChannelTypeKlingV4:
+		switch {
+		case constant.IsKlingV4ImageModel(trimmedLower) || strings.Contains(trimmedLower, "image"):
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		default:
+			return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+		}
 	case constant.ChannelTypeJina:
 		switch {
 		case strings.Contains(trimmedLower, "rerank"):

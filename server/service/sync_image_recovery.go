@@ -44,7 +44,8 @@ func IsDurableSyncImage(info *relaycommon.RelayInfo) bool {
 	}
 	if info.ChannelMeta != nil {
 		return (info.RelayFormat == "" || info.RelayFormat == types.RelayFormatOpenAIImage) &&
-			info.ApiType == constant.APITypeTencent && strings.HasPrefix(info.ApiKey, "vod|")
+			((info.ApiType == constant.APITypeTencent && strings.HasPrefix(info.ApiKey, "vod|")) ||
+				info.ApiType == constant.APITypeKlingV4)
 	}
 	return info.RelayFormat == types.RelayFormatOpenAIImage && info.PreConsumeDurableSyncImage
 }
@@ -524,6 +525,10 @@ func WriteDurableImagePending(c *gin.Context, task *model.Task) {
 		return
 	}
 	if task.Status == model.TaskStatusFailure {
+		if task.PrivateData.FailureErrorCode == "rate_limit_exceeded" {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"code": "rate_limit_exceeded", "message": task.FailReason, "task_id": task.TaskID}})
+			return
+		}
 		c.JSON(422, gin.H{"error": gin.H{"code": "image_generation_failed", "message": task.FailReason, "task_id": task.TaskID}})
 		return
 	}

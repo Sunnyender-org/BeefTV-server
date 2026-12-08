@@ -128,12 +128,19 @@ func enterprisePricebookModelMetaFor(
 			}
 		}
 		if spec, inCatalog := videoCatalog[name]; inCatalog {
-			if price.VideoPricing.Mode == "seconds" {
+			if price.VideoPricing.Mode == "seconds" || price.VideoPricing.Mode == "kling_v4_seconds" {
 				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && !ratio_setting.IsMagi2Payload(spec.Payload)) || spec.Payload == "grok-edit" {
 					item.SupportsReferenceVideo = true
 				}
 				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel) {
 					item.SupportsReferenceImage = true
+				}
+			}
+			if price.VideoPricing.Mode == "kling_v4_seconds" {
+				if ratio_setting.IsKlingV4FlashModel(name) {
+					item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费（720p）"
+				} else {
+					item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费；开启 HDR 按输出秒数另计 HDR 附加费"
 				}
 			}
 		}
@@ -228,6 +235,10 @@ func enterpriseHasImageOutputPrice(prices map[string]ratio_setting.EnterpriseCNY
 	qualities, sizes := constant.TencentImageQualities(family), []string{"1K", "2K", "4K"}
 	if constant.SeedreamFamily(name) != "" {
 		qualities, sizes = []string{"standard", "layers"}, []string{"1K", "2K"}
+	} else if constant.IsKlingLongImageModel(name) {
+		qualities, sizes = []string{"webpage", "ecommerce_short", "ecommerce_medium", "ecommerce_long"}, []string{"1K", "2K"}
+	} else if constant.IsKlingV4ImageModel(name) {
+		qualities, sizes = []string{"standard"}, []string{"2K", "4K", "8K"}
 	} else if name == constant.MidjourneyV82Model {
 		qualities, sizes = []string{"standard"}, []string{"1K"}
 	}

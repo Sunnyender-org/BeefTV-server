@@ -1092,6 +1092,64 @@ function ImageBillingDetails({ row }) {
 function itemPrices(row, kind) {
   const seedreamItems = kind === 'image' && seedreamPriceItems(row);
   if (seedreamItems) return seedreamItems;
+  if (kind === 'image' && row.model_name === 'kling-image-4.0') {
+    const table = row.image_price_table;
+    const standard = table?.output?.standard;
+    const klingItems = [];
+    for (const size of ['2K', '4K', '8K']) {
+      if (isPrice(standard?.[size])) {
+        klingItems.push({
+          spec: size,
+          project: '图像生成',
+          unit: '张',
+          value: Number(standard[size]),
+        });
+      }
+    }
+    if (isPrice(table?.reference)) {
+      klingItems.push({
+        spec: '每张',
+        project: '参考图 / 主体',
+        unit: '张',
+        value: Number(table.reference),
+        freeLabel: true,
+      });
+    }
+    if (klingItems.length > 0) return klingItems;
+  }
+  if (kind === 'image' && row.model_name === 'kling-long-image-4.0') {
+    const table = row.image_price_table;
+    const output = table?.output || {};
+    const modes = [
+      ['webpage', '网页设计'],
+      ['ecommerce_short', '电商详情页·短'],
+      ['ecommerce_medium', '电商详情页·中'],
+      ['ecommerce_long', '电商详情页·长'],
+    ];
+    const longItems = [];
+    for (const [quality, label] of modes) {
+      for (const size of ['1K', '2K']) {
+        if (isPrice(output[quality]?.[size])) {
+          longItems.push({
+            spec: `${label} ${size}`,
+            project: '长图生成',
+            unit: '张',
+            value: Number(output[quality][size]),
+          });
+        }
+      }
+    }
+    if (isPrice(table?.reference)) {
+      longItems.push({
+        spec: '每张',
+        project: '参考图',
+        unit: '张',
+        value: Number(table.reference),
+        freeLabel: true,
+      });
+    }
+    if (longItems.length > 0) return longItems;
+  }
   // The catalog stores MJ's unrounded per-image price; each request returns four.
   if (kind === 'image' && row.model_name === 'midjourney-v8.2') {
     const standard = row.image_price_table?.output?.standard;
@@ -1147,7 +1205,7 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
-      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && Boolean(defaultImageTier(row.image_price_table));
+      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && row.model_name !== 'kling-image-4.0' && row.model_name !== 'kling-long-image-4.0' && Boolean(defaultImageTier(row.image_price_table));
       const cap = capabilities?.[row.model_name];
       const label = row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
       return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>

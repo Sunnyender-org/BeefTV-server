@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -254,6 +255,51 @@ func ReassignRejectedVideoTaskTarget(ctx context.Context, pending *Task, channel
 				if err := tx.Model(&VideoPoll{}).Where("task_id = ?", task.ID).Update("channel_id", channelID).Error; err != nil {
 					return err
 				}
+			}
+		}
+		updated = task
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	*pending = updated
+	return nil
+}
+
+// ReassignRejectedImageTaskTarget atomically moves a durable sync-image task's
+// channel, recovery base URL / credential fingerprint, and poll channel after
+// an explicit pre-creation capacity rejection (such as Kling 4.0 code 1303)
+// before any upstream task ID was created. Durable sync-image tasks only apply
+// Channel.UsedQuota upon terminal completion (never at reservation time), so
+// channel quota counters are not adjusted here.
+func ReassignRejectedImageTaskTarget(ctx context.Context, pending *Task, channelID int, baseURL string, credentialFingerprint string) error {
+	if pending == nil || pending.ID == 0 || channelID <= 0 || strings.TrimSpace(baseURL) == "" || strings.TrimSpace(credentialFingerprint) == "" {
+		return errors.New("invalid image failover target")
+	}
+	var updated Task
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task Task
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, pending.ID).Error; err != nil {
+			return err
+		}
+		if task.Status != TaskStatusSubmitting || task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ImageRecovery == nil || task.ChannelId != pending.ChannelId {
+			return errors.New("image dispatch ownership lost")
+		}
+		oldChannel := task.ChannelId
+		task.ChannelId = channelID
+		task.PrivateData.ImageRecovery.BaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		task.PrivateData.ImageRecovery.CredentialFingerprint = strings.TrimSpace(credentialFingerprint)
+		task.PrivateData.MediaDispatchStartedAt = time.Now().Unix()
+		if err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
+			"channel_id":   task.ChannelId,
+			"private_data": task.PrivateData,
+		}).Error; err != nil {
+			return err
+		}
+		if channelID != oldChannel && tx.Migrator().HasTable(&VideoPoll{}) {
+			if err := tx.Model(&VideoPoll{}).Where("task_id = ?", task.ID).Update("channel_id", channelID).Error; err != nil {
+				return err
 			}
 		}
 		updated = task

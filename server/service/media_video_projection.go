@@ -722,7 +722,7 @@ func projectManagedMediaTaskUsage(ctx context.Context, task *model.Task) json.Ra
 		return nil
 	}
 	mode, _ := sb["billing_mode"].(string)
-	if mode != "video_tokens" && mode != "video_seconds" {
+	if mode != "video_tokens" && mode != "video_seconds" && mode != "kling_v4_seconds" {
 		return nil
 	}
 	usage := map[string]any{
@@ -730,6 +730,9 @@ func projectManagedMediaTaskUsage(ctx context.Context, task *model.Task) json.Ra
 	}
 	if res, _ := sb["resolution"].(string); strings.TrimSpace(res) != "" {
 		usage["resolution"] = strings.TrimSpace(res)
+	}
+	if dr, _ := sb["dynamic_range"].(string); strings.TrimSpace(dr) != "" {
+		usage["dynamic_range"] = strings.TrimSpace(dr)
 	}
 	if servedModel, _ := sb["served_model"].(string); strings.TrimSpace(servedModel) != "" {
 		usage["served_model"] = strings.TrimSpace(servedModel)
@@ -751,11 +754,15 @@ func projectManagedMediaTaskUsage(ctx context.Context, task *model.Task) json.Ra
 			usage["completion_tokens"] = tokens
 		}
 	}
-	if mode == "video_seconds" {
+	if mode == "video_seconds" || mode == "kling_v4_seconds" {
 		if _, hasTotal := usage["total_seconds"]; !hasTotal {
 			if outSec, ok := usage["output_seconds"].(float64); ok && outSec > 0 {
 				total := outSec
-				if billedIn, okIn := usage["billable_input_seconds"].(float64); okIn && billedIn > 0 {
+				if mode == "kling_v4_seconds" {
+					if inSec, okIn := usage["input_video_seconds"].(float64); okIn && inSec > 0 {
+						total = math.Max(outSec*2, inSec+outSec)
+					}
+				} else if billedIn, okIn := usage["billable_input_seconds"].(float64); okIn && billedIn > 0 {
 					total += billedIn
 				} else if inSec, okIn := usage["input_video_seconds"].(float64); okIn && inSec > 0 {
 					total += inSec
@@ -815,6 +822,8 @@ func extractSafeMeasurementBilling(raw map[string]any) map[string]any {
 		publicMode = "video_tokens"
 	case "video_seconds", "mps_video_seconds", "ark_audio_seconds":
 		publicMode = "video_seconds"
+	case "kling_v4_seconds":
+		publicMode = "kling_v4_seconds"
 	case "":
 		if positiveUsageInt(raw["total_tokens"]) > 0 {
 			publicMode = "video_tokens"
@@ -830,7 +839,7 @@ func extractSafeMeasurementBilling(raw map[string]any) map[string]any {
 		return nil
 	}
 	out := map[string]any{"billing_mode": publicMode}
-	for _, key := range []string{"resolution", "served_model", "total_tokens", "total_seconds", "output_seconds", "input_video_seconds", "billable_input_seconds"} {
+	for _, key := range []string{"resolution", "dynamic_range", "served_model", "total_tokens", "total_seconds", "output_seconds", "input_video_seconds", "billable_input_seconds"} {
 		if val, ok := raw[key]; ok {
 			out[key] = val
 		}

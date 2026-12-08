@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
+	taskklingv4 "github.com/QuantumNous/new-api/relay/channel/task/klingv4"
 	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	"github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
 	"github.com/QuantumNous/new-api/service"
@@ -283,6 +284,92 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		setVideoModelCapabilities(entry, capability)
 		return
 	}
+	if ratio_setting.IsKlingV4Payload(spec.Payload) && spec.Seconds != nil {
+		entry.DisplayName = spec.Label
+		klingPricing := spec.Pricing
+		if klingPricing.Mode == "" {
+			klingPricing.Mode = "kling_v4_seconds"
+		}
+		if len(klingPricing.Rates) > 0 {
+			entry.VideoPricing = map[string]any{
+				"currency":      "CNY",
+				"mode":          klingPricing.Mode,
+				"rates":         klingPricing.Rates,
+				"display_lines": formatVideoPricingDisplayLines(klingPricing),
+			}
+		}
+		isFlash := ratio_setting.IsKlingV4FlashModel(spec.ID)
+		operations := []string{"text_to_video", "image_to_video", "reference_to_video"}
+		maxI2VImages := 10
+		if isFlash {
+			maxI2VImages = 1
+		}
+		operationReferences := map[string]any{
+			"image_to_video": map[string]any{
+				"maxImages": min(spec.Images.Max, maxI2VImages),
+				"maxVideos": 0,
+				"maxAudios": 0,
+			},
+			"reference_to_video": map[string]any{
+				"maxImages": spec.Images.Max,
+				"maxVideos": spec.Videos.Max,
+				"maxAudios": 0,
+			},
+		}
+		defaultRatio := "16:9"
+		if len(spec.Ratios) > 0 {
+			defaultRatio = spec.Ratios[0]
+		}
+		videoTotalMax := int(spec.Videos.MaxTotalSeconds)
+		if videoTotalMax <= 0 {
+			videoTotalMax = int(taskklingv4.MaxVideoDurationSeconds)
+		}
+		refs := map[string]any{
+			"promptMaxChars":               taskklingv4.MaxPromptWeightedChars,
+			"minImages":                    spec.Images.Min,
+			"maxImages":                    spec.Images.Max,
+			"maxImageBytes":                spec.Images.MaxBytes,
+			"maxVideos":                    spec.Videos.Max,
+			"maxVideoBytes":                spec.Videos.MaxBytes,
+			"minVideoDurationSeconds":      int(taskklingv4.MinVideoDurationSeconds),
+			"maxVideoDurationSeconds":      min(int(taskklingv4.MaxVideoDurationSeconds), videoTotalMax),
+			"maxVideoTotalDurationSeconds": videoTotalMax,
+			"maxAudios":                    0,
+			"maxAudioBytes":                0,
+			"minAudioDurationSeconds":      0,
+			"maxAudioDurationSeconds":      0,
+			"maxAudioTotalDurationSeconds": 0,
+		}
+		applyVideoImageDimensionCapabilities(refs, spec)
+		controls := map[string]any{
+			"audio":       []string{"native", "original"},
+			"maxElements": taskklingv4.MaxElements,
+		}
+		if !isFlash {
+			controls["maxVoices"] = taskklingv4.MaxVoices
+		}
+		if !isFlash && hasConfiguredKlingV4HDRRate(spec, klingPricing) {
+			controls["dynamicRange"] = []string{"sdr", "hdr"}
+		}
+		capability := map[string]any{
+			"references":          refs,
+			"duration":            map[string]any{"selection": "range", "min": spec.Seconds.Min, "max": spec.Seconds.Max, "step": 1, "default": spec.Seconds.Default},
+			"ratios":              spec.Ratios,
+			"defaultRatio":        defaultRatio,
+			"resolutions":         spec.Resolutions,
+			"defaultResolution":   spec.DefaultResolution(),
+			"generateAudio":       map[string]any{"supported": false, "default": true},
+			"watermark":           map[string]any{"supported": true, "default": false},
+			"operations":          operations,
+			"defaultOperation":    "text_to_video",
+			"middleFrame":         !isFlash,
+			"referenceOrder":      true,
+			"operationReferences": operationReferences,
+			"controls":            controls,
+		}
+		setVideoModelCapabilities(entry, capability)
+		return
+	}
 	if spec.Payload != "seedance" || spec.Seconds == nil {
 		return
 	}
@@ -365,6 +452,25 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		capability["directDelivery"] = map[string]any{"supported": true}
 	}
 	setVideoModelCapabilities(entry, capability)
+}
+
+func hasConfiguredKlingV4HDRRate(spec ratio_setting.VideoModelSpec, pricing ratio_setting.VideoPricing) bool {
+	if ratio_setting.IsKlingV4FlashModel(spec.ID) {
+		return false
+	}
+	foundHDRCapable := false
+	for _, res := range spec.Resolutions {
+		normalized := strings.ToLower(strings.TrimSpace(res))
+		if normalized != "1080p" && normalized != "4k" {
+			continue
+		}
+		foundHDRCapable = true
+		rate, ok := pricing.Rates[normalized]
+		if !ok || rate.HDR <= 0 {
+			return false
+		}
+	}
+	return foundHDRCapable
 }
 
 func applyVideoImageDimensionCapabilities(refs map[string]any, spec ratio_setting.VideoModelSpec) {
@@ -473,6 +579,18 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 		}
 		if inv := pricing.FalReference; inv != nil {
 			lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
+		}
+	case "kling_v4_seconds":
+		for _, res := range resolutions {
+			rate := pricing.Rates[res]
+			line := fmt.Sprintf("%s：无视频输入 ¥%s / 秒", res, trimFloat4(rate.Output))
+			if rate.Input > 0 {
+				line += fmt.Sprintf("，含视频输入 ¥%s / 秒（按 max(输出×2, 输入+输出)）", trimFloat4(rate.Input))
+			}
+			if rate.HDR > 0 {
+				line += fmt.Sprintf("，HDR +¥%s / 秒", trimFloat4(rate.HDR))
+			}
+			lines = append(lines, line)
 		}
 	case "tokens":
 		for _, res := range resolutions {

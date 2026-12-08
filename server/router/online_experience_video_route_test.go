@@ -470,7 +470,7 @@ func onlineExperienceVideoCatalogJSON(t *testing.T) string {
 	s.Pricing = ratio_setting.VideoPricing{
 		Mode:                "combined_seconds",
 		MinReferenceSeconds: 4,
-		Rates:               map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:               map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 	token := ratio_setting.VideoTemplate("seedance")
 	token.ID = "online-ws-token-video"
@@ -479,7 +479,7 @@ func onlineExperienceVideoCatalogJSON(t *testing.T) string {
 	token.Pricing = ratio_setting.VideoPricing{
 		Mode:           "tokens",
 		ReferenceImage: 0,
-		Rates:          map[string]ratio_setting.VideoRate{"720p": {46, 28}, "1080p": {51, 31}},
+		Rates:          map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "1080p": {Output: 51, Input: 31}},
 	}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s, token.ID: token})
 	require.NoError(t, err)

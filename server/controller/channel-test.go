@@ -110,6 +110,7 @@ func testChannel(channel *model.Channel, testModel string, endpointType string, 
 		constant.ChannelTypeVidu,
 		constant.ChannelTypeHiggsfield,
 		constant.ChannelTypeSandAI,
+		constant.ChannelTypeKlingV4,
 	}
 	if lo.Contains(unsupportedTestChannelTypes, channel.Type) {
 		channelTypeName := constant.GetChannelTypeName(channel.Type)

@@ -63,12 +63,16 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 	ratio_setting.Wan3VideoModel:          {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方 480P 基准价 ¥0.30/秒，美元参考值按审定口径记为 $0.05/秒；720P 与 1080P 按分辨率倍率换算。"},
 	ratio_setting.Wan3VideoPrimeModel:     {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方 480P 基准价 ¥0.45/秒（国际站 480P $0.068/秒、北京 $0.0636/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
 	ratio_setting.SandAIMagi2Model:        {PerRequest: officialPricePointer(0.08), Unit: OfficialPriceUnitSecond, Source: "https://platform.sand.ai/docs/model-pricing/", Note: "Sand AI 官方 1080p 原价 $0.08/秒（国内站 ¥0.50/秒）。"},
+	ratio_setting.KlingV4Model:            {PerRequest: officialPricePointer(0.15), Unit: OfficialPriceUnitSecond, Source: "https://klingai.com/document-api/pricing/base/video", Note: "可灵 Kling 4.0 官方国内原价：720p ¥1.00/秒、1080p ¥1.50/秒（HDR +¥0.30/秒）、4K ¥3.50/秒（HDR +¥0.50/秒）；含输入视频按 max(出×2, 入+出) × 60% 计费。"},
+	ratio_setting.KlingV4FlashModel:       {PerRequest: officialPricePointer(0.09), Unit: OfficialPriceUnitSecond, Source: "https://klingai.com/document-api/pricing/base/video", Note: "可灵 Kling 4.0 Flash 官方国内原价：720p ¥0.60/秒；含输入视频按 max(出×2, 入+出) × ¥0.40/秒计费。"},
+	"kling-image-4.0":                     {PerRequest: officialPricePointer(0.06), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling Image 4.0 官方国内原价：2K ¥0.40/张、4K ¥0.60/张、8K ¥1.00/张，参考图与参考主体 ¥0.02/张。"},
+	"kling-long-image-4.0":                {PerRequest: officialPricePointer(0.45), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling 4.0 长图生成官方国内原价：网页设计 1K ¥3.50 / 2K ¥3.80；电商详情页 短 1K ¥1.50 / 2K ¥1.80、中 1K ¥3.00 / 2K ¥3.50、长 1K ¥5.00 / 2K ¥5.50；参考图 ¥0.02/张。"},
 	ratio_setting.HappyWanVideoModel:      {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 基准价 ¥0.30/秒（输入与输出同价，美元参考值记为 $0.05/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
 	ratio_setting.HappyWanVideoPrimeModel: {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 输出基准价 ¥0.45/秒（参考视频输入 ¥0.27/秒，为输出 60%）；720P 与 1080P 按 1/2/4 倍率换算。"},
-	"qwen3.8-omni-flash":              {Input: 0.113, Output: 0.382, CacheRead: officialPricePointer(0.014), CacheWrite: officialPricePointer(0), Source: "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/model-pricing", Note: "百炼官方北京/全球原价：输入 $0.113/M（¥0.80/M）、缓存命中 $0.014/M（¥0.10/M）、输出 $0.382/M（¥2.70/M）。"},
-	"claude-fable-5-1":           {Input: 10, Output: 50, CacheRead: officialPricePointer(0.25), CacheWrite: officialPricePointer(12.5), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	"claude-opus-5":              {Input: 5, Output: 25, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(6.25), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
-	"grok-4.6":                   {Input: 2, Output: 6, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(0), Source: "https://docs.x.ai/developers/pricing"},
+	"qwen3.8-omni-flash":                  {Input: 0.113, Output: 0.382, CacheRead: officialPricePointer(0.014), CacheWrite: officialPricePointer(0), Source: "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/model-pricing", Note: "百炼官方北京/全球原价：输入 $0.113/M（¥0.80/M）、缓存命中 $0.014/M（¥0.10/M）、输出 $0.382/M（¥2.70/M）。"},
+	"claude-fable-5-1":                    {Input: 10, Output: 50, CacheRead: officialPricePointer(0.25), CacheWrite: officialPricePointer(12.5), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
+	"claude-opus-5":                       {Input: 5, Output: 25, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(6.25), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
+	"grok-4.6":                            {Input: 2, Output: 6, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(0), Source: "https://docs.x.ai/developers/pricing"},
 	"grok-4.7": {
 		Input: 2, Output: 6, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(0),
 		Source: "https://docs.x.ai/developers/pricing",
@@ -499,6 +503,22 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		},
 		Source: sandaiSource,
 	}
+	const klingOfficialVideoSource = "https://klingai.com/document-api/pricing/base/video"
+	const klingOfficialImageSource = "https://klingai.com/document-api/pricing/base/image"
+	out[ratio_setting.KlingV4Model] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"720p":  1.00,
+			"1080p": 1.50,
+			"4k":    3.50,
+		},
+		Source: klingOfficialVideoSource,
+	}
+	out[ratio_setting.KlingV4FlashModel] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"720p": 0.60,
+		},
+		Source: klingOfficialVideoSource,
+	}
 	out[ratio_setting.HappyWanVideoModel] = OfficialModelPrice{
 		PerSecond: map[string]float64{
 			"480p":  0.30,
@@ -535,6 +555,10 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 	out["midjourney-v8.2"] = OfficialModelPrice{
 		PerRequest: 0.30,
 		Source:     tencentVODSource,
+	}
+	out["kling-image-4.0"] = OfficialModelPrice{
+		PerRequest: 0.40,
+		Source:     klingOfficialImageSource,
 	}
 
 	// Audio models (CNY / 1M chars or tokens, CNY / song, CNY / minute)
@@ -938,7 +962,7 @@ func builtinOfficialUSDPriceReferences() map[string]officialModelPriceUSD {
 		prices[name] = withVideoUSDShape(name, price)
 	}
 	for name, amount := range map[string]float64{
-		"dola-seedream-5-5-261028": 0.035,
+		"dola-seedream-5-5-261028":     0.035,
 		"dola-seedream-5-0-pro-260628": 0.09, "dola-seedream-5-0-flash-260915": 0.018,
 		"seedream-5-0-260128": 0.035, "seedream-5-0-lite-260128": 0.035,
 		"seedream-4-5-251128": 0.04, "seedream-4-0-250828": 0.03,

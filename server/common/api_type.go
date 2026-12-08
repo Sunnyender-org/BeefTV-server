@@ -76,6 +76,8 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeMiniMax
 	case constant.ChannelTypeReplicate:
 		apiType = constant.APITypeReplicate
+	case constant.ChannelTypeKlingV4:
+		apiType = constant.APITypeKlingV4
 	}
 	if apiType == -1 {
 		return constant.APITypeOpenAI, false

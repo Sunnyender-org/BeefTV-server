@@ -416,7 +416,7 @@ func onlineExperienceVideoCatalogJSON(t *testing.T) string {
 	s.Pricing = ratio_setting.VideoPricing{
 		Mode:                "combined_seconds",
 		MinReferenceSeconds: 4,
-		Rates:               map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:               map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 
 	token := ratio_setting.VideoTemplate("seedance")
@@ -426,7 +426,7 @@ func onlineExperienceVideoCatalogJSON(t *testing.T) string {
 	token.Pricing = ratio_setting.VideoPricing{
 		Mode:           "tokens",
 		ReferenceImage: 0,
-		Rates:          map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:          map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 
 	required := ratio_setting.VideoTemplate("seedance")
@@ -438,14 +438,14 @@ func onlineExperienceVideoCatalogJSON(t *testing.T) string {
 	required.Pricing = ratio_setting.VideoPricing{
 		Mode:                "combined_seconds",
 		MinReferenceSeconds: 4,
-		Rates:               map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:               map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 
 	edit := ratio_setting.VideoTemplate("grok-edit")
 	edit.ID = "online-ws-grok-edit"
 	edit.Label = "编辑"
 	edit.SourceGroup = "member"
-	edit.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {1, 0.5}}
+	edit.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {Output: 1, Input: 0.5}}
 
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{
 		s.ID:        s,

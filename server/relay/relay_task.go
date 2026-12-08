@@ -586,6 +586,7 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 	}
 	isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
 	if resp != nil && resp.StatusCode != http.StatusOK &&
+		info.ChannelType != constant.ChannelTypeKlingV4 &&
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
 		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {

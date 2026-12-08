@@ -1335,7 +1335,7 @@ func RelayTask(c *gin.Context) {
 
 		c.Set("task_upstream_model", relayInfo.UpstreamModelName)
 		isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(channel.Type, common.GetContextKeyString(c, constant.ContextKeyChannelKey), relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
-		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || isTokenHubMagi) && taskErr.StatusCode == http.StatusTooManyRequests) {
+		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTokenHubMagi) && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
@@ -1504,12 +1504,13 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 	if taskErr == nil {
 		return false
 	}
-	// Higgsfield Idempotency-Key is account-scoped and Sand AI / TokenHub MAGI-2
-	// task creation is not idempotent; never rotate to another key/channel after an
-	// ambiguous paid create failure (5xx/transport error without explicit rejection).
+	// Higgsfield Idempotency-Key is account-scoped and Sand AI / TokenHub MAGI-2 /
+	// Kling 4.0 task creation is not idempotent; never rotate to another key/channel
+	// after an ambiguous paid create failure (5xx/transport error without explicit rejection).
 	channelType := c.GetInt("channel_type")
-	isNonIdempotentMagi := channelType == constant.ChannelTypeHiggsfield ||
+	isNonIdempotent := channelType == constant.ChannelTypeHiggsfield ||
 		channelType == constant.ChannelTypeSandAI ||
+		channelType == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(
 			channelType,
 			common.GetContextKeyString(c, constant.ContextKeyChannelKey),
@@ -1517,7 +1518,7 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 			common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
 			c.GetString("task_upstream_model"),
 		)
-	if isNonIdempotentMagi && !c.GetBool("video_submission_rejected") {
+	if isNonIdempotent && !c.GetBool("video_submission_rejected") {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {

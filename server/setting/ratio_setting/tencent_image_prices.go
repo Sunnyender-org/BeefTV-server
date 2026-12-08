@@ -110,6 +110,62 @@ func ImagePrices(model, bookID string) *types.ImagePriceTable {
 		}
 		return table
 	}
+	if constant.IsKlingLongImageModel(model) {
+		fixed, _, currency := imageFixedPriceSnapshot(bookID)
+		table := &types.ImagePriceTable{
+			PricebookID:    bookID,
+			Currency:       currency,
+			Output:         map[string]map[string]float64{},
+			DefaultQuality: "ecommerce_medium",
+			DefaultSize:    "1K",
+		}
+		for _, quality := range []string{"webpage", "ecommerce_short", "ecommerce_medium", "ecommerce_long"} {
+			for _, tier := range []string{"1K", "2K"} {
+				if amount, ok := fixed(model + "/" + quality + "/" + tier); ok && amount > 0 {
+					if table.Output[quality] == nil {
+						table.Output[quality] = map[string]float64{}
+					}
+					table.Output[quality][tier] = amount
+				}
+			}
+		}
+		if amount, ok := fixed(model + "/reference"); ok && amount >= 0 {
+			table.Reference = &amount
+		}
+		freeRefs := 0
+		table.FreeReferenceImages = &freeRefs
+		if len(table.Output) == 0 {
+			return nil
+		}
+		return table
+	}
+	if constant.IsKlingV4ImageModel(model) {
+		fixed, _, currency := imageFixedPriceSnapshot(bookID)
+		table := &types.ImagePriceTable{
+			PricebookID:    bookID,
+			Currency:       currency,
+			Output:         map[string]map[string]float64{},
+			DefaultQuality: "standard",
+			DefaultSize:    "2K",
+		}
+		for _, tier := range []string{"2K", "4K", "8K"} {
+			if amount, ok := fixed(model + "/standard/" + tier); ok && amount > 0 {
+				if table.Output["standard"] == nil {
+					table.Output["standard"] = map[string]float64{}
+				}
+				table.Output["standard"][tier] = amount
+			}
+		}
+		if amount, ok := fixed(model + "/reference"); ok && amount >= 0 {
+			table.Reference = &amount
+		}
+		freeRefs := 0
+		table.FreeReferenceImages = &freeRefs
+		if len(table.Output) == 0 {
+			return nil
+		}
+		return table
+	}
 	if model == constant.MidjourneyV82Model {
 		fixed, _, currency := imageFixedPriceSnapshot(bookID)
 		free := 0.0

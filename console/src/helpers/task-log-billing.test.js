@@ -386,4 +386,36 @@ describe('task-log-billing video billing helpers', () => {
       '2600010949-WorkflowTask-example0001',
     );
   });
+
+  test('parses Kling 4.0 kling_v4_seconds receipts with HDR and reference video formula', () => {
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'kling_v4_seconds',
+        resolution: '4k',
+        dynamic_range: 'hdr',
+        output_seconds: 5,
+        output_price_cny: 3.5,
+        hdr_price_cny: 0.5,
+        settled_amount_cny: 20,
+        currency: 'CNY',
+      }),
+    ).toBe('按秒计费 · 4k HDR · 5 s × ¥3.5/s + 5 s × ¥0.5/s (HDR) = ¥20');
+
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'kling_v4_seconds',
+        resolution: '1080p',
+        dynamic_range: 'hdr',
+        output_seconds: 5,
+        input_video_seconds: 3,
+        output_price_cny: 1.5,
+        video_input_price_cny: 0.9,
+        hdr_price_cny: 0.3,
+        settled_amount_cny: 10.5,
+        currency: 'CNY',
+      }),
+    ).toBe(
+      '按秒计费 · 1080p HDR · max(5×2, 3+5) = 10 s × ¥0.9/s + 5 s × ¥0.3/s (HDR) = ¥10.5',
+    );
+  });
 });

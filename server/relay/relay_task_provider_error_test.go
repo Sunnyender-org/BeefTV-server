@@ -39,7 +39,7 @@ func TestSeedanceProviderConstraintReachesTheClientAsOneSentence(t *testing.T) {
 	spec.Label = "Seedance 2.0 Mini"
 	spec.Resolutions = []string{"480p", "720p"}
 	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
-		"480p": {23.7349, 14.24094}, "720p": {23.7349, 14.24094},
+		"480p": {Output: 23.7349, Input: 14.24094}, "720p": {Output: 23.7349, Input: 14.24094},
 	}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestSeedanceUnrecognizedProviderRejectionStaysVerbatim(t *testing.T) {
 	spec.ID = "seedance-2.0-mini"
 	spec.Label = "Seedance 2.0 Mini"
 	spec.Resolutions = []string{"480p"}
-	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {23.7349, 14.24094}}}
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {Output: 23.7349, Input: 14.24094}}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
@@ -118,7 +118,7 @@ func TestSeedanceBytePlusRealPersonRejectionLocalizesWithoutLeakingJSONOrRequest
 	spec.ID = "seedance-2.5"
 	spec.Label = "Seedance 2.5"
 	spec.Resolutions = []string{"720p"}
-	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {70, 42}}}
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 70, Input: 42}}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{spec.ID: spec})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))

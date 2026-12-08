@@ -6,6 +6,7 @@ import {
   enterpriseUnitLabel,
   formatEnterpriseOfficialDiscount,
   sortVideoResolutions,
+  validateEnterprisePrices,
 } from './enterprise-cny-pricebook-state';
 
 describe('enterprise-cny-pricebook-state', () => {
@@ -207,5 +208,37 @@ describe('enterprise-cny-pricebook-state', () => {
     expect(enterpriseUnitLabel(fixed, { unit: 'song' })).toBe('元 / 首');
     expect(enterpriseUnitLabel(fixed, { unit: 'image' })).toBe('元 / 张');
     expect(enterpriseUnitLabel(fixed, { unit: 'request' })).toBe('元 / 次');
+  });
+
+  test('supports kling_v4_seconds video pricing with optional HDR add-on', () => {
+    const klingEntry = {
+      video_pricing: {
+        mode: 'kling_v4_seconds',
+        rates: {
+          '720p': { output: 1.0, reference_video: 0.6 },
+          '1080p': { output: 1.5, reference_video: 0.9, hdr: 0.3 },
+          '4k': { output: 3.5, reference_video: 2.1, hdr: 0.5 },
+        },
+        reference_image: 0,
+        min_reference_seconds: 0,
+      },
+    };
+    expect(
+      enterprisePriceFields(klingEntry, { category: 'video' }, 'kling-4.0').map(
+        (f) => `${f.resolution}:${f.label}`,
+      ),
+    ).toEqual([
+      '720p:输出',
+      '720p:含视频输入',
+      '1080p:输出',
+      '1080p:含视频输入',
+      '1080p:HDR 附加费',
+      '4k:输出',
+      '4k:含视频输入',
+      '4k:HDR 附加费',
+    ]);
+    expect(
+      validateEnterprisePrices({ 'kling-4.0': klingEntry }),
+    ).toBe(true);
   });
 });

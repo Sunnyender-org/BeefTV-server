@@ -20,7 +20,7 @@ func TestValidateCatalogVideoDurationExplainsRange(t *testing.T) {
 	s.ID = "hint-mini"
 	s.Label = "Mini"
 	s.Resolutions = []string{"480p"}
-	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {1, 1}}}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {Output: 1, Input: 1}}}
 	raw, _ := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
 
@@ -39,14 +39,14 @@ func TestValidateCatalogVideoDefaultsAndAudioLimits(t *testing.T) {
 	mini.Label = "Mini"
 	mini.Resolutions = []string{"480p", "720p"}
 	mini.Audios = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 30 * 1024 * 1024, MaxTotalSeconds: 15}
-	mini.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {1, 1}, "720p": {1, 1}}}
+	mini.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {Output: 1, Input: 1}, "720p": {Output: 1, Input: 1}}}
 
 	self := ratio_setting.VideoTemplate("seedance")
 	self.ID = "seedance-2.0-self-developed"
 	self.Label = "Seedance 2.0"
 	self.Resolutions = []string{"720p", "1080p", "2k", "4k"}
 	self.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{
-		"720p": {42.72282, 26.244018}, "1080p": {46.995102, 28.685322}, "2k": {46.995102, 28.685322}, "4k": {24.41304, 14.647824},
+		"720p": {Output: 42.72282, Input: 26.244018}, "1080p": {Output: 46.995102, Input: 28.685322}, "2k": {Output: 46.995102, Input: 28.685322}, "4k": {Output: 24.41304, Input: 14.647824},
 	}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{mini.ID: mini, self.ID: self})
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestValidateCatalogVideoDurationUsesWinningFieldOnly(t *testing.T) {
 	s.FrameRatioAdaptive = true
 	s.Unsupported = []string{"seed", "camera_fixed", "frames"}
 	s.WebSearch = true
-	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {65.304882, 39.060864}, "1080p": {83.614662, 50.046732}}}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 65.304882, Input: 39.060864}, "1080p": {Output: 83.614662, Input: 50.046732}}}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
@@ -123,7 +123,7 @@ func TestValidateCatalogVideoDurationUsesWinningFieldOnly(t *testing.T) {
 	two.Audios = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
 	two.Ratios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
 	two.Unsupported = []string{"seed", "camera_fixed", "frames"}
-	two.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {42.72282, 26.244018}, "1080p": {46.995102, 28.685322}}}
+	two.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 42.72282, Input: 26.244018}, "1080p": {Output: 46.995102, Input: 28.685322}}}
 	raw, err = common.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s, two.ID: two})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))

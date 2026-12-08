@@ -195,6 +195,11 @@ export const CHANNEL_OPTIONS = [
     color: 'cyan',
     label: 'Sand AI',
   },
+  {
+    value: 70,
+    color: 'orange',
+    label: '可灵 Kling 4.0 官方',
+  },
 ];
 
 // Channel types that support upstream model list fetching in UI.

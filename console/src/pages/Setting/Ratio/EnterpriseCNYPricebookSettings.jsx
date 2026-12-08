@@ -653,6 +653,9 @@ export default function EnterpriseCNYPricebookSettings({
                   {entry.video_pricing?.mode === 'combined_seconds' && (
                     <small>{t('输出与参考视频合并时长计费')}</small>
                   )}
+                  {entry.video_pricing?.mode === 'kling_v4_seconds' && (
+                    <small>{t('Kling 4.0 按秒计费（支持含视频输入与 HDR 附加费）')}</small>
+                  )}
                   {meta?.note && <small>{meta.note}</small>}
                 </div>
                 <div className='epb-fields'>

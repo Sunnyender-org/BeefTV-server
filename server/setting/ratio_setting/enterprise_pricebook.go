@@ -61,15 +61,18 @@ func ParseEnterpriseCNYPricebook(raw string) (map[string]EnterpriseCNYModelPrice
 				return nil, fmt.Errorf("参考生成汇率须为 5–10，美元预留金额须大于 0 且不超过 100: %s", name)
 			}
 		}
-		if video.Mode != "tokens" && video.Mode != "seconds" && video.Mode != "combined_seconds" {
+		if video.Mode != "tokens" && video.Mode != "seconds" && video.Mode != "combined_seconds" && video.Mode != "kling_v4_seconds" {
 			return nil, fmt.Errorf("视频计价模式无效: %s", name)
 		}
 		if len(video.Rates) == 0 || len(video.Rates) > 16 || !validVideoPrice(video.ReferenceImage, false) || video.FreeReferenceImages < 0 || video.FreeReferenceImages > 12 || video.MinReferenceSeconds < 0 || video.MinReferenceSeconds > 30 {
 			return nil, fmt.Errorf("视频价格配置无效: %s", name)
 		}
 		for resolution, rate := range video.Rates {
-			if resolution == "" || strings.TrimSpace(resolution) != resolution || len(resolution) > 32 || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) {
+			if resolution == "" || strings.TrimSpace(resolution) != resolution || len(resolution) > 32 || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) || !validVideoPrice(rate.HDR, false) {
 				return nil, fmt.Errorf("视频分辨率价格无效: %s", name)
+			}
+			if rate.HDR > 0 && (video.Mode != "kling_v4_seconds" || IsKlingV4FlashModel(name) || (resolution != "1080p" && resolution != "4k")) {
+				return nil, fmt.Errorf("视频 HDR 附加费仅支持 kling-4.0 的 1080p 与 4k: %s", name)
 			}
 		}
 	}
@@ -127,9 +130,18 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 		return VideoModelSpec{}, false
 	}
 	spec, ok := EffectiveVideoCatalog()[name]
-	if !ok && name == WhatsTokenSeedanceMiniModel {
-		spec = seedanceMiniVideoSpec()
-		ok = true
+	if !ok {
+		switch name {
+		case WhatsTokenSeedanceMiniModel:
+			spec = seedanceMiniVideoSpec()
+			ok = true
+		case KlingV4Model:
+			spec = VideoTemplate(PayloadKlingV4)
+			ok = true
+		case KlingV4FlashModel:
+			spec = KlingV4FlashTemplate()
+			ok = true
+		}
 	}
 	if !ok {
 		return VideoModelSpec{}, false

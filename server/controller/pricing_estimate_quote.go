@@ -288,7 +288,7 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 		return pricingUnknown("暂无价格")
 	}
 	if image := table.Image; image != nil {
-		seedream := image.Output["standard"] != nil
+		seedream := image.Output["standard"] != nil && !constant.IsKlingV4ImageModel(target.Model)
 		tier := pricingImageTier(image, target.Model, target.Size, seedream)
 		freeRefs := 0
 		if image.FreeReferenceImages != nil {
@@ -485,8 +485,28 @@ func pricingImageTier(image *pricingImageTable, modelName, size string, seedream
 		return ""
 	}
 	trimmedModel := strings.TrimSpace(modelName)
+	if constant.IsKlingLongImageModel(trimmedModel) {
+		switch size {
+		case "1K", "2K":
+			return size
+		}
+		return ""
+	}
+	if constant.IsKlingV4ImageModel(trimmedModel) {
+		switch {
+		case size == "2K" || size == "4K" || size == "8K":
+			return size
+		case pixels && max(width, height) <= 3072 && int64(width)*int64(height) <= 4_800_000:
+			return "2K"
+		case pixels && max(width, height) <= 6144 && int64(width)*int64(height) <= 18_500_000:
+			return "4K"
+		case pixels:
+			return "8K"
+		}
+		return ""
+	}
 	switch {
-	case size == "1K" || size == "2K" || size == "4K":
+	case size == "1K" || size == "2K" || size == "4K" || size == "8K":
 		return size
 	case pixels && (dto.TencentImageFamily(trimmedModel) != "" || constant.TencentImageFallbackModel(trimmedModel) != ""):
 		return dto.TencentImagePixelTier(width, height)
@@ -527,6 +547,14 @@ func pricingQualityLabel(quality string) string {
 		return "超高质量"
 	case "max":
 		return "最高质量"
+	case "webpage":
+		return "网页设计"
+	case "ecommerce_short":
+		return "电商·短"
+	case "ecommerce_medium":
+		return "电商·中"
+	case "ecommerce_long":
+		return "电商·长"
 	case "standard", "":
 		return ""
 	}

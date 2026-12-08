@@ -221,6 +221,31 @@ function basePriceFields(entry, meta = null, name = '', savedEntry = null) {
       }
       return fields;
     }
+    if (video.mode === 'kling_v4_seconds') {
+      for (const resolution of resolutions) {
+        fields.push(
+          {
+            path: ['video_pricing', 'rates', resolution, 'output'],
+            label: '输出',
+            resolution,
+          },
+          {
+            path: ['video_pricing', 'rates', resolution, 'reference_video'],
+            label: '含视频输入',
+            resolution,
+          },
+        );
+        const resLower = String(resolution || '').toLowerCase();
+        if (resLower === '1080p' || resLower === '4k' || Number(video.rates?.[resolution]?.hdr) > 0) {
+          fields.push({
+            path: ['video_pricing', 'rates', resolution, 'hdr'],
+            label: 'HDR 附加费',
+            resolution,
+          });
+        }
+      }
+      return fields;
+    }
     if (video.mode === 'combined_seconds') {
       for (const resolution of resolutions) {
         fields.push(
@@ -413,7 +438,7 @@ export function validateEnterprisePrices(prices) {
           'min_reference_seconds',
           'fal_reference',
         ]) &&
-        ['tokens', 'seconds', 'combined_seconds'].includes(video.mode) &&
+        ['tokens', 'seconds', 'combined_seconds', 'kling_v4_seconds'].includes(video.mode) &&
         object(video.rates) &&
         Object.keys(video.rates).length > 0 &&
         Object.keys(video.rates).length <= 16 &&
@@ -437,9 +462,10 @@ export function validateEnterprisePrices(prices) {
           ([resolution, rate]) =>
             validName(resolution, 32) &&
             object(rate) &&
-            onlyKeys(rate, ['output', 'reference_video']) &&
+            onlyKeys(rate, ['output', 'reference_video', 'hdr']) &&
             number(rate.output, true) &&
-            number(rate.reference_video),
+            number(rate.reference_video) &&
+            (rate.hdr === undefined || number(rate.hdr)),
         )
       );
     }

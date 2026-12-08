@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/gin-gonic/gin"
 )
@@ -152,7 +153,15 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 			}
 			// Delivery preference is gateway-only; never forward it to upstream providers.
 			continue
-		case "n", "size", "quality", "style", "background", "output_format", "output_compression", "moderation", "partial_images", "stream", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation", "sequential_image_generation_options", "optimize_prompt_options", "safety_identifier", "logo_add", "watermark", "input_fidelity", "seed", "revise", "footnote", "complexity", "frame_count", "frame_duration_ms", "svg":
+		case "n", "size", "quality", "style", "background", "output_format", "output_compression", "moderation", "partial_images", "stream", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation", "sequential_image_generation_options", "optimize_prompt_options", "safety_identifier", "logo_add", "watermark", "input_fidelity", "seed", "revise", "footnote", "complexity", "frame_count", "frame_duration_ms", "svg", "aspect_ratio", "resolution", "result_type", "series_amount":
+		case "skill", "length", "style_refer_image", "subject_refer_image":
+			if !constant.IsKlingLongImageModel(req.Model) {
+				return req, nil, "", fmt.Errorf("unsupported media option %s", key)
+			}
+		case "elements":
+			if !constant.IsKlingStandardImageModel(req.Model) {
+				return req, nil, "", fmt.Errorf("unsupported media option %s", key)
+			}
 		default:
 			return req, nil, "", fmt.Errorf("unsupported media option %s", key)
 		}
@@ -170,10 +179,20 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 			return req, nil, "", errors.New("invalid image output count")
 		}
 	}
+	for _, optKey := range []string{"style_refer_image", "subject_refer_image"} {
+		if rawOpt, ok := out[optKey]; ok && string(rawOpt) != "null" {
+			var optURL string
+			if common.Unmarshal(rawOpt, &optURL) != nil || !IsDirectImageHTTPS(optURL) {
+				return req, nil, "", fmt.Errorf("%s requires a public HTTPS URL", optKey)
+			}
+		}
+	}
 	out["model"], _ = common.Marshal(req.Model)
 	out["prompt"], _ = common.Marshal(req.Input.Prompt)
 	references := []string{}
 	mask := ""
+	styleRef := ""
+	subjectRef := ""
 	if raw, exists := input["references"]; exists && string(raw) != "null" {
 		var items []map[string]json.RawMessage
 		if common.Unmarshal(raw, &items) != nil {
@@ -199,6 +218,22 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 				return req, nil, "", errors.New("only one mask is supported")
 			}
 			mask = ref.URL
+		case "style_refer_image":
+			if !constant.IsKlingLongImageModel(req.Model) {
+				return req, nil, "", errors.New("unsupported image reference role")
+			}
+			if styleRef != "" {
+				return req, nil, "", errors.New("only one style_refer_image is supported")
+			}
+			styleRef = ref.URL
+		case "subject_refer_image":
+			if !constant.IsKlingLongImageModel(req.Model) {
+				return req, nil, "", errors.New("unsupported image reference role")
+			}
+			if subjectRef != "" {
+				return req, nil, "", errors.New("only one subject_refer_image is supported")
+			}
+			subjectRef = ref.URL
 		default:
 			return req, nil, "", errors.New("unsupported image reference role")
 		}
@@ -206,17 +241,30 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 	if len(references) > 128 {
 		return req, nil, "", errors.New("too many image references")
 	}
+	hasAnyRef := len(references) > 0 || styleRef != "" || subjectRef != ""
 	path := "/v1/images/generations"
 	if req.Operation == "edit" {
 		path = "/v1/images/edits"
-		if len(references) == 0 {
+		if !hasAnyRef {
 			return req, nil, "", errors.New("image edit requires a reference")
 		}
-	} else if len(references) != 0 || mask != "" {
+	} else if hasAnyRef || mask != "" {
 		return req, nil, "", errors.New("references require the edit operation")
 	}
 	if len(references) > 0 {
 		out["image"], _ = common.Marshal(references)
+	}
+	if styleRef != "" {
+		if _, exists := out["style_refer_image"]; exists {
+			return req, nil, "", errors.New("style_refer_image cannot be specified in both references and options")
+		}
+		out["style_refer_image"], _ = common.Marshal(styleRef)
+	}
+	if subjectRef != "" {
+		if _, exists := out["subject_refer_image"]; exists {
+			return req, nil, "", errors.New("subject_refer_image cannot be specified in both references and options")
+		}
+		out["subject_refer_image"], _ = common.Marshal(subjectRef)
 	}
 	if mask != "" {
 		out["mask"], _ = common.Marshal(mask)

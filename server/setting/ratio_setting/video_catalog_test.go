@@ -15,7 +15,7 @@ func TestVideoCatalogConfiguredPricesAndDynamicRoutes(t *testing.T) {
 	s.ID = "new-mini"
 	s.Label = "Mini"
 	s.SourceGroup = "supplier-mini"
-	s.Pricing = VideoPricing{Mode: "combined_seconds", MinReferenceSeconds: 4, ReferenceImage: 0.2, Rates: map[string]VideoRate{"720p": {2, 0.5}, "1080p": {3, 0.8}}}
+	s.Pricing = VideoPricing{Mode: "combined_seconds", MinReferenceSeconds: 4, ReferenceImage: 0.2, Rates: map[string]VideoRate{"720p": {Output: 2, Input: 0.5}, "1080p": {Output: 3, Input: 0.8}}}
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, UpdateVideoCatalog(string(raw)))
@@ -50,13 +50,13 @@ func TestVideoCatalogRejectsUnpricedAndInvalidParameters(t *testing.T) {
 		_, err := ParseVideoCatalog(string(raw))
 		require.Error(t, err)
 	}
-	s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {1, 0.5}}}
+	s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {Output: 1, Input: 0.5}}}
 	raw, _ := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	_, err := ParseVideoCatalog(string(raw))
 	require.ErrorContains(t, err, "1080p")
 }
 func TestVideoCatalogAdditiveBillingIncludesReferenceImages(t *testing.T) {
-	p := VideoPricing{Mode: "seconds", ReferenceImage: 0.012, Rates: map[string]VideoRate{"720p": {0.42, 0.5}}}
+	p := VideoPricing{Mode: "seconds", ReferenceImage: 0.012, Rates: map[string]VideoRate{"720p": {Output: 0.42, Input: 0.5}}}
 	cost, err := p.Cost("720p", 5, 3, 2)
 	require.NoError(t, err)
 	require.InDelta(t, 3.624, cost, 1e-9)
@@ -92,7 +92,7 @@ func TestSeedanceTokenCatalogRejectsAutoWhenMinExceedsMax(t *testing.T) {
 	s.ID, s.Label = "seedance-2.5-self-developed", "Seedance 2.5"
 	s.Resolutions = []string{"720p"}
 	s.Seconds = &VideoSeconds{Min: 10, Max: 4, Default: -1, Auto: true}
-	s.Pricing = VideoPricing{Mode: "tokens", Rates: map[string]VideoRate{"720p": {1, 1}}}
+	s.Pricing = VideoPricing{Mode: "tokens", Rates: map[string]VideoRate{"720p": {Output: 1, Input: 1}}}
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	_, err = ParseVideoCatalog(string(raw))
@@ -110,7 +110,7 @@ func TestSeedanceTokenCatalogRejectsGrokSizedLimitsOnSecondsProtocol(t *testing.
 	s := VideoTemplate("grok")
 	s.ID, s.Label = "grok-imagine-video-1.5", "Grok 视频"
 	s.Images.Max = 30
-	s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{"480p": {1, 0}, "720p": {1, 0}, "1080p": {1, 0}}}
+	s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{"480p": {Output: 1, Input: 0}, "720p": {Output: 1, Input: 0}, "1080p": {Output: 1, Input: 0}}}
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	_, err = ParseVideoCatalog(string(raw))
@@ -130,7 +130,7 @@ func TestVideoCatalogDefaultResolutionFollowsCatalogOrder(t *testing.T) {
 func TestVideoCatalogAllowsZeroAudioLimitsAndRejectsInvalidAudioLimits(t *testing.T) {
 	s := VideoTemplate("seedance")
 	s.ID, s.Label = "mini", "Mini"
-	s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {1, 0.5}, "1080p": {2, 1}}}
+	s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {Output: 1, Input: 0.5}, "1080p": {Output: 2, Input: 1}}}
 	require.Zero(t, s.Audios.Max)
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
@@ -160,7 +160,7 @@ func TestConfiguredTokenPriceProjectionSupports2KAndKeepsExactRates(t *testing.T
 	s.ID, s.Label = "seedance-2.0-self-developed", "Seedance 2.0 Self-developed"
 	s.Resolutions = []string{"720p", "1080p", "2k", "4k"}
 	s.Pricing = VideoPricing{Mode: "tokens", Rates: map[string]VideoRate{
-		"720p": {20, 12}, "1080p": {30, 18}, "2k": {30, 18}, "4k": {10, 6},
+		"720p": {Output: 20, Input: 12}, "1080p": {Output: 30, Input: 18}, "2k": {Output: 30, Input: 18}, "4k": {Output: 10, Input: 6},
 	}}
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
@@ -205,7 +205,7 @@ func TestLegacyMiniCapabilityDoesNotBecomeStoredPrice(t *testing.T) {
 	_, ok = ResolveVideoCapability("unknown-mini", "seedance")
 	require.False(t, ok)
 	s.SourceGroup = "private"
-	s.Pricing.Rates = map[string]VideoRate{"480p": {2, 1}, "720p": {2, 1}}
+	s.Pricing.Rates = map[string]VideoRate{"480p": {Output: 2, Input: 1}, "720p": {Output: 2, Input: 1}}
 	raw, err := common.Marshal(map[string]VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, UpdateVideoCatalog(string(raw)))

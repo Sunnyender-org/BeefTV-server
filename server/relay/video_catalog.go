@@ -38,6 +38,11 @@ func validateCatalogVideoRequest(c *gin.Context, info *relaycommon.RelayInfo) er
 		// integer 4-30s duration, 1080p, 6 ratios, and media counts in its adaptor.
 		return nil
 	}
+	if ratio_setting.IsKlingV4Payload(spec.Payload) {
+		// Kling 4.0 / 4.0 Flash validates resolutions (case-insensitively), durations,
+		// HDR/audio flags, role ordering, and media limits inside its task adaptor.
+		return nil
+	}
 	if spec.Payload == ratio_setting.PayloadTokenHubKling {
 		return validateTokenHubKlingCatalogRequest(c, spec, raw)
 	}

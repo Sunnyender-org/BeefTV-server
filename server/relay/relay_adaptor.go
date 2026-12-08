@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/jina"
+	"github.com/QuantumNous/new-api/relay/channel/klingv4"
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/mistral"
 	"github.com/QuantumNous/new-api/relay/channel/mokaai"
@@ -32,13 +33,14 @@ import (
 	taskali "github.com/QuantumNous/new-api/relay/channel/task/ali"
 	taskdoubao "github.com/QuantumNous/new-api/relay/channel/task/doubao"
 	taskfal "github.com/QuantumNous/new-api/relay/channel/task/fal"
-	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
-	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
-	taskmps "github.com/QuantumNous/new-api/relay/channel/task/mps"
 	taskGemini "github.com/QuantumNous/new-api/relay/channel/task/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/task/hailuo"
+	taskhiggsfield "github.com/QuantumNous/new-api/relay/channel/task/higgsfield"
 	taskjimeng "github.com/QuantumNous/new-api/relay/channel/task/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/task/kling"
+	taskklingv4 "github.com/QuantumNous/new-api/relay/channel/task/klingv4"
+	taskmps "github.com/QuantumNous/new-api/relay/channel/task/mps"
+	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	tasksora "github.com/QuantumNous/new-api/relay/channel/task/sora"
 	"github.com/QuantumNous/new-api/relay/channel/task/suno"
 	tasktokenhub "github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
@@ -122,6 +124,8 @@ func GetAdaptor(apiType int) channel.Adaptor {
 		return &minimax.Adaptor{}
 	case constant.APITypeReplicate:
 		return &replicate.Adaptor{}
+	case constant.APITypeKlingV4:
+		return &klingv4.Adaptor{}
 	}
 	return nil
 }
@@ -178,6 +182,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 			return &taskhiggsfield.TaskAdaptor{}
 		case constant.ChannelTypeSandAI:
 			return &tasksandai.TaskAdaptor{}
+		case constant.ChannelTypeKlingV4:
+			return &taskklingv4.TaskAdaptor{}
 		case constant.ChannelTypeTencent:
 			return tasktokenhub.NewDispatchAdaptor()
 		}

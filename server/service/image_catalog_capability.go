@@ -217,6 +217,71 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.DirectDelivery = &dto.ImageParameterSupport{Supported: true}
 		return c
 	}
+	if channelType == constant.ChannelTypeKlingV4 {
+		if constant.IsKlingLongImageModel(upstream) {
+			c.References = dto.ImageReferenceConfig{
+				PromptMaxChars: dto.KlingLongImageMaxPromptRune,
+				MaxImages:      dto.KlingLongImageMaxEcommerceRefs,
+				MaxImageBytes:  30 * 1024 * 1024,
+			}
+			c.Size = dto.ImageSizeConfig{
+				Parameter: "size",
+				Values:    []string{"1K", "2K"},
+				Default:   "1K",
+			}
+			c.Size.Tiers = []string{"1K", "2K"}
+			c.Quality = dto.ImageQualityConfig{Supported: false, Values: []string{}, Default: "ecommerce_medium"}
+			c.SequentialGeneration.Supported = false
+			c.MaxOutputs = 1
+			c.Controls = map[string]dto.MediaTaskControl{
+				"skill": {Type: "string", Enum: []any{"ecommerce", "webpage"}, Default: "ecommerce"},
+				"length": {
+					Type:        "string",
+					Enum:        []any{"short", "medium", "long"},
+					Default:     "medium",
+					VisibleWhen: map[string]any{"skill": "ecommerce"},
+				},
+				"watermark": {Type: "boolean", Default: false},
+			}
+			return c
+		}
+		if !constant.IsKlingStandardImageModel(upstream) {
+			return nil
+		}
+		c.References = dto.ImageReferenceConfig{
+			PromptMaxChars: dto.KlingImageMaxPromptRune,
+			MaxImages:      dto.KlingImageMaxReferences,
+			MaxImageBytes:  30 * 1024 * 1024,
+		}
+		c.Size = dto.ImageSizeConfig{
+			Parameter: "size",
+			Values:    []string{"2K", "4K", "8K"},
+			Default:   "2K",
+			Presets:   dto.KlingImageSizePresets(),
+		}
+		c.Size.Tiers = deriveImageSizeTiers(c.Size.Presets, c.Size.Values)
+		c.Quality = dto.ImageQualityConfig{Supported: false, Values: []string{}, Default: "standard"}
+		c.SequentialGeneration.Supported = true
+		c.MaxOutputs = dto.KlingImageMaxSingleN
+		ratios := make([]any, 0, len(dto.KlingImageSupportedAspectRatios()))
+		for _, r := range dto.KlingImageSupportedAspectRatios() {
+			ratios = append(ratios, r)
+		}
+		c.Controls = map[string]dto.MediaTaskControl{
+			"watermark":    {Type: "boolean", Default: false},
+			"aspect_ratio": {Type: "string", Enum: ratios, Default: "auto"},
+			"result_type":  {Type: "string", Enum: []any{"single", "series"}, Default: "single"},
+			"series_amount": {
+				Type:        "integer",
+				Min:         floatPtr(dto.KlingImageMinSeriesN),
+				Max:         floatPtr(dto.KlingImageMaxSeriesN),
+				Step:        floatPtr(1),
+				Default:     4,
+				VisibleWhen: map[string]any{"result_type": "series"},
+			},
+		}
+		return c
+	}
 	if channelType != constant.ChannelTypeTencent {
 		return nil
 	}

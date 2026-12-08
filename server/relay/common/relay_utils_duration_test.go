@@ -32,7 +32,7 @@ func TestValidateBasicTaskRequestAllowsSeedanceAutoDuration(t *testing.T) {
 	s.ID, s.Label = "seedance-2.5-self-developed", "Seedance 2.5"
 	s.Resolutions = []string{"720p"}
 	s.Seconds = &ratio_setting.VideoSeconds{Min: 4, Max: 30, Default: -1, Auto: true}
-	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {65.304882, 39.060864}}}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 65.304882, Input: 39.060864}}}
 	raw, err := core.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))

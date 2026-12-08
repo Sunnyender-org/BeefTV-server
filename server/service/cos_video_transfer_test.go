@@ -294,6 +294,8 @@ func TestCOSVideoTransferDualRouteAndFallback(t *testing.T) {
 		"https://backup-oss-cn-hongkong.oss-cn-beijing.aliyuncs.com/video.mp4",
 		"https://cn-beijing.maas.qwencloudapi.com/result/video.mp4",
 		"https://video.example-cdn.cn/videos/result.mp4",
+		"https://p2-fdl.klingai.com/ksc2/out.png",
+		"https://v4-fdl.kechuangai.com/ksc2/out.mp4",
 	} {
 		require.True(t, isDomesticMediaSourceURL(src), src)
 		prevDomestic, prevOverseas := domesticCalls, overseasCalls

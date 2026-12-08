@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -208,6 +209,9 @@ func syncImageFailReasonWithInfo(info *relaycommon.RelayInfo, err *types.NewAPIE
 		if strings.Contains(strings.ToLower(message), "http://") || strings.Contains(strings.ToLower(message), "https://") {
 			message = relaycommon.SanitizePollFailureReason(message)
 		}
+	}
+	if failureCode == "" && err.StatusCode == http.StatusTooManyRequests {
+		failureCode = "rate_limit_exceeded"
 	}
 	if failureCode == "" && code != "" && !isInternalFailureCode(err.GetErrorCode()) {
 		failureCode = code

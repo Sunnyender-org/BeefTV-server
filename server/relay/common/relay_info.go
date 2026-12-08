@@ -788,8 +788,10 @@ func GenRelayInfoGemini(c *gin.Context, request dto.Request) *RelayInfo {
 func GenRelayInfoImage(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	info.RelayFormat = types.RelayFormatOpenAIImage
-	info.PreConsumeDurableSyncImage = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeTencent &&
-		strings.HasPrefix(common.GetContextKeyString(c, constant.ContextKeyChannelKey), "vod|")
+	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	info.PreConsumeDurableSyncImage = (channelType == constant.ChannelTypeTencent &&
+		strings.HasPrefix(common.GetContextKeyString(c, constant.ContextKeyChannelKey), "vod|")) ||
+		channelType == constant.ChannelTypeKlingV4
 	return info
 }
 

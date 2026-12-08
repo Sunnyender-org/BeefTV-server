@@ -136,7 +136,10 @@ func isDomesticMediaSourceURL(rawURL string) bool {
 	if strings.HasSuffix(host, ".qwencloudapi.com") {
 		return isDomesticQwenCloudHost(host)
 	}
-	for _, suffix := range []string{".cn", ".qcloud.com", ".vod-qcloud.com", ".tencentmaas.com", ".gtimg.com", ".qq.com", ".myhuaweicloud.com", ".baidubce.com", ".byteimg.com", ".minimaxi.com", ".yximgs.com", ".kwai.net", ".ksyun.com", ".shengshu-ai.com"} {
+	if strings.HasSuffix(host, ".klingai.com") {
+		return !strings.Contains(host, "singapore") && !strings.Contains(host, "global") && !strings.Contains(host, "-sg") && !strings.Contains(host, "overseas")
+	}
+	for _, suffix := range []string{".cn", ".qcloud.com", ".vod-qcloud.com", ".tencentmaas.com", ".gtimg.com", ".qq.com", ".myhuaweicloud.com", ".baidubce.com", ".byteimg.com", ".minimaxi.com", ".yximgs.com", ".kwai.net", ".ksyun.com", ".shengshu-ai.com", ".kechuangai.com"} {
 		if strings.HasSuffix(host, suffix) {
 			return true
 		}

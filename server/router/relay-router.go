@@ -204,6 +204,11 @@ func SetRelayRouter(router *gin.Engine) {
 		toolsRouter := relayV1Router.Group("/tools")
 		toolsRouter.POST("/search", controller.ToolWebSearch)
 		toolsRouter.POST("/fetch", controller.ToolWebFetch)
+
+		// Read-only Kling official preset catalogs (owned_by == "kling" only).
+		klingPresetsRouter := relayV1Router.Group("/kling/presets")
+		klingPresetsRouter.GET("/elements", controller.ListKlingPresetElements)
+		klingPresetsRouter.GET("/voices", controller.ListKlingPresetVoices)
 	}
 	{
 		// WebSocket 路由（统一到 Relay）

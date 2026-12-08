@@ -75,7 +75,8 @@ const (
 	ChannelTypeNotion        = 67
 	ChannelTypeHiggsfield    = 68
 	ChannelTypeSandAI        = 69
-	ChannelTypeDummy         = 70 // this one is only for count, do not add any channel after this
+	ChannelTypeKlingV4       = 70
+	ChannelTypeDummy         = 71 // this one is only for count, do not add any channel after this
 
 )
 
@@ -150,6 +151,7 @@ var ChannelBaseURLs = []string{
 	"",                                          //67 removed
 	"https://api.higgsfield.ai",                 //68 Higgsfield asynchronous media API
 	"https://api.sandai.cn",                     //69 Sand AI official MAGI-2 API (Ark-compatible)
+	"https://api-beijing.klingai.com",           //70 Kling 4.0 official Bearer API (Video & Image)
 }
 
 var ChannelTypeNames = map[int]string{
@@ -209,6 +211,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeFal:            "fal.ai",
 	ChannelTypeHiggsfield:     "Higgsfield",
 	ChannelTypeSandAI:         "SandAI",
+	ChannelTypeKlingV4:        "KlingV4",
 }
 
 // UnsupportedChannelTypes returns legacy/removed channel types that must never

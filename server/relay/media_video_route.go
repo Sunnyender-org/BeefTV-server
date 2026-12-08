@@ -15,7 +15,7 @@ func validateManagedVideoRoute(info *relaycommon.RelayInfo) error {
 		return errors.New("selected video route requires legacy authenticated content delivery")
 	}
 	switch info.ChannelType {
-	case constant.ChannelTypeDoubaoVideo, constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI, constant.ChannelTypeAli, constant.ChannelTypeKling, constant.ChannelTypeVidu, constant.ChannelTypeJimeng, constant.ChannelTypeGrokBuild:
+	case constant.ChannelTypeDoubaoVideo, constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI, constant.ChannelTypeKlingV4, constant.ChannelTypeAli, constant.ChannelTypeKling, constant.ChannelTypeVidu, constant.ChannelTypeJimeng, constant.ChannelTypeGrokBuild:
 		return nil
 	case constant.ChannelTypeVolcEngine:
 		if _, ok := ratio_setting.SeedAudioForModel(info.OriginModelName); ok {

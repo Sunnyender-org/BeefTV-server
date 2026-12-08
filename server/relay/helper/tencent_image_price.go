@@ -38,6 +38,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	if dto.SeedreamFamily(info.OriginModelName) != "" {
 		return seedreamPrice(c, info, request, book, group)
 	}
+	if constant.IsKlingV4ImageModel(info.OriginModelName) {
+		return klingImagePrice(c, info, request, book, group)
+	}
 	if info.OriginModelName == constant.MidjourneyV82Model {
 		return midjourneyPrice(c, info, request, book, group, promptTokens, meta)
 	}

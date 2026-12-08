@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
@@ -43,7 +44,11 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			}
 			// Delivery preference is gateway-only; never forward it to upstream providers.
 			continue
-		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "watermark", "draft", "draft_task_id", "return_last_frame", "reference_task_type", "seed", "enhance_prompt", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "dynamic_range", "watermark", "draft", "draft_task_id", "return_last_frame", "reference_task_type", "seed", "enhance_prompt", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
+		case "elements", "voices":
+			if !constant.IsKlingV4VideoModel(req.Model) {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
 			if req.Operation != "video_translation" && !(key == "output_format" && (req.Operation == "depth_capture" || ratio_setting.IsHappyWanVideoModel(req.Model))) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
@@ -189,6 +194,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		body, err := common.Marshal(out)
 		return req, body, "/v1/videos", err
 	}
+	isKlingV4 := constant.IsKlingV4VideoModel(req.Model)
 	content := []map[string]any{}
 	frames := map[string]bool{}
 	for _, ref := range req.Input.References {
@@ -204,22 +210,36 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		if role == "reference" {
 			role = "reference_" + ref.Kind
 		}
-		if role != "reference_"+ref.Kind {
+		if isKlingV4 && ref.Kind == "video" && (role == "base_video" || role == "source" || role == "edit_video") {
+			role = "base_video"
+		} else if role != "reference_"+ref.Kind {
 			if ref.Kind != "image" || (role != "first_frame" && role != "last_frame" && role != "middle_frame") {
 				return fail("video reference kind and role disagree")
 			}
-			if frames[role] {
-				return fail("duplicate video frame role")
+			// Kling 4.0 supports multiple middle_frame keyframes (up to 10 total frames).
+			if !(isKlingV4 && role == "middle_frame") {
+				if frames[role] {
+					return fail("duplicate video frame role")
+				}
+				frames[role] = true
 			}
-			frames[role] = true
 		}
 		kind := ref.Kind + "_url"
 		content = append(content, map[string]any{"type": kind, "role": role, kind: map[string]string{"url": ref.URL}})
 	}
-	if (req.Operation == "text_to_video" || req.Operation == "draft_to_final") && len(content) != 0 {
+	hasKlingRefOptions := false
+	if isKlingV4 {
+		for _, optKey := range []string{"elements", "voices"} {
+			if rawOpt, exists := out[optKey]; exists && len(rawOpt) > 0 && string(rawOpt) != "null" && string(rawOpt) != "[]" {
+				hasKlingRefOptions = true
+				break
+			}
+		}
+	}
+	if (req.Operation == "text_to_video" || req.Operation == "draft_to_final") && (len(content) != 0 || hasKlingRefOptions) {
 		return fail(req.Operation + " does not accept references")
 	}
-	if req.Operation != "text_to_video" && req.Operation != "draft_to_final" && len(content) == 0 {
+	if req.Operation != "text_to_video" && req.Operation != "draft_to_final" && len(content) == 0 && !hasKlingRefOptions {
 		return fail("selected video operation requires references")
 	}
 	if req.Operation == "draft_to_final" {

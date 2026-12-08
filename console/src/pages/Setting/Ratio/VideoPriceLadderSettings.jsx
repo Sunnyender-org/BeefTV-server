@@ -54,6 +54,7 @@ export default function VideoPriceLadderSettings({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [templateKey, setTemplateKey] = useState('seedance');
   const navItems = useMemo(() => formatVideoCatalogNavItems(models), [models]);
   const sortedRates = useMemo(
     () => sortVideoCatalogRateEntries(draft?.pricing?.rates),
@@ -104,16 +105,18 @@ export default function VideoPriceLadderSettings({
   const selectModel = (id) => {
     setSelected(id);
     setDraft(clone(models[id]));
+    setTemplateKey(models[id]?.payload || 'seedance');
     setAdding(false);
   };
   const selectTemplate = (kind) => {
-    const next = clone(templates[kind]);
+    const next = clone(templates[kind] || templates['kling-v4']);
     next.id = draft?.id || '';
     next.label = draft?.label || '';
     for (const r of next.resolutions.length
       ? next.resolutions
       : ['480p', '720p', '1080p'])
       next.pricing.rates[r] = { output: 0, reference_video: 0 };
+    setTemplateKey(kind);
     setDraft(next);
   };
   const save = async () => {
@@ -181,6 +184,7 @@ export default function VideoPriceLadderSettings({
             onClick={() => {
               setAdding(true);
               setSelected('');
+              setTemplateKey('seedance');
               const next = clone(templates.seedance);
               next.id = '';
               next.label = '';
@@ -256,7 +260,7 @@ export default function VideoPriceLadderSettings({
               {field(
                 t('接入类型'),
                 <Select
-                  value={draft.payload}
+                  value={adding ? templateKey : draft.payload}
                   disabled={!adding}
                   onChange={selectTemplate}
                   optionList={[
@@ -266,6 +270,8 @@ export default function VideoPriceLadderSettings({
                     { value: 'fal-h3', label: 'MiniMax H3 (fal.ai / 自部署)' },
                     { value: 'higgsfield-magi2', label: 'MAGI-2 (Higgsfield)' },
                     { value: 'sandai-magi2', label: 'MAGI-2 (Sand AI 官方)' },
+                    { value: 'kling-v4', label: '可灵 Kling 4.0 (官方)' },
+                    { value: 'kling-v4-flash', label: '可灵 Kling 4.0 Flash (官方)' },
                     { value: 'seedance', label: t('Seedance 视频生成') },
                   ]}
                 />,
@@ -298,12 +304,19 @@ export default function VideoPriceLadderSettings({
                           },
                           { value: 'tokens', label: t('按百万视频 token') },
                         ]
-                      : [
-                          {
-                            value: 'seconds',
-                            label: t('按秒，参考素材单独计费'),
-                          },
-                        ]
+                      : draft.payload === 'kling-v4'
+                        ? [
+                            {
+                              value: 'kling_v4_seconds',
+                              label: t('Kling 4.0 按秒（含视频输入与 HDR 附加费）'),
+                            },
+                          ]
+                        : [
+                            {
+                              value: 'seconds',
+                              label: t('按秒，参考素材单独计费'),
+                            },
+                          ]
                   }
                 />,
               )}
@@ -318,6 +331,9 @@ export default function VideoPriceLadderSettings({
                           ? t('参考视频每秒')
                           : t('含视频输入单价')}
                       </th>
+                      {draft.pricing.mode === 'kling_v4_seconds' && (
+                        <th className='text-left p-2'>{t('HDR 附加费/秒')}</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -334,6 +350,11 @@ export default function VideoPriceLadderSettings({
                             price(r, 'reference_video', v),
                           )}
                         </td>
+                        {draft.pricing.mode === 'kling_v4_seconds' && (
+                          <td className='p-2'>
+                            {number(rate.hdr, (v) => price(r, 'hdr', v))}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -344,7 +365,11 @@ export default function VideoPriceLadderSettings({
                   ? t(
                       '价格单位：元 / 百万视频 token，按上游返回的实际用量结算。',
                     )
-                  : draft.pricing.mode === 'combined_seconds'
+                  : draft.pricing.mode === 'kling_v4_seconds'
+                    ? t(
+                        '价格单位：元 / 秒。无视频输入按输出秒数计费；带参考视频按 max(输出×2, 输入+输出) × 含视频输入单价计费；开启 HDR 按输出秒数另计 HDR 附加费。',
+                      )
+                    : draft.pricing.mode === 'combined_seconds'
                     ? t(
                         '价格单位：元 / 秒。带参考视频时，生成时长与计费参考时长都使用含视频输入单价。',
                       )
@@ -421,6 +446,7 @@ export default function VideoPriceLadderSettings({
                         1,
                         draft.payload === 'higgsfield-magi2' ||
                           draft.payload === 'sandai-magi2' ||
+                          draft.payload === 'kling-v4' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -434,6 +460,7 @@ export default function VideoPriceLadderSettings({
                         1,
                         draft.payload === 'higgsfield-magi2' ||
                           draft.payload === 'sandai-magi2' ||
+                          draft.payload === 'kling-v4' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -447,6 +474,7 @@ export default function VideoPriceLadderSettings({
                         1,
                         draft.payload === 'higgsfield-magi2' ||
                           draft.payload === 'sandai-magi2' ||
+                          draft.payload === 'kling-v4' ||
                           draft.pricing.mode === 'tokens'
                           ? 30
                           : 15,
@@ -461,7 +489,8 @@ export default function VideoPriceLadderSettings({
                     (v) => nested('images', 'max', v),
                     0,
                     draft.payload === 'higgsfield-magi2' ||
-                      draft.payload === 'sandai-magi2'
+                      draft.payload === 'sandai-magi2' ||
+                      draft.payload === 'kling-v4'
                       ? 10
                       : 9,
                   ),
@@ -473,7 +502,8 @@ export default function VideoPriceLadderSettings({
                     (v) => nested('videos', 'max', v),
                     draft.videos.min,
                     draft.payload === 'higgsfield-magi2' ||
-                      draft.payload === 'sandai-magi2'
+                      draft.payload === 'sandai-magi2' ||
+                      draft.payload === 'kling-v4'
                       ? 5
                       : 3,
                   ),
@@ -486,6 +516,7 @@ export default function VideoPriceLadderSettings({
                     0,
                     draft.payload === 'higgsfield-magi2' ||
                       draft.payload === 'sandai-magi2' ||
+                      draft.payload === 'kling-v4' ||
                       draft.pricing.mode === 'tokens'
                       ? 30
                       : 15,
@@ -500,6 +531,7 @@ export default function VideoPriceLadderSettings({
                       0,
                       draft.payload === 'higgsfield-magi2' ||
                         draft.payload === 'sandai-magi2' ||
+                        draft.payload === 'kling-v4' ||
                         draft.pricing.mode === 'tokens'
                         ? 30
                         : 15,

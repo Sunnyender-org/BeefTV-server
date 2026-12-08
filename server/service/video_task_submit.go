@@ -257,6 +257,7 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if info != nil && (constant.IsMPSTaskPlatform(task.Platform) ||
 		info.ChannelType == constant.ChannelTypeHiggsfield ||
 		info.ChannelType == constant.ChannelTypeSandAI ||
+		info.ChannelType == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)) && strings.TrimSpace(info.ApiKey) != "" {
 		task.PrivateData.Key = info.ApiKey
 	}

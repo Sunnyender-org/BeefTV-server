@@ -46,7 +46,7 @@ func IsBeefTVCatalogChannel(channelType int, baseURL string) bool {
 // into the BeefTV catalog via ChannelSettings.BeefTVCatalogEnabled.
 func IsBeefTVCatalogChannelWithSetting(channelType int, baseURL, settingRaw string) bool {
 	switch channelType {
-	case constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI:
+	case constant.ChannelTypeTencent, constant.ChannelTypeFal, constant.ChannelTypeHiggsfield, constant.ChannelTypeSandAI, constant.ChannelTypeKlingV4:
 		return true
 	case constant.ChannelTypeVolcEngine, constant.ChannelTypeDoubaoVideo:
 		return isOfficialVolcengineOrBytePlusBaseURL(baseURL)

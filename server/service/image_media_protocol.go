@@ -69,10 +69,22 @@ func ValidateDirectImageRequest(c *gin.Context, request *dto.ImageRequest) error
 			return errors.New("mask must be a public HTTPS URL")
 		}
 	}
+	longExtraRefs := 0
+	if constant.IsKlingLongImageModel(request.Model) && request.Extra != nil {
+		for _, key := range []string{"style_refer_image", "subject_refer_image"} {
+			if rawOpt, exists := request.Extra[key]; exists && len(rawOpt) > 0 && string(rawOpt) != "null" {
+				var optURL string
+				if common.Unmarshal(rawOpt, &optURL) != nil || !IsDirectImageHTTPS(optURL) {
+					return fmt.Errorf("%s must be a public HTTPS URL", key)
+				}
+				longExtraRefs++
+			}
+		}
+	}
 	if strings.HasSuffix(c.Request.URL.Path, "/generations") && (len(refs) > 0 || mask != "") {
 		return errors.New("image references require /v1/images/edits")
 	}
-	if strings.HasSuffix(c.Request.URL.Path, "/edits") && len(refs) == 0 {
+	if strings.HasSuffix(c.Request.URL.Path, "/edits") && len(refs)+longExtraRefs == 0 {
 		return errors.New("image edits require at least one HTTPS image reference")
 	}
 	// A client preference cannot override server-owned delivery on this protocol.

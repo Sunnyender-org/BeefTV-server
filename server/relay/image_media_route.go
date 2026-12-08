@@ -85,7 +85,8 @@ func directImageRequestError(err error) *types.NewAPIError {
 	return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
-var managedImageExtraKeys = [...]string{"seed", "revise", "footnote"}
+var managedImageExtraKeys = [...]string{"seed", "revise", "footnote", "aspect_ratio", "resolution", "result_type", "series_amount"}
+var managedKlingExtraKeys = [...]string{"skill", "length", "style_refer_image", "subject_refer_image", "elements"}
 
 // ImageRequest's legacy marshal intentionally drops arbitrary Extra fields.
 // Keep only supported managed controls while cloning; never enable a blanket
@@ -99,6 +100,13 @@ func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.
 	for _, key := range managedImageExtraKeys {
 		if value, exists := original.Extra[key]; exists {
 			request.Extra[key] = append(json.RawMessage(nil), value...)
+		}
+	}
+	if constant.IsKlingV4ImageModel(original.Model) {
+		for _, key := range managedKlingExtraKeys {
+			if value, exists := original.Extra[key]; exists {
+				request.Extra[key] = append(json.RawMessage(nil), value...)
+			}
 		}
 	}
 	return request, nil

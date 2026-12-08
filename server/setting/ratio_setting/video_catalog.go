@@ -30,6 +30,18 @@ const PayloadSandAIMagi2 = "sandai-magi2"
 const HiggsfieldMagi2Model = "magi-2"
 const SandAIMagi2Model = HiggsfieldMagi2Model
 
+const PayloadKlingV4 = "kling-v4"
+const KlingV4Model = constant.KlingV4VideoModel
+const KlingV4FlashModel = constant.KlingV4FlashVideoModel
+
+func IsKlingV4Payload(payload string) bool {
+	return payload == PayloadKlingV4
+}
+
+func IsKlingV4FlashModel(id string) bool {
+	return constant.IsKlingV4FlashModel(id)
+}
+
 func IsMagi2Payload(payload string) bool {
 	return payload == PayloadHiggsfieldMagi2 || payload == PayloadSandAIMagi2
 }
@@ -127,6 +139,7 @@ type VideoSeconds struct {
 type VideoRate struct {
 	Output float64 `json:"output"`
 	Input  float64 `json:"reference_video"`
+	HDR    float64 `json:"hdr,omitempty"`
 }
 
 // Prices are exact customer CNY. Tokens means CNY per million billable video
@@ -331,6 +344,41 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 				return fmt.Errorf("invalid MAGI-2 price tier")
 			}
 		}
+	case PayloadKlingV4:
+		flash := IsKlingV4FlashModel(s.ID)
+		maxSec := 30
+		allowedRes := []string{"720p", "1080p", "4k"}
+		if flash {
+			maxSec = 20
+			allowedRes = []string{"720p"}
+		}
+		if s.Seconds == nil || s.Seconds.Min < 3 || s.Seconds.Max > maxSec || s.Seconds.Auto || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
+			return fmt.Errorf("invalid Kling 4.0 duration configuration")
+		}
+		if s.Pricing.Mode != "kling_v4_seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
+			return fmt.Errorf("Kling 4.0 requires kling_v4_seconds pricing")
+		}
+		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max != 0 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+			return fmt.Errorf("invalid Kling 4.0 reference capabilities")
+		}
+		for _, ratio := range s.Ratios {
+			if !common.StringsContains([]string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"}, ratio) {
+				return fmt.Errorf("unsupported Kling 4.0 ratio")
+			}
+		}
+		for _, resolution := range s.Resolutions {
+			if !common.StringsContains(allowedRes, resolution) {
+				return fmt.Errorf("unsupported Kling 4.0 resolution")
+			}
+		}
+		for resolution, rate := range s.Pricing.Rates {
+			if !common.StringsContains(allowedRes, resolution) {
+				return fmt.Errorf("invalid Kling 4.0 price tier")
+			}
+			if rate.HDR != 0 && (flash || (resolution != "1080p" && resolution != "4k")) {
+				return fmt.Errorf("Kling 4.0 HDR pricing is only valid on kling-4.0 1080p and 4k")
+			}
+		}
 	default:
 		return fmt.Errorf("unsupported video protocol: %s", s.Payload)
 	}
@@ -339,11 +387,14 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 	}
 	tokenSeedance := s.Payload == "seedance" && s.Pricing.Mode == "tokens"
 	magi2 := IsMagi2Payload(s.Payload)
+	klingV4 := IsKlingV4Payload(s.Payload)
 	maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia := 15, 12, 100*1024*1024, 15.0, 12
 	if tokenSeedance {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 30, 200*1024*1024, 30.0, 50
 	} else if magi2 {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 200*1024*1024, 30.0, 20
+	} else if klingV4 {
+		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 300*1024*1024, 30.0, 15
 	}
 	if !s.InheritsSource {
 		if s.Seconds == nil || s.Seconds.Min < 1 || s.Seconds.Max > maxSeconds {
@@ -383,7 +434,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		return fmt.Errorf("video prices are required")
 	}
 	for resolution, rate := range s.Pricing.Rates {
-		if !common.StringsContains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) {
+		if !common.StringsContains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) || !validVideoPrice(rate.HDR, false) {
 			return fmt.Errorf("invalid video price for %s/%s", id, resolution)
 		}
 		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && !IsMagi2Payload(s.Payload) {
@@ -535,7 +586,7 @@ func EffectiveVideoCatalog() map[string]VideoModelSpec {
 			s.ID = id
 			s.Label = id
 			if p, ok := videoPriceLadder.Get(id); ok {
-				s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{"480p": {p.Price480pCNY, p.ReferenceVideoCNY}, "720p": {p.Price720pCNY, p.ReferenceVideoCNY}, "1080p": {p.Price1080pCNY, p.ReferenceVideoCNY}}, ReferenceImage: p.ReferenceImageCNY}
+				s.Pricing = VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{"480p": {Output: p.Price480pCNY, Input: p.ReferenceVideoCNY}, "720p": {Output: p.Price720pCNY, Input: p.ReferenceVideoCNY}, "1080p": {Output: p.Price1080pCNY, Input: p.ReferenceVideoCNY}}, ReferenceImage: p.ReferenceImageCNY}
 			} else {
 				continue
 			}
@@ -544,7 +595,7 @@ func EffectiveVideoCatalog() map[string]VideoModelSpec {
 			if !ok {
 				continue
 			}
-			s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {p.Output720p, p.Input720p}, "1080p": {p.Output1080p, p.Input1080p}}, MinReferenceSeconds: 4}
+			s.Pricing = VideoPricing{Mode: "combined_seconds", Rates: map[string]VideoRate{"720p": {Output: p.Output720p, Input: p.Input720p}, "1080p": {Output: p.Output1080p, Input: p.Input1080p}}, MinReferenceSeconds: 4}
 		} else {
 			s = seedanceMiniVideoSpec()
 			p, ok := ResolveWorkBuddyCNYModelPrice(id)
@@ -552,7 +603,7 @@ func EffectiveVideoCatalog() map[string]VideoModelSpec {
 				continue
 			}
 			for _, t := range SeedancePriceTiers(id) {
-				s.Pricing.Rates[t.Resolution] = VideoRate{p.ModelRatio * 2 * t.TextRatio, p.ModelRatio * 2 * t.VideoRatio}
+				s.Pricing.Rates[t.Resolution] = VideoRate{Output: p.ModelRatio * 2 * t.TextRatio, Input: p.ModelRatio * 2 * t.VideoRatio}
 			}
 		}
 		switch id {
@@ -641,6 +692,25 @@ func VideoTemplate(kind string) VideoModelSpec {
 			Resolutions: []string{"1080p"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
 			Audio: true, AudioOnly: true, Pricing: VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}}}
 	}
+	if kind == PayloadKlingV4 {
+		s = VideoModelSpec{ID: KlingV4Model, Label: "Kling 4.0", Family: "kling", Payload: PayloadKlingV4, SourceGroup: "企业",
+			Images:      VideoReferenceLimits{Max: 10, MaxBytes: 30_000_000, MinWidth: 300, MinHeight: 300, MinAspect: 0.4, MaxAspect: 2.5},
+			Videos:      VideoReferenceLimits{Max: 5, MaxBytes: 300_000_000, MaxTotalSeconds: 30},
+			Audios:      VideoReferenceLimits{},
+			Seconds:     &VideoSeconds{Min: 3, Max: 30, Default: 5},
+			Resolutions: []string{"1080p", "720p", "4k"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
+			Audio: true, Pricing: VideoPricing{Mode: "kling_v4_seconds", Rates: map[string]VideoRate{}}}
+	}
+	return s
+}
+
+func KlingV4FlashTemplate() VideoModelSpec {
+	s := VideoTemplate(PayloadKlingV4)
+	s.ID = KlingV4FlashModel
+	s.Label = "Kling 4.0 Flash"
+	s.Videos.MaxTotalSeconds = 20
+	s.Seconds = &VideoSeconds{Min: 3, Max: 20, Default: 5}
+	s.Resolutions = []string{"720p"}
 	return s
 }
 
@@ -651,7 +721,7 @@ func (s VideoModelSpec) EffectiveImageDimensionBounds() (minW, maxW, minH, maxH 
 	lim := s.Images
 	if lim.MinWidth == 0 && lim.MaxWidth == 0 && lim.MinHeight == 0 && lim.MaxHeight == 0 && lim.MinAspect == 0 && lim.MaxAspect == 0 {
 		switch s.Payload {
-		case "seedance", PayloadFalH3, PayloadSandAIMagi2:
+		case "seedance", PayloadFalH3, PayloadSandAIMagi2, PayloadKlingV4:
 			lim = VideoTemplate(s.Payload).Images
 		default:
 			return 0, 0, 0, 0, 0, 0, false
@@ -667,6 +737,10 @@ func (p VideoPricing) Cost(resolution string, output, input, images int) (float6
 }
 
 func (p VideoPricing) CostSeconds(resolution string, output, input float64, images int) (float64, error) {
+	return p.CostSecondsWithHDR(resolution, output, input, images, false)
+}
+
+func (p VideoPricing) CostSecondsWithHDR(resolution string, output, input float64, images int, hdr bool) (float64, error) {
 	r, ok := p.Rates[resolution]
 	if !ok || output < 0 || input < 0 || images < 0 || math.IsNaN(output) || math.IsNaN(input) || math.IsInf(output, 0) || math.IsInf(input, 0) {
 		return 0, fmt.Errorf("unpriced video parameters")
@@ -676,11 +750,23 @@ func (p VideoPricing) CostSeconds(resolution string, output, input float64, imag
 	}
 	cost := output * r.Output
 	if input > 0 {
-		if p.Mode == "combined_seconds" {
+		switch p.Mode {
+		case "combined_seconds":
 			cost = (output + max(input, float64(p.MinReferenceSeconds))) * r.Input
-		} else {
+		case "kling_v4_seconds":
+			if r.Input <= 0 {
+				return 0, fmt.Errorf("unpriced reference video parameters")
+			}
+			cost = max(output*2, input+output) * r.Input
+		default:
 			cost += input * r.Input
 		}
+	}
+	if hdr {
+		if r.HDR <= 0 || math.IsNaN(r.HDR) || math.IsInf(r.HDR, 0) {
+			return 0, fmt.Errorf("unpriced HDR video parameters")
+		}
+		cost += output * r.HDR
 	}
 	return cost + float64(max(0, images-p.FreeReferenceImages))*p.ReferenceImage, nil
 }
@@ -766,6 +852,8 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 		return channelType == constant.ChannelTypeHiggsfield
 	case PayloadSandAIMagi2:
 		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
+	case PayloadKlingV4:
+		return channelType == constant.ChannelTypeKlingV4
 	}
 	return false
 }

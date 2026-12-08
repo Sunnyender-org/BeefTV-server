@@ -352,9 +352,93 @@ const resolveSettledAmount = ({
 export const parseVideoSecondBilling = (billing, options = {}) => {
   const { usageState, chargedQuota, quotaPerUnit } = options || {};
   const mode = billing?.billing_mode;
-  if (mode !== 'video_seconds' && mode !== 'video_tokens') return null;
+  if (
+    mode !== 'video_seconds' &&
+    mode !== 'video_tokens' &&
+    mode !== 'kling_v4_seconds'
+  )
+    return null;
 
   const resolution = String(billing.resolution || '').trim();
+
+  if (mode === 'kling_v4_seconds') {
+    const isUSD =
+      String(billing.currency || '').toUpperCase() === 'USD' ||
+      (billing.output_price_cny == null &&
+        billing.video_input_price_cny == null &&
+        Number(billing.output_price_usd) > 0);
+    const symbol = isUSD ? '$' : '¥';
+    const outputSeconds = Number(billing.output_seconds);
+    if (!Number.isFinite(outputSeconds) || outputSeconds <= 0) return null;
+    const rawInputSec = Number(billing.input_video_seconds || 0);
+    const inputSeconds =
+      Number.isFinite(rawInputSec) && rawInputSec > 0 ? rawInputSec : 0;
+    const hasInput = inputSeconds > 0;
+    const outRate = Number(
+      isUSD ? billing.output_price_usd : billing.output_price_cny,
+    );
+    const inRate = Number(
+      isUSD ? billing.video_input_price_usd : billing.video_input_price_cny,
+    );
+    const baseRate = hasInput ? inRate : outRate;
+    if (!Number.isFinite(baseRate) || baseRate <= 0) return null;
+    const baseSeconds = hasInput
+      ? Math.max(outputSeconds * 2, inputSeconds + outputSeconds)
+      : outputSeconds;
+    const isHDR =
+      String(billing.dynamic_range || '').trim().toLowerCase() === 'hdr';
+    const hdrRate = isHDR
+      ? Number(isUSD ? billing.hdr_price_usd : billing.hdr_price_cny)
+      : 0;
+    if (isHDR && (!Number.isFinite(hdrRate) || hdrRate <= 0)) return null;
+    const rawCost = baseSeconds * baseRate + (isHDR ? outputSeconds * hdrRate : 0);
+    const baseRateStr = formatBillingNumber(baseRate);
+    const hdrRateStr = isHDR ? formatBillingNumber(hdrRate) : '';
+    const displayedLHS =
+      Number(formatBillingNumber(baseSeconds)) * Number(baseRateStr) +
+      (isHDR
+        ? Number(formatBillingNumber(outputSeconds)) * Number(hdrRateStr)
+        : 0);
+    const explicitSettled = Number(
+      isUSD ? billing.settled_amount_usd : billing.settled_amount_cny,
+    );
+    const { amountText: settledStr, operator } = resolveSettledAmount({
+      explicitSettled,
+      rawAmount: rawCost,
+      displayedLHS,
+      chargedQuota: chargedQuota != null ? Number(chargedQuota) : null,
+      quotaPerUnit,
+      usageState,
+    });
+    const amountText = settledStr ? `${symbol}${settledStr}` : '';
+    const basePart = hasInput
+      ? `max(${formatBillingNumber(outputSeconds)}×2, ${formatBillingNumber(inputSeconds)}+${formatBillingNumber(outputSeconds)}) = ${formatBillingNumber(baseSeconds)} s × ${symbol}${baseRateStr}/s`
+      : `${formatBillingNumber(outputSeconds)} s × ${symbol}${baseRateStr}/s`;
+    const hdrPart = isHDR
+      ? ` + ${formatBillingNumber(outputSeconds)} s × ${symbol}${hdrRateStr}/s (HDR)`
+      : '';
+    const formulaText = amountText
+      ? `${basePart}${hdrPart} ${operator} ${amountText}`
+      : '';
+    return {
+      mode: 'kling_v4_seconds',
+      resolution: isHDR && resolution ? `${resolution} HDR` : resolution,
+      currency: isUSD ? 'USD' : 'CNY',
+      symbol,
+      rate: baseRate,
+      rateText: `${symbol}${baseRateStr}/s`,
+      outputSeconds,
+      inputSeconds: hasInput ? inputSeconds : null,
+      totalSeconds: baseSeconds,
+      outputSecondsText: `${formatBillingNumber(outputSeconds)} s`,
+      inputSecondsText: hasInput ? `${formatBillingNumber(inputSeconds)} s` : '',
+      totalSecondsText: `${formatBillingNumber(baseSeconds)} s`,
+      amountText,
+      formulaOperator: operator,
+      formulaText,
+      hasSplit: hasInput,
+    };
+  }
 
   if (mode === 'video_tokens') {
     const totalTokens = Number(billing.total_tokens);
@@ -604,6 +688,16 @@ export const videoSecondBillingLabel = (billing, t, options = {}) => {
       parts.push(parsed.formulaText);
     } else {
       parts.push(`${parsed.totalTokensText} tokens × ${parsed.rateText}`);
+    }
+    return parts.join(' · ');
+  }
+  if (parsed.mode === 'kling_v4_seconds') {
+    const parts = [label(t, '按秒计费')];
+    if (parsed.resolution) parts.push(parsed.resolution);
+    if (parsed.formulaText) {
+      parts.push(parsed.formulaText);
+    } else {
+      parts.push(`${parsed.totalSecondsText} × ${parsed.rateText}`);
     }
     return parts.join(' · ');
   }

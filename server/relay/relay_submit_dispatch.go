@@ -176,8 +176,8 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	applyVideoSubmitPlanToRelayInfo(info, plan, task)
 	adaptor.Init(info)
 	result, taskErr := SendReservedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
-	if taskErr != nil && channel.Type == constant.ChannelTypeSandAI && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
-		result, taskErr = trySandAIRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
+	if taskErr != nil && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+		result, taskErr = tryVideoSubmitRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
 	}
 	if taskErr != nil {
 		common.SysLog(fmt.Sprintf("video submit dispatch failed task=%s request_id=%s code=%s", task.TaskID, plan.RequestID, taskErr.Code))
@@ -196,19 +196,20 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	}
 }
 
-const maxSandAIRateLimitFailovers = 4
+const maxVideoSubmitRateLimitFailovers = 4
 
-type sandAIFailoverTarget struct {
+type videoSubmitFailoverTarget struct {
 	channel  *model.Channel
 	key      string
 	keyIndex int
 }
 
-// trySandAIRateLimitFailover handles bounded failover for Sand AI MAGI-2 after
-// an explicit HTTP 429 rejection (never on 5xx/timeout/EOF), rotating across
-// sibling enabled keys on a multi-key Sand AI channel and sibling enabled Sand
-// AI channels in the same routing group.
-func trySandAIRateLimitFailover(
+// tryVideoSubmitRateLimitFailover handles bounded failover for channels with
+// explicit pre-creation HTTP 429 capacity rejections (Sand AI MAGI-2 and Kling
+// 4.0 code 1303, never on 5xx/timeout/EOF), rotating across sibling enabled
+// keys on a multi-key channel and sibling enabled channels of the same type in
+// the same routing group.
+func tryVideoSubmitRateLimitFailover(
 	ctx context.Context,
 	plan *model.VideoSubmitPlan,
 	initialChannel *model.Channel,
@@ -223,20 +224,20 @@ func trySandAIRateLimitFailover(
 	if reservedTask == nil || plan == nil || initialChannel == nil {
 		return nil, lastErr
 	}
-	candidates := collectSandAIFailoverTargets(ctx, plan, initialChannel, initialKey)
+	candidates := collectVideoSubmitFailoverTargets(ctx, plan, initialChannel, initialKey)
 	if len(candidates) == 0 {
 		return nil, lastErr
 	}
 	for i, target := range candidates {
-		if i >= maxSandAIRateLimitFailovers {
+		if i >= maxVideoSubmitRateLimitFailovers {
 			break
 		}
 		if err := middleware.SetupContextForPinnedChannelCredential(relayCtx, target.channel, plan.ModelName, target.key, target.keyIndex); err != nil {
-			common.SysLog(fmt.Sprintf("sandai failover channel setup failed task=%s channel=%d", reservedTask.TaskID, target.channel.Id))
+			common.SysLog(fmt.Sprintf("video failover channel setup failed task=%s channel=%d", reservedTask.TaskID, target.channel.Id))
 			continue
 		}
 		if err := model.ReassignRejectedVideoTaskTarget(ctx, reservedTask, target.channel.Id, target.key, target.keyIndex); err != nil {
-			common.SysLog(fmt.Sprintf("sandai failover reassign skipped task=%s err=%v", reservedTask.TaskID, err))
+			common.SysLog(fmt.Sprintf("video failover reassign skipped task=%s err=%v", reservedTask.TaskID, err))
 			return nil, lastErr
 		}
 		info.InitChannelMeta(relayCtx)
@@ -248,7 +249,7 @@ func trySandAIRateLimitFailover(
 		}
 		lastErr = attemptErr
 		// Strictly stop on any non-429 or ambiguous failure so a non-idempotent
-		// Sand AI create is never resent after a timeout or 5xx.
+		// video create is never resent after a timeout or 5xx.
 		if !relayCtx.GetBool("video_submission_rejected") || attemptErr.StatusCode != http.StatusTooManyRequests {
 			return nil, attemptErr
 		}
@@ -256,15 +257,16 @@ func trySandAIRateLimitFailover(
 	return nil, lastErr
 }
 
-func collectSandAIFailoverTargets(ctx context.Context, plan *model.VideoSubmitPlan, initialChannel *model.Channel, initialKey string) []sandAIFailoverTarget {
-	requiresDomesticWatermark := bytes.Contains(plan.Payload, []byte(`"watermark":true`))
+func collectVideoSubmitFailoverTargets(ctx context.Context, plan *model.VideoSubmitPlan, initialChannel *model.Channel, initialKey string) []videoSubmitFailoverTarget {
+	channelType := initialChannel.Type
+	requiresDomesticWatermark := channelType == constant.ChannelTypeSandAI && bytes.Contains(plan.Payload, []byte(`"watermark":true`))
 	seenFingerprints := map[string]bool{}
 	if fp := model.ChannelCredentialFingerprint(initialKey); fp != "" {
 		seenFingerprints[fp] = true
 	}
-	var targets []sandAIFailoverTarget
+	var targets []videoSubmitFailoverTarget
 	appendChannelKeys := func(ch *model.Channel) {
-		if ch == nil || ch.Type != constant.ChannelTypeSandAI || ch.Status != common.ChannelStatusEnabled {
+		if ch == nil || ch.Type != channelType || ch.Status != common.ChannelStatusEnabled {
 			return
 		}
 		if requiresDomesticWatermark && !service.IsDomesticSandAIEndpoint(ch.GetBaseURL()) {
@@ -286,18 +288,18 @@ func collectSandAIFailoverTargets(ctx context.Context, plan *model.VideoSubmitPl
 				continue
 			}
 			seenFingerprints[fp] = true
-			targets = append(targets, sandAIFailoverTarget{channel: ch, key: k, keyIndex: idx})
+			targets = append(targets, videoSubmitFailoverTarget{channel: ch, key: k, keyIndex: idx})
 		}
 	}
-	// 1. Sibling enabled keys on the same multi-key Sand AI channel.
+	// 1. Sibling enabled keys on the same multi-key channel.
 	appendChannelKeys(initialChannel)
-	// 2. Sibling enabled Sand AI channels in the same routing group.
+	// 2. Sibling enabled channels of the same type in the same routing group.
 	if plan.RoutingGroup != "" && plan.ModelName != "" {
 		abilities, err := model.GetEnabledAbilitiesWithChannels(plan.RoutingGroup, plan.ModelName)
 		if err == nil {
 			seenChannels := map[int]bool{initialChannel.Id: true}
 			for _, ab := range abilities {
-				if ab.ChannelType != constant.ChannelTypeSandAI || seenChannels[ab.ChannelId] {
+				if ab.ChannelType != channelType || seenChannels[ab.ChannelId] {
 					continue
 				}
 				seenChannels[ab.ChannelId] = true

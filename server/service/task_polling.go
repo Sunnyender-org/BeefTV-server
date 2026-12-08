@@ -427,6 +427,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	} else if (ch.Type == constant.ChannelTypeDoubaoVideo ||
 		ch.Type == constant.ChannelTypeHiggsfield ||
 		ch.Type == constant.ChannelTypeSandAI ||
+		ch.Type == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
 		return fmt.Errorf("video task is missing its stored channel credential")
@@ -859,6 +860,11 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			return false, err
 		}
 	}
+	if task.Status == model.TaskStatusSuccess && isKlingV4Task(task) {
+		if _, _, err := klingV4FinalQuota(task, taskResult); err != nil {
+			return false, err
+		}
+	}
 	if task.Status == model.TaskStatusSuccess {
 		// The billed model is trusted submission state. A supplier may omit or
 		// alias its response model; that must not turn missing usage into a
@@ -930,6 +936,8 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 		actualQuota, reason = taskBillingOnCompleteQuota(adaptor, task, taskResult)
 		if isWan3Task(task) {
 			attachWan3VideoSecondBilling(task, taskResult, actualQuota)
+		} else if isKlingV4Task(task) {
+			attachKlingV4VideoSecondBilling(task, taskResult, actualQuota)
 		} else if bc != nil && !bc.PerCallBilling && taskResult != nil && taskResult.TotalTokens > 0 {
 			if expectedQuota, tokenReason := taskQuotaByTokens(task, taskResult.TotalTokens); tokenReason != "" && actualQuota == expectedQuota {
 				attachVideoTokenBilling(task, taskResult, actualQuota)
@@ -948,6 +956,10 @@ func taskBillingOnCompleteQuota(adaptor TaskPollingAdaptor, task *model.Task, ta
 			return q, "HappyWan actual video seconds"
 		}
 		return q, "Wan 3 actual video seconds"
+	}
+	if isKlingV4Task(task) {
+		q, _, _ := klingV4FinalQuota(task, taskResult)
+		return q, "Kling 4.0 actual video seconds"
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		if bc.VideoSecondBilling != nil {

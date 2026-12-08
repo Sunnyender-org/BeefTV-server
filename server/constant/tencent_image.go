@@ -48,6 +48,12 @@ func ImageDefaultPriceKey(model string) string {
 	if SeedreamFamily(model) != "" {
 		return model + "/standard/2K"
 	}
+	if IsKlingLongImageModel(model) {
+		return model + "/ecommerce_medium/1K"
+	}
+	if IsKlingV4ImageModel(model) {
+		return model + "/standard/2K"
+	}
 	if TencentImageFamily(model) != "" {
 		return model + "/medium/1K"
 	}

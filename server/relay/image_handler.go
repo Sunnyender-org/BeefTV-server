@@ -47,6 +47,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if info.PriceData.ImagePricing != nil && dto.TencentImageFamily(info.OriginModelName) != "" && info.ApiType != constant.APITypeTencent {
 		return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: fmt.Errorf("priced Tencent image tiers require a Tencent OG channel")}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
 	}
+	if info.PriceData.ImagePricing != nil && constant.IsKlingV4ImageModel(info.OriginModelName) && info.ApiType != constant.APITypeKlingV4 {
+		return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: fmt.Errorf("priced Kling Image 4.0 tiers require a Kling 4.0 channel")}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
+	}
 
 	request, err := copyImageRequestForRoute(c, imageReq)
 	if err != nil {

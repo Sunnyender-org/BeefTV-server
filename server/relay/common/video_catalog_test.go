@@ -16,7 +16,7 @@ func TestRequestVideoModelFallsBackToUpstreamName(t *testing.T) {
 	s.ID = "seedance-2.0-self-developed"
 	s.Label = "Seedance 2.0"
 	s.Resolutions = []string{"720p", "1080p"}
-	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {42.72282, 26.244018}, "1080p": {46.995102, 28.685322}}}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 42.72282, Input: 26.244018}, "1080p": {Output: 46.995102, Input: 28.685322}}}
 	raw, err := core.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
@@ -39,7 +39,7 @@ func TestRequestVideoModelDoesNotBypassGroupWhenOriginIsConfigured(t *testing.T)
 	s := ratio_setting.VideoTemplate("seedance")
 	s.ID, s.Label = "seedance-2.0", "Seedance 2.0"
 	s.Resolutions = []string{"720p"}
-	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {42.72282, 26.244018}}}
+	s.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 42.72282, Input: 26.244018}}}
 	raw, err := core.Marshal(map[string]ratio_setting.VideoModelSpec{s.ID: s})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))

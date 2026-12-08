@@ -23,7 +23,7 @@ func TestPrepareOnlineExperienceVideoQuoteUsesCatalogCost(t *testing.T) {
 	spec.Pricing = ratio_setting.VideoPricing{
 		Mode:                "combined_seconds",
 		MinReferenceSeconds: 4,
-		Rates:               map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:               map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 	seconds := 4
 	resolution := "720p"
@@ -47,7 +47,7 @@ func TestPrepareOnlineExperienceVideoQuoteEstimatesTokenModeFromOfficialSeconds(
 	spec.Pricing = ratio_setting.VideoPricing{
 		Mode:           "tokens",
 		ReferenceImage: 0,
-		Rates:          map[string]ratio_setting.VideoRate{"720p": {46, 28}, "1080p": {51, 31}},
+		Rates:          map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "1080p": {Output: 51, Input: 31}},
 	}
 	seconds := 4
 	resolution := "720p"
@@ -71,7 +71,7 @@ func TestPrepareOnlineExperienceVideoQuoteRejectsUnsupportedParamsAndTokenMode(t
 	spec.Pricing = ratio_setting.VideoPricing{
 		Mode:                "combined_seconds",
 		MinReferenceSeconds: 4,
-		Rates:               map[string]ratio_setting.VideoRate{"720p": {0.02, 0.01}, "1080p": {0.04, 0.02}},
+		Rates:               map[string]ratio_setting.VideoRate{"720p": {Output: 0.02, Input: 0.01}, "1080p": {Output: 0.04, Input: 0.02}},
 	}
 	seconds := 4
 	badResolution := "480p"
@@ -94,7 +94,7 @@ func TestPrepareOnlineExperienceVideoQuoteRejectsUnsupportedParamsAndTokenMode(t
 	require.ErrorIs(t, err, ErrOnlineExperienceVideoEstimateUnavailable)
 
 	spec.Resolutions = append(spec.Resolutions, "2k")
-	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {46, 28}, "2k": {80, 40}}
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "2k": {Output: 80, Input: 40}}
 	unknown := "2k"
 	_, err = PrepareOnlineExperienceVideoQuote(dto.OnlineExperienceTaskSubmitRequest{
 		Operation:  constant.TaskActionText2Video,

@@ -278,13 +278,31 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			if inputFidelity := formData.Get("input_fidelity"); inputFidelity != "" {
 				imageRequest.InputFidelity, _ = json.Marshal(inputFidelity)
 			}
+			for _, extraKey := range []string{"aspect_ratio", "resolution", "result_type", "series_amount", "skill", "length", "style_refer_image", "subject_refer_image", "elements"} {
+				if val := strings.TrimSpace(formData.Get(extraKey)); val != "" {
+					if imageRequest.Extra == nil {
+						imageRequest.Extra = map[string]json.RawMessage{}
+					}
+					if extraKey == "series_amount" {
+						if parsed, err := strconv.Atoi(val); err == nil {
+							imageRequest.Extra[extraKey], _ = json.Marshal(parsed)
+							continue
+						}
+					}
+					if extraKey == "elements" && json.Valid([]byte(val)) {
+						imageRequest.Extra[extraKey] = json.RawMessage(val)
+						continue
+					}
+					imageRequest.Extra[extraKey], _ = json.Marshal(val)
+				}
+			}
 
 			if imageRequest.Model == "gpt-image-1" {
 				if imageRequest.Quality == "" {
 					imageRequest.Quality = "standard"
 				}
 			}
-			if imageRequest.N == nil || *imageRequest.N == 0 {
+			if (imageRequest.N == nil || *imageRequest.N == 0) && !constant.IsKlingV4ImageModel(imageRequest.Model) {
 				if imageRequest.Model == constant.MidjourneyV82Model && imageRequest.N != nil {
 					return nil, types.NewOpenAIError(errors.New("Midjourney n must be 4 or omitted"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 				}
@@ -346,7 +364,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 		//	return nil, errors.New("prompt is required")
 		//}
 
-		if imageRequest.N == nil || *imageRequest.N == 0 {
+		if (imageRequest.N == nil || *imageRequest.N == 0) && !constant.IsKlingV4ImageModel(imageRequest.Model) {
 			if imageRequest.Model == constant.MidjourneyV82Model && imageRequest.N != nil {
 				return nil, types.NewInvalidParameterAPIError(types.NewInvalidParameterError("n", "Midjourney generates four images per request; omit n or set n=4"))
 			}
