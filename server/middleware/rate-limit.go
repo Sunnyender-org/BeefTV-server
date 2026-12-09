@@ -200,35 +200,6 @@ func TokenTestRateLimit() gin.HandlerFunc {
 	return operationUserRateLimit(10, 60, "key-test")
 }
 
-// VideoReferenceUploadRateLimit bounds temporary Seedance material uploads by
-// authenticated user and API key. It must run after TokenAuth.
-// A supported 30-image + 10-video + 10-audio batch uses 100 calls
-// (create and complete); leave bounded room for completion retries.
-const videoReferenceUploadCallsPerMinute = 120
-
-func VideoReferenceUploadRateLimit() gin.HandlerFunc {
-	userLimiter := userRateLimitFactory(videoReferenceUploadCallsPerMinute, 60, "VRU")
-	tokenLimiter := keyedRateLimitFactory(videoReferenceUploadCallsPerMinute, 60, func(c *gin.Context) string {
-		return fmt.Sprintf("VRU:token:%d", c.GetInt("token_id"))
-	})
-	return func(c *gin.Context) {
-		if c.GetInt("id") == 0 || c.GetInt("token_id") == 0 {
-			c.Status(http.StatusUnauthorized)
-			c.Abort()
-			return
-		}
-		userLimiter(c)
-		if c.IsAborted() {
-			c.Header("X-RateLimit-Policy", "video-reference-upload")
-			return
-		}
-		tokenLimiter(c)
-		if c.Writer.Status() == http.StatusTooManyRequests {
-			c.Header("X-RateLimit-Policy", "video-reference-upload")
-		}
-	}
-}
-
 func operationUserRateLimit(limit int, duration int64, policy string) gin.HandlerFunc {
 	limiter := userRateLimitFactory(limit, duration, "operation:"+policy)
 	return func(c *gin.Context) {

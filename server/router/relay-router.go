@@ -335,10 +335,10 @@ func SetRelayRouter(router *gin.Engine) {
 		controller.Relay(c, types.RelayFormatOpenAIImage)
 	})
 	mediaRouter.GET("/tasks/*task_ref", middleware.TokenAuth(), controller.GetMediaTask)
-	mediaRouter.POST("/uploads", middleware.TokenAuth(), middleware.VideoReferenceUploadRateLimit(), controller.CreateVideoReferenceUpload)
-	mediaRouter.POST("/uploads/complete", middleware.TokenAuth(), middleware.VideoReferenceUploadRateLimit(), controller.CompleteVideoReferenceUpload)
-	mediaRouter.POST("/uploads/resume", middleware.TokenAuth(), middleware.VideoReferenceUploadRateLimit(), controller.ResumeVideoReferenceUpload)
-	mediaRouter.POST("/uploads/abort", middleware.TokenAuth(), middleware.VideoReferenceUploadRateLimit(), controller.AbortVideoReferenceUpload)
+	mediaRouter.POST("/uploads", middleware.TokenAuth(), controller.CreateVideoReferenceUpload)
+	mediaRouter.POST("/uploads/complete", middleware.TokenAuth(), controller.CompleteVideoReferenceUpload)
+	mediaRouter.POST("/uploads/resume", middleware.TokenAuth(), controller.ResumeVideoReferenceUpload)
+	mediaRouter.POST("/uploads/abort", middleware.TokenAuth(), controller.AbortVideoReferenceUpload)
 
 	// Async image-job status/result endpoints — read-only DB lookups by
 	// job_id. They must NOT go through Distribute() because there is no

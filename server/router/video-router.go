@@ -75,7 +75,7 @@ func SetVideoRouter(router *gin.Engine) {
 	// wallets. They stay off Distribute and the 100 MB artifact workspace.
 	videoReferenceUploadRouter := router.Group("/v1")
 	videoReferenceUploadRouter.Use(middleware.RouteTag("relay"))
-	videoReferenceUploadRouter.Use(middleware.TokenAuth(), middleware.VideoReferenceUploadRateLimit())
+	videoReferenceUploadRouter.Use(middleware.TokenAuth())
 	{
 		videoReferenceUploadRouter.POST("/video-references/uploads", controller.CreateVideoReferenceUpload)
 		videoReferenceUploadRouter.POST("/video-references/uploads/complete", controller.CompleteVideoReferenceUpload)
