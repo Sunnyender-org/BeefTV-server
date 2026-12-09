@@ -909,9 +909,15 @@ describe('GlobalPricing', () => {
         directDelivery: { supported: true },
       },
     });
-    const videoDirectRow = specsSeedanceFast.rows.find((r) => r.field === 'options.delivery / X-Beeftv-Video-Delivery');
-    expect(videoDirectRow).toBeDefined();
-    expect(videoDirectRow?.note).toContain('POST /v1/videos');
+    expect(specsSeedanceFast.rows.find((r) => r.field === 'options.delivery / X-Beeftv-Video-Delivery')).toBeUndefined();
+
+    const specsImageWithDirect = buildModelParameterSpecs('dola-seedream-5-5-261028', {
+      image_capabilities: {
+        ...capabilities['dola-seedream-5-5-261028'].image_capabilities,
+        directDelivery: { supported: true },
+      },
+    });
+    expect(specsImageWithDirect.rows.find((r) => r.field === 'options.delivery / X-Beeftv-Image-Delivery')).toBeUndefined();
 
     const dom = new JSDOM(
       renderToStaticMarkup(

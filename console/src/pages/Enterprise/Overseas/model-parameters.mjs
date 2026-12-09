@@ -452,14 +452,6 @@ function buildImageSpecs(modelId, cap) {
     });
   }
 
-  if (cap.directDelivery?.supported) {
-    rows.push({
-      field: 'options.delivery / X-Beeftv-Image-Delivery',
-      values: 'managed（默认）/ direct',
-      note: '同步 /v1/images/* 与异步 /v1/media/tasks 均支持；传 direct 跳过 COS 转存直出上游 24h 临时链接',
-    });
-  }
-
   for (const [key, ctrl] of sortControlEntries(controls)) {
     const notes = [];
     if (key === 'layer_decomposition') {
@@ -624,13 +616,6 @@ function buildVideoSpecs(modelId, cap) {
       field: 'options.seed',
       values: '整数',
       note: '随机种子（用于复现构图与运镜）',
-    });
-  }
-  if (cap.directDelivery?.supported) {
-    rows.push({
-      field: 'options.delivery / X-Beeftv-Video-Delivery',
-      values: 'managed（默认）/ direct',
-      note: '统一 /v1/media/tasks 与兼容 POST /v1/videos 均支持；传 direct 跳过 COS 转存直出上游 24h 临时链接',
     });
   }
 

@@ -4,7 +4,7 @@
     "title": "BeefTV 云端 API OpenAPI 规范",
     "version": "2026.11",
     "summary": "BeefTV 云端统一媒体、文本、联网工具、目录估价与人民币用量对账接口规范。",
-    "description": "本规范面向 https://beeftv.cn 云端接入，所有计费与对账均以人民币（CNY）结算。\n\n- **推荐媒体入口**：生图、参考图编辑、视频生成、超分增强、视频擦除与音频合成统一走 `POST /v1/media/tasks` + `GET /v1/media/tasks/{task_ref}`。\n- **请求追踪与对账**：每个响应都会返回 `X-Oneapi-Request-Id` 响应头；同步图片带 `Idempotency-Key` 重放时，以 `X-Image-Request-Id` 对应原结算记录。用该 ID 调 `GET /v1/usage/requests?request_id=...` 可直接获取权威人民币实扣 `amount`。\n- **像素分档图片（Seedream 5.5 / 5.0 Pro）**：原始 JSON 响应已返回每张图的 `data[].size`（或统一媒体接口的 `outputs[].metadata.size`），格式为 `宽x高`。"
+    "description": "本规范面向 https://beeftv.cn 云端接入，所有计费与对账均以人民币（CNY）结算。\n\n- **推荐媒体入口**：生图、参考图编辑、视频生成、超分增强、视频擦除与音频合成统一走 `POST /v1/media/tasks` + `GET /v1/media/tasks/{task_ref}`。\n- **请求追踪与对账**：每个响应都会返回 `X-Oneapi-Request-Id` 响应头；同步图片带 `Idempotency-Key` 重放时，以 `X-Image-Request-Id` 对应原结算记录。用该 ID 调 `GET /v1/usage/requests?request_id=...` 可直接获取权威人民币实扣 `amount`。\n- **按像素分档计费的图片型号**：原始 JSON 响应已返回每张图的 `data[].size`（或统一媒体接口的 `outputs[].metadata.size`），格式为 `宽x高`。"
   },
   "servers": [
     {
@@ -40,7 +40,7 @@
     },
     {
       "name": "图像兼容接口",
-      "description": "OpenAI 兼容文生图与参考图编辑接口（含 Seedream 像素尺寸与图层拆解字段）。"
+      "description": "OpenAI 兼容文生图与参考图编辑接口。"
     },
     {
       "name": "视频兼容接口",
@@ -63,7 +63,7 @@
           "统一媒体任务"
         ],
         "summary": "提交统一媒体任务",
-        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存（或官链直出）并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如 Seedream 系列、混元等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **可选官链直出（`options.delivery: \"direct\"`，或请求头 `X-Beeftv-Image-Delivery: direct` / `X-Beeftv-Video-Delivery: direct`）**：\n  - 图片任务（`media_type: \"image\"`）：检查 `GET /v1/models` 中 `image_capabilities.directDelivery.supported === true`（当前覆盖全部 Seedream 系列，含多图层拆解）。对非图片 `media_type` 携带 `X-Beeftv-Image-Delivery: direct` 返回 `400 invalid_image_delivery`。\n  - 视频任务（`media_type: \"video\"`）：检查 `GET /v1/models` 中 `video_capabilities.directDelivery.supported === true`（当前仅在官方直连路由下支持 `seedance-2.0-fast` 与 `seedance-2.0-mini`；`seedance-2.0`、`seedance-2.5` 及其他视频型号继续走默认广州 COS 交付）。对非视频 `media_type` 携带 `X-Beeftv-Video-Delivery: direct` 返回 `400 invalid_video_delivery`。\n  - 命中支持型号时，服务端跳过广州 COS 转存，在完成后的 `GET /v1/media/tasks/{task_ref}` 与 Webhook 回调中直接返回上游官方临时 HTTPS 链接（有效期约 24 小时），并在任务顶层附带 `metadata.delivery: \"direct\"`；不支持的型号或路由自动安全回退广州 COS 交付（不带 `metadata.delivery: \"direct\"`）。同一 `task_ref` 重试时须保持请求体与交付方式不变（否则返回 `409 idempotency_conflict`）。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
+        "description": "统一提交图像生成/编辑（`image`）、视频生成与擦除（`video`）、超分画质增强（`upscale`）及语音/音乐合成（`audio`）任务。\n\n- **统一异步与短等待自动转异步（所有生图渠道通用）**：所有媒体类型统一返回 HTTP `202`，请以响应体中的 `status` 为准：\n  - 传入 `async: true` 或配置了 `webhook` 时，生图任务在受理后**立即返回** HTTP `202`（`status: \"in_progress\"`），后台完成生图、云存储转存并触发回调，不占长连接；\n  - 默认不传 `async` 且未配置 `webhook` 时，原生异步生图通道（如 GPT Image 2.x、Midjourney 等）提交上游后立即返回 `in_progress`；同步生图通道（如混元图像等）会在服务端最多等待约 15 秒——若 15 秒内出图则直接返回 `status: \"completed\"` 和 `outputs`，超过 15 秒则自动返回 `status: \"in_progress\"` 并在后台继续完成，避免触发长连接超时；\n  - 返回 `queued` 或 `in_progress` 时，按同一个 `task_ref` 轮询 `GET /v1/media/tasks/{task_ref}` 或等待 `webhook` 推送即可。\n- **统一签名异步回调（`webhook`）**：适用于全部 4 类媒体（含全部同步与异步 `image`、`video`、`upscale`、`audio`）。仅允许公网 HTTPS（443 端口、禁止 3xx 重定向、禁止私网/回环/元数据地址），任务进入终态（`media.task.completed`、`media.task.failed`、`media.task.unknown`）后由服务端 POST 回调，请求头携带 `X-Webhook-Id`、`X-Webhook-Event`、`X-Webhook-Timestamp`、`X-Webhook-Attempt` 与 `X-Webhook-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + \".\" + raw_body))>`。回调遇 `408`/`429`/`5xx`/网络错误按指数退避最多重试 5 次（保持相同 `X-Webhook-Id` 便于幂等去重，且每次重试重新签发有效成片链接），终态完成后服务端立即清除密钥。\n- 响应中的 `quota` / `reserved_quota` / `charged_quota` / `adjustment_quota` 为平台内部额度整数（`500,000 = ¥1.00`），**不是人民币金额**；外部财务结算与向终端用户扣费请以 `GET /v1/usage/requests` 返回的人民币字符串 `amount` 为准。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -75,32 +75,6 @@
               "minLength": 1,
               "maxLength": 255
             }
-          },
-          {
-            "name": "X-Beeftv-Image-Delivery",
-            "in": "header",
-            "required": false,
-            "description": "可选生图交付方式（仅适用于 `media_type: \"image\"`，等价于请求体 `options.delivery`，两者同时传入时须一致）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对支持官链直出的型号（Seedream 系列）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，完成态返回 `metadata.delivery: \"direct\"`），其他型号自动回退广州 COS 交付；对 `video`/`upscale`/`audio` 传 `direct` 返回 `400 invalid_image_delivery`。",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "managed",
-                "direct"
-              ]
-            }
-          },
-          {
-            "name": "X-Beeftv-Video-Delivery",
-            "in": "header",
-            "required": false,
-            "description": "可选视频交付方式（仅适用于 `media_type: \"video\"`，等价于请求体 `options.delivery`，两者同时传入时须一致）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对支持官链直出的官方路由型号（`seedance-2.0-fast`、`seedance-2.0-mini`）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，完成态返回 `metadata.delivery: \"direct\"`），其他型号自动回退广州 COS 交付；对 `image`/`upscale`/`audio` 传 `direct` 返回 `400 invalid_video_delivery`。",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "managed",
-                "direct"
-              ]
-            }
           }
         ],
         "requestBody": {
@@ -111,12 +85,12 @@
                 "$ref": "#/components/schemas/MediaTaskRequest"
               },
               "examples": {
-                "image_seedream55": {
-                  "summary": "Seedream 5.5 文生图（含透明底 PNG 参数）",
+                "image_gpt26": {
+                  "summary": "GPT Image 2.6 文生图（含透明底 PNG 参数）",
                   "value": {
                     "task_ref": "img-shot-01",
                     "media_type": "image",
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "gpt-image-2.6",
                     "operation": "generate",
                     "async": true,
                     "input": {
@@ -129,20 +103,20 @@
                     }
                   }
                 },
-                "image_seedream55_async_direct": {
-                  "summary": "Seedream 5.5 异步文生图 + 官链直出（高并发推荐）",
+                "image_hy_async": {
+                  "summary": "混元图像 3.0 异步文生图",
                   "value": {
-                    "task_ref": "img-direct-01",
+                    "task_ref": "img-async-01",
                     "media_type": "image",
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "hy-image-v3",
                     "operation": "generate",
                     "async": true,
                     "input": {
                       "prompt": "一只橙色小猫坐在窗台上，阳光洒落"
                     },
                     "options": {
-                      "size": "2K",
-                      "delivery": "direct"
+                      "size": "1024x1024",
+                      "seed": 42
                     }
                   }
                 },
@@ -186,12 +160,12 @@
                     }
                   }
                 },
-                "video_seedance25": {
-                  "summary": "Seedance 2.5 多模态参考生视频",
+                "video_happywan_ref": {
+                  "summary": "HappyWan 多模态参考生视频",
                   "value": {
-                    "task_ref": "seedance25-ref-01",
+                    "task_ref": "happywan-ref-01",
                     "media_type": "video",
-                    "model": "seedance-2.5",
+                    "model": "happywan",
                     "operation": "reference_to_video",
                     "input": {
                       "prompt": "保持参考图角色形象，跟着参考音频节奏在雨夜茶廊转身微笑",
@@ -211,8 +185,7 @@
                     "options": {
                       "resolution": "720p",
                       "ratio": "16:9",
-                      "duration": 8,
-                      "generate_audio": true
+                      "duration": 5
                     }
                   }
                 },
@@ -285,34 +258,6 @@
                     }
                   }
                 },
-                "video_translation_seed15": {
-                  "summary": "Seed Audio 1.5 视频多语种翻译（media_type 为 video）",
-                  "value": {
-                    "task_ref": "seed-translate-01",
-                    "media_type": "video",
-                    "model": "seed-audio-1.5-video-translation",
-                    "operation": "video_translation",
-                    "input": {
-                      "references": [
-                        {
-                          "kind": "video",
-                          "role": "source",
-                          "url": "https://example.com/clip.mp4"
-                        }
-                      ]
-                    },
-                    "options": {
-                      "target_language": "en",
-                      "dialogue_enhancement": "medium",
-                      "glossaries": [
-                        {
-                          "source": "牛肉粉",
-                          "target": "BeefTV"
-                        }
-                      ]
-                    }
-                  }
-                },
                 "upscale_seedvr2": {
                   "summary": "SeedVR2 图片超分（2x PNG）",
                   "value": {
@@ -363,19 +308,19 @@
                   }
                 },
                 "video_with_webhook": {
-                  "summary": "Seedance 2.0 带签名 Webhook 异步回调",
+                  "summary": "视频任务带签名 Webhook 异步回调",
                   "value": {
-                    "task_ref": "seedance-wh-01",
+                    "task_ref": "video-wh-01",
                     "media_type": "video",
-                    "model": "seedance-2.0-mini",
+                    "model": "wan3.0-video",
                     "operation": "text_to_video",
                     "input": {
                       "prompt": "清晨薄雾笼罩江南古桥，乌篷船缓缓划过水面"
                     },
                     "options": {
-                      "seconds": 5,
+                      "duration": 5,
                       "resolution": "720p",
-                      "aspect_ratio": "16:9",
+                      "ratio": "16:9",
                       "generate_audio": true
                     },
                     "webhook": {
@@ -428,7 +373,7 @@
                       ],
                       "metadata": {
                         "created": 1795668015,
-                        "model": "dola-seedream-5-5-261028"
+                        "model": "gpt-image-2.6"
                       },
                       "usage": {
                         "input_images": 0,
@@ -464,7 +409,7 @@
             }
           },
           "400": {
-            "description": "外层请求 JSON、必填字段、交付模式、媒体协议头或 `Idempotency-Key` / `task_ref` 校验未通过（`invalid_media_request` / `invalid_image_delivery` / `invalid_idempotency_key`）。任务一旦受理，下游模型参数、参考素材或余额失败将返回 HTTP `202` 且 `status: \"failed\"`。",
+            "description": "外层请求 JSON、必填字段、媒体协议头或 `Idempotency-Key` / `task_ref` 校验未通过（`invalid_media_request` / `invalid_idempotency_key`）。任务一旦受理，下游模型参数、参考素材或余额失败将返回 HTTP `202` 且 `status: \"failed\"`。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -673,7 +618,7 @@
                 },
                 "examples": {
                   "video_completed": {
-                    "summary": "按 Token 计费视频已完成（Seedance 含 usage.total_tokens 与 COS 链接）",
+                    "summary": "按 Token 计费视频已完成（含 usage.total_tokens 与 COS 链接）",
                     "value": {
                       "task_ref": "shot-01-video",
                       "media_type": "video",
@@ -940,7 +885,7 @@
           "素材上传"
         ],
         "summary": "申请素材预签名直传地址",
-        "description": "为本地参考图、参考视频或参考音频申请腾讯云广州 COS 预签名直传票据（上传流量直连 COS，不经过 API 网关且不产生生成费用）。\n\n流程：1) 调用本接口拿到 `upload_url`、`required_headers` 与 `ticket`（30 分钟有效）；2) 使用 `PUT` 将原始文件字节按 `required_headers` 上传到 `upload_url`（**不要携带 `Authorization` 头**）；3) 调用 `POST /v1/media/uploads/complete` 换取 73 小时有效期的读取链接 `url`。",
+        "description": "为本地参考图、参考视频或参考音频申请腾讯云广州 COS 预签名直传票据（上传流量直连 COS，不经过 API 服务端且不产生生成费用）。\n\n流程：1) 调用本接口拿到 `upload_url`、`required_headers` 与 `ticket`（30 分钟有效）；2) 使用 `PUT` 将原始文件字节按 `required_headers` 上传到 `upload_url`（**不要携带 `Authorization` 头**）；3) 调用 `POST /v1/media/uploads/complete` 换取 73 小时有效期的读取链接 `url`。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1300,8 +1245,8 @@
                   },
                   "data": [
                     {
-                      "id": "dola-seedream-5-5-261028",
-                      "display_name": "Seedream 5.5",
+                      "id": "gpt-image-2.6",
+                      "display_name": "GPT Image 2.6",
                       "object": "model",
                       "created": 1626777600,
                       "owned_by": "beeftv",
@@ -1312,23 +1257,39 @@
                         "size": {
                           "parameter": "size",
                           "values": [
-                            "1K",
-                            "1.5K",
-                            "2K"
+                            "1024x1024",
+                            "1536x864",
+                            "864x1536",
+                            "2048x2048",
+                            "2560x1440",
+                            "2880x2880",
+                            "3840x2160",
+                            "2160x3840"
                           ],
-                          "default": "2K",
-                          "allowCustom": true,
                           "tiers": [
                             "1K",
-                            "1.5K",
-                            "2K"
+                            "2K",
+                            "4K"
                           ],
-                          "minPixels": 921600,
-                          "maxPixels": 4624220
+                          "default": "1024x1024",
+                          "allowCustom": true,
+                          "minPixels": 655360,
+                          "maxPixels": 8294400
                         },
                         "references": {
-                          "maxImages": 10,
-                          "maskSupported": false
+                          "maxImages": 16,
+                          "maskSupported": true
+                        },
+                        "quality": {
+                          "supported": true,
+                          "values": [
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ],
+                          "default": "medium"
                         },
                         "transparentBackground": {
                           "supported": true,
@@ -1347,73 +1308,60 @@
                           "supported": true,
                           "values": [
                             "png",
-                            "jpeg"
+                            "jpeg",
+                            "gif",
+                            "svg"
                           ],
                           "default": "png"
                         },
-                        "directDelivery": {
-                          "supported": true
-                        },
+                        "maxOutputs": 8,
                         "controls": {
-                          "layer_decomposition": {
-                            "type": "boolean",
-                            "default": false
-                          },
-                          "layer_decomposition_options.max_images": {
-                            "type": "integer",
-                            "min": 2,
-                            "max": 100,
-                            "step": 1,
-                            "default": 30,
-                            "visible_when": {
-                              "layer_decomposition": true
-                            }
-                          },
-                          "layer_decomposition_options.text_recognition": {
-                            "type": "boolean",
-                            "default": true,
-                            "visible_when": {
-                              "layer_decomposition": true
-                            }
-                          },
-                          "optimize_prompt_options.mode": {
+                          "complexity": {
                             "type": "string",
                             "enum": [
-                              "standard"
+                              "low",
+                              "medium",
+                              "high"
                             ],
-                            "default": "standard"
+                            "default": "medium"
                           },
-                          "watermark": {
-                            "type": "boolean",
-                            "default": false
-                          }
-                        },
-                        "maxOutputs": 1
-                      },
-                      "pricing": {
-                        "model_name": "dola-seedream-5-5-261028",
-                        "mode": "per_request",
-                        "per_request_cny": 0.0237349,
-                        "display_kind": "image",
-                        "image_price_table": {
-                          "pricebook_id": "enterprise_cny_v1",
-                          "currency": "CNY",
-                          "output": {
-                            "standard": {
-                              "1K": 0.0135628,
-                              "2K": 0.0237349
-                            },
-                            "layers": {
-                              "1K": 0.0135628,
-                              "2K": 0.0237349
+                          "frame_count": {
+                            "type": "integer",
+                            "min": 2,
+                            "max": 16,
+                            "step": 1,
+                            "visible_when": {
+                              "output_format": "gif"
                             }
                           },
-                          "reference": 0.00542512,
-                          "free_reference_images": 0,
-                          "low_tier_max_pixels": 2601123,
-                          "default_quality": "standard",
-                          "default_size": "2K"
+                          "frame_duration_ms": {
+                            "type": "integer",
+                            "min": 10,
+                            "max": 10000,
+                            "step": 10,
+                            "visible_when": {
+                              "output_format": "gif"
+                            }
+                          },
+                          "svg.reasoning.effort": {
+                            "type": "string",
+                            "enum": [
+                              "low",
+                              "medium",
+                              "high"
+                            ],
+                            "default": "medium",
+                            "visible_when": {
+                              "output_format": "svg"
+                            }
+                          }
                         }
+                      },
+                      "pricing": {
+                        "model_name": "gpt-image-2.6",
+                        "mode": "per_request",
+                        "per_request_cny": 0.25,
+                        "display_kind": "image"
                       }
                     }
                   ],
@@ -1553,25 +1501,16 @@
               "example": {
                 "targets": [
                   {
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "gpt-image-2.6",
                     "kind": "image",
                     "size": "1K",
                     "count": 1
                   },
                   {
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "hy-image-v3",
                     "kind": "image",
-                    "size": "2K",
-                    "count": 1,
-                    "referenceImages": 2
-                  },
-                  {
-                    "model": "dola-seedream-5-5-261028",
-                    "kind": "image",
-                    "size": "2K",
-                    "layers": true,
-                    "count": 4,
-                    "referenceImages": 1
+                    "size": "1024x1024",
+                    "count": 1
                   },
                   {
                     "model": "magi-2",
@@ -1973,7 +1912,7 @@
                   "unknown_records": 0,
                   "by_model": [
                     {
-                      "model": "dola-seedream-5-5-261028",
+                      "model": "gpt-image-2.6",
                       "settled_amount": "0.102396",
                       "pending_amount": "0.000000",
                       "refunded_amount": "0.000000",
@@ -2217,8 +2156,8 @@
                   "$ref": "#/components/schemas/KeyUsagePage"
                 },
                 "examples": {
-                  "seedream_settled": {
-                    "summary": "Seedream 5.5 单笔实扣查询（含精确人民币 amount）",
+                  "image_settled": {
+                    "summary": "生图单笔实扣查询（含精确人民币 amount）",
                     "value": {
                       "currency": "CNY",
                       "start_time": 1793076171,
@@ -2228,7 +2167,7 @@
                           "id": "usage_2633576",
                           "request_id": "202611260438099607140728268d9d6BUOCtxHt",
                           "created_at": 1795667907,
-                          "model": "dola-seedream-5-5-261028",
+                          "model": "gpt-image-2.6",
                           "result": "unknown",
                           "billing_status": "settled",
                           "amount": "0.013562",
@@ -2432,7 +2371,7 @@
                 "$ref": "#/components/schemas/ChatCompletionRequest"
               },
               "example": {
-                "model": "deepseek-v4.1-flash",
+                "model": "qwen3.8-omni-flash",
                 "messages": [
                   {
                     "role": "user",
@@ -2462,7 +2401,7 @@
                   "id": "chatcmpl_example",
                   "object": "chat.completion",
                   "created": 1795668062,
-                  "model": "deepseek-v4-1-flash-261017",
+                  "model": "qwen3.8-omni-flash",
                   "choices": [
                     {
                       "index": 0,
@@ -3073,7 +3012,7 @@
           "图像兼容接口"
         ],
         "summary": "图像生成（兼容接口）",
-        "description": "OpenAI 兼容同步生图入口（**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交、防超时或 Webhook 回调，请改用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；为兼容 Seedream 原生单端点约定，Seedream 型号也支持直接在本接口传入 `image`（参考图生图）或 `layer_decomposition: true`（图层拆解），效果与 `POST /v1/images/edits` 等价。\n- **图层拆解型号差异**：`dola-seedream-5-5-261028`（5.5）、`dola-seedream-5-0-pro-260628`（5.0 Pro）、`dola-seedream-5-0-flash-260915`（5.0 Flash）支持 `layer_decomposition: true`（须恰好 1 张输入图，`size` 仅支持省略/`auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 请省略该字段（默认最多 17 层，传入会返回 `400`）。各型号实际支持的参数清单以 `GET /v1/models` 的 `image_capabilities.controls` 为准。\n- **何时返回图层字段**：仅当开启 `layer_decomposition: true` 时，`data[]` 才会返回多图层结果及 `z_index`、`bounding_box`、`name`、`description`（以及 5.5 开启 `text_recognition` 时的文字识别结构）；普通文生图只返回 `url`、`size`、`output_format`、`background`。\n- **长耗时防超时**：Seedream 多图层拆解等长耗时请求，建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。\n- **返回每张图的实际像素尺寸**：Seedream 5.5（`dola-seedream-5-5-261028`）与 Seedream 5.0 Pro（`dola-seedream-5-0-pro-260628`）在原始 HTTP JSON 响应中必返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`、`\"2496x1664\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **按像素算价**：解析 `data[i].size` 计算 `宽 × 高`：Seedream 5.5 以 `≤ 2,601,123` 像素（260.11 万像素）划分低/高像素档，5.0 Pro 以 `≤ 2,610,000` 像素（261 万像素）划分两档；图层拆解时每一层各自带 `size` 逐张计费。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
+        "description": "OpenAI 兼容同步生图入口（**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交、防超时或 Webhook 回调，请改用 `POST /v1/media/tasks`）。\n\n- **端点与参数说明**：纯文生图无需传入 `image`；各型号实际支持的参数档位、透明底、输出格式与扩展参数清单以 `GET /v1/models` 的 `image_capabilities` 与 `image_capabilities.controls` 为准。\n- **长耗时防超时**：复杂多图编辑或高分辨率生成建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。\n- **返回图片尺寸与用量**：支持型号会在原始 HTTP JSON 响应中返回 **`data[].size`**（格式 `\"宽x高\"`，如 `\"1024x1024\"`）及顶层 **`usage`**（`input_images`、`generated_images`、`output_tokens`、`total_tokens`）。\n- **OpenAI SDK 注意**：官方 SDK 的强类型 `Image` 类未声明 `size`，Python SDK 请读 `item.model_extra[\"size\"]` 或 `resp.to_dict()`，强类型语言建议直接解析原始 HTTP JSON，或直接用响应头 `X-Oneapi-Request-Id`（重放时用 `X-Image-Request-Id`）调 `GET /v1/usage/requests` 获取实扣人民币 `amount`。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3085,19 +3024,6 @@
               "minLength": 1,
               "maxLength": 255
             }
-          },
-          {
-            "name": "X-Beeftv-Image-Delivery",
-            "in": "header",
-            "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存，不影响存量客户端）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可通过 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回上游官方临时 HTTPS 链接（有效期约 24 小时）；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "managed",
-                "direct"
-              ]
-            }
           }
         ],
         "requestBody": {
@@ -3108,45 +3034,33 @@
                 "$ref": "#/components/schemas/ImageGenerationRequest"
               },
               "examples": {
-                "seedream55_2k": {
-                  "summary": "Seedream 5.5 文生图（2K）",
+                "gpt26_1k": {
+                  "summary": "GPT Image 2.6 文生图（1K）",
                   "value": {
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "gpt-image-2.6",
                     "prompt": "一只橙色小猫坐在窗台上，阳光洒落",
-                    "size": "2K",
+                    "size": "1K",
                     "output_format": "png",
                     "background": "opaque"
                   }
                 },
-                "seedream55_transparent_png": {
-                  "summary": "Seedream 5.5 透明底 PNG（background + output_format）",
+                "gpt26_transparent_png": {
+                  "summary": "GPT Image 2.6 透明底 PNG（background + output_format）",
                   "value": {
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "gpt-image-2.6",
                     "prompt": "一只国风青瓷小茶杯贴纸，居中构图，干净边缘",
                     "size": "1K",
                     "output_format": "png",
                     "background": "transparent"
                   }
                 },
-                "seedream55_layers": {
-                  "summary": "Seedream 5.5 图层拆解与文字识别（支持 layer_decomposition_options）",
+                "hy_image_v3": {
+                  "summary": "混元图像 3.0 文生图（含 seed）",
                   "value": {
-                    "model": "dola-seedream-5-5-261028",
-                    "image": "https://example.com/poster.png",
-                    "layer_decomposition": true,
-                    "layer_decomposition_options": {
-                      "max_images": 10,
-                      "text_recognition": true
-                    }
-                  }
-                },
-                "seedream50_pro_layers": {
-                  "summary": "Seedream 5.0 Pro / Flash 图层拆解（勿传 layer_decomposition_options）",
-                  "value": {
-                    "model": "dola-seedream-5-0-pro-260628",
-                    "image": "https://example.com/poster.png",
-                    "size": "1K",
-                    "layer_decomposition": true
+                    "model": "hy-image-v3",
+                    "prompt": "清晨薄雾中的江南古桥与石板路，柔和胶片质感",
+                    "size": "1024x1024",
+                    "seed": 42
                   }
                 }
               }
@@ -3155,7 +3069,7 @@
         },
         "responses": {
           "200": {
-            "description": "返回生成的图片数组；Seedream 型号完整透传每张图的 `size`、`output_format`、`background`、拆层元信息及 `usage`。",
+            "description": "返回生成的图片数组；按型号能力透传每张图的 `size`、`output_format`、`background` 及 `usage`。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -3165,9 +3079,6 @@
               },
               "Idempotency-Replayed": {
                 "$ref": "#/components/headers/IdempotencyReplayed"
-              },
-              "X-Beeftv-Image-Delivery": {
-                "$ref": "#/components/headers/ImageDelivery"
               }
             },
             "content": {
@@ -3176,15 +3087,15 @@
                   "$ref": "#/components/schemas/ImageResponse"
                 },
                 "examples": {
-                  "seedream55_2k": {
-                    "summary": "Seedream 5.5 2K 文生图真实返回结构（含 data[].size 与 usage）",
+                  "gpt26_1k": {
+                    "summary": "GPT Image 2.6 文生图真实返回结构（含 data[].size 与 usage）",
                     "value": {
-                      "model": "dola-seedream-5-5-261028",
+                      "model": "gpt-image-2.6",
                       "created": 1795667922,
                       "data": [
                         {
                           "url": "https://beeftv.cn/v1/images/proxy?t=example_token",
-                          "size": "2496x1664",
+                          "size": "1024x1024",
                           "output_format": "png",
                           "background": "opaque"
                         }
@@ -3192,53 +3103,8 @@
                       "usage": {
                         "input_images": 0,
                         "generated_images": 1,
-                        "output_tokens": 16224,
-                        "total_tokens": 16224
-                      }
-                    }
-                  },
-                  "seedream55_layers": {
-                    "summary": "Seedream 5.5 图层拆解真实返回结构（每层各自含 size 与 bounding_box）",
-                    "value": {
-                      "model": "dola-seedream-5-5-261028",
-                      "created": 1795667980,
-                      "data": [
-                        {
-                          "url": "https://beeftv.cn/v1/images/proxy?t=example_base",
-                          "size": "1024x1024",
-                          "output_format": "png",
-                          "z_index": 0,
-                          "background": "opaque"
-                        },
-                        {
-                          "url": "https://beeftv.cn/v1/images/proxy?t=example_layer_1",
-                          "size": "1024x1024",
-                          "output_format": "png",
-                          "z_index": 1,
-                          "bounding_box": {
-                            "absolute": [
-                              140,
-                              140,
-                              882,
-                              882
-                            ],
-                            "normalized": [
-                              137,
-                              137,
-                              861,
-                              861
-                            ]
-                          },
-                          "name": "Centered solid orange square patch",
-                          "description": "A centered solid orange filled square color block.",
-                          "background": "transparent"
-                        }
-                      ],
-                      "usage": {
-                        "input_images": 1,
-                        "generated_images": 2,
-                        "output_tokens": 8192,
-                        "total_tokens": 8192
+                        "output_tokens": 4096,
+                        "total_tokens": 4096
                       }
                     }
                   }
@@ -3433,8 +3299,8 @@
         "tags": [
           "图像兼容接口"
         ],
-        "summary": "图像编辑与图层拆解（兼容接口）",
-        "description": "**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交或 Webhook 回调请改用 `POST /v1/media/tasks`。\n\n基于 1 张或多张参考图编辑图像，或对单张参考图执行 Seedream 图层拆解（`layer_decomposition: true`）。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **图层拆解说明**：`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 开启 `layer_decomposition: true` 时须传入恰好 1 张 `image`，此时 **`prompt` 可省略**，`size` 仅支持省略（默认 `auto`）或 `auto`/`1K`/`1.5K`/`2K`（不支持自定义 `宽x高` 与 `background`）；**`layer_decomposition_options` 仅 Seedream 5.5 支持**，5.0 Pro / 5.0 Flash 须省略该字段（默认最多 17 层，传入会返回 `400`）。仅开启拆层时 `data[]` 才会返回多图层结构及 `z_index`、`bounding_box`、`name`、`description`（以及 Seedream 5.5 开启 `text_recognition` 时的文字识别结构）。Seedream 同时兼容本接口与 `POST /v1/images/generations`，各型号支持的参数清单可在 `GET /v1/models` 的 `image_capabilities.controls` 查询。\n- **长耗时防超时**：多图层拆解同步耗时会随图层数增加，建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。\n- **计费口径**：Seedream 5.5 从第 1 张参考图起按张另计（单次请求只计一次），Seedream 5.0 Pro 首张参考图免费、第 2 张起按张计费，响应同样返回 `data[].size` 与 `usage.input_images`。",
+        "summary": "图像编辑与前景抠图（兼容接口）",
+        "description": "**仅支持同步调用，不支持 `async: true` 或异步轮询**；如需异步提交或 Webhook 回调请改用 `POST /v1/media/tasks`。\n\n基于 1 张或多张参考图编辑图像，或调用自部署 `birefnet-beeftv` 执行前景抠图。推荐先通过 `POST /v1/media/uploads` 直传广州 COS 拿到临时链接，再以 JSON 传入 `image`（不建议传大体积 Base64）。\n\n- **参数以目录为准**：各型号支持的最大参考图数、蒙版编辑、透明底、输出格式及扩展参数清单可在 `GET /v1/models` 的 `image_capabilities` 与 `image_capabilities.controls` 查询。\n- **长耗时防超时**：高分辨率多图编辑建议使用异步 `POST /v1/media/tasks`（`\"async\": true`）配合轮询或 Webhook；如走同步接口，`https://beeftv.cn` 回源超时为 600 秒，请将客户端读超时设在 180 秒以上。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3446,19 +3312,6 @@
               "minLength": 1,
               "maxLength": 255
             }
-          },
-          {
-            "name": "X-Beeftv-Image-Delivery",
-            "in": "header",
-            "required": false,
-            "description": "可选图片交付方式（默认省略或 `managed` 走广州 COS 转存）。传 `direct` 时，对支持官方直链的型号（当前为 Seedream 系列，可在 `GET /v1/models` 的 `image_capabilities.directDelivery.supported` 查询）跳过 COS 转存并直接返回 上游官方临时 HTTPS 链接（有效期约 24 小时），可进一步缩短多图层拆解耗时；非 Seedream 型号自动回退 `managed` 广州 COS 交付，并在响应头返回实际生效值。异步接口 `POST /v1/media/tasks`（`media_type: \"image\"`）同样支持此请求头或 `options.delivery: \"direct\"`；切换 `managed`/`direct` 须更换新的 `Idempotency-Key` / `task_ref`。",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "managed",
-                "direct"
-              ]
-            }
           }
         ],
         "requestBody": {
@@ -3469,41 +3322,15 @@
                 "$ref": "#/components/schemas/ImageEditRequest"
               },
               "examples": {
-                "seedream55_edit": {
-                  "summary": "Seedream 5.5 参考图编辑",
+                "gpt26_edit": {
+                  "summary": "GPT Image 2.6 参考图编辑",
                   "value": {
-                    "model": "dola-seedream-5-5-261028",
+                    "model": "gpt-image-2.6",
                     "prompt": "把画面中的橙色方块改成金色五角星，保持背景不变",
                     "image": [
                       "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
                     ],
                     "size": "1K"
-                  }
-                },
-                "seedream55_layers": {
-                  "summary": "Seedream 5.5 图层拆解与文字识别（无需 prompt，支持 layer_decomposition_options）",
-                  "value": {
-                    "model": "dola-seedream-5-5-261028",
-                    "image": [
-                      "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
-                    ],
-                    "size": "1K",
-                    "layer_decomposition": true,
-                    "layer_decomposition_options": {
-                      "max_images": 10,
-                      "text_recognition": true
-                    }
-                  }
-                },
-                "seedream50_pro_layers": {
-                  "summary": "Seedream 5.0 Pro / Flash 图层拆解（无需 prompt，勿传 layer_decomposition_options）",
-                  "value": {
-                    "model": "dola-seedream-5-0-pro-260628",
-                    "image": [
-                      "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example"
-                    ],
-                    "size": "1K",
-                    "layer_decomposition": true
                   }
                 },
                 "birefnet_matting": {
@@ -3528,7 +3355,7 @@
                 "properties": {
                   "model": {
                     "type": "string",
-                    "description": "精确图片模型 ID，如 `gpt-image-2.5`、`dola-seedream-5-5-261028`。"
+                    "description": "精确图片模型 ID，如 `gpt-image-2.6`、`gpt-image-2.5`。"
                   },
                   "prompt": {
                     "type": "string",
@@ -3542,7 +3369,7 @@
                   "mask": {
                     "type": "string",
                     "format": "binary",
-                    "description": "可选局部蒙版（仅支持蒙版的型号有效；Seedream 系列不支持蒙版）。"
+                    "description": "可选局部蒙版（仅支持蒙版的型号有效）。"
                   },
                   "size": {
                     "type": "string",
@@ -3593,14 +3420,14 @@
                   },
                   "watermark": {
                     "type": "boolean",
-                    "description": "是否添加水印（Seedream 默认 `false`）。"
+                    "description": "是否添加水印（仅支持水印开关的型号生效，默认 `false`）。"
                   },
                   "input_fidelity": {
                     "type": "string",
                     "description": "输入保真度控制（支持型号生效）。"
                   }
                 },
-                "description": "支持表单上传图片文件编辑（Seedream 图层拆解 `layer_decomposition*` 与 `safety_identifier` 仅支持 `application/json`，请勿走表单上传）。"
+                "description": "支持表单上传图片文件编辑（扩展 JSON 专有参数仅支持 `application/json`，请勿走表单上传）。"
               }
             }
           }
@@ -3617,9 +3444,6 @@
               },
               "Idempotency-Replayed": {
                 "$ref": "#/components/headers/IdempotencyReplayed"
-              },
-              "X-Beeftv-Image-Delivery": {
-                "$ref": "#/components/headers/ImageDelivery"
               }
             },
             "content": {
@@ -3628,10 +3452,10 @@
                   "$ref": "#/components/schemas/ImageResponse"
                 },
                 "examples": {
-                  "seedream55_edit": {
-                    "summary": "Seedream 5.5 参考图编辑返回结构",
+                  "gpt26_edit": {
+                    "summary": "GPT Image 2.6 参考图编辑返回结构",
                     "value": {
-                      "model": "dola-seedream-5-5-261028",
+                      "model": "gpt-image-2.6",
                       "created": 1795667965,
                       "data": [
                         {
@@ -3646,51 +3470,6 @@
                         "generated_images": 1,
                         "output_tokens": 4096,
                         "total_tokens": 4096
-                      }
-                    }
-                  },
-                  "seedream55_layers": {
-                    "summary": "Seedream 5.5 图层拆解返回结构（开启 layer_decomposition: true 时返回）",
-                    "value": {
-                      "model": "dola-seedream-5-5-261028",
-                      "created": 1795667980,
-                      "data": [
-                        {
-                          "url": "https://beeftv.cn/v1/images/proxy?t=example_base",
-                          "size": "1024x1024",
-                          "output_format": "png",
-                          "z_index": 0,
-                          "background": "opaque"
-                        },
-                        {
-                          "url": "https://beeftv.cn/v1/images/proxy?t=example_layer_1",
-                          "size": "1024x1024",
-                          "output_format": "png",
-                          "z_index": 1,
-                          "bounding_box": {
-                            "absolute": [
-                              140,
-                              140,
-                              882,
-                              882
-                            ],
-                            "normalized": [
-                              137,
-                              137,
-                              861,
-                              861
-                            ]
-                          },
-                          "name": "前景主体图层",
-                          "description": "居中前景元素",
-                          "background": "transparent"
-                        }
-                      ],
-                      "usage": {
-                        "input_images": 1,
-                        "generated_images": 2,
-                        "output_tokens": 8192,
-                        "total_tokens": 8192
                       }
                     }
                   }
@@ -3863,7 +3642,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`seedance-2.0` / `2.0-fast` / `2.0-mini` / `2.5`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime`；不要传 `stream: true`。\n\n- **可选官链直出（`X-Beeftv-Video-Delivery: direct`）**：仅在 `POST` 建单时生效（`GET` 查询会忽略该请求头）。命中支持官方直连路由的 `seedance-2.0-fast` / `seedance-2.0-mini` 时，响应头返回 `X-Beeftv-Video-Delivery: direct`，出片后跳过广州 COS 转存并直接交付 24 小时有效期的上游官方链接；其他型号或路由自动安全回退广州 COS（响应头返回 `X-Beeftv-Video-Delivery: managed`）。同一 `Idempotency-Key` 不可混用 `direct` 与 `managed`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`minimax-h3` 系列、`kling-video-v3`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime` 等型号（实时完整列表见 `GET /v1/models`）；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3875,19 +3654,6 @@
               "minLength": 1,
               "maxLength": 255
             }
-          },
-          {
-            "name": "X-Beeftv-Video-Delivery",
-            "in": "header",
-            "required": false,
-            "description": "可选视频交付方式（仅 `POST` 建单生效）。省略或传 `managed` 走默认广州 COS 转存；传 `direct` 时对官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 跳过 COS 转存并直接返回约 24 小时有效的上游官方链接，其他型号自动回退广州 COS（响应头返回 `managed`）。",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "managed",
-                "direct"
-              ]
-            }
           }
         ],
         "requestBody": {
@@ -3898,16 +3664,15 @@
                 "$ref": "#/components/schemas/VideoCreateRequest"
               },
               "examples": {
-                "seedance": {
-                  "summary": "Seedance 2.0 Mini 文生视频",
+                "happywan": {
+                  "summary": "HappyWan 文生视频",
                   "value": {
-                    "model": "seedance-2.0-mini",
+                    "model": "happywan",
                     "prompt": "阳光穿过树叶，镜头缓慢推近",
-                    "seconds": "5",
+                    "duration": 5,
                     "metadata": {
                       "resolution": "720p",
-                      "ratio": "16:9",
-                      "generate_audio": false
+                      "ratio": "16:9"
                     }
                   }
                 },
@@ -3948,9 +3713,6 @@
                 "schema": {
                   "type": "string"
                 }
-              },
-              "X-Beeftv-Video-Delivery": {
-                "$ref": "#/components/headers/VideoDelivery"
               }
             },
             "content": {
@@ -3962,7 +3724,7 @@
                   "id": "task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz",
                   "task_id": "task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz",
                   "object": "video",
-                  "model": "seedance-2.0-mini",
+                  "model": "happywan",
                   "status": "queued",
                   "progress": 0,
                   "created_at": 1795668059
@@ -4112,7 +3874,7 @@
           "视频兼容接口"
         ],
         "summary": "查询视频任务状态（兼容接口）",
-        "description": "轮询视频任务执行进度与最终结果（建议每 5 秒轮询一次）。当 `status` 为 `completed` 时，默认调用 `GET /v1/videos/{task_id}/content` 下载 MP4；若建单时已启用并命中官链直出，响应头返回 `X-Beeftv-Video-Delivery: direct`，`video_url` 与 `metadata.url` 直接返回约 24 小时有效的上游官方链接并附带 `metadata.delivery: \"direct\"`。",
+        "description": "轮询视频任务执行进度与最终结果（建议每 5 秒轮询一次）。当 `status` 为 `completed` 时，调用 `GET /v1/videos/{task_id}/content` 下载 MP4。",
         "parameters": [
           {
             "name": "task_id",
@@ -4137,9 +3899,6 @@
                 "schema": {
                   "type": "string"
                 }
-              },
-              "X-Beeftv-Video-Delivery": {
-                "$ref": "#/components/headers/VideoDelivery"
               }
             },
             "content": {
@@ -4148,28 +3907,24 @@
                   "$ref": "#/components/schemas/VideoTask"
                 },
                 "examples": {
-                  "seedance_completed": {
-                    "summary": "Seedance 2.0 已完成（含 metadata.usage 视频 Token 用量）",
+                  "happywan_completed": {
+                    "summary": "HappyWan 视频已完成（含下载链接与结果元数据）",
                     "value": {
-                      "id": "task_example_seedance",
-                      "task_id": "task_example_seedance",
+                      "id": "task_example_video",
+                      "task_id": "task_example_video",
                       "object": "video",
-                      "model": "seedance-2.0-mini",
+                      "model": "happywan",
                       "status": "completed",
                       "progress": 100,
                       "created_at": 1795668059,
                       "completed_at": 1795668158,
-                      "video_url": "https://beeftv.cn/v1/videos/task_example_seedance/content",
+                      "video_url": "https://beeftv.cn/v1/videos/task_example_video/content",
                       "metadata": {
-                        "url": "https://beeftv.cn/v1/videos/task_example_seedance/content",
+                        "url": "https://beeftv.cn/v1/videos/task_example_video/content",
                         "delivery_status": "ready",
                         "resolution": "720p",
                         "ratio": "16:9",
-                        "duration": 5,
-                        "usage": {
-                          "completion_tokens": 108900,
-                          "total_tokens": 108900
-                        }
+                        "duration": 5
                       }
                     }
                   },
@@ -4272,7 +4027,7 @@
             }
           },
           "404": {
-            "description": "当前 API Key 无权访问该 Seedance 视频任务。",
+            "description": "当前 API Key 无权访问该视频任务。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4347,7 +4102,7 @@
           "视频兼容接口"
         ],
         "summary": "下载视频成片（兼容接口）",
-        "description": "下载已完成视频的 MP4 文件。默认广州 COS 交付时返回 `302` / `307` 重定向至短期签名地址；若该任务建单时命中官链直出，则直接 `302` 重定向至上游官方临时链接（附带 `X-Beeftv-Video-Delivery: direct`）。下载时请使用 `curl --location`，**切勿使用 `--location-trusted`**，避免把 `Authorization` 头转发给对象存储。\n\n若任务刚完成、云存储转存尚在收尾，接口会返回 `503 video_delivery_pending` 与 `Retry-After` 响应头，等待对应秒数后重试即可。",
+        "description": "下载已完成视频的 MP4 文件。默认返回 `302` / `307` 重定向至广州 COS 短期签名地址。下载时请使用 `curl --location`，**切勿使用 `--location-trusted`**，避免把 `Authorization` 头转发给对象存储。\n\n若任务刚完成、云存储转存尚在收尾，接口会返回 `503 video_delivery_pending` 与 `Retry-After` 响应头，等待对应秒数后重试即可。",
         "parameters": [
           {
             "name": "task_id",
@@ -4378,17 +4133,14 @@
             }
           },
           "302": {
-            "description": "重定向至腾讯云广州 COS 短期签名地址（15 分钟有效）或官链直出任务的上游官方临时链接（约 24 小时有效）下载 `video/mp4`。",
+            "description": "重定向至腾讯云广州 COS 短期签名地址（15 分钟有效）下载 `video/mp4`。",
             "headers": {
               "Location": {
-                "description": "腾讯云广州 COS 短期签名下载链接或官链直出上游官方链接。",
+                "description": "腾讯云广州 COS 短期签名下载链接。",
                 "schema": {
                   "type": "string",
                   "format": "uri"
                 }
-              },
-              "X-Beeftv-Video-Delivery": {
-                "$ref": "#/components/headers/VideoDelivery"
               },
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4580,7 +4332,7 @@
           "音频兼容接口"
         ],
         "summary": "语音合成与音乐生成（兼容接口）",
-        "description": "同步语音合成（如 `minimax-speech-2.8-turbo`、`minimax-speech-2.8-hd`、`seed-audio-1.0`）与音乐生成（如 `minimax-music-v3.0`、`mureka-music-v8`）。新接入推荐优先使用 `POST /v1/media/tasks`（`media_type: \"audio\"`）。\n\n语音合成直接返回 `audio/mpeg` 音频字节；音乐生成可能返回音频字节或 `302` 重定向，建议统一跟随重定向保存。",
+        "description": "同步语音合成（如 `minimax-speech-2.8-turbo`、`minimax-speech-2.8-hd`、`qwen3-tts-beeftv`）与音乐生成（如 `minimax-music-v3.0`、`mureka-music-v8`）。新接入推荐优先使用 `POST /v1/media/tasks`（`media_type: \"audio\"`）。\n\n语音合成直接返回 `audio/mpeg` 音频字节；音乐生成可能返回音频字节或 `302` 重定向，建议统一跟随重定向保存。",
         "requestBody": {
           "required": true,
           "content": {
@@ -5438,26 +5190,6 @@
           ]
         }
       },
-      "ImageDelivery": {
-        "description": "当请求携带 `X-Beeftv-Image-Delivery` 头时返回本次实际生效的图片交付方式：`direct` 表示直接返回上游官方临时链接（当前仅 Seedream 型号支持，有效期约 24 小时），`managed` 表示走默认广州 COS 转存交付。",
-        "schema": {
-          "type": "string",
-          "enum": [
-            "managed",
-            "direct"
-          ]
-        }
-      },
-      "VideoDelivery": {
-        "description": "当兼容视频建单请求携带 `X-Beeftv-Video-Delivery` 头或查询/下载官链直出视频任务时，返回本次实际生效的视频交付方式：`direct` 表示直接返回上游官方临时链接（当前仅官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 支持，有效期约 24 小时），`managed` 表示走默认广州 COS 转存交付。",
-        "schema": {
-          "type": "string",
-          "enum": [
-            "managed",
-            "direct"
-          ]
-        }
-      },
       "TaskLocation": {
         "description": "该统一媒体任务对应的轮询路径（如 `/v1/media/tasks/mtask_...?media_type=image`）。",
         "schema": {
@@ -5671,7 +5403,7 @@
           },
           "model": {
             "type": "string",
-            "description": "从 `GET /v1/models` 读取的精确模型 ID（如 `dola-seedream-5-5-261028`、`magi-2`、`minimax-speech-2.8-turbo`）。"
+            "description": "从 `GET /v1/models` 读取的精确模型 ID（如 `gpt-image-2.6`、`magi-2`、`minimax-speech-2.8-turbo`）。"
           },
           "operation": {
             "type": "string",
@@ -5706,7 +5438,7 @@
           "options": {
             "type": "object",
             "additionalProperties": true,
-            "description": "型号业务参数（如生图的 `size`/`delivery`（可选 `managed` 或 `direct`，Seedream 系列触发官链直出）/`output_format`/`background`/`layer_decomposition`，视频的 `seconds`/`resolution`/`aspect_ratio`/`generate_audio`/`seed`/`delivery`（可选 `managed` 或 `direct`，官方直连路由下的 `seedance-2.0-fast` / `seedance-2.0-mini` 触发官链直出），超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`ratio`/`generate_audio`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -5737,12 +5469,12 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "默认为腾讯云广州 COS 短期签名地址或 `/v1/images/proxy?t=...` 跳转短链；当生图任务显式启用 `delivery: \"direct\"` 且命中支持型号（Seedream 系列）时，直接返回上游官方临时 HTTPS 链接（有效期约 24 小时，同时顶层附带 `metadata.delivery: \"direct\"`）。请尽快下载并转存至自有存储。"
+            "description": "腾讯云广州 COS 短期签名地址或 `/v1/images/proxy?t=...` 跳转短链。请尽快下载并转存至自有存储。"
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "单条产物的上游元数据。生图时包含 **`size`**（如 `\"1024x1024\"`、`\"2496x1664\"`）、`output_format`、`background`、`revised_prompt`；Seedream 图层拆解时还包含 `z_index`、`bounding_box`、`name`、`description`、`text_recognition`。"
+            "description": "单条产物的元数据。生图时按型号返回 **`size`**（如 `\"1024x1024\"`）、`output_format`、`background`、`revised_prompt` 等字段。"
           }
         }
       },
@@ -5865,12 +5597,12 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，命中生图或生视频官链直出时返回 `delivery: \"direct\"`，视频去字幕返回 `subtitles`）。"
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频去字幕返回 `subtitles`）。"
           },
           "usage": {
             "type": "object",
             "additionalProperties": true,
-            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频（如 Seedance、WAND Vega Pro）包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`（未计入参考视频输入秒数时同时返回 `completion_tokens`，含参考视频时返回 `input_video_seconds`）；按秒计费视频/增强（如 MAGI-2、万相 3.0、MPS）包含 `billing_mode: \"video_seconds\"`、`total_seconds`、`output_seconds`、`resolution`（及可选 `input_video_seconds`）；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
+            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频（如 WAND Vega Pro）包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`（未计入参考视频输入秒数时同时返回 `completion_tokens`，含参考视频时返回 `input_video_seconds`）；按秒计费视频/增强（如 MAGI-2、万相 3.0、MPS）包含 `billing_mode: \"video_seconds\"`、`total_seconds`、`output_seconds`、`resolution`（及可选 `input_video_seconds`）；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
           },
           "billing_state": {
             "type": "string",
@@ -6135,7 +5867,7 @@
                 },
                 "display_name": {
                   "type": "string",
-                  "description": "可选友好展示名称（与控制台「模型与价格」页面一致，如 Seedream 5.0 Lite；仅作展示，调用时仍须传 id）。"
+                  "description": "可选友好展示名称（与控制台「模型与价格」页面一致，如 GPT Image 2.6；仅作展示，调用时仍须传 id）。"
                 },
                 "object": {
                   "type": "string",
@@ -6159,12 +5891,12 @@
                 "image_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "图片型号的尺寸与分辨率档位（`size.tiers` 如 `[\"1K\",\"2K\",\"4K\"]`、`size.minPixels`/`size.maxPixels` 自定义像素上下限、预设与默认值）、参考图上限、透明底、输出格式、是否支持直出官链（`directDelivery.supported`），以及按模型动态声明的可传高级参数表（`controls`，含 `type`/`enum`/`min`/`max`/`default`/`visible_when`）。"
+                  "description": "图片型号的尺寸与分辨率档位（`size.tiers` 如 `[\"1K\",\"2K\",\"4K\"]`、`size.minPixels`/`size.maxPixels` 自定义像素上下限、预设与默认值）、参考图上限、透明底、输出格式，以及按模型动态声明的可传高级参数表（`controls`，含 `type`/`enum`/`min`/`max`/`default`/`visible_when`）。"
                 },
                 "video_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "视频型号的操作类型、分辨率、画幅、时长、素材约束、是否支持仅尾帧生视频（`lastFrameOnly`）以及是否支持直出官链（`directDelivery.supported`）。"
+                  "description": "视频型号的操作类型、分辨率、画幅、时长、参考素材约束以及是否支持仅尾帧生视频（`lastFrameOnly`）。"
                 },
                 "media_capabilities": {
                   "type": "object",
@@ -6217,7 +5949,7 @@
           "layers": {
             "type": "boolean",
             "default": false,
-            "description": "是否为 Seedream 图层拆解请求。"
+            "description": "是否为支持多图层输出的图像模型拆层请求。"
           },
           "count": {
             "type": "integer",
@@ -6673,7 +6405,7 @@
           },
           "output_tokens": {
             "type": "integer",
-            "description": "输出 Token 数；按 Token 计费的已结算视频任务（如 Seedance、WAND Vega Pro）同样在此返回实际结算的视频 Token 总数。"
+            "description": "输出 Token 数；按 Token 计费的已结算视频任务同样在此返回实际结算的视频 Token 总数。"
           },
           "cache_read_tokens": {
             "type": [
@@ -6750,25 +6482,25 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确图片模型 ID，如 `dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`gpt-image-2.5`、`hy-image-v3`、`midjourney-v8.2`。"
+            "description": "精确图片模型 ID，如 `gpt-image-2.6`、`gpt-image-2.5`、`hy-image-v3`、`midjourney-v8.2`。"
           },
           "prompt": {
             "type": "string",
-            "description": "图片描述提示词（普通文生图与图像编辑必填；Seedream 开启 `layer_decomposition: true` 图层拆解时可省略）。"
+            "description": "图片描述提示词（文生图与图像编辑必填；部分仅需参考图的专用处理模式可省略）。"
           },
           "size": {
             "type": "string",
-            "description": "尺寸档位（Seedream 5.5/Pro/Flash 普通模式支持 `1K`/`1.5K`/`2K` 及自定义 `宽x高`，默认 `2K`；开启 `layer_decomposition: true` 拆层时默认 `auto`，仅支持 `auto`/`1K`/`1.5K`/`2K`，不支持自定义 `宽x高`）。"
+            "description": "输出尺寸档位或自定义 `宽x高`（具体可选档位与像素范围以 `GET /v1/models` 的 `image_capabilities.size` 为准）。"
           },
           "n": {
             "type": "integer",
             "minimum": 1,
             "maximum": 128,
-            "description": "生成张数。Seedream 与 `hy-image-v3` 省略或传 `1`；`midjourney-v8.2` 固定输出 4 张，须省略或传 `4`。"
+            "description": "生成张数。大多数单图模型（如 `hy-image-v3`）省略或传 `1`；`midjourney-v8.2` 固定输出 4 张，须省略或传 `4`。"
           },
           "quality": {
             "type": "string",
-            "description": "画质档位（仅 `gpt-image-*` 系列使用；Seedream 勿传非 `standard` 值）。"
+            "description": "画质档位（仅支持画质分档的型号如 `gpt-image-*` 系列生效）。"
           },
           "response_format": {
             "type": "string",
@@ -6787,7 +6519,7 @@
               "gif",
               "svg"
             ],
-            "description": "输出图片格式（Seedream 与 `gpt-image-2.5` 支持 `png`/`jpeg`；`gpt-image-2.6` 另支持 `gif`（限 1K）与 `svg`；透明底须用 `png`）。"
+            "description": "输出图片格式（`gpt-image-2.5` 支持 `png`/`jpeg`；`gpt-image-2.6` 另支持 `gif`（限 1K）与 `svg`；透明底须用 `png`）。"
           },
           "background": {
             "type": "string",
@@ -6796,7 +6528,7 @@
               "transparent",
               "opaque"
             ],
-            "description": "背景模式（Seedream 5.5 支持三者；5.0 Pro/Flash 支持 `transparent`/`opaque`；开启 `layer_decomposition: true` 拆层模式时不支持传入）。"
+            "description": "背景模式（支持透明底的型号可传 `auto`/`transparent`/`opaque`，具体以 `GET /v1/models` 的 `image_capabilities.background` 为准）。"
           },
           "image": {
             "oneOf": [
@@ -6810,16 +6542,16 @@
                 }
               }
             ],
-            "description": "可选参考图 URL 或 URL 数组（纯文生图不传；Seedream 兼容单端点传图与拆层，5.5/Pro/Flash 最多 10 张，开启图层拆解须传恰好 1 张）。"
+            "description": "可选参考图 URL 或 URL 数组（纯文生图不传；支持单端点参考图输入的型号可按目录声明上限传入）。"
           },
           "layer_decomposition": {
             "type": "boolean",
             "default": false,
-            "description": "开启 Seedream 图层拆解（`dola-seedream-5-5-261028`、`dola-seedream-5-0-pro-260628`、`dola-seedream-5-0-flash-260915` 支持，`seedream-5-0-260128` 不支持；须配恰好 1 张输入图，发往 `/v1/images/edits` 或 `/v1/images/generations` 均可。5.5 默认最多 30 层；5.0 Pro / 5.0 Flash 默认最多 17 层且不要传 `layer_decomposition_options`；仅开启该项时 `data[]` 才会返回 `z_index`、`bounding_box` 等拆层字段）。"
+            "description": "可选图层拆解开关（仅 `GET /v1/models` 的 `image_capabilities.controls` 声明支持的型号生效）。"
           },
           "layer_decomposition_options": {
             "type": "object",
-            "description": "仅 Seedream 5.5（`dola-seedream-5-5-261028`）且 `layer_decomposition: true` 时可用；5.0 Pro / 5.0 Flash 请省略此字段（传入会返回 `400`）。",
+            "description": "可选图层拆解高级参数（仅 `GET /v1/models` 的 `image_capabilities.controls` 明确声明支持的型号可用）。",
             "properties": {
               "max_images": {
                 "type": "integer",
@@ -6838,19 +6570,19 @@
           "watermark": {
             "type": "boolean",
             "default": false,
-            "description": "Seedream 是否添加水印，网关默认关闭（`false`）。"
+            "description": "是否添加水印（仅支持水印开关的型号生效，服务端默认关闭 `false`）。"
           },
           "seed": {
             "type": "integer",
             "minimum": 0,
             "maximum": 4294967295,
-            "description": "随机种子（支持型号生效，如 `hy-image-v3` 支持 `>= 0`；Seedream 系列忽略该字段）。"
+            "description": "随机种子（支持型号生效，如 `hy-image-v3` 支持 `>= 0`）。"
           },
           "safety_identifier": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Seedream 5.5/Pro/Flash 可选终端用户安全标识（1–64 位 ASCII）。"
+            "description": "可选终端用户安全标识（1–64 位 ASCII，仅支持该字段的型号生效）。"
           }
         }
       },
@@ -6869,7 +6601,7 @@
               "mask": {
                 "type": "string",
                 "format": "uri",
-                "description": "可选局部编辑蒙版 URL（Seedream 系列不支持蒙版）。"
+                "description": "可选局部编辑蒙版 URL（仅支持蒙版的型号有效，可在 `GET /v1/models` 的 `image_capabilities.references.maskSupported` 查询）。"
               }
             }
           }
@@ -6877,7 +6609,7 @@
       },
       "ImageBoundingBox": {
         "type": "object",
-        "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层在原图中的位置坐标。",
+        "description": "多图层输出模式下前景图层在原图中的位置坐标。",
         "properties": {
           "absolute": {
             "type": "array",
@@ -6917,7 +6649,7 @@
           },
           "size": {
             "type": "string",
-            "description": "**每张输出图的实际分辨率**，格式为 `\"宽x高\"`（如 `\"1024x1024\"`、`\"2496x1664\"`）。Seedream 5.5 / 5.0 Pro 必返回，用于按 `宽 × 高` 判定万像素计费档位。"
+            "description": "**每张输出图的实际分辨率**，格式为 `\"宽x高\"`（如 `\"1024x1024\"`）。支持像素分档的型号必返回，用于按 `宽 × 高` 判定计费档位。"
           },
           "output_format": {
             "type": "string",
@@ -6927,7 +6659,7 @@
               "gif",
               "svg"
             ],
-            "description": "实际输出文件格式（Seedream / GPT Image 返回）。"
+            "description": "实际输出文件格式（支持型号返回）。"
           },
           "background": {
             "type": "string",
@@ -6935,33 +6667,33 @@
               "opaque",
               "transparent"
             ],
-            "description": "实际背景类型（Seedream 5.5/Pro/Flash 返回）。"
+            "description": "实际背景类型（支持型号返回）。"
           },
           "z_index": {
             "type": "integer",
-            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：图层叠放顺序，0 为底图背景，递增为前景层。"
+            "description": "多图层输出模式下返回：图层叠放顺序，0 为底图背景，递增为前景层。"
           },
           "bounding_box": {
             "$ref": "#/components/schemas/ImageBoundingBox"
           },
           "name": {
             "type": "string",
-            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层短名称。"
+            "description": "多图层输出模式下返回：前景图层短名称。"
           },
           "description": {
             "type": "string",
-            "description": "仅在 Seedream 开启 `layer_decomposition: true` 图层拆解时返回：前景图层内容描述。"
+            "description": "多图层输出模式下返回：前景图层内容描述。"
           },
           "text_recognition": {
             "type": "object",
             "additionalProperties": true,
-            "description": "仅在 Seedream 5.5 开启 `layer_decomposition: true` 且 `text_recognition: true` 时返回：文字图层 OCR 识别结构。"
+            "description": "多图层输出模式开启文字识别时返回：文字图层 OCR 识别结构。"
           }
         }
       },
       "ImageUsage": {
         "type": "object",
-        "description": "上游图片生成用量统计（Seedream 全系列透传返回）。",
+        "description": "图片生成用量统计（支持型号返回）。",
         "properties": {
           "input_images": {
             "type": "integer",
@@ -6990,7 +6722,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "实际执行的模型 ID（Seedream 透传返回）。"
+            "description": "实际执行的模型 ID。"
           },
           "created": {
             "type": "integer",
@@ -7460,7 +7192,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确视频模型 ID（`magi-2`、`seedance-2.0-mini`、`minimax-h3`、`kling-video-v3`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
+            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-video-v3`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
           },
           "prompt": {
             "type": "string",
@@ -7478,11 +7210,11 @@
           },
           "seconds": {
             "type": "string",
-            "description": "Seedance 兼容字符串时长（如 `\"5\"`）。"
+            "description": "兼容字符串时长字段（如 `\"5\"`，部分型号生效）。"
           },
           "duration": {
             "type": "integer",
-            "description": "视频时长秒数（如 `magi-2` 为 4–30，Seedance 自动时长为 `-1`）。"
+            "description": "视频时长秒数（如 `magi-2` 为 4–30，具体范围以 `GET /v1/models` 的 `video_capabilities.duration` 为准）。"
           },
           "resolution": {
             "type": "string",
@@ -7535,7 +7267,7 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Seedance 兼容参数对象（`resolution`、`ratio`、`generate_audio`、`return_last_frame` 等）。"
+            "description": "扩展参数对象（`resolution`、`ratio`、`generate_audio`、`return_last_frame` 等）。"
           }
         }
       },
@@ -7598,7 +7330,7 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "结果元数据：含 `url`、`delivery_status`，按 Token 计费视频（如 Seedance）包含 `usage: { \"completion_tokens\": ..., \"total_tokens\": ... }` 与可选 `last_frame_url`，MiniMax H3 包含 `expanded_prompt` / `timings` 等。",
+            "description": "结果元数据：含 `url`、`delivery_status`，按 Token 计费视频包含 `usage: { \"completion_tokens\": ..., \"total_tokens\": ... }` 与可选 `last_frame_url`，MiniMax H3 包含 `expanded_prompt` / `timings` 等。",
             "properties": {
               "url": {
                 "type": "string",
@@ -7610,7 +7342,7 @@
               },
               "usage": {
                 "type": "object",
-                "description": "按 Token 计费视频型号（如 Seedance）结算后返回的实际视频 Token 用量。",
+                "description": "按 Token 计费视频型号结算后返回的实际视频 Token 用量。",
                 "properties": {
                   "completion_tokens": {
                     "type": "integer",
@@ -7645,7 +7377,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "语音合成或音乐生成模型 ID（如 `minimax-speech-2.8-turbo`、`seed-audio-1.0`、`minimax-music-v3.0`、`mureka-music-v8`）。"
+            "description": "语音合成或音乐生成模型 ID（如 `minimax-speech-2.8-turbo`、`qwen3-tts-beeftv`、`minimax-music-v3.0`、`mureka-music-v8`）。"
           },
           "input": {
             "type": "string",
@@ -7657,7 +7389,7 @@
           },
           "instructions": {
             "type": "string",
-            "description": "可选，播报风格或情感指引（`seed-audio-1.0` 等支持型号生效）。"
+            "description": "可选，播报风格或情感指引（支持型号生效）。"
           },
           "response_format": {
             "type": "string",
@@ -7682,7 +7414,7 @@
             "minimum": 0.1,
             "maximum": 10,
             "default": 1,
-            "description": "音量倍率（通用范围 `0.1–10`；`seed-audio-1.0` 范围为 `0.5–2.0`）。"
+            "description": "音量倍率（通用范围 `0.1–10`，以具体模型说明为准）。"
           },
           "stream_format": {
             "type": "string",
