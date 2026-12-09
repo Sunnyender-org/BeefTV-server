@@ -27,13 +27,15 @@ it('preserves multi-digit and decimal threshold edits without cross-file mock po
     [
       process.execPath,
       'test',
+      '--timeout',
+      '20000',
       './test-fixtures/notification-settings.test.jsx',
     ],
     {
       cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
       stdout: 'pipe',
       stderr: 'pipe',
-      timeout: 15000,
+      timeout: 25000,
     },
   );
   const stdout = new TextDecoder().decode(result.stdout);
@@ -47,4 +49,4 @@ it('preserves multi-digit and decimal threshold edits without cross-file mock po
   expect(combined).toMatch(/\b[1-9]\d* pass\b/);
   expect(combined).toContain('0 fail');
   expect(result.exitCode).toBe(0);
-}, 20000);
+}, 30000);

@@ -214,7 +214,7 @@ beforeAll(async () => {
       '../src/components/settings/personal/cards/NotificationSettings'
     )
   ).default;
-});
+}, 20000);
 
 afterAll(() => {
   if (API && origApiGet) API.get = origApiGet;

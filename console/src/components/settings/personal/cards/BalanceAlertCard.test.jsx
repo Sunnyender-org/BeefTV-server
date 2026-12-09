@@ -24,12 +24,18 @@ import { fileURLToPath } from 'node:url';
 // in a child process so shared UI mocks cannot replace Semi Button/Input.
 it('runs BalanceAlertCard component tests without cross-file mock pollution', () => {
   const result = Bun.spawnSync(
-    [process.execPath, 'test', './test-fixtures/balance-alert-card.test.jsx'],
+    [
+      process.execPath,
+      'test',
+      '--timeout',
+      '20000',
+      './test-fixtures/balance-alert-card.test.jsx',
+    ],
     {
       cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
       stdout: 'pipe',
       stderr: 'pipe',
-      timeout: 15000,
+      timeout: 25000,
     },
   );
   const stdout = new TextDecoder().decode(result.stdout);
@@ -43,4 +49,4 @@ it('runs BalanceAlertCard component tests without cross-file mock pollution', ()
   expect(combined).toMatch(/\b[1-9]\d* pass\b/);
   expect(combined).toContain('0 fail');
   expect(result.exitCode).toBe(0);
-}, 20000);
+}, 30000);

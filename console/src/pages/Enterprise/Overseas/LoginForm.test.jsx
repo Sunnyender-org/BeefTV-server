@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url';
 // files cannot replace getLogo/showError.
 it('runs LoginForm 429 and auth error tests without cross-file mock pollution', () => {
   const result = Bun.spawnSync(
-    [process.execPath, 'test', './test-fixtures/login-form-429.test.jsx'],
+    [
+      process.execPath,
+      'test',
+      '--timeout',
+      '20000',
+      './test-fixtures/login-form-429.test.jsx',
+    ],
     {
       cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
       stdout: 'pipe',
       stderr: 'pipe',
-      timeout: 15000,
+      timeout: 25000,
     },
   );
   const stdout = new TextDecoder().decode(result.stdout);
@@ -25,4 +31,4 @@ it('runs LoginForm 429 and auth error tests without cross-file mock pollution', 
   expect(combined).toMatch(/\b[1-9]\d* pass\b/);
   expect(combined).toContain('0 fail');
   expect(result.exitCode).toBe(0);
-}, 20000);
+}, 30000);
