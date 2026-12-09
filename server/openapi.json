@@ -6164,7 +6164,7 @@
                 "video_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "视频型号的操作类型、分辨率、画幅、时长、素材约束以及是否支持直出官链（`directDelivery.supported`）。"
+                  "description": "视频型号的操作类型、分辨率、画幅、时长、素材约束、是否支持仅尾帧生视频（`lastFrameOnly`）以及是否支持直出官链（`directDelivery.supported`）。"
                 },
                 "media_capabilities": {
                   "type": "object",

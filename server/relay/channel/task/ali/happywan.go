@@ -169,6 +169,13 @@ func normalizeHappyWanMedia(body *AliVideoRequest, req relaycommon.TaskSubmitReq
 		if operation == "text_to_video" && len(parsed) > 0 || operation != "" && operation != "text_to_video" && len(parsed) == 0 {
 			return "", nil, fmt.Errorf("happywan operation and references disagree")
 		}
+		hasExplicitFrameRole := false
+		for _, item := range parsed {
+			if item.Role == "first_frame" || item.Role == "last_frame" {
+				hasExplicitFrameRole = true
+				break
+			}
+		}
 		for i, item := range parsed {
 			role := item.Role
 			if role == "" {
@@ -178,7 +185,7 @@ func normalizeHappyWanMedia(body *AliVideoRequest, req relaycommon.TaskSubmitReq
 				if item.Kind != "image_url" || len(parsed) > 2 {
 					return "", nil, fmt.Errorf("happywan image_to_video accepts at most two frame images")
 				}
-				if role == "reference_image" || item.Role == "" {
+				if !hasExplicitFrameRole && (role == "reference_image" || item.Role == "") {
 					role = "first_frame"
 					if i == 1 {
 						role = "last_frame"

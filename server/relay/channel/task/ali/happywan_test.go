@@ -86,6 +86,67 @@ func TestHappyWanRequestNormalizationAndReserveBilling(t *testing.T) {
 		require.Equal(t, 45, body.Parameters.Duration)
 	})
 
+	t.Run("managed image_to_video content with standalone last_frame preserves last_frame role", func(t *testing.T) {
+		raw, err := rc.NormalizeVideoRequest(map[string]any{
+			"model":        "happywan",
+			"operation":    "image_to_video",
+			"prompt":       "镜头拉远定格在终点画面",
+			"resolution":   "480p",
+			"aspect_ratio": "adaptive",
+			"seconds":      5,
+			"content": []any{
+				map[string]any{
+					"type":      "image_url",
+					"role":      "last_frame",
+					"image_url": map[string]any{"url": "https://example.com/end.png"},
+				},
+			},
+		})
+		require.NoError(t, err)
+		data, err := common.Marshal(raw)
+		require.NoError(t, err)
+		var req rc.TaskSubmitReq
+		require.NoError(t, common.Unmarshal(data, &req))
+
+		info := &rc.RelayInfo{OriginModelName: "happywan", ChannelMeta: &rc.ChannelMeta{UpstreamModelName: "happywan"}}
+		body, err := (&TaskAdaptor{}).convertToAliRequest(info, req)
+		require.NoError(t, err)
+		require.Len(t, body.Input.Media, 1)
+		require.Equal(t, "last_frame", body.Input.Media[0].Type)
+		require.Equal(t, "https://example.com/end.png", body.Input.Media[0].URL)
+		require.Equal(t, "auto", body.Parameters.ReferenceTaskType)
+		require.Equal(t, "adaptive", body.Parameters.Ratio)
+		require.Equal(t, "480P", body.Parameters.Resolution)
+		require.Equal(t, 5, body.Parameters.Duration)
+
+		// Mixed explicit frame role + unassigned reference_image must be rejected, not silently rewritten.
+		for _, mixed := range [][]any{
+			{
+				map[string]any{"type": "image_url", "role": "reference_image", "image_url": map[string]any{"url": "https://example.com/a.png"}},
+				map[string]any{"type": "image_url", "role": "last_frame", "image_url": map[string]any{"url": "https://example.com/end.png"}},
+			},
+			{
+				map[string]any{"type": "image_url", "role": "last_frame", "image_url": map[string]any{"url": "https://example.com/end.png"}},
+				map[string]any{"type": "image_url", "role": "reference_image", "image_url": map[string]any{"url": "https://example.com/b.png"}},
+			},
+		} {
+			mixedRaw, err := rc.NormalizeVideoRequest(map[string]any{
+				"model":     "happywan",
+				"operation": "image_to_video",
+				"prompt":    "混入未分配参考图应报错",
+				"content":   mixed,
+			})
+			require.NoError(t, err)
+			mixedData, err := common.Marshal(mixedRaw)
+			require.NoError(t, err)
+			var mixedReq rc.TaskSubmitReq
+			require.NoError(t, common.Unmarshal(mixedData, &mixedReq))
+			_, err = (&TaskAdaptor{}).convertToAliRequest(info, mixedReq)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "cannot be mixed")
+		}
+	})
+
 	t.Run("smart duration -1 and reference video reserve uses split ratio for prime", func(t *testing.T) {
 		for _, tc := range []struct {
 			model       string

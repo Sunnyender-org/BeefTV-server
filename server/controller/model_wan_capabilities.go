@@ -187,6 +187,7 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 			"style_transfer":     map[string]any{"maxImages": limits["reference_image"], "maxVideos": limits["reference_video"], "maxAudios": limits["reference_audio"]},
 		},
 		"taskTypeConstraints": true,
+		"lastFrameOnly":       true,
 	})
 	return true
 }

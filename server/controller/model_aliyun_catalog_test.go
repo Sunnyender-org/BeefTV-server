@@ -97,6 +97,12 @@ func TestAliyunWan3PrimeAndQwen38OmniFlashCatalogAndPricing(t *testing.T) {
 		}
 	}
 
+	wan := byID["wan3.0-video"]
+	require.NotNil(t, wan, rec.Body.String())
+	wanCaps, ok := wan["video_capabilities"].(map[string]any)
+	require.True(t, ok)
+	require.Nil(t, wanCaps["lastFrameOnly"])
+
 	prime := byID["wan3.0-video-prime"]
 	require.NotNil(t, prime, rec.Body.String())
 	require.Equal(t, "Wan 3.0 Prime", prime["display_name"])
@@ -104,6 +110,7 @@ func TestAliyunWan3PrimeAndQwen38OmniFlashCatalogAndPricing(t *testing.T) {
 	caps, ok := prime["video_capabilities"].(map[string]any)
 	require.True(t, ok)
 	require.Contains(t, caps["ratios"], "21:9")
+	require.Nil(t, caps["lastFrameOnly"])
 	primePricing, ok := prime["pricing"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "video", primePricing["display_kind"])
@@ -231,6 +238,7 @@ func TestAliyunHappyWanCatalogPricingAndEstimate(t *testing.T) {
 	require.Equal(t, float64(45), hwRefs["maxVideoTotalDurationSeconds"])
 	require.Contains(t, hwCaps["ratios"], "21:9")
 	require.Contains(t, hwCaps["operations"], "extend")
+	require.Equal(t, true, hwCaps["lastFrameOnly"])
 	hwVP := hw["video_pricing"].(map[string]any)
 	require.Equal(t, "combined_seconds", hwVP["mode"])
 	require.NotEmpty(t, hwVP["display_lines"])
@@ -250,6 +258,8 @@ func TestAliyunHappyWanCatalogPricingAndEstimate(t *testing.T) {
 	prime := byID["happywan-prime"]
 	require.NotNil(t, prime)
 	require.Equal(t, "HappyWan Prime", prime["display_name"])
+	primeCaps := prime["video_capabilities"].(map[string]any)
+	require.Equal(t, true, primeCaps["lastFrameOnly"])
 	primePricing := prime["pricing"].(map[string]any)
 	primePerSec := primePricing["per_second_cny"].(map[string]any)
 	require.InDelta(t, 0.45, primePerSec["480p"], 1e-9)
