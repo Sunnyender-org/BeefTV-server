@@ -325,6 +325,12 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               <h1 id='api-keys-title'>API Key</h1>
             </div>
             <div className='api-key-actions'>
+              <a
+                className='global-button secondary'
+                href='/mcp/'
+              >
+                MCP / CLI 接入
+              </a>
               <button
                 className='global-button'
                 disabled={busy}
