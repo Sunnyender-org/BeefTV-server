@@ -24,8 +24,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
@@ -895,14 +893,12 @@ func managedVideoTaskURL(ctx context.Context, key string) (string, error) {
 			return "", err
 		}
 		ttl := min(managedVideoReadTTL, time.Until(time.Unix(lease.ExpiresAt, 0)))
-		if cos.getPresigner == nil || ttl <= 0 {
+		if ttl <= 0 {
 			return "", errors.New("video signing unavailable")
 		}
-		result, e := cos.getPresigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(cos.bucket), Key: aws.String(key)}, func(o *s3.PresignOptions) { o.Expires = ttl })
-		if e != nil || result == nil {
-			return "", errors.New("video signing unavailable")
-		}
-		signed = result.URL
+		signed, err = cos.signedClientReadURLNoExtend(ctx, key, ttl)
+	} else if cosVideo, ok := store.(*COSVideoStore); ok {
+		signed, err = cosVideo.SignedClientURL(ctx, key, managedVideoReadTTL)
 	} else {
 		signed, err = store.SignedURL(ctx, key, managedVideoReadTTL)
 	}

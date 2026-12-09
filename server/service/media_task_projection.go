@@ -19,8 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
@@ -547,14 +545,10 @@ func legacyImageReceiptURL(ctx context.Context, owner ObjectStore, key string, e
 	var signed string
 	switch store := owner.(type) {
 	case *COSObjectStore:
-		if store.getPresigner == nil {
-			return "", errors.New("COS signing is unavailable")
-		}
-		result, e := store.getPresigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(store.bucket), Key: aws.String(key)}, func(options *s3.PresignOptions) { options.Expires = ttl })
-		if e != nil || result == nil {
+		signed, err = store.signedClientReadURLNoExtend(ctx, key, ttl)
+		if err != nil {
 			return "", errors.New("receipt signing unavailable")
 		}
-		signed = result.URL
 	case *R2ObjectStore:
 		signed, err = store.SignedURL(ctx, key, ttl)
 	default:

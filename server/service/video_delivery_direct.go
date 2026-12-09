@@ -150,6 +150,9 @@ func IsDirectUpstreamVideoURL(raw string) bool {
 			return false
 		}
 	}
+	if isOwnCOSCDNHost(host) {
+		return false
+	}
 	return true
 }
 

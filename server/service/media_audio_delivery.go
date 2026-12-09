@@ -13,8 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 const MaxManagedAudioBytes int64 = 64 << 20
@@ -56,7 +54,7 @@ func verifiedCOSAudioSize(meta ObjectMeta) (int64, error) {
 	return meta.SizeBytes, nil
 }
 func managedAudioTaskURL(ctx context.Context, key string) (string, error) {
-	if !common.IsCOSPrimaryVideoKey(key) || cosVideoStore == nil || cosVideoStore.presigner == nil {
+	if !common.IsCOSPrimaryVideoKey(key) || cosVideoStore == nil || (cosVideoStore.presigner == nil && !cosVideoStore.cdn.MatchesKey(key)) {
 		return "", errors.New("owned audio storage unavailable")
 	}
 	kind, _, err := ParseObjectKey(key)
@@ -72,11 +70,11 @@ func managedAudioTaskURL(ctx context.Context, key string) (string, error) {
 		return "", errors.New("owned audio metadata mismatch")
 	}
 	// Shared COSVideoStore objects use its existing fixed retention, not a renewed lease.
-	result, err := cosVideoStore.presigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(cosVideoStore.bucket), Key: aws.String(key), ResponseContentType: aws.String(strings.TrimSpace(meta.ContentType))}, func(o *s3.PresignOptions) { o.Expires = managedVideoReadTTL })
-	if err != nil || result == nil || !IsDirectImageHTTPS(result.URL) {
+	signedURL, err := cosVideoStore.signedClientAudioURL(ctx, key, strings.TrimSpace(meta.ContentType), managedVideoReadTTL)
+	if err != nil || !IsDirectImageHTTPS(signedURL) {
 		return "", errors.New("owned audio signing unavailable")
 	}
-	return result.URL, nil
+	return signedURL, nil
 }
 
 func RefreshManagedAudioResult(ctx context.Context, task *model.Task) (string, error) {

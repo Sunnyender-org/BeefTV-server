@@ -80,10 +80,15 @@ type COSObjectStore struct {
 	getPresigner           cosObjectPresigner
 	acceleratePutPresigner r2S3PresignAPI
 	accelerateGetPresigner cosObjectPresigner
+	cdn                    *cosCDNSigner
 }
 
 func initCOSObjectStore(ctx context.Context) error {
 	if _, err := parseCOSOverseasPutAccelerateEnv(); err != nil {
+		return err
+	}
+	cdnSigner, err := loadCOSCDNSignerFromEnv()
+	if err != nil {
 		return err
 	}
 	backend := strings.ToLower(strings.TrimSpace(os.Getenv("MEDIA_STORAGE_BACKEND")))
@@ -125,7 +130,11 @@ func initCOSObjectStore(ctx context.Context) error {
 	accelPresigner := newCOSAcceleratePutPresigner(cfg)
 	store.acceleratePutPresigner = accelPresigner
 	store.accelerateGetPresigner = accelPresigner
+	store.cdn = cdnSigner
 	cosObjectStore = store
+	if cdnSigner != nil {
+		common.SysLog(fmt.Sprintf("COS CDN dual-track enabled host=%s valid_duration_seconds=%d prefixes=%d", cdnSigner.host, cdnSigner.validDurationSeconds, len(cdnSigner.keyPrefixes)))
+	}
 	return nil
 }
 
@@ -227,7 +236,18 @@ func (s *COSObjectStore) PresignConstrainedPut(ctx context.Context, key string, 
 }
 
 func (s *COSObjectStore) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
-	return s.signedObjectURL(ctx, key, ttl, "")
+	return s.signedObjectURLWithCDN(ctx, key, ttl, "", false)
+}
+
+func (s *COSObjectStore) SignedClientURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return s.signedObjectURLWithCDN(ctx, key, ttl, "", true)
+}
+
+func (s *COSObjectStore) SignedClientDownloadURL(ctx context.Context, key string, ttl time.Duration, disposition string) (string, error) {
+	// Keep attachment downloads on direct COS SigV4 so response-content-disposition
+	// is enforced by COS without conflicting with CDN query-param stripping.
+	allowCDN := disposition == "" || disposition == "inline"
+	return s.signedObjectURLWithCDN(ctx, key, ttl, disposition, allowCDN)
 }
 
 // RetainReference extends the COS cleanup lease once (e.g. when completing a
@@ -251,6 +271,13 @@ func (s *COSObjectStore) SignedURLWithoutRetain(ctx context.Context, key string,
 }
 
 func (s *COSObjectStore) signedObjectURL(ctx context.Context, key string, ttl time.Duration, disposition string) (string, error) {
+	return s.signedObjectURLWithCDN(ctx, key, ttl, disposition, false)
+}
+
+func (s *COSObjectStore) signedObjectURLWithCDN(ctx context.Context, key string, ttl time.Duration, disposition string, allowCDN bool) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("COS object storage unavailable")
+	}
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -259,6 +286,14 @@ func (s *COSObjectStore) signedObjectURL(ctx context.Context, key string, ttl ti
 	}
 	if err := s.retain(ctx, key, ttl+time.Hour); err != nil {
 		return "", err
+	}
+	if allowCDN && s.cdn != nil {
+		if cdnURL, matched, err := s.cdn.Sign(key, ttl); matched {
+			if err != nil {
+				return "", &objectStoreError{message: "COS CDN signing failed", cause: err}
+			}
+			return cdnURL, nil
+		}
 	}
 	return s.presignGetObjectURL(ctx, key, ttl, disposition)
 }
@@ -279,6 +314,29 @@ func (s *COSObjectStore) presignGetObjectURL(ctx context.Context, key string, tt
 		return "", fmt.Errorf("COS object signing failed")
 	}
 	return out.URL, nil
+}
+
+// signedClientReadURLNoExtend signs a client-facing read URL without extending
+// COSObjectLease retention. Callers must verify lease/expiry before invoking.
+func (s *COSObjectStore) signedClientReadURLNoExtend(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("COS object storage unavailable")
+	}
+	if !isCOSObjectKey(key) {
+		return "", fmt.Errorf("invalid COS object key")
+	}
+	if ttl <= 0 || ttl > 7*24*time.Hour {
+		return "", fmt.Errorf("COS object signature TTL out of range")
+	}
+	if s.cdn != nil {
+		if cdnURL, matched, err := s.cdn.Sign(key, ttl); matched {
+			if err != nil {
+				return "", &objectStoreError{message: "COS CDN signing failed", cause: err}
+			}
+			return cdnURL, nil
+		}
+	}
+	return s.presignGetObjectURL(ctx, key, ttl, "")
 }
 
 func (s *COSObjectStore) Copy(ctx context.Context, source, target, mime string) error {

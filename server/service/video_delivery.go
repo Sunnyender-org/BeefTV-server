@@ -168,12 +168,28 @@ func ValidateManagedVideoObject(ctx context.Context, key string) (ObjectMeta, er
 }
 
 func ManagedVideoDeliveryURL(ctx context.Context, key string) (string, error) {
+	return managedVideoDeliveryURL(ctx, key, false)
+}
+
+func ManagedVideoClientDeliveryURL(ctx context.Context, key string) (string, error) {
+	return managedVideoDeliveryURL(ctx, key, true)
+}
+
+func managedVideoDeliveryURL(ctx context.Context, key string, allowCDN bool) (string, error) {
 	if _, err := ValidateManagedVideoObject(ctx, key); err != nil {
 		return "", err
 	}
 	store, err := managedVideoStore(key)
 	if err != nil {
 		return "", err
+	}
+	if allowCDN {
+		switch s := store.(type) {
+		case *COSObjectStore:
+			return s.SignedClientURL(ctx, key, managedVideoReadTTL)
+		case *COSVideoStore:
+			return s.SignedClientURL(ctx, key, managedVideoReadTTL)
+		}
 	}
 	return store.SignedURL(ctx, key, managedVideoReadTTL)
 }

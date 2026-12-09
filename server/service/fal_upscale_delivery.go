@@ -10,8 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -217,14 +215,14 @@ func FalUpscaleResultURL(ctx context.Context, task *model.Task) (string, error) 
 		return "", err
 	}
 	ttl := min(managedVideoReadTTL, time.Until(time.Unix(min(row.ExpiresAt, lease.ExpiresAt), 0)))
-	if cosObjectStore.getPresigner == nil || ttl <= 0 {
+	if ttl <= 0 {
 		return "", model.ErrImageTransferUnavailable
 	}
-	signed, err := cosObjectStore.getPresigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(cosObjectStore.bucket), Key: aws.String(row.ObjectKey)}, func(o *s3.PresignOptions) { o.Expires = ttl })
-	if err != nil || signed == nil || !IsDirectImageHTTPS(signed.URL) {
+	signedURL, err := cosObjectStore.signedClientReadURLNoExtend(ctx, row.ObjectKey, ttl)
+	if err != nil || !IsDirectImageHTTPS(signedURL) {
 		return "", model.ErrImageTransferUnavailable
 	}
-	return signed.URL, nil
+	return signedURL, nil
 }
 
 // The cloud copier may receive public media capabilities, never the original

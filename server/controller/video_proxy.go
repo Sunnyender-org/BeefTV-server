@@ -165,7 +165,7 @@ func VideoProxy(c *gin.Context) {
 			logger.LogInfo(c.Request.Context(), fmt.Sprintf("managed video proxy task_id=%s bytes=%d", taskID, c.Writer.Size()))
 			return
 		}
-		deliveryURL, err := service.ManagedVideoDeliveryURL(c.Request.Context(), task.PrivateData.ResultObjectKey)
+		deliveryURL, err := service.ManagedVideoClientDeliveryURL(c.Request.Context(), task.PrivateData.ResultObjectKey)
 		if err != nil {
 			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to create managed video URL for task %s: %s", taskID, err.Error()))
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to retrieve managed video")

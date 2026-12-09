@@ -36,6 +36,7 @@ type COSVideoStore struct {
 	presigner              cosVideoPresigner
 	acceleratePutPresigner r2S3PresignAPI
 	bucket                 string
+	cdn                    *cosCDNSigner
 }
 
 var cosVideoStore *COSVideoStore
@@ -48,6 +49,10 @@ func initCOSVideoStore(ctx context.Context) error {
 	if _, err := parseCOSOverseasPutAccelerateEnv(); err != nil {
 		return err
 	}
+	cdnSigner, err := loadCOSCDNSignerFromEnv()
+	if err != nil {
+		return err
+	}
 	for _, name := range []string{"COS_SECRET_ID", "COS_SECRET_KEY"} {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("%s must use a restricted secret file", name)
@@ -55,7 +60,6 @@ func initCOSVideoStore(ctx context.Context) error {
 	}
 	value := strings.TrimSpace(os.Getenv("COS_VIDEO_DELIVERY_ENABLED"))
 	enabled := false
-	var err error
 	if value != "" {
 		enabled, err = strconv.ParseBool(value)
 		if err != nil {
@@ -94,6 +98,7 @@ func initCOSVideoStore(ctx context.Context) error {
 	})
 	store := NewCOSVideoStoreWithClients(client, s3.NewPresignClient(client), bucket)
 	store.acceleratePutPresigner = newCOSAcceleratePutPresigner(cfg)
+	store.cdn = cdnSigner
 	cosVideoStore = store
 	return nil
 }
@@ -113,25 +118,85 @@ func (s *COSVideoStore) Head(ctx context.Context, key string) (ObjectMeta, error
 	return meta, err
 }
 
-func (s *COSVideoStore) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+func (s *COSVideoStore) validatedVideoContentType(ctx context.Context, key string) (string, bool, error) {
 	meta, err := s.Head(ctx, key)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	contentType := strings.ToLower(strings.TrimSpace(meta.ContentType))
 	if meta.SizeBytes <= 0 || meta.SizeBytes > MaxManagedVideoBytes || (contentType != "" && contentType != "application/octet-stream" && !strings.HasPrefix(contentType, "video/")) {
-		return "", fmt.Errorf("COS video metadata is invalid")
+		return "", false, fmt.Errorf("COS video metadata is invalid")
 	}
 	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = "video/mp4"
+		return "video/mp4", false, nil
+	}
+	return contentType, true, nil
+}
+
+func (s *COSVideoStore) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return s.signedVideoURL(ctx, key, ttl, false)
+}
+
+// SignedClientURL returns a CDN Type D URL for client-facing video playback/downloads
+// when CDN matches and the COS object already carries an explicit video/* Content-Type.
+// Generic/application-octet-stream objects fall back to direct COS SigV4 so COS enforces
+// response-content-type=video/mp4. Client CDN deliveries intentionally serve inline
+// video/* on the dedicated media origin (matching COSObjectStore and delivery=proxy).
+func (s *COSVideoStore) SignedClientURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return s.signedVideoURL(ctx, key, ttl, true)
+}
+
+func (s *COSVideoStore) signedVideoURL(ctx context.Context, key string, ttl time.Duration, allowCDN bool) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("COS video storage is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	contentType, explicitVideoMIME, err := s.validatedVideoContentType(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if allowCDN && explicitVideoMIME && s.cdn != nil {
+		if cdnURL, matched, err := s.cdn.Sign(key, ttl); matched {
+			if err != nil {
+				return "", fmt.Errorf("COS video CDN signing failed")
+			}
+			return cdnURL, nil
+		}
+	}
+	if s.presigner == nil {
+		return "", fmt.Errorf("COS video signing failed")
 	}
 	result, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(key), ResponseContentDisposition: aws.String("attachment"), ResponseContentType: aws.String(contentType),
 	}, func(o *s3.PresignOptions) { o.Expires = ttl })
-	if err != nil {
+	if err != nil || result == nil {
 		return "", fmt.Errorf("COS video signing failed")
+	}
+	return result.URL, nil
+}
+
+func (s *COSVideoStore) signedClientAudioURL(ctx context.Context, key, contentType string, ttl time.Duration) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("COS audio signing failed")
+	}
+	normalizedCT := strings.ToLower(strings.TrimSpace(contentType))
+	if s.cdn != nil && strings.HasPrefix(normalizedCT, "audio/") {
+		if cdnURL, matched, err := s.cdn.Sign(key, ttl); matched {
+			if err != nil {
+				return "", fmt.Errorf("COS audio CDN signing failed")
+			}
+			return cdnURL, nil
+		}
+	}
+	if s.presigner == nil {
+		return "", fmt.Errorf("COS audio signing failed")
+	}
+	result, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(key), ResponseContentType: aws.String(strings.TrimSpace(contentType)),
+	}, func(o *s3.PresignOptions) { o.Expires = ttl })
+	if err != nil || result == nil {
+		return "", fmt.Errorf("COS audio signing failed")
 	}
 	return result.URL, nil
 }

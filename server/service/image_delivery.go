@@ -969,7 +969,7 @@ func (d *ImageDelivery) RedirectProxyToken(token string) (string, error) {
 			return "", fmt.Errorf("COS image delivery is unavailable")
 		}
 		d.metrics.redirects.Add(1)
-		return cosObjectStore.SignedURL(context.Background(), key, d.workerTTL)
+		return cosObjectStore.SignedClientURL(context.Background(), key, d.workerTTL)
 	}
 	workerToken, err := EncodeWorkerToken(d.keyring, WorkerClaims{
 		Kind:        claims.Kind,
@@ -1050,7 +1050,7 @@ func (d *ImageDelivery) ArtifactRedirectURL(artifact *model.Artifact, dispositio
 		if disposition == WorkerDispositionAttachment {
 			mode = "attachment"
 		}
-		url, err := cosObjectStore.signedObjectURL(context.Background(), artifact.StorageKey, d.workerTTL, mode)
+		url, err := cosObjectStore.SignedClientDownloadURL(context.Background(), artifact.StorageKey, d.workerTTL, mode)
 		return url, true, err
 	}
 	if d == nil || !d.artifactRedirectEnabled || artifact == nil {

@@ -92,7 +92,7 @@ func safeImageTransferSource(source string) bool {
 			return false
 		}
 	}
-	if isOwnMediaHost(host) {
+	if isOwnMediaHost(host) || isOwnCOSCDNHost(host) {
 		return false
 	}
 	return !strings.HasPrefix(u.Path, "/v1/images/proxy")
