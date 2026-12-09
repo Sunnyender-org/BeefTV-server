@@ -113,7 +113,7 @@ func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.
 }
 
 func convertImageForRoute(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request dto.ImageRequest) (any, error) {
-	if constant.SeedreamFamily(request.Model) != "" && request.Watermark == nil {
+	if constant.ResolveSeedreamFamily(info.OriginModelName, request.Model) != "" && request.Watermark == nil {
 		watermark := false
 		request.Watermark = &watermark
 	}

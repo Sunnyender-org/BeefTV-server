@@ -197,4 +197,31 @@ func TestPrepareManagedImageTaskPersistsDirectDeliveryAtomicallyAgainstAuditFail
 	var nonTask model.Task
 	require.NoError(t, db.First(&nonTask, "task_id = ?", nonRow.TaskID).Error)
 	require.False(t, nonTask.PrivateData.DirectImageDelivery)
+
+	// Seedream mapped to an opaque Ark ep-* endpoint must still persist DirectImageDelivery=true.
+	epRow := model.ImageSubmission{
+		ID:            ImageSubmissionIdentity(caller, "seedream-ep-direct-ref"),
+		MediaProtocol: ManagedMediaProtocolV1,
+		CreatedAt:     time.Now().Unix(),
+		RequestID:     "req-seedream-ep",
+		StorageKey:    "transient/image-receipt/v1/seedream-ep",
+	}
+	require.NoError(t, db.Create(&epRow).Error)
+	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c3.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+	c3.Request.Header.Set(MediaProtocolHeader, ManagedMediaProtocolV1)
+	c3.Request.Header.Set(DirectImageDeliveryHeader, ImageDeliveryPreferenceDirect)
+	c3.Set(MediaTaskRefContextKey, "seedream-ep-direct-ref")
+	c3.Set("image_submission_id", epRow.ID)
+	epInfo := syncImageRelayInfo()
+	epInfo.ApiType = constant.APITypeVolcEngine
+	epInfo.OriginModelName = "dola-seedream-5-0-pro-260628"
+	epInfo.UpstreamModelName = "ep-20261210-pro"
+	epInfo.TokenId = caller.TokenID
+	epInfo.WalletMarket = caller.Market
+	require.NoError(t, PrepareManagedImageTask(c3, epInfo))
+	require.NoError(t, db.First(&epRow, "id = ?", epRow.ID).Error)
+	var epTask model.Task
+	require.NoError(t, db.First(&epTask, "task_id = ?", epRow.TaskID).Error)
+	require.True(t, epTask.PrivateData.DirectImageDelivery)
 }

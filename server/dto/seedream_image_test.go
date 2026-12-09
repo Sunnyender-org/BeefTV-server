@@ -115,3 +115,61 @@ func TestSeedreamActionableInvalidParameterErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedreamDomesticAliasesAndCanonicalNormalization(t *testing.T) {
+	pairs := [][2]string{
+		{"dola-seedream-5-5-261028", "doubao-seedream-5-5-261028"},
+		{"dola-seedream-5-0-pro-260628", "doubao-seedream-5-0-pro-260628"},
+		{"dola-seedream-5-0-flash-260915", "doubao-seedream-5-0-flash-260915"},
+		{"seedream-5-0-lite-260128", "doubao-seedream-5-0-lite-260128"},
+		{"seedream-5-0-260128", "doubao-seedream-5-0-260128"},
+		{"seedream-4-5-251128", "doubao-seedream-4-5-251128"},
+		{"seedream-4-0-250828", "doubao-seedream-4-0-250828"},
+	}
+	for _, pair := range pairs {
+		want := SeedreamFamily(pair[0])
+		require.NotEmpty(t, want, pair[0])
+		require.Empty(t, SeedreamFamily(pair[1]), "domestic upstream ID %s must not enter public classifier", pair[1])
+		require.Equal(t, want, SeedreamUpstreamFamily(pair[1]), pair[1])
+		require.Equal(t, want, ResolveSeedreamFamily(pair[0], "ep-20261210-custom"))
+		require.Equal(t, want, ResolveSeedreamFamily("", pair[1]))
+
+		fam, ok := SeedreamRouteFamily(pair[0], pair[1])
+		require.True(t, ok, pair[1])
+		require.Equal(t, want, fam)
+
+		fam, ok = SeedreamRouteFamily(pair[0], "ep-20261210-custom")
+		require.True(t, ok)
+		require.Equal(t, want, fam)
+	}
+
+	_, ok := SeedreamRouteFamily("dola-seedream-5-0-flash-260915", "doubao-seedream-5-5-261028")
+	require.False(t, ok, "cross-family mapping must be rejected")
+	_, ok = SeedreamRouteFamily("dola-seedream-5-0-pro-260628", "doubao-seedream-5-0-pro-260628x")
+	require.False(t, ok, "typo non-endpoint upstream must be rejected")
+	_, ok = SeedreamRouteFamily("dola-seedream-5-0-pro-260628", "doubao-chat")
+	require.False(t, ok, "unrelated non-endpoint upstream must be rejected")
+
+	req := ImageRequest{
+		Model:  "ep-20261210-pro",
+		Prompt: "studio portrait",
+		Size:   "1.5K",
+	}
+	sel, err := req.NormalizeSeedreamForModel("dola-seedream-5-0-pro-260628")
+	require.NoError(t, err)
+	require.Equal(t, "pro", sel.Family)
+	require.Equal(t, "1K", sel.Tier)
+	require.Equal(t, "ep-20261210-pro", req.Model, "upstream mapped model must stay intact")
+
+	invalid := ImageRequest{
+		Model:  "ep-20261210-pro",
+		Prompt: "too big",
+		Size:   "4K",
+	}
+	_, err = invalid.NormalizeSeedreamForModel("dola-seedream-5-0-pro-260628")
+	require.Error(t, err)
+	var paramErr *types.InvalidParameterError
+	require.True(t, errors.As(err, &paramErr))
+	require.Contains(t, paramErr.Message, "dola-seedream-5-0-pro-260628")
+	require.NotContains(t, paramErr.Message, "ep-20261210-pro")
+}

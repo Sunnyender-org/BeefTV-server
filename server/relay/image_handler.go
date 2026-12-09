@@ -107,7 +107,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		requestBody = common.ReaderOnly(storage)
-		seedreamPassThrough := constant.SeedreamFamily(request.Model) != ""
+		seedreamPassThrough := constant.ResolveSeedreamFamily(info.OriginModelName, request.Model) != ""
 		if image2Low || managedImageRoute || info.PriceData.ImagePricing != nil || seedreamPassThrough {
 			// Retain unknown passthrough fields while making the default explicit.
 			var body map[string]json.RawMessage

@@ -267,3 +267,20 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 	require.True(t, managed)
 	require.Error(t, routeErr)
 }
+
+func TestNativeImageCatalogCapabilityForMappedSeedreamRoutes(t *testing.T) {
+	direct := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-pro-260628", "dola-seedream-5-0-pro-260628")
+	require.NotNil(t, direct)
+
+	domestic := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-pro-260628", "doubao-seedream-5-0-pro-260628")
+	require.Equal(t, direct, domestic)
+
+	endpoint := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-pro-260628", "ep-20261210-pro")
+	require.Equal(t, direct, endpoint)
+
+	crossFamily := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-flash-260915", "doubao-seedream-5-5-261028")
+	require.Nil(t, crossFamily)
+
+	unknownUpstream := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-pro-260628", "doubao-chat")
+	require.Nil(t, unknownUpstream)
+}

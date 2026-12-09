@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -237,5 +238,151 @@ func TestSeedreamLayersStabilizeURLsConcurrentlyAndPreserveOrder(t *testing.T) {
 		} else {
 			require.Equal(t, fmt.Sprintf("https://beeftv.cn/v1/images/proxy?t=v2.layer-%02d.png", i), item.URL)
 		}
+	}
+}
+
+func TestSeedreamMappedDomesticAndEndpointRouting(t *testing.T) {
+	adaptor := &Adaptor{}
+	cases := []struct {
+		name          string
+		relayMode     int
+		path          string
+		originModel   string
+		upstreamModel string
+		size          string
+		bodyJSON      string
+		pricing       *types.ImagePricing
+	}{
+		{
+			name:          "domestic doubao 5.0 pro generations",
+			relayMode:     relayconstant.RelayModeImagesGenerations,
+			path:          "/v1/images/generations",
+			originModel:   "dola-seedream-5-0-pro-260628",
+			upstreamModel: "doubao-seedream-5-0-pro-260628",
+			size:          "2K",
+			bodyJSON:      `{"model":"dola-seedream-5-0-pro-260628","prompt":"cinematic mountain lake","size":"2K"}`,
+			pricing:       &types.ImagePricing{Model: "dola-seedream-5-0-pro-260628", Size: "2K", Quality: "standard", OutputCount: 1, OutputPrice: 0.045, OutputTierPrices: map[string]float64{"1K": 0.0225, "2K": 0.045}},
+		},
+		{
+			name:          "domestic doubao 5.0 flash edits",
+			relayMode:     relayconstant.RelayModeImagesEdits,
+			path:          "/v1/images/edits",
+			originModel:   "dola-seedream-5-0-flash-260915",
+			upstreamModel: "doubao-seedream-5-0-flash-260915",
+			size:          "1.5K",
+			bodyJSON:      `{"model":"dola-seedream-5-0-flash-260915","prompt":"relight portrait","image":"https://example.test/ref.png","size":"1.5K"}`,
+			pricing:       &types.ImagePricing{Model: "dola-seedream-5-0-flash-260915", Size: "1.5K", Quality: "standard", OutputCount: 1, OutputPrice: 0.02},
+		},
+		{
+			name:          "ark endpoint id mapping",
+			relayMode:     relayconstant.RelayModeImagesGenerations,
+			path:          "/v1/images/generations",
+			originModel:   "dola-seedream-5-0-pro-260628",
+			upstreamModel: "ep-20261210-seedream-pro",
+			size:          "1.5K",
+			bodyJSON:      `{"model":"dola-seedream-5-0-pro-260628","prompt":"editorial shot","image":["https://example.test/a.png","https://example.test/b.png"],"size":"1.5K"}`,
+			pricing:       &types.ImagePricing{Model: "dola-seedream-5-0-pro-260628", Size: "1.5K", Quality: "standard", OutputCount: 1, ReferenceCount: 1, OutputPrice: 0.0225, OutputTierPrices: map[string]float64{"1K": 0.0225, "2K": 0.045}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+
+			var pricedReq dto.ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(tc.bodyJSON), &pricedReq))
+			mappedReq := pricedReq
+			mappedReq.Model = tc.upstreamModel
+
+			info := &relaycommon.RelayInfo{
+				RelayMode:       tc.relayMode,
+				OriginModelName: tc.originModel,
+				Request:         &pricedReq,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: tc.upstreamModel,
+					ChannelSetting:    dto.ChannelSettings{MediaDeliveryMode: dto.MediaDeliveryModeDirect},
+				},
+				PriceData: types.PriceData{ImagePricing: tc.pricing},
+			}
+
+			require.True(t, adaptor.RequiresImageRequestConversion(info))
+			require.True(t, adaptor.SupportsDirectImageMedia(info))
+
+			out, err := adaptor.ConvertImageRequest(c, info, mappedReq)
+			require.NoError(t, err)
+			raw, err := common.Marshal(out)
+			require.NoError(t, err)
+
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(raw, &wire))
+			require.Equal(t, tc.upstreamModel, wire["model"])
+			require.Equal(t, false, wire["watermark"])
+			require.NoError(t, validateSeedreamDispatch(info, raw))
+
+			// Param override tampering must still be rejected for mapped routes.
+			tamperedModel := map[string]any{}
+			require.NoError(t, common.Unmarshal(raw, &tamperedModel))
+			tamperedModel["model"] = "doubao-seedream-5-5-261028"
+			tamperedRaw, _ := common.Marshal(tamperedModel)
+			require.Error(t, validateSeedreamDispatch(info, tamperedRaw))
+
+			tamperedSize := map[string]any{}
+			require.NoError(t, common.Unmarshal(raw, &tamperedSize))
+			tamperedSize["size"] = "1K"
+			tamperedRaw, _ = common.Marshal(tamperedSize)
+			require.Error(t, validateSeedreamDispatch(info, tamperedRaw))
+
+			// Direct delivery skips COS transfer and preserves domestic TOS URL.
+			prevStabilize := seedreamStabilizeURL
+			seedreamStabilizeURL = func(context.Context, string) (string, bool, error) {
+				t.Fatal("direct domestic delivery must not trigger COS transfer")
+				return "", false, nil
+			}
+			t.Cleanup(func() { seedreamStabilizeURL = prevStabilize })
+
+			tosURL := "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com/seedream/out.png?X-Tos-Signature=abc"
+			respBody := fmt.Sprintf(`{"model":%q,"created":1795667980,"data":[{"url":%q,"size":"1536x1536"}],"usage":{"generated_images":1,"output_tokens":16384,"total_tokens":16384}}`, tc.upstreamModel, tosURL)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(respBody)),
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+			}
+			usage, apiErr := adaptor.DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			require.True(t, info.DirectImageDelivery)
+			require.Equal(t, service.ImageDeliveryPreferenceDirect, w.Header().Get(service.DirectImageDeliveryHeader))
+			require.Contains(t, w.Body.String(), tosURL)
+		})
+	}
+}
+
+func TestSeedreamRejectsIncompatibleMapping(t *testing.T) {
+	adaptor := &Adaptor{}
+	for _, badUpstream := range []string{"doubao-seedream-5-5-261028", "doubao-seedream-5-0-flash-260915x", "doubao-chat"} {
+		t.Run(badUpstream, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			var pricedReq dto.ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(`{"model":"dola-seedream-5-0-flash-260915","prompt":"cat","size":"2K"}`), &pricedReq))
+			mappedReq := pricedReq
+			mappedReq.Model = badUpstream
+
+			info := &relaycommon.RelayInfo{
+				RelayMode:       relayconstant.RelayModeImagesGenerations,
+				OriginModelName: "dola-seedream-5-0-flash-260915",
+				Request:         &pricedReq,
+				ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: badUpstream},
+				PriceData:       types.PriceData{ImagePricing: &types.ImagePricing{Model: "dola-seedream-5-0-flash-260915", Size: "2K", Quality: "standard", OutputCount: 1}},
+			}
+
+			_, err := adaptor.ConvertImageRequest(c, info, mappedReq)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "incompatible")
+
+			raw := []byte(fmt.Sprintf(`{"model":%q,"prompt":"cat","size":"2K"}`, badUpstream))
+			require.Error(t, validateSeedreamDispatch(info, raw))
+		})
 	}
 }

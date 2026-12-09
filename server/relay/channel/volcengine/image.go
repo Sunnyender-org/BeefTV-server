@@ -23,18 +23,50 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func seedreamOriginModel(info *relaycommon.RelayInfo) string {
+	if info == nil {
+		return ""
+	}
+	return info.OriginModelName
+}
+
+func seedreamUpstreamModel(info *relaycommon.RelayInfo) string {
+	if info == nil || info.ChannelMeta == nil {
+		return ""
+	}
+	return info.UpstreamModelName
+}
+
+func seedreamRelayFamily(info *relaycommon.RelayInfo) string {
+	if info == nil {
+		return ""
+	}
+	return dto.ResolveSeedreamFamily(seedreamOriginModel(info), seedreamUpstreamModel(info))
+}
+
+func seedreamCanonicalModel(info *relaycommon.RelayInfo, fallback string) string {
+	if origin := seedreamOriginModel(info); dto.SeedreamFamily(origin) != "" {
+		return origin
+	}
+	return fallback
+}
+
 func convertSeedreamImage(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	s, err := request.NormalizeSeedream()
+	canonicalModel := seedreamCanonicalModel(info, request.Model)
+	if _, ok := dto.SeedreamRouteFamily(canonicalModel, request.Model); !ok {
+		return nil, errors.New("Seedream channel model mapping is incompatible with the requested model family")
+	}
+	s, err := request.NormalizeSeedreamForModel(canonicalModel)
 	if err != nil {
 		return nil, err
 	}
-	if p := info.PriceData.ImagePricing; p != nil {
+	if info != nil && info.PriceData.ImagePricing != nil {
 		priced, ok := info.Request.(*dto.ImageRequest)
 		if !ok {
 			return nil, errors.New("missing priced Seedream request")
 		}
 		copy := *priced
-		before, e := copy.NormalizeSeedream()
+		before, e := copy.NormalizeSeedreamForModel(canonicalModel)
 		if e != nil || before.Family != s.Family || before.Layers != s.Layers || before.MaxOutputs != s.MaxOutputs || len(before.Images) != len(s.Images) || copy.Size != request.Size {
 			return nil, errors.New("Seedream channel must preserve the priced image selection")
 		}
@@ -75,16 +107,27 @@ type seedreamImageData struct {
 }
 
 func validateSeedreamDispatch(info *relaycommon.RelayInfo, body []byte) error {
+	upstreamModel := seedreamUpstreamModel(info)
+	if info == nil || info.PriceData.ImagePricing == nil || strings.TrimSpace(upstreamModel) == "" {
+		return errors.New("Seedream override changed the frozen billable selection")
+	}
+	p := info.PriceData.ImagePricing
 	var request dto.ImageRequest
 	if err := common.Unmarshal(body, &request); err != nil {
 		return err
 	}
-	actual, err := request.NormalizeSeedream()
+	if request.Model != upstreamModel {
+		return errors.New("Seedream override changed the frozen billable selection")
+	}
+	expectedFamily, ok := dto.SeedreamRouteFamily(p.Model, request.Model)
+	if !ok {
+		return errors.New("Seedream override changed the frozen billable selection")
+	}
+	actual, err := request.NormalizeSeedreamForModel(p.Model)
 	if err != nil {
 		return err
 	}
-	p := info.PriceData.ImagePricing
-	if p == nil || request.Model != info.UpstreamModelName || actual.Family != dto.SeedreamFamily(p.Model) || actual.MaxOutputs != p.OutputCount || request.Size != p.Size || (actual.Layers != (p.Quality == "layers")) {
+	if actual.Family != expectedFamily || actual.MaxOutputs != p.OutputCount || request.Size != p.Size || (actual.Layers != (p.Quality == "layers")) {
 		return errors.New("Seedream override changed the frozen billable selection")
 	}
 	refs := constant.SeedreamBillableReferenceCount(actual.Family, len(actual.Images))

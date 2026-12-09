@@ -107,7 +107,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	if dto.SeedreamFamily(request.Model) != "" {
+	if dto.ResolveSeedreamFamily(seedreamOriginModel(info), request.Model) != "" {
 		return convertSeedreamImage(c, info, request)
 	}
 	switch info.RelayMode {
@@ -617,14 +617,11 @@ func normalizeVolcengineResponsesTools(tools json.RawMessage) (json.RawMessage, 
 }
 
 func (a *Adaptor) RequiresImageRequestConversion(info *relaycommon.RelayInfo) bool {
-	if info == nil {
-		return false
-	}
-	return dto.SeedreamFamily(info.UpstreamModelName) != "" || dto.SeedreamFamily(info.OriginModelName) != ""
+	return seedreamRelayFamily(info) != ""
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
-	if dto.SeedreamFamily(info.UpstreamModelName) != "" && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) {
+	if seedreamRelayFamily(info) != "" && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) {
 		body, err := io.ReadAll(requestBody)
 		if err != nil {
 			return nil, err
@@ -667,7 +664,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
-	if (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) && dto.SeedreamFamily(info.UpstreamModelName) != "" {
+	if (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) && seedreamRelayFamily(info) != "" {
 		return seedreamImageResponse(c, resp, info)
 	}
 	if claude.IsResponsesRemoteCompactionV2(c) {

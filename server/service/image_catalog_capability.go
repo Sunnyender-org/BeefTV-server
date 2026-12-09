@@ -133,6 +133,12 @@ func nativeImageCatalogCapabilityForRoute(channelType int, publicModel, upstream
 	if channelType == constant.ChannelTypeOpenAI && ResolveSelfHostedUtilityOpenAIModel(publicModel, upstream) == SelfHostedBiRefNetModel {
 		return nativeImageCatalogCapability(channelType, SelfHostedBiRefNetModel)
 	}
+	if channelType == constant.ChannelTypeVolcEngine && dto.SeedreamFamily(publicModel) != "" {
+		if _, ok := dto.SeedreamRouteFamily(publicModel, upstream); !ok {
+			return nil
+		}
+		return nativeImageCatalogCapability(channelType, publicModel)
+	}
 	return nativeImageCatalogCapability(channelType, upstream)
 }
 

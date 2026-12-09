@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -43,10 +42,6 @@ func PrepareManagedImageTask(c *gin.Context, info *relaycommon.RelayInfo) error 
 	task.PrivateData.Key = ""
 	task.PrivateData.TokenId = info.TokenId
 	task.PrivateData.MediaProtocol = ManagedMediaProtocolV1
-	upstreamModel := strings.TrimSpace(info.UpstreamModelName)
-	if upstreamModel == "" {
-		upstreamModel = info.OriginModelName
-	}
 	// Persist direct-delivery eligibility atomically with the task claim so a
 	// transient audit-update failure after receipt publication never strands a
 	// settled direct-delivery task in media_delivery_pending.
@@ -54,7 +49,7 @@ func PrepareManagedImageTask(c *gin.Context, info *relaycommon.RelayInfo) error 
 		(!directImageRequestDisallowed(c, info) &&
 			DirectImageDeliveryRequested(c) &&
 			info.ApiType == constant.APITypeVolcEngine &&
-			dto.SeedreamFamily(upstreamModel) != "")
+			dto.ResolveSeedreamFamily(info.OriginModelName, info.UpstreamModelName) != "")
 	task.Quota = info.FinalPreConsumedQuota
 	task.PrivateData.OriginalReservedQuota = int64(info.FinalPreConsumedQuota)
 	task.PrivateData.WalletPreConsumed = info.WalletPreConsumed
