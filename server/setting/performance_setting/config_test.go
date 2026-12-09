@@ -34,7 +34,9 @@ func TestApplyEnvDefaultsAndSyncToCommon(t *testing.T) {
 	require.Equal(t, 25, synced.VideoInflightPerUserLimit)
 	require.True(t, synced.UserConcurrencyEnabled)
 	require.Equal(t, 50, synced.DefaultMaxConcurrentPerUser)
-	require.Equal(t, 500, synced.MaxConcurrentPerIP)
+	require.Equal(t, 200, synced.RatePerSecond)
+	require.Equal(t, 600, synced.Burst)
+	require.Equal(t, 1000, synced.MaxConcurrentPerIP)
 
 	// Live Admin update overrides seeded env defaults via UpdateAndSync.
 	performanceSetting.ManagedImageAsyncConcurrency = 1200

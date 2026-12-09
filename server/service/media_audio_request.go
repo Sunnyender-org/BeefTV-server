@@ -38,7 +38,7 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 				maxAudios = ratio_setting.SeedAudioMaxRefAudios
 			}
 			for _, ref := range req.Input.References {
-				if (ref.Kind != "image" && ref.Kind != "audio") || !IsDirectImageHTTPS(ref.URL) {
+				if (ref.Kind != "image" && ref.Kind != "audio") || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
 					return fail("audio references require public HTTPS image or audio URLs")
 				}
 				if ref.Role != "" && ref.Role != "reference" {
@@ -67,7 +67,7 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 				return fail("stem_separation requires exactly 1 audio reference")
 			}
 			ref := req.Input.References[0]
-			if ref.Kind != "audio" || !IsDirectImageHTTPS(ref.URL) {
+			if ref.Kind != "audio" || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, "audio") {
 				return fail("stem_separation requires a public HTTPS audio reference")
 			}
 			if ref.Role != "" && ref.Role != "source" && ref.Role != "reference" {
@@ -78,7 +78,7 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 			videoURL := ""
 			audioURLs := make([]string, 0)
 			for _, ref := range req.Input.References {
-				if !IsDirectImageHTTPS(ref.URL) {
+				if !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
 					return fail("video_dubbing references require public HTTPS URLs")
 				}
 				switch ref.Kind {

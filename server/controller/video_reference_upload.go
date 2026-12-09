@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -30,8 +34,33 @@ func CreateVideoReferenceUpload(c *gin.Context) {
 		writeVideoReferenceUploadError(c, http.StatusBadRequest, "invalid_request_error", "invalid_request_error", "请检查文件类型、大小和校验后再上传")
 		return
 	}
+	if err := service.ValidateVideoReferenceUploadRequest(req); err != nil {
+		status, code, message := service.VideoReferenceUploadErrorStatus(err)
+		writeVideoReferenceUploadError(c, status, code, code, message)
+		return
+	}
+	reserved := false
+	if c.GetInt("role") < common.RoleAdminUser {
+		allowed, snap := service.TryReserveReferenceUploadUsage(c.Request.Context(), userID, req.Bytes)
+		if !allowed {
+			retryAfter := snap.WindowSeconds
+			if retryAfter < 60 {
+				retryAfter = 60
+			} else if retryAfter > 3600 {
+				retryAfter = 3600
+			}
+			c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
+			common.SysLog(fmt.Sprintf("media reference upload usage guard blocked user=%d uploads=%d/%d bytes=%d/%d generations=%d", userID, snap.Uploads, snap.AllowedFiles, snap.Bytes, snap.AllowedBytes, snap.Generations))
+			writeVideoReferenceUploadError(c, http.StatusTooManyRequests, "rate_limit_error", "upload_without_usage_limit", "近期上传参考素材较多但未发起生成任务，请先使用已上传素材或稍后再试")
+			return
+		}
+		reserved = true
+	}
 	session, err := service.CreateVideoReferenceUpload(c.Request.Context(), userID, tokenID, req)
 	if err != nil {
+		if reserved {
+			service.ReleaseReferenceUploadUsage(c.Request.Context(), userID, req.Bytes)
+		}
 		status, code, message := service.VideoReferenceUploadErrorStatus(err)
 		writeVideoReferenceUploadError(c, status, code, code, message)
 		return
@@ -50,13 +79,25 @@ func CompleteVideoReferenceUpload(c *gin.Context) {
 		writeVideoReferenceUploadError(c, http.StatusBadRequest, "invalid_request_error", "invalid_request_error", "请检查文件类型、大小和校验后再上传")
 		return
 	}
-	result, err := service.CompleteVideoReferenceUpload(c.Request.Context(), userID, tokenID, req.Ticket)
+	ctx := c.Request.Context()
+	if host := strings.TrimSpace(c.Request.Host); host != "" {
+		origin := strings.TrimRight(service.ResolveSiteContext(host).PublicOrigin, "/")
+		ctx = service.WithMediaReferencePublicOrigin(ctx, origin)
+	}
+	result, err := service.CompleteVideoReferenceUpload(ctx, userID, tokenID, req.Ticket)
 	if err != nil {
 		status, code, message := service.VideoReferenceUploadErrorStatus(err)
 		writeVideoReferenceUploadError(c, status, code, code, message)
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+// RejectPublicMediaReference blocks direct public downloads of gateway-private
+// reference handles minted by /v1/media/uploads/complete.
+func RejectPublicMediaReference(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	writeVideoReferenceUploadError(c, http.StatusForbidden, "permission_error", "media_reference_private", "该参考素材链接仅限 BeefTV 算力接口内部调用，不支持公网直接下载")
 }
 
 func videoReferenceCaller(c *gin.Context) (int, int, bool) {

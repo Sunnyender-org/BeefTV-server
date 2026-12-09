@@ -182,7 +182,7 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 	for _, optKey := range []string{"style_refer_image", "subject_refer_image"} {
 		if rawOpt, ok := out[optKey]; ok && string(rawOpt) != "null" {
 			var optURL string
-			if common.Unmarshal(rawOpt, &optURL) != nil || !IsDirectImageHTTPS(optURL) {
+			if common.Unmarshal(rawOpt, &optURL) != nil || !IsDirectMediaOrPrivateRefHTTPS(optURL, "image") {
 				return req, nil, "", fmt.Errorf("%s requires a public HTTPS URL", optKey)
 			}
 		}
@@ -207,7 +207,7 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 		}
 	}
 	for _, ref := range req.Input.References {
-		if ref.Kind != "image" || !IsDirectImageHTTPS(ref.URL) {
+		if ref.Kind != "image" || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, "image") {
 			return req, nil, "", errors.New("image references require public HTTPS URLs")
 		}
 		switch ref.Role {

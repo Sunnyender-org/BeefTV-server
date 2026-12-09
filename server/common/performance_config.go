@@ -51,9 +51,9 @@ func init() {
 	})
 	relayIngressLimitConfig.Store(RelayIngressLimitConfig{
 		Enabled:                      true,
-		RatePerSecond:                60,
-		Burst:                        180,
-		MaxConcurrentPerIP:           500,
+		RatePerSecond:                200,
+		Burst:                        600,
+		MaxConcurrentPerIP:           1000,
 		UserConcurrencyEnabled:       true,
 		DefaultMaxConcurrentPerUser:  50,
 		ManagedImageAsyncConcurrency: 500,

@@ -29,7 +29,7 @@ func decodeManagedUpscaleRequest(req dto.MediaTaskRequest, input map[string]json
 		}
 	}
 	ref := req.Input.References[0]
-	if (ref.Kind != "image" && ref.Kind != "video") || ref.Role != "source" || !IsDirectImageHTTPS(ref.URL) {
+	if (ref.Kind != "image" && ref.Kind != "video") || ref.Role != "source" || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
 		return fail("upscale requires a public HTTPS image or video source")
 	}
 	out := map[string]json.RawMessage{}

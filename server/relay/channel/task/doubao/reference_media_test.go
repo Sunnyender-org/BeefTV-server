@@ -113,7 +113,7 @@ func TestReferenceMediaSigningFailureLeavesSharedObjectForLifecycle(t *testing.T
 	value := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(mp4)
 	_, err := service.HostVideoReferenceMedia(context.Background(), value, "video")
 	require.Error(t, err)
-	require.Equal(t, 73*time.Hour, store.ttl)
+	require.Equal(t, 24*time.Hour, store.ttl)
 	require.Zero(t, store.deletes, "a failed signer must not delete content another request can reuse")
 }
 

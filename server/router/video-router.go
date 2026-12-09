@@ -77,9 +77,9 @@ func SetVideoRouter(router *gin.Engine) {
 	videoReferenceUploadRouter.Use(middleware.RouteTag("relay"))
 	videoReferenceUploadRouter.Use(middleware.TokenAuth())
 	{
-		videoReferenceUploadRouter.POST("/video-references/uploads", controller.CreateVideoReferenceUpload)
-		videoReferenceUploadRouter.POST("/video-references/uploads/complete", controller.CompleteVideoReferenceUpload)
-		videoReferenceUploadRouter.POST("/video-references/uploads/resume", controller.ResumeVideoReferenceUpload)
+		videoReferenceUploadRouter.POST("/video-references/uploads", middleware.MediaReferenceUploadEligibility(), controller.CreateVideoReferenceUpload)
+		videoReferenceUploadRouter.POST("/video-references/uploads/complete", middleware.MediaReferenceUploadEligibility(), controller.CompleteVideoReferenceUpload)
+		videoReferenceUploadRouter.POST("/video-references/uploads/resume", middleware.MediaReferenceUploadEligibility(), controller.ResumeVideoReferenceUpload)
 		videoReferenceUploadRouter.POST("/video-references/uploads/abort", controller.AbortVideoReferenceUpload)
 	}
 	// openai compatible API video routes

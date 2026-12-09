@@ -104,7 +104,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			return fail(req.Operation + " requires one source video reference and no prompt")
 		}
 		ref := req.Input.References[0]
-		if ref.Kind != "video" || (ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectImageHTTPS(ref.URL) {
+		if ref.Kind != "video" || (ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, "video") {
 			return fail(req.Operation + " requires a public HTTPS video source")
 		}
 		out["model"], _ = common.Marshal(req.Model)
@@ -123,7 +123,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		videoURL := ""
 		subtitleURL := ""
 		for _, ref := range req.Input.References {
-			if !IsDirectImageHTTPS(ref.URL) {
+			if !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
 				return fail("video_translation references require public HTTPS URLs")
 			}
 			switch ref.Kind {
@@ -160,7 +160,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			out["subtitle_url"], _ = common.Marshal(subtitleURL)
 		} else if rawSubOpt, hasOpt := out["subtitle_url"]; hasOpt && string(rawSubOpt) != "null" {
 			var optURL string
-			if common.Unmarshal(rawSubOpt, &optURL) != nil || !IsDirectImageHTTPS(optURL) {
+			if common.Unmarshal(rawSubOpt, &optURL) != nil || !IsDirectMediaOrPrivateRefHTTPS(optURL, "subtitle") {
 				return fail("video_translation subtitle_url must be a public HTTPS URL")
 			}
 		}
@@ -185,7 +185,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			return fail("depth_capture requires one source video reference and no prompt")
 		}
 		ref := req.Input.References[0]
-		if ref.Kind != "video" || (ref.Role != "" && ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectImageHTTPS(ref.URL) {
+		if ref.Kind != "video" || (ref.Role != "" && ref.Role != "source" && ref.Role != "reference" && ref.Role != "reference_video") || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, "video") {
 			return fail("depth_capture requires a public HTTPS video source")
 		}
 		out["model"], _ = common.Marshal(req.Model)
@@ -198,7 +198,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 	content := []map[string]any{}
 	frames := map[string]bool{}
 	for _, ref := range req.Input.References {
-		if !IsDirectImageHTTPS(ref.URL) {
+		if !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
 			return fail("video references require public HTTPS URLs")
 		}
 		role := ref.Role

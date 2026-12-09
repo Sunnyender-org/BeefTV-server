@@ -88,9 +88,9 @@ var performanceSetting = PerformanceSetting{
 	DiskCachePath:        "",   // 空表示使用系统临时目录
 
 	RelayIngressLimitEnabled:          true,
-	RelayIngressRatePerSecond:         60,
-	RelayIngressBurst:                 180,
-	RelayIngressMaxConcurrentPerIP:    500,
+	RelayIngressRatePerSecond:         200,
+	RelayIngressBurst:                 600,
+	RelayIngressMaxConcurrentPerIP:    1000,
 	RelayUserConcurrencyEnabled:       true,
 	RelayDefaultMaxConcurrentPerUser:  50,
 	ManagedImageAsyncConcurrency:      500,

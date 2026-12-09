@@ -30,7 +30,7 @@ const (
 
 	videoReferenceUploadTTL              = 30 * time.Minute
 	previousVideoReferenceUploadTTL      = 15 * time.Minute
-	videoReferenceReadTTL                = 73 * time.Hour
+	videoReferenceReadTTL                = 24 * time.Hour
 	videoReferenceTicketVersion     byte = 0x01
 	videoReferenceTicketDomain           = "vr-upload-v1"
 	videoReferenceFinalDomain            = "vr-upload-final-v1|"
@@ -182,6 +182,17 @@ func ValidateOwnedReferenceVideoMaxBytes(ctx context.Context, rawURL string, max
 	}
 	headCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if token, ok := extractPrivateMediaReferenceToken(rawURL); ok {
+		legacy, _ := videoReferenceObjectStore()
+		ref, err := decodePrivateMediaReference(videoReferenceKeyring(legacy), token)
+		if err != nil {
+			return fmt.Errorf("reference video metadata could not be verified")
+		}
+		if videoReferenceObjectKind(ref.Kind) == ObjectKindTransientVideo && ref.Bytes > maxBytes {
+			return fmt.Errorf("reference video exceeds %d MiB limit", maxBytes>>20)
+		}
+		return nil
+	}
 	if cosKey, _, err := parseSignedCOSTransientReference(rawURL); err == nil {
 		if kind, _, parseErr := ParseObjectKey(cosKey); parseErr == nil && kind == ObjectKindTransientVideo && cosObjectStore != nil {
 			meta, headErr := cosObjectStore.Head(headCtx, cosKey)
@@ -224,6 +235,14 @@ func ValidateOwnedReferenceVideoMaxBytes(ctx context.Context, rawURL string, max
 		}
 	}
 	return nil
+}
+
+// ValidateVideoReferenceUploadRequest validates kind, purpose, size, mime, and
+// sha256 without touching object storage so callers can reject malformed inputs
+// before accounting against usage guards.
+func ValidateVideoReferenceUploadRequest(req VideoReferenceUploadRequest) error {
+	_, _, _, _, _, err := normalizeVideoReferenceUpload(req)
+	return err
 }
 
 func CreateVideoReferenceUpload(ctx context.Context, userID, tokenID int, req VideoReferenceUploadRequest) (VideoReferenceUploadSession, error) {
@@ -316,7 +335,8 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 		cleanupVideoReferenceKeys(store, []string{stagingKey})
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadExpired
 	}
-	publishedKey, err := referenceObjectKey(ticket.COS, objectKind, videoReferencePublishedID(ticket))
+	publishedID := videoReferencePublishedID(ticket)
+	publishedKey, err := referenceObjectKey(ticket.COS, objectKind, publishedID)
 	if err != nil {
 		return VideoReferenceCompleteResult{}, err
 	}
@@ -325,7 +345,7 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 	if mime, headErr := publishedVideoReferenceMime(ctx, store, publishedKey, ticket); headErr == nil {
 		abortVideoReferenceMultipart(ctx, store, stagingKey, ticket)
 		_ = store.Delete(ctx, stagingKey)
-		return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+		return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 	} else if !errors.Is(headErr, errVideoReferenceUploadMissing) {
 		return VideoReferenceCompleteResult{}, headErr
 	}
@@ -334,7 +354,7 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 	} else if ok {
 		abortVideoReferenceMultipart(ctx, store, stagingKey, ticket)
 		_ = store.Delete(ctx, stagingKey)
-		return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+		return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 	}
 	if ticket.UploadID != "" {
 		if err := finishVideoReferenceMultipart(ctx, store, stagingKey, ticket); err != nil {
@@ -354,7 +374,7 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 	}
 	if mime, existingErr := publishedVideoReferenceMime(ctx, store, publishedKey, ticket); existingErr == nil {
 		_ = store.Delete(ctx, stagingKey)
-		return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+		return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 	} else if !errors.Is(existingErr, errVideoReferenceUploadMissing) {
 		return VideoReferenceCompleteResult{}, existingErr
 	}
@@ -362,7 +382,7 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 		return VideoReferenceCompleteResult{}, priorErr
 	} else if ok {
 		_ = store.Delete(ctx, stagingKey)
-		return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+		return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 	}
 	candidateID, err := newObjectID()
 	if err != nil {
@@ -377,14 +397,14 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 		if isVideoReferenceObjectMissing(err) {
 			// A concurrent successful finalizer may already have consumed staging.
 			if mime, publishedErr := publishedVideoReferenceMime(ctx, store, publishedKey, ticket); publishedErr == nil {
-				return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+				return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 			}
 			// Tickets issued before generation keys or under the previous 15m TTL
 			// across a 72h generation boundary can already have consumed staging.
 			if mime, ok, priorErr := promotePriorVideoReference(ctx, store, objectKind, publishedKey, ticket, true); priorErr != nil {
 				return VideoReferenceCompleteResult{}, priorErr
 			} else if ok {
-				return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+				return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 			}
 			return VideoReferenceCompleteResult{}, errVideoReferenceUploadMissing
 		}
@@ -413,10 +433,10 @@ func CompleteVideoReferenceUpload(ctx context.Context, userID, tokenID int, tick
 		}
 	}
 	_ = store.Delete(ctx, stagingKey)
-	return signCompletedVideoReference(ctx, publishedKey, ticket, mime)
+	return signCompletedVideoReference(ctx, legacy, publishedID, publishedKey, ticket, mime)
 }
 
-func signCompletedVideoReference(ctx context.Context, key string, ticket videoReferenceTicket, mime string) (VideoReferenceCompleteResult, error) {
+func signCompletedVideoReference(ctx context.Context, legacy *R2ObjectStore, publishedID []byte, key string, ticket videoReferenceTicket, mime string) (VideoReferenceCompleteResult, error) {
 	// CompleteVideoReferenceUpload rejects expired tickets before any published
 	// HEAD replay and again before starting queued work. For images, that valid
 	// start authorizes completing a long decode; expiry must not discard its
@@ -424,17 +444,27 @@ func signCompletedVideoReference(ctx context.Context, key string, ticket videoRe
 	if ticket.Kind != "image" && !videoReferenceNow().UTC().Before(ticket.Expiry) {
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadExpired
 	}
-	readURL, err := signedReferenceMediaURL(ctx, key, mime, videoReferenceReadTTL)
+	backend := mediaObjectStoreForKey(key)
+	if backend == nil {
+		return VideoReferenceCompleteResult{}, errVideoReferenceUploadUnavailable
+	}
+	if cos, ok := backend.(*COSObjectStore); ok {
+		// Record the full retention lease once at completion so subsequent
+		// generation-time private-ref expansions presign without Postgres writes.
+		if err := cos.RetainReference(ctx, key, videoReferenceReadTTL+privateMediaResolvedReadTTL); err != nil {
+			return VideoReferenceCompleteResult{}, errVideoReferenceUploadUnavailable
+		}
+	}
+	refURL, expires, err := mintPrivateMediaReferenceURL(ctx, videoReferenceKeyring(legacy), ticket, publishedID, mime)
 	if err != nil {
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadUnavailable
 	}
-	parsed, parseErr := url.Parse(readURL)
-	if parseErr != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+	parsed, parseErr := url.Parse(refURL)
+	if parseErr != nil || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && IsAllowedDedicatedHTTPHost(canonicalHost(parsed.Host)))) || parsed.Hostname() == "" || parsed.User != nil {
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadUnavailable
 	}
-	expires := videoReferenceNow().UTC().Add(videoReferenceReadTTL)
 	return VideoReferenceCompleteResult{
-		URL:       readURL,
+		URL:       refURL,
 		Kind:      ticket.Kind,
 		Mime:      mime,
 		Bytes:     ticket.Bytes,

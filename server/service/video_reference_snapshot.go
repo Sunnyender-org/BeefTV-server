@@ -30,7 +30,7 @@ func SnapshotReferenceVideo(ctx context.Context, data []byte) (key, readURL stri
 		_, err = store.Put(ctx, key, bytes.NewReader(data), "video/mp4")
 	}
 	if err == nil {
-		readURL, err = signedReferenceMediaURL(ctx, key, "video/mp4", 73*time.Hour)
+		readURL, err = signedReferenceMediaURL(ctx, key, "video/mp4", videoReferenceReadTTL)
 	}
 	if err != nil {
 		CleanupReferenceVideos([]string{key})

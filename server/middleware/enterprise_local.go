@@ -168,6 +168,9 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 	if strings.HasPrefix(path, "/v1/media/tasks/") && len(path) > len("/v1/media/tasks/") {
 		return read
 	}
+	if strings.HasPrefix(path, "/v1/media/refs/") && len(path) > len("/v1/media/refs/") {
+		return read
+	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 4 && parts[0] == "v1" && (parts[1] == "media-upscale" || parts[1] == "video-subtitle-erase" || parts[1] == "video-smart-erase") && parts[2] == "tasks" && parts[3] != "" {
 		isSmartErase := parts[1] == "video-subtitle-erase" || parts[1] == "video-smart-erase"

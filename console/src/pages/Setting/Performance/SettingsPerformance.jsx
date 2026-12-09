@@ -69,9 +69,9 @@ export default function SettingsPerformance(props) {
     'performance_setting.disk_cache_max_size_mb': 1024,
     'performance_setting.disk_cache_path': '',
     'performance_setting.relay_ingress_limit_enabled': true,
-    'performance_setting.relay_ingress_rate_per_second': 60,
-    'performance_setting.relay_ingress_burst': 180,
-    'performance_setting.relay_ingress_max_concurrent_per_ip': 500,
+    'performance_setting.relay_ingress_rate_per_second': 200,
+    'performance_setting.relay_ingress_burst': 600,
+    'performance_setting.relay_ingress_max_concurrent_per_ip': 1000,
     'performance_setting.relay_user_concurrency_enabled': true,
     'performance_setting.relay_default_max_concurrent_per_user': 50,
     'performance_setting.managed_image_async_concurrency': 500,
@@ -461,7 +461,7 @@ export default function SettingsPerformance(props) {
                     'performance_setting.relay_ingress_max_concurrent_per_ip'
                   }
                   label={t('单 IP 最大并发（安全网）')}
-                  extraText={t('同一 IP 同时进行中的 Relay 请求上限，默认 500')}
+                  extraText={t('同一 IP 同时进行中的 Relay 请求上限，默认 1000')}
                   min={1}
                   max={10000}
                   onChange={handleFieldChange(

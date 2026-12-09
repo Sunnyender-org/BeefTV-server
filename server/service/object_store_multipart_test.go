@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,12 @@ func TestVideoReferenceMultipartCOSTicketAndRetention(t *testing.T) {
 	completed, err := CompleteVideoReferenceUpload(context.Background(), 7, 9, session.Ticket)
 	require.NoError(t, err)
 	require.Equal(t, req.SHA256, completed.SHA256)
+	require.True(t, strings.HasPrefix(completed.URL, "https://beeftv.cn"+PrivateMediaReferencePathPrefix))
+	require.Empty(t, signer.getKey, "complete must return opaque private reference without leaking a COS download URL")
+	resolved, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 7, completed.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.NotEmpty(t, resolved)
 	require.Contains(t, signer.getKey, "cos-object/")
 	_, err = CompleteVideoReferenceUpload(context.Background(), 7, 9, session.Ticket)
 	require.NoError(t, err)

@@ -885,7 +885,7 @@
           "素材上传"
         ],
         "summary": "申请素材预签名直传地址",
-        "description": "为本地参考图、参考视频或参考音频申请腾讯云广州 COS 预签名直传票据（上传流量直连 COS，不经过 API 服务端且不产生生成费用）。\n\n流程：1) 调用本接口拿到 `upload_url`、`required_headers` 与 `ticket`（30 分钟有效）；2) 使用 `PUT` 将原始文件字节按 `required_headers` 上传到 `upload_url`（**不要携带 `Authorization` 头**）；3) 调用 `POST /v1/media/uploads/complete` 换取 73 小时有效期的读取链接 `url`。",
+        "description": "为本地参考图、参考视频或参考音频申请腾讯云广州 COS 预签名直传票据（需使用余额大于 `0` 的有效账号；上传流量直连 COS，不经过 API 服务端且不产生生成费用）。\n\n流程：1) 调用本接口拿到 `upload_url`、`required_headers` 与 `ticket`（30 分钟有效）；2) 使用 `PUT` 将原始文件字节按 `required_headers` 上传到 `upload_url`（**不要携带 `Authorization` 头**）；3) 调用 `POST /v1/media/uploads/complete` 换取 24 小时有效期的站内私有引用链接 `url`（仅限当前账号传入 BeefTV 算力接口内部解析，不支持公网直接下载）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1049,7 +1049,7 @@
           "素材上传"
         ],
         "summary": "确认素材上传完成并换取读取链接",
-        "description": "在完成 `PUT <upload_url>` 之后调用，服务端校验对象完整性与 MIME 类型后返回有效期 73 小时的广州 COS 签名读取 URL，可直接传入 `/v1/media/tasks`、`/v1/images/edits` 或 `/v1/videos`。",
+        "description": "在完成 `PUT <upload_url>` 之后调用，服务端校验对象完整性与 MIME 类型后返回有效期 24 小时的站内私有引用 URL（`https://beeftv.cn/v1/media/refs/...`），可直接传入 `/v1/media/tasks`、`/v1/images/edits` 或 `/v1/videos`（仅限当前账号在 BeefTV 算力接口内部使用，公网直接 GET 将返回 403）。",
         "requestBody": {
           "required": true,
           "content": {
@@ -5773,7 +5773,7 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "73 小时有效期的广州 COS 签名读取链接，可直接作为媒体接口的参考素材地址。"
+            "description": "24 小时有效期的站内私有参考素材引用链接（仅限当前账号传入 BeefTV 算力接口，公网直接访问返回 403）。"
           },
           "kind": {
             "type": "string",
@@ -5799,7 +5799,7 @@
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "读取链接过期时间（ISO 8601 UTC，约 73 小时）。"
+            "description": "站内私有引用链接过期时间（ISO 8601 UTC，约 24 小时）。"
           }
         }
       },

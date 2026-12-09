@@ -230,6 +230,26 @@ func (s *COSObjectStore) SignedURL(ctx context.Context, key string, ttl time.Dur
 	return s.signedObjectURL(ctx, key, ttl, "")
 }
 
+// RetainReference extends the COS cleanup lease once (e.g. when completing a
+// reference upload) so subsequent per-request private-ref expansions can
+// presign GET URLs without issuing Postgres writes on every compute call.
+func (s *COSObjectStore) RetainReference(ctx context.Context, key string, ttl time.Duration) error {
+	return s.retain(ctx, key, ttl)
+}
+
+// SignedURLWithoutRetain presigns a short-lived GET URL for an object whose
+// retention lease was already recorded at publish time, avoiding per-request
+// database writes on hot generation paths.
+func (s *COSObjectStore) SignedURLWithoutRetain(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	if ttl > 7*24*time.Hour {
+		return "", fmt.Errorf("COS object signature exceeds seven days")
+	}
+	return s.presignGetObjectURL(ctx, key, ttl, "")
+}
+
 func (s *COSObjectStore) signedObjectURL(ctx context.Context, key string, ttl time.Duration, disposition string) (string, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
@@ -240,6 +260,10 @@ func (s *COSObjectStore) signedObjectURL(ctx context.Context, key string, ttl ti
 	if err := s.retain(ctx, key, ttl+time.Hour); err != nil {
 		return "", err
 	}
+	return s.presignGetObjectURL(ctx, key, ttl, disposition)
+}
+
+func (s *COSObjectStore) presignGetObjectURL(ctx context.Context, key string, ttl time.Duration, disposition string) (string, error) {
 	if s.getPresigner == nil {
 		return "", fmt.Errorf("COS object signing unavailable")
 	}

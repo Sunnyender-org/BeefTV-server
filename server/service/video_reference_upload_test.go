@@ -178,18 +178,23 @@ func TestVideoReferenceUploadHappyPathAndIdempotentComplete(t *testing.T) {
 
 	first, err := CompleteVideoReferenceUpload(context.Background(), 8, 9, session.Ticket)
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(first.URL, "https://images.example.invalid/o/"))
-	require.True(t, strings.HasSuffix(first.URL, "/file.png"))
+	require.True(t, strings.HasPrefix(first.URL, "https://beeftv.cn"+PrivateMediaReferencePathPrefix))
+	require.True(t, IsPrivateMediaReferenceURL(first.URL))
+	resolvedFirst, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 8, first.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.True(t, strings.HasPrefix(resolvedFirst, "https://images.example.invalid/o/"))
+	require.True(t, strings.HasSuffix(resolvedFirst, "/file.png"))
 	require.Equal(t, "image", first.Kind)
 	require.Equal(t, "image/png", first.Mime)
 	require.Equal(t, int64(len(pngBytes)), first.Bytes)
 	require.Equal(t, sha256Hex(pngBytes), first.SHA256)
-	require.WithinDuration(t, time.Now().UTC().Add(73*time.Hour), first.ExpiresAt, time.Minute)
+	require.WithinDuration(t, time.Now().UTC().Add(24*time.Hour), first.ExpiresAt, time.Minute)
 
 	second, err := CompleteVideoReferenceUpload(context.Background(), 8, 9, session.Ticket)
 	require.NoError(t, err)
 	require.Equal(t, first.SHA256, second.SHA256)
-	require.True(t, strings.HasSuffix(second.URL, "/file.png"))
+	require.Equal(t, first.URL, second.URL)
 	require.NotContains(t, first.URL, "transient/")
 	require.NotContains(t, second.URL, "transient/")
 
@@ -295,7 +300,10 @@ func TestVideoReferenceUploadDetectsRealImageMime(t *testing.T) {
 	result, err := CompleteVideoReferenceUpload(context.Background(), 21, 22, session.Ticket)
 	require.NoError(t, err)
 	require.Equal(t, "image/jpeg", result.Mime)
-	require.True(t, strings.HasSuffix(result.URL, "/file.jpg"))
+	resolved, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 21, result.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.True(t, strings.HasSuffix(resolved, "/file.jpg"))
 }
 
 func TestVideoReferenceUploadExpiredTicketIsRejected(t *testing.T) {
@@ -340,7 +348,7 @@ func TestVideoReferenceUploadExpiredCompleteDoesNotDeletePublished(t *testing.T)
 	got, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	require.Equal(t, pngBytes, got)
-	require.True(t, strings.HasPrefix(first.URL, "https://images.example.invalid/o/"))
+	require.True(t, strings.HasPrefix(first.URL, "https://beeftv.cn"+PrivateMediaReferencePathPrefix))
 }
 
 func TestVideoReferenceUploadFailedCleanupLeavesTransientObject(t *testing.T) {
@@ -370,7 +378,10 @@ func TestVideoReferenceUploadAcceptsVideoAndAudioFixtures(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "video", videoResult.Kind)
 	require.Equal(t, "video/mp4", videoResult.Mime)
-	require.True(t, strings.HasSuffix(videoResult.URL, "/video.mp4"))
+	resolvedVideo, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 17, videoResult.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.True(t, strings.HasSuffix(resolvedVideo, "/video.mp4"))
 
 	wav := tinyWAV(t)
 	audioSession, err := CreateVideoReferenceUpload(context.Background(), 17, 18, VideoReferenceUploadRequest{
@@ -382,7 +393,10 @@ func TestVideoReferenceUploadAcceptsVideoAndAudioFixtures(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "audio", audioResult.Kind)
 	require.Equal(t, "audio/wav", audioResult.Mime)
-	require.True(t, strings.HasSuffix(audioResult.URL, "/audio.wav"))
+	resolvedAudio, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 17, audioResult.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.True(t, strings.HasSuffix(resolvedAudio, "/audio.wav"))
 }
 
 func TestVideoReferenceUploadJSONContractOmitsUnknownPassthrough(t *testing.T) {
@@ -609,7 +623,10 @@ func TestVideoReferenceUploadDetectsAudioFromBytes(t *testing.T) {
 	result, err := CompleteVideoReferenceUpload(context.Background(), 3, 4, session.Ticket)
 	require.NoError(t, err)
 	require.Equal(t, "audio/wav", result.Mime)
-	require.True(t, strings.HasSuffix(result.URL, "/audio.wav"))
+	resolved, matched, err := ResolvePrivateMediaReferenceURL(context.Background(), 3, result.URL)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.True(t, strings.HasSuffix(resolved, "/audio.wav"))
 	invalid := []byte("this is not MP3 or WAV")
 	session, err = CreateVideoReferenceUpload(context.Background(), 3, 4, VideoReferenceUploadRequest{Kind: "audio", Bytes: int64(len(invalid)), SHA256: sha256Hex(invalid), Mime: "audio/wav"})
 	require.NoError(t, err)
@@ -737,7 +754,7 @@ func TestVideoReferenceImageMayFinishAfterTicketExpiryButCannotReplay(t *testing
 	for _, kind := range []string{"audio", "video"} {
 		expired := ticket
 		expired.Kind = kind
-		_, err := signCompletedVideoReference(context.Background(), published, expired, "video/mp4")
+		_, err := signCompletedVideoReference(context.Background(), store, videoReferencePublishedID(expired), published, expired, "video/mp4")
 		require.ErrorIs(t, err, errVideoReferenceUploadExpired, "audio/video retain the final expiry check")
 	}
 }

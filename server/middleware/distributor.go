@@ -74,6 +74,9 @@ func Distribute() func(c *gin.Context) {
 			c.Next()
 			return
 		}
+		if !resolvePrivateMediaReferencesInRequest(c) {
+			return
+		}
 		var channel *model.Channel
 		channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
@@ -265,6 +268,9 @@ func Distribute() func(c *gin.Context) {
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
+			if c.Writer.Status() >= http.StatusOK && shouldCountReferenceUploadUsageActivity(c) {
+				recordReferenceUploadUsageActivityFromContext(c)
+			}
 		}
 	}
 }
