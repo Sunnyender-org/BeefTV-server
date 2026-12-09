@@ -484,8 +484,15 @@ export default function EnterpriseWallet() {
     valid = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(selectedAmount) &&
       (card || Number.isInteger(Number(selectedAmount))) &&
       Number(selectedAmount) >= min && Number(selectedAmount) <= max;
-  const cardCredit = valid && Number(info?.anyway_card?.usd_cny_rate) > 0
-    ? (Number(cardAmount) * Number(info.anyway_card.usd_cny_rate)).toFixed(2) : '';
+  const cardRate = Number(info?.anyway_card?.usd_cny_rate);
+  const hasCardRate = Number.isFinite(cardRate) && cardRate > 0;
+  const computeCardCNY = (usdValue) => {
+    const num = Number(usdValue);
+    if (!Number.isFinite(num) || num <= 0 || !hasCardRate) return 0;
+    return Number((num * cardRate).toPrecision(12));
+  };
+  const cardCredit = valid && hasCardRate
+    ? computeCardCNY(cardAmount).toFixed(2) : '';
   const readyQuote = card ? cardCredit : quote;
   const bonusTiers =
     info?.topup_bonus?.enabled && Array.isArray(info.topup_bonus.tiers)
@@ -508,6 +515,11 @@ export default function EnterpriseWallet() {
     return matched;
   };
   const effectiveCNY = valid
+    ? card
+      ? computeCardCNY(cardAmount)
+      : Number(amount || 0)
+    : 0;
+  const summaryBaseCNY = valid
     ? card
       ? Number(cardCredit || 0)
       : Number(amount || 0)
@@ -795,7 +807,9 @@ export default function EnterpriseWallet() {
                         {(card ? [5, 10, 20, 50, 100] : [50, 100, 200, 500, 1000])
                           .filter((preset) => preset >= min)
                           .map((preset) => {
-                            const presetBonus = !card ? computeBonusForCNY(preset) : 0;
+                            const presetBonus = computeBonusForCNY(
+                              card ? computeCardCNY(preset) : preset,
+                            );
                             return (
                               <button
                                 className={
@@ -860,7 +874,7 @@ export default function EnterpriseWallet() {
                           </div>
                           <div>
                             <dt>{t('合计到账')}</dt>
-                            <dd>¥{(effectiveCNY + matchedBonus).toFixed(2)}</dd>
+                            <dd>¥{(summaryBaseCNY + matchedBonus).toFixed(2)}</dd>
                           </div>
                         </>
                       )}

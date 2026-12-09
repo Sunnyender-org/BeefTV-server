@@ -1269,4 +1269,170 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       await env.cleanup();
     }
   });
+
+  it('shows converted CNY bonus badges on international card presets and matches threshold crossing in summary', async () => {
+    const fakeFetch = async (input) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: true,
+            enable_anyway_topup: true,
+            anyway_card: {
+              payment_currency: 'USD',
+              credit_currency: 'CNY',
+              min_amount: 5,
+              max_amount: 10000,
+              usd_cny_rate: '6.7814',
+            },
+            min_topup: 20,
+            topup_bonus: {
+              enabled: true,
+              tiers: [
+                { threshold: 100, bonus: 5 },
+                { threshold: 200, bonus: 15 },
+                { threshold: 500, bonus: 75 },
+                { threshold: 1000, bonus: 150 },
+              ],
+            },
+            pay_methods: [
+              { type: 'wxpay', name: '微信支付' },
+              { type: 'alipay', name: '支付宝' },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({ success: true, data: { items: [] } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({ success: true, data: { id: 7, quota: 0 } });
+      }
+      if (url.pathname === '/api/user/amount') {
+        return Response.json({ message: 'success', data: '50.00' });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(320);
+
+      const cardBtn = Array.from(
+        env.dom.window.document.querySelectorAll('button[role="radio"]'),
+      ).find((btn) => btn.textContent?.includes('国际银行卡'));
+      expect(cardBtn).toBeTruthy();
+
+      await act(async () => {
+        cardBtn.click();
+      });
+
+      const chipBadges = Array.from(
+        env.dom.window.document.querySelectorAll('.global-pay-chip'),
+      ).map((chip) => ({
+        label: chip.querySelector('span')?.textContent?.trim(),
+        bonus: chip.querySelector('.global-pay-chip-bonus')?.textContent?.trim() || null,
+      }));
+      expect(chipBadges).toEqual([
+        { label: '$5', bonus: null },
+        { label: '$10', bonus: null },
+        { label: '$20', bonus: '赠 ¥5' },
+        { label: '$50', bonus: '赠 ¥15' },
+        { label: '$100', bonus: '赠 ¥75' },
+      ]);
+
+      // Selecting $20 reflects converted credit, bonus, and total in order summary
+      const chip20 = Array.from(
+        env.dom.window.document.querySelectorAll('.global-pay-chip'),
+      ).find((chip) => chip.querySelector('span')?.textContent?.trim() === '$20');
+      await act(async () => {
+        chip20.click();
+      });
+      const summaryText20 = env.dom.window.document.querySelector('.global-pay-summary')?.textContent;
+      expect(summaryText20).toContain('$20.00 USD');
+      expect(summaryText20).toContain('¥135.63');
+      expect(summaryText20).toContain('+¥5.00');
+      expect(summaryText20).toContain('¥140.63');
+
+      // $14.746... -> $14.75 * 6.7814 = 100.02565 (hits tier); $14.74 * 6.7814 = 99.957836 (misses tier).
+      // Test exact rounding boundary: with rate 6.7814, $14.74 -> ¥99.96 (no bonus), $14.75 -> ¥100.03 (+¥5.00).
+      const cardInput = env.dom.window.document.querySelector('input[aria-label="付款金额（美元）"]');
+      const propsKey = Object.keys(cardInput).find((k) => k.startsWith('__reactProps$'));
+      await act(async () => {
+        cardInput.value = '14.74';
+        cardInput[propsKey].onChange({ target: cardInput });
+      });
+      expect(env.dom.window.document.querySelector('.global-pay-summary')?.textContent).not.toContain('活动赠送');
+
+      await act(async () => {
+        cardInput.value = '14.75';
+        cardInput[propsKey].onChange({ target: cardInput });
+      });
+      expect(env.dom.window.document.querySelector('.global-pay-summary')?.textContent).toContain('+¥5.00');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it('does not show false bonus when USD * rate rounds to ¥100.00 display but stays below ¥100 raw', async () => {
+    const fakeFetch = async (input) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: false,
+            enable_anyway_topup: true,
+            anyway_card: {
+              payment_currency: 'USD',
+              credit_currency: 'CNY',
+              min_amount: 5,
+              max_amount: 10000,
+              usd_cny_rate: '6.7794',
+            },
+            min_topup: 20,
+            topup_bonus: {
+              enabled: true,
+              tiers: [{ threshold: 100, bonus: 5 }],
+            },
+            pay_methods: [],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({ success: true, data: { items: [] } });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({ success: true, data: { id: 7, quota: 0 } });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(60);
+
+      // 14.75 * 6.7794 = 99.99615 -> displays ¥100.00 but backend truncates < 100 * 500000, so no bonus.
+      const cardInput = env.dom.window.document.querySelector('input[aria-label="付款金额（美元）"]');
+      const propsKey = Object.keys(cardInput).find((k) => k.startsWith('__reactProps$'));
+      await act(async () => {
+        cardInput.value = '14.75';
+        cardInput[propsKey].onChange({ target: cardInput });
+      });
+      const summaryText = env.dom.window.document.querySelector('.global-pay-summary')?.textContent;
+      expect(summaryText).toContain('¥100.00');
+      expect(summaryText).not.toContain('活动赠送');
+    } finally {
+      await env.cleanup();
+    }
+  });
 });
