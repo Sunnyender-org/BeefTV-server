@@ -874,5 +874,24 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		// Unsupported arbitrary custom sizes return unknown instead of snapping.
 		qCustom := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "3840x2160"})
 		require.Nil(t, qCustom.Amount)
+
+		// Layered SVG on nano-banana-3 always emits 2 outputs (.svg + .png preview) and settles at 2x tier price.
+		q1kSVG := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "1024x1024", OutputFormat: "svg"})
+		require.NotNil(t, q1kSVG.Amount)
+		require.InDelta(t, 0.628, *q1kSVG.Amount, 1e-4)
+		require.Equal(t, "预计 ¥0.628", q1kSVG.Label)
+		require.Contains(t, q1kSVG.Basis, "× 2 张（分层 SVG 含预览图）")
+
+		q2kSVGRefs := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "2048x2048", OutputFormat: "SVG", ReferenceImages: 2})
+		require.NotNil(t, q2kSVGRefs.Amount)
+		require.InDelta(t, 0.905, *q2kSVGRefs.Amount, 1e-4)
+		require.Contains(t, q2kSVGRefs.Basis, "分层 SVG")
+		require.Contains(t, q2kSVGRefs.Basis, "参考图 2 张")
+
+		// Non-nano-banana-3 image models declaring SVG (e.g. gpt-image-2.6) remain single-output.
+		qOtherSVG := quotePricingTarget(table, PricingEstimateTarget{Model: "gpt-image-2.6", Kind: "image", Size: "1024x1024", OutputFormat: "svg"})
+		require.NotNil(t, qOtherSVG.Amount)
+		require.InDelta(t, 0.314, *qOtherSVG.Amount, 1e-4)
+		require.NotContains(t, qOtherSVG.Basis, "分层 SVG")
 	})
 }

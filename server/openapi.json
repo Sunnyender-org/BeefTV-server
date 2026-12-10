@@ -5946,6 +5946,10 @@
             "type": "string",
             "description": "图片画质档位（`gpt-image-*` 系列：`low`/`medium`/`high`/`xhigh`/`max`/`auto`）。"
           },
+          "outputFormat": {
+            "type": "string",
+            "description": "图片输出格式（如 `png`/`jpeg`/`svg`；`nano-banana-3` 选择 `svg` 分层输出时按 2 张产物结算）。"
+          },
           "layers": {
             "type": "boolean",
             "default": false,

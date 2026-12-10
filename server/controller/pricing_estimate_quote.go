@@ -318,11 +318,19 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 		if !ok {
 			return pricingUnknown(strings.TrimSpace(tier+" "+pricingQualityLabel(quality)) + " 暂无价格")
 		}
-		basis := fmt.Sprintf("%s %s/张 × %d 张", strings.TrimSpace(tier+" "+pricingQualityLabel(quality)), pricingYuan(price), count)
+		outputCount := count
+		isNanoBanana3SVG := constant.IsNanoBanana3Model(target.Model) && strings.EqualFold(strings.TrimSpace(target.OutputFormat), "svg")
+		if isNanoBanana3SVG {
+			outputCount = count * 2
+		}
+		basis := fmt.Sprintf("%s %s/张 × %d 张", strings.TrimSpace(tier+" "+pricingQualityLabel(quality)), pricingYuan(price), outputCount)
+		if isNanoBanana3SVG {
+			basis += "（分层 SVG 含预览图）"
+		}
 		if refs > 0 && refPrice > 0 {
 			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", refs, pricingYuan(refPrice))
 		}
-		return pricingKnown(price*float64(count)+refPrice*float64(refs), false, basis)
+		return pricingKnown(price*float64(outputCount)+refPrice*float64(refs), false, basis)
 	}
 	if table.PerRequest != nil && *table.PerRequest > 0 {
 		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/张 × %d 张", pricingYuan(*table.PerRequest), count))
