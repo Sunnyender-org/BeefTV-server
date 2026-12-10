@@ -25,7 +25,6 @@ import ChannelsTable from './ChannelsTable';
 import ChannelsActions from './ChannelsActions';
 import ChannelsFilters from './ChannelsFilters';
 import ChannelsTabs from './ChannelsTabs';
-import ChannelExternalApiControlBar from './ChannelExternalApiControlBar';
 import { useChannelsData } from '../../../hooks/channels/useChannelsData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import BatchTagModal from './modals/BatchTagModal';
@@ -89,7 +88,6 @@ const ChannelsPage = () => {
       />
 
       {/* Main Content */}
-      <ChannelExternalApiControlBar />
       {channelsData.globalPassThroughEnabled ? (
         <Banner
           type='warning'

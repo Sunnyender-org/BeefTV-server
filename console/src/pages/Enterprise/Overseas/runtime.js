@@ -43,7 +43,7 @@ export const updateAPI = refreshAPI;
 async function request(method, path, body) {
   const url = new URL(path, window.location.origin);
   url.pathname = url.pathname.replace(/\/$/, '');
-  if (url.pathname === '/api/token') url.pathname += '/';
+  if (url.pathname === '/api/token' || url.pathname === '/api/option') url.pathname += '/';
   if (url.pathname === '/api/status')
     return { data: { success: true, data: await verifyEnterpriseBackend() } };
   if (url.pathname === '/api/usage/self') {

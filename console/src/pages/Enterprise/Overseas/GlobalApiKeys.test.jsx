@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { JSDOM } from 'jsdom';
 import { StatusContext } from '../../../context/Status';
+import { UserContext } from '../../../context/User';
 import { resetEnterpriseSiteCheck } from '../enterprise-api';
 
 if (typeof globalThis.sessionStorage === 'undefined') {
@@ -977,6 +978,391 @@ describe('GlobalApiKeys page', () => {
       });
       expect(copied[0]).toContain('若当前环境尚无');
       expect(requests.some(request => request.method === 'POST')).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      resetEnterpriseSiteCheck();
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
+
+  it('hides external API global control bar for regular users and non-root admins', () => {
+    for (const role of [1, 10]) {
+      const html = renderToStaticMarkup(
+        <MemoryRouter initialEntries={['/console/token']}>
+          <UserContext.Provider value={[{ user: { id: 2, role } }, () => {}]}>
+            <StatusContext.Provider value={[{ status: {} }, () => {}]}>
+              <GlobalApiKeys initialItems={[]} />
+            </StatusContext.Provider>
+          </UserContext.Provider>
+        </MemoryRouter>,
+      );
+      expect(html).not.toContain('外部 API 总控');
+      expect(html).not.toContain('保存限流');
+    }
+
+    const rootHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/token']}>
+        <UserContext.Provider value={[{ user: { id: 1, role: 100 } }, () => {}]}>
+          <StatusContext.Provider
+            value={[
+              {
+                status: {
+                  external_api_max_concurrent_per_user: 5,
+                  external_api_image_ipm_per_user: 20,
+                  external_api_request_rpm_per_user: 20,
+                },
+              },
+              () => {},
+            ]}
+          >
+            <GlobalApiKeys initialItems={[]} />
+          </StatusContext.Provider>
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(rootHtml).toContain('外部 API 总控');
+    expect(rootHtml).toContain('全站暂停外部 API');
+    expect(rootHtml).toContain('禁止网页新建 Key');
+    expect(rootHtml).toContain('保存限流');
+  });
+
+  it('lets root users load and save external API limits and toggles on /console/token without non-root option fetches', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'https://beeftv.cn/console/token',
+    });
+    const keys = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'localStorage',
+      'sessionStorage',
+      'fetch',
+      'IS_REACT_ACT_ENVIRONMENT',
+    ];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    const requests = [];
+    const dispatchedStatuses = [];
+
+    const fakeFetch = async (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url, 'https://beeftv.cn');
+      const method = (init.method || 'GET').toUpperCase();
+      const body = init.body ? JSON.parse(init.body) : null;
+      requests.push({ method, path: url.pathname, body });
+
+      if (url.pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: {
+            quota_per_unit: 500000,
+            site_context: {
+              market: 'enterprise',
+              site_variant: 'beeftv',
+              api_base: 'https://beeftv.cn/v1',
+              public_origin: 'https://beeftv.cn',
+            },
+          },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/token/') {
+        return Response.json({
+          success: true,
+          data: { total: 0, items: [] },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/option/') {
+        return Response.json({
+          success: true,
+          data: [
+            { key: 'token_setting.external_api_disabled', value: 'false' },
+            { key: 'token_setting.manual_token_creation_disabled', value: 'false' },
+            { key: 'token_setting.external_api_max_concurrent_per_user', value: '5' },
+            { key: 'token_setting.external_api_image_ipm_per_user', value: '20' },
+            { key: 'token_setting.external_api_request_rpm_per_user', value: '20' },
+          ],
+        });
+      }
+      if (method === 'PUT' && url.pathname === '/api/option/') {
+        return Response.json({ success: true, message: '' });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    };
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: dom.window.localStorage,
+      sessionStorage: dom.window.sessionStorage,
+      fetch: fakeFetch,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dom.window.fetch = fakeFetch;
+    dom.window.HTMLElement.prototype.attachEvent = () => {};
+    dom.window.HTMLElement.prototype.detachEvent = () => {};
+    dom.window.localStorage.setItem('user', JSON.stringify({ id: 1, username: 'root', role: 100 }));
+    resetEnterpriseSiteCheck();
+
+    const root = createRoot(dom.window.document.querySelector('#root'));
+    // Mirror EnterpriseApp.jsx:290 where statusDispatch is recreated on every render.
+    function StatefulStatusHost({ children }) {
+      const [statusState, setStatusState] = React.useState({
+        status: {
+          quota_per_unit: 500000,
+          site_context: {
+            api_base: 'https://beeftv.cn/v1',
+            public_origin: 'https://beeftv.cn',
+          },
+        },
+      });
+      const statusDispatch = action => {
+        dispatchedStatuses.push(action.payload);
+        setStatusState({ status: action.payload });
+      };
+      return (
+        <StatusContext.Provider value={[statusState, statusDispatch]}>
+          {children}
+        </StatusContext.Provider>
+      );
+    }
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <UserContext.Provider value={[{ user: { id: 1, role: 100 } }, () => {}]}>
+              <StatefulStatusHost>
+                <GlobalApiKeys />
+              </StatefulStatusHost>
+            </UserContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(requests.filter(r => r.method === 'GET' && r.path === '/api/option/').length).toBe(1);
+
+      const concurrentInput = dom.window.document.querySelector('input[aria-label="单用户并发上限"]');
+      const ipmInput = dom.window.document.querySelector('input[aria-label="生图 IPM（张/分）"]');
+      const rpmInput = dom.window.document.querySelector('input[aria-label="总请求 RPM（次/分）"]');
+      const saveBtn = dom.window.document.querySelector('.api-key-admin-save');
+
+      expect(concurrentInput?.value).toBe('5');
+      expect(ipmInput?.value).toBe('20');
+      expect(rpmInput?.value).toBe('20');
+      expect(saveBtn?.disabled).toBe(true);
+
+      const propsKey = Object.keys(concurrentInput).find(k => k.startsWith('__reactProps$'));
+      expect(propsKey).toBeDefined();
+      await act(async () => {
+        concurrentInput[propsKey].onChange({ target: { value: '8' } });
+      });
+      expect(saveBtn?.disabled).toBe(false);
+
+      await act(async () => {
+        saveBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+
+      const putCalls = requests.filter(r => r.method === 'PUT' && r.path === '/api/option/');
+      expect(putCalls).toEqual([
+        {
+          method: 'PUT',
+          path: '/api/option/',
+          body: { key: 'token_setting.external_api_max_concurrent_per_user', value: '8' },
+        },
+      ]);
+      expect(dispatchedStatuses.at(-1)?.external_api_max_concurrent_per_user).toBe(8);
+      expect(saveBtn?.disabled).toBe(true);
+
+      // Toggle "禁止网页新建 Key" switch -> PUT /api/option/ + StatusContext sync
+      const manualCreateSwitch = dom.window.document.querySelector(
+        'input[aria-labelledby="api-key-admin-create-label"]',
+      );
+      expect(manualCreateSwitch).not.toBeNull();
+      await act(async () => {
+        manualCreateSwitch.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+      const toggleCalls = requests.filter(
+        r => r.method === 'PUT' && r.path === '/api/option/' && r.body?.key === 'token_setting.manual_token_creation_disabled',
+      );
+      expect(toggleCalls).toEqual([
+        {
+          method: 'PUT',
+          path: '/api/option/',
+          body: { key: 'token_setting.manual_token_creation_disabled', value: 'true' },
+        },
+      ]);
+      expect(dispatchedStatuses.at(-1)?.manual_token_creation_disabled).toBe(true);
+      expect(requests.filter(r => r.method === 'GET' && r.path === '/api/option/').length).toBe(1);
+
+      // Re-render as non-root admin (role: 10): control bar unmounts and makes no /api/option/ fetch
+      const optionGetsBefore = requests.filter(r => r.method === 'GET' && r.path === '/api/option/').length;
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <UserContext.Provider value={[{ user: { id: 2, role: 10 } }, () => {}]}>
+              <StatusContext.Provider value={[{ status: {} }, () => {}]}>
+                <GlobalApiKeys />
+              </StatusContext.Provider>
+            </UserContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+      expect(dom.window.document.querySelector('.api-key-admin-bar')).toBeNull();
+      expect(requests.filter(r => r.method === 'GET' && r.path === '/api/option/').length).toBe(
+        optionGetsBefore,
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      resetEnterpriseSiteCheck();
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
+
+  it('locks controls on initial /api/option/ failure, recovers on retry, and never fetches /api/option/ for non-root mounts', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'https://beeftv.cn/console/token',
+    });
+    const keys = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'localStorage',
+      'sessionStorage',
+      'fetch',
+      'IS_REACT_ACT_ENVIRONMENT',
+    ];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    const requests = [];
+    let failOptions = true;
+
+    const fakeFetch = async (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url, 'https://beeftv.cn');
+      const method = (init.method || 'GET').toUpperCase();
+      requests.push({ method, path: url.pathname });
+
+      if (url.pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: {
+            quota_per_unit: 500000,
+            site_context: {
+              market: 'enterprise',
+              site_variant: 'beeftv',
+              api_base: 'https://beeftv.cn/v1',
+              public_origin: 'https://beeftv.cn',
+            },
+          },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/api/token/') {
+        return Response.json({ success: true, data: { total: 0, items: [] } });
+      }
+      if (method === 'GET' && url.pathname === '/api/option/') {
+        if (failOptions) {
+          return Response.json({ success: false, message: '上游超时' }, { status: 502 });
+        }
+        return Response.json({
+          success: true,
+          data: [
+            { key: 'token_setting.external_api_disabled', value: 'true' },
+            { key: 'token_setting.manual_token_creation_disabled', value: 'false' },
+            { key: 'token_setting.external_api_max_concurrent_per_user', value: '5' },
+            { key: 'token_setting.external_api_image_ipm_per_user', value: '20' },
+            { key: 'token_setting.external_api_request_rpm_per_user', value: '20' },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    };
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      localStorage: dom.window.localStorage,
+      sessionStorage: dom.window.sessionStorage,
+      fetch: fakeFetch,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    dom.window.fetch = fakeFetch;
+    dom.window.HTMLElement.prototype.attachEvent = () => {};
+    dom.window.HTMLElement.prototype.detachEvent = () => {};
+    dom.window.localStorage.setItem('user', JSON.stringify({ id: 2, username: 'admin', role: 10 }));
+    resetEnterpriseSiteCheck();
+
+    const root = createRoot(dom.window.document.querySelector('#root'));
+    try {
+      // Initial mount as non-root admin (role: 10): zero /api/option/ fetches
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <UserContext.Provider value={[{ user: { id: 2, role: 10 } }, () => {}]}>
+              <StatusContext.Provider value={[{ status: {} }, () => {}]}>
+                <GlobalApiKeys />
+              </StatusContext.Provider>
+            </UserContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+      expect(dom.window.document.querySelector('.api-key-admin-bar')).toBeNull();
+      expect(requests.some(r => r.path === '/api/option/')).toBe(false);
+
+      // Initial mount as Root with failed GET /api/option/: controls stay disabled & retry recovers
+      dom.window.localStorage.setItem('user', JSON.stringify({ id: 1, username: 'root', role: 100 }));
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/console/token']}>
+            <UserContext.Provider value={[{ user: { id: 1, role: 100 } }, () => {}]}>
+              <StatusContext.Provider value={[{ status: {} }, () => {}]}>
+                <GlobalApiKeys />
+              </StatusContext.Provider>
+            </UserContext.Provider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+
+      expect(dom.window.document.querySelector('input[aria-label="单用户并发上限"]')?.disabled).toBe(true);
+      expect(
+        dom.window.document.querySelector('input[aria-labelledby="api-key-admin-pause-label"]')?.disabled,
+      ).toBe(true);
+      const retryBtn = dom.window.document.querySelector('.api-key-admin-retry');
+      expect(retryBtn?.textContent).toBe('重试加载');
+
+      failOptions = false;
+      await act(async () => {
+        retryBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+      expect(dom.window.document.querySelector('.api-key-admin-retry')).toBeNull();
+      expect(dom.window.document.querySelector('input[aria-label="单用户并发上限"]')?.disabled).toBe(false);
+      expect(dom.window.document.querySelector('input[aria-label="单用户并发上限"]')?.value).toBe('5');
     } finally {
       await act(async () => {
         root.unmount();
