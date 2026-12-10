@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"net/url"
 	"strconv"
 	"strings"
@@ -81,6 +82,56 @@ func Wan3MediaKinds(plan *AliVideoRequest) []string {
 func BuildWan3Request(req relaycommon.TaskSubmitReq) (*AliVideoRequest, error) {
 	req.Model = "wan3.0-video"
 	return (&TaskAdaptor{}).convertToAliRequest(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, req)
+}
+
+// ReferenceVideoURLs returns the normalized reference_video URLs for an Ali
+// Wan 3.0 / HappyWan (or VOD Wan 3.0) submission using the same parser that
+// builds the outgoing request.
+func ReferenceVideoURLs(info *relaycommon.RelayInfo, req relaycommon.TaskSubmitReq) []string {
+	if info == nil {
+		return nil
+	}
+	var (
+		aliReq *AliVideoRequest
+		err    error
+	)
+	if info.ChannelMeta != nil && info.UpstreamModelName == "vod/Wan/3.0" {
+		aliReq, err = BuildWan3Request(req)
+	} else {
+		aliReq, err = (&TaskAdaptor{}).convertToAliRequest(info, req)
+	}
+	if err != nil || aliReq == nil {
+		return nil
+	}
+	urls := make([]string, 0, len(aliReq.Input.Media))
+	for _, m := range aliReq.Input.Media {
+		if m.Type == "reference_video" {
+			if u := strings.TrimSpace(m.URL); u != "" {
+				urls = append(urls, u)
+			}
+		}
+	}
+	return urls
+}
+
+// MeasuredReferenceVideoSeconds returns the total server-measured duration in
+// seconds across all reference_video items in media using the request context's
+// server-owned metadata cache. If any reference video is empty, unmeasured,
+// invalid, or not an immutable managed asset, it returns nil so callers fall
+// back to conservative worst-case ceilings.
+func MeasuredReferenceVideoSeconds(c *gin.Context, media []AliVideoMedia) *float64 {
+	if c == nil || len(media) == 0 {
+		return nil
+	}
+	urls := make([]string, 0, len(media))
+	for _, m := range media {
+		if m.Type != "reference_video" {
+			continue
+		}
+		urls = append(urls, strings.TrimSpace(m.URL))
+	}
+	raw, _ := c.Get("measured_reference_video_metadata")
+	return service.SumMeasuredReferenceVideoSeconds(raw, urls)
 }
 
 // Wan 3 uses resolution and ratio; sending a Wan 2 size can select a different

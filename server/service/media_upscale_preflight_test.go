@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -704,4 +705,103 @@ func TestInspectFalUpscaleSourcePublicHTTPSImageAndVideo(t *testing.T) {
 	require.Positive(t, vidMeta.Height)
 	require.InDelta(t, 4.0, vidMeta.DurationSeconds, 0.2)
 	require.Equal(t, "video/mp4", vidMeta.Mime)
+}
+
+func TestLoadManagedReferenceVideoForReserveFailsClosedAndSumsOnlyImmutableAssets(t *testing.T) {
+	prevCOS := cosObjectStore
+	cosObjectStore = nil
+	t.Cleanup(func() { cosObjectStore = prevCOS })
+
+	vidKey, err := BuildCOSObjectKey(ObjectKindTransientVideo, bytes.Repeat([]byte{0x44}, 16))
+	require.NoError(t, err)
+	vidKey2, err := BuildCOSObjectKey(ObjectKindTransientVideo, bytes.Repeat([]byte{0x55}, 16))
+	require.NoError(t, err)
+	cosHost := validatorTestHost
+	sigQuery := "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=synthetic&X-Amz-Expires=3600"
+	managedURL := "https://" + cosHost + "/" + vidKey + sigQuery
+	managedURL2 := "https://" + cosHost + "/" + vidKey2 + sigQuery
+	externalURL := "https://attacker.example.com/clip.mp4"
+
+	keys, _ := validatorTestKeys(t)
+	handler, err := NewReferenceValidatorHandler(keys, cosHost)
+	require.NoError(t, err)
+
+	ring, err := NewDeliveryKeyringForTest(testKeyMaterial(0x55), nil)
+	require.NoError(t, err)
+	prevDelivery := imageDelivery
+	imageDelivery = newLegacyImageDelivery()
+	imageDelivery.keyring = ring
+	t.Cleanup(func() { imageDelivery = prevDelivery })
+
+	mp4Bytes, err := os.ReadFile("testdata/reference-4-seconds.mp4")
+	require.NoError(t, err)
+	prevTransport := referenceValidatorTransport
+	referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "validator.example.invalid" {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Result(), nil
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("ETag", `"etag-reserve-1"`)
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(mp4Bytes))
+		return w.Result(), nil
+	})
+	t.Cleanup(func() { referenceValidatorTransport = prevTransport })
+
+	t.Setenv("REFERENCE_VALIDATOR_URL", "https://validator.example.invalid/validate")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", cosHost)
+
+	// 1. Managed COS URL succeeds via the isolated intranet validator.
+	meta, err := LoadManagedReferenceVideoForReserve(context.Background(), managedURL)
+	require.NoError(t, err)
+	require.InDelta(t, 4.0, meta.DurationSeconds, 0.2)
+
+	// 2. External third-party URL fails closed immediately with zero outbound calls.
+	externalHits := 0
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer extSrv.Close()
+	_, err = LoadManagedReferenceVideoForReserve(context.Background(), extSrv.URL+"/clip.mp4")
+	require.ErrorIs(t, err, ErrManagedReferenceValidationFailed)
+	require.Zero(t, externalHits, "reserve probe must never fetch external URLs")
+
+	// 3. Intranet validator outage fails closed with NO public HTTP fallback.
+	publicHits := 0
+	prevHTTP := httpClient
+	httpClient = &http.Client{
+		Transport: validatorRoundTrip(func(*http.Request) (*http.Response, error) {
+			publicHits++
+			return nil, errors.New("public fallback forbidden")
+		}),
+	}
+	t.Cleanup(func() { httpClient = prevHTTP })
+	referenceValidatorTransport = validatorRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
+	})
+	_, err = LoadManagedReferenceVideoForReserve(context.Background(), managedURL)
+	require.Error(t, err)
+	require.Zero(t, publicHits, "validator outage must fail closed without public HTTP fallback")
+
+	// 4. SumMeasuredReferenceVideoSeconds trusts only immutable managed COS URLs / inline data URIs.
+	cache := map[string]ReferenceVideoMetadata{
+		managedURL:               {DurationSeconds: 8.0},
+		managedURL2:              {DurationSeconds: 6.0},
+		externalURL:              {DurationSeconds: 4.0},
+		"data:video/mp4;base64,": {DurationSeconds: 5.0},
+	}
+	sumManaged := SumMeasuredReferenceVideoSeconds(cache, []string{managedURL, managedURL2})
+	require.NotNil(t, sumManaged)
+	require.InDelta(t, 14.0, *sumManaged, 1e-9)
+
+	sumInline := SumMeasuredReferenceVideoSeconds(cache, []string{"data:video/mp4;base64,"})
+	require.NotNil(t, sumInline)
+	require.InDelta(t, 5.0, *sumInline, 1e-9)
+
+	require.Nil(t, SumMeasuredReferenceVideoSeconds(cache, []string{externalURL}), "external URL must never tighten reservations")
+	require.Nil(t, SumMeasuredReferenceVideoSeconds(cache, []string{managedURL, externalURL}), "mixed managed+external must fall back to ceiling")
+	require.Nil(t, SumMeasuredReferenceVideoSeconds(cache, []string{managedURL, ""}), "empty URL must fall back to ceiling")
 }

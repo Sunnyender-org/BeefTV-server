@@ -79,6 +79,7 @@ type arkSeedAudioGlossaryEntry struct {
 type arkSeedAudioPlan struct {
 	spec           ratio_setting.SeedAudioModel
 	payload        map[string]any
+	prompt         string
 	targetLanguage string
 	outputFormat   string
 	rateCNYPerMin  float64
@@ -641,6 +642,7 @@ func buildArkSeedAudioPlan(ctx context.Context, c *gin.Context, modelName, upstr
 	return &arkSeedAudioPlan{
 		spec:           spec,
 		payload:        payload,
+		prompt:         prompt,
 		targetLanguage: targetLang,
 		outputFormat:   outputFormat,
 	}, measuredDuration, nil
@@ -677,7 +679,10 @@ func (a *SeedAudioAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rel
 		}
 		return service.TaskErrorWrapperLocal(err, "invalid_seed_audio_parameters", http.StatusBadRequest)
 	}
-	reserveCNY, err := ratio_setting.EstimateSeedAudioReserveCNY(spec.ID, rateCNYPerMin, durationSec)
+	reserveCNY, err := ratio_setting.EstimateSeedAudioReserveCNYForInput(spec.ID, rateCNYPerMin, ratio_setting.SeedAudioReserveInput{
+		MediaDurationSeconds: durationSec,
+		Prompt:               p.prompt,
+	})
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "seed_audio_pricing_unavailable", http.StatusServiceUnavailable)
 	}

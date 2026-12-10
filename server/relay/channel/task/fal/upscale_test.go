@@ -299,7 +299,8 @@ func TestFalUpscaleEstimateMetadataOnlyAndLegacyHybridPayload(t *testing.T) {
 	}{
 		{"image standard metadata-only", ratio_setting.TopazStandard, `{"model":"topaz-standard-v2","upscale_factor":2,"output_format":"png","face_enhancement":false,"width":3840,"height":2160}`, 2.24},
 		{"image standard 33.28MP within 32MiB pixel limit", ratio_setting.TopazStandard, `{"model":"topaz-standard-v2","upscale_factor":1,"width":6400,"height":5200}`, 2.24},
-		{"image wonder metadata-only", ratio_setting.TopazWonder, `{"model":"topaz-wonder-3.5","upscale_factor":2,"width":1920,"height":1080}`, 1.12},
+		{"image wonder <=8MP single block", ratio_setting.TopazWonder, `{"model":"topaz-wonder-3.5","upscale_factor":2,"width":1280,"height":720}`, 1.12},
+		{"image wonder metadata-only 8.29MP two 8MP blocks", ratio_setting.TopazWonder, `{"model":"topaz-wonder-3.5","upscale_factor":2,"width":1920,"height":1080}`, 2.24},
 		{"video proteus metadata-only", ratio_setting.TopazProteus, `{"model":"topaz-proteus","upscale_factor":2,"H264_output":true,"width":1920,"height":1080,"duration_seconds":15}`, 16.80},
 		{"video proteus legacy hybrid payload", ratio_setting.TopazProteus, `{"model":"topaz-proteus","video_url":"https://media.example/clip.mp4","upscale_factor":2,"H264_output":true,"width":1920,"height":1080,"duration_seconds":15}`, 16.80},
 		{"video starlight 60fps doubles unit pricing", ratio_setting.TopazStarlight, `{"model":"topaz-starlight-fast-2","upscale_factor":2,"H264_output":true,"width":1920,"height":1080,"duration_seconds":10,"frame_rate":60}`, 36.40},

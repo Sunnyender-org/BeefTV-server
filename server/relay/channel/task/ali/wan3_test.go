@@ -4,6 +4,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	rc "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"net/http/httptest"
@@ -77,7 +78,11 @@ func TestWhatsTokenWan3UsageDecode(t *testing.T) {
 }
 
 func TestWan3NativeMediaAndZeroFlags(t *testing.T) {
-	raw, err := rc.NormalizeVideoRequest(map[string]any{"model": "wan3.0-video", "input": map[string]any{"prompt": "animate", "media": []any{map[string]any{"type": "reference_video", "url": "https://example.com/ref.mp4"}}}, "parameters": map[string]any{"duration": 5, "resolution": "480P", "ratio": "9:16", "seed": 0, "audio": false, "watermark": false, "prompt_extend": false}})
+	t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+	managedRefURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+	raw, err := rc.NormalizeVideoRequest(map[string]any{"model": "wan3.0-video", "input": map[string]any{"prompt": "animate", "media": []any{map[string]any{"type": "reference_video", "url": managedRefURL}}}, "parameters": map[string]any{"duration": 5, "resolution": "480P", "ratio": "9:16", "seed": 0, "audio": false, "watermark": false, "prompt_extend": false}})
 	require.NoError(t, err)
 	data, err := common.Marshal(raw)
 	require.NoError(t, err)
@@ -94,12 +99,17 @@ func TestWan3NativeMediaAndZeroFlags(t *testing.T) {
 	require.False(t, *body.Parameters.PromptExtend)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Set("task_request", req)
-	require.Equal(t, 30.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"])
+	require.Equal(t, 21.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"])
+	// Server-measured managed COS reference video duration tightens reserve cleanly.
+	ctx.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		managedRefURL: {DurationSeconds: 8.0},
+	})
+	require.Equal(t, 14.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"])
 	for _, tc := range []struct {
 		duration int
 		want     float64
 	}{
-		{duration: 5, want: 30},
+		{duration: 5, want: 21},
 		{duration: 15, want: 31},
 		{duration: 30, want: 46},
 	} {

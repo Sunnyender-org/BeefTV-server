@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -114,4 +115,52 @@ func TestSeedanceEditReferenceVideoDurationRange(t *testing.T) {
 	require.NoError(t, check(editBody, 4.0))
 	require.NoError(t, check(inpaintBody, 5.0))
 	require.NoError(t, check(refBody, 2.5))
+}
+
+func TestMeasureManagedReferenceVideosForReserve(t *testing.T) {
+	t.Run("probes URLs once and caches successes across duplicate and retry calls", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		urls := []string{"https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig", "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"}
+
+		calls := 0
+		loader := func(_ context.Context, u string) (service.ReferenceVideoMetadata, error) {
+			calls++
+			require.Equal(t, urls[0], u)
+			return service.ReferenceVideoMetadata{DurationSeconds: 8.2}, nil
+		}
+		measureManagedReferenceVideosWithLoader(c, urls, loader)
+		measureManagedReferenceVideosWithLoader(c, urls, loader)
+		require.Equal(t, 1, calls, "duplicate URLs and retry calls must reuse cached metadata")
+
+		rawCache, ok := c.Get("measured_reference_video_metadata")
+		require.True(t, ok)
+		cache := rawCache.(map[string]service.ReferenceVideoMetadata)
+		require.InDelta(t, 8.2, cache[urls[0]].DurationSeconds, 1e-9)
+	})
+
+	t.Run("failed probe is recorded and not retried, never blocks submission", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		urls := []string{"https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/fedcba9876543210fedcba9876543210?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"}
+
+		calls := 0
+		loader := func(context.Context, string) (service.ReferenceVideoMetadata, error) {
+			calls++
+			return service.ReferenceVideoMetadata{}, errors.New("validator unavailable")
+		}
+		measureManagedReferenceVideosWithLoader(c, urls, loader)
+		measureManagedReferenceVideosWithLoader(c, urls, loader)
+		require.Equal(t, 1, calls, "failed URL must not be re-probed on channel retry")
+		rawCache, _ := c.Get("measured_reference_video_metadata")
+		require.Empty(t, rawCache.(map[string]service.ReferenceVideoMetadata))
+	})
+
+	t.Run("external URLs are skipped by measureManagedReferenceVideosForReserve with zero probes", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		measureManagedReferenceVideosForReserve(c, []string{"https://attacker.example.com/clip.mp4"})
+		_, exists := c.Get("measured_reference_video_metadata")
+		require.False(t, exists)
+	})
 }

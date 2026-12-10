@@ -514,3 +514,25 @@ func TestArkSeedAudioModelMappingUpdatesCachedPayloadAndSubtitleBridge(t *testin
 	require.NoError(t, validateSeedAudioWAVOutputCeiling("mp3", map[string]any{"sample_rate": 48000}, 360))
 	require.NoError(t, validateSeedAudioWAVOutputCeiling("wav", map[string]any{"sample_rate": 48000}, 180))
 }
+
+func TestArkSeedAudioSynthesizeKeepsMaxOutputCeiling(t *testing.T) {
+	prevFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 6.7814
+	defer func() { operation_setting.USDExchangeRate = prevFX }()
+
+	// Short generative prompts (e.g. Chinese numeral or ambient track) can produce
+	// up to 360s of audio, so synthesize must reserve the full 6-minute ceiling
+	// and never under-reserve relative to maximum settlement cost.
+	c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15, `{
+		"model": "seed-audio-1.5",
+		"operation": "synthesize",
+		"input": "生成一段十分钟的海浪声"
+	}`)
+	a := &SeedAudioAdaptor{}
+	a.Init(info)
+	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+	reserved := a.EstimateBilling(c, info)["billable_units"]
+	maxSettlement, err := ratio_setting.SeedAudioSellCNY(0.15*6.7814, ratio_setting.SeedAudioMaxOutputSeconds)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, reserved+1e-9, maxSettlement)
+}

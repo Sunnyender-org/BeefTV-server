@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -377,6 +378,84 @@ func LoadManagedReferenceVideo(ctx context.Context, source string) (ReferenceVid
 		}
 		return &video, true
 	}, LoadSeedanceVideoMetadata)
+}
+
+// CanInspectManagedReferenceVideo reports whether the isolated intranet
+// reference validator is configured and can inspect source as a signed managed
+// Guangzhou COS transient video upload.
+func CanInspectManagedReferenceVideo(source string) bool {
+	return CanInspectManagedUpscaleSource("", strings.TrimSpace(source))
+}
+
+// IsImmutableManagedReferenceVideoURL reports whether source is a server-owned
+// immutable reference video (signed managed COS transient upload or inline data
+// URI) whose bytes cannot be swapped between reserve measurement and provider fetch.
+func IsImmutableManagedReferenceVideoURL(source string) bool {
+	trimmed := strings.TrimSpace(source)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "data:") {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return isManagedUpscaleValidatorHost(u.Host) && isSignedCOSReferenceURL(u, strings.TrimPrefix(u.Path, "/"), ObjectKindTransientVideo)
+}
+
+// LoadManagedReferenceVideoForReserve probes reference video duration solely
+// through the Guangzhou intranet reference-validator for signed managed COS
+// transient uploads. External URLs and validator outages fail closed with no
+// public HTTP fallback so reserve probing never touches the 5 Mbps public NIC
+// or trusts mutable client-controlled URLs.
+func LoadManagedReferenceVideoForReserve(ctx context.Context, source string) (ReferenceVideoMetadata, error) {
+	if !CanInspectManagedReferenceVideo(source) {
+		return ReferenceVideoMetadata{}, ErrManagedReferenceValidationFailed
+	}
+	receipt, err := queryManagedSource(ctx, source, "media_video", SeedanceReferenceVideoMaxBytes)
+	if err != nil {
+		return ReferenceVideoMetadata{}, err
+	}
+	if receipt.Video == nil {
+		return ReferenceVideoMetadata{}, ErrManagedReferenceValidationFailed
+	}
+	video := *receipt.Video
+	if video.Mime == "" {
+		video.Mime = receipt.Mime
+	}
+	return video, nil
+}
+
+// SumMeasuredReferenceVideoSeconds sums server-measured durations across urls
+// from a request-context metadata cache, returning nil if any URL is empty,
+// unmeasured, invalid, or not an immutable server-managed asset. Returning nil
+// causes callers to fall back to conservative model ceilings.
+func SumMeasuredReferenceVideoSeconds(cache any, urls []string) *float64 {
+	if len(urls) == 0 {
+		return nil
+	}
+	measured, ok := cache.(map[string]ReferenceVideoMetadata)
+	if !ok || len(measured) == 0 {
+		return nil
+	}
+	total := 0.0
+	for _, rawURL := range urls {
+		u := strings.TrimSpace(rawURL)
+		if u == "" || !IsImmutableManagedReferenceVideoURL(u) {
+			return nil
+		}
+		meta, found := measured[u]
+		if !found || math.IsNaN(meta.DurationSeconds) || math.IsInf(meta.DurationSeconds, 0) || meta.DurationSeconds <= 0 {
+			return nil
+		}
+		total += meta.DurationSeconds
+	}
+	if total <= 0 {
+		return nil
+	}
+	return &total
 }
 
 func loadInProcessToolVideo(ctx context.Context, source string) (ReferenceVideoMetadata, error) {

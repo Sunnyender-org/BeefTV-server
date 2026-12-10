@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	rc "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -340,5 +341,108 @@ func TestHappyWanRequestNormalizationAndReserveBilling(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "https://oss.example.com/v.mp4", meta["url"])
 		require.Equal(t, "https://oss.example.com/last.jpg", meta["last_frame_url"])
+	})
+
+	t.Run("measured reference video tightens edit and reference reserve for managed COS only", func(t *testing.T) {
+		t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+		t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+		t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+		managedEditURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+		managedURLB := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/fedcba9876543210fedcba9876543210?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+		externalURL := "https://attacker.example.com/edit8s.mp4"
+
+		editOp := "style_transfer"
+		editContent, _ := common.Marshal([]map[string]any{
+			{"type": "video_url", "role": "reference_video", "video_url": map[string]string{"url": managedEditURL}},
+		})
+		for _, tc := range []struct {
+			name        string
+			model       string
+			measured    map[string]service.ReferenceVideoMetadata
+			wantSeconds float64
+		}{
+			{
+				name:  "happywan edit 8s managed ref reserves 18s (not 91s)",
+				model: ratio_setting.HappyWanVideoModel,
+				measured: map[string]service.ReferenceVideoMetadata{
+					managedEditURL: {DurationSeconds: 8.0},
+				},
+				wantSeconds: 18.0,
+			},
+			{
+				name:  "happywan-prime edit 8s managed ref reserves 9 + 9*0.6 = 14.4s",
+				model: ratio_setting.HappyWanVideoPrimeModel,
+				measured: map[string]service.ReferenceVideoMetadata{
+					managedEditURL: {DurationSeconds: 8.0},
+				},
+				wantSeconds: 9.0 + 9.0*0.6,
+			},
+			{
+				name:        "happywan edit unmeasured falls back to 91s",
+				model:       ratio_setting.HappyWanVideoModel,
+				measured:    nil,
+				wantSeconds: 91.0,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := rc.TaskSubmitReq{
+					Model:     tc.model,
+					Operation: &editOp,
+					Prompt:    "转为黏土风格",
+					Content:   editContent,
+				}
+				info := &rc.RelayInfo{OriginModelName: tc.model, ChannelMeta: &rc.ChannelMeta{UpstreamModelName: tc.model}}
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Set("task_request", req)
+				if tc.measured != nil {
+					ctx.Set("measured_reference_video_metadata", tc.measured)
+				}
+				got := (&TaskAdaptor{}).EstimateBilling(ctx, info)
+				require.InDelta(t, tc.wantSeconds, got["seconds"], 1e-9)
+				require.Equal(t, []string{managedEditURL}, (&TaskAdaptor{}).ReferenceVideoURLsForReserve(ctx, info))
+			})
+		}
+
+		// External client-controlled URL must NOT tighten reservations even if present in cache (TOCTOU guard).
+		extContent, _ := common.Marshal([]map[string]any{
+			{"type": "video_url", "role": "reference_video", "video_url": map[string]string{"url": externalURL}},
+		})
+		extReq := rc.TaskSubmitReq{
+			Model:     ratio_setting.HappyWanVideoModel,
+			Operation: &editOp,
+			Prompt:    "转为黏土风格",
+			Content:   extContent,
+		}
+		extInfo := &rc.RelayInfo{OriginModelName: ratio_setting.HappyWanVideoModel, ChannelMeta: &rc.ChannelMeta{UpstreamModelName: ratio_setting.HappyWanVideoModel}}
+		extCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		extCtx.Set("task_request", extReq)
+		extCtx.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+			externalURL: {DurationSeconds: 4.0},
+		})
+		require.InDelta(t, 91.0, (&TaskAdaptor{}).EstimateBilling(extCtx, extInfo)["seconds"], 1e-9)
+
+		// Two managed reference videos: if only one is measured, must fall back to full 91s ceiling.
+		twoContent, _ := common.Marshal([]map[string]any{
+			{"type": "video_url", "role": "reference_video", "video_url": map[string]string{"url": managedEditURL}},
+			{"type": "video_url", "role": "reference_video", "video_url": map[string]string{"url": managedURLB}},
+		})
+		twoReq := rc.TaskSubmitReq{
+			Model:     ratio_setting.HappyWanVideoModel,
+			Operation: &editOp,
+			Prompt:    "融合编辑",
+			Content:   twoContent,
+		}
+		info := &rc.RelayInfo{OriginModelName: ratio_setting.HappyWanVideoModel, ChannelMeta: &rc.ChannelMeta{UpstreamModelName: ratio_setting.HappyWanVideoModel}}
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set("task_request", twoReq)
+		ctx.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+			managedEditURL: {DurationSeconds: 8.0},
+		})
+		require.InDelta(t, 91.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"], 1e-9)
+		ctx.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+			managedEditURL: {DurationSeconds: 8.0},
+			managedURLB:    {DurationSeconds: 6.0},
+		})
+		require.InDelta(t, 30.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"], 1e-9)
 	})
 }

@@ -17,22 +17,22 @@ const (
 	BytePlusSeedAudio15ModelID   = "dola-seed-audio-1-5-261128"
 	VolcengineSeedAudio15ModelID = "doubao-seed-audio-1-5-261128"
 
-	SeedAudioMaxPromptChars         = 10000
-	SeedAudioMaxRefAudios           = 6
-	SeedAudioMaxStemOutputs         = 6
-	SeedAudioMaxStemAudioBytes      = 90 << 20  // 90 MiB for audio track separation
-	SeedAudioMaxVideoBytes          = 200 << 20 // 200 MiB for HTTP(S) video input
-	SeedAudioMinStemAudioSeconds    = 2.0
-	SeedAudioMaxStemAudioSeconds    = 360.0
-	SeedAudioMinVideoSeconds        = 4.0
-	SeedAudioMaxVideoSeconds        = 360.0
-	SeedAudioMaxOutputSeconds       = 360.0
-	SeedAudioMaxStemTotalSeconds    = 2160.0 // 6 tracks * 360s
-	SeedAudioMinVideoFPS            = 12.0
-	SeedAudioMaxVideoFPS            = 60.0
-	SeedAudioMaxGlossaryEntries     = 20
-	SeedAudioMaxGlossaryTermChars   = 50
-	SeedAudioDefaultStemPromptZH    = "请将音频拆分为人声、背景音乐和音效音轨。"
+	SeedAudioMaxPromptChars       = 10000
+	SeedAudioMaxRefAudios         = 6
+	SeedAudioMaxStemOutputs       = 6
+	SeedAudioMaxStemAudioBytes    = 90 << 20  // 90 MiB for audio track separation
+	SeedAudioMaxVideoBytes        = 200 << 20 // 200 MiB for HTTP(S) video input
+	SeedAudioMinStemAudioSeconds  = 2.0
+	SeedAudioMaxStemAudioSeconds  = 360.0
+	SeedAudioMinVideoSeconds      = 4.0
+	SeedAudioMaxVideoSeconds      = 360.0
+	SeedAudioMaxOutputSeconds     = 360.0
+	SeedAudioMaxStemTotalSeconds  = 2160.0 // 6 tracks * 360s
+	SeedAudioMinVideoFPS          = 12.0
+	SeedAudioMaxVideoFPS          = 60.0
+	SeedAudioMaxGlossaryEntries   = 20
+	SeedAudioMaxGlossaryTermChars = 50
+	SeedAudioDefaultStemPromptZH  = "请将音频拆分为人声、背景音乐和音效音轨。"
 )
 
 type SeedAudioModel struct {
@@ -175,9 +175,30 @@ func ResolveSeedAudioRateCNYPerMin(modelID string, isBytePlus bool, fx float64) 
 	return spec.VolcCNYPerMin, nil
 }
 
-// EstimateSeedAudioReserveCNY computes a worst-case pre-consume CNY reservation
-// before BytePlus/Ark returns exact usage.duration_ms on completion.
+// SeedAudioReserveInput carries request facts used to tighten pre-consume
+// reservations for Seed Audio 1.5 without affecting final duration-based settlement.
+type SeedAudioReserveInput struct {
+	MediaDurationSeconds float64
+	Prompt               string
+}
+
+const (
+	seedAudioStemDurationMargin = 1.05
+	seedAudioDefaultStemCount   = 3
+)
+
+// EstimateSeedAudioReserveCNY computes a pre-consume CNY reservation before
+// BytePlus/Ark returns exact usage.duration_ms on completion.
 func EstimateSeedAudioReserveCNY(modelID string, rateCNYPerMin, mediaDurationSeconds float64) (float64, error) {
+	return EstimateSeedAudioReserveCNYForInput(modelID, rateCNYPerMin, SeedAudioReserveInput{
+		MediaDurationSeconds: mediaDurationSeconds,
+	})
+}
+
+// EstimateSeedAudioReserveCNYForInput computes a pre-consume CNY reservation
+// for Seed Audio 1.5 models using server-measured input durations where available
+// and conservative worst-case ceilings for unparameterized generative output.
+func EstimateSeedAudioReserveCNYForInput(modelID string, rateCNYPerMin float64, in SeedAudioReserveInput) (float64, error) {
 	spec, ok := SeedAudioForModel(modelID)
 	if !ok || math.IsNaN(rateCNYPerMin) || math.IsInf(rateCNYPerMin, 0) || rateCNYPerMin <= 0 {
 		return 0, fmt.Errorf("Seed Audio 1.5 pricing is unavailable")
@@ -185,28 +206,34 @@ func EstimateSeedAudioReserveCNY(modelID string, rateCNYPerMin, mediaDurationSec
 	var maxMinutes float64
 	switch spec.ID {
 	case SeedAudio15:
-		// Text-to-audio output can reach 6 minutes regardless of prompt length.
+		// General text-to-audio (speech/SFX/music) has no output duration parameter
+		// and can generate up to 6 minutes regardless of prompt length.
 		maxMinutes = SeedAudioMaxOutputSeconds / 60.0
 	case SeedAudio15StemSeparation:
 		seconds := 60.0
-		if mediaDurationSeconds > 0 && !math.IsNaN(mediaDurationSeconds) && !math.IsInf(mediaDurationSeconds, 0) {
-			seconds = mediaDurationSeconds
+		if in.MediaDurationSeconds > 0 && !math.IsNaN(in.MediaDurationSeconds) && !math.IsInf(in.MediaDurationSeconds, 0) {
+			seconds = in.MediaDurationSeconds
 		}
-		if seconds < 15.0 {
-			seconds = 15.0
+		if seconds < SeedAudioMinStemAudioSeconds {
+			seconds = SeedAudioMinStemAudioSeconds
 		}
-		totalSeconds := seconds * float64(SeedAudioMaxStemOutputs)
+		stems := SeedAudioMaxStemOutputs
+		trimmedPrompt := strings.TrimSpace(in.Prompt)
+		if trimmedPrompt == "" || trimmedPrompt == SeedAudioDefaultStemPromptZH {
+			stems = seedAudioDefaultStemCount
+		}
+		totalSeconds := seconds * float64(stems) * seedAudioStemDurationMargin
 		if totalSeconds > SeedAudioMaxStemTotalSeconds {
 			totalSeconds = SeedAudioMaxStemTotalSeconds
 		}
 		maxMinutes = totalSeconds / 60.0
 	case SeedAudio15VideoDubbing:
 		seconds := 60.0
-		if mediaDurationSeconds > 0 && !math.IsNaN(mediaDurationSeconds) && !math.IsInf(mediaDurationSeconds, 0) {
-			seconds = mediaDurationSeconds * 1.25
+		if in.MediaDurationSeconds > 0 && !math.IsNaN(in.MediaDurationSeconds) && !math.IsInf(in.MediaDurationSeconds, 0) {
+			seconds = in.MediaDurationSeconds * 1.25
 		}
-		if seconds < 15.0 {
-			seconds = 15.0
+		if seconds < SeedAudioMinVideoSeconds {
+			seconds = SeedAudioMinVideoSeconds
 		}
 		if seconds > SeedAudioMaxOutputSeconds {
 			seconds = SeedAudioMaxOutputSeconds
@@ -214,11 +241,11 @@ func EstimateSeedAudioReserveCNY(modelID string, rateCNYPerMin, mediaDurationSec
 		maxMinutes = seconds / 60.0
 	case SeedAudio15VideoTranslation:
 		seconds := 60.0
-		if mediaDurationSeconds > 0 && !math.IsNaN(mediaDurationSeconds) && !math.IsInf(mediaDurationSeconds, 0) {
-			seconds = mediaDurationSeconds * 1.15
+		if in.MediaDurationSeconds > 0 && !math.IsNaN(in.MediaDurationSeconds) && !math.IsInf(in.MediaDurationSeconds, 0) {
+			seconds = in.MediaDurationSeconds * 1.15
 		}
-		if seconds < 15.0 {
-			seconds = 15.0
+		if seconds < SeedAudioMinVideoSeconds {
+			seconds = SeedAudioMinVideoSeconds
 		}
 		if seconds > SeedAudioMaxOutputSeconds {
 			seconds = SeedAudioMaxOutputSeconds

@@ -3,8 +3,11 @@ package doubao
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
@@ -181,4 +184,153 @@ func TestSeedance25DraftToFinalPayloadAndPrecharge(t *testing.T) {
 	q30, err := a.EstimatePreConsumedQuota(c, info)
 	require.NoError(t, err)
 	require.Less(t, q5, q30, "resolved 5s draft task must reserve for 5s instead of 30s max")
+}
+
+func TestSeedanceMeasuredReferenceMetadataAndEditReserve(t *testing.T) {
+	t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+	managedClipURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+	externalClipURL := "https://attacker.example.com/clip8s.mp4"
+
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+	s := seedance25Spec()
+	s.ID = "seedance-2.5"
+	s.Resolutions = []string{"720p", "1080p"}
+	s.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	s.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "1080p": {Output: 51, Input: 31}}
+	saveSeedanceCatalog(t, s)
+
+	// 1. Ark/BytePlus route reuses measured_reference_video_metadata for managed COS URLs.
+	editPayload := map[string]any{
+		"model":                    s.ID,
+		"prompt":                   "edit video",
+		"resolution":               "720p",
+		"ratio":                    "adaptive",
+		"omni_reference_task_type": "edit",
+		"content": []any{
+			map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": managedClipURL}},
+		},
+	}
+	cMeasured, infoMeasured, aMeasured := seedanceClient(t, editPayload, &relaycommon.RelayInfo{
+		OriginModelName: s.ID,
+		UsingGroup:      "seedance",
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	})
+	cMeasured.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		managedClipURL: {DurationSeconds: 8.0},
+	})
+	require.Nil(t, aMeasured.ValidateRequestAndSetAction(cMeasured, infoMeasured))
+	infoMeasured.PriceData = types.PriceData{ModelRatio: 23, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	for k, v := range aMeasured.EstimateBilling(cMeasured, infoMeasured) {
+		infoMeasured.PriceData.AddOtherRatio(k, v)
+	}
+	qMeasured, err := aMeasured.EstimatePreConsumedQuota(cMeasured, infoMeasured)
+	require.NoError(t, err)
+
+	// Without measured cache, falls back to worst-case 30s output + 30s input = 60s.
+	cUnmeasured, infoUnmeasured, aUnmeasured := seedanceClient(t, editPayload, &relaycommon.RelayInfo{
+		OriginModelName: s.ID,
+		UsingGroup:      "seedance",
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	})
+	require.Nil(t, aUnmeasured.ValidateRequestAndSetAction(cUnmeasured, infoUnmeasured))
+	infoUnmeasured.PriceData = types.PriceData{ModelRatio: 23, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	for k, v := range aUnmeasured.EstimateBilling(cUnmeasured, infoUnmeasured) {
+		infoUnmeasured.PriceData.AddOtherRatio(k, v)
+	}
+	qUnmeasured, err := aUnmeasured.EstimatePreConsumedQuota(cUnmeasured, infoUnmeasured)
+	require.NoError(t, err)
+	// Measured 8s edit reserves ~17s (9s out + 8s in) vs 60s unmeasured (< 35% of worst-case).
+	require.Less(t, qMeasured*3, qUnmeasured)
+
+	// 1b. External client-controlled URL must NOT tighten reservations even if cached (TOCTOU guard).
+	extPayload := map[string]any{
+		"model":                    s.ID,
+		"prompt":                   "edit video",
+		"resolution":               "720p",
+		"ratio":                    "adaptive",
+		"omni_reference_task_type": "edit",
+		"content": []any{
+			map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": externalClipURL}},
+		},
+	}
+	cExternal, infoExternal, aExternal := seedanceClient(t, extPayload, &relaycommon.RelayInfo{
+		OriginModelName: s.ID,
+		UsingGroup:      "seedance",
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	})
+	cExternal.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		externalClipURL: {DurationSeconds: 4.0},
+	})
+	require.Nil(t, aExternal.ValidateRequestAndSetAction(cExternal, infoExternal))
+	infoExternal.PriceData = types.PriceData{ModelRatio: 23, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	for k, v := range aExternal.EstimateBilling(cExternal, infoExternal) {
+		infoExternal.PriceData.AddOtherRatio(k, v)
+	}
+	qExternal, err := aExternal.EstimatePreConsumedQuota(cExternal, infoExternal)
+	require.NoError(t, err)
+	require.Equal(t, qUnmeasured, qExternal, "mutable external URL must keep conservative ceiling")
+
+	// 2. Opaque asset:// reference cannot be measured from cache and falls back to conservative cap.
+	opaquePayload := map[string]any{
+		"model":                    s.ID,
+		"prompt":                   "edit video",
+		"resolution":               "720p",
+		"ratio":                    "adaptive",
+		"omni_reference_task_type": "edit",
+		"content": []any{
+			map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": "asset://opaque"}},
+		},
+	}
+	cOpaque, infoOpaque, aOpaque := seedanceClient(t, opaquePayload, &relaycommon.RelayInfo{
+		OriginModelName: s.ID,
+		UsingGroup:      "seedance",
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	})
+	cOpaque.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		"https://example.com/other.mp4": {DurationSeconds: 8.0},
+	})
+	require.Nil(t, aOpaque.ValidateRequestAndSetAction(cOpaque, infoOpaque))
+	infoOpaque.PriceData = types.PriceData{ModelRatio: 23, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	for k, v := range aOpaque.EstimateBilling(cOpaque, infoOpaque) {
+		infoOpaque.PriceData.AddOtherRatio(k, v)
+	}
+	qOpaque, err := aOpaque.EstimatePreConsumedQuota(cOpaque, infoOpaque)
+	require.NoError(t, err)
+	require.Equal(t, qUnmeasured, qOpaque)
+
+	// 3. WAND enterprise channel must NOT bypass wand_video_billing via measured_reference_video_metadata.
+	cWand, infoWand, aWand := seedanceClient(t, editPayload, &relaycommon.RelayInfo{
+		OriginModelName: s.ID,
+		UsingGroup:      "seedance",
+		WalletMarket:    model.WalletMarketEnterprise,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTencent},
+	})
+	cWand.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		managedClipURL: {DurationSeconds: 8.0},
+	})
+	require.Nil(t, aWand.ValidateRequestAndSetAction(cWand, infoWand))
+	infoWand.PriceData = types.PriceData{ModelRatio: 23, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	for k, v := range aWand.EstimateBilling(cWand, infoWand) {
+		infoWand.PriceData.AddOtherRatio(k, v)
+	}
+	qWandNoSnapshot, err := aWand.EstimatePreConsumedQuota(cWand, infoWand)
+	require.NoError(t, err)
+	require.Equal(t, qUnmeasured, qWandNoSnapshot, "WAND must only trust wand_video_billing snapshot")
+
+	// 4. Direct seedanceReservationTokens check for edit mode with measured reference seconds (applies to WAND & Ark).
+	editBody := &requestPayload{
+		Resolution:            "720p",
+		Ratio:                 "16:9",
+		OmniReferenceTaskType: "edit",
+		Content:               []ContentItem{{Type: "video_url", VideoURL: &MediaURL{URL: "https://example.com/clip8s.mp4"}}},
+	}
+	measured8 := 8.0
+	tokEditMeasured, err := seedanceReservationTokens(editBody, s, s.ID, &measured8)
+	require.NoError(t, err)
+	tokEditUnmeasured, err := seedanceReservationTokens(editBody, s, s.ID, nil)
+	require.NoError(t, err)
+	require.Less(t, tokEditMeasured*3, tokEditUnmeasured)
 }

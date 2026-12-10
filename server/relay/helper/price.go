@@ -3,7 +3,9 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -237,16 +239,21 @@ func modelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		// MaxTokens > 0 we keep the old "trust the cap as input-equivalent
 		// tokens" behaviour because the alternative (× completion_ratio)
 		// rejects too many legitimate requests.
-		inputTokens := common.Max(promptTokens, common.PreConsumedQuota)
-		outputTokens := meta.MaxTokens
-		if outputTokens == 0 {
-			outputTokens = preConsumeOutputTokensFallback
-		}
-		estimatedTokens := float64(inputTokens + outputTokens)
-		// Settlement re-checks the tier against the real usage; the estimate only
-		// keeps the reservation close to the surcharged cost for huge prompts.
-		if tier := longContextTier; tier != nil && tier.Applies(promptTokens) {
-			estimatedTokens = float64(inputTokens)*tier.InputRatio + float64(outputTokens)*tier.OutputRatio
+		var estimatedTokens float64
+		if audioTokens, ok := estimateAudioSpeechPreConsumeTokens(c, info, promptTokens, meta, audioRatio, audioCompletionRatio); ok {
+			estimatedTokens = audioTokens
+		} else {
+			inputTokens := common.Max(promptTokens, common.PreConsumedQuota)
+			outputTokens := meta.MaxTokens
+			if outputTokens == 0 {
+				outputTokens = preConsumeOutputTokensFallback
+			}
+			estimatedTokens = float64(inputTokens + outputTokens)
+			// Settlement re-checks the tier against the real usage; the estimate only
+			// keeps the reservation close to the surcharged cost for huge prompts.
+			if tier := longContextTier; tier != nil && tier.Applies(promptTokens) {
+				estimatedTokens = float64(inputTokens)*tier.InputRatio + float64(outputTokens)*tier.OutputRatio
+			}
 		}
 		preConsumedQuota = common.QuotaFromFloat(estimatedTokens * ratio)
 	} else {
@@ -366,6 +373,11 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		var request dto.AudioRequest
 		if err := common.UnmarshalBodyReusable(c, &request); err != nil {
 			return types.PriceData{}, err
+		}
+		if strings.TrimSpace(request.Input) == "" && len(request.Metadata) > 0 {
+			if metaText := extractSeedAudioMetadataTextPrompt(request.Metadata); metaText != "" {
+				request.Input = metaText
+			}
 		}
 		chars := len([]rune(request.Input))
 		price, err := modelPriceHelper(c, info, chars, request.GetTokenCountMeta())
@@ -621,4 +633,304 @@ func ContainPriceOrRatio(modelName string) bool {
 		return true
 	}
 	return false
+}
+
+const (
+	seedAudio10MinReserveTokens = 15000.0
+	// TokenHub caps Seed Audio 1.0 input at 2000 UTF-8 bytes (~666 CJK chars).
+	// Production logs (711+ calls) peak around ~1130 audio tokens/sec (~136k max
+	// at 1.0x speed); 300k covers worst-case 2000-byte prompts even at 0.5x speed.
+	seedAudio10MaxReserveTokens = 300000.0
+	seedAudio10NonASCIITokens   = 500.0
+	seedAudio10ASCIITokens      = 120.0
+	seedAudio10OverheadTokens   = 8000.0
+
+	// TokenHub music generation settles usage.total_tokens=100000 when token-priced.
+	// Fixed-price music takes the usePrice branch and never enters this helper.
+	musicAudioTokenModeReserveTokens = 100000.0
+
+	tokenizerTTSMinReserveSeconds  = 20.0
+	tokenizerTTSPaddingSeconds     = 15.0
+	tokenizerTTSNonASCIISeconds    = 0.45
+	tokenizerTTSASCIISeconds       = 0.12
+	tokenizerTTSAudioTokensPerMin  = 1000.0
+	tokenizerTTSMinSpeedMultiplier = 0.25
+)
+
+// estimateAudioSpeechPreConsumeTokens returns an audio-specific token/character
+// reservation estimate for TTS models so they do not inherit chat LLM's
+// max(chars, 500) + 1024 floor (which 30-70x over-reserves character-billed
+// TTS and severely under-reserves audio-token-billed Seed Audio 1.0 and
+// tokenizer-billed gpt-4o-mini-tts).
+func estimateAudioSpeechPreConsumeTokens(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, audioRatio, audioCompletionRatio float64) (float64, bool) {
+	if info == nil {
+		return 0, false
+	}
+	isManagedAudio := c != nil && c.GetString("platform") == string(constant.TaskPlatformManagedAudio)
+	if info.RelayMode != relayconstant.RelayModeAudioSpeech && !isManagedAudio {
+		return 0, false
+	}
+
+	audioReq, _ := info.Request.(*dto.AudioRequest)
+	text := ""
+	if meta != nil {
+		text = meta.CombineText
+	}
+	if strings.TrimSpace(text) == "" && audioReq != nil {
+		text = audioReq.Input
+		if strings.TrimSpace(text) == "" && len(audioReq.Metadata) > 0 {
+			text = extractSeedAudioMetadataTextPrompt(audioReq.Metadata)
+		}
+	}
+
+	upstreamModel := ""
+	if info.ChannelMeta != nil {
+		upstreamModel = info.UpstreamModelName
+	}
+
+	if isSeedAudio10Model(info.OriginModelName) || isSeedAudio10Model(upstreamModel) {
+		speed := 1.0
+		reqForSpeed := audioReq
+		if reqForSpeed == nil && isManagedAudio && c != nil && c.Request != nil {
+			var parsed dto.AudioRequest
+			if err := common.UnmarshalBodyReusable(c, &parsed); err == nil {
+				reqForSpeed = &parsed
+			}
+		}
+		if reqForSpeed != nil {
+			if strings.TrimSpace(text) == "" {
+				text = reqForSpeed.Input
+				if strings.TrimSpace(text) == "" && len(reqForSpeed.Metadata) > 0 {
+					text = extractSeedAudioMetadataTextPrompt(reqForSpeed.Metadata)
+				}
+			}
+			speed = extractSeedAudio10Speed(reqForSpeed)
+		}
+		nonASCII, ascii := countNonASCIIAndASCII(text)
+		speechTokens := float64(nonASCII)*seedAudio10NonASCIITokens + float64(ascii)*seedAudio10ASCIITokens
+		if speed >= 0.5 && speed < 1.0 {
+			speechTokens /= speed
+		}
+		est := math.Ceil(speechTokens + seedAudio10OverheadTokens)
+		if est < seedAudio10MinReserveTokens {
+			est = seedAudio10MinReserveTokens
+		}
+		if est > seedAudio10MaxReserveTokens {
+			est = seedAudio10MaxReserveTokens
+		}
+		return est, true
+	}
+
+	if isMiniMaxSpeechModel(info.OriginModelName) || isMiniMaxSpeechModel(upstreamModel) {
+		// MiniMax T2A bills each non-ASCII (CJK/full-width) rune as 2 chars and
+		// each ASCII rune as 1 char. Sync /v1/audio/speech adaptors also allow
+		// metadata.text to overwrite input, so reserve against the larger text.
+		weighted := miniMaxWeightedChars(text)
+		if audioReq != nil {
+			if w := miniMaxWeightedChars(audioReq.Input); w > weighted {
+				weighted = w
+			}
+			if metaText, _ := extractAudioMetadataOverrideTexts(audioReq.Metadata); metaText != "" {
+				if w := miniMaxWeightedChars(metaText); w > weighted {
+					weighted = w
+				}
+			}
+		}
+		if weighted <= 0 {
+			weighted = promptTokens
+		}
+		if weighted < 1 {
+			weighted = 1
+		}
+		return float64(weighted), true
+	}
+
+	// Token-priced music generation settles against upstream usage (e.g.
+	// TokenHub minimax-music reports total_tokens=100000) rather than prompt
+	// character count; fixed-price music takes the usePrice branch above and
+	// never enters this helper.
+	if isMusicAudioModel(info.OriginModelName) || isMusicAudioModel(upstreamModel) {
+		reserve := musicAudioTokenModeReserveTokens
+		if float64(promptTokens) > reserve {
+			reserve = float64(promptTokens)
+		}
+		return reserve, true
+	}
+
+	// Character-billed TTS models (qwen3-tts-beeftv, OpenAI tts-1*, Volcengine
+	// TTS, etc.) set TokenTypeTextNumber on dto.AudioRequest.GetTokenCountMeta().
+	// Guard against sync metadata.text / metadata.request.text overrides.
+	if meta != nil && meta.TokenType == types.TokenTypeTextNumber {
+		chars := promptTokens
+		if n := utf8.RuneCountInString(text); n > chars {
+			chars = n
+		}
+		if audioReq != nil {
+			if n := utf8.RuneCountInString(audioReq.Input); n > chars {
+				chars = n
+			}
+			metaText, metaReqText := extractAudioMetadataOverrideTexts(audioReq.Metadata)
+			if n := utf8.RuneCountInString(metaText); n > chars {
+				chars = n
+			}
+			if n := utf8.RuneCountInString(metaReqText); n > chars {
+				chars = n
+			}
+		}
+		if chars < 1 {
+			chars = 1
+		}
+		return float64(chars), true
+	}
+
+	// Tokenizer-billed TTS models (e.g. gpt-4o-mini-tts) settle via
+	// PostAudioConsumeQuota -> calculateAudioQuota using ratio_setting.GetAudioRatio
+	// and GetAudioCompletionRatio even if a token-mode pricebook entry omits
+	// audio fields. Reserve against the larger of pricebook and global ratios.
+	if info.RelayMode == relayconstant.RelayModeAudioSpeech {
+		effAudioRatio := audioRatio
+		if r := ratio_setting.GetAudioRatio(info.OriginModelName); r > effAudioRatio {
+			effAudioRatio = r
+		}
+		effAudioCompletionRatio := audioCompletionRatio
+		if r := ratio_setting.GetAudioCompletionRatio(info.OriginModelName); r > effAudioCompletionRatio {
+			effAudioCompletionRatio = r
+		}
+		if effAudioRatio > 0 && effAudioCompletionRatio > 0 {
+			effectiveText := text
+			if audioReq != nil {
+				if len(audioReq.Input) > len(effectiveText) {
+					effectiveText = audioReq.Input
+				}
+				if metaText, _ := extractAudioMetadataOverrideTexts(audioReq.Metadata); len(metaText) > len(effectiveText) {
+					effectiveText = metaText
+				}
+			}
+			nonASCII, ascii := countNonASCIIAndASCII(effectiveText)
+			estSec := float64(nonASCII)*tokenizerTTSNonASCIISeconds + float64(ascii)*tokenizerTTSASCIISeconds + tokenizerTTSPaddingSeconds
+			if audioReq != nil && audioReq.Speed != nil && !math.IsNaN(*audioReq.Speed) && !math.IsInf(*audioReq.Speed, 0) && *audioReq.Speed > 0 && *audioReq.Speed < 1.0 {
+				speed := *audioReq.Speed
+				if speed < tokenizerTTSMinSpeedMultiplier {
+					speed = tokenizerTTSMinSpeedMultiplier
+				}
+				estSec /= speed
+			}
+			if estSec < tokenizerTTSMinReserveSeconds {
+				estSec = tokenizerTTSMinReserveSeconds
+			}
+			estAudioTokens := math.Ceil(estSec) / 60.0 * tokenizerTTSAudioTokensPerMin
+			inputTokens := promptTokens
+			if inputTokens < 1 {
+				inputTokens = 1
+			}
+			return math.Ceil(float64(inputTokens) + estAudioTokens*effAudioRatio*effAudioCompletionRatio), true
+		}
+	}
+
+	return 0, false
+}
+
+func isSeedAudio10Model(modelName string) bool {
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "seed-audio-1.0", "custom-model-sa-1.0":
+		return true
+	default:
+		return false
+	}
+}
+
+func isMiniMaxSpeechModel(modelName string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	return strings.HasPrefix(m, "minimax-speech") || strings.HasPrefix(m, "speech-")
+}
+
+func isMusicAudioModel(modelName string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(modelName)), "music")
+}
+
+func miniMaxWeightedChars(s string) int {
+	nonASCII, ascii := countNonASCIIAndASCII(s)
+	return nonASCII*2 + ascii
+}
+
+func countNonASCIIAndASCII(s string) (nonASCII int, ascii int) {
+	for _, r := range s {
+		if r > 127 {
+			nonASCII++
+		} else {
+			ascii++
+		}
+	}
+	return nonASCII, ascii
+}
+
+func extractAudioMetadataOverrideTexts(raw []byte) (topText string, requestText string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var payload struct {
+		Text    string `json:"text"`
+		Request *struct {
+			Text string `json:"text"`
+		} `json:"request"`
+	}
+	if err := common.Unmarshal(raw, &payload); err != nil {
+		return "", ""
+	}
+	if payload.Request != nil {
+		requestText = payload.Request.Text
+	}
+	return payload.Text, requestText
+}
+
+func extractSeedAudioMetadataTextPrompt(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var payload struct {
+		TextPrompt string `json:"text_prompt"`
+	}
+	if err := common.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.TextPrompt)
+}
+
+func extractSeedAudio10Speed(req *dto.AudioRequest) float64 {
+	if req == nil {
+		return 1.0
+	}
+	// Match buildTokenHubSeedAudioRequest precedence: metadata.audio_config.speech_rate
+	// takes priority over top-level request.Speed.
+	if len(req.Metadata) > 0 {
+		var payload struct {
+			AudioConfig *struct {
+				SpeechRate *float64 `json:"speech_rate"`
+			} `json:"audio_config"`
+		}
+		if err := common.Unmarshal(req.Metadata, &payload); err == nil && payload.AudioConfig != nil && payload.AudioConfig.SpeechRate != nil {
+			v := *payload.AudioConfig.SpeechRate
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				return normalizeSeedAudio10Speed(v)
+			}
+		}
+	}
+	if req.Speed != nil && !math.IsNaN(*req.Speed) && !math.IsInf(*req.Speed, 0) {
+		return normalizeSeedAudio10Speed(*req.Speed)
+	}
+	return 1.0
+}
+
+func normalizeSeedAudio10Speed(v float64) float64 {
+	if v >= 0.5 && v <= 2.0 {
+		return v
+	}
+	converted := 1.0 + v/100.0
+	if converted < 0.5 {
+		return 0.5
+	}
+	if converted > 2.0 {
+		return 2.0
+	}
+	return converted
 }

@@ -120,6 +120,12 @@ func TestFalUpscaleReservationRejectsUnreviewedValues(t *testing.T) {
 	// 2K -> 4K image (<= 24 MP output) reserves $0.08 (8 units * $0.01) instead of full $2 ceiling.
 	require.Equal(t, 0.08, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazStandard, 2, 2048, 2048, 0, 2))
 	require.Equal(t, 0.08, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 2, 0, 0, 0, 2))
+	// Topaz Wonder 3.5 bills $0.08 per started 8 MP (8,000,000 pixels), unlike Standard V2's 24 MP tier.
+	require.Equal(t, 0.08, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 2, 1280, 720, 0, 2))  // 3.69 MP -> 1 block
+	require.Equal(t, 0.16, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 2, 1920, 1080, 0, 2)) // 8.29 MP -> 2 blocks
+	require.Equal(t, 0.24, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 2, 2048, 2048, 0, 2)) // 16.78 MP -> 3 blocks
+	require.Equal(t, 0.24, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 1, 6000, 4000, 0, 2)) // 24.00 MP -> 3 blocks
+	require.Equal(t, 0.32, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazWonder, 1, 5000, 5000, 0, 2)) // 25.00 MP -> 4 blocks
 	// 3840x2160 at 2x = 33.18 MP -> 2 started 24 MP blocks = $0.16.
 	require.Equal(t, 0.16, ratio_setting.EstimateFalUpscaleReserveUSD(ratio_setting.TopazStandard, 2, 3840, 2160, 0, 2))
 	// Short <=10s video with <=1080p output reserves $0.10 (10 units * $0.01) on Proteus.

@@ -313,6 +313,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if err := validateSeedanceReferenceVideos(c, info); err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "invalid_reference_video", http.StatusBadRequest)
 	}
+	if measurer, ok := adaptor.(interface {
+		ReferenceVideoURLsForReserve(*gin.Context, *relaycommon.RelayInfo) []string
+	}); ok {
+		measureManagedReferenceVideosForReserve(c, measurer.ReferenceVideoURLsForReserve(c, info))
+	}
 
 	// 3. 预生成公开 task ID（仅首次）
 	if info.PublicTaskID == "" {

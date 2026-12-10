@@ -144,6 +144,27 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.apiKey = info.ApiKey
 }
 
+// ReferenceVideoURLsForReserve exposes normalized reference_video URLs for
+// Ali Wan 3.0 / HappyWan submissions so the relay layer can probe managed COS
+// durations before reservation without importing vendor adaptors.
+func (a *TaskAdaptor) ReferenceVideoURLsForReserve(c *gin.Context, info *relaycommon.RelayInfo) []string {
+	if c == nil || info == nil {
+		return nil
+	}
+	upstreamModel := ""
+	if info.ChannelMeta != nil {
+		upstreamModel = info.UpstreamModelName
+	}
+	if !ratio_setting.IsAliOmniVideoModel(info.OriginModelName) && !ratio_setting.IsAliOmniVideoModel(upstreamModel) {
+		return nil
+	}
+	req, err := relaycommon.GetTaskRequest(c)
+	if err != nil {
+		return nil
+	}
+	return ReferenceVideoURLs(info, req)
+}
+
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *dto.TaskError) {
 	// ValidateMultipartDirect 负责解析并将原始 TaskSubmitReq 存入 context
 	if taskErr := relaycommon.ValidateMultipartDirect(c, info); taskErr != nil {
@@ -536,7 +557,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 				break
 			}
 		}
-		otherRatios["seconds"] = ratio_setting.HappyWanEstimatedReserveSeconds(aliReq.Parameters.Duration, hasReferenceVideo, aliReq.Model)
+		measuredRefSeconds := MeasuredReferenceVideoSeconds(c, aliReq.Input.Media)
+		isEdit := aliReq.Parameters != nil && strings.EqualFold(strings.TrimSpace(aliReq.Parameters.ReferenceTaskType), "edit")
+		otherRatios["seconds"] = ratio_setting.HappyWanEstimatedReserveSecondsWithMeasured(aliReq.Parameters.Duration, hasReferenceVideo, isEdit, aliReq.Model, measuredRefSeconds)
 	} else if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 		hasReferenceVideo := false
 		for _, m := range aliReq.Input.Media {
@@ -545,7 +568,8 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 				break
 			}
 		}
-		otherRatios["seconds"] = float64(ratio_setting.Wan3EstimatedReserveSeconds(aliReq.Parameters.Duration, hasReferenceVideo))
+		measuredRefSeconds := MeasuredReferenceVideoSeconds(c, aliReq.Input.Media)
+		otherRatios["seconds"] = float64(ratio_setting.Wan3EstimatedReserveSecondsWithMeasured(aliReq.Parameters.Duration, hasReferenceVideo, measuredRefSeconds))
 	}
 	return otherRatios
 }

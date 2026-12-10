@@ -234,8 +234,9 @@ func FalUpscaleReservation(name string, fx, usd float64) (float64, error) {
 
 const (
 	falUnitPriceUSD                   = 0.01
-	falImageUnitsPer24MP              = 8.0
+	falImageUnitsPerBlock             = 8.0
 	falImageOutputPixelBlock          = 24_000_000.0
+	falWonderImageOutputPixelBlock    = 8_000_000.0
 	falVideoSecondsPerBlock           = 10.0
 	falVideoUnits1080pPer10s          = 10.0
 	falVideoUnits1440pPer10s          = 20.0
@@ -255,9 +256,13 @@ func EstimateFalUpscaleReserveUSD(name string, factor float64, width, height int
 	var estimated float64
 	if spec.MediaType == "image" {
 		blocks := 1.0
+		pixelBlock := falImageOutputPixelBlock
+		if spec.ID == TopazWonder {
+			pixelBlock = falWonderImageOutputPixelBlock
+		}
 		if width > 0 && height > 0 {
 			outputPixels := float64(width) * float64(height) * factor * factor
-			if b := math.Ceil(outputPixels / falImageOutputPixelBlock); b > 1 {
+			if b := math.Ceil(outputPixels / pixelBlock); b > 1 {
 				blocks = b
 			}
 		} else if factor > 2 {
@@ -265,7 +270,7 @@ func EstimateFalUpscaleReserveUSD(name string, factor float64, width, height int
 				blocks = b
 			}
 		}
-		estimated = blocks * falImageUnitsPer24MP * falUnitPriceUSD
+		estimated = blocks * falImageUnitsPerBlock * falUnitPriceUSD
 	} else {
 		blocks := 1.0
 		if durationSeconds > 0 && !math.IsNaN(durationSeconds) && !math.IsInf(durationSeconds, 0) {

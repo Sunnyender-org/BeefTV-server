@@ -65,17 +65,26 @@ func TestWanVODSharedAdmissionBillingAndWire(t *testing.T) {
 }
 
 func TestWanVODReferenceTypesAndRejections(t *testing.T) {
-	c, info := wanContext(t, `{"model":"wan3.0-video","prompt":"@图片1 牵手，镜头参考@视频1 ，配音参考@音频1","duration":5,"media":[{"type":"reference_image","url":"https://example.com/a.png"},{"type":"reference_video","url":"https://example.com/v.mp4"},{"type":"reference_audio","url":"https://example.com/a.mp3"}]}`)
+	t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+	managedRefURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+	c, info := wanContext(t, `{"model":"wan3.0-video","prompt":"@图片1 牵手，镜头参考@视频1 ，配音参考@音频1","duration":5,"media":[{"type":"reference_image","url":"https://example.com/a.png"},{"type":"reference_video","url":"`+managedRefURL+`"},{"type":"reference_audio","url":"https://example.com/a.mp3"}]}`)
 	a := &TaskAdaptor{}
 	a.Init(info)
 	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
 	require.Equal(t, "referenceGenerate", info.Action)
-	require.Equal(t, 30.0, a.EstimateBilling(c, info)["seconds"])
+	require.Equal(t, []string{managedRefURL}, a.ReferenceVideoURLsForReserve(c, info))
+	require.Equal(t, 21.0, a.EstimateBilling(c, info)["seconds"])
+	c.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+		managedRefURL: {DurationSeconds: 8.0},
+	})
+	require.Equal(t, 14.0, a.EstimateBilling(c, info)["seconds"])
 	for _, tc := range []struct {
 		duration int
 		want     float64
 	}{
-		{duration: 5, want: 30},
+		{duration: 5, want: 21},
 		{duration: 15, want: 31},
 		{duration: 30, want: 46},
 	} {

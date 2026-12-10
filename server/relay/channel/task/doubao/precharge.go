@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -40,6 +41,10 @@ func (a *TaskAdaptor) EstimatePreConsumedQuota(c *gin.Context, info *relaycommon
 	referenceSeconds, err := wandReservationReferenceSeconds(c, info, body)
 	if err != nil {
 		return 0, err
+	}
+	isWAND := info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeTencent && info.WalletMarket == "enterprise"
+	if referenceSeconds == nil && !isWAND {
+		referenceSeconds = measuredSeedanceReferenceSeconds(c, body)
 	}
 	if body.DraftTaskID != "" && body.Duration == nil && c != nil {
 		if originSec := c.GetInt("draft_origin_duration_seconds"); originSec > 0 {
@@ -77,10 +82,20 @@ func seedanceReservationTokens(body *requestPayload, spec ratio_setting.VideoMod
 		maxSeconds = spec.Seconds.Max
 	}
 	// Missing duration may mean automatic upstream. Do not assume a short default
-	// unless it is the same explicit value present in the outgoing payload.
+	// unless it is the same explicit value present in the outgoing payload, or an
+	// edit task whose input reference video duration was measured by the server.
 	seconds := maxSeconds
 	if body.Duration != nil && int(*body.Duration) > 0 {
 		seconds = int(*body.Duration)
+	} else if strings.EqualFold(strings.TrimSpace(body.OmniReferenceTaskType), "edit") &&
+		measuredReferenceSeconds != nil && !math.IsNaN(*measuredReferenceSeconds) && !math.IsInf(*measuredReferenceSeconds, 0) && *measuredReferenceSeconds > 0 {
+		seconds = int(math.Ceil(*measuredReferenceSeconds)) + 1
+		if seconds < 4 {
+			seconds = 4
+		}
+		if seconds > maxSeconds {
+			seconds = maxSeconds
+		}
 	}
 	frames := float64(seconds)*24 + 1
 	if body.Frames != nil && int(*body.Frames) > 0 {
@@ -143,7 +158,7 @@ func seedanceReservationTokens(body *requestPayload, spec ratio_setting.VideoMod
 // facts for final settlement. Only that server-owned snapshot can reduce the
 // conservative reference budget; client JSON never supplies this context value.
 func wandReservationReferenceSeconds(c *gin.Context, info *relaycommon.RelayInfo, body *requestPayload) (*float64, error) {
-	if c == nil || info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != "enterprise" {
+	if c == nil || info == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != "enterprise" {
 		return nil, nil
 	}
 	value, exists := c.Get("wand_video_billing")
@@ -172,4 +187,25 @@ func wandReservationReferenceSeconds(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	seconds := billing.InputVideoSeconds
 	return &seconds, nil
+}
+
+// measuredSeedanceReferenceSeconds returns the sum of server-measured reference
+// video durations cached during validateSeedanceReferenceVideos on non-WAND
+// routes (e.g. BytePlus/Ark). Only immutable server-managed assets (signed COS
+// transient uploads or inline data URIs) can tighten reservations; external
+// third-party URLs, opaque asset:// IDs, or missing/invalid entries return nil
+// so reservation falls back to the conservative model ceiling.
+func measuredSeedanceReferenceSeconds(c *gin.Context, body *requestPayload) *float64 {
+	if c == nil || body == nil {
+		return nil
+	}
+	urls := make([]string, 0, len(body.Content))
+	for _, item := range body.Content {
+		if item.Type != "video_url" || item.VideoURL == nil {
+			continue
+		}
+		urls = append(urls, strings.TrimSpace(item.VideoURL.URL))
+	}
+	cache, _ := c.Get("measured_reference_video_metadata")
+	return service.SumMeasuredReferenceVideoSeconds(cache, urls)
 }

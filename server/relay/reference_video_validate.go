@@ -6,12 +6,16 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
+
+const referenceReserveProbeTimeout = 5 * time.Second
 
 func validateSeedanceReferenceVideos(c *gin.Context, info *relaycommon.RelayInfo) error {
 	spec, ok := relaycommon.RequestVideoCapability(c, info)
@@ -136,4 +140,71 @@ func validateMeasuredSeedanceVideosForTask(c *gin.Context, spec ratio_setting.Vi
 		return fmt.Errorf("参考视频总时长为 %.3f 秒，当前模型最多支持 %.0f 秒；请裁剪或减少参考视频后再提交", total, maxTotal)
 	}
 	return nil
+}
+
+// measureManagedReferenceVideosForReserve probes managed Guangzhou COS transient
+// reference video durations through the local intranet reference-validator so
+// reservation estimates reflect actual reference video duration instead of
+// worst-case model ceilings. External third-party URLs are skipped with zero
+// network I/O, and validator failures fall back cleanly to conservative ceilings.
+func measureManagedReferenceVideosForReserve(c *gin.Context, urls []string) {
+	if c == nil || len(urls) == 0 {
+		return
+	}
+	managedURLs := make([]string, 0, len(urls))
+	for _, rawURL := range urls {
+		u := strings.TrimSpace(rawURL)
+		if u == "" || !service.CanInspectManagedReferenceVideo(u) {
+			continue
+		}
+		managedURLs = append(managedURLs, u)
+	}
+	measureManagedReferenceVideosWithLoader(c, managedURLs, service.LoadManagedReferenceVideoForReserve)
+}
+
+func measureManagedReferenceVideosWithLoader(c *gin.Context, urls []string, load func(context.Context, string) (service.ReferenceVideoMetadata, error)) {
+	if c == nil || len(urls) == 0 || load == nil {
+		return
+	}
+	baseCtx := context.Background()
+	if c.Request != nil {
+		baseCtx = c.Request.Context()
+	}
+
+	cache, _ := c.Get("measured_reference_video_metadata")
+	measured, _ := cache.(map[string]service.ReferenceVideoMetadata)
+	if measured == nil {
+		measured = map[string]service.ReferenceVideoMetadata{}
+		c.Set("measured_reference_video_metadata", measured)
+	}
+	attemptedRaw, _ := c.Get("reserve_reference_video_probe_attempted")
+	attempted, _ := attemptedRaw.(map[string]struct{})
+	if attempted == nil {
+		attempted = map[string]struct{}{}
+		c.Set("reserve_reference_video_probe_attempted", attempted)
+	}
+
+	for _, rawURL := range urls {
+		u := strings.TrimSpace(rawURL)
+		if u == "" {
+			continue
+		}
+		if _, found := measured[u]; found {
+			continue
+		}
+		if _, tried := attempted[u]; tried {
+			continue
+		}
+		attempted[u] = struct{}{}
+		ctx, cancel := context.WithTimeout(baseCtx, referenceReserveProbeTimeout)
+		meta, probeErr := load(ctx, u)
+		cancel()
+		if probeErr != nil {
+			logger.LogWarn(c, fmt.Sprintf("reserve reference video probe fallback: %v", probeErr))
+			continue
+		}
+		if !math.IsNaN(meta.DurationSeconds) && !math.IsInf(meta.DurationSeconds, 0) && meta.DurationSeconds > 0 {
+			measured[u] = meta
+		}
+	}
 }

@@ -1,5 +1,7 @@
 package ratio_setting
 
+import "math"
+
 const (
 	Wan3VideoModel          = "wan3.0-video"
 	Wan3VideoPrimeModel     = "wan3.0-video-prime"
@@ -90,31 +92,77 @@ func AliOmniDowngradeTarget(modelName string) string {
 	}
 }
 
-// Wan3EstimatedReserveSeconds returns the pre-charge seconds for a Wan 3.0 task.
-// Without reference videos it reserves the requested output duration; with a
-// reference video it reserves at least Wan3MaxDuration (30s) and covers
-// duration + Wan3MaxBillableReferenceSeconds so reservation is always >= the
-// maximum possible billable seconds (up to Wan3MaxBillableSeconds = 46s).
+// Wan3EstimatedReserveSeconds returns the conservative pre-charge seconds for a
+// Wan 3.0 task when reference video durations are unknown.
 func Wan3EstimatedReserveSeconds(duration int, hasReferenceVideo bool) int {
+	return Wan3EstimatedReserveSecondsWithMeasured(duration, hasReferenceVideo, nil)
+}
+
+// Wan3EstimatedReserveSecondsWithMeasured returns the pre-charge seconds for a
+// Wan 3.0 task. Without reference videos it reserves the requested output
+// duration; with reference videos it adds either the measured input duration
+// (+1s rounding margin, capped at Wan3MaxBillableReferenceSeconds) or the
+// conservative Wan3MaxBillableReferenceSeconds fallback when unmeasured.
+func Wan3EstimatedReserveSecondsWithMeasured(duration int, hasReferenceVideo bool, measuredRefSeconds *float64) int {
 	if !hasReferenceVideo {
 		return duration
 	}
-	return max(Wan3MaxDuration, duration+Wan3MaxBillableReferenceSeconds)
+	inSec := Wan3MaxBillableReferenceSeconds
+	if measuredRefSeconds != nil && !math.IsNaN(*measuredRefSeconds) && !math.IsInf(*measuredRefSeconds, 0) && *measuredRefSeconds > 0 {
+		measured := int(math.Ceil(*measuredRefSeconds)) + Wan3ReferenceVideoRoundingMargin
+		if measured < inSec {
+			inSec = measured
+		}
+	}
+	total := duration + inSec
+	if total > Wan3MaxBillableSeconds {
+		return Wan3MaxBillableSeconds
+	}
+	return total
 }
 
-// HappyWanEstimatedReserveSeconds returns the pre-charge equivalent output-rate
-// seconds for a HappyWan task. Smart duration (-1) reserves the 45s output
-// ceiling; reference videos add up to 46s scaled by the model's input video
-// rate multiplier (1.0 for happywan, 0.6 for happywan-prime).
+// HappyWanEstimatedReserveSeconds returns the conservative pre-charge equivalent
+// output-rate seconds for a HappyWan task when reference video durations are unknown.
 func HappyWanEstimatedReserveSeconds(duration int, hasReferenceVideo bool, modelName string) float64 {
+	return HappyWanEstimatedReserveSecondsWithMeasured(duration, hasReferenceVideo, false, modelName, nil)
+}
+
+// HappyWanEstimatedReserveSecondsWithMeasured returns the pre-charge equivalent
+// output-rate seconds for a HappyWan task.
+//   - Explicit positive duration reserves that output duration.
+//   - Edit tasks (duration -1) output a clip matching the edited input video, so
+//     when all reference video durations are measured, output is bounded by
+//     ceil(measured)+1s (clamped to [HappyWanMinDuration, HappyWanMaxDuration]).
+//   - Non-edit smart duration (-1) or unmeasured edit tasks reserve the 45s output ceiling.
+//   - Reference videos add ceil(measured)+1s (capped at 46s, or 46s fallback when
+//     unmeasured), scaled by AliOmniInputVideoRatio(modelName) (1.0 / 0.6).
+func HappyWanEstimatedReserveSecondsWithMeasured(duration int, hasReferenceVideo, isEdit bool, modelName string, measuredRefSeconds *float64) float64 {
+	hasMeasured := measuredRefSeconds != nil && !math.IsNaN(*measuredRefSeconds) && !math.IsInf(*measuredRefSeconds, 0) && *measuredRefSeconds > 0
 	outSec := float64(duration)
 	if duration <= 0 {
-		outSec = float64(HappyWanMaxDuration)
+		if isEdit && hasMeasured {
+			outSec = math.Ceil(*measuredRefSeconds) + float64(HappyWanReferenceVideoRoundingMargin)
+			if outSec < float64(HappyWanMinDuration) {
+				outSec = float64(HappyWanMinDuration)
+			}
+			if outSec > float64(HappyWanMaxDuration) {
+				outSec = float64(HappyWanMaxDuration)
+			}
+		} else {
+			outSec = float64(HappyWanMaxDuration)
+		}
 	}
 	if !hasReferenceVideo {
 		return outSec
 	}
-	return outSec + float64(HappyWanMaxBillableReferenceSeconds)*AliOmniInputVideoRatio(modelName)
+	inSec := float64(HappyWanMaxBillableReferenceSeconds)
+	if hasMeasured {
+		measured := math.Ceil(*measuredRefSeconds) + float64(HappyWanReferenceVideoRoundingMargin)
+		if measured < inSec {
+			inSec = measured
+		}
+	}
+	return outSec + inSec*AliOmniInputVideoRatio(modelName)
 }
 
 func Wan3Ratios() []string {

@@ -113,9 +113,27 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 			break
 		}
 	}
-	seconds := ratio_setting.Wan3EstimatedReserveSeconds(a.plan.Parameters.Duration, hasReferenceVideo)
+	measuredRefSeconds := ali.MeasuredReferenceVideoSeconds(c, a.plan.Input.Media)
+	seconds := ratio_setting.Wan3EstimatedReserveSecondsWithMeasured(a.plan.Parameters.Duration, hasReferenceVideo, measuredRefSeconds)
 	ratio, _ := ratio_setting.Wan3ResolutionRatio(a.plan.Parameters.Resolution)
 	return map[string]float64{"seconds": float64(seconds), "resolution-" + a.plan.Parameters.Resolution: ratio}
+}
+
+// ReferenceVideoURLsForReserve exposes normalized Wan 3.0 reference_video URLs
+// already parsed into a.plan so managed COS durations can be probed before reservation.
+func (a *TaskAdaptor) ReferenceVideoURLsForReserve(_ *gin.Context, _ *relaycommon.RelayInfo) []string {
+	if a.vega != nil || a.plan == nil {
+		return nil
+	}
+	urls := make([]string, 0, len(a.plan.Input.Media))
+	for _, media := range a.plan.Input.Media {
+		if media.Type == "reference_video" {
+			if u := strings.TrimSpace(media.URL); u != "" {
+				urls = append(urls, u)
+			}
+		}
+	}
+	return urls
 }
 
 func (a *TaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) {
