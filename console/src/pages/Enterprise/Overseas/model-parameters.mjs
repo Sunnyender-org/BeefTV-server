@@ -12,6 +12,8 @@ const CONTROL_LABELS = {
   footnote: '自定义右下角水印文字',
   seed: '随机种子',
   complexity: '生成复杂度档位',
+  thinking_level: '思考强度档位',
+  aspect_ratio: '画幅比例',
   frame_count: 'GIF 动图帧数',
   frame_duration_ms: 'GIF 每帧时长（毫秒）',
   'svg.reasoning.effort': 'SVG 推理深度',

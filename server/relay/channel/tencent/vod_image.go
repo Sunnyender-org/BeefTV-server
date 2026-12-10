@@ -44,6 +44,7 @@ type VODImageAdaptor struct {
 	subAppID                  int64
 	secretID, secretKey       string
 	customSize                string
+	aspectRatio               string
 	modelVersion, resolution  string
 	modelName                 string
 	outputFormat              string
@@ -89,6 +90,9 @@ func (a *VODImageAdaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.
 	a.secretKey = parts[3]
 	if strings.HasPrefix(tokenHubEffectiveModel(info), "vod/MJ/") {
 		return a.convertMidjourneyImage(c, info, request)
+	}
+	if strings.HasPrefix(tokenHubEffectiveModel(info), "vod/GG/") {
+		return a.convertGGImage(c, info, request)
 	}
 	model := strings.Split(tokenHubEffectiveModel(info), "/")
 	if (len(model) != 3 && len(model) != 4) || model[0] != "vod" || model[1] != "OG" {
@@ -437,12 +441,15 @@ func (a *VODImageAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo,
 		SubAppID                int64 `json:"SubAppId"`
 		ModelName, ModelVersion string
 		ExtInfo                 string
-		Output                  struct{ Resolution string } `json:"OutputConfig"`
+		Output                  struct {
+			Resolution  string
+			AspectRatio string
+		} `json:"OutputConfig"`
 	}
 	if common.Unmarshal(body, &submitted) != nil {
 		return nil, &service.OnlineExperienceSafeChannelRetryError{Cause: errors.New("invalid VOD image body")}
 	}
-	if submitted.SubAppID != a.subAppID || submitted.ModelName != a.modelName || submitted.ModelVersion != a.modelVersion || submitted.Output.Resolution != a.resolution {
+	if submitted.SubAppID != a.subAppID || submitted.ModelName != a.modelName || submitted.ModelVersion != a.modelVersion || submitted.Output.Resolution != a.resolution || submitted.Output.AspectRatio != a.aspectRatio {
 		return nil, &service.OnlineExperienceSafeChannelRetryError{Cause: errors.New("VOD overrides must not change application, model or price tier")}
 	}
 	var ext struct{ AdditionalParameters string }

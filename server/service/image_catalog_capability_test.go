@@ -284,3 +284,42 @@ func TestNativeImageCatalogCapabilityForMappedSeedreamRoutes(t *testing.T) {
 	unknownUpstream := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeVolcEngine, "dola-seedream-5-0-pro-260628", "doubao-chat")
 	require.Nil(t, unknownUpstream)
 }
+
+func TestNativeImageCatalogCapabilityForVODGG40(t *testing.T) {
+	cap := nativeImageCatalogCapabilityForRoute(constant.ChannelTypeTencent, constant.NanoBanana3Model, "vod/GG/4.0")
+	require.NotNil(t, cap)
+	require.Equal(t, 14, cap.References.MaxImages)
+	require.False(t, cap.References.MaskSupported)
+	require.Equal(t, 1, cap.MaxOutputs)
+	require.Equal(t, "1024x1024", cap.Size.Default)
+	require.False(t, cap.Size.AllowCustom)
+	require.Len(t, cap.Size.Presets, 56)
+	require.Equal(t, []string{"1K", "2K", "4K", "8K"}, cap.Size.Tiers)
+	require.True(t, cap.TransparentBackground.Supported)
+	require.NotNil(t, cap.Background)
+	require.Equal(t, []string{"auto", "transparent", "opaque"}, cap.Background.Values)
+	require.Equal(t, []string{"png", "jpeg", "svg"}, cap.OutputFormat.Values)
+	require.True(t, cap.ResponseFormat.Supported)
+	require.Equal(t, "url", cap.ResponseFormat.Value)
+	require.Nil(t, cap.DirectDelivery)
+	arCtrl, ok := cap.Controls["aspect_ratio"]
+	require.True(t, ok)
+	require.Equal(t, "string", arCtrl.Type)
+	require.Equal(t, "auto", arCtrl.Default)
+	require.Len(t, arCtrl.Enum, 15)
+	require.Contains(t, arCtrl.Enum, "8:1")
+	ctrl, ok := cap.Controls["thinking_level"]
+	require.True(t, ok)
+	require.Equal(t, "string", ctrl.Type)
+	require.Equal(t, []any{"minimal", "medium", "high"}, ctrl.Enum)
+	require.Equal(t, "medium", ctrl.Default)
+	// thinking_level and task are model-scoped in /v1/media/tasks and rejected for non-nano models.
+	_, _, _, err := DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"gpt-image-2","operation":"generate","input":{"prompt":"cat"},"options":{"thinking_level":"high"}}`))
+	require.Error(t, err)
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"gpt-image-2","operation":"generate","input":{"prompt":"cat"},"options":{"task":"svg_layering"}}`))
+	require.Error(t, err)
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"nano-banana-3","operation":"generate","input":{"prompt":"cat"},"options":{"thinking_level":"high","task":"svg_layering"}}`))
+	require.NoError(t, err)
+	require.True(t, looksLikeRasterImageURL("https://store.vod-qcloud.com/abc/aigcImageGenFile_1.png?sign=1"))
+	require.False(t, looksLikeRasterImageURL("https://store.vod-qcloud.com/abc/aigcImageGenFile.svg?sign=1"))
+}

@@ -278,7 +278,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			if inputFidelity := formData.Get("input_fidelity"); inputFidelity != "" {
 				imageRequest.InputFidelity, _ = json.Marshal(inputFidelity)
 			}
-			for _, extraKey := range []string{"aspect_ratio", "resolution", "result_type", "series_amount", "skill", "length", "style_refer_image", "subject_refer_image", "elements"} {
+			for _, extraKey := range []string{"aspect_ratio", "resolution", "thinking_level", "task", "result_type", "series_amount", "skill", "length", "style_refer_image", "subject_refer_image", "elements"} {
 				if val := strings.TrimSpace(formData.Get(extraKey)); val != "" {
 					if imageRequest.Extra == nil {
 						imageRequest.Extra = map[string]json.RawMessage{}

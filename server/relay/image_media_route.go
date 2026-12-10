@@ -87,14 +87,26 @@ func directImageRequestError(err error) *types.NewAPIError {
 
 var managedImageExtraKeys = [...]string{"seed", "revise", "footnote", "aspect_ratio", "resolution", "result_type", "series_amount"}
 var managedKlingExtraKeys = [...]string{"skill", "length", "style_refer_image", "subject_refer_image", "elements"}
+var managedNanoBanana3ExtraKeys = [...]string{"aspect_ratio", "resolution", "thinking_level", "task"}
 
 // ImageRequest's legacy marshal intentionally drops arbitrary Extra fields.
 // Keep only supported managed controls while cloning; never enable a blanket
 // legacy merge or let unknown transport fields enter the supplier request.
 func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.ImageRequest, error) {
 	request, err := common.DeepCopy(original)
-	if err != nil || !service.DirectImageMedia(c) {
+	if err != nil {
 		return request, err
+	}
+	if !service.DirectImageMedia(c) {
+		if constant.IsNanoBanana3Model(original.Model) && len(original.Extra) > 0 {
+			request.Extra = map[string]json.RawMessage{}
+			for _, key := range managedNanoBanana3ExtraKeys {
+				if value, exists := original.Extra[key]; exists {
+					request.Extra[key] = append(json.RawMessage(nil), value...)
+				}
+			}
+		}
+		return request, nil
 	}
 	request.Extra = map[string]json.RawMessage{}
 	for _, key := range managedImageExtraKeys {
@@ -104,6 +116,13 @@ func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.
 	}
 	if constant.IsKlingV4ImageModel(original.Model) {
 		for _, key := range managedKlingExtraKeys {
+			if value, exists := original.Extra[key]; exists {
+				request.Extra[key] = append(json.RawMessage(nil), value...)
+			}
+		}
+	}
+	if constant.IsNanoBanana3Model(original.Model) {
+		for _, key := range managedNanoBanana3ExtraKeys {
 			if value, exists := original.Extra[key]; exists {
 				request.Extra[key] = append(json.RawMessage(nil), value...)
 			}

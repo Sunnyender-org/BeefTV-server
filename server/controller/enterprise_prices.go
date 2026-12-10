@@ -129,6 +129,8 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					} else if family == "flash" {
 						row.Note = "支持 1K、1.5K、2K 和自定义尺寸，普通出图、图层拆分同价；图层拆分按每张基底和图层计费，参考图免费。"
 					}
+				} else if constant.IsNanoBanana3Model(p.ModelName) {
+					row.Note = "按输出分辨率档位（1K / 2K / 4K / 8K）计费；支持透明背景 PNG 与最多 14 张参考图，参考图按张另计。"
 				} else if p.ModelName == constant.MidjourneyV82Model {
 					if table.Output["standard"]["2K"] > 0 {
 						row.Note = "每次生成 4 张，按 1K 标准或 2K（--hd）分辨率档位计费，参考图免费。"
@@ -576,7 +578,7 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if strings.Contains(lower, "music") || strings.Contains(lower, "speech") || strings.Contains(lower, "asr") || strings.Contains(lower, "-tts") || strings.HasPrefix(lower, "seed-audio-") {
 		return "audio"
 	}
-	if common.IsImageGenerationModel(name) || strings.Contains(lower, "image") {
+	if common.IsImageGenerationModel(name) || constant.IsNanoBanana3Model(name) || strings.Contains(lower, "image") {
 		return "image"
 	}
 	if row.Mode == "per_request" {

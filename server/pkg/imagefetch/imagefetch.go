@@ -371,6 +371,10 @@ func validImageDimensions(config image.Config, maxPixels int64) bool {
 	// Division avoids integer overflow before enforcing the decoder allocation cap.
 	return config.Width > 0 && config.Height > 0 && int64(config.Width) <= maxPixels/int64(config.Height)
 }
+func StandardImageMime(format string) string {
+	return imageMime(format)
+}
+
 func imageMime(format string) string {
 	switch format {
 	case "png":

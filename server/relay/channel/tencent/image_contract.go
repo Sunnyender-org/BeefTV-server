@@ -69,7 +69,7 @@ func imageContractHash(body []byte, vod bool) ([32]byte, error) {
 		if err := common.Unmarshal(fields["OutputConfig"], &output); err != nil {
 			return [32]byte{}, err
 		}
-		for _, key := range []string{"Resolution", "OutputImageCount", "StorageMode", "OutputFormat"} {
+		for _, key := range []string{"Resolution", "AspectRatio", "OutputImageCount", "StorageMode", "OutputFormat"} {
 			if value, ok := output[key]; ok {
 				contract[key] = value
 			}

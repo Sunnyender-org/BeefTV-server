@@ -1469,4 +1469,57 @@ describe('GlobalPricing', () => {
       'tencent-video-enhance-anime',
     ]);
   });
+
+  test('renders nano-banana-3 1K/2K/4K/8K tiers and reference fee inline without OG tier details', () => {
+    const table = imageTable({
+      model_name: 'nano-banana-3',
+      image_price_table: {
+        currency: 'CNY',
+        default_quality: 'standard',
+        default_size: '1K',
+        reference: 0.0125,
+        free_reference_images: 0,
+        output: {
+          standard: { '1K': 0.314, '2K': 0.44, '4K': 0.912, '8K': 2.681 },
+        },
+      },
+    });
+    expect(table.querySelector('details')).toBeNull();
+    expect(table.textContent).toContain('¥0.31');
+    expect(table.textContent).toContain('¥0.44');
+    expect(table.textContent).toContain('¥0.91');
+    expect(table.textContent).toContain('¥2.68');
+    expect(table.textContent).toContain('¥0.01');
+    expect(table.textContent).toContain('1K图像生成');
+    expect(table.textContent).toContain('8K图像生成');
+    expect(table.textContent).toContain('每张参考图');
+
+    const specs = buildModelParameterSpecs('nano-banana-3', {
+      image_capabilities: {
+        size: {
+          default: '1024x1024',
+          tiers: ['1K', '2K', '4K', '8K'],
+          values: ['1K', '2K', '4K', '8K', '1024x1024', '8192x8192'],
+        },
+        transparentBackground: { supported: true },
+        outputFormat: { supported: true, values: ['png', 'jpeg', 'svg'], default: 'png' },
+        references: { maxImages: 14 },
+        controls: {
+          aspect_ratio: { type: 'string', enum: ['auto', '1:1', '16:9'], default: 'auto' },
+          thinking_level: { type: 'string', enum: ['minimal', 'medium', 'high'], default: 'medium' },
+        },
+      },
+    });
+    expect(specs.rows.some((r) => r.field === 'thinking_level' && r.note.includes('思考强度'))).toBe(true);
+    expect(specs.rows.some((r) => r.field === 'aspect_ratio' && r.note.includes('画幅比例'))).toBe(true);
+    const summary = summarizeModelCapabilities({
+      image_capabilities: {
+        size: { tiers: ['1K', '2K', '4K', '8K'] },
+        transparentBackground: { supported: true },
+        references: { maxImages: 14 },
+      },
+    });
+    expect(summary.tags.map((t) => t.label)).toContain('最高 8K');
+    expect(summary.tags.map((t) => t.label)).toContain('透明底');
+  });
 });

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/imagefetch"
 )
 
@@ -21,6 +22,9 @@ const generatedImageValidationKind = "generated_image"
 
 // MaxGeneratedImageBytes follows COS PutObject's single-request capacity.
 const MaxGeneratedImageBytes int64 = 5 << 30
+
+// MaxGeneratedImagePixels aliases the shared 8K pixel ceiling in constant.
+const MaxGeneratedImagePixels int64 = constant.MaxGeneratedImagePixels
 const generatedImageValidationMaxBytes = MaxGeneratedImageBytes
 const generatedImageCapabilityTTL = 900 * time.Second
 
@@ -132,13 +136,13 @@ func validGeneratedImageSourceTTL(raw string, remaining int64) bool {
 func inspectGeneratedImageSource(ctx context.Context, source *referenceCapabilitySource, job referenceValidationRequest) (GeneratedImageValidation, error) {
 	var empty GeneratedImageValidation
 	source.pinImageETag = true
-	result, err := imagefetch.ValidateStream(func() (io.ReadCloser, error) {
+	result, err := imagefetch.ValidateStreamWithFormats(func() (io.ReadCloser, error) {
 		body, _, err := source.Get(ctx, job.Key)
 		if err != nil {
 			return nil, err
 		}
 		return &limitedGeneratedImageBody{Reader: io.LimitReader(body, job.Bytes+1), Closer: body}, nil
-	})
+	}, MaxGeneratedImagePixels, imagefetch.StandardImageMime)
 	if source.failure != nil {
 		return empty, source.failure
 	}

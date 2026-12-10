@@ -657,14 +657,14 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 
 	t.Run("tencent OG image 1088px short side stays in 1K tier", func(t *testing.T) {
 		tbl := &pricingImageTable{DefaultSize: "1K"}
-		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.6", "1088x1088", false))
-		require.Equal(t, "1K", pricingImageTier(tbl, " gpt-image-2.6 ", "1088x1088", false))
-		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.5", "1536x1088", false))
-		require.Equal(t, "1K", pricingImageTier(tbl, "tencent-og-image2.6-flare", "1088x1088", false))
-		require.Equal(t, "2K", pricingImageTier(tbl, "gpt-image-2.6", "1104x1104", false))
-		require.Equal(t, "2K", pricingImageTier(tbl, "other-image-model", "1088x1088", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.6", "1088x1088", "", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, " gpt-image-2.6 ", "1088x1088", "", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, "gpt-image-2.5", "1536x1088", "", false))
+		require.Equal(t, "1K", pricingImageTier(tbl, "tencent-og-image2.6-flare", "1088x1088", "", false))
+		require.Equal(t, "2K", pricingImageTier(tbl, "gpt-image-2.6", "1104x1104", "", false))
+		require.Equal(t, "2K", pricingImageTier(tbl, "other-image-model", "1088x1088", "", false))
 		// Seedream rejects bare colon ratios rather than quoting 1K.
-		require.Equal(t, "", pricingImageTier(&pricingImageTable{DefaultSize: "2K"}, "dola-seedream-5-5-261028", "16:9", true))
+		require.Equal(t, "", pricingImageTier(&pricingImageTable{DefaultSize: "2K"}, "dola-seedream-5-5-261028", "16:9", "", true))
 	})
 
 	t.Run("midjourney estimate trims model name, forces 4-image batches, and handles mixed flat+2K books", func(t *testing.T) {
@@ -824,5 +824,55 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		mmEst := quotePricingTarget(mmTable, PricingEstimateTarget{Model: "minimax-speech-2.8-hd", Kind: "audio", Characters: 10})
 		require.NotNil(t, mmEst.Amount)
 		require.InDelta(t, 0.0035, *mmEst.Amount, 1e-6)
+	})
+
+	t.Run("quotes nano-banana-3 1K/2K/4K/8K tiers and every reference image without Seedream misrouting", func(t *testing.T) {
+		oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+		t.Cleanup(func() {
+			require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+		})
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+			"nano-banana-3/standard/1K":{"fixed_cny":0.314},
+			"nano-banana-3/standard/2K":{"fixed_cny":0.440},
+			"nano-banana-3/standard/4K":{"fixed_cny":0.912},
+			"nano-banana-3/standard/8K":{"fixed_cny":2.681},
+			"nano-banana-3/reference":{"fixed_cny":0.0125}
+		}`))
+		rows := enterprisePriceRows([]model.Pricing{{ModelName: constant.NanoBanana3Model}})
+		require.Len(t, rows, 1)
+		require.Equal(t, "image", rows[0].DisplayKind)
+		table, ok := pricingTableFromEnterpriseRow(rows[0])
+		require.True(t, ok)
+
+		q1k := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "1024x1024"})
+		require.NotNil(t, q1k.Amount)
+		require.InDelta(t, 0.314, *q1k.Amount, 1e-4)
+
+		q4k := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "5440x3060", ReferenceImages: 1})
+		require.NotNil(t, q4k.Amount)
+		require.InDelta(t, 0.9245, *q4k.Amount, 1e-4)
+		require.Contains(t, q4k.Basis, "4K")
+		require.Contains(t, q4k.Basis, "参考图 1 张")
+
+		q8k := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "8192x8192", ReferenceImages: 2})
+		require.NotNil(t, q8k.Amount)
+		require.InDelta(t, 2.706, *q8k.Amount, 1e-4)
+		require.Contains(t, q8k.Basis, "8K")
+		require.Contains(t, q8k.Basis, "参考图 2 张")
+
+		// Ratio + explicit quality tier must quote the requested tier, never silently fall back to 1K.
+		q8kRatio := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "16:9", Quality: "8K"})
+		require.NotNil(t, q8kRatio.Amount)
+		require.InDelta(t, 2.681, *q8kRatio.Amount, 1e-4)
+		require.Contains(t, q8kRatio.Basis, "8K")
+
+		q4kAuto := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "auto", Quality: "4K"})
+		require.NotNil(t, q4kAuto.Amount)
+		require.InDelta(t, 0.912, *q4kAuto.Amount, 1e-4)
+		require.Contains(t, q4kAuto.Basis, "4K")
+
+		// Unsupported arbitrary custom sizes return unknown instead of snapping.
+		qCustom := quotePricingTarget(table, PricingEstimateTarget{Model: constant.NanoBanana3Model, Kind: "image", Size: "3840x2160"})
+		require.Nil(t, qCustom.Amount)
 	})
 }

@@ -35,7 +35,7 @@ func ModelMappedHelper(c *gin.Context, info *common.RelayInfo, request dto.Reque
 			info.UpstreamModelName, info.IsModelMapped = upstream, upstream != originModelName
 			request.SetModelName(upstream)
 			imageRequest := request.(*dto.ImageRequest)
-			imageRequest.Size = dto.ImageRouteSize(imageRequest.Size)
+			imageRequest.Size = dto.ImageRouteSizeForModel(originModelName, imageRequest.Size)
 			return nil
 		}
 	}

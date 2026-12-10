@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/QuantumNous/new-api/constant"
 )
 
 // ImageRoute is an operator-verified allowlist, not a provider capability claim.
@@ -35,7 +37,7 @@ func (s ChannelSettings) ResolveImageRoute(model string, input ImageRouteInput) 
 	if quality == "" {
 		quality = "default"
 	}
-	size := ImageRouteSize(input.Size)
+	size := ImageRouteSizeForModel(model, input.Size)
 	for _, route := range routes {
 		if route.UpstreamModel == "" || input.References < 0 || input.Outputs < 1 ||
 			input.References > route.MaxReferences || input.Outputs > route.MaxOutputs ||
@@ -79,10 +81,49 @@ func imageRouteAllowsRequest(route ImageRoute, size, rawQuality, prompt string) 
 		}
 		return targetTier == "1k" && routeHas(ratio)
 	}
+	if strings.HasPrefix(route.UpstreamModel, "vod/GG/") {
+		tier, ratio, err := normalizeNanoBanana3TierAndRatio(size, rawQuality, "", "")
+		if err != nil {
+			return false
+		}
+		targetTier := strings.ToLower(tier)
+		routeHas := func(target string) bool {
+			for _, candidate := range route.Sizes {
+				if strings.EqualFold(strings.TrimSpace(candidate), target) {
+					return true
+				}
+			}
+			return false
+		}
+		if routeHas(tier) {
+			return true
+		}
+		if ratio != "" {
+			for _, preset := range NanoBanana3SizePresets() {
+				if preset.Tier == targetTier && preset.Ratio == ratio {
+					return routeHas(preset.Size) || (targetTier == "1k" && routeHas(preset.Ratio))
+				}
+			}
+		}
+		return false
+	}
 	if size == "auto" && TencentUpstreamRejectsAdaptiveSize(route.UpstreamModel) {
 		return false
 	}
 	return slices.Contains(route.Sizes, size)
+}
+
+// ImageRouteSizeForModel avoids applying OG's 2880x2880 alias to models such as
+// nano-banana-3 that use their own exact 1K/2K/4K/8K resolution presets.
+func ImageRouteSizeForModel(model, size string) string {
+	if constant.IsNanoBanana3Model(model) {
+		trimmed := strings.TrimSpace(strings.ReplaceAll(size, "×", "x"))
+		if tier, ok := parseNanoBanana3Tier(trimmed); ok {
+			return tier
+		}
+		return strings.ToLower(trimmed)
+	}
+	return ImageRouteSize(size)
 }
 
 // Only explicit resolution aliases have a verified pixel meaning. Dynamic or

@@ -220,6 +220,11 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 		Source: "https://ai.google.dev/gemini-api/docs/pricing",
 		Note:   "Gemini 3.1 Flash Image 默认 1K 输出 $0.067；0.5K $0.045、2K $0.101、4K $0.151。",
 	},
+	"nano-banana-3": {
+		PerRequest: officialPricePointer(0.0419), Unit: OfficialPriceUnitImage,
+		Source: "https://cloud.tencent.com/document/product/266",
+		Note:   "Nano Banana 3 腾讯点播官方原价（含默认思考）：国内站 1K ¥0.314、2K ¥0.440、4K ¥0.912、8K ¥2.681，参考图 ¥0.0125/张；国际站 1K $0.0419、2K $0.0587、4K $0.1217、8K $0.3574，参考图 $0.00168/张。",
+	},
 	"grok-imagine-video-1.5": {
 		PerRequest: officialPricePointer(0.08), Unit: OfficialPriceUnitSecond,
 		Source: "https://docs.x.ai/developers/models/grok-imagine-video-1.5",
@@ -678,7 +683,7 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		}
 	}
 
-	// Seedream per-image official list CNY (single source: OfficialImagePriceCNY)
+	// Seedream & Nano Banana 3 per-image official list CNY (single source: OfficialImagePriceCNY)
 	for _, name := range []string{
 		"dola-seedream-5-5-261028",
 		"dola-seedream-5-0-pro-260628",
@@ -687,6 +692,7 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		"seedream-5-0-lite-260128",
 		"seedream-4-5-251128",
 		"seedream-4-0-250828",
+		"nano-banana-3",
 	} {
 		if amount, source, ok := OfficialImagePriceCNY(name); ok && amount > 0 {
 			out[name] = OfficialModelPrice{

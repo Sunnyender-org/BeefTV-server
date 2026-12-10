@@ -76,6 +76,7 @@ var workBuddyCurrentRouteGroups = map[string]string{
 	"gpt-image-2.6-flare":            SourceGroupSelf,
 	"gpt-image-2-firefly":            SourceGroupSelf,
 	"nano-banana-2":                  SourceGroupSelf,
+	constant.NanoBanana3Model:        SourceGroupSelf,
 	"nano-banana-pro":                SourceGroupSelf,
 	"remove-bg":                      SourceGroupSelf,
 	"aurora-upscaler-creative":       SourceGroupSelf,

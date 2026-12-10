@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -195,6 +196,8 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 				identity := fmt.Sprintf("task:%s:output:%d", task.TaskID, index)
 				var object GeneratedImageObject
 				switch {
+				case isNonRaster && item.B64Json == "" && looksLikeRasterImageURL(item.Url):
+					object, err = storeGeneratedImageURL(ctx, item.Url, identity)
 				case isNonRaster:
 					var payload *syncImagePayload
 					if item.B64Json != "" {
@@ -552,4 +555,17 @@ func PublishSyncImageBillingLog(ctx context.Context, task *model.Task) error {
 		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: task.Quota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID, SubmittedAt: task.SubmitTime,
 		Other: map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID},
 	}, "sync-image:"+task.TaskID)
+}
+
+func looksLikeRasterImageURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".png", ".jpg", ".jpeg", ".webp":
+		return true
+	default:
+		return false
+	}
 }

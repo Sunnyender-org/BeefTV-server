@@ -54,6 +54,9 @@ func ImageDefaultPriceKey(model string) string {
 	if IsKlingV4ImageModel(model) {
 		return model + "/standard/2K"
 	}
+	if IsNanoBanana3Model(model) {
+		return model + "/standard/1K"
+	}
 	if TencentImageFamily(model) != "" {
 		return model + "/medium/1K"
 	}

@@ -47,6 +47,14 @@ export const IMAGE_TIER_FAMILIES = {
       standard: '标准',
     },
   },
+  nano_banana_3: {
+    qualities: ['standard'],
+    resolutions: ['1K', '2K', '4K', '8K'],
+    headerLabel: '模式',
+    labels: {
+      standard: '标准',
+    },
+  },
   kling_long: {
     qualities: ['webpage', 'ecommerce_short', 'ecommerce_medium', 'ecommerce_long'],
     resolutions: ['1K', '2K'],
@@ -111,6 +119,9 @@ export function inferImageTierFamily(modelName) {
   }
   if (lower === 'kling-image-4.0') {
     return 'kling';
+  }
+  if (lower === 'nano-banana-3') {
+    return 'nano_banana_3';
   }
   if (lower === 'kling-long-image-4.0') {
     return 'kling_long';

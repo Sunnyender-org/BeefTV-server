@@ -79,6 +79,7 @@ func ImagePrices(model, bookID string) *types.ImagePriceTable {
 			Currency:         currency,
 			Output:           map[string]map[string]float64{},
 			LowTierMaxPixels: constant.SeedreamLowTierMaxPixels(seedreamFamily),
+			TierMode:         "seedream",
 			DefaultQuality:   "standard",
 			DefaultSize:      "2K",
 		}
@@ -145,10 +146,39 @@ func ImagePrices(model, bookID string) *types.ImagePriceTable {
 			PricebookID:    bookID,
 			Currency:       currency,
 			Output:         map[string]map[string]float64{},
+			TierMode:       "resolution",
 			DefaultQuality: "standard",
 			DefaultSize:    "2K",
 		}
 		for _, tier := range []string{"2K", "4K", "8K"} {
+			if amount, ok := fixed(model + "/standard/" + tier); ok && amount > 0 {
+				if table.Output["standard"] == nil {
+					table.Output["standard"] = map[string]float64{}
+				}
+				table.Output["standard"][tier] = amount
+			}
+		}
+		if amount, ok := fixed(model + "/reference"); ok && amount >= 0 {
+			table.Reference = &amount
+		}
+		freeRefs := 0
+		table.FreeReferenceImages = &freeRefs
+		if len(table.Output) == 0 {
+			return nil
+		}
+		return table
+	}
+	if constant.IsNanoBanana3Model(model) {
+		fixed, _, currency := imageFixedPriceSnapshot(bookID)
+		table := &types.ImagePriceTable{
+			PricebookID:    bookID,
+			Currency:       currency,
+			Output:         map[string]map[string]float64{},
+			TierMode:       "resolution",
+			DefaultQuality: "standard",
+			DefaultSize:    "1K",
+		}
+		for _, tier := range []string{"1K", "2K", "4K", "8K"} {
 			if amount, ok := fixed(model + "/standard/" + tier); ok && amount > 0 {
 				if table.Output["standard"] == nil {
 					table.Output["standard"] = map[string]float64{}

@@ -34,6 +34,7 @@ type pricingImageTable struct {
 	Reference           *float64
 	FreeReferenceImages *int
 	LowTierMaxPixels    int64
+	TierMode            string
 	DefaultQuality      string
 	DefaultSize         string
 	AutoQuality         string
@@ -184,6 +185,7 @@ func normalizePricingImageTable(src *types.ImagePriceTable) (*pricingImageTable,
 		Reference:           src.Reference,
 		FreeReferenceImages: src.FreeReferenceImages,
 		LowTierMaxPixels:    src.LowTierMaxPixels,
+		TierMode:            strings.ToLower(strings.TrimSpace(src.TierMode)),
 		DefaultQuality:      strings.ToLower(strings.TrimSpace(src.DefaultQuality)),
 		DefaultSize:         strings.TrimSpace(src.DefaultSize),
 		AutoQuality:         strings.ToLower(strings.TrimSpace(src.AutoQuality)),
@@ -288,8 +290,8 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 		return pricingUnknown("暂无价格")
 	}
 	if image := table.Image; image != nil {
-		seedream := image.Output["standard"] != nil && !constant.IsKlingV4ImageModel(target.Model)
-		tier := pricingImageTier(image, target.Model, target.Size, seedream)
+		seedream := pricingImageIsSeedream(image)
+		tier := pricingImageTier(image, target.Model, target.Size, target.Quality, seedream)
 		freeRefs := 0
 		if image.FreeReferenceImages != nil {
 			freeRefs = *image.FreeReferenceImages
@@ -461,8 +463,29 @@ func pricingImageQuality(image *pricingImageTable, quality string) string {
 	return quality
 }
 
-func pricingImageTier(image *pricingImageTable, modelName, size string, seedream bool) string {
-	size = strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(size, "×", "x")))
+func pricingImageIsSeedream(image *pricingImageTable) bool {
+	if image == nil {
+		return false
+	}
+	if image.TierMode == "seedream" {
+		return true
+	}
+	if image.TierMode != "" {
+		return false
+	}
+	standard := image.Output["standard"]
+	if standard == nil || standard["4K"] > 0 || standard["8K"] > 0 {
+		return false
+	}
+	return image.Output["layers"] != nil || image.LowTierMaxPixels > 0 || (strings.EqualFold(image.DefaultSize, "2K") && standard["1K"] > 0 && standard["2K"] > 0)
+}
+
+func pricingImageTier(image *pricingImageTable, modelName, rawSize, rawQuality string, seedream bool) string {
+	trimmedModel := strings.TrimSpace(modelName)
+	if constant.IsNanoBanana3Model(trimmedModel) {
+		return dto.NanoBanana3TierForRequest(rawSize, rawQuality)
+	}
+	size := strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(rawSize, "×", "x")))
 	if size == "" || size == "AUTO" {
 		size = strings.ToUpper(image.DefaultSize)
 	}
@@ -484,7 +507,6 @@ func pricingImageTier(image *pricingImageTable, modelName, size string, seedream
 		}
 		return ""
 	}
-	trimmedModel := strings.TrimSpace(modelName)
 	if constant.IsKlingLongImageModel(trimmedModel) {
 		switch size {
 		case "1K", "2K":

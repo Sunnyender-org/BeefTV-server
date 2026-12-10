@@ -75,6 +75,8 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		switch {
 		case trimmedLower == "midjourney-v8.2" || strings.HasPrefix(trimmedLower, "vod/mj/"):
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		case trimmedLower == "nano-banana-3" || strings.HasPrefix(trimmedLower, "vod/gg/"):
+			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 		case trimmedLower == "hy-image-v3" || strings.HasPrefix(trimmedLower, "gpt-image-"):
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 		case trimmedLower == "tencent-og-image2" || trimmedLower == "tencent-og-image2.5-flare" || trimmedLower == "tencent-og-image2.5-sunburst" || trimmedLower == "tencent-og-image2.6-flare" || trimmedLower == "tencent-og-image2.6-sunburst":

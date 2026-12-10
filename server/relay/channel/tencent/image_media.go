@@ -11,7 +11,7 @@ func (a *DispatchAdaptor) SupportsDirectImageMedia(info *relaycommon.RelayInfo) 
 	upstream := tokenHubEffectiveModel(info)
 	switch a.Adaptor.(type) {
 	case *VODImageAdaptor:
-		return strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "vod/MJ/")
+		return strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "vod/MJ/") || strings.HasPrefix(upstream, "vod/GG/")
 	case *TokenHubAdaptor:
 		return isTokenHubImageModel(upstream) || isTokenHubOGModel(upstream)
 	default:

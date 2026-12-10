@@ -82,6 +82,7 @@ func TestWorkBuddyRoutesOnlyRequireTheWorkBuddyGroup(t *testing.T) {
 		"gpt-image-2.6-flare":            WorkBuddyCNYPricebookGroup,
 		"gpt-image-2-firefly":            WorkBuddyCNYPricebookGroup,
 		"nano-banana-2":                  WorkBuddyCNYPricebookGroup,
+		"nano-banana-3":                  WorkBuddyCNYPricebookGroup,
 		"nano-banana-pro":                WorkBuddyCNYPricebookGroup,
 		"remove-bg":                      WorkBuddyCNYPricebookGroup,
 		"aurora-upscaler-creative":       WorkBuddyCNYPricebookGroup,

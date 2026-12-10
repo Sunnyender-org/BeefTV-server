@@ -1117,6 +1117,31 @@ function itemPrices(row, kind) {
     }
     if (klingItems.length > 0) return klingItems;
   }
+  if (kind === 'image' && row.model_name === 'nano-banana-3') {
+    const table = row.image_price_table;
+    const standard = table?.output?.standard;
+    const nbItems = [];
+    for (const size of ['1K', '2K', '4K', '8K']) {
+      if (isPrice(standard?.[size])) {
+        nbItems.push({
+          spec: size,
+          project: '图像生成',
+          unit: '张',
+          value: Number(standard[size]),
+        });
+      }
+    }
+    if (isPrice(table?.reference)) {
+      nbItems.push({
+        spec: '每张',
+        project: '参考图',
+        unit: '张',
+        value: Number(table.reference),
+        freeLabel: true,
+      });
+    }
+    if (nbItems.length > 0) return nbItems;
+  }
   if (kind === 'image' && row.model_name === 'kling-long-image-4.0') {
     const table = row.image_price_table;
     const output = table?.output || {};
@@ -1205,7 +1230,7 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
   return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
-      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && row.model_name !== 'kling-image-4.0' && row.model_name !== 'kling-long-image-4.0' && Boolean(defaultImageTier(row.image_price_table));
+      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && row.model_name !== 'kling-image-4.0' && row.model_name !== 'kling-long-image-4.0' && row.model_name !== 'nano-banana-3' && Boolean(defaultImageTier(row.image_price_table));
       const cap = capabilities?.[row.model_name];
       const label = row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
       return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>

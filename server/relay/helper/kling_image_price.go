@@ -34,17 +34,21 @@ func klingImagePrice(c *gin.Context, info *relaycommon.RelayInfo, request *dto.I
 			return types.PriceData{}, errors.New("invalid Kling image reference count")
 		}
 	}
+	quality := s.PriceQuality
+	if quality == "" {
+		quality = "standard"
+	}
+	return settleStandardImageTierPrice(c, info, request, quality, s.Tier, inputs, s.MaxOutputs, book, group)
+}
+
+func settleStandardImageTierPrice(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ImageRequest, quality, tier string, inputs, outputs int, book string, group types.GroupRatioInfo) (types.PriceData, error) {
 	if book != "" {
 		group = types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}
 	}
 	if math.IsNaN(group.GroupRatio) || math.IsInf(group.GroupRatio, 0) || group.GroupRatio < 0 {
 		return types.PriceData{}, errors.New("invalid image pricing group ratio")
 	}
-	quality := s.PriceQuality
-	if quality == "" {
-		quality = "standard"
-	}
-	output, reference, version, currency, err := ratio_setting.ResolveImageTierPrice(request.Model, quality, s.Tier, book, inputs)
+	output, reference, version, currency, err := ratio_setting.ResolveImageTierPrice(request.Model, quality, tier, book, inputs)
 	if err != nil {
 		return types.PriceData{}, err
 	}
@@ -52,17 +56,17 @@ func klingImagePrice(c *gin.Context, info *relaycommon.RelayInfo, request *dto.I
 		Model:            request.Model,
 		Quality:          quality,
 		Size:             request.Size,
-		Resolution:       s.Tier,
+		Resolution:       tier,
 		ReferenceCount:   inputs,
 		ReferencePrice:   reference,
-		OutputCount:      s.MaxOutputs,
+		OutputCount:      outputs,
 		OutputPrice:      output,
-		OutputTierPrices: map[string]float64{s.Tier: output},
+		OutputTierPrices: map[string]float64{tier: output},
 		PricebookID:      book,
 		PricingVersion:   version,
 		Currency:         currency,
 	}
-	amount := decimal.NewFromFloat(output).Mul(decimal.NewFromInt(int64(s.MaxOutputs))).
+	amount := decimal.NewFromFloat(output).Mul(decimal.NewFromInt(int64(outputs))).
 		Add(decimal.NewFromFloat(reference).Mul(decimal.NewFromInt(int64(inputs))))
 	price := types.PriceData{
 		UsePrice:              true,

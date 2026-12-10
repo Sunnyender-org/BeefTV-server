@@ -228,6 +228,7 @@ describe('image tier key parsing and grouping', () => {
     expect(inferImageTierFamily('dola-seedream-5-5-261028')).toBe('seedream');
     expect(inferImageTierFamily('kling-image-4.0')).toBe('kling');
     expect(inferImageTierFamily('kling-long-image-4.0')).toBe('kling_long');
+    expect(inferImageTierFamily('nano-banana-3')).toBe('nano_banana_3');
     expect(inferImageTierFamily('black-forest-labs/flux-1.1-pro')).toBeNull();
     expect(inferImageTierFamily('gpt-5.5')).toBeNull();
 
@@ -262,6 +263,23 @@ describe('image tier key parsing and grouping', () => {
       resolutions: ['2K', '4K', '8K'],
     });
     expect(parseImageTierKey('kling-image-4.0/standard/1K')).toBeNull();
+
+    const { groups: nb3Groups } = groupImageTierKeys([
+      'nano-banana-3/standard/1K',
+      'nano-banana-3/standard/2K',
+      'nano-banana-3/standard/4K',
+      'nano-banana-3/standard/8K',
+      'nano-banana-3/reference',
+    ]);
+    const nb3 = nb3Groups.get('nano-banana-3');
+    expect(nb3.family).toBe('nano_banana_3');
+    expect(nb3.qualities).toEqual(['standard']);
+    expect(nb3.resolutions).toEqual(['1K', '2K', '4K', '8K']);
+    expect(nb3.referenceKey).toBe('nano-banana-3/reference');
+    expect(resolveImageTierGrid(nb3)).toEqual({
+      qualities: ['standard'],
+      resolutions: ['1K', '2K', '4K', '8K'],
+    });
     expect(parseImageTierKey('custom-model/standard/1K')).toEqual({
       base: 'custom-model',
       kind: 'tier',

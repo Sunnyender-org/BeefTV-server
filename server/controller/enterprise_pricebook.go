@@ -239,6 +239,8 @@ func enterpriseHasImageOutputPrice(prices map[string]ratio_setting.EnterpriseCNY
 		qualities, sizes = []string{"webpage", "ecommerce_short", "ecommerce_medium", "ecommerce_long"}, []string{"1K", "2K"}
 	} else if constant.IsKlingV4ImageModel(name) {
 		qualities, sizes = []string{"standard"}, []string{"2K", "4K", "8K"}
+	} else if constant.IsNanoBanana3Model(name) {
+		qualities, sizes = []string{"standard"}, []string{"1K", "2K", "4K", "8K"}
 	} else if name == constant.MidjourneyV82Model {
 		qualities, sizes = []string{"standard"}, []string{"1K"}
 	}

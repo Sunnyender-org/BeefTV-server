@@ -25,6 +25,7 @@ type ImagePriceTable struct {
 	Reference           *float64                      `json:"reference,omitempty"`
 	FreeReferenceImages *int                          `json:"free_reference_images,omitempty"`
 	LowTierMaxPixels    int64                         `json:"low_tier_max_pixels,omitempty"`
+	TierMode            string                        `json:"tier_mode,omitempty"`
 	DefaultQuality      string                        `json:"default_quality"`
 	DefaultSize         string                        `json:"default_size"`
 	AutoQuality         string                        `json:"auto_quality,omitempty"`

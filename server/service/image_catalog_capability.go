@@ -321,6 +321,44 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.Size.Tiers = deriveImageSizeTiers(presets, c.Size.Values)
 		return c
 	}
+	if strings.HasPrefix(upstream, "vod/GG/") {
+		presets := dto.NanoBanana3SizePresets()
+		c.References.MaxImages = dto.NanoBanana3MaxReferences
+		c.References.MaskSupported = false
+		c.MaxOutputs = dto.NanoBanana3MaxOutputs
+		c.Size.Default = "1024x1024"
+		c.Size.AllowCustom = false
+		c.Size.Presets = presets
+		c.Size.Values = expandImageCatalogPresetValues([]string{"1K", "2K", "4K", "8K"}, presets, true)
+		c.Size.Tiers = deriveImageSizeTiers(presets, c.Size.Values)
+		c.Quality = dto.ImageQualityConfig{Supported: false, Values: []string{}, Default: "standard"}
+		c.TransparentBackground.Supported = true
+		c.Background = &dto.ImageBackgroundConfig{
+			Supported: true,
+			Values:    []string{"auto", "transparent", "opaque"},
+			Default:   "auto",
+		}
+		c.OutputFormat = dto.ImageOutputFormatConfig{Supported: true, Values: []string{"png", "jpeg", "svg"}, Default: "png"}
+		c.ResponseFormat = dto.ImageResponseFormat{Supported: true, Value: "url"}
+		ratios := make([]any, 0, len(dto.NanoBanana3SupportedAspectRatios())+1)
+		ratios = append(ratios, "auto")
+		for _, r := range dto.NanoBanana3SupportedAspectRatios() {
+			ratios = append(ratios, r)
+		}
+		c.Controls = map[string]dto.MediaTaskControl{
+			"aspect_ratio": {
+				Type:    "string",
+				Enum:    ratios,
+				Default: "auto",
+			},
+			"thinking_level": {
+				Type:    "string",
+				Enum:    []any{"minimal", "medium", "high"},
+				Default: "medium",
+			},
+		}
+		return c
+	}
 	if strings.HasPrefix(upstream, "vod/OG/") || strings.HasPrefix(upstream, "custom-model-og-") {
 		is26 := strings.Contains(upstream, "2.6") || strings.Contains(upstream, "v2.6")
 		presets := dto.TencentOGImageSizePresets("")
