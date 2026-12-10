@@ -54,6 +54,7 @@ const UsersPage = () => {
     loading,
     searching,
     market,
+    dedicatedBeefTV,
     changeMarket,
 
     // Description state
@@ -77,6 +78,7 @@ const UsersPage = () => {
         visible={showEditUser}
         handleClose={closeEditUser}
         editingUser={editingUser}
+        dedicatedBeefTV={dedicatedBeefTV}
       />
 
       <CardPro
@@ -87,6 +89,7 @@ const UsersPage = () => {
             setCompactMode={setCompactMode}
             market={market}
             changeMarket={changeMarket}
+            dedicatedBeefTV={dedicatedBeefTV}
             loading={loading}
             t={t}
           />
@@ -99,6 +102,7 @@ const UsersPage = () => {
               onGrantRechargeDiscount={() =>
                 usersData.openGrantRechargeDiscount(usersData.selectedUsers)
               }
+              dedicatedBeefTV={dedicatedBeefTV}
               t={t}
             />
 

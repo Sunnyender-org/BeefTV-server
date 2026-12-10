@@ -24,6 +24,7 @@ const UsersActions = ({
   setShowAddUser,
   selectedUsers = [],
   onGrantRechargeDiscount,
+  dedicatedBeefTV = false,
   t,
 }) => {
   const handleAddUser = () => {
@@ -35,14 +36,16 @@ const UsersActions = ({
       <Button className='w-full md:w-auto' onClick={handleAddUser} size='small'>
         {t('添加用户')}
       </Button>
-      <Button
-        className='w-full md:w-auto'
-        size='small'
-        disabled={!selectedUsers.length}
-        onClick={onGrantRechargeDiscount}
-      >
-        {t('发放永久 8 折')}
-      </Button>
+      {!dedicatedBeefTV && (
+        <Button
+          className='w-full md:w-auto'
+          size='small'
+          disabled={!selectedUsers.length}
+          onClick={onGrantRechargeDiscount}
+        >
+          {t('发放永久 8 折')}
+        </Button>
+      )}
     </div>
   );
 };

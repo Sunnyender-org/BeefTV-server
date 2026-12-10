@@ -392,9 +392,16 @@ func NormalizeBusinessMarketScope(scope string) (string, bool) {
 	}
 }
 
+func businessSummaryIncludesCosts(scope string) bool {
+	return scope == BusinessMarketConsolidated || (scope == BusinessMarketEnterprise && common.IsDedicatedBeefTVServer())
+}
+
 func businessMarketScope(scope string) BusinessMarketScope {
 	switch scope {
 	case BusinessMarketEnterprise:
+		if common.IsDedicatedBeefTVServer() {
+			return BusinessMarketScope{Market: scope, Label: "BeefTV", QuotaUnit: "CNY", QuotaSymbol: "¥", CostsAllocated: true}
+		}
 		return BusinessMarketScope{Market: scope, Label: "企业业务", QuotaUnit: "CNY", QuotaSymbol: "¥", CostsAllocated: false}
 	case BusinessMarketDomestic:
 		return BusinessMarketScope{
@@ -459,8 +466,9 @@ func BuildBusinessSummary(dateRange BusinessDateRange, loc *time.Location, reque
 	if err != nil {
 		return BusinessSummaryResponse{}, err
 	}
+	includeCosts := businessSummaryIncludesCosts(scope)
 	totals := BusinessTotals{USDExchangeRate: rate, ConsumedUSDEquivalent: businessLegacyUSDQuota(0, scope, false)}
-	if scope == BusinessMarketConsolidated {
+	if includeCosts {
 		totals.CostCNY = cash.TotalCost + affiliateWithdrawals.TotalCost
 		totals.ManualIncomeCNY = cash.TotalIncome
 	}
@@ -481,12 +489,12 @@ func BuildBusinessSummary(dateRange BusinessDateRange, loc *time.Location, reque
 		}
 		date := day.Format("2006-01-02")
 		manualIncome := float64(0)
-		if scope == BusinessMarketConsolidated {
+		if includeCosts {
 			manualIncome = cash.IncomeByDate[date]
 		}
 		revenue := topup.MoneyCNY + sub.MoneyCNY + (topup.MoneyUSD+sub.MoneyUSD)*rate + manualIncome
 		cost := float64(0)
-		if scope == BusinessMarketConsolidated {
+		if includeCosts {
 			cost = cash.CostByDate[date] + affiliateWithdrawals.CostByDate[date]
 		}
 		point := BusinessDailyPoint{
@@ -1363,7 +1371,7 @@ func businessBreakdowns(dateRange BusinessDateRange, rate float64, affiliateWith
 		return BusinessBreakdowns{}, err
 	}
 	costs := []BusinessCostBreakdown{}
-	if scope == BusinessMarketConsolidated {
+	if businessSummaryIncludesCosts(scope) {
 		costs, err = businessCostBreakdown(dateRange.StartDate, dateRange.EndDate, affiliateWithdrawals)
 		if err != nil {
 			return BusinessBreakdowns{}, err

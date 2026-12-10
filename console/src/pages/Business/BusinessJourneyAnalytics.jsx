@@ -56,6 +56,7 @@ const { Text, Title } = Typography;
 export default function BusinessJourneyAnalytics({
   params,
   market = 'global',
+  dedicatedBeefTV = false,
   reloadToken = 0,
   onDataChange,
 }) {
@@ -242,7 +243,9 @@ export default function BusinessJourneyAnalytics({
             </Radio>
           ))}
         </RadioGroup>
-        <Tag color='blue'>{t(JOURNEY_MARKET_LABELS[market])}</Tag>
+        <Tag color={dedicatedBeefTV ? 'violet' : 'blue'}>
+          {dedicatedBeefTV ? 'BeefTV' : t(JOURNEY_MARKET_LABELS[market])}
+        </Tag>
       </div>
       <div className='mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-semi-color-border p-3'>
         <span className='sr-only' id='journey-identity-label'>

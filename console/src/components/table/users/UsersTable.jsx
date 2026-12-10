@@ -48,6 +48,7 @@ const UsersTable = (usersData) => {
     compactMode,
     riskWhitelistTogglingUserId,
     market,
+    dedicatedBeefTV = false,
     handlePageChange,
     handlePageSizeChange,
     handleRow,
@@ -177,6 +178,7 @@ const UsersTable = (usersData) => {
       setUserRiskControlWhitelist,
       riskWhitelistTogglingUserId,
       market,
+      dedicatedBeefTV,
       isMobile,
     });
   }, [
@@ -197,6 +199,7 @@ const UsersTable = (usersData) => {
     setUserRiskControlWhitelist,
     riskWhitelistTogglingUserId,
     market,
+    dedicatedBeefTV,
     isMobile,
   ]);
 
@@ -230,7 +233,7 @@ const UsersTable = (usersData) => {
         }}
         hidePagination={true}
         loading={loading}
-        rowSelection={rowSelection}
+        rowSelection={dedicatedBeefTV ? undefined : rowSelection}
         onRow={handleRow}
         empty={
           <Empty
@@ -311,6 +314,7 @@ const UsersTable = (usersData) => {
         visible={showAffiliateWithdrawalModal}
         onCancel={() => setShowAffiliateWithdrawalModal(false)}
         user={modalUser}
+        dedicatedBeefTV={dedicatedBeefTV}
         t={t}
         onSuccess={() => refresh?.()}
       />
@@ -319,20 +323,23 @@ const UsersTable = (usersData) => {
         visible={showNewUserQuotaGrantModal}
         onCancel={() => setShowNewUserQuotaGrantModal(false)}
         user={modalUser}
+        dedicatedBeefTV={dedicatedBeefTV}
         t={t}
         onSuccess={() => refresh?.()}
       />
 
-      <GrantRechargeDiscountModal
-        visible={showGrantRechargeDiscount}
-        onCancel={closeGrantRechargeDiscount}
-        users={grantUsers}
-        t={t}
-        onSuccess={(statuses) => {
-          mergeDiscountStatuses?.(statuses);
-          refresh?.();
-        }}
-      />
+      {!dedicatedBeefTV && (
+        <GrantRechargeDiscountModal
+          visible={showGrantRechargeDiscount}
+          onCancel={closeGrantRechargeDiscount}
+          users={grantUsers}
+          t={t}
+          onSuccess={(statuses) => {
+            mergeDiscountStatuses?.(statuses);
+            refresh?.();
+          }}
+        />
+      )}
     </>
   );
 };

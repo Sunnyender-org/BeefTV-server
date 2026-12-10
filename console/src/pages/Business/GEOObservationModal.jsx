@@ -35,6 +35,7 @@ import {
 import { Save, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../helpers';
+import { siteBrand } from '../../helpers/site-brand';
 
 const { Text } = Typography;
 
@@ -97,7 +98,12 @@ function brandStatusMeta(status, t) {
   return { label: t('无法判断'), color: 'amber' };
 }
 
-const GEOObservationModal = ({ visible, onCancel, onSaved }) => {
+const GEOObservationModal = ({
+  visible,
+  onCancel,
+  onSaved,
+  brandName = siteBrand().name,
+}) => {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('single');
   const [catalog, setCatalog] = useState(null);
@@ -299,8 +305,11 @@ const GEOObservationModal = ({ visible, onCancel, onSaved }) => {
     ],
     citation: [
       { value: 'unknown', label: t('无法判断') },
-      { value: 'cited', label: t('已引用 BeefAPI') },
-      { value: 'not_cited', label: t('未引用 BeefAPI') },
+      { value: 'cited', label: t('已引用 {{brand}}', { brand: brandName }) },
+      {
+        value: 'not_cited',
+        label: t('未引用 {{brand}}', { brand: brandName }),
+      },
     ],
     absorption: [
       { value: 'unknown', label: t('无法判断') },
@@ -534,7 +543,7 @@ const GEOObservationModal = ({ visible, onCancel, onSaved }) => {
               </label>
               <label>
                 <div className='mb-1 text-xs text-semi-color-text-2'>
-                  {t('BeefAPI 引用')}
+                  {t('{{brand}} 引用', { brand: brandName })}
                 </div>
                 <Select
                   className='w-full'
@@ -648,7 +657,11 @@ const GEOObservationModal = ({ visible, onCancel, onSaved }) => {
                 placeholder={JSON.stringify({
                   observations: [
                     {
-                      prompt_id: 'what-is-beefapi',
+                      prompt_id:
+                        catalog?.prompts?.[0]?.id ||
+                        (brandName === 'BeefTV'
+                          ? 'what-is-beeftv'
+                          : 'what-is-beefapi'),
                       platform: 'chatgpt',
                       surface: 'web',
                       run: 1,

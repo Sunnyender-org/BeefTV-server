@@ -137,6 +137,7 @@ func GetStatus(c *gin.Context) {
 		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
 		"site_context":                site,
+		"dedicated_beeftv":            common.IsDedicatedBeefTVServer(),
 	}
 	if site.Brand == "beeftv" {
 		if !common.IsDedicatedBeefTVServer() {

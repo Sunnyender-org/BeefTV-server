@@ -75,3 +75,55 @@ func TestBeefTVStatusPasskeyLoginFollowsDedicatedServerMode(t *testing.T) {
 	passkeySettings.Enabled = false
 	require.Equal(t, false, queryStatus("beeftv.cn")["passkey_login"], "dedicated BeefTV server must respect admin passkey disable toggle")
 }
+
+func TestGetStatusExposesDedicatedBeefTVMode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	common.OptionMapRWMutex.Lock()
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = originalOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	queryStatus := func(site service.SiteContext) map[string]any {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "https://"+site.EntryHost+"/api/status", nil)
+		c.Set(middleware.SiteContextKey, site)
+		GetStatus(c)
+		require.Equal(t, 200, w.Code)
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+		return resp.Data
+	}
+
+	beeftvSite := service.SiteContext{
+		Brand:     "beeftv",
+		Market:    service.SiteMarketEnterprise,
+		EntryHost: "beeftv.cn",
+		AppOrigin: "https://beeftv.cn/",
+	}
+	sharedSite := service.SiteContext{
+		Brand:     "beefapi",
+		Market:    service.SiteMarketDomestic,
+		EntryHost: "beefapi.com",
+		AppOrigin: "https://beefapi.com/",
+	}
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "false")
+	require.Equal(t, false, queryStatus(beeftvSite)["dedicated_beeftv"])
+	require.Equal(t, false, queryStatus(sharedSite)["dedicated_beeftv"])
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "")
+	require.Equal(t, false, queryStatus(beeftvSite)["dedicated_beeftv"])
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "true")
+	require.Equal(t, true, queryStatus(beeftvSite)["dedicated_beeftv"])
+	require.Equal(t, true, queryStatus(sharedSite)["dedicated_beeftv"])
+}

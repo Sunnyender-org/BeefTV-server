@@ -17,16 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useContext, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../helpers';
-import { normalizeUserMarket } from '../../components/table/users/user-market';
+import { StatusContext } from '../../context/Status';
+import { isDedicatedBeefTVMode } from '../../helpers/site-brand';
+import {
+  normalizeUserMarket,
+  resolveEffectiveUserMarket,
+  USER_MARKETS,
+} from '../../components/table/users/user-market';
 import { ITEMS_PER_PAGE } from '../../constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import { fetchAdminRechargeDiscounts } from '../../helpers/recharge-discount';
 
 export const useUsersData = () => {
   const { t } = useTranslation();
+  const [statusState] = useContext(StatusContext);
+  const dedicatedBeefTV = isDedicatedBeefTVMode(statusState?.status);
   const [compactMode, setCompactMode] = useTableCompactMode('users');
 
   // State management
@@ -38,8 +46,14 @@ export const useUsersData = () => {
   const [groupOptions, setGroupOptions] = useState([]);
   const [userCount, setUserCount] = useState(0);
   const [market, setMarket] = useState(() =>
-    normalizeUserMarket(localStorage.getItem('admin-user-market')),
+    resolveEffectiveUserMarket(
+      localStorage.getItem('admin-user-market'),
+      dedicatedBeefTV,
+    ),
   );
+  const effectiveMarket = resolveEffectiveUserMarket(market, dedicatedBeefTV);
+  const loadedMarketRef = useRef(effectiveMarket);
+  const listRequestIdRef = useRef(0);
   const [riskWhitelistTogglingUserId, setRiskWhitelistTogglingUserId] =
     useState(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
@@ -89,7 +103,11 @@ export const useUsersData = () => {
     });
   };
 
-  const refreshDiscountStatuses = async (userList) => {
+  const refreshDiscountStatuses = async (userList, requestId) => {
+    if (dedicatedBeefTV) {
+      setDiscountByUserId({});
+      return;
+    }
     const ids = (userList || [])
       .map((user) => user?.id)
       .filter((id) => Number.isInteger(id) && id > 0);
@@ -99,6 +117,9 @@ export const useUsersData = () => {
     }
     try {
       const rows = await fetchAdminRechargeDiscounts(API, ids);
+      if (requestId !== undefined && requestId !== listRequestIdRef.current) {
+        return;
+      }
       const next = {};
       for (const row of rows) {
         if (row.user_id) next[row.user_id] = row;
@@ -110,12 +131,12 @@ export const useUsersData = () => {
   };
 
   // Set user format with key field
-  const setUserFormat = (nextUsers) => {
+  const setUserFormat = (nextUsers, requestId) => {
     for (let i = 0; i < nextUsers.length; i++) {
       nextUsers[i].key = nextUsers[i].id;
     }
     setUsers(nextUsers);
-    refreshDiscountStatuses(nextUsers);
+    refreshDiscountStatuses(nextUsers, requestId);
   };
 
   const openGrantRechargeDiscount = (targets) => {
@@ -148,21 +169,38 @@ export const useUsersData = () => {
   };
 
   // Load users data
-  const loadUsers = async (startIdx, pageSize, marketOverride = market) => {
-    setLoading(true);
-    const res = await API.get(
-      `/api/user/?p=${startIdx}&page_size=${pageSize}&market=${encodeURIComponent(marketOverride)}`,
+  const loadUsers = async (
+    startIdx,
+    pageSize,
+    marketOverride = effectiveMarket,
+  ) => {
+    const resolvedMarket = resolveEffectiveUserMarket(
+      marketOverride,
+      dedicatedBeefTV,
     );
-    const { success, message, data } = res.data;
-    if (success) {
-      const newPageData = data.items;
-      setActivePage(data.page);
-      setUserCount(data.total);
-      setUserFormat(newPageData);
-    } else {
-      showError(message);
+    const requestId = listRequestIdRef.current + 1;
+    listRequestIdRef.current = requestId;
+    loadedMarketRef.current = resolvedMarket;
+    setLoading(true);
+    try {
+      const res = await API.get(
+        `/api/user/?p=${startIdx}&page_size=${pageSize}&market=${encodeURIComponent(resolvedMarket)}`,
+      );
+      if (requestId !== listRequestIdRef.current) return;
+      const { success, message, data } = res.data;
+      if (success) {
+        const newPageData = data.items;
+        setActivePage(data.page);
+        setUserCount(data.total);
+        setUserFormat(newPageData, requestId);
+      } else {
+        showError(message);
+      }
+    } finally {
+      if (requestId === listRequestIdRef.current) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   };
 
   // Search users with keyword and group
@@ -171,8 +209,13 @@ export const useUsersData = () => {
     pageSize,
     searchKeyword = null,
     searchGroup = null,
-    marketOverride = market,
+    marketOverride = effectiveMarket,
   ) => {
+    const resolvedMarket = resolveEffectiveUserMarket(
+      marketOverride,
+      dedicatedBeefTV,
+    );
+    loadedMarketRef.current = resolvedMarket;
     clearSelection();
     // If no parameters passed, get values from form
     if (searchKeyword === null || searchGroup === null) {
@@ -184,30 +227,40 @@ export const useUsersData = () => {
     searchKeyword = searchKeyword.trim();
     if (searchKeyword === '' && searchGroup === '') {
       // If keyword is blank, load files instead
-      await loadUsers(startIdx, pageSize, marketOverride);
+      await loadUsers(startIdx, pageSize, resolvedMarket);
       return;
     }
+    const requestId = listRequestIdRef.current + 1;
+    listRequestIdRef.current = requestId;
     setSearching(true);
-    const res = await API.get(
-      `/api/user/search?keyword=${encodeURIComponent(searchKeyword)}&group=${encodeURIComponent(searchGroup)}&p=${startIdx}&page_size=${pageSize}&market=${encodeURIComponent(marketOverride)}`,
-    );
-    const { success, message, data } = res.data;
-    if (success) {
-      const newPageData = data.items;
-      setActivePage(data.page);
-      setUserCount(data.total);
-      setUserFormat(newPageData);
-    } else {
-      showError(message);
+    try {
+      const res = await API.get(
+        `/api/user/search?keyword=${encodeURIComponent(searchKeyword)}&group=${encodeURIComponent(searchGroup)}&p=${startIdx}&page_size=${pageSize}&market=${encodeURIComponent(resolvedMarket)}`,
+      );
+      if (requestId !== listRequestIdRef.current) return;
+      const { success, message, data } = res.data;
+      if (success) {
+        const newPageData = data.items;
+        setActivePage(data.page);
+        setUserCount(data.total);
+        setUserFormat(newPageData, requestId);
+      } else {
+        showError(message);
+      }
+    } finally {
+      if (requestId === listRequestIdRef.current) {
+        setSearching(false);
+      }
     }
-    setSearching(false);
   };
 
   const changeMarket = async (nextMarket) => {
     clearSelection();
-    const normalized = normalizeUserMarket(nextMarket);
+    const normalized = resolveEffectiveUserMarket(nextMarket, dedicatedBeefTV);
     setMarket(normalized);
-    localStorage.setItem('admin-user-market', normalized);
+    if (!dedicatedBeefTV) {
+      localStorage.setItem('admin-user-market', normalized);
+    }
     setActivePage(1);
     const { searchKeyword, searchGroup } = getFormValues();
     if (searchKeyword === '' && searchGroup === '') {
@@ -342,9 +395,9 @@ export const useUsersData = () => {
     const { searchKeyword, searchGroup } = getFormValues();
     try {
       if (searchKeyword === '' && searchGroup === '') {
-        await loadUsers(1, size, market);
+        await loadUsers(1, size, effectiveMarket);
       } else {
-        await searchUsers(1, size, searchKeyword, searchGroup, market);
+        await searchUsers(1, size, searchKeyword, searchGroup, effectiveMarket);
       }
     } catch (reason) {
       showError(reason);
@@ -406,13 +459,35 @@ export const useUsersData = () => {
 
   // Initialize data on component mount
   useEffect(() => {
-    loadUsers(1, pageSize)
+    loadUsers(1, pageSize, effectiveMarket)
       .then()
       .catch((reason) => {
         showError(reason);
       });
     fetchGroups().then();
   }, []);
+
+  // Re-lock and reload if /api/status resolves dedicated BeefTV mode after cold mount
+  useEffect(() => {
+    if (dedicatedBeefTV && loadedMarketRef.current !== USER_MARKETS.enterprise) {
+      setMarket(USER_MARKETS.enterprise);
+      setActivePage(1);
+      const { searchKeyword, searchGroup } = getFormValues();
+      const reload =
+        searchKeyword === '' && searchGroup === ''
+          ? loadUsers(1, pageSize, USER_MARKETS.enterprise)
+          : searchUsers(
+              1,
+              pageSize,
+              searchKeyword,
+              searchGroup,
+              USER_MARKETS.enterprise,
+            );
+      reload.catch((reason) => {
+        showError(reason);
+      });
+    }
+  }, [dedicatedBeefTV]);
 
   return {
     // Data state
@@ -421,7 +496,8 @@ export const useUsersData = () => {
     activePage,
     pageSize,
     userCount,
-    market,
+    market: effectiveMarket,
+    dedicatedBeefTV,
     searching,
     groupOptions,
     riskWhitelistTogglingUserId,

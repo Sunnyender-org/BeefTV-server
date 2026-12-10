@@ -17,15 +17,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useContext, useEffect, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess, isRoot } from '../../../../helpers';
+import { StatusContext } from '../../../../context/Status';
+import { isDedicatedBeefTVMode } from '../../../../helpers/site-brand';
 import {
+  defaultWalletAdjustMarket,
   formatMarketQuota,
   getMarketMoneyConfig,
   marketAmountToQuota,
   quotaToMarketAmount,
   USER_MARKETS,
+  visibleAffRateMarkets,
+  visibleEditWalletMarkets,
   walletForMarket,
 } from '../user-market';
 import { useIsMobile } from '../../../../hooks/common/useIsMobile';
@@ -94,7 +99,16 @@ const WalletSummary = ({ market, user, onAdjust, t }) => {
             {formatMarketQuota(wallet.quota, market)}
           </div>
         </div>
-        <Tag color={isGlobal ? 'blue' : 'amber'} shape='circle'>
+        <Tag
+          color={
+            isGlobal
+              ? 'blue'
+              : market === USER_MARKETS.enterprise
+                ? 'violet'
+                : 'amber'
+          }
+          shape='circle'
+        >
           {market === USER_MARKETS.enterprise
             ? 'BeefTV'
             : isGlobal
@@ -134,13 +148,18 @@ const WalletSummary = ({ market, user, onAdjust, t }) => {
 
 const EditUserModal = (props) => {
   const { t } = useTranslation();
+  const [statusState] = useContext(StatusContext);
+  const dedicatedBeefTV =
+    props.dedicatedBeefTV ?? isDedicatedBeefTVMode(statusState?.status);
   const userId = props.editingUser.id;
   const [loading, setLoading] = useState(true);
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
   const [adjustQuotaLocal, setAdjustQuotaLocal] = useState('');
   const [adjustAmountLocal, setAdjustAmountLocal] = useState('');
   const [adjustMode, setAdjustMode] = useState('add');
-  const [adjustMarket, setAdjustMarket] = useState(USER_MARKETS.domestic);
+  const [adjustMarket, setAdjustMarket] = useState(() =>
+    defaultWalletAdjustMarket(dedicatedBeefTV),
+  );
   const [adjustReason, setAdjustReason] = useState('');
   const [adjustLoading, setAdjustLoading] = useState(false);
   const isMobile = useIsMobile();
@@ -204,7 +223,10 @@ const EditUserModal = (props) => {
     if (success) {
       data.password = '';
       data.quota_amount = Number(
-        quotaToMarketAmount(data.quota || 0, USER_MARKETS.domestic).toFixed(6),
+        quotaToMarketAmount(
+          data.quota || 0,
+          defaultWalletAdjustMarket(dedicatedBeefTV),
+        ).toFixed(6),
       );
       setInputs({ ...getInitValues(), ...data });
       // 初始化返佣覆盖值（后端存 0~1，UI 层显示为百分比）
@@ -232,7 +254,9 @@ const EditUserModal = (props) => {
   };
 
   // 单独保存返佣比例覆盖；走 dedicated admin endpoint，不进 main submit。
-  const saveAffRate = async (market = USER_MARKETS.domestic) => {
+  const saveAffRate = async (
+    market = defaultWalletAdjustMarket(dedicatedBeefTV),
+  ) => {
     if (!userId) return;
     const localValue =
       market === USER_MARKETS.global
@@ -255,7 +279,9 @@ const EditUserModal = (props) => {
       if (success) {
         showSuccess(
           ratePayload === null
-            ? t('已清除返佣覆盖（恢复使用该站默认比例）')
+            ? dedicatedBeefTV
+              ? t('已清除返佣覆盖（恢复使用全站默认比例）')
+              : t('已清除返佣覆盖（恢复使用该站默认比例）')
             : t('返佣比例已保存'),
         );
         props.refresh && props.refresh();
@@ -400,8 +426,14 @@ const EditUserModal = (props) => {
     setBindingModalVisible(false);
   };
 
+  useEffect(() => {
+    if (dedicatedBeefTV) {
+      setAdjustMarket(USER_MARKETS.enterprise);
+    }
+  }, [dedicatedBeefTV]);
+
   const openWalletAdjustment = (market) => {
-    setAdjustMarket(market);
+    setAdjustMarket(dedicatedBeefTV ? USER_MARKETS.enterprise : market);
     setAdjustMode('add');
     setAdjustQuotaLocal('');
     setAdjustAmountLocal('');
@@ -470,9 +502,10 @@ const EditUserModal = (props) => {
           const data = userRes.data.data;
           data.password = '';
           data.quota_amount = Number(
-            quotaToMarketAmount(data.quota || 0, USER_MARKETS.domestic).toFixed(
-              6,
-            ),
+            quotaToMarketAmount(
+              data.quota || 0,
+              defaultWalletAdjustMarket(dedicatedBeefTV),
+            ).toFixed(6),
           );
           setInputs({ ...getInitValues(), ...data });
         }
@@ -640,19 +673,25 @@ const EditUserModal = (props) => {
                             {t('资金账户')}
                           </Text>
                           <div className='text-xs text-[var(--semi-color-text-2)]'>
-                            {t('各站钱包隔离，调整时必须明确市场和原因')}
+                            {dedicatedBeefTV
+                              ? t('调整余额时请填写原因，系统会自动记录操作日志')
+                              : t('各站钱包隔离，调整时必须明确市场和原因')}
                           </div>
                         </div>
                       </div>
                       <Space spacing='tight' wrap>
-                        <Tag color='amber' shape='circle'>
-                          {t('国内')} ·{' '}
-                          {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
-                        </Tag>
-                        <Tag color='blue' shape='circle'>
-                          {t('海外')} ·{' '}
-                          {getMarketMoneyConfig(USER_MARKETS.global).currency}
-                        </Tag>
+                        {!dedicatedBeefTV && (
+                          <>
+                            <Tag color='amber' shape='circle'>
+                              {t('国内')} ·{' '}
+                              {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
+                            </Tag>
+                            <Tag color='blue' shape='circle'>
+                              {t('海外')} ·{' '}
+                              {getMarketMoneyConfig(USER_MARKETS.global).currency}
+                            </Tag>
+                          </>
+                        )}
                         <Tag color='violet' shape='circle'>
                           {'BeefTV'} ·{' '}
                           {
@@ -662,25 +701,22 @@ const EditUserModal = (props) => {
                         </Tag>
                       </Space>
                     </div>
-                    <div className='grid grid-cols-1 xl:grid-cols-3 gap-3'>
-                      <WalletSummary
-                        market={USER_MARKETS.domestic}
-                        user={inputs}
-                        onAdjust={openWalletAdjustment}
-                        t={t}
-                      />
-                      <WalletSummary
-                        market={USER_MARKETS.enterprise}
-                        user={inputs}
-                        onAdjust={openWalletAdjustment}
-                        t={t}
-                      />
-                      <WalletSummary
-                        market={USER_MARKETS.global}
-                        user={inputs}
-                        onAdjust={openWalletAdjustment}
-                        t={t}
-                      />
+                    <div
+                      className={`grid grid-cols-1 gap-3 ${
+                        dedicatedBeefTV ? '' : 'xl:grid-cols-3'
+                      }`}
+                    >
+                      {visibleEditWalletMarkets(dedicatedBeefTV).map(
+                        (walletMarket) => (
+                          <WalletSummary
+                            key={walletMarket}
+                            market={walletMarket}
+                            user={inputs}
+                            onAdjust={openWalletAdjustment}
+                            t={t}
+                          />
+                        ),
+                      )}
                     </div>
                   </Card>
                 )}
@@ -701,7 +737,9 @@ const EditUserModal = (props) => {
                           {t('权限设置')}
                         </Text>
                         <div className='text-xs text-gray-600'>
-                          {t('共享身份的角色与默认分组')}
+                          {dedicatedBeefTV
+                            ? t('账号角色与默认分组')
+                            : t('共享身份的角色与默认分组')}
                         </div>
                       </div>
                     </div>
@@ -959,11 +997,19 @@ const EditUserModal = (props) => {
                         },
                         {
                           market: USER_MARKETS.enterprise,
-                          label: t('BeefTV 邀请返佣比例'),
+                          label: dedicatedBeefTV
+                            ? t('邀请返佣比例')
+                            : t('BeefTV 邀请返佣比例'),
                           value: affRateEnterpriseLocal,
                           setValue: setAffRateEnterpriseLocal,
                         },
-                      ].map((row) => (
+                      ]
+                        .filter((row) =>
+                          visibleAffRateMarkets(dedicatedBeefTV).includes(
+                            row.market,
+                          ),
+                        )
+                        .map((row) => (
                         <React.Fragment key={row.market}>
                           <Col span={14}>
                             <Form.Slot label={row.label}>
@@ -976,7 +1022,11 @@ const EditUserModal = (props) => {
                                       : v,
                                   )
                                 }
-                                placeholder={t('使用该站默认比例')}
+                                placeholder={
+                                  dedicatedBeefTV
+                                    ? t('留空使用全站默认比例')
+                                    : t('使用该站默认比例')
+                                }
                                 suffix={t('%')}
                                 min={0}
                                 max={100}
@@ -1019,24 +1069,28 @@ const EditUserModal = (props) => {
                       ))}
                       <Col span={24}>
                         <Text type='secondary' size='small'>
-                          {t(
-                            '国内、海外、BeefTV 各自一份。留空用该站默认比例。填 0 关闭该站收益。',
-                          )}
+                          {dedicatedBeefTV
+                            ? t('留空使用全站默认比例，填 0 关闭该用户返佣收益。')
+                            : t(
+                                '国内、海外、BeefTV 各自一份。留空用该站默认比例。填 0 关闭该站收益。',
+                              )}
                         </Text>
                       </Col>
                     </Row>
-                    <AffiliateManualCreditPanel
-                      userId={userId}
-                      username={inputs?.username}
-                      affQuota={inputs?.aff_quota}
-                      affHistoryQuota={inputs?.aff_history_quota}
-                      onBalancesChange={(balances) =>
-                        setInputs((previous) =>
-                          previous ? { ...previous, ...balances } : previous,
-                        )
-                      }
-                      onRefresh={() => props.refresh?.()}
-                    />
+                    {!dedicatedBeefTV && (
+                      <AffiliateManualCreditPanel
+                        userId={userId}
+                        username={inputs?.username}
+                        affQuota={inputs?.aff_quota}
+                        affHistoryQuota={inputs?.aff_history_quota}
+                        onBalancesChange={(balances) =>
+                          setInputs((previous) =>
+                            previous ? { ...previous, ...balances } : previous,
+                          )
+                        }
+                        onRefresh={() => props.refresh?.()}
+                      />
+                    )}
                   </Card>
                 )}
 
@@ -1260,7 +1314,9 @@ const EditUserModal = (props) => {
             rows={3}
           />
           <div className='text-xs text-[var(--semi-color-text-2)] mt-1'>
-            {t('操作会记录管理员、市场、调整前后余额和原因')}
+            {dedicatedBeefTV
+              ? t('操作会记录管理员、调整前后余额和原因')
+              : t('操作会记录管理员、市场、调整前后余额和原因')}
           </div>
         </div>
       </Modal>

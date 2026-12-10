@@ -27,6 +27,11 @@ export function setStatusData(data) {
   localStorage.setItem('display_in_currency', data.display_in_currency);
   const siteContext = data.site_context || null;
   localStorage.setItem('site_context', JSON.stringify(siteContext));
+  if (typeof data.dedicated_beeftv === 'boolean') {
+    localStorage.setItem('dedicated_beeftv', String(data.dedicated_beeftv));
+  } else {
+    localStorage.removeItem('dedicated_beeftv');
+  }
   localStorage.setItem(
     'quota_display_type',
     siteContext?.display_currency === 'USD'

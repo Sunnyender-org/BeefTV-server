@@ -5,6 +5,27 @@ export function isBeefTVSite(hostname = globalThis.window?.location?.hostname) {
   return true;
 }
 
+export function isDedicatedBeefTVMode(status) {
+  if (status && typeof status === 'object' && 'dedicated_beeftv' in status) {
+    return status.dedicated_beeftv === true;
+  }
+  try {
+    const persistedFlag = globalThis.localStorage?.getItem('dedicated_beeftv');
+    if (persistedFlag === 'true') return true;
+    if (persistedFlag === 'false') return false;
+    const rawStatus = globalThis.localStorage?.getItem('status');
+    if (rawStatus) {
+      const parsed = JSON.parse(rawStatus);
+      if (parsed && typeof parsed === 'object' && 'dedicated_beeftv' in parsed) {
+        return parsed.dedicated_beeftv === true;
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted browser contexts or test environments.
+  }
+  return false;
+}
+
 export function isBeefTVCNHost(hostname = globalThis.window?.location?.hostname) {
   const normalized = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
   return normalized === 'beeftv.cn' || normalized === 'www.beeftv.cn';

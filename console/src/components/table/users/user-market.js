@@ -106,3 +106,45 @@ export const walletForMarket = (record, market) =>
 
 export const normalizeUserMarket = (market) =>
   Object.values(USER_MARKETS).includes(market) ? market : USER_MARKETS.all;
+
+export const resolveEffectiveUserMarket = (market, dedicatedBeefTV = false) =>
+  dedicatedBeefTV ? USER_MARKETS.enterprise : normalizeUserMarket(market);
+
+export const defaultWalletAdjustMarket = (dedicatedBeefTV = false) =>
+  dedicatedBeefTV ? USER_MARKETS.enterprise : USER_MARKETS.domestic;
+
+export const defaultUserActionMarket = (user, dedicatedBeefTV = false) => {
+  if (dedicatedBeefTV) {
+    return USER_MARKETS.enterprise;
+  }
+  return [USER_MARKETS.global, USER_MARKETS.enterprise].includes(
+    user?.signup_market,
+  )
+    ? user.signup_market
+    : USER_MARKETS.domestic;
+};
+
+export const visibleUserWalletMarkets = (
+  market = USER_MARKETS.all,
+  dedicatedBeefTV = false,
+) => {
+  if (dedicatedBeefTV) {
+    return [USER_MARKETS.enterprise];
+  }
+  const normalized = normalizeUserMarket(market);
+  return [
+    USER_MARKETS.domestic,
+    USER_MARKETS.enterprise,
+    USER_MARKETS.global,
+  ].filter((item) => normalized === USER_MARKETS.all || normalized === item);
+};
+
+export const visibleEditWalletMarkets = (dedicatedBeefTV = false) =>
+  dedicatedBeefTV
+    ? [USER_MARKETS.enterprise]
+    : [USER_MARKETS.domestic, USER_MARKETS.enterprise, USER_MARKETS.global];
+
+export const visibleAffRateMarkets = (dedicatedBeefTV = false) =>
+  dedicatedBeefTV
+    ? [USER_MARKETS.enterprise]
+    : [USER_MARKETS.domestic, USER_MARKETS.global, USER_MARKETS.enterprise];

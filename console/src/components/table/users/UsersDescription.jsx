@@ -30,6 +30,7 @@ const UsersDescription = ({
   setCompactMode,
   market,
   changeMarket,
+  dedicatedBeefTV = false,
   loading,
   t,
 }) => {
@@ -39,9 +40,18 @@ const UsersDescription = ({
         <div className='flex items-center gap-2'>
           <IconUserAdd style={{ color: 'var(--semi-color-primary)' }} />
           <div>
-            <Text strong>{t('用户管理')}</Text>
+            <div className='flex items-center gap-2'>
+              <Text strong>{t('用户管理')}</Text>
+              {dedicatedBeefTV && (
+                <Tag color='violet' shape='circle' size='small'>
+                  BeefTV · {getMarketMoneyConfig(USER_MARKETS.enterprise).currency}
+                </Tag>
+              )}
+            </div>
             <div className='text-xs text-[var(--semi-color-text-2)] mt-0.5'>
-              {t('共享账号，各站资金、Key 和调用事实分开管理')}
+              {dedicatedBeefTV
+                ? t('管理 BeefTV 账号、人民币钱包余额与调用权限')
+                : t('共享账号，各站资金、Key 和调用事实分开管理')}
             </div>
           </div>
         </div>
@@ -51,40 +61,42 @@ const UsersDescription = ({
           t={t}
         />
       </div>
-      <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-2'>
-        <RadioGroup
-          type='button'
-          value={market}
-          disabled={loading}
-          onChange={(event) => changeMarket(event.target.value)}
-          aria-label={t('用户市场视图')}
-        >
-          <Radio value='all'>{t('全部')}</Radio>
-          <Radio value='domestic'>{t('国内')}</Radio>
-          <Radio value='global'>{t('海外')}</Radio>
-          <Radio value='enterprise'>BeefTV</Radio>
-        </RadioGroup>
-        <Space spacing='tight' wrap>
-          {(market === 'all' || market === 'enterprise') && (
-            <Tag color='violet' shape='circle'>
-              {t('BeefTV 钱包')} ·{' '}
-              {getMarketMoneyConfig(USER_MARKETS.enterprise).currency}
-            </Tag>
-          )}
-          {(market === 'all' || market === 'domestic') && (
-            <Tag color='amber' shape='circle'>
-              {t('国内钱包')} ·{' '}
-              {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
-            </Tag>
-          )}
-          {(market === 'all' || market === 'global') && (
-            <Tag color='blue' shape='circle'>
-              {t('海外钱包')} ·{' '}
-              {getMarketMoneyConfig(USER_MARKETS.global).currency}
-            </Tag>
-          )}
-        </Space>
-      </div>
+      {!dedicatedBeefTV && (
+        <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-2'>
+          <RadioGroup
+            type='button'
+            value={market}
+            disabled={loading}
+            onChange={(event) => changeMarket(event.target.value)}
+            aria-label={t('用户市场视图')}
+          >
+            <Radio value='all'>{t('全部')}</Radio>
+            <Radio value='domestic'>{t('国内')}</Radio>
+            <Radio value='global'>{t('海外')}</Radio>
+            <Radio value='enterprise'>BeefTV</Radio>
+          </RadioGroup>
+          <Space spacing='tight' wrap>
+            {(market === 'all' || market === 'enterprise') && (
+              <Tag color='violet' shape='circle'>
+                {t('BeefTV 钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.enterprise).currency}
+              </Tag>
+            )}
+            {(market === 'all' || market === 'domestic') && (
+              <Tag color='amber' shape='circle'>
+                {t('国内钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
+              </Tag>
+            )}
+            {(market === 'all' || market === 'global') && (
+              <Tag color='blue' shape='circle'>
+                {t('海外钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.global).currency}
+              </Tag>
+            )}
+          </Space>
+        </div>
+      )}
     </div>
   );
 };

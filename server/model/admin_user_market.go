@@ -66,6 +66,9 @@ func scopeAdminUsersByMarket(query *gorm.DB, market string) *gorm.DB {
 	if market == AdminUserMarketAll {
 		return query
 	}
+	if market == WalletMarketEnterprise && common.IsDedicatedBeefTVServer() {
+		return query
+	}
 	subquery := query.Session(&gorm.Session{NewDB: true})
 	globalWalletUsers := subquery.Model(&UserWallet{}).Select("user_id").Where("market = ?", market)
 	marketTokenUsers := subquery.Model(&Token{}).Select("user_id").Where("site_scope = ?", market)

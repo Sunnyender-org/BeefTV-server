@@ -117,6 +117,70 @@ func TestBusinessEnterpriseScopeExcludesDomesticSubscriptionsAndWallets(t *testi
 
 }
 
+func TestBusinessEnterpriseSummaryAllocatesCostsOnDedicatedBeefTVServer(t *testing.T) {
+	truncateTables(t)
+	now := time.Now()
+	date := now.Format("2006-01-02")
+	start := now.Add(-time.Hour).Unix()
+	end := now.Add(time.Hour).Unix()
+
+	u := User{Id: 8302, Username: "dedicated-beeftv-biz", Password: "x", AffCode: "dedicated-beeftv-biz"}
+	require.NoError(t, DB.Create(&u).Error)
+	require.NoError(t, DB.Create(&TopUp{
+		UserId: u.Id, TradeNo: "biz-dedicated-enterprise", ProductType: TopUpProductTypeEnterpriseCredit,
+		Money: 100, Amount: 100, PaymentMethod: "wxpay", Status: common.TopUpStatusSuccess, CompleteTime: now.Unix(),
+	}).Error)
+	require.NoError(t, DB.Create(&BusinessCostEntry{
+		Date: date, Category: "算力", Source: "腾讯云", Direction: "expense",
+		AmountCNY: 35, Currency: "CNY", Status: "confirmed",
+	}).Error)
+
+	rangeValue := BusinessDateRange{StartDate: date, EndDate: date, StartTimestamp: start, EndTimestamp: end, Timezone: "UTC"}
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "false")
+	sharedSummary, err := BuildBusinessSummary(rangeValue, time.Local, WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.False(t, sharedSummary.Scope.CostsAllocated)
+	require.Equal(t, "企业业务", sharedSummary.Scope.Label)
+	require.Zero(t, sharedSummary.Totals.CostCNY)
+	require.Empty(t, sharedSummary.Breakdowns.Costs)
+	require.Contains(t, businessActivityDataQuality().GrantCostNote, "美元额度")
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "true")
+	dedicatedSummary, err := BuildBusinessSummary(rangeValue, time.Local, WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.True(t, dedicatedSummary.Scope.CostsAllocated)
+	require.Equal(t, "BeefTV", dedicatedSummary.Scope.Label)
+	require.InDelta(t, 100, dedicatedSummary.Totals.RevenueCNYEquivalent, 0.000001)
+	require.InDelta(t, 35, dedicatedSummary.Totals.CostCNY, 0.000001)
+	require.InDelta(t, 65, dedicatedSummary.Totals.GrossProfitCNY, 0.000001)
+	require.Len(t, dedicatedSummary.Breakdowns.Costs, 1)
+	require.NotContains(t, businessActivityDataQuality().GrantCostNote, "美元额度")
+	require.Contains(t, businessActivityDataQuality().GrantCostNote, "CNY")
+}
+
+func TestScopeAdminUsersEnterpriseDedicatedVsShared(t *testing.T) {
+	truncateTables(t)
+	attributed := User{Id: 8310, Username: "beeftv-attributed", Password: "x", AffCode: "beeftv-attributed"}
+	adminCreated := User{Id: 8311, Username: "beeftv-admin-created", Password: "x", AffCode: "beeftv-admin-created"}
+	require.NoError(t, DB.Create(&attributed).Error)
+	require.NoError(t, DB.Create(&adminCreated).Error)
+	require.NoError(t, DB.Create(&UserWallet{UserID: attributed.Id, Market: WalletMarketEnterprise, Quota: 100}).Error)
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "false")
+	var sharedMatched []User
+	require.NoError(t, scopeAdminUsersByMarket(DB.Model(&User{}), WalletMarketEnterprise).Order("id asc").Find(&sharedMatched).Error)
+	require.Len(t, sharedMatched, 1)
+	require.Equal(t, attributed.Id, sharedMatched[0].Id)
+
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "true")
+	var dedicatedMatched []User
+	require.NoError(t, scopeAdminUsersByMarket(DB.Model(&User{}), WalletMarketEnterprise).Order("id asc").Find(&dedicatedMatched).Error)
+	require.Len(t, dedicatedMatched, 2)
+	require.Equal(t, attributed.Id, dedicatedMatched[0].Id)
+	require.Equal(t, adminCreated.Id, dedicatedMatched[1].Id)
+}
+
 func TestEnterpriseChannelCounterNeverMutatesLegacyCounters(t *testing.T) {
 	db := setupChannelUsedQuotaTestDB(t)
 	require.NoError(t, db.AutoMigrate(&Channel{}))

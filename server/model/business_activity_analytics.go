@@ -836,12 +836,16 @@ func businessGrantedQuotaCostCNY(quota int64) float64 {
 }
 
 func businessActivityDataQuality() BusinessActivityDataQuality {
+	grantCostNote := "赠送额度成本 = 已发放美元额度 × 1 元/美元额度；这里按平台充值口径 1 人民币 = 1 美元额度记账，不使用 USD 汇率，也不代表用户已经实际消耗的模型/API 成本。"
+	if common.IsDedicatedBeefTVServer() {
+		grantCostNote = "赠送额度成本按已发放的人民币额度（CNY）记账，不代表用户已经实际消耗的模型/API 上游成本。"
+	}
 	return BusinessActivityDataQuality{
 		StructuredAvailable:        true,
 		NewUserRegisterAvailable:   false,
 		ManualExperienceAvailable:  true,
 		ConsumptionAttribution:     false,
-		GrantCostNote:              "赠送额度成本 = 已发放美元额度 × 1 元/美元额度；这里按平台充值口径 1 人民币 = 1 美元额度记账，不使用 USD 汇率，也不代表用户已经实际消耗的模型/API 成本。",
+		GrantCostNote:              grantCostNote,
 		ConsumptionAttributionNote: "当前日志能区分钱包/订阅消耗，但不能精确追踪某一笔活动赠送额度是否已被消耗；后续需活动流水和消耗归因。",
 		NewUserRegisterNote:        "新用户注册默认额度历史上没有结构化活动流水，不从用户表或日志倒推精确值。",
 		ManualExperienceNote:       "新用户体验额度按系统日志解析发放人数和额度；当前缺少来源、备注和幂等流水，因此标记为日志估算。",

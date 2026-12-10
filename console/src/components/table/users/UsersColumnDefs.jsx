@@ -33,15 +33,23 @@ import {
   formatMarketQuota,
   getMarketMoneyConfig,
   USER_MARKETS,
+  visibleUserWalletMarkets,
   walletForMarket,
 } from './user-market';
 
 /**
  * Render username with remark
  */
-const renderUsername = (text, record, t, discountByUserId) => {
+const renderUsername = (
+  text,
+  record,
+  t,
+  discountByUserId,
+  dedicatedBeefTV = false,
+) => {
   const remark = record.remark;
-  const granted = discountByUserId?.[record.id]?.enabled === true;
+  const granted =
+    !dedicatedBeefTV && discountByUserId?.[record.id]?.enabled === true;
   const maxLen = 10;
   const displayRemark =
     remark && remark.length > maxLen ? remark.slice(0, maxLen) + '…' : remark;
@@ -181,6 +189,7 @@ const renderOperations = (
     showAffiliateWithdrawalModal,
     showNewUserQuotaGrantModal,
     showGrantRechargeDiscount,
+    dedicatedBeefTV = false,
     t,
   },
 ) => {
@@ -224,17 +233,21 @@ const renderOperations = (
       name: t('新用户送额度'),
       onClick: () => showNewUserQuotaGrantModal(record),
     },
-    {
-      node: 'item',
-      name: t('海外测试额度'),
-      onClick: () =>
-        showNewUserQuotaGrantModal({ ...record, testerEnrollment: true }),
-    },
-    {
-      node: 'item',
-      name: t('发放永久 8 折'),
-      onClick: () => showGrantRechargeDiscount?.(record),
-    },
+    ...(!dedicatedBeefTV
+      ? [
+          {
+            node: 'item',
+            name: t('海外测试额度'),
+            onClick: () =>
+              showNewUserQuotaGrantModal({ ...record, testerEnrollment: true }),
+          },
+          {
+            node: 'item',
+            name: t('发放永久 8 折'),
+            onClick: () => showGrantRechargeDiscount?.(record),
+          },
+        ]
+      : []),
     {
       node: 'divider',
     },
@@ -302,10 +315,12 @@ export const getUsersColumns = ({
   showGrantRechargeDiscount,
   discountByUserId = {},
   market = USER_MARKETS.all,
+  dedicatedBeefTV = false,
   isMobile = false,
 }) => {
+  const visibleWallets = visibleUserWalletMarkets(market, dedicatedBeefTV);
   const walletColumns = [];
-  if (market === USER_MARKETS.all || market === USER_MARKETS.domestic) {
+  if (visibleWallets.includes(USER_MARKETS.domestic)) {
     walletColumns.push({
       title: t('国内钱包'),
       key: 'domestic_wallet',
@@ -313,16 +328,16 @@ export const getUsersColumns = ({
       render: (text, record) => renderWallet(record, USER_MARKETS.domestic, t),
     });
   }
-  if (market === USER_MARKETS.all || market === USER_MARKETS.enterprise) {
+  if (visibleWallets.includes(USER_MARKETS.enterprise)) {
     walletColumns.push({
-      title: t('BeefTV 钱包'),
+      title: dedicatedBeefTV ? t('钱包余额（CNY）') : t('BeefTV 钱包'),
       key: 'enterprise_wallet',
       width: 220,
       render: (text, record) =>
         renderWallet(record, USER_MARKETS.enterprise, t),
     });
   }
-  if (market === USER_MARKETS.all || market === USER_MARKETS.global) {
+  if (visibleWallets.includes(USER_MARKETS.global)) {
     walletColumns.push({
       title: t('海外钱包'),
       key: 'global_wallet',
@@ -348,6 +363,7 @@ export const getUsersColumns = ({
         showAffiliateWithdrawalModal,
         showNewUserQuotaGrantModal,
         showGrantRechargeDiscount,
+        dedicatedBeefTV,
         t,
       }),
   };
@@ -359,7 +375,13 @@ export const getUsersColumns = ({
         render: (text, record) => (
           <div className='min-w-0 w-full'>
             <div className='font-medium text-[var(--semi-color-text-0)]'>
-              {renderUsername(record.username, record, t, discountByUserId)}
+              {renderUsername(
+                record.username,
+                record,
+                t,
+                discountByUserId,
+                dedicatedBeefTV,
+              )}
             </div>
             <div className='mt-1'>
               <UserEmail email={record.email} t={t} />
@@ -367,7 +389,9 @@ export const getUsersColumns = ({
             <div className='mt-1 text-xs text-[var(--semi-color-text-2)]'>
               {t('ID')} {record.id}
             </div>
-            <div className='mt-1'>{renderMarketIdentity(record, t)}</div>
+            {!dedicatedBeefTV && (
+              <div className='mt-1'>{renderMarketIdentity(record, t)}</div>
+            )}
           </div>
         ),
       },
@@ -383,7 +407,13 @@ export const getUsersColumns = ({
       render: (text, record) => (
         <div className='min-w-0'>
           <div className='font-medium text-[var(--semi-color-text-0)]'>
-            {renderUsername(record.username, record, t, discountByUserId)}
+            {renderUsername(
+              record.username,
+              record,
+              t,
+              discountByUserId,
+              dedicatedBeefTV,
+            )}
           </div>
           <div className='mt-1'>
             <UserEmail email={record.email} t={t} />
@@ -394,12 +424,16 @@ export const getUsersColumns = ({
         </div>
       ),
     },
-    {
-      title: t('市场身份'),
-      key: 'market_identity',
-      width: 135,
-      render: (text, record) => renderMarketIdentity(record, t),
-    },
+    ...(!dedicatedBeefTV
+      ? [
+          {
+            title: t('市场身份'),
+            key: 'market_identity',
+            width: 135,
+            render: (text, record) => renderMarketIdentity(record, t),
+          },
+        ]
+      : []),
     ...walletColumns,
     operateColumn,
   ];

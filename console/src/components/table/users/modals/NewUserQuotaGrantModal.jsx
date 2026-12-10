@@ -18,13 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { TrialEnableModal } from '../../../../pages/GlobalConsole/GlobalTrialAdmin';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   Input,
   InputNumber,
   Modal,
   Radio,
   RadioGroup,
+  Tag,
   Typography,
 } from '@douyinfe/semi-ui';
 import { Gift } from 'lucide-react';
@@ -34,7 +35,10 @@ import {
   showError,
   showSuccess,
 } from '../../../../helpers';
+import { StatusContext } from '../../../../context/Status';
+import { isDedicatedBeefTVMode } from '../../../../helpers/site-brand';
 import {
+  defaultUserActionMarket,
   formatMarketQuota,
   getMarketMoneyConfig,
   marketAmountToQuota,
@@ -43,11 +47,24 @@ import {
 
 const DEFAULT_GRANT_AMOUNT = 5;
 
-const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
+const NewUserQuotaGrantModal = ({
+  visible,
+  onCancel,
+  user,
+  dedicatedBeefTV: dedicatedBeefTVProp,
+  t,
+  onSuccess,
+}) => {
+  const [statusState] = useContext(StatusContext);
+  const dedicatedBeefTV =
+    dedicatedBeefTVProp ?? isDedicatedBeefTVMode(statusState?.status);
   const [amount, setAmount] = useState(DEFAULT_GRANT_AMOUNT);
   const [quotaPerUnit, setQuotaPerUnit] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [market, setMarket] = useState(USER_MARKETS.domestic);
+  const [market, setMarket] = useState(() =>
+    defaultUserActionMarket(user, dedicatedBeefTV),
+  );
+  const targetMarket = dedicatedBeefTV ? USER_MARKETS.enterprise : market;
   const quotaUnitReady = Number.isFinite(quotaPerUnit) && quotaPerUnit > 0;
 
   const grantQuota = useMemo(() => {
@@ -55,24 +72,18 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
     if (!quotaUnitReady || marketAmount <= 0) {
       return 0;
     }
-    return marketAmountToQuota(marketAmount, market);
-  }, [amount, market, quotaPerUnit, quotaUnitReady]);
+    return marketAmountToQuota(marketAmount, targetMarket);
+  }, [amount, targetMarket, quotaPerUnit, quotaUnitReady]);
 
   useEffect(() => {
     if (visible) {
       const unit = Number(getQuotaPerUnit());
       setQuotaPerUnit(Number.isFinite(unit) && unit > 0 ? unit : 0);
       setAmount(DEFAULT_GRANT_AMOUNT);
-      setMarket(
-        [USER_MARKETS.global, USER_MARKETS.enterprise].includes(
-          user?.signup_market,
-        )
-          ? user.signup_market
-          : USER_MARKETS.domestic,
-      );
+      setMarket(defaultUserActionMarket(user, dedicatedBeefTV));
       setLoading(false);
     }
-  }, [visible, user?.id]);
+  }, [visible, user?.id, dedicatedBeefTV]);
 
   const handleSubmit = async () => {
     if (loading || !user?.id) {
@@ -90,7 +101,7 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
         id: user.id,
         action: 'grant_new_user_quota',
         value: grantQuota,
-        market,
+        market: targetMarket,
       });
       const { success, message } = res.data;
       if (success) {
@@ -107,7 +118,7 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
     }
   };
 
-  if (user?.testerEnrollment)
+  if (!dedicatedBeefTV && user?.testerEnrollment)
     return (
       <TrialEnableModal
         visible={visible}
@@ -137,30 +148,43 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
       centered
     >
       <div className='space-y-4'>
-        <div>
-          <Typography.Text strong className='block mb-2'>
-            {t('目标钱包')}
-          </Typography.Text>
-          <RadioGroup
-            type='button'
-            value={market}
-            onChange={(event) => setMarket(event.target.value)}
-            style={{ width: '100%' }}
+        {dedicatedBeefTV ? (
+          <div
+            className='flex items-center justify-between rounded-lg px-3 py-2'
+            style={{ background: 'var(--semi-color-fill-0)' }}
           >
-            <Radio value={USER_MARKETS.domestic}>
-              {t('国内钱包')} ·{' '}
-              {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
-            </Radio>
-            <Radio value={USER_MARKETS.global}>
-              {t('海外钱包')} ·{' '}
-              {getMarketMoneyConfig(USER_MARKETS.global).currency}
-            </Radio>
-            <Radio value={USER_MARKETS.enterprise}>
+            <Typography.Text strong>{t('目标钱包')}</Typography.Text>
+            <Tag color='violet' shape='circle'>
               {t('BeefTV 钱包')} ·{' '}
               {getMarketMoneyConfig(USER_MARKETS.enterprise).currency}
-            </Radio>
-          </RadioGroup>
-        </div>
+            </Tag>
+          </div>
+        ) : (
+          <div>
+            <Typography.Text strong className='block mb-2'>
+              {t('目标钱包')}
+            </Typography.Text>
+            <RadioGroup
+              type='button'
+              value={targetMarket}
+              onChange={(event) => setMarket(event.target.value)}
+              style={{ width: '100%' }}
+            >
+              <Radio value={USER_MARKETS.domestic}>
+                {t('国内钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.domestic).currency}
+              </Radio>
+              <Radio value={USER_MARKETS.global}>
+                {t('海外钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.global).currency}
+              </Radio>
+              <Radio value={USER_MARKETS.enterprise}>
+                {t('BeefTV 钱包')} ·{' '}
+                {getMarketMoneyConfig(USER_MARKETS.enterprise).currency}
+              </Radio>
+            </RadioGroup>
+          </div>
+        )}
         <div>
           <Typography.Text strong className='block mb-2'>
             {t('目标用户')}
@@ -180,7 +204,7 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
             precision={2}
             step={1}
             value={amount}
-            prefix={getMarketMoneyConfig(market).symbol}
+            prefix={getMarketMoneyConfig(targetMarket).symbol}
             onChange={(value) => {
               if (value === null || value === undefined || value === '') {
                 setAmount(null);
@@ -197,7 +221,7 @@ const NewUserQuotaGrantModal = ({ visible, onCancel, user, t, onSuccess }) => {
           <Typography.Text type='tertiary' className='block mt-2 text-xs'>
             {quotaUnitReady
               ? t('预计到账额度：{{v}}', {
-                  v: formatMarketQuota(grantQuota, market),
+                  v: formatMarketQuota(grantQuota, targetMarket),
                 })
               : t('额度换算配置异常，请刷新页面后重试')}
           </Typography.Text>

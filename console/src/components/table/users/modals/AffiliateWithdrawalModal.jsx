@@ -17,12 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   Input,
   InputNumber,
   Modal,
   Select,
+  Tag,
   TextArea,
   Typography,
 } from '@douyinfe/semi-ui';
@@ -34,32 +35,45 @@ import {
   showError,
   showSuccess,
 } from '../../../../helpers';
-import { USER_MARKETS, formatMarketQuota } from '../user-market';
+import { StatusContext } from '../../../../context/Status';
+import { isDedicatedBeefTVMode } from '../../../../helpers/site-brand';
+import {
+  USER_MARKETS,
+  defaultWalletAdjustMarket,
+  formatMarketQuota,
+} from '../user-market';
 
 const AffiliateWithdrawalModal = ({
   visible,
   onCancel,
   user,
+  dedicatedBeefTV: dedicatedBeefTVProp,
   t,
   onSuccess,
 }) => {
+  const [statusState] = useContext(StatusContext);
+  const dedicatedBeefTV =
+    dedicatedBeefTVProp ?? isDedicatedBeefTVMode(statusState?.status);
   const [amount, setAmount] = useState(1);
   const [remark, setRemark] = useState('');
-  const [market, setMarket] = useState(USER_MARKETS.domestic);
+  const [market, setMarket] = useState(() =>
+    defaultWalletAdjustMarket(dedicatedBeefTV),
+  );
+  const targetMarket = dedicatedBeefTV ? USER_MARKETS.enterprise : market;
   const [balances, setBalances] = useState(null);
   const [balancesLoading, setBalancesLoading] = useState(false);
   const [balanceError, setBalanceError] = useState('');
-  const symbol = market === USER_MARKETS.global ? '$' : '¥';
+  const symbol = targetMarket === USER_MARKETS.global ? '$' : '¥';
   const displayQuota = (quota) =>
-    market === USER_MARKETS.domestic
+    targetMarket === USER_MARKETS.domestic
       ? renderQuota(quota)
-      : formatMarketQuota(quota, market);
+      : formatMarketQuota(quota, targetMarket);
   const [quotaPerUnit, setQuotaPerUnit] = useState(0);
   const [loading, setLoading] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const availableQuota =
-    balances?.[market]?.aff_quota ??
-    (market === USER_MARKETS.domestic ? user?.aff_quota : 0) ??
+    balances?.[targetMarket]?.aff_quota ??
+    (targetMarket === USER_MARKETS.domestic ? user?.aff_quota : 0) ??
     0;
   const quotaUnitReady = Number.isFinite(quotaPerUnit) && quotaPerUnit > 0;
   const availableUsd = useMemo(
@@ -81,7 +95,7 @@ const AffiliateWithdrawalModal = ({
       setQuotaPerUnit(Number.isFinite(unit) && unit > 0 ? unit : 0);
       setAmount(1);
       setRemark('');
-      setMarket(USER_MARKETS.domestic);
+      setMarket(defaultWalletAdjustMarket(dedicatedBeefTV));
       setLoading(false);
       setBalances(null);
       setBalanceError('');
@@ -110,7 +124,7 @@ const AffiliateWithdrawalModal = ({
     return () => {
       active = false;
     };
-  }, [visible, user?.id]);
+  }, [visible, user?.id, dedicatedBeefTV]);
 
   const handleSubmit = async () => {
     if (loading || balancesLoading || balanceError || !balances) {
@@ -126,7 +140,7 @@ const AffiliateWithdrawalModal = ({
     const usd = Number(amount) || 0;
     if (usd < 1) {
       showError(
-        market === USER_MARKETS.global
+        targetMarket === USER_MARKETS.global
           ? t('提现金额最低为 $1')
           : t('提现金额最低为 ¥1'),
       );
@@ -147,7 +161,7 @@ const AffiliateWithdrawalModal = ({
       const res = await API.post(`/api/user/${user.id}/aff_withdraw`, {
         quota,
         remark,
-        market,
+        market: targetMarket,
         idempotency_key: idempotencyKey,
       });
       const { success, message } = res.data;
@@ -200,21 +214,33 @@ const AffiliateWithdrawalModal = ({
             className='!rounded-lg'
           />
         </div>
-        <div>
-          <Typography.Text strong className='block mb-2'>
-            {t('结算站点')}
-          </Typography.Text>
-          <Select
-            value={market}
-            onChange={setMarket}
-            className='w-full'
-            optionList={[
-              { value: USER_MARKETS.domestic, label: t('国内') },
-              { value: USER_MARKETS.global, label: t('海外') },
-              { value: USER_MARKETS.enterprise, label: 'BeefTV' },
-            ]}
-          />
-        </div>
+        {dedicatedBeefTV ? (
+          <div
+            className='flex items-center justify-between rounded-lg px-3 py-2'
+            style={{ background: 'var(--semi-color-fill-0)' }}
+          >
+            <Typography.Text strong>{t('结算钱包')}</Typography.Text>
+            <Tag color='violet' shape='circle'>
+              BeefTV · CNY
+            </Tag>
+          </div>
+        ) : (
+          <div>
+            <Typography.Text strong className='block mb-2'>
+              {t('结算站点')}
+            </Typography.Text>
+            <Select
+              value={targetMarket}
+              onChange={setMarket}
+              className='w-full'
+              optionList={[
+                { value: USER_MARKETS.domestic, label: t('国内') },
+                { value: USER_MARKETS.global, label: t('海外') },
+                { value: USER_MARKETS.enterprise, label: 'BeefTV' },
+              ]}
+            />
+          </div>
+        )}
         <div>
           <Typography.Text strong className='block mb-2'>
             {t('可结算邀请收益')}

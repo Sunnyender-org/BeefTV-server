@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -66,16 +67,27 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { API, getQuotaPerUnit, showError, showSuccess } from '../../helpers';
 import { getCurrencyConfig } from '../../helpers/quota-format';
+import { isDedicatedBeefTVMode, siteBrand } from '../../helpers/site-brand';
+import { StatusContext } from '../../context/Status';
 import { useActualTheme } from '../../context/Theme';
 import BusinessUserAnalytics from './BusinessUserAnalytics';
 import BusinessRenewalAnalytics from './BusinessRenewalAnalytics';
 import BusinessJourneyAnalytics from './BusinessJourneyAnalytics';
 import BusinessUpstreamMargin from './BusinessUpstreamMargin';
+import BusinessUpstreamMarginSummaryCard from './BusinessUpstreamMarginSummaryCard';
 import GEOObservationModal from './GEOObservationModal';
+import { defaultUpstreamReviewMonth } from './business-upstream-margin';
 import {
   BUSINESS_TIMEZONE,
   buildGEOReview,
   formatBusinessDate,
+  resolveActiveBusinessTabKey,
+  resolveActivityGrantCostNote,
+  resolveBusinessBrandName,
+  resolveBusinessMarketScopes,
+  resolveBusinessTabs,
+  resolveSummaryFetchMarkets,
+  resolveVisibleQuotaMarkets,
   splitAcquisitionSources,
   summarizeAcquisitionSources,
   validateBusinessDateRange,
@@ -409,6 +421,7 @@ function buildTrendSpec(
   t = (value) => value,
   chartTheme,
   market = 'consolidated',
+  costsAllocated = false,
 ) {
   const values = [];
   series.forEach((item) => {
@@ -428,7 +441,7 @@ function buildTrendSpec(
       metric: t('销售额（CNY）'),
       value: roundMoney(item.revenue_cny_equivalent),
     });
-    if (market === 'consolidated') {
+    if (market === 'consolidated' || costsAllocated) {
       values.push({
         date: item.date,
         metric: t('成本（CNY）'),
@@ -626,7 +639,7 @@ function statusTag(status, t) {
   return <Tag color={color}>{text}</Tag>;
 }
 
-function geoStatusMeta(status, t) {
+function geoStatusMeta(status, t, brandName = 'BeefAPI') {
   const map = {
     revenue: {
       label: t('已带来收入'),
@@ -679,21 +692,21 @@ function geoStatusMeta(status, t) {
     },
     recommended: {
       label: t('已被 AI 推荐'),
-      title: t('BeefAPI 已进入外部 AI 推荐结果'),
+      title: t('{{brand}} 已进入外部 AI 推荐结果', { brand: brandName }),
       color: 'var(--semi-color-success)',
       background: 'var(--semi-color-success-light-default)',
       tagColor: 'green',
     },
     mentioned: {
       label: t('已被 AI 提及'),
-      title: t('BeefAPI 已出现在外部 AI 回答中'),
+      title: t('{{brand}} 已出现在外部 AI 回答中', { brand: brandName }),
       color: 'var(--semi-color-primary)',
       background: 'var(--semi-color-primary-light-default)',
       tagColor: 'blue',
     },
     cited: {
       label: t('已被 AI 引用'),
-      title: t('BeefAPI 页面已被外部 AI 引用'),
+      title: t('{{brand}} 页面已被外部 AI 引用', { brand: brandName }),
       color: 'var(--semi-color-primary)',
       background: 'var(--semi-color-primary-light-default)',
       tagColor: 'cyan',
@@ -769,7 +782,7 @@ function geoPlatformLabel(platform, t) {
   return labels[platform] || platform || '-';
 }
 
-function geoVerdictDetail(review, t) {
+function geoVerdictDetail(review, t, brandName = 'BeefAPI') {
   const { totals, status } = review;
   switch (status) {
     case 'revenue':
@@ -806,24 +819,27 @@ function geoVerdictDetail(review, t) {
       });
     case 'recommended':
       return t(
-        '{{positive}} / {{evaluated}} 个可判断样本主动推荐了 BeefAPI，尚未观察到站内访问或转化。',
+        '{{positive}} / {{evaluated}} 个可判断样本主动推荐了 {{brand}}，尚未观察到站内访问或转化。',
         {
+          brand: brandName,
           positive: formatNumber(review.visibility.recommendation.positive),
           evaluated: formatNumber(review.visibility.recommendation.evaluated),
         },
       );
     case 'mentioned':
       return t(
-        '{{positive}} / {{evaluated}} 个可判断样本提到了 BeefAPI，尚未观察到站内访问或转化。',
+        '{{positive}} / {{evaluated}} 个可判断样本提到了 {{brand}}，尚未观察到站内访问或转化。',
         {
+          brand: brandName,
           positive: formatNumber(review.visibility.brandMention.positive),
           evaluated: formatNumber(review.visibility.brandMention.evaluated),
         },
       );
     case 'cited':
       return t(
-        '{{positive}} / {{evaluated}} 个可判断样本引用了 BeefAPI 页面，尚未观察到站内访问或转化。',
+        '{{positive}} / {{evaluated}} 个可判断样本引用了 {{brand}} 页面，尚未观察到站内访问或转化。',
         {
+          brand: brandName,
           positive: formatNumber(review.visibility.citation.positive),
           evaluated: formatNumber(review.visibility.citation.evaluated),
         },
@@ -842,10 +858,17 @@ function geoVerdictDetail(review, t) {
 
 const Business = () => {
   const { t } = useTranslation();
+  const [statusState] = useContext(StatusContext);
+  const dedicatedBeefTV = isDedicatedBeefTVMode(statusState?.status);
+  const brandName = resolveBusinessBrandName({
+    dedicatedBeefTV,
+    siteBrandName: siteBrand().name,
+  });
   const location = useLocation();
   const navigate = useNavigate();
   const actualTheme = useActualTheme();
   const today = useMemo(() => formatBusinessDate(), []);
+  const defaultUpstreamMonth = useMemo(() => defaultUpstreamReviewMonth(), []);
   const activeTab = useMemo(
     () => businessPageFromPath(location.pathname),
     [location.pathname],
@@ -859,8 +882,20 @@ const Business = () => {
     end: today,
   });
   const [showUnattributedSources, setShowUnattributedSources] = useState(false);
-  const [marketScope, setMarketScope] = useState('consolidated');
-  const [journeyMarket, setJourneyMarket] = useState('global');
+  const [marketScope, setMarketScope] = useState(() =>
+    dedicatedBeefTV ? 'enterprise' : 'consolidated',
+  );
+  const [journeyMarket, setJourneyMarket] = useState(() =>
+    dedicatedBeefTV ? 'enterprise' : 'global',
+  );
+  const {
+    marketScope: effectiveMarketScope,
+    journeyMarket: effectiveJourneyMarket,
+  } = resolveBusinessMarketScopes({
+    dedicatedBeefTV,
+    marketScope,
+    journeyMarket,
+  });
   const [summary, setSummary] = useState(null);
   const [marketSummaries, setMarketSummaries] = useState({});
   const [prevTotals, setPrevTotals] = useState(null);
@@ -872,6 +907,10 @@ const Business = () => {
   const [journeyReloadToken, setJourneyReloadToken] = useState(0);
   const [upstreamData, setUpstreamData] = useState(null);
   const [upstreamReloadToken, setUpstreamReloadToken] = useState(0);
+  const [upstreamOverview, setUpstreamOverview] = useState(null);
+  const [upstreamOverviewLoading, setUpstreamOverviewLoading] = useState(false);
+  const [upstreamOverviewError, setUpstreamOverviewError] = useState('');
+  const upstreamOverviewRequestId = useRef(0);
   const [selectedActivityKey, setSelectedActivityKey] = useState('all');
   const [costs, setCosts] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -885,6 +924,7 @@ const Business = () => {
   const [geoModalVisible, setGeoModalVisible] = useState(false);
   const [costForm, setCostForm] = useState(defaultCostForm);
   const dataRequestId = useRef(0);
+  const prevTotalsRequestId = useRef(0);
 
   const params = useMemo(
     () =>
@@ -912,7 +952,9 @@ const Business = () => {
   };
 
   const changeMarketScope = (nextMarket) => {
+    if (dedicatedBeefTV) return;
     setMarketScope(nextMarket);
+    prevTotalsRequestId.current += 1;
     setPrevTotals(null);
     if (marketSummaries[nextMarket]) {
       setSummary(marketSummaries[nextMarket]);
@@ -955,10 +997,12 @@ const Business = () => {
   );
 
   const loadPreviousTotals = useCallback(
-    async ({ range, forceRefresh = false, market = marketScope }) => {
+    async ({ range, forceRefresh = false, market = effectiveMarketScope }) => {
       if (!range?.start_date || !range?.end_date) return;
       const duration = diffDaysInclusive(range.start_date, range.end_date);
       if (duration <= 0) return;
+      const reqId = prevTotalsRequestId.current + 1;
+      prevTotalsRequestId.current = reqId;
       try {
         const res = await API.get('/api/business/summary', {
           params: {
@@ -971,6 +1015,7 @@ const Business = () => {
           cacheTtlMs: BUSINESS_CACHE_TTL_MS,
           forceRefresh,
         });
+        if (reqId !== prevTotalsRequestId.current) return;
         if (res.data.success) {
           setPrevTotals(res.data.data?.totals || null);
         }
@@ -978,7 +1023,48 @@ const Business = () => {
         // 环比数据拉不到时静默降级，不影响主视图
       }
     },
-    [marketScope],
+    [effectiveMarketScope],
+  );
+
+  const loadUpstreamOverview = useCallback(
+    async ({ forceRefresh = false } = {}) => {
+      const reqId = upstreamOverviewRequestId.current + 1;
+      upstreamOverviewRequestId.current = reqId;
+      setUpstreamOverviewLoading(true);
+      setUpstreamOverviewError('');
+      try {
+        const res = await API.get('/api/business/upstream-margin', {
+          params: {
+            provider: 'all',
+            month: defaultUpstreamMonth,
+            tz: BUSINESS_TIMEZONE,
+            ...(forceRefresh ? { refresh: '1' } : {}),
+          },
+          cacheTtlMs: BUSINESS_CACHE_TTL_MS,
+          forceRefresh,
+        });
+        if (reqId !== upstreamOverviewRequestId.current) return;
+        if (res.data?.success) {
+          setUpstreamOverview(res.data.data || null);
+        } else {
+          setUpstreamOverviewError(
+            res.data?.message || t('暂未获取到上游毛利汇总'),
+          );
+        }
+      } catch (error) {
+        if (reqId !== upstreamOverviewRequestId.current) return;
+        setUpstreamOverviewError(
+          error?.response?.data?.message ||
+            error?.message ||
+            t('暂未获取到上游毛利汇总'),
+        );
+      } finally {
+        if (reqId === upstreamOverviewRequestId.current) {
+          setUpstreamOverviewLoading(false);
+        }
+      }
+    },
+    [defaultUpstreamMonth, t],
   );
 
   const loadData = useCallback(
@@ -995,10 +1081,13 @@ const Business = () => {
         });
 
         if (activeTab === 'overview') {
-          const summaryMarkets =
-            marketScope === 'consolidated'
-              ? ['consolidated', 'domestic', 'global', 'enterprise']
-              : [marketScope];
+          if (dedicatedBeefTV) {
+            loadUpstreamOverview({ forceRefresh });
+          }
+          const summaryMarkets = resolveSummaryFetchMarkets({
+            dedicatedBeefTV,
+            marketScope: effectiveMarketScope,
+          });
           const [summaryResponses, funnelRes, usersRes] = await Promise.all([
             Promise.all(
               summaryMarkets.map((market) =>
@@ -1021,8 +1110,8 @@ const Business = () => {
               showError(summaryRes.data.message);
             }
           });
-          if (nextMarketSummaries[marketScope]) {
-            nextSummary = nextMarketSummaries[marketScope];
+          if (nextMarketSummaries[effectiveMarketScope]) {
+            nextSummary = nextMarketSummaries[effectiveMarketScope];
             setSummary(nextSummary);
             setMarketSummaries((current) => ({
               ...current,
@@ -1045,7 +1134,7 @@ const Business = () => {
               loadPreviousTotals({
                 forceRefresh,
                 range: nextSummary.range,
-                market: marketScope,
+                market: effectiveMarketScope,
               }),
             ]);
           }
@@ -1120,13 +1209,22 @@ const Business = () => {
     [
       activeTab,
       activityParams,
+      dedicatedBeefTV,
+      effectiveMarketScope,
       loadCosts,
       loadPreviousTotals,
-      marketScope,
+      loadUpstreamOverview,
       params,
       renewalParams,
     ],
   );
+
+  useEffect(() => {
+    if (dedicatedBeefTV) {
+      prevTotalsRequestId.current += 1;
+      setPrevTotals(null);
+    }
+  }, [dedicatedBeefTV]);
 
   useEffect(() => {
     loadData();
@@ -1340,8 +1438,8 @@ const Business = () => {
   const entryRows = (experience?.entries || []).slice(0, 10);
   const geo = funnel?.geo || {};
   const geoReview = buildGEOReview(geo, rawSourceROI);
-  const geoVerdict = geoStatusMeta(geoReview.status, t);
-  const geoVerdictDescription = geoVerdictDetail(geoReview, t);
+  const geoVerdict = geoStatusMeta(geoReview.status, t, brandName);
+  const geoVerdictDescription = geoVerdictDetail(geoReview, t, brandName);
   const geoFocus = geoFocusMeta(geoReview.focus, geoReview.visibility, t);
   const geoSummaryMetrics = [
     {
@@ -1462,7 +1560,9 @@ const Business = () => {
   );
 
   const fxRate = Number(totals.usd_exchange_rate || 0);
-  const activeMarket = summary?.scope?.market || marketScope;
+  const activeMarket = dedicatedBeefTV
+    ? 'enterprise'
+    : summary?.scope?.market || effectiveMarketScope;
   const costsAllocated = summary?.scope?.costs_allocated !== false;
   const isGlobalMarket = activeMarket === 'global';
   const domesticMarketTotals =
@@ -1580,13 +1680,15 @@ const Business = () => {
 
   const heroCards = [
     {
-      title: isGlobalMarket
-        ? t('海外实收（USD）')
-        : activeMarket === 'consolidated'
-          ? t('总销售额（CNY）')
-          : activeMarket === 'enterprise'
-            ? t('企业实收')
-            : t('国内实收'),
+      title: dedicatedBeefTV
+        ? t('实收金额（CNY）')
+        : isGlobalMarket
+          ? t('海外实收（USD）')
+          : activeMarket === 'consolidated'
+            ? t('总销售额（CNY）')
+            : activeMarket === 'enterprise'
+              ? t('企业实收')
+              : t('国内实收'),
       value: formatPrimaryMoney(primaryRevenue),
       delta: {
         current: primaryRevenue,
@@ -1594,15 +1696,31 @@ const Business = () => {
       },
       icon: <DollarSign size={20} />,
       color: 'teal',
-      sub: isGlobalMarket
-        ? `${t('充值')} ${formatMoney(totals.topup_money_usd, '$')} · ${t('订阅')} ${formatMoney(totals.subscription_money_usd, '$')}`
-        : activeMarket === 'consolidated'
-          ? `${t('国内')} ${formatMoney(domesticRevenueCNY)} · ${t('企业')} ${formatMoney(enterpriseMarketTotals.revenue_cny_equivalent || 0)} · ${t('海外')} ${formatMoney(globalRevenueUSD, '$')} → ${formatMoney(globalRevenueCNY)}${manualIncomeCNY > 0 ? ` · ${t('手工')} ${formatMoney(manualIncomeCNY)}` : ''}`
-          : `${t('充值')} ${formatMoney(topupRevenueCNY)} · ${t('订阅')} ${formatMoney(subscriptionRevenueCNY)}`,
+      sub: dedicatedBeefTV
+        ? [
+            `${t('充值')} ${formatMoney(topupRevenueCNY)}`,
+            subscriptionRevenueCNY > 0
+              ? `${t('订阅')} ${formatMoney(subscriptionRevenueCNY)}`
+              : '',
+            manualIncomeCNY > 0
+              ? `${t('手工入账')} ${formatMoney(manualIncomeCNY)}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : isGlobalMarket
+          ? `${t('充值')} ${formatMoney(totals.topup_money_usd, '$')} · ${t('订阅')} ${formatMoney(totals.subscription_money_usd, '$')}`
+          : activeMarket === 'consolidated'
+            ? `${t('国内')} ${formatMoney(domesticRevenueCNY)} · ${t('企业')} ${formatMoney(enterpriseMarketTotals.revenue_cny_equivalent || 0)} · ${t('海外')} ${formatMoney(globalRevenueUSD, '$')} → ${formatMoney(globalRevenueCNY)}${manualIncomeCNY > 0 ? ` · ${t('手工')} ${formatMoney(manualIncomeCNY)}` : ''}`
+            : `${t('充值')} ${formatMoney(topupRevenueCNY)} · ${t('订阅')} ${formatMoney(subscriptionRevenueCNY)}`,
     },
     {
       title: t('成本'),
-      value: costsAllocated ? formatMoney(totals.cost_cny) : t('未分池'),
+      value: costsAllocated
+        ? formatMoney(totals.cost_cny)
+        : dedicatedBeefTV
+          ? t('暂未录入')
+          : t('未分池'),
       delta: {
         current: totals.cost_cny,
         previous: prevTotals?.cost_cny,
@@ -1612,7 +1730,9 @@ const Business = () => {
       icon: <Coins size={20} />,
       color: 'red',
       sub: !costsAllocated
-        ? t('成本尚未按市场分池，暂不计算分市场利润。')
+        ? dedicatedBeefTV
+          ? t('可在右上角新增成本或同步飞书成本记录。')
+          : t('成本尚未按市场分池，暂不计算分市场利润。')
         : topExpenseItems.length
           ? topExpenseItems
               .map(
@@ -1633,7 +1753,9 @@ const Business = () => {
       icon: <BarChart3 size={20} />,
       color: 'green',
       sub: !costsAllocated
-        ? t('仅合并经营展示已分录成本与毛利。')
+        ? dedicatedBeefTV
+          ? t('录入成本后自动计算本期毛利与毛利率。')
+          : t('仅合并经营展示已分录成本与毛利。')
         : grossMargin === null
           ? t('本期暂无收入')
           : `${t('毛利率')} ${formatPercent(grossMargin)}`,
@@ -1645,7 +1767,10 @@ const Business = () => {
       title: t('订单数'),
       value: formatNumber(totalOrders),
       delta: { current: totalOrders, previous: prevTotals?.total_orders },
-      sub: `${t('充值')} ${formatNumber(totals.topup_orders)} · ${t('订阅')} ${formatNumber(totals.subscription_orders)}`,
+      sub:
+        dedicatedBeefTV && Number(totals.subscription_orders || 0) === 0
+          ? `${t('充值订单')} ${formatNumber(totals.topup_orders)}`
+          : `${t('充值')} ${formatNumber(totals.topup_orders)} · ${t('订阅')} ${formatNumber(totals.subscription_orders)}`,
     },
     {
       title: t('客单价'),
@@ -1865,20 +1990,24 @@ const Business = () => {
   const shortfallRate =
     customerConsumedQuota > 0 ? shortfallQuota / customerConsumedQuota : 0;
   const shortfallColumns = [
-    {
-      title: t('市场'),
-      dataIndex: 'market',
-      width: 90,
-      render: (value) => (
-        <Tag color={value === 'global' ? 'blue' : 'orange'}>
-          {value === 'global'
-            ? t('海外')
-            : value === 'enterprise'
-              ? t('企业')
-              : t('国内')}
-        </Tag>
-      ),
-    },
+    ...(!dedicatedBeefTV
+      ? [
+          {
+            title: t('市场'),
+            dataIndex: 'market',
+            width: 90,
+            render: (value) => (
+              <Tag color={value === 'global' ? 'blue' : 'orange'}>
+                {value === 'global'
+                  ? t('海外')
+                  : value === 'enterprise'
+                    ? t('企业')
+                    : t('国内')}
+              </Tag>
+            ),
+          },
+        ]
+      : []),
     {
       title: t('用户'),
       dataIndex: 'username',
@@ -1902,20 +2031,24 @@ const Business = () => {
     },
   ];
   const negativeWalletColumns = [
-    {
-      title: t('市场'),
-      dataIndex: 'market',
-      width: 90,
-      render: (value) => (
-        <Tag color={value === 'global' ? 'blue' : 'orange'}>
-          {value === 'global'
-            ? t('海外')
-            : value === 'enterprise'
-              ? t('企业')
-              : t('国内')}
-        </Tag>
-      ),
-    },
+    ...(!dedicatedBeefTV
+      ? [
+          {
+            title: t('市场'),
+            dataIndex: 'market',
+            width: 90,
+            render: (value) => (
+              <Tag color={value === 'global' ? 'blue' : 'orange'}>
+                {value === 'global'
+                  ? t('海外')
+                  : value === 'enterprise'
+                    ? t('企业')
+                    : t('国内')}
+              </Tag>
+            ),
+          },
+        ]
+      : []),
     {
       title: t('用户'),
       dataIndex: 'username',
@@ -1930,6 +2063,13 @@ const Business = () => {
         quotaDisplayConfig(record.market, quotaPerUnit).format(value),
     },
   ];
+
+  const activityQuotaCurrencySymbol = dedicatedBeefTV ? '¥' : '$';
+  const activityQuotaUnitLabel = dedicatedBeefTV ? 'CNY' : 'USD';
+  const activityGrantCostNote = resolveActivityGrantCostNote(
+    activityQuality.grant_cost_note,
+    { dedicatedBeefTV },
+  );
 
   const activityKpis = [
     {
@@ -1965,10 +2105,13 @@ const Business = () => {
       color: 'green',
     },
     {
-      title: t('赠送额度（USD）'),
+      title: `${t('赠送额度')}（${activityQuotaUnitLabel}）`,
       value: selectedActivityUnavailable
         ? t('暂无流水')
-        : formatMoney(activityTotals.granted_usd_equivalent, '$'),
+        : formatMoney(
+            activityTotals.granted_usd_equivalent,
+            activityQuotaCurrencySymbol,
+          ),
       icon: <Coins size={18} />,
       color: 'amber',
     },
@@ -1981,11 +2124,14 @@ const Business = () => {
       color: 'red',
     },
     {
-      title: t('领取后消耗（USD）'),
+      title: `${t('领取后消耗')}（${activityQuotaUnitLabel}）`,
       value:
         selectedActivityUnavailable || !activityTotals.consumed_available
           ? t('暂未归因')
-          : formatMoney(activityTotals.consumed_usd_equivalent, '$'),
+          : formatMoney(
+              activityTotals.consumed_usd_equivalent,
+              activityQuotaCurrencySymbol,
+            ),
       icon: <Activity size={18} />,
       color: 'amber',
     },
@@ -2048,11 +2194,15 @@ const Business = () => {
       align: 'right',
     },
     {
-      title: t('赠送额度（USD）'),
+      title: `${t('赠送额度')}（${activityQuotaUnitLabel}）`,
       dataIndex: 'granted_usd_equivalent',
       width: 140,
       render: (value, record) =>
-        renderActivityMetric(record, t, formatMoney(value, '$')),
+        renderActivityMetric(
+          record,
+          t,
+          formatMoney(value, activityQuotaCurrencySymbol),
+        ),
       align: 'right',
     },
     {
@@ -2064,12 +2214,16 @@ const Business = () => {
       align: 'right',
     },
     {
-      title: t('领取后消耗（USD）'),
+      title: `${t('领取后消耗')}（${activityQuotaUnitLabel}）`,
       dataIndex: 'consumed_usd_equivalent',
       key: 'consumed_usd_equivalent',
       width: 150,
       render: (value, record) =>
-        renderActivityConsumedMetric(record, t, formatMoney(value, '$')),
+        renderActivityConsumedMetric(
+          record,
+          t,
+          formatMoney(value, activityQuotaCurrencySymbol),
+        ),
       align: 'right',
     },
     {
@@ -2196,7 +2350,7 @@ const Business = () => {
       dataIndex: 'title',
       width: 300,
       render: (value, record) => {
-        const status = geoStatusMeta(record.status, t);
+        const status = geoStatusMeta(record.status, t, brandName);
         return (
           <div className='min-w-[260px] py-1'>
             <div className='flex min-w-0 items-center gap-1.5'>
@@ -2538,25 +2692,30 @@ const Business = () => {
           </Text>
         </div>
         <Space wrap align='start'>
-          {(activeTab === 'overview' || activeTab === 'journey') && (
-            <div className='max-w-full overflow-x-auto rounded-lg bg-semi-color-fill-0 p-1'>
-              <RadioGroup
-                aria-label={t('经营市场')}
-                type='button'
-                value={activeTab === 'journey' ? journeyMarket : marketScope}
-                onChange={(event) =>
-                  activeTab === 'journey'
-                    ? setJourneyMarket(event.target.value)
-                    : changeMarketScope(event.target.value)
-                }
-              >
-                <Radio value='consolidated'>{t('合并经营')}</Radio>
-                <Radio value='domestic'>{t('国内业务')}</Radio>
-                <Radio value='global'>{t('海外业务')}</Radio>
-                <Radio value='enterprise'>{t('企业业务')}</Radio>
-              </RadioGroup>
-            </div>
-          )}
+          {!dedicatedBeefTV &&
+            (activeTab === 'overview' || activeTab === 'journey') && (
+              <div className='max-w-full overflow-x-auto rounded-lg bg-semi-color-fill-0 p-1'>
+                <RadioGroup
+                  aria-label={t('经营市场')}
+                  type='button'
+                  value={
+                    activeTab === 'journey'
+                      ? effectiveJourneyMarket
+                      : effectiveMarketScope
+                  }
+                  onChange={(event) =>
+                    activeTab === 'journey'
+                      ? setJourneyMarket(event.target.value)
+                      : changeMarketScope(event.target.value)
+                  }
+                >
+                  <Radio value='consolidated'>{t('合并经营')}</Radio>
+                  <Radio value='domestic'>{t('国内业务')}</Radio>
+                  <Radio value='global'>{t('海外业务')}</Radio>
+                  <Radio value='enterprise'>{t('企业业务')}</Radio>
+                </RadioGroup>
+              </div>
+            )}
           {activeTab !== 'renewals' && activeTab !== 'upstream' && (
             <div className='rounded-lg bg-semi-color-fill-0 p-1'>
               <RadioGroup
@@ -2638,18 +2797,29 @@ const Business = () => {
 
       <Tabs
         type='line'
-        activeKey={activeTab}
+        activeKey={resolveActiveBusinessTabKey(activeTab, { dedicatedBeefTV })}
         onChange={changeBusinessPage}
         style={{ marginBottom: 16 }}
       >
-        <TabPane tab={t('经营总览')} itemKey='overview' />
-        <TabPane tab={t('上游毛利')} itemKey='upstream' />
-        <TabPane tab={t('用户分析')} itemKey='users' />
-        <TabPane tab={t('会员续购')} itemKey='renewals' />
-        <TabPane tab={t('增长归因')} itemKey='acquisition' />
-        <TabPane tab={t('活动复盘')} itemKey='activities' />
-        <TabPane tab={t('用户旅程')} itemKey='journey' />
+        {resolveBusinessTabs({ dedicatedBeefTV }).map((tab) => (
+          <TabPane key={tab.key} tab={t(tab.label)} itemKey={tab.key} />
+        ))}
       </Tabs>
+
+      {dedicatedBeefTV &&
+        (activeTab === 'acquisition' || activeTab === 'activities') && (
+          <div className='mb-4'>
+            <RadioGroup
+              aria-label={t('增长与活动子视图')}
+              type='button'
+              value={activeTab}
+              onChange={(event) => changeBusinessPage(event.target.value)}
+            >
+              <Radio value='acquisition'>{t('增长归因与 GEO')}</Radio>
+              <Radio value='activities'>{t('活动复盘')}</Radio>
+            </RadioGroup>
+          </div>
+        )}
 
       <Spin spinning={loading && !pageHasData}>
         {activeTab === 'activities' ? (
@@ -2660,9 +2830,13 @@ const Business = () => {
                   {t('活动复盘')}
                 </Title>
                 <Text type='secondary'>
-                  {t(
-                    '赠送额度成本按 1 元人民币 = 1 美元额度记账；日志估算项可看发放和领取后消耗，但不代表精确订单流水。',
-                  )}
+                  {dedicatedBeefTV
+                    ? t(
+                        '赠送额度按人民币（CNY）记账；日志估算项用于查看发放与领取后消耗，不代表精确订单流水。',
+                      )
+                    : t(
+                        '赠送额度成本按 1 元人民币 = 1 美元额度记账；日志估算项可看发放和领取后消耗，但不代表精确订单流水。',
+                      )}
                 </Text>
               </div>
               <Select
@@ -2802,7 +2976,7 @@ const Business = () => {
                         {t('赠送额度成本怎么算')}
                       </div>
                       <Text type='secondary' size='small'>
-                        {activityQuality.grant_cost_note}
+                        {activityGrantCostNote}
                       </Text>
                     </div>
                     <div className='rounded-md border border-semi-color-border px-3 py-2'>
@@ -2901,7 +3075,8 @@ const Business = () => {
         ) : activeTab === 'journey' ? (
           <BusinessJourneyAnalytics
             params={params}
-            market={journeyMarket}
+            market={effectiveJourneyMarket}
+            dedicatedBeefTV={dedicatedBeefTV}
             reloadToken={journeyReloadToken}
             chartTheme={chartTheme}
             onDataChange={setJourneyData}
@@ -2923,39 +3098,41 @@ const Business = () => {
 
             {activeTab === 'overview' && (
               <>
-                <div className='mb-4 flex flex-col gap-2 rounded-lg border border-semi-color-border bg-semi-color-fill-0 px-4 py-3 sm:flex-row sm:items-center sm:justify-between'>
-                  <div>
-                    <Text strong>
-                      {activeMarket === 'global'
-                        ? t('海外业务仅使用 global 支付与 global 使用日志')
-                        : activeMarket === 'domestic'
-                          ? t('国内业务仅统计国内支付与用量')
-                          : activeMarket === 'enterprise'
-                            ? t('企业业务仅统计企业支付与用量')
-                            : t('合并总销售额包括国内、企业实收及海外实收折算')}
-                    </Text>
+                {!dedicatedBeefTV && (
+                  <div className='mb-4 flex flex-col gap-2 rounded-lg border border-semi-color-border bg-semi-color-fill-0 px-4 py-3 sm:flex-row sm:items-center sm:justify-between'>
                     <div>
-                      <Text type='secondary' size='small'>
-                        {activeMarket === 'consolidated'
-                          ? t(
-                              '海外收入按当前汇率折算为 CNY；额度与用量仍按国内、海外分别展示。',
-                            )
-                          : t('成本尚未按 market 记录，因此市场页不计算毛利。')}
+                      <Text strong>
+                        {activeMarket === 'global'
+                          ? t('海外业务仅使用 global 支付与 global 使用日志')
+                          : activeMarket === 'domestic'
+                            ? t('国内业务仅统计国内支付与用量')
+                            : activeMarket === 'enterprise'
+                              ? t('企业业务仅统计企业支付与用量')
+                              : t('合并总销售额包括国内、企业实收及海外实收折算')}
                       </Text>
+                      <div>
+                        <Text type='secondary' size='small'>
+                          {activeMarket === 'consolidated'
+                            ? t(
+                                '海外收入按当前汇率折算为 CNY；额度与用量仍按国内、海外分别展示。',
+                              )
+                            : t('成本尚未按 market 记录，因此市场页不计算毛利。')}
+                        </Text>
+                      </div>
                     </div>
+                    <Tag
+                      color={
+                        activeMarket === 'global'
+                          ? 'blue'
+                          : activeMarket === 'domestic'
+                            ? 'orange'
+                            : 'teal'
+                      }
+                    >
+                      {summary?.scope?.label || t('合并经营')}
+                    </Tag>
                   </div>
-                  <Tag
-                    color={
-                      activeMarket === 'global'
-                        ? 'blue'
-                        : activeMarket === 'domestic'
-                          ? 'orange'
-                          : 'teal'
-                    }
-                  >
-                    {summary?.scope?.label || t('合并经营')}
-                  </Tag>
-                </div>
+                )}
                 <div className='mb-4 min-w-0'>
                   <Card bodyStyle={{ padding: 0 }}>
                     <div className='grid grid-cols-1 lg:grid-cols-3'>
@@ -3040,6 +3217,16 @@ const Business = () => {
                     </div>
                   </Card>
                 </div>
+
+                {dedicatedBeefTV && (
+                  <BusinessUpstreamMarginSummaryCard
+                    data={upstreamOverview}
+                    loading={upstreamOverviewLoading}
+                    error={upstreamOverviewError}
+                    month={defaultUpstreamMonth}
+                    onOpenDetail={() => changeBusinessPage('upstream')}
+                  />
+                )}
 
                 <div className='mb-4 grid grid-cols-1 gap-4 xl:grid-cols-2'>
                   <Card
@@ -3135,13 +3322,17 @@ const Business = () => {
                   <div className='min-w-0'>
                     <Card
                       title={
-                        activeMarket === 'global'
-                          ? t('海外实收趋势')
-                          : activeMarket === 'domestic'
-                            ? t('国内收入趋势')
-                            : activeMarket === 'enterprise'
-                              ? t('企业收入趋势')
-                              : t('收入、成本、毛利趋势')
+                        dedicatedBeefTV
+                          ? costsAllocated
+                            ? t('收入、成本、毛利趋势')
+                            : t('收入趋势（CNY）')
+                          : activeMarket === 'global'
+                            ? t('海外实收趋势')
+                            : activeMarket === 'domestic'
+                              ? t('国内收入趋势')
+                              : activeMarket === 'enterprise'
+                                ? t('企业收入趋势')
+                                : t('收入、成本、毛利趋势')
                       }
                       bodyStyle={{ height: 360 }}
                     >
@@ -3152,6 +3343,7 @@ const Business = () => {
                             t,
                             chartTheme,
                             activeMarket,
+                            costsAllocated,
                           )}
                           option={CHART_CONFIG}
                         />
@@ -3215,14 +3407,14 @@ const Business = () => {
               {activeTab === 'overview' && (
                 <>
                   <div
-                    className={`grid min-w-0 grid-cols-1 gap-4 ${activeMarket === 'consolidated' ? 'xl:grid-cols-3' : ''}`}
+                    className={`grid min-w-0 grid-cols-1 gap-4 ${!dedicatedBeefTV && activeMarket === 'consolidated' ? 'xl:grid-cols-3' : ''}`}
                   >
-                    {(activeMarket === 'consolidated'
-                      ? ['domestic', 'global', 'enterprise']
-                      : [activeMarket]
-                    ).map((market) => {
+                    {resolveVisibleQuotaMarkets({
+                      dedicatedBeefTV,
+                      activeMarket,
+                    }).map((market) => {
                       const marketSummary =
-                        activeMarket === 'consolidated'
+                        !dedicatedBeefTV && activeMarket === 'consolidated'
                           ? marketSummaries[market]
                           : summary;
                       const display = quotaDisplayConfig(market, quotaPerUnit);
@@ -3230,15 +3422,23 @@ const Business = () => {
                         <Card
                           key={market}
                           title={
-                            market === 'global'
-                              ? t('海外 USD Credit 来源')
-                              : market === 'enterprise'
-                                ? t('企业计费额度来源')
-                                : t('国内计费额度来源')
+                            dedicatedBeefTV
+                              ? t('计费额度来源（CNY）')
+                              : market === 'global'
+                                ? t('海外 USD Credit 来源')
+                                : market === 'enterprise'
+                                  ? t('企业计费额度来源')
+                                  : t('国内计费额度来源')
                           }
                           headerExtraContent={
                             <Tag
-                              color={market === 'global' ? 'blue' : 'orange'}
+                              color={
+                                market === 'global'
+                                  ? 'blue'
+                                  : market === 'enterprise'
+                                    ? 'violet'
+                                    : 'orange'
+                              }
                             >
                               {display.label}
                             </Tag>
@@ -3771,7 +3971,11 @@ const Business = () => {
                           </div>
                           <div className='divide-y divide-semi-color-border border-y border-semi-color-border lg:hidden'>
                             {geoReview.pages.map((page) => {
-                              const pageStatus = geoStatusMeta(page.status, t);
+                              const pageStatus = geoStatusMeta(
+                                page.status,
+                                t,
+                                brandName,
+                              );
                               return (
                                 <article key={page.slug} className='py-3'>
                                   <div className='flex min-w-0 items-center gap-2'>
@@ -4089,7 +4293,9 @@ const Business = () => {
                     title={
                       costsAllocated
                         ? t('成本与现金结构')
-                        : t('成本尚未按市场分池')
+                        : dedicatedBeefTV
+                          ? t('成本记录')
+                          : t('成本尚未按市场分池')
                     }
                     style={{ height: '100%' }}
                     headerExtraContent={
@@ -4141,9 +4347,13 @@ const Business = () => {
                     ) : (
                       <div className='rounded-lg border border-semi-color-border bg-semi-color-fill-0 px-4 py-4'>
                         <Text>
-                          {t(
-                            '当前成本分录没有 market 字段，本页不会把合并成本伪分配给国内或海外。请在合并经营查看成本和毛利。',
-                          )}
+                          {dedicatedBeefTV
+                            ? t(
+                                '当前暂无已归集的成本记录，可在右上角新增成本或同步飞书成本记录。',
+                              )
+                            : t(
+                                '当前成本分录没有 market 字段，本页不会把合并成本伪分配给国内或海外。请在合并经营查看成本和毛利。',
+                              )}
                         </Text>
                       </div>
                     )}
@@ -4416,6 +4626,7 @@ const Business = () => {
       </Modal>
       <GEOObservationModal
         visible={geoModalVisible}
+        brandName={brandName}
         onCancel={() => setGeoModalVisible(false)}
         onSaved={() => loadData({ forceRefresh: true })}
       />

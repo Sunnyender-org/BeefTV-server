@@ -416,3 +416,139 @@ export function buildGEOReview(geo = {}, sourceRows = []) {
       visibility.samples > 0,
   };
 }
+
+export function resolveBusinessMarketScopes({
+  dedicatedBeefTV = false,
+  marketScope = 'consolidated',
+  journeyMarket = 'global',
+} = {}) {
+  if (dedicatedBeefTV) {
+    return {
+      marketScope: 'enterprise',
+      journeyMarket: 'enterprise',
+    };
+  }
+  return {
+    marketScope,
+    journeyMarket,
+  };
+}
+
+export function resolveSummaryFetchMarkets({
+  dedicatedBeefTV = false,
+  marketScope = 'consolidated',
+} = {}) {
+  if (dedicatedBeefTV) {
+    return ['enterprise'];
+  }
+  return marketScope === 'consolidated'
+    ? ['consolidated', 'domestic', 'global', 'enterprise']
+    : [marketScope];
+}
+
+export function resolveVisibleQuotaMarkets({
+  dedicatedBeefTV = false,
+  activeMarket = 'consolidated',
+} = {}) {
+  if (dedicatedBeefTV) {
+    return ['enterprise'];
+  }
+  return activeMarket === 'consolidated'
+    ? ['domestic', 'global', 'enterprise']
+    : [activeMarket];
+}
+
+export function resolveBusinessTabs({ dedicatedBeefTV = false } = {}) {
+  if (dedicatedBeefTV) {
+    return [
+      { key: 'overview', label: '经营总览' },
+      { key: 'upstream', label: '上游毛利' },
+      { key: 'users', label: '用户分析' },
+      { key: 'acquisition', label: '增长与活动' },
+      { key: 'journey', label: '用户旅程' },
+    ];
+  }
+  return [
+    { key: 'overview', label: '经营总览' },
+    { key: 'upstream', label: '上游毛利' },
+    { key: 'users', label: '用户分析' },
+    { key: 'renewals', label: '会员续购' },
+    { key: 'acquisition', label: '增长归因' },
+    { key: 'activities', label: '活动复盘' },
+    { key: 'journey', label: '用户旅程' },
+  ];
+}
+
+export function resolveActiveBusinessTabKey(
+  activeTab,
+  { dedicatedBeefTV = false } = {},
+) {
+  if (dedicatedBeefTV && activeTab === 'activities') {
+    return 'acquisition';
+  }
+  return activeTab;
+}
+
+export function resolveBusinessBrandName({
+  dedicatedBeefTV = false,
+  siteBrandName = '',
+} = {}) {
+  if (dedicatedBeefTV) {
+    return 'BeefTV';
+  }
+  return String(siteBrandName || '').trim() || 'BeefAPI';
+}
+
+export function resolveActivityGrantCostNote(
+  rawNote,
+  { dedicatedBeefTV = false } = {},
+) {
+  if (!dedicatedBeefTV) {
+    return rawNote || '';
+  }
+  const text = String(rawNote || '').trim();
+  if (text && !text.includes('美元额度') && !text.includes('1 人民币')) {
+    return text;
+  }
+  return '赠送额度成本按已发放的人民币额度（CNY）记账，不代表用户已经实际消耗的模型/API 上游成本。';
+}
+
+export function buildUpstreamMarginOverviewSummary(report) {
+  if (!report || typeof report !== 'object') {
+    return null;
+  }
+  const api = report.api_summary || {};
+  const billStatus = report.bill_status || {};
+  const providerStatuses = Array.isArray(report.provider_statuses)
+    ? report.provider_statuses
+    : [];
+  const rawMarginRate = api.gross_margin_rate;
+  const grossMarginRate =
+    rawMarginRate === null ||
+    rawMarginRate === undefined ||
+    !Number.isFinite(Number(rawMarginRate))
+      ? null
+      : Number(rawMarginRate);
+  return {
+    month: report.month || '',
+    billAvailable: Boolean(billStatus.available),
+    billReady: Boolean(billStatus.ready),
+    billReadyLabel: billStatus.ready_label || '',
+    calls: Number(api.calls || 0),
+    netCNY: Number(api.net_cny || 0),
+    realCostCNY: Number(api.real_cost_cny || 0),
+    grossProfitCNY: Number(api.gross_profit_cny || 0),
+    grossMarginRate,
+    anomalyCount: Number(api.anomaly_count || 0),
+    discountMismatchCount: Number(api.discount_mismatch_count || 0),
+    negativeMarginCount: Number(api.negative_margin_count || 0),
+    providers: providerStatuses.map((item) => ({
+      provider: item?.provider || '',
+      name: item?.provider_name || item?.provider || '',
+      netCNY: Number(item?.net_cny || 0),
+      realCostCNY: Number(item?.real_cost_cny || 0),
+      readyLabel: item?.bill_status?.ready_label || '',
+      available: Boolean(item?.bill_status?.available),
+    })),
+  };
+}
