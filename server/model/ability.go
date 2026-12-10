@@ -613,7 +613,7 @@ func (channel *Channel) DeleteAbilities() error {
 // UpdateAbilities updates abilities of this channel.
 // Make sure the channel is completed before calling this function.
 func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
-	if channel.Type == constant.ChannelTypeSIWC {
+	if !constant.IsSupportedChannelType(channel.Type) {
 		if tx == nil {
 			tx = DB
 		}

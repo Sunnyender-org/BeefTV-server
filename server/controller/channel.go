@@ -477,7 +477,8 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
 	}
-	if !constant.IsSupportedChannelType(channel.Type) {
+	// 局部更新（如列表页启用/禁用、调整优先级/权重）不会携带 type 字段，仅在新增或显式传入 type 时校验渠道类型。
+	if (isAdd || channel.Type != 0) && !constant.IsSupportedChannelType(channel.Type) {
 		return fmt.Errorf("不支持的渠道类型: %d", channel.Type)
 	}
 	// 校验 channel settings
@@ -862,6 +863,14 @@ func UpdateChannel(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": err.Error(),
+		})
+		return
+	}
+
+	if channel.Type == 0 && channel.Status == common.ChannelStatusEnabled && !constant.IsSupportedChannelType(originChannel.Type) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("不支持的渠道类型: %d", originChannel.Type),
 		})
 		return
 	}
