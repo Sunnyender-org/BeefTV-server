@@ -92,13 +92,26 @@ func ApplyImageRetryPolicy(c *gin.Context, err *types.NewAPIError, responseStatu
 		c.Set(ImageResultUnknownKey, true)
 		return
 	}
-	if !types.IsSkipRetryError(err) && (responseStatus == http.StatusUnauthorized || responseStatus == http.StatusTooManyRequests) {
+	if !types.IsSkipRetryError(err) && IsImageAdmissionRejectionStatus(responseStatus) {
 		return
 	}
 	c.Set(ImageNoRetryKey, true)
 	types.MarkSkipRetryError(err)
 	if responseStatus == 0 || responseStatus >= 500 || (responseStatus >= 200 && responseStatus < 300) || responseStatus == 408 {
 		c.Set(ImageResultUnknownKey, true)
+	}
+}
+
+// IsImageAdmissionRejectionStatus reports whether an upstream HTTP status code
+// proves an image request was rejected before generation (credentials, billing,
+// access/permission, or rate limit), making failover to another channel safe
+// without duplicate generation cost.
+func IsImageAdmissionRejectionStatus(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	default:
+		return false
 	}
 }
 

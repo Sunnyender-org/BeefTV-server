@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -21,11 +24,13 @@ func TestImageRetryPolicyDistinguishesRejectionFromUnknown(t *testing.T) {
 		safe, skip, unknown, stop bool
 	}{
 		{name: "pre-send", safe: true}, {name: "rate limited", status: 429}, {name: "credentials", status: 401},
+		{name: "payment required", status: 402}, {name: "forbidden", status: 403},
 		{name: "lost response", unknown: true, stop: true}, {name: "gateway timeout", status: 504, unknown: true},
 		{name: "internal failure", status: 500, unknown: true, stop: true}, {name: "pending", status: 202, unknown: true, stop: true},
 		{name: "corrupt result", status: 200, unknown: true, stop: true}, {name: "moderation", status: 451, stop: true},
-		{name: "forbidden", status: 403, stop: true}, {name: "bad input", status: 400, stop: true},
+		{name: "bad input", status: 400, stop: true},
 		{name: "provider says do not retry", status: 429, skip: true, stop: true},
+		{name: "provider says do not retry 403", status: 403, skip: true, stop: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -362,4 +367,28 @@ func TestImageTransportTimeoutStopsWhenOwnerDeadlineIsExhausted(t *testing.T) {
 	ApplyImageRetryPolicy(c, err, 0)
 	require.False(t, c.GetBool(ImageTimeoutFailoverKey))
 	require.True(t, c.GetBool(ImageNoRetryKey))
+}
+
+func TestImageAdmissionRejectionPreservesAutoDisableSignal(t *testing.T) {
+	prevEnabled := common.AutomaticDisableChannelEnabled
+	prevKeywords := append([]string(nil), operation_setting.AutomaticDisableKeywords...)
+	common.AutomaticDisableChannelEnabled = true
+	operation_setting.AutomaticDisableKeywordsFromString(operation_setting.AutomaticDisableKeywordsToString())
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled = prevEnabled
+		operation_setting.AutomaticDisableKeywords = prevKeywords
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+	err := types.NewOpenAIError(
+		errors.New("The request failed because your account has an overdue balance."),
+		types.ErrorCodeBadResponseStatusCode,
+		403,
+	)
+	ApplyImageRetryPolicy(c, err, 403)
+	require.False(t, c.GetBool(ImageNoRetryKey))
+	require.False(t, c.GetBool(ImageResultUnknownKey))
+	require.False(t, types.IsSkipRetryError(err))
+	require.True(t, ShouldDisableChannel(constant.ChannelTypeVolcEngine, err))
 }

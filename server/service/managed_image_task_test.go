@@ -60,7 +60,7 @@ func TestManagedImageDispatchFenceSurvivesTaskReloadAndDoesNotCreateLedger(t *te
 	require.False(t, db.Migrator().HasTable(&model.BillingReservation{}), "the task fence does not create billing records")
 }
 func TestManagedDispatchedRequestCannotFailOverAfterAnySupplierResponse(t *testing.T) {
-	for _, status := range []int{0, 400, 401, 429, 500, 504} {
+	for _, status := range []int{0, 400, 401, 402, 403, 429, 500, 504} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
 		c.Set(ManagedMediaDispatchedContextKey, true)

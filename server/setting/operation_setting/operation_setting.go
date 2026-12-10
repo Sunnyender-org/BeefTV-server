@@ -13,6 +13,7 @@ var AutomaticDisableKeywords = []string{
 	"The security token included in the request is invalid",
 	"Operation not allowed",
 	"Your account is not authorized",
+	"overdue balance",
 	// new-api 系列上游耗尽余额时返回的特征文案（service/billing_session.go），
 	// 命中即把该上游渠道自动禁用，避免持续把"上游用户没钱"的报错透传给我方
 	// 终端用户。配合 service/error.go:sanitizeRelayErrorMessage 一起：sanitize

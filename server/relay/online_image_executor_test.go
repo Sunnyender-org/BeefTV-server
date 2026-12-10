@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -777,4 +779,60 @@ func TestOnlineExperienceTencentCapacityRetriesHealthyChannelAndSettlesOnce(t *t
 	var consumes int64
 	require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&consumes).Error)
 	require.EqualValues(t, 1, consumes)
+}
+
+func TestOnlineExperienceImageExecutorAdmissionStatusesSafeRetry(t *testing.T) {
+	service.InitHttpClient()
+	one := uint(1)
+	for _, tc := range []struct {
+		status    int
+		safeRetry bool
+	}{
+		{http.StatusUnauthorized, true},
+		{http.StatusPaymentRequired, true},
+		{http.StatusForbidden, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusBadRequest, false},
+		{http.StatusInternalServerError, false},
+	} {
+		t.Run(fmt.Sprintf("status_%d", tc.status), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":{"message":"upstream admission test"}}`)
+			}))
+			defer upstream.Close()
+			baseURL := upstream.URL
+			_, apiErr := ExecuteOnlineExperienceImage(context.Background(), service.OnlineExperienceImageExecutionInput{
+				TaskID:       fmt.Sprintf("task_admission_%d", tc.status),
+				UserID:       71,
+				Operation:    constant.GptImageActionGenerate,
+				Model:        "gpt-image-2",
+				RoutingGroup: "member",
+				Request: dto.OnlineExperienceTaskSubmitRequest{
+					Operation: constant.GptImageActionGenerate,
+					Model:     "gpt-image-2",
+					Prompt:    "admission status check",
+					N:         &one,
+				},
+				Channel: &model.Channel{
+					Id:      8930 + tc.status,
+					Type:    constant.ChannelTypeOpenAI,
+					Name:    "admission-check",
+					Key:     "sk-test",
+					Models:  "gpt-image-2",
+					Group:   "member",
+					Status:  common.ChannelStatusEnabled,
+					BaseURL: &baseURL,
+				},
+			})
+			require.NotNil(t, apiErr)
+			var safe *service.OnlineExperienceSafeChannelRetryError
+			if tc.safeRetry {
+				require.ErrorAs(t, apiErr, &safe)
+			} else {
+				require.False(t, errors.As(apiErr, &safe))
+			}
+		})
+	}
 }

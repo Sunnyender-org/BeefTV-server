@@ -257,7 +257,7 @@ func executeOnlineExperienceImage(
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		statusErr := error(fmt.Errorf("online image upstream returned status %d", response.StatusCode))
-		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
+		if service.IsImageAdmissionRejectionStatus(response.StatusCode) {
 			statusErr = &service.OnlineExperienceSafeChannelRetryError{Cause: statusErr}
 		}
 		return service.OnlineExperienceImageExecutionResult{}, onlineImageExecutorErrorWithChannelContext(ginContext,
