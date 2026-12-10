@@ -35,4 +35,28 @@ func SetDashboardRouter(router *gin.Engine) {
 		apiRouter.GET("/v1/beeftv/topup/info", controller.GetBeefTVTopUpInfo)
 		apiRouter.POST("/v1/beeftv/topup/checkout", middleware.CriticalRateLimit(), controller.CreateBeefTVTopUpCheckout)
 	}
+
+	syncRouter := router.Group("/v1/beeftv/sync")
+	syncRouter.Use(middleware.RouteTag("old_api"))
+	syncRouter.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	})
+	syncRouter.Use(gzip.Gzip(gzip.DefaultCompression))
+	syncRouter.Use(middleware.CORS())
+	syncRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
+	syncRouter.Use(middleware.TokenAuth())
+	syncRouter.Use(middleware.RequireEnterpriseSite())
+	{
+		syncRouter.GET("/status", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncStatus)
+		syncRouter.POST("/blobs/presign-upload", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PresignCloudSyncBlobUpload)
+		syncRouter.POST("/blobs/confirm", middleware.BeefTVCloudSyncWriteRateLimit(), controller.ConfirmCloudSyncBlobs)
+		syncRouter.POST("/blobs/presign-download", middleware.BeefTVCloudSyncReadRateLimit(), controller.PresignCloudSyncBlobDownload)
+		syncRouter.GET("/canvases", middleware.BeefTVCloudSyncReadRateLimit(), controller.ListCloudSyncCanvases)
+		syncRouter.GET("/canvases/:canvas_id", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncCanvas)
+		syncRouter.PUT("/canvases/:canvas_id", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PutCloudSyncCanvas)
+		syncRouter.DELETE("/canvases/:canvas_id", middleware.BeefTVCloudSyncWriteRateLimit(), controller.DeleteCloudSyncCanvas)
+		syncRouter.GET("/canvases/:canvas_id/revisions", middleware.BeefTVCloudSyncReadRateLimit(), controller.ListCloudSyncCanvasRevisions)
+		syncRouter.GET("/canvases/:canvas_id/revisions/:rev", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncCanvasRevision)
+	}
 }

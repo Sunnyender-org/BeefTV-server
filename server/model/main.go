@@ -501,6 +501,9 @@ func primaryMigrationModels() []namedMigrationModel {
 		// activation gate for the backfill (see user_identity_backfill.go).
 		namedMigrationModel{&UserIdentityClaim{}, "UserIdentityClaim"},
 		namedMigrationModel{&UserIdentityBackfillState{}, "UserIdentityBackfillState"},
+		namedMigrationModel{&CloudSyncBlob{}, "CloudSyncBlob"},
+		namedMigrationModel{&CloudSyncCanvas{}, "CloudSyncCanvas"},
+		namedMigrationModel{&CloudSyncCanvasRevision{}, "CloudSyncCanvasRevision"},
 	)
 	return migrations
 }

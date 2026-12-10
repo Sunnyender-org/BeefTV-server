@@ -456,6 +456,9 @@ func InitResources() error {
 	if err = service.InitObjectStorage(); err != nil {
 		return err
 	}
+	if err = service.InitCloudSyncStorage(context.Background()); err != nil {
+		return err
+	}
 
 	logger.SetupLogger()
 

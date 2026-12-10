@@ -37,7 +37,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 		allowed := (c.Request.Method == http.MethodGet && (path == "/api/status" || path == "/api/status-center" || path == "/api/compute/h3" || path == "/api/compute/h3/internal" || path == "/api/user/session" || path == "/api/user/self" || path == "/api/user/self/groups" || path == "/api/user/models" || path == "/api/user/groups" || path == "/api/user/token" || path == "/api/user/token/self" || path == "/api/pricing" || path == "/api/enterprise/prices" || path == "/api/enterprise/workspace" || path == "/api/enterprise/catalog" || path == "/api/user-agreement" || path == "/api/privacy-policy" || path == "/api/user/logout" || path == "/api/log/self" || path == "/api/log/self/stat" || path == "/api/task" || path == "/api/task/self" || path == "/api/user/topup/self" || path == "/api/data/self" || path == "/api/usage/self" || path == "/api/user/passkey" || path == "/api/user/2fa/status" || path == "/api/user/oauth/bindings")) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
-			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
+			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/api/payments/enterprise/topup-launch/status" || path == "/api/payments/alipay/return" || path == "/api/payments/alipay/return/embed" || path == "/v1/beeftv/topup/info" || path == "/v1/beeftv/topup/status" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
@@ -120,6 +120,47 @@ func enterpriseDesktopAuthRoute(method, path string) bool {
 		return method == http.MethodPost
 	case "/v1/beeftv/connection":
 		return method == http.MethodGet || method == http.MethodDelete
+	}
+	return false
+}
+
+func RequireEnterpriseSite() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if GetSiteContext(c).Market != service.SiteMarketEnterprise {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"code":    "invalid_request",
+				"message": "此服务仅对 BeefTV 企业站开放",
+			})
+			return
+		}
+		c.Next()
+	}
+}
+
+func enterpriseCloudSyncRoute(method, path string) bool {
+	if !strings.HasPrefix(path, "/v1/beeftv/sync/") {
+		return false
+	}
+	rest := strings.TrimPrefix(path, "/v1/beeftv/sync/")
+	switch rest {
+	case "status", "canvases":
+		return method == http.MethodGet || method == http.MethodOptions
+	case "blobs/presign-upload", "blobs/confirm", "blobs/presign-download":
+		return method == http.MethodPost || method == http.MethodOptions
+	}
+	if !strings.HasPrefix(rest, "canvases/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(rest, "canvases/"), "/")
+	if len(parts) == 1 && parts[0] != "" {
+		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete || method == http.MethodOptions
+	}
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "revisions" {
+		return method == http.MethodGet || method == http.MethodOptions
+	}
+	if len(parts) == 3 && parts[0] != "" && parts[1] == "revisions" && parts[2] != "" {
+		return method == http.MethodGet || method == http.MethodOptions
 	}
 	return false
 }

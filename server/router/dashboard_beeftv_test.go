@@ -367,3 +367,152 @@ func seedDashboardBeefTVToken(t *testing.T, db *gorm.DB, id int, key string) {
 		t.Fatalf("failed to create BeefTV token: %v", err)
 	}
 }
+
+func TestDashboardBeefTVCloudSyncRoutesRequireTokenAuthAndPassEnterpriseBoundary(t *testing.T) {
+	db := setupDashboardBeefTVTestDB(t)
+	if err := db.AutoMigrate(&model.CloudSyncBlob{}, &model.CloudSyncCanvas{}, &model.CloudSyncCanvasRevision{}); err != nil {
+		t.Fatalf("failed to migrate cloud sync tables: %v", err)
+	}
+	seedDashboardBeefTVUser(t, db)
+	seedDashboardBeefTVToken(t, db, 41, "beeftvsynckey")
+	restoreStore := service.SetCloudSyncStoreForTest(nil, nil)
+	t.Cleanup(restoreStore)
+
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary())
+	SetDashboardRouter(r)
+
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v1/beeftv/sync/status"},
+		{http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload"},
+		{http.MethodPost, "/v1/beeftv/sync/blobs/confirm"},
+		{http.MethodPost, "/v1/beeftv/sync/blobs/presign-download"},
+		{http.MethodGet, "/v1/beeftv/sync/canvases"},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1"},
+		{http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1"},
+		{http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1"},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions"},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/1"},
+	}
+
+	// Anonymous callers pass EnterpriseLocalBoundary, receive Cache-Control: no-store, and are rejected with 401 by TokenAuth.
+	for _, tc := range routes {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, "https://beeftv.cn"+tc.path, nil)
+		req.Host = "beeftv.cn"
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous %s %s = %d, want 401 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("anonymous %s %s Cache-Control = %q, want no-store", tc.method, tc.path, got)
+		}
+	}
+
+	// Authenticated status call on enterprise host reaches controller and returns 200 with enabled: false when disabled.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/beeftv/sync/status", nil)
+	req.Host = "beeftv.cn"
+	req.Header.Set("Authorization", "Bearer sk-beeftvsynckey")
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("authenticated GET /v1/beeftv/sync/status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("authenticated GET /v1/beeftv/sync/status Cache-Control = %q, want no-store", got)
+	}
+
+	// Domestic host with domestic token must be rejected with 403 by RequireEnterpriseSite.
+	if err := db.Create(&model.Token{
+		Id:             42,
+		UserId:         1,
+		Key:            "domesticsynckey",
+		Name:           "Domestic Key",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          "default",
+		SiteScope:      model.WalletMarketDomestic,
+	}).Error; err != nil {
+		t.Fatalf("failed to create domestic token: %v", err)
+	}
+	domRec := httptest.NewRecorder()
+	domReq := httptest.NewRequest(http.MethodGet, "https://beefapi.com/v1/beeftv/sync/status", nil)
+	domReq.Host = "beefapi.com"
+	domReq.Header.Set("Authorization", "Bearer sk-domesticsynckey")
+	r.ServeHTTP(domRec, domReq)
+	if domRec.Code != http.StatusForbidden {
+		t.Fatalf("domestic host GET /v1/beeftv/sync/status = %d, want 403 (body=%s)", domRec.Code, domRec.Body.String())
+	}
+}
+
+func TestCloudSyncEveryRegisteredRoutePassesEnterpriseBoundary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	r := gin.New()
+	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary(), func(c *gin.Context) {
+		c.AbortWithStatus(http.StatusNoContent)
+	})
+	SetDashboardRouter(r)
+
+	count := 0
+	for _, route := range r.Routes() {
+		if !strings.HasPrefix(route.Path, "/v1/beeftv/sync/") {
+			continue
+		}
+		path := strings.ReplaceAll(route.Path, ":canvas_id", "canvas_fixture")
+		path = strings.ReplaceAll(path, ":rev", "1")
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(route.Method, "https://beeftv.cn"+path, nil)
+		req.Host = "beeftv.cn"
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("registered sync route %s %s blocked by EnterpriseLocalBoundary: status=%d body=%s", route.Method, route.Path, rec.Code, rec.Body.String())
+		}
+		count++
+	}
+	if count != 10 {
+		t.Fatalf("expected 10 registered /v1/beeftv/sync/ routes, got %d", count)
+	}
+}
+
+func TestBeefTVCloudSyncIngressRateLimitSetsPolicyHeaderBeforeAbort(t *testing.T) {
+	prevRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = prevRedis })
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/v1/beeftv/sync/status", middleware.BeefTVCloudSyncIngressRateLimitWithBudget(1, 60), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	first := httptest.NewRecorder()
+	firstReq := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/beeftv/sync/status", nil)
+	firstReq.RemoteAddr = "198.51.100.77:12345"
+	r.ServeHTTP(first, firstReq)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first ingress request = %d, want 200", first.Code)
+	}
+
+	second := httptest.NewRecorder()
+	secondReq := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/beeftv/sync/status", nil)
+	secondReq.RemoteAddr = "198.51.100.77:12346"
+	r.ServeHTTP(second, secondReq)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second ingress request = %d, want 429", second.Code)
+	}
+	if got := second.Header().Get("X-RateLimit-Policy"); got != "beeftv-cloud-sync-ingress" {
+		t.Fatalf("X-RateLimit-Policy = %q, want beeftv-cloud-sync-ingress", got)
+	}
+	if got := second.Header().Get("Retry-After"); got == "" {
+		t.Fatalf("expected Retry-After header on 429")
+	}
+}

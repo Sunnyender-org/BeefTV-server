@@ -21,8 +21,15 @@ var defNext = func(c *gin.Context) {
 }
 
 func abortRateLimited(c *gin.Context, retryAfter int64) {
+	abortRateLimitedWithPolicy(c, retryAfter, "")
+}
+
+func abortRateLimitedWithPolicy(c *gin.Context, retryAfter int64, policy string) {
 	if retryAfter < 1 {
 		retryAfter = 1
+	}
+	if policy != "" {
+		c.Header("X-RateLimit-Policy", policy)
 	}
 	c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
 	c.Status(http.StatusTooManyRequests)
@@ -41,6 +48,10 @@ func remainingRateLimitSeconds(duration int64, elapsed time.Duration) int64 {
 }
 
 func redisRateLimiterForKey(c *gin.Context, maxRequestNum int, duration int64, key string) {
+	redisRateLimiterForKeyWithPolicy(c, maxRequestNum, duration, key, "")
+}
+
+func redisRateLimiterForKeyWithPolicy(c *gin.Context, maxRequestNum int, duration int64, key string, policy string) {
 	ctx := context.Background()
 	rdb := common.RDB
 	listLength, err := rdb.LLen(ctx, key).Result()
@@ -74,7 +85,7 @@ func redisRateLimiterForKey(c *gin.Context, maxRequestNum int, duration int64, k
 		// See: https://stackoverflow.com/questions/50970900/why-is-time-since-returning-negative-durations-on-windows
 		if int64(nowTime.Sub(oldTime).Seconds()) < duration {
 			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
-			abortRateLimited(c, remainingRateLimitSeconds(duration, nowTime.Sub(oldTime)))
+			abortRateLimitedWithPolicy(c, remainingRateLimitSeconds(duration, nowTime.Sub(oldTime)), policy)
 			return
 		} else {
 			rdb.LPush(ctx, key, time.Now().Format(timeFormat))
@@ -91,9 +102,13 @@ func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gi
 }
 
 func keyedRateLimitFactory(maxRequestNum int, duration int64, keyForRequest func(c *gin.Context) string) func(c *gin.Context) {
+	return keyedRateLimitFactoryWithPolicy(maxRequestNum, duration, "", keyForRequest)
+}
+
+func keyedRateLimitFactoryWithPolicy(maxRequestNum int, duration int64, policy string, keyForRequest func(c *gin.Context) string) func(c *gin.Context) {
 	if common.RedisEnabled {
 		return func(c *gin.Context) {
-			redisRateLimiterForKey(c, maxRequestNum, duration, "rateLimit:"+keyForRequest(c))
+			redisRateLimiterForKeyWithPolicy(c, maxRequestNum, duration, "rateLimit:"+keyForRequest(c), policy)
 		}
 	}
 	// It's safe to call multi times.
@@ -101,7 +116,7 @@ func keyedRateLimitFactory(maxRequestNum int, duration int64, keyForRequest func
 	return func(c *gin.Context) {
 		key := keyForRequest(c)
 		if allowed, retryAfter := inMemoryRateLimiter.RequestWithRetryAfter(key, maxRequestNum, duration); !allowed {
-			abortRateLimited(c, retryAfter)
+			abortRateLimitedWithPolicy(c, retryAfter, policy)
 			return
 		}
 	}
@@ -310,6 +325,27 @@ func DesktopTopUpStatusRateLimit() gin.HandlerFunc {
 // responses without hitting HTTP 429 while abusive bursts remain capped.
 func BeefTVDesktopReconcileRateLimit() gin.HandlerFunc {
 	return operationUserRateLimit(20, 60, "desktop-topup-reconcile")
+}
+
+// BeefTVCloudSyncIngressRateLimit provides a dedicated coarse per-IP floor
+// before TokenAuth for /v1/beeftv/sync so background sync traffic never
+// starves shared /api rate-limit budgets behind NAT.
+func BeefTVCloudSyncIngressRateLimit() gin.HandlerFunc {
+	return BeefTVCloudSyncIngressRateLimitWithBudget(600, 60)
+}
+
+func BeefTVCloudSyncIngressRateLimitWithBudget(maxRequestNum int, duration int64) gin.HandlerFunc {
+	return keyedRateLimitFactoryWithPolicy(maxRequestNum, duration, "beeftv-cloud-sync-ingress", func(c *gin.Context) string {
+		return "BTSI" + requestClientIP(c)
+	})
+}
+
+func BeefTVCloudSyncReadRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(240, 60, "beeftv-cloud-sync-read")
+}
+
+func BeefTVCloudSyncWriteRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(120, 60, "beeftv-cloud-sync-write")
 }
 
 func AuthenticatedCriticalRateLimit() func(c *gin.Context) {

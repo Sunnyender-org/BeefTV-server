@@ -1,0 +1,721 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type controllerMockSyncStore struct {
+	mu      sync.Mutex
+	objects map[string]int64
+}
+
+func newControllerMockSyncStore() *controllerMockSyncStore {
+	return &controllerMockSyncStore{objects: map[string]int64{}}
+}
+
+func (m *controllerMockSyncStore) PutObject(key string, size int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[key] = size
+}
+
+func (m *controllerMockSyncStore) PresignPut(_ context.Context, objectKey, mimeType string, sizeBytes int64, _ time.Duration) (string, map[string]string, error) {
+	return "https://sync.example.invalid/upload/" + objectKey, map[string]string{
+		"Content-Type":           mimeType,
+		"Content-Length":         fmt.Sprintf("%d", sizeBytes),
+		"x-cos-forbid-overwrite": "true",
+	}, nil
+}
+
+func (m *controllerMockSyncStore) HeadObject(_ context.Context, objectKey string) (bool, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	size, ok := m.objects[objectKey]
+	return ok, size, nil
+}
+
+func (m *controllerMockSyncStore) PresignGet(_ context.Context, objectKey string, _ time.Duration) (string, error) {
+	return "https://sync.example.invalid/download/" + objectKey, nil
+}
+
+func (m *controllerMockSyncStore) DeleteObject(_ context.Context, objectKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.objects, objectKey)
+	return nil
+}
+
+type cloudSyncTestEnv struct {
+	router *gin.Engine
+	db     *gorm.DB
+	store  *controllerMockSyncStore
+	tokenA string
+	tokenB string
+	userA  *model.User
+	userB  *model.User
+}
+
+func setupCloudSyncHTTPTest(t *testing.T, enabled bool, quotaBytes, maxBlobBytes int64) *cloudSyncTestEnv {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+
+	prevDB := model.DB
+	prevLogDB := model.LOG_DB
+	prevSQLite := common.UsingSQLite
+	prevMySQL := common.UsingMySQL
+	prevPG := common.UsingPostgreSQL
+	prevRedis := common.RedisEnabled
+	common.UsingSQLite = true
+	common.UsingMySQL = false
+	common.UsingPostgreSQL = false
+	common.RedisEnabled = false
+
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"enterprise":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","enterprise":"BeefTV"}`))
+
+	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(
+		&model.User{},
+		&model.UserWallet{},
+		&model.Token{},
+		&model.DesktopAuthDevice{},
+		&model.CloudSyncBlob{},
+		&model.CloudSyncCanvas{},
+		&model.CloudSyncCanvasRevision{},
+	))
+	model.DB = db
+	model.LOG_DB = db
+
+	userA := &model.User{
+		Id:          101,
+		Username:    "alice",
+		DisplayName: "Alice Creator",
+		Email:       "alice@example.com",
+		Password:    "pw",
+		Group:       "default",
+		Status:      common.UserStatusEnabled,
+		AffCode:     "sync-a",
+	}
+	userB := &model.User{
+		Id:          102,
+		Username:    "bob",
+		DisplayName: "Bob Creator",
+		Email:       "bob@example.com",
+		Password:    "pw",
+		Group:       "default",
+		Status:      common.UserStatusEnabled,
+		AffCode:     "sync-b",
+	}
+	require.NoError(t, db.Create(userA).Error)
+	require.NoError(t, db.Create(userB).Error)
+
+	keyA := "syncuserakey0123456789abcdef0123456789abcdef"
+	keyB := "syncuserbkey0123456789abcdef0123456789abcdef"
+	require.NoError(t, db.Create(&model.Token{
+		Id:             201,
+		UserId:         userA.Id,
+		Key:            keyA,
+		Name:           "BeefTV Alice",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, db.Create(&model.Token{
+		Id:             202,
+		UserId:         userB.Id,
+		Key:            keyB,
+		Name:           "BeefTV Bob",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error)
+
+	mockStore := newControllerMockSyncStore()
+	cfg := &service.CloudSyncConfig{
+		DefaultQuotaBytes: quotaBytes,
+		MaxBlobBytes:      maxBlobBytes,
+	}
+	var restoreStore func()
+	if enabled {
+		restoreStore = service.SetCloudSyncStoreForTest(mockStore, cfg)
+	} else {
+		restoreStore = service.SetCloudSyncStoreForTest(nil, cfg)
+	}
+
+	t.Cleanup(func() {
+		restoreStore()
+		_ = ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`)
+		_ = setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","vip":"vip分组"}`)
+		model.DB = prevDB
+		model.LOG_DB = prevLogDB
+		common.UsingSQLite = prevSQLite
+		common.UsingMySQL = prevMySQL
+		common.UsingPostgreSQL = prevPG
+		common.RedisEnabled = prevRedis
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	r := gin.New()
+	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary())
+	g := r.Group("/v1/beeftv/sync")
+	g.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	})
+	g.Use(middleware.CORS(), middleware.TokenAuth(), middleware.RequireEnterpriseSite())
+	{
+		g.GET("/status", GetCloudSyncStatus)
+		g.POST("/blobs/presign-upload", PresignCloudSyncBlobUpload)
+		g.POST("/blobs/confirm", ConfirmCloudSyncBlobs)
+		g.POST("/blobs/presign-download", PresignCloudSyncBlobDownload)
+		g.GET("/canvases", ListCloudSyncCanvases)
+		g.GET("/canvases/:canvas_id", GetCloudSyncCanvas)
+		g.PUT("/canvases/:canvas_id", PutCloudSyncCanvas)
+		g.DELETE("/canvases/:canvas_id", DeleteCloudSyncCanvas)
+		g.GET("/canvases/:canvas_id/revisions", ListCloudSyncCanvasRevisions)
+		g.GET("/canvases/:canvas_id/revisions/:rev", GetCloudSyncCanvasRevision)
+	}
+
+	return &cloudSyncTestEnv{
+		router: r,
+		db:     db,
+		store:  mockStore,
+		tokenA: "sk-" + keyA,
+		tokenB: "sk-" + keyB,
+		userA:  userA,
+		userB:  userB,
+	}
+}
+
+func (e *cloudSyncTestEnv) do(t *testing.T, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		switch v := body.(type) {
+		case string:
+			buf.WriteString(v)
+		default:
+			require.NoError(t, json.NewEncoder(&buf).Encode(v))
+		}
+	}
+	req := httptest.NewRequest(method, "https://beeftv.cn"+path, &buf)
+	req.Host = "beeftv.cn"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCloudSyncDisabledReturnsStatusFalseAnd503OnEndpoints(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, false, 1024*1024, 512*1024)
+
+	// Anonymous rejected with 401 and still carries Cache-Control: no-store.
+	anonRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/status", "", nil)
+	require.Equal(t, http.StatusUnauthorized, anonRec.Code)
+	require.Equal(t, "no-store", anonRec.Header().Get("Cache-Control"))
+
+	// Status reports enabled: false + user identity cleanly with 200.
+	statusRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/status", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, statusRec.Code, statusRec.Body.String())
+	require.Equal(t, "no-store", statusRec.Header().Get("Cache-Control"))
+	var statusBody struct {
+		Success bool                            `json:"success"`
+		Data    service.CloudSyncStatusResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(statusRec.Body.Bytes(), &statusBody))
+	require.True(t, statusBody.Success)
+	require.False(t, statusBody.Data.Enabled)
+	require.Equal(t, env.userA.Id, statusBody.Data.UserID)
+	require.Equal(t, "Alice Creator", statusBody.Data.Username)
+	require.Equal(t, int64(1024*1024), statusBody.Data.QuotaBytes)
+	require.Equal(t, int64(512*1024), statusBody.Data.MaxBlobBytes)
+
+	// Operational endpoints cleanly return 503 sync_disabled.
+	sha := strings.Repeat("a", 64)
+	cases := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", map[string]any{"items": []map[string]any{{"sha256": sha, "size_bytes": 100, "mime_type": "image/png"}}}},
+		{http.MethodPost, "/v1/beeftv/sync/blobs/confirm", map[string]any{"sha256s": []string{sha}}},
+		{http.MethodPost, "/v1/beeftv/sync/blobs/presign-download", map[string]any{"sha256s": []string{sha}}},
+		{http.MethodGet, "/v1/beeftv/sync/canvases", nil},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/c1", nil},
+		{http.MethodPut, "/v1/beeftv/sync/canvases/c1", map[string]any{"base_revision": 0, "title": "t", "payload_json": "{}"}},
+		{http.MethodDelete, "/v1/beeftv/sync/canvases/c1", nil},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/c1/revisions", nil},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/c1/revisions/1", nil},
+	}
+	for _, tc := range cases {
+		rec := env.do(t, tc.method, tc.path, env.tokenA, tc.body)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"sync_disabled"`)
+	}
+}
+
+func TestCloudSyncBlobLifecycleQuotaAndCrossUserIsolation(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 1000, 800)
+
+	shaA1 := strings.Repeat("a", 64)
+	shaA2 := strings.Repeat("b", 64)
+	shaOversize := strings.Repeat("c", 64)
+
+	// 1. Oversize single blob (> 800 bytes) rejected with 413.
+	rec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": shaOversize, "size_bytes": 900, "mime_type": "video/mp4"}},
+	})
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sync_blob_too_large"`)
+
+	// 2. Presign valid 600-byte blob for User A.
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": shaA1, "size_bytes": 600, "mime_type": "image/png"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var upResp struct {
+		Success bool                                       `json:"success"`
+		Data    service.CloudSyncBlobPresignUploadResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &upResp))
+	require.True(t, upResp.Success)
+	require.Len(t, upResp.Data.Items, 1)
+	item := upResp.Data.Items[0]
+	require.False(t, item.Exists)
+	require.Equal(t, fmt.Sprintf("sync/blobs/v1/u%d/aa/%s", env.userA.Id, shaA1), item.ObjectKey)
+	require.Equal(t, "PUT", item.Method)
+	require.Equal(t, "image/png", item.Headers["Content-Type"])
+	require.Equal(t, "600", item.Headers["Content-Length"])
+	require.Equal(t, "true", item.Headers["x-cos-forbid-overwrite"])
+	require.NotEmpty(t, item.UploadURL)
+
+	// 3. Confirm BEFORE uploading to COS fails with 400 sync_blob_not_uploaded.
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/confirm", env.tokenA, map[string]any{
+		"sha256s": []string{shaA1},
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sync_blob_not_uploaded"`)
+
+	// 4. Upload wrong size to COS -> confirm rejects with 400 sync_blob_size_mismatch.
+	env.store.PutObject(item.ObjectKey, 599)
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/confirm", env.tokenA, map[string]any{
+		"sha256s": []string{shaA1},
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sync_blob_size_mismatch"`)
+
+	// 5. Upload exact size -> confirm flips pending -> ready.
+	env.store.PutObject(item.ObjectKey, 600)
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/confirm", env.tokenA, map[string]any{
+		"sha256s": []string{shaA1},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var confirmResp struct {
+		Success bool                                 `json:"success"`
+		Data    service.CloudSyncBlobConfirmResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &confirmResp))
+	require.Equal(t, []string{shaA1}, confirmResp.Data.Confirmed)
+	require.Equal(t, int64(600), confirmResp.Data.UsedBytes)
+
+	// 6. Re-presigning same shaA1 returns exists: true (dedup, no upload URL).
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": shaA1, "size_bytes": 600, "mime_type": "image/png"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var dedupResp struct {
+		Success bool                                       `json:"success"`
+		Data    service.CloudSyncBlobPresignUploadResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dedupResp))
+	require.True(t, dedupResp.Data.Items[0].Exists)
+	require.Empty(t, dedupResp.Data.Items[0].UploadURL)
+
+	// 7. Quota exceeded (600 used + 500 requested > 1000 quota) -> 413 sync_quota_exceeded.
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": shaA2, "size_bytes": 500, "mime_type": "image/png"}},
+	})
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sync_quota_exceeded"`)
+
+	// 8. Status reports accurate quota, usage, and user identity for User A.
+	rec = env.do(t, http.MethodGet, "/v1/beeftv/sync/status", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var statusResp struct {
+		Data service.CloudSyncStatusResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &statusResp))
+	require.True(t, statusResp.Data.Enabled)
+	require.Equal(t, env.userA.Id, statusResp.Data.UserID)
+	require.Equal(t, "Alice Creator", statusResp.Data.Username)
+	require.Equal(t, int64(600), statusResp.Data.UsedBytes)
+	require.Equal(t, int64(400), statusResp.Data.RemainingBytes)
+	require.Equal(t, int64(1), statusResp.Data.BlobCount)
+
+	// 9. User A can presign-download shaA1 (urls map + empty missing + expires_in_seconds);
+	//    User B CANNOT download User A's blob (urls empty, shaA1 listed in missing!).
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-download", env.tokenA, map[string]any{
+		"sha256s": []string{shaA1},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var dlRespA struct {
+		Success bool                                         `json:"success"`
+		Data    service.CloudSyncBlobPresignDownloadResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dlRespA))
+	require.Contains(t, dlRespA.Data.URLs[shaA1], item.ObjectKey)
+	require.Empty(t, dlRespA.Data.Missing)
+	require.Equal(t, 900, dlRespA.Data.ExpiresInSeconds)
+	require.Len(t, dlRespA.Data.Items, 1)
+
+	rec = env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-download", env.tokenB, map[string]any{
+		"sha256s": []string{shaA1},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var dlRespB struct {
+		Success bool                                         `json:"success"`
+		Data    service.CloudSyncBlobPresignDownloadResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dlRespB))
+	require.Empty(t, dlRespB.Data.URLs)
+	require.Equal(t, []string{shaA1}, dlRespB.Data.Missing)
+	require.Empty(t, dlRespB.Data.Items)
+
+	// 10. User B CANNOT reference User A's blob SHA256 inside User B's canvas!
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_b", env.tokenB, map[string]any{
+		"base_revision": 0,
+		"title":         "Bob Canvas",
+		"payload_json":  `{"nodes":[]}`,
+		"resources":     []map[string]any{{"sha256": shaA1, "path": "stolen.png"}},
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sync_blob_missing"`)
+	require.Contains(t, rec.Body.String(), shaA1)
+}
+
+func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+
+	// Prepare and confirm one blob for User A.
+	sha1 := strings.Repeat("d", 64)
+	upRec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": sha1, "size_bytes": 256, "mime_type": "image/png"}},
+	})
+	require.Equal(t, http.StatusOK, upRec.Code)
+	env.store.PutObject(fmt.Sprintf("sync/blobs/v1/u%d/dd/%s", env.userA.Id, sha1), 256)
+	confRec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/confirm", env.tokenA, map[string]any{
+		"sha256s": []string{sha1},
+	})
+	require.Equal(t, http.StatusOK, confRec.Code)
+
+	// Invalid canvas_id and invalid JSON rejected with 400.
+	rec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/bad.id!", env.tokenA, map[string]any{
+		"base_revision": 0, "title": "x", "payload_json": "{}",
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 0, "title": "x", "payload_json": "{not-json",
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Non-zero base_revision on non-existent canvas -> 409 Conflict with server_revision: 0.
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 1, "title": "v1", "payload_json": `{"v":1}`,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code)
+	var conflictResp struct {
+		Code string                        `json:"code"`
+		Data service.CloudSyncConflictData `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &conflictResp))
+	require.Equal(t, "sync_revision_conflict", conflictResp.Code)
+	require.Equal(t, int64(0), conflictResp.Data.ServerRevision)
+
+	// Push v1 using canonical `drawings` array.
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Storyboard v1",
+		"summary":       "初版",
+		"device_name":   "MacBook Pro",
+		"payload_json":  `{"v":1}`,
+		"drawings":      []map[string]any{{"id": "d1", "color": "#000"}},
+		"resources":     []map[string]any{{"sha256": sha1, "kind": "image", "path": "a.png"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Push v2 using `drawings_json` string.
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 1,
+		"title":         "Storyboard v2",
+		"summary":       "第二版",
+		"device_name":   "Mac Mini",
+		"payload_json":  `{"v":2}`,
+		"drawings_json": `[{"stroke":1}]`,
+		"resources":     []map[string]any{{"sha256": sha1, "kind": "image", "path": "a.png"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Stale push using base_revision=1 -> 409 Conflict with rich server metadata.
+	rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 1,
+		"title":         "Stale Push",
+		"device_name":   "Old Laptop",
+		"payload_json":  `{"v":"stale"}`,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &conflictResp))
+	require.Equal(t, "sync_revision_conflict", conflictResp.Code)
+	require.Equal(t, "canvas_1", conflictResp.Data.CanvasID)
+	require.Equal(t, int64(2), conflictResp.Data.ServerRevision)
+	require.NotEmpty(t, conflictResp.Data.ServerContentHash)
+	require.Equal(t, "Alice Creator", conflictResp.Data.ServerEditorName)
+	require.Equal(t, "Mac Mini", conflictResp.Data.ServerDeviceName)
+	require.Greater(t, conflictResp.Data.ServerUpdatedAt, int64(0))
+
+	// Cross-user canvas isolation: User B cannot read, list, update, delete, or view revisions of User A's canvas!
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenB, nil).Code)
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions", env.tokenB, nil).Code)
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/1", env.tokenB, nil).Code)
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1", env.tokenB, nil).Code)
+	listBRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases", env.tokenB, nil)
+	require.Equal(t, http.StatusOK, listBRec.Code)
+	var listResp struct {
+		Data service.CloudSyncCanvasListResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(listBRec.Body.Bytes(), &listResp))
+	require.Empty(t, listResp.Data.Items)
+	require.False(t, listResp.Data.HasMore)
+
+	// GET canvas returns BOTH `drawings` + `drawings_json` and `resources` + `resource_manifest_json`.
+	getRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var detailResp struct {
+		Data service.CloudSyncCanvasDetail `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &detailResp))
+	require.Equal(t, int64(2), detailResp.Data.CloudRevision)
+	require.Equal(t, `{"v":2}`, detailResp.Data.PayloadJSON)
+	require.Equal(t, `[{"stroke":1}]`, detailResp.Data.DrawingsJSON)
+	require.JSONEq(t, `[{"stroke":1}]`, string(detailResp.Data.Drawings))
+	require.Contains(t, detailResp.Data.ResourceManifestJSON, `"kind":"image"`)
+	require.Equal(t, 1, detailResp.Data.ResourceCount)
+
+	// Push revisions 3..55 to verify the 50-revision cap (revisions 6..55 retained; 1..5 pruned).
+	for rev := int64(3); rev <= 55; rev++ {
+		rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+			"base_revision": rev - 1,
+			"title":         fmt.Sprintf("Storyboard v%d", rev),
+			"summary":       fmt.Sprintf("rev %d", rev),
+			"device_name":   "Mac Mini",
+			"payload_json":  fmt.Sprintf(`{"v":%d}`, rev),
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "rev %d: %s", rev, rec.Body.String())
+	}
+
+	revsRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, revsRec.Code)
+	var revListResp struct {
+		Data service.CloudSyncRevisionListResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(revsRec.Body.Bytes(), &revListResp))
+	require.Len(t, revListResp.Data.Items, 50)
+	require.Equal(t, int64(55), revListResp.Data.Items[0].CloudRevision)
+	require.Equal(t, int64(6), revListResp.Data.Items[49].CloudRevision)
+
+	// Pruned rev 5 returns 404; retained rev 6 returns exact snapshot with drawings & drawings_json.
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/5", env.tokenA, nil).Code)
+	rev6Rec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/6", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, rev6Rec.Code)
+	var revDetail struct {
+		Data service.CloudSyncRevisionDetail `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rev6Rec.Body.Bytes(), &revDetail))
+	require.Equal(t, int64(6), revDetail.Data.CloudRevision)
+	require.Equal(t, `{"v":6}`, revDetail.Data.PayloadJSON)
+	require.JSONEq(t, `[]`, string(revDetail.Data.Drawings))
+
+	// Soft delete: stale base_revision -> 409; matching base_revision -> 200 tombstone + rev 56 summary "移出云同步".
+	require.Equal(t, http.StatusConflict, env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=54", env.tokenA, nil).Code)
+
+	delRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=55&device_name=MacBook", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+	var delResp struct {
+		Data service.CloudSyncDeleteCanvasResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(delRec.Body.Bytes(), &delResp))
+	require.True(t, delResp.Data.Deleted)
+	require.Equal(t, int64(56), delResp.Data.CloudRevision)
+
+	// Repeated DELETE is idempotent: does NOT increment cloud_revision or append duplicate revision.
+	delAgainRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delAgainRec.Code, delAgainRec.Body.String())
+	var delAgainResp struct {
+		Data service.CloudSyncDeleteCanvasResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(delAgainRec.Body.Bytes(), &delAgainResp))
+	require.True(t, delAgainResp.Data.Deleted)
+	require.Equal(t, int64(56), delAgainResp.Data.CloudRevision)
+
+	// GET soft-deleted canvas returns 404 by default, 200 with include_deleted=true.
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil).Code)
+	getDeletedRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1?include_deleted=true", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, getDeletedRec.Code)
+	require.Contains(t, getDeletedRec.Body.String(), `"deleted":true`)
+
+	// Hidden from default canvas list, visible with include_deleted=true.
+	listDefaultRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, listDefaultRec.Code)
+	var listDefaultResp struct {
+		Data service.CloudSyncCanvasListResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(listDefaultRec.Body.Bytes(), &listDefaultResp))
+	require.Empty(t, listDefaultResp.Data.Items)
+
+	listAllRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases?include_deleted=true", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, listAllRec.Code)
+	var listAllResp struct {
+		Data service.CloudSyncCanvasListResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(listAllRec.Body.Bytes(), &listAllResp))
+	require.Len(t, listAllResp.Data.Items, 1)
+	require.True(t, listAllResp.Data.Items[0].Deleted)
+	require.Equal(t, int64(56), listAllResp.Data.Items[0].CloudRevision)
+
+	// Delete revision recorded with exact summary "移出云同步" and cap preserved (revs 7..56).
+	rev56Rec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/56", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, rev56Rec.Code)
+	require.NoError(t, json.Unmarshal(rev56Rec.Body.Bytes(), &revDetail))
+	require.Equal(t, "移出云同步", revDetail.Data.Summary)
+	require.Equal(t, "MacBook", revDetail.Data.DeviceName)
+	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/6", env.tokenA, nil).Code)
+
+	// Reviving a soft-deleted canvas: stale non-zero base_revision -> 409; base_revision=0 -> revives to rev 57!
+	require.Equal(t, http.StatusConflict, env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 55, "title": "Stale Revive", "payload_json": `{"revived":false}`,
+	}).Code)
+
+	reviveRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
+		"base_revision": 0, "title": "Revived", "payload_json": `{"revived":true}`,
+	})
+	require.Equal(t, http.StatusOK, reviveRec.Code, reviveRec.Body.String())
+	var reviveResp struct {
+		Data service.CloudSyncCanvasSummary `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(reviveRec.Body.Bytes(), &reviveResp))
+	require.False(t, reviveResp.Data.Deleted)
+	require.Equal(t, int64(57), reviveResp.Data.CloudRevision)
+	require.Equal(t, http.StatusOK, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil).Code)
+}
+
+func TestCloudSyncCanvasKeysetPagination(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+
+	// Create 5 canvases across 3 distinct timestamps (including ties on updated_at).
+	timestamps := []struct {
+		id string
+		ts int64
+	}{
+		{"c_a", 1_700_000_100},
+		{"c_b", 1_700_000_200},
+		{"c_c", 1_700_000_200},
+		{"c_d", 1_700_000_300},
+		{"c_e", 1_700_000_300},
+	}
+	for _, entry := range timestamps {
+		ts := entry.ts
+		restore := service.SetCloudSyncNowForTest(func() time.Time { return time.Unix(ts, 0) })
+		rec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/"+entry.id, env.tokenA, map[string]any{
+			"base_revision": 0, "title": entry.id, "payload_json": `{}`,
+		})
+		restore()
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	// Expected order: (300, c_d), (300, c_e), (200, c_b), (200, c_c), (100, c_a).
+	var collected []string
+	cursor := ""
+	pages := 0
+	for {
+		path := "/v1/beeftv/sync/canvases?limit=2"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		rec := env.do(t, http.MethodGet, path, env.tokenA, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var page struct {
+			Data service.CloudSyncCanvasListResponse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+		for _, item := range page.Data.Items {
+			collected = append(collected, item.CanvasID)
+		}
+		pages++
+		if !page.Data.HasMore {
+			require.Empty(t, page.Data.NextCursor)
+			break
+		}
+		require.NotEmpty(t, page.Data.NextCursor)
+		cursor = page.Data.NextCursor
+	}
+	require.Equal(t, 3, pages)
+	require.Equal(t, []string{"c_d", "c_e", "c_b", "c_c", "c_a"}, collected)
+
+	// Invalid cursor rejected with 400.
+	badCursorRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases?cursor=not-a-cursor", env.tokenA, nil)
+	require.Equal(t, http.StatusBadRequest, badCursorRec.Code)
+}
+
+func TestEnterpriseBoundaryRejectsInvalidCloudSyncMethodsAndPaths(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 1024, 1024)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v1/beeftv/sync/status"},
+		{http.MethodGet, "/v1/beeftv/sync/blobs/presign-upload"},
+		{http.MethodPost, "/v1/beeftv/sync/canvases"},
+		{http.MethodDelete, "/v1/beeftv/sync/canvases/c1/revisions"},
+		{http.MethodGet, "/v1/beeftv/sync/unknown"},
+	} {
+		rec := env.do(t, tc.method, tc.path, env.tokenA, nil)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
+	}
+}
