@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -34,6 +35,30 @@ func relayUserConcurrencyRedisKey(userKey string) string {
 var fallbackRelayUserConcurrencyStore = newMemoryRelayIngressStore()
 
 var currentRelayUserConcurrencyStoreFn = defaultCurrentRelayUserConcurrencyStore
+
+func init() {
+	service.ExternalAPIActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeases
+}
+
+func countActiveExternalAPIConcurrencyLeases(ctx context.Context, userID int) int {
+	if userID <= 0 {
+		return 0
+	}
+	store := currentRelayUserConcurrencyStoreFn()
+	counter, ok := store.(relayConcurrencyLeaseCounter)
+	if !ok {
+		return 0
+	}
+	subjectKey := "ext:" + strconv.Itoa(userID)
+	n, err := counter.Count(ctx, subjectKey)
+	if err != nil && store != fallbackRelayUserConcurrencyStore {
+		n, err = fallbackRelayUserConcurrencyStore.Count(ctx, subjectKey)
+	}
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
 
 func defaultCurrentRelayUserConcurrencyStore() relayConcurrencyLeaseStore {
 	if common.RedisEnabled && common.RDB != nil {
@@ -72,6 +97,7 @@ type relayUserConcurrencyLease struct {
 	userKey       string
 	requestID     string
 	releaseOnce   sync.Once
+	secondary     *relayUserConcurrencyLease
 }
 
 func (l *relayUserConcurrencyLease) release() {
@@ -83,6 +109,7 @@ func (l *relayUserConcurrencyLease) release() {
 		l.released = true
 		timer := l.maxHoldTimer
 		l.maxHoldTimer = nil
+		secondary := l.secondary
 		l.mu.Unlock()
 		if timer != nil {
 			timer.Stop()
@@ -94,6 +121,9 @@ func (l *relayUserConcurrencyLease) release() {
 		defer cancel()
 		if err := l.store.Release(releaseCtx, l.userKey, l.requestID); err != nil {
 			common.SysLog(fmt.Sprintf("failed to release relay user concurrency lease for user %s: %v", l.userKey, err))
+		}
+		if secondary != nil {
+			secondary.release()
 		}
 	})
 }
@@ -126,8 +156,18 @@ func (l *relayUserConcurrencyLease) handoff() func() {
 			l.release()
 		})
 	}
+	secondary := l.secondary
 	l.mu.Unlock()
-	return l.release
+	var releaseSecondary func()
+	if secondary != nil {
+		releaseSecondary = secondary.handoff()
+	}
+	return func() {
+		l.release()
+		if releaseSecondary != nil {
+			releaseSecondary()
+		}
+	}
 }
 
 // handoffRelayUserConcurrencyLease transfers ownership of the current request's
@@ -188,16 +228,57 @@ func effectiveRelayUserConcurrencyLimit(c *gin.Context, userID int, cfg common.R
 	return max(0, cfg.DefaultMaxConcurrentPerUser)
 }
 
+func acquireRelayConcurrencyLease(c *gin.Context, subjectKey, requestID string, limit int) (*relayUserConcurrencyLease, bool, bool) {
+	store := currentRelayUserConcurrencyStoreFn()
+	acquired, err := store.TryAcquire(c.Request.Context(), subjectKey, requestID, limit)
+	if err != nil {
+		if c.Request.Context().Err() != nil {
+			c.Abort()
+			return nil, false, true
+		}
+		if store != fallbackRelayUserConcurrencyStore {
+			common.SysLog(fmt.Sprintf("relay user concurrency Redis acquire failed, using local fallback: %v", err))
+			store = fallbackRelayUserConcurrencyStore
+			acquired, err = store.TryAcquire(c.Request.Context(), subjectKey, requestID, limit)
+		}
+	}
+	if err != nil {
+		abortWithOpenAiMessage(c, http.StatusInternalServerError, "relay_user_concurrency_limit_check_failed")
+		return nil, false, true
+	}
+	if !acquired {
+		return nil, false, false
+	}
+	heartbeatCtx, stopHeartbeat := context.WithCancel(context.Background())
+	lease := &relayUserConcurrencyLease{
+		stopHeartbeat: stopHeartbeat,
+		store:         store,
+		userKey:       subjectKey,
+		requestID:     requestID,
+	}
+	go keepRelayUserLeaseAlive(heartbeatCtx, lease)
+	return lease, true, false
+}
+
 // RelayUserConcurrencyLimit enforces a single per-user in-flight concurrency
-// budget across sync and detached async relay calls. It must run after TokenAuth
+// budget across sync and detached async relay calls, plus external-API-only
+// concurrency, IPM, and RPM caps when configured. It must run after TokenAuth
 // (or UserAuth for playground routes). Read-only GET polling and quota-replay-only
-// requests bypass the slot budget so clients can always query results for
+// requests bypass the budget so clients can always query results for
 // already-submitted work.
 func RelayUserConcurrencyLimit() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !shouldApplyRelayUserConcurrency(c.Request) ||
 			c.GetBool(videoQuotaReplayOnlyKey) ||
-			c.GetBool(imageQuotaReplayOnlyKey) {
+			c.GetBool(imageQuotaReplayOnlyKey) ||
+			isJimengResultPoll(c) {
+			c.Next()
+			return
+		}
+
+		// When external API calls are globally paused, let downstream return
+		// HTTP 403 access_denied without consuming concurrency or IPM/RPM.
+		if service.ExternalAPIGloballyBlocked(c) {
 			c.Next()
 			return
 		}
@@ -208,56 +289,74 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 			return
 		}
 
-		cfg := common.GetRelayIngressLimitConfig()
-		limit := effectiveRelayUserConcurrencyLimit(c, userID, cfg)
-		if limit <= 0 {
-			c.Next()
-			return
-		}
-
 		userKey := strconv.Itoa(userID)
 		requestID := c.GetString(common.RequestIdKey)
 		if requestID == "" {
 			requestID = common.GetUUID()
 		}
 
-		store := currentRelayUserConcurrencyStoreFn()
-		acquired, err := store.TryAcquire(c.Request.Context(), userKey, requestID, limit)
-		if err != nil {
-			if c.Request.Context().Err() != nil {
-				c.Abort()
-				return
+		var extLease *relayUserConcurrencyLease
+		isExternalCaller := service.IsExternalAPIKeyContext(c)
+		isReplay := isExternalCaller && isConfirmedIdempotentReplay(c)
+		if isExternalCaller && !isReplay && !isVideoSubmissionAdmittedPath(c) {
+			if extLimit := operation_setting.GetExternalAPIMaxConcurrentPerUser(); extLimit > 0 {
+				activeVideos := model.CountUserExternalInflightVideos(c.Request.Context(), userID)
+				remainingExt := extLimit - activeVideos
+				if remainingExt <= 0 {
+					abortExternalAPIConcurrencyLimited(c, extLimit)
+					return
+				}
+				var acquired, aborted bool
+				extLease, acquired, aborted = acquireRelayConcurrencyLease(c, "ext:"+userKey, requestID, remainingExt)
+				if aborted {
+					return
+				}
+				if !acquired {
+					abortExternalAPIConcurrencyLimited(c, extLimit)
+					return
+				}
 			}
-			if store != fallbackRelayUserConcurrencyStore {
-				common.SysLog(fmt.Sprintf("relay user concurrency Redis acquire failed, using local fallback: %v", err))
-				store = fallbackRelayUserConcurrencyStore
-				acquired, err = store.TryAcquire(c.Request.Context(), userKey, requestID, limit)
-			}
-		}
-		if err != nil {
-			abortWithOpenAiMessage(c, http.StatusInternalServerError, "relay_user_concurrency_limit_check_failed")
-			return
-		}
-		if !acquired {
-			abortRelayUserConcurrencyLimited(c, limit)
-			return
 		}
 
-		heartbeatCtx, stopHeartbeat := context.WithCancel(context.Background())
-		lease := &relayUserConcurrencyLease{
-			stopHeartbeat: stopHeartbeat,
-			store:         store,
-			userKey:       userKey,
-			requestID:     requestID,
-		}
-		go keepRelayUserLeaseAlive(heartbeatCtx, lease)
-		c.Set(relayUserConcurrencyLeaseKey, lease)
-		defer func() {
-			if c.Keys != nil {
-				delete(c.Keys, relayUserConcurrencyLeaseKey)
+		cfg := common.GetRelayIngressLimitConfig()
+		limit := effectiveRelayUserConcurrencyLimit(c, userID, cfg)
+		var userLease *relayUserConcurrencyLease
+		if limit > 0 {
+			var acquired, aborted bool
+			userLease, acquired, aborted = acquireRelayConcurrencyLease(c, userKey, requestID, limit)
+			if aborted {
+				extLease.release()
+				return
 			}
-			lease.releaseIfNotHandedOff()
-		}()
+			if !acquired {
+				extLease.release()
+				abortRelayUserConcurrencyLimited(c, limit)
+				return
+			}
+		}
+
+		var activeLease *relayUserConcurrencyLease
+		if userLease != nil {
+			userLease.secondary = extLease
+			activeLease = userLease
+		} else if extLease != nil {
+			activeLease = extLease
+		}
+		if activeLease != nil {
+			c.Set(relayUserConcurrencyLeaseKey, activeLease)
+			defer func() {
+				if c.Keys != nil {
+					delete(c.Keys, relayUserConcurrencyLeaseKey)
+				}
+				activeLease.releaseIfNotHandedOff()
+			}()
+		}
+
+		if isExternalCaller && !isReplay {
+			if !enforceExternalAPIRateLimits(c, userID) {
+				return
+			}
+		}
 
 		c.Next()
 	}

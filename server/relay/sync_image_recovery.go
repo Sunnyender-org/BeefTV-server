@@ -155,7 +155,7 @@ func tryKlingImageRateLimitFailover(
 	if model.DB == nil || info == nil || task == nil {
 		return nil, false, lastErr
 	}
-	candidates := collectKlingImageFailoverTargets(ctx, info)
+	candidates := collectKlingImageFailoverTargets(ctx, c, info)
 	if len(candidates) == 0 {
 		return nil, false, lastErr
 	}
@@ -206,7 +206,7 @@ func tryKlingImageRateLimitFailover(
 	return nil, false, lastErr
 }
 
-func collectKlingImageFailoverTargets(ctx context.Context, info *relaycommon.RelayInfo) []klingImageFailoverTarget {
+func collectKlingImageFailoverTargets(ctx context.Context, c *gin.Context, info *relaycommon.RelayInfo) []klingImageFailoverTarget {
 	if model.DB == nil || info == nil {
 		return nil
 	}
@@ -217,6 +217,9 @@ func collectKlingImageFailoverTargets(ctx context.Context, info *relaycommon.Rel
 	var targets []klingImageFailoverTarget
 	appendChannelKeys := func(ch *model.Channel) {
 		if ch == nil || ch.Type != constant.ChannelTypeKlingV4 || ch.Status != common.ChannelStatusEnabled {
+			return
+		}
+		if !service.ChannelAllowsCaller(c, ch) {
 			return
 		}
 		statusList := ch.ChannelInfo.MultiKeyStatusList

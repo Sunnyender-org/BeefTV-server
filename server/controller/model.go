@@ -261,6 +261,23 @@ func ListModels(c *gin.Context, modelType int) {
 		if catalogGroup == "" {
 			catalogGroup = userGroup
 		}
+		if service.IsExternalAPIKeyContext(c) {
+			if operation_setting.IsExternalAPIDisabled() {
+				userOpenAiModels = []dto.OpenAIModels{}
+			} else {
+				policyGroups := []string{catalogGroup}
+				if catalogGroup == "auto" {
+					policyGroups = service.GetUserAutoGroup(userGroup)
+				}
+				filteredExternal := make([]dto.OpenAIModels, 0, len(userOpenAiModels))
+				for _, entry := range userOpenAiModels {
+					if !service.ModelBlockedByExternalAPIPolicyForGroups(policyGroups, entry.Id) {
+						filteredExternal = append(filteredExternal, entry)
+					}
+				}
+				userOpenAiModels = filteredExternal
+			}
+		}
 		for i := range userOpenAiModels {
 			entryGroup := catalogGroup
 			applyVideoModelCapabilities(&userOpenAiModels[i], entryGroup)
@@ -608,6 +625,24 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		catalogGroup := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTokenGroup))
 		if catalogGroup == "" && c.GetInt("id") > 0 {
 			catalogGroup, _ = model.GetUserGroup(c.GetInt("id"), false)
+		}
+		if service.IsExternalAPIKeyContext(c) {
+			policyGroups := []string{catalogGroup}
+			if catalogGroup == "auto" && c.GetInt("id") > 0 {
+				userGroup, _ := model.GetUserGroup(c.GetInt("id"), false)
+				policyGroups = service.GetUserAutoGroup(userGroup)
+			}
+			if operation_setting.IsExternalAPIDisabled() || service.ModelBlockedByExternalAPIPolicyForGroups(policyGroups, modelId) {
+				c.JSON(http.StatusNotFound, gin.H{
+					"error": types.OpenAIError{
+						Message: fmt.Sprintf("The model '%s' does not exist", modelId),
+						Type:    "invalid_request_error",
+						Param:   "model",
+						Code:    "model_not_found",
+					},
+				})
+				return
+			}
 		}
 		applyDeclaredModelContextWindow(&aiModel)
 		applyDeclaredModelInputModalities(&aiModel)

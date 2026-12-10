@@ -61,16 +61,38 @@ func channelCapabilityUnavailableMessage(c *gin.Context, capability, group, mode
 	})
 }
 
+func abortExternalAPIBlocked(c *gin.Context, globalDisabled bool) {
+	c.Set(service.VideoSubmissionReleaseClaimKey, true)
+	abortWithOpenAiMessage(c, http.StatusForbidden, service.ExternalAPIBlockedMessage(c, globalDisabled), types.ErrorCodeAccessDenied)
+}
+
+// BlockExternalAPIWhenGloballyDisabled rejects external manual API key calls on
+// non-Distribute write/compute endpoints (such as /v1/tools/* and reference
+// uploads) when the global external API pause switch is enabled.
+func BlockExternalAPIWhenGloballyDisabled() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if service.ExternalAPIGloballyBlocked(c) {
+			abortExternalAPIBlocked(c, true)
+			return
+		}
+		c.Next()
+	}
+}
+
 func workBuddyRouteAllowsSelectedChannel(c *gin.Context, usingGroup string, modelName string, channel *model.Channel) bool {
 	if channel == nil {
 		return false
 	}
-	return ratio_setting.WorkBuddyRouteAllowsChannel(usingGroup, modelName, channel.GetGroups()) && service.VideoChannelAllowsRequest(c, usingGroup, modelName, channel) && service.ImageChannelAllowsRequest(c, modelName, channel)
+	return service.ChannelAllowsCaller(c, channel) && ratio_setting.WorkBuddyRouteAllowsChannel(usingGroup, modelName, channel.GetGroups()) && service.VideoChannelAllowsRequest(c, usingGroup, modelName, channel) && service.ImageChannelAllowsRequest(c, modelName, channel)
 }
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		if shouldBypassDistributionForCodexResponsesWebSocketHandshake(c) {
+			if service.ExternalAPIGloballyBlocked(c) {
+				abortExternalAPIBlocked(c, true)
+				return
+			}
 			c.Next()
 			return
 		}
@@ -82,6 +104,11 @@ func Distribute() func(c *gin.Context) {
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			return
+		}
+		shouldApplyExternalAPIPolicy := shouldSelectChannel || c.GetInt("relay_mode") == relayconstant.RelayModeVideoSubmit
+		if shouldApplyExternalAPIPolicy && service.ExternalAPIGloballyBlocked(c) {
+			abortExternalAPIBlocked(c, true)
 			return
 		}
 		if c.GetString("token_site_scope") == model.WalletMarketEnterprise && shouldSelectChannel {
@@ -120,6 +147,10 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+			if shouldApplyExternalAPIPolicy && !service.ChannelAllowsCaller(c, channel) {
+				abortExternalAPIBlocked(c, service.ExternalAPIGloballyBlocked(c))
+				return
+			}
 			if !workBuddyRouteAllowsSelectedChannel(c, usingGroup, modelRequest.Model, channel) {
 				abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, modelNotFoundMessage(c, modelRequest.Model), types.ErrorCodeModelNotFound)
 				return
@@ -229,6 +260,10 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if channel == nil {
+						if service.ModelBlockedByExternalAPIPolicy(c, usingGroup, modelRequest.Model) {
+							abortExternalAPIBlocked(c, service.ExternalAPIGloballyBlocked(c))
+							return
+						}
 						if requiredCapability != "" {
 							status := http.StatusServiceUnavailable
 							errCode := types.ErrorCodeNoAvailableChannel
@@ -283,6 +318,14 @@ func Distribute() func(c *gin.Context) {
 func SetupContextForModel(c *gin.Context, modelName string) (*model.Channel, *types.NewAPIError) {
 	modelName = strings.TrimSpace(modelName)
 	requiredCapability := service.GetRequiredChannelCapability(c)
+	if service.ExternalAPIGloballyBlocked(c) {
+		return nil, types.NewErrorWithStatusCode(
+			errors.New(service.ExternalAPIBlockedMessage(c, true)),
+			types.ErrorCodeAccessDenied,
+			http.StatusForbidden,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
 	if modelName == "" {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New(i18n.T(c, i18n.MsgDistributorModelNameRequired)),
@@ -320,6 +363,14 @@ func SetupContextForModel(c *gin.Context, modelName string) (*model.Channel, *ty
 			)
 		}
 		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		if !service.ChannelAllowsCaller(c, channel) {
+			return nil, types.NewErrorWithStatusCode(
+				errors.New(service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c))),
+				types.ErrorCodeAccessDenied,
+				http.StatusForbidden,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
 		if !workBuddyRouteAllowsSelectedChannel(c, usingGroup, modelName, channel) {
 			return nil, newModelNotFoundError(c, modelName)
 		}
@@ -398,6 +449,14 @@ func SetupContextForModel(c *gin.Context, modelName string) (*model.Channel, *ty
 			return nil, apiErr
 		}
 		if channel == nil {
+			if service.ModelBlockedByExternalAPIPolicy(c, usingGroup, modelName) {
+				return nil, types.NewErrorWithStatusCode(
+					errors.New(service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c))),
+					types.ErrorCodeAccessDenied,
+					http.StatusForbidden,
+					types.ErrOptionWithSkipRetry(),
+				)
+			}
 			if requiredCapability != "" {
 				status := http.StatusServiceUnavailable
 				errCode := types.ErrorCodeNoAvailableChannel

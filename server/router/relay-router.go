@@ -202,11 +202,13 @@ func SetRelayRouter(router *gin.Engine) {
 		// Standalone managed web search & fetch tools (/v1/tools/search, /v1/tools/fetch).
 		// Mounted outside Distribute() because tool payloads do not carry a model field.
 		toolsRouter := relayV1Router.Group("/tools")
+		toolsRouter.Use(middleware.BlockExternalAPIWhenGloballyDisabled())
 		toolsRouter.POST("/search", controller.ToolWebSearch)
 		toolsRouter.POST("/fetch", controller.ToolWebFetch)
 
 		// Read-only Kling official preset catalogs (owned_by == "kling" only).
 		klingPresetsRouter := relayV1Router.Group("/kling/presets")
+		klingPresetsRouter.Use(middleware.BlockExternalAPIWhenGloballyDisabled())
 		klingPresetsRouter.GET("/elements", controller.ListKlingPresetElements)
 		klingPresetsRouter.GET("/voices", controller.ListKlingPresetVoices)
 	}
@@ -337,9 +339,9 @@ func SetRelayRouter(router *gin.Engine) {
 	mediaRouter.GET("/tasks/*task_ref", middleware.TokenAuth(), controller.GetMediaTask)
 	mediaRouter.GET("/refs/*ref", controller.RejectPublicMediaReference)
 	mediaRouter.HEAD("/refs/*ref", controller.RejectPublicMediaReference)
-	mediaRouter.POST("/uploads", middleware.TokenAuth(), middleware.MediaReferenceUploadEligibility(), controller.CreateVideoReferenceUpload)
-	mediaRouter.POST("/uploads/complete", middleware.TokenAuth(), middleware.MediaReferenceUploadEligibility(), controller.CompleteVideoReferenceUpload)
-	mediaRouter.POST("/uploads/resume", middleware.TokenAuth(), middleware.MediaReferenceUploadEligibility(), controller.ResumeVideoReferenceUpload)
+	mediaRouter.POST("/uploads", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.CreateVideoReferenceUpload)
+	mediaRouter.POST("/uploads/complete", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.CompleteVideoReferenceUpload)
+	mediaRouter.POST("/uploads/resume", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.ResumeVideoReferenceUpload)
 	mediaRouter.POST("/uploads/abort", middleware.TokenAuth(), controller.AbortVideoReferenceUpload)
 
 	// Async image-job status/result endpoints — read-only DB lookups by

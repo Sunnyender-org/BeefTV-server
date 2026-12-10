@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { Dropdown, Modal } from '@douyinfe/semi-ui';
 import { Plus, RefreshCw, Copy, Eye, EyeOff, Ellipsis } from 'lucide-react';
 import { StatusContext } from '../../../context/Status';
+import { UserContext } from '../../../context/User';
 import { API, getQuotaPerUnit, renderQuota } from './runtime';
 import { showSuccess } from '../../../helpers/utils.jsx';
 import { formatRevealedApiKey } from './global-console-state';
@@ -88,6 +89,12 @@ export function formatDeleteApiKeyWarning(item) {
 export default function GlobalApiKeys({ initialItems } = {}) {
   const statusContext = useContext(StatusContext);
   const statusState = Array.isArray(statusContext) ? statusContext[0] : statusContext?.state;
+  const userContext = useContext(UserContext);
+  const userState = Array.isArray(userContext) ? userContext[0] : userContext?.state;
+  const isAdminUser = Number(userState?.user?.role || 0) >= 10;
+  const externalApiDisabled = Boolean(statusState?.status?.external_api_disabled);
+  const manualCreationDisabled = Boolean(statusState?.status?.manual_token_creation_disabled);
+  const createBlocked = manualCreationDisabled && !isAdminUser;
   const { apiBase, originUrl } = resolveApiKeyEndpoints(statusState?.status?.site_context);
   const quotaPerUnit =
     Number(statusState?.status?.quota_per_unit) > 0
@@ -234,6 +241,10 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   }
 
   const openCreateModal = () => {
+    if (createBlocked) {
+      setError('当前已暂停创建新的外部 API Key，请使用 BeefTV 客户端登录或通过官方 MCP / CLI 接入。');
+      return;
+    }
     setError('');
     setSubmitted(false);
     setEditing(null);
@@ -323,6 +334,14 @@ export default function GlobalApiKeys({ initialItems } = {}) {
           <header className='global-workspace-header'>
             <div className='global-workspace-title'>
               <h1 id='api-keys-title'>API Key</h1>
+              {externalApiDisabled && (
+                <span
+                  className='api-key-status-badge'
+                  title='外部 API Key 新请求已暂停，已提交任务仍可查询结果；BeefTV 客户端与网页体验不受影响'
+                >
+                  外部 API 调用已暂停
+                </span>
+              )}
             </div>
             <div className='api-key-actions'>
               <a
@@ -333,11 +352,16 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               </a>
               <button
                 className='global-button'
-                disabled={busy}
+                disabled={busy || createBlocked}
+                title={
+                  createBlocked
+                    ? '当前已暂停创建新的外部 API Key，请使用 BeefTV 客户端或官方 MCP / CLI 接入'
+                    : undefined
+                }
                 onClick={openCreateModal}
               >
                 <Plus aria-hidden='true' />
-                创建 API Key
+                {createBlocked ? '已暂停新建 API Key' : '创建 API Key'}
               </button>
             </div>
           </header>
@@ -365,6 +389,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               loading={loading}
               loadError={loadError}
               busy={busy}
+              creationDisabled={createBlocked}
               selectedKeyId={selectedAgentKeyId}
               collapsed={agentCollapsed}
               onToggleCollapsed={setAgentCollapsed}
@@ -386,7 +411,11 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               ) : loadError ? (
                 <FeedbackState kind='error' title={loadError} onRetry={load} />
               ) : !items.length ? (
-                <FeedbackState title='暂无 API Key'>创建密钥后，即可在其他工具中使用 BeefTV 模型。</FeedbackState>
+                <FeedbackState title='暂无 API Key'>
+                  {createBlocked
+                    ? '当前已暂停创建新的外部 API Key，请使用 BeefTV 客户端或官方 MCP / CLI 接入。'
+                    : '创建密钥后，即可在其他工具中使用 BeefTV 模型。'}
+                </FeedbackState>
               ) : (
                 <div className='api-key-table-scroll' tabIndex={0} role='region' aria-label='API Key 列表'>
                   <table className='api-key-table' role='table'>

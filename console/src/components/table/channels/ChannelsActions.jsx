@@ -32,6 +32,7 @@ import CompactModeToggle from '../../common/ui/CompactModeToggle';
 const ChannelsActions = ({
   enableBatchDelete,
   batchDeleteChannels,
+  batchSetChannelExternalAPIDisabled,
   setShowBatchSetTag,
   testAllChannels,
   fixChannelsAbilities,
@@ -91,6 +92,62 @@ const ChannelsActions = ({
           >
             {t('批量设置标签')}
           </Button>
+
+          <Dropdown
+            size='small'
+            trigger='click'
+            render={
+              <Dropdown.Menu>
+                <Dropdown.Item>
+                  <Button
+                    size='small'
+                    type='warning'
+                    disabled={!enableBatchDelete}
+                    className='w-full'
+                    onClick={() => {
+                      Modal.confirm({
+                        title: t('禁止所选渠道的外部 API Key 调用？'),
+                        content: t(
+                          '开启后所选渠道仅限 BeefTV 产品内使用，外部手动 API Key 将无法命中这些渠道。',
+                        ),
+                        onOk: () => batchSetChannelExternalAPIDisabled(true),
+                      });
+                    }}
+                  >
+                    {t('批量禁止外部 API')}
+                  </Button>
+                </Dropdown.Item>
+                <Dropdown.Item>
+                  <Button
+                    size='small'
+                    type='tertiary'
+                    disabled={!enableBatchDelete}
+                    className='w-full'
+                    onClick={() => {
+                      Modal.confirm({
+                        title: t('恢复所选渠道的外部 API Key 调用？'),
+                        content: t(
+                          '恢复后外部 API Key 可重新命中这些渠道（受全局总开关约束）。',
+                        ),
+                        onOk: () => batchSetChannelExternalAPIDisabled(false),
+                      });
+                    }}
+                  >
+                    {t('批量允许外部 API')}
+                  </Button>
+                </Dropdown.Item>
+              </Dropdown.Menu>
+            }
+          >
+            <Button
+              size='small'
+              disabled={!enableBatchDelete}
+              type='tertiary'
+              className='w-full md:w-auto'
+            >
+              {t('外部 API 调控')}
+            </Button>
+          </Dropdown>
 
           <Button
             size='small'

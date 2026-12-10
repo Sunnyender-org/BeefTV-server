@@ -655,6 +655,16 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		if channel == nil {
 			return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelaySpecificChannelNotFound, map[string]any{"ChannelId": channelID})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
+		if !service.ChannelAllowsCaller(c, channel) {
+			c.Set(service.VideoSubmissionReleaseClaimKey, true)
+			return nil, types.NewErrorWithStatusCode(
+				errors.New(service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c))),
+				types.ErrorCodeAccessDenied,
+				http.StatusForbidden,
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithUserFacingMessage(),
+			)
+		}
 		if capability := service.GetRequiredChannelCapability(c); !service.ChannelSupportsCapability(channel, capability) {
 			return nil, types.NewErrorWithStatusCode(
 				service.RequiredChannelCapabilityError(capability),
@@ -1205,13 +1215,17 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		statusCode := http.StatusBadRequest
+		errType := "upstream_error"
 		if mjErr.Code == 30 {
 			mjErr.Result = "当前分组负载已饱和，请稍后再试，或升级账户以提升服务质量。"
 			statusCode = http.StatusTooManyRequests
+		} else if mjErr.Code == http.StatusForbidden {
+			statusCode = http.StatusForbidden
+			errType = string(types.ErrorCodeAccessDenied)
 		}
 		c.JSON(statusCode, gin.H{
 			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
-			"type":        "upstream_error",
+			"type":        errType,
 			"code":        mjErr.Code,
 		})
 		channelId := c.GetInt("channel_id")
@@ -1569,6 +1583,14 @@ func setupLockedChannelForRetry(c *gin.Context, relayInfo *relaycommon.RelayInfo
 	}
 	if channel.Status != common.ChannelStatusEnabled {
 		return channel, service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
+	}
+	if !service.ChannelAllowsCaller(c, channel) {
+		c.Set(service.VideoSubmissionReleaseClaimKey, true)
+		return channel, service.TaskErrorWrapperLocal(
+			errors.New(service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c))),
+			string(types.ErrorCodeAccessDenied),
+			http.StatusForbidden,
+		)
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		fp := strings.TrimSpace(relayInfo.PinnedChannelKeyFingerprint)

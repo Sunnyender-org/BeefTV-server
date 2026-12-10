@@ -27,6 +27,10 @@ type relayConcurrencyLeaseStore interface {
 	Release(ctx context.Context, subjectKey, requestID string) error
 }
 
+type relayConcurrencyLeaseCounter interface {
+	Count(ctx context.Context, subjectKey string) (int, error)
+}
+
 type relayIngressStore interface {
 	AllowRate(ctx context.Context, clientIP string, ratePerSecond, burst int) (bool, error)
 	relayConcurrencyLeaseStore
@@ -126,6 +130,21 @@ func (s *redisRelayConcurrencyLeaseStore) Refresh(ctx context.Context, subjectKe
 		requestID,
 		relayIngressRedisKeyTTL.Milliseconds(),
 	).Err()
+}
+
+var redisRelayIngressCountScript = redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+return redis.call('ZCARD', KEYS[1])
+`)
+
+func (s *redisRelayConcurrencyLeaseStore) Count(ctx context.Context, subjectKey string) (int, error) {
+	now := s.now()
+	return redisRelayIngressCountScript.Run(
+		ctx,
+		s.client,
+		[]string{s.keyPrefix + subjectKey},
+		now.UnixMilli(),
+	).Int()
 }
 
 func (s *redisRelayConcurrencyLeaseStore) Release(ctx context.Context, subjectKey, requestID string) error {
@@ -247,6 +266,26 @@ func (s *memoryRelayIngressStore) Refresh(_ context.Context, clientIP, requestID
 		}
 	}
 	return nil
+}
+
+func (s *memoryRelayIngressStore) Count(_ context.Context, clientIP string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	leases := s.leases[clientIP]
+	if len(leases) == 0 {
+		return 0, nil
+	}
+	for id, expiresAt := range leases {
+		if !expiresAt.After(now) {
+			delete(leases, id)
+		}
+	}
+	if len(leases) == 0 {
+		delete(s.leases, clientIP)
+		return 0, nil
+	}
+	return len(leases), nil
 }
 
 func (s *memoryRelayIngressStore) Release(_ context.Context, clientIP, requestID string) error {

@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -382,6 +384,18 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 			return
 		}
 		taskRef := c.GetString(service.MediaTaskRefContextKey)
+		if service.ExternalAPIGloballyBlocked(c) {
+			_ = releasePreDispatchImageSubmission(row)
+			abortExternalAPIBlocked(c, true)
+			return
+		}
+		if managedImageDispatcher != nil && taskRef != "" {
+			if blocked, global := managedImageBlockedByExternalAPIPolicy(c); blocked {
+				_ = releasePreDispatchImageSubmission(row)
+				abortExternalAPIBlocked(c, global)
+				return
+			}
+		}
 		var releaseSlot func()
 		slotHandedOff := false
 		if managedImageDispatcher != nil && taskRef != "" {
@@ -511,6 +525,17 @@ func imageSubmissionGuard(managedImageDispatcher *service.ManagedImageAsyncDispa
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 		c.Writer = original
+		if buffered.Status() == http.StatusForbidden && c.GetBool(service.VideoSubmissionReleaseClaimKey) {
+			spool.DiscardIncomplete()
+			_ = releasePreDispatchImageSubmission(row)
+			for k, v := range buffered.header {
+				original.Header()[k] = v
+			}
+			original.WriteHeader(buffered.Status())
+			_, _ = file.Seek(0, io.SeekStart)
+			_, _ = io.Copy(original, file)
+			return
+		}
 		if buffered.failed || (c.GetBool(service.ImageResultUnknownKey) && buffered.Status() < 400) {
 			spool.DiscardIncomplete()
 			imageSubmissionError(c, 409, "image_result_unknown", "The image response could not be saved. Do not regenerate; contact support with the original request ID.")
@@ -554,6 +579,49 @@ func imageProtocolFingerprintScope(scope, protocol, delivery string) string {
 		scope += "\x00image-delivery:" + delivery
 	}
 	return scope
+}
+
+func managedImageBlockedByExternalAPIPolicy(c *gin.Context) (bool, bool) {
+	if !service.IsExternalAPIKeyContext(c) {
+		return false, false
+	}
+	if service.ExternalAPIGloballyBlocked(c) {
+		return true, true
+	}
+	if channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); ok {
+		if idStr, ok := channelId.(string); ok {
+			if id, err := strconv.Atoi(idStr); err == nil {
+				if ch, err := model.GetChannelById(id, true); err == nil && ch != nil && !service.ChannelAllowsCaller(c, ch) {
+					return true, false
+				}
+			}
+		}
+		return false, false
+	}
+	var rawModel struct {
+		Model string `json:"model"`
+	}
+	if body, ok := c.Get(service.MediaTaskRequestContextKey); ok {
+		if data, ok := body.([]byte); ok {
+			_ = common.Unmarshal(data, &rawModel)
+		}
+	}
+	modelName := strings.TrimSpace(rawModel.Model)
+	if modelName == "" {
+		return false, false
+	}
+	usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if c.GetString("token_site_scope") == model.WalletMarketEnterprise {
+		source, configured := ratio_setting.EnterprisePricedModelSourceGroup(modelName)
+		if !configured {
+			return false, false
+		}
+		usingGroup = source
+	}
+	if service.ModelBlockedByExternalAPIPolicy(c, usingGroup, modelName) {
+		return true, false
+	}
+	return false, false
 }
 
 func writeMediaTaskProjection(c *gin.Context, normalizePending bool) {

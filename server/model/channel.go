@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1326,6 +1327,97 @@ func BatchSetChannelTag(ids []int, tag *string) error {
 
 	// 提交事务
 	return tx.Commit().Error
+}
+
+// BatchSetChannelExternalAPIDisabled updates setting.external_api_disabled on
+// the selected channels inside a single transaction while preserving all other
+// JSON settings on each channel.
+func BatchSetChannelExternalAPIDisabled(ids []int, disabled bool) (int, error) {
+	uniqueIDs := make([]int, 0, len(ids))
+	seen := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return 0, errors.New("未选择有效渠道")
+	}
+	sort.Ints(uniqueIDs)
+
+	errSettingConflict := errors.New("channel setting concurrent modification")
+	const maxAttempts = 5
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		updated := 0
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			var channels []*Channel
+			if err := forUpdateTx(tx).Where("id in (?)", uniqueIDs).Order("id ASC").Find(&channels).Error; err != nil {
+				return err
+			}
+			if len(channels) == 0 {
+				return errors.New("未找到对应渠道")
+			}
+			for _, ch := range channels {
+				settingsMap := map[string]any{}
+				currentSetting := ""
+				if ch.Setting != nil {
+					currentSetting = *ch.Setting
+				}
+				if strings.TrimSpace(currentSetting) != "" {
+					if err := json.Unmarshal([]byte(currentSetting), &settingsMap); err != nil {
+						return fmt.Errorf("渠道 #%d 的设置 JSON 格式异常，无法批量修改: %w", ch.Id, err)
+					}
+					if settingsMap == nil {
+						settingsMap = map[string]any{}
+					}
+				}
+				if disabled {
+					settingsMap["external_api_disabled"] = true
+				} else {
+					delete(settingsMap, "external_api_disabled")
+				}
+				nextSetting := ""
+				if len(settingsMap) > 0 {
+					encoded, err := json.Marshal(settingsMap)
+					if err != nil {
+						return err
+					}
+					nextSetting = string(encoded)
+				}
+				if nextSetting == currentSetting {
+					continue
+				}
+				updateTx := tx.Model(&Channel{}).Where("id = ?", ch.Id)
+				if ch.Setting == nil {
+					updateTx = updateTx.Where("setting IS NULL OR setting = ''")
+				} else {
+					updateTx = updateTx.Where("setting = ?", currentSetting)
+				}
+				res := updateTx.Update("setting", nextSetting)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return errSettingConflict
+				}
+			}
+			updated = len(channels)
+			return nil
+		})
+		if errors.Is(err, errSettingConflict) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		return updated, nil
+	}
+	return 0, errors.New("渠道设置并发冲突，请重试")
 }
 
 // CountAllChannels returns total channels in DB

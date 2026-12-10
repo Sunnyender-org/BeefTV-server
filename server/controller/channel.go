@@ -1136,6 +1136,33 @@ func BatchSetChannelTag(c *gin.Context) {
 	return
 }
 
+type ChannelExternalAPIBatch struct {
+	Ids                 []int `json:"ids"`
+	ExternalAPIDisabled *bool `json:"external_api_disabled"`
+}
+
+func BatchSetChannelExternalAPIDisabled(c *gin.Context) {
+	req := ChannelExternalAPIBatch{}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Ids) == 0 || req.ExternalAPIDisabled == nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "参数错误",
+		})
+		return
+	}
+	updated, err := model.BatchSetChannelExternalAPIDisabled(req.Ids, *req.ExternalAPIDisabled)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	model.InitChannelCache()
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    updated,
+	})
+}
+
 func GetTagModels(c *gin.Context) {
 	tag := c.Query("tag")
 	if tag == "" {

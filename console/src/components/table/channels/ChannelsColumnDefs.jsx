@@ -320,6 +320,27 @@ const isDirectMediaDeliveryEnabled = (record) => {
   return typeof mode === 'string' && mode.trim().toLowerCase() === 'direct';
 };
 
+const isExternalAPIDisabled = (record) => {
+  if (!record || record.children !== undefined) {
+    return false;
+  }
+  const settingValue = record.setting;
+  if (!settingValue) {
+    return false;
+  }
+  if (typeof settingValue === 'object') {
+    return settingValue.external_api_disabled === true;
+  }
+  if (typeof settingValue !== 'string') {
+    return false;
+  }
+  try {
+    return JSON.parse(settingValue)?.external_api_disabled === true;
+  } catch (error) {
+    return false;
+  }
+};
+
 const getUpstreamUpdateMeta = (record) => {
   const supported =
     !!record &&
@@ -372,6 +393,7 @@ export const getChannelsColumns = ({
   setCurrentMultiKeyChannel,
   openUpstreamUpdateModal,
   detectChannelUpstreamUpdates,
+  batchSetChannelExternalAPIDisabled,
 }) => {
   return [
     {
@@ -386,6 +408,7 @@ export const getChannelsColumns = ({
       render: (text, record, index) => {
         const passThroughEnabled = isRequestPassThroughEnabled(record);
         const directMediaEnabled = isDirectMediaDeliveryEnabled(record);
+        const externalAPIDisabled = isExternalAPIDisabled(record);
         const upstreamUpdateMeta = getUpstreamUpdateMeta(record);
         const pendingAddCount = upstreamUpdateMeta.pendingAddModels.length;
         const pendingRemoveCount =
@@ -429,13 +452,29 @@ export const getChannelsColumns = ({
             <span>{text}</span>
           );
 
-        if (!passThroughEnabled && !directMediaEnabled && !showUpstreamUpdateTag) {
+        if (
+          !passThroughEnabled &&
+          !directMediaEnabled &&
+          !externalAPIDisabled &&
+          !showUpstreamUpdateTag
+        ) {
           return nameNode;
         }
 
         return (
           <Space spacing={6} align='center'>
             {nameNode}
+            {externalAPIDisabled && (
+              <Tooltip
+                content={t('已禁止外部 API Key 调用，仅限 BeefTV 产品内使用')}
+                trigger='hover'
+                position='topLeft'
+              >
+                <Tag color='orange' type='light' size='small' shape='circle'>
+                  {t('仅产品内')}
+                </Tag>
+              </Tooltip>
+            )}
             {directMediaEnabled && (
               <Tooltip
                 content={t('媒体交付：直连上游原链（跳过 COS 转存）')}
@@ -777,6 +816,17 @@ export const getChannelsColumns = ({
                     })();
                   },
                 });
+              },
+            },
+            {
+              node: 'item',
+              name: isExternalAPIDisabled(record)
+                ? t('允许外部 API')
+                : t('禁止外部 API'),
+              type: isExternalAPIDisabled(record) ? 'tertiary' : 'warning',
+              onClick: () => {
+                const nextDisabled = !isExternalAPIDisabled(record);
+                batchSetChannelExternalAPIDisabled?.(nextDisabled, [record.id]);
               },
             },
             {

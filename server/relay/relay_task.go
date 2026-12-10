@@ -26,6 +26,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -160,6 +161,14 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
+	}
+	if !service.ChannelAllowsCaller(c, ch) {
+		c.Set(service.VideoSubmissionReleaseClaimKey, true)
+		return service.TaskErrorWrapperLocal(
+			errors.New(service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c))),
+			string(types.ErrorCodeAccessDenied),
+			http.StatusForbidden,
+		)
 	}
 	info.LockedChannel = ch
 
@@ -366,6 +375,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	if err := service.AdmitVideoRequest(c, info.ChannelId, requestedVideoCount); err != nil {
 		c.Header("Retry-After", "5")
+		if errors.Is(err, model.ErrExternalVideoConcurrency) {
+			c.Header("X-BeefAPI-Limit-Scope", "external-api-concurrency")
+			c.Set(service.VideoSubmissionReleaseClaimKey, true)
+			extLimit := operation_setting.GetExternalAPIMaxConcurrentPerUser()
+			msg := fmt.Sprintf("外部 API Key 当前最多允许 %d 个并发任务，请稍后重试或使用 BeefTV 客户端", extLimit)
+			if service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+				msg = fmt.Sprintf("External API key concurrency limit reached (max %d concurrent tasks). Retry shortly or use the BeefTV app.", extLimit)
+			}
+			return nil, service.TaskErrorWrapperLocal(errors.New(msg), "external_api_concurrency_limit_reached", http.StatusTooManyRequests)
+		}
 		if errors.Is(err, model.ErrVideoCapacity) {
 			return nil, service.TaskErrorWrapperLocal(err, "video_capacity_exceeded", http.StatusTooManyRequests)
 		}

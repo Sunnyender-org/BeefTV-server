@@ -169,7 +169,7 @@ func getRandomSatisfiedChannelWithCompactFallback(c *gin.Context, group string, 
 	localExcluded := append([]int(nil), excludedChannelIds...)
 	for {
 		channel, err := model.GetRandomSatisfiedChannel(group, selectionModel, retry, localExcluded)
-		if err != nil || channel == nil || (ChannelSupportsCapability(channel, requiredCapability) &&
+		if err != nil || channel == nil || (ChannelAllowsCaller(c, channel) && ChannelSupportsCapability(channel, requiredCapability) &&
 			ratio_setting.WorkBuddyRouteAllowsChannel(group, selectionModel, channel.GetGroups()) && VideoChannelAllowsRequest(c, group, selectionModel, channel) &&
 			ChannelFitsCursorNativeRequest(c, channel) && ImageChannelAllowsRequest(c, selectionModel, channel) && ImageChannelAvailable(c, channel.Id, requestedModel)) {
 			return channel, err

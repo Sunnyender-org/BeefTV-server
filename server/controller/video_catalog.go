@@ -8,6 +8,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -61,15 +63,22 @@ func SaveVideoCatalog(c *gin.Context) {
 // This is a discovery read: never repairs groups, grants models, or changes keys.
 // Channel status and source-group policy are checked as well as ability rows.
 func availableVideoModels(group string, limits map[string]bool, limited bool) ([]ratio_setting.VideoModelSpec, error) {
-	return videoModelsForGroup(group, limits, limited, true)
+	return videoModelsForGroupWithPolicy(group, limits, limited, true, false)
+}
+
+func videoModelsForGroup(group string, limits map[string]bool, limited, availableOnly bool) ([]ratio_setting.VideoModelSpec, error) {
+	return videoModelsForGroupWithPolicy(group, limits, limited, availableOnly, false)
 }
 
 // Permission policy is based on configured routes, not transient channel health.
 // Both views use the same catalog/protocol/group gates; only discovery filters
 // disabled channels and abilities. Removing a configured route still revokes it.
-func videoModelsForGroup(group string, limits map[string]bool, limited, availableOnly bool) ([]ratio_setting.VideoModelSpec, error) {
+func videoModelsForGroupWithPolicy(group string, limits map[string]bool, limited, availableOnly, externalAPIOnly bool) ([]ratio_setting.VideoModelSpec, error) {
 	rows := []ratio_setting.VideoModelSpec{}
 	if group == "global" || group == "auto" || group == "" {
+		return rows, nil
+	}
+	if externalAPIOnly && operation_setting.IsExternalAPIDisabled() {
 		return rows, nil
 	}
 	var abilities []model.Ability
@@ -89,6 +98,9 @@ func videoModelsForGroup(group string, limits map[string]bool, limited, availabl
 		}
 		ch, err := model.GetChannelById(ability.ChannelId, true)
 		if err != nil {
+			continue
+		}
+		if externalAPIOnly && ch.GetSetting().IsExternalAPIDisabled() {
 			continue
 		}
 		if (availableOnly && ch.Status != common.ChannelStatusEnabled) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, s.ID, ch.GetGroups()) || !ratio_setting.VideoCatalogAllowsChannel(group, s.ID, ch.Type) {
@@ -125,7 +137,7 @@ func ListVideoModels(c *gin.Context) {
 	if value, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit); ok {
 		limits, _ = value.(map[string]bool)
 	}
-	rows, err := availableVideoModels(group, limits, limited)
+	rows, err := videoModelsForGroupWithPolicy(group, limits, limited, true, service.IsExternalAPIKeyContext(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return

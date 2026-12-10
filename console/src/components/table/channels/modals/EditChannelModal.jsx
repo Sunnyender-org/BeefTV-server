@@ -212,6 +212,7 @@ const EditChannelModal = (props) => {
     system_prompt: '',
     system_prompt_override: false,
     auto_test_disabled: false,
+    external_api_disabled: false,
     media_delivery_mode: 'cos',
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
@@ -517,6 +518,7 @@ const EditChannelModal = (props) => {
     pass_through_body_enabled: false,
     system_prompt: '',
     auto_test_disabled: false,
+    external_api_disabled: false,
     media_delivery_mode: 'cos',
   });
   const showApiConfigCard = true; // 控制是否显示 API 配置卡片
@@ -866,6 +868,8 @@ const EditChannelModal = (props) => {
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
           data.auto_test_disabled = parsedSettings.auto_test_disabled || false;
+          data.external_api_disabled =
+            parsedSettings.external_api_disabled === true;
           data.media_delivery_mode =
             typeof parsedSettings.media_delivery_mode === 'string' &&
             parsedSettings.media_delivery_mode.trim().toLowerCase() === 'direct'
@@ -881,6 +885,7 @@ const EditChannelModal = (props) => {
           data.system_prompt = '';
           data.system_prompt_override = false;
           data.auto_test_disabled = false;
+          data.external_api_disabled = false;
           data.media_delivery_mode = 'cos';
         }
       } else {
@@ -892,6 +897,7 @@ const EditChannelModal = (props) => {
         data.system_prompt = '';
         data.system_prompt_override = false;
         data.auto_test_disabled = false;
+        data.external_api_disabled = false;
         data.media_delivery_mode = 'cos';
       }
 
@@ -1033,6 +1039,7 @@ const EditChannelModal = (props) => {
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
         auto_test_disabled: data.auto_test_disabled || false,
+        external_api_disabled: data.external_api_disabled || false,
         media_delivery_mode: data.media_delivery_mode || 'cos',
       });
       initialModelsRef.current = (data.models || [])
@@ -1404,6 +1411,7 @@ const EditChannelModal = (props) => {
       system_prompt: '',
       system_prompt_override: false,
       auto_test_disabled: false,
+      external_api_disabled: false,
       media_delivery_mode: 'cos',
     });
     // 重置密钥模式状态
@@ -1744,6 +1752,11 @@ const EditChannelModal = (props) => {
       system_prompt_override: localInputs.system_prompt_override || false,
       auto_test_disabled: localInputs.auto_test_disabled || false,
     };
+    if (localInputs.external_api_disabled) {
+      channelExtraSettings.external_api_disabled = true;
+    } else {
+      delete channelExtraSettings.external_api_disabled;
+    }
     if (localInputs.media_delivery_mode === 'direct') {
       channelExtraSettings.media_delivery_mode = 'direct';
     } else {
@@ -1872,6 +1885,7 @@ const EditChannelModal = (props) => {
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
     delete localInputs.auto_test_disabled;
+    delete localInputs.external_api_disabled;
     delete localInputs.media_delivery_mode;
     delete localInputs.is_enterprise_account;
     // 顶层的 vertex_key_type 不应发送给后端
@@ -4126,6 +4140,23 @@ const EditChannelModal = (props) => {
                         }
                         extraText={t(
                           '开启后该渠道不参与后台周期性自动测试，手动测试不受影响',
+                        )}
+                      />
+
+                      {/* External API Control - 禁止外部手动 API Key 调用 */}
+                      <Form.Switch
+                        field='external_api_disabled'
+                        label={t('禁止外部 API Key 调用')}
+                        checkedText={t('仅产品内')}
+                        uncheckedText={t('允许')}
+                        onChange={(value) =>
+                          handleChannelSettingsChange(
+                            'external_api_disabled',
+                            value,
+                          )
+                        }
+                        extraText={t(
+                          '开启后外部手动创建的 API Key 无法命中该渠道；BeefTV 客户端登录用户、网页在线体验与后台测渠不受影响',
                         )}
                       />
 

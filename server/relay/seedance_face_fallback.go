@@ -53,6 +53,7 @@ func queueSeedanceFaceFallback(ctx context.Context, task *model.Task, code strin
 	selection, _ := gin.CreateTestContext(httptest.NewRecorder())
 	selection.Request = request
 	selection.Set("token_site_scope", plan.Market)
+	service.ApplyTokenCallerContext(selection, plan.TokenID)
 	selection.Set("seedance_managed_callback_url", service.VideoCallbackURLForAttempt(task.TaskID, task.PrivateData.VideoSubmitAttempt))
 	excluded := []int{task.ChannelId}
 	for _, prior := range model.VideoFallbackHistory(task) {

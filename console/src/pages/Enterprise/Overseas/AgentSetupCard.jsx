@@ -14,6 +14,7 @@ export default function AgentSetupCard({
   loading = false,
   loadError = '',
   busy = false,
+  creationDisabled = false,
   selectedKeyId = '',
   collapsed = false,
   onToggleCollapsed,
@@ -61,7 +62,9 @@ export default function AgentSetupCard({
     ? '正在加载密钥…'
     : loadError
       ? '密钥读取失败，请刷新列表'
-      : '暂无可用密钥，请先新建';
+      : creationDisabled
+        ? '当前暂停新建外部 API Key'
+        : '暂无可用密钥，请先新建';
 
   const handleCopyPromptClick = async () => {
     if (!canCopy) return;
@@ -116,7 +119,8 @@ export default function AgentSetupCard({
               <button
                 type='button'
                 className='global-row-action api-key-agent-new-inline'
-                disabled={busy || loading}
+                disabled={busy || loading || creationDisabled}
+                title={creationDisabled ? '当前暂停新建外部 API Key' : undefined}
                 onClick={onOpenCreateModal}
               >
                 <Plus aria-hidden='true' />

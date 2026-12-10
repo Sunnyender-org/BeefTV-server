@@ -229,6 +229,22 @@ func validateOptionValue(key, value string) error {
 		if err != nil || limit < 0 || limit > performance_setting.MaxRelayGlobalConcurrencyShadow {
 			return fmt.Errorf("relay global concurrency shadow limit must be an integer in [0, %d]: %q", performance_setting.MaxRelayGlobalConcurrencyShadow, value)
 		}
+	case "token_setting.external_api_disabled",
+		"token_setting.manual_token_creation_disabled":
+		if _, err := strconv.ParseBool(value); err != nil {
+			return fmt.Errorf("%s must be true or false: %q", key, value)
+		}
+	case "token_setting.external_api_max_concurrent_per_user":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 || limit > operation_setting.MaxExternalAPIMaxConcurrentPerUser {
+			return fmt.Errorf("external API max concurrent per user must be an integer in [0, %d]: %q", operation_setting.MaxExternalAPIMaxConcurrentPerUser, value)
+		}
+	case "token_setting.external_api_image_ipm_per_user",
+		"token_setting.external_api_request_rpm_per_user":
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 0 || limit > operation_setting.MaxExternalAPIRateLimitPerMinute {
+			return fmt.Errorf("%s must be an integer in [0, %d]: %q", key, operation_setting.MaxExternalAPIRateLimitPerMinute, value)
+		}
 	case operation_setting.ZpayConfigName + ".alipay_topup_mode", operation_setting.ZpayConfigName + ".alipay_subscription_mode",
 		operation_setting.ZpayConfigName + ".topup_mode", operation_setting.ZpayConfigName + ".subscription_mode",
 		operation_setting.EpayWxpayRolloutConfigName + ".topup_mode",
@@ -1834,6 +1850,9 @@ func handleConfigUpdate(key, value string) bool {
 	}
 	if configName == "online_experience_setting" {
 		operation_setting.RefreshOnlineExperienceSettingSnapshot()
+	}
+	if configName == "token_setting" {
+		operation_setting.RefreshTokenSettingSnapshot()
 	}
 	if configName == operation_setting.EpayWxpayRolloutConfigName {
 		operation_setting.RefreshEpayWxpayRolloutSettingSnapshot()

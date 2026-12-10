@@ -40,6 +40,18 @@ import { useTranslation } from 'react-i18next';
 
 const { Text } = Typography;
 
+const EXTERNAL_API_LIMIT_KEYS = new Set([
+  'token_setting.external_api_max_concurrent_per_user',
+  'token_setting.external_api_image_ipm_per_user',
+  'token_setting.external_api_request_rpm_per_user',
+]);
+
+function normalizeExternalApiLimitValue(value) {
+  if (value === '' || value === null || value === undefined) return 0;
+  const parsed = Math.floor(Number(value));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
 export default function GeneralSettings(props) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -59,13 +71,21 @@ export default function GeneralSettings(props) {
     DemoSiteEnabled: false,
     SelfUseModeEnabled: false,
     'token_setting.max_user_tokens': 1000,
+    'token_setting.external_api_disabled': false,
+    'token_setting.manual_token_creation_disabled': false,
+    'token_setting.external_api_max_concurrent_per_user': 0,
+    'token_setting.external_api_image_ipm_per_user': 0,
+    'token_setting.external_api_request_rpm_per_user': 0,
   });
   const refForm = useRef();
   const [inputsRow, setInputsRow] = useState(inputs);
 
   function handleFieldChange(fieldName) {
     return (value) => {
-      setInputs((inputs) => ({ ...inputs, [fieldName]: value }));
+      const nextValue = EXTERNAL_API_LIMIT_KEYS.has(fieldName)
+        ? normalizeExternalApiLimitValue(value)
+        : value;
+      setInputs((inputs) => ({ ...inputs, [fieldName]: nextValue }));
     };
   }
 
@@ -73,11 +93,15 @@ export default function GeneralSettings(props) {
     const updateArray = compareObjects(inputs, inputsRow);
     if (!updateArray.length) return showWarning(t('你似乎并没有修改什么'));
     const requestQueue = updateArray.map((item) => {
+      let raw = inputs[item.key];
+      if (EXTERNAL_API_LIMIT_KEYS.has(item.key)) {
+        raw = normalizeExternalApiLimitValue(raw);
+      }
       let value = '';
-      if (typeof inputs[item.key] === 'boolean') {
-        value = String(inputs[item.key]);
+      if (typeof raw === 'boolean' || typeof raw === 'number') {
+        value = String(raw);
       } else {
-        value = inputs[item.key];
+        value = raw ?? '';
       }
       return API.put('/api/option/', {
         key: item.key,
@@ -87,11 +111,16 @@ export default function GeneralSettings(props) {
     setLoading(true);
     Promise.all(requestQueue)
       .then((res) => {
-        if (requestQueue.length === 1) {
-          if (res.includes(undefined)) return;
-        } else if (requestQueue.length > 1) {
-          if (res.includes(undefined))
-            return showError(t('部分保存失败，请重试'));
+        const failed = res.find((r) => !r || r?.data?.success === false);
+        if (failed) {
+          showError(
+            failed?.data?.message ||
+              (requestQueue.length > 1
+                ? t('部分保存失败，请重试')
+                : t('保存失败，请重试')),
+          );
+          props.refresh();
+          return;
         }
         showSuccess(t('保存成功'));
         props.refresh();
@@ -249,6 +278,9 @@ export default function GeneralSettings(props) {
       currentInputs['general_setting.custom_currency_exchange_rate'] =
         props.options['general_setting.custom_currency_exchange_rate'];
     }
+    EXTERNAL_API_LIMIT_KEYS.forEach((key) => {
+      currentInputs[key] = normalizeExternalApiLimitValue(props.options?.[key]);
+    });
     setInputs(currentInputs);
     setInputsRow(structuredClone(currentInputs));
     refForm.current.setValues(currentInputs);
@@ -440,6 +472,89 @@ export default function GeneralSettings(props) {
                   )}
                   placeholder={'1000'}
                   onChange={handleFieldChange('token_setting.max_user_tokens')}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'token_setting.external_api_disabled'}
+                  label={t('全站暂停外部 API Key 调用')}
+                  extraText={t(
+                    '开启后所有外部手动 API Key 无法发起新请求，/v1/models 返回空列表；BeefTV 客户端登录、网页体验与已提交任务查询不受影响',
+                  )}
+                  size='default'
+                  checkedText={'｜'}
+                  uncheckedText={'〇'}
+                  onChange={handleFieldChange(
+                    'token_setting.external_api_disabled',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'token_setting.manual_token_creation_disabled'}
+                  label={t('禁止网页新建外部 API Key')}
+                  extraText={t(
+                    '开启后普通用户无法在网页创建新的手动 API Key；不影响 BeefTV 客户端登录连接与已有 Key 管理',
+                  )}
+                  size='default'
+                  checkedText={'｜'}
+                  uncheckedText={'〇'}
+                  onChange={handleFieldChange(
+                    'token_setting.manual_token_creation_disabled',
+                  )}
+                />
+              </Col>
+            </Row>
+            <Row gutter={16}>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  label={t('外部 API Key 单用户并发上限')}
+                  field={'token_setting.external_api_max_concurrent_per_user'}
+                  step={1}
+                  min={0}
+                  max={10000}
+                  precision={0}
+                  extraText={t(
+                    '0 表示不额外限制；仅限制外部手动 API Key 并发，不影响 BeefTV 客户端与网页体验',
+                  )}
+                  placeholder={'0'}
+                  onChange={handleFieldChange(
+                    'token_setting.external_api_max_concurrent_per_user',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  label={t('外部 API Key 生图 IPM（张/分）')}
+                  field={'token_setting.external_api_image_ipm_per_user'}
+                  step={1}
+                  min={0}
+                  max={100000}
+                  precision={0}
+                  extraText={t(
+                    '0 表示不限；按请求实际生图张数 n 计数（每分钟滑动窗口），不影响 BeefTV 客户端',
+                  )}
+                  placeholder={'0'}
+                  onChange={handleFieldChange(
+                    'token_setting.external_api_image_ipm_per_user',
+                  )}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  label={t('外部 API Key 总请求 RPM（次/分）')}
+                  field={'token_setting.external_api_request_rpm_per_user'}
+                  step={1}
+                  min={0}
+                  max={100000}
+                  precision={0}
+                  extraText={t(
+                    '0 表示不限；限制每分钟写提交次数（视频/生图/对话等），不限制 GET 查进度',
+                  )}
+                  placeholder={'0'}
+                  onChange={handleFieldChange(
+                    'token_setting.external_api_request_rpm_per_user',
+                  )}
                 />
               </Col>
             </Row>

@@ -295,6 +295,13 @@ func resolveRequestAllowIps(allowIps, subnet *string) *string {
 }
 
 func AddToken(c *gin.Context) {
+	if operation_setting.IsManualTokenCreationDisabled() && c.GetInt("role") < common.RoleAdminUser {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "当前已暂停创建新的外部 API Key，请使用 BeefTV 客户端登录或通过官方 MCP / CLI 接入",
+		})
+		return
+	}
 	req := tokenUpsertRequest{}
 	err := c.ShouldBindJSON(&req)
 	if err != nil {

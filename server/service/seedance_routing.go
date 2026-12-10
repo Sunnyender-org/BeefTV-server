@@ -178,6 +178,9 @@ func SelectSeedanceCostChannel(c *gin.Context, group, name string, excluded []in
 		if skip {
 			continue
 		}
+		if !ChannelAllowsCaller(c, ch) {
+			continue
+		}
 		// The enterprise WAND preference must run before native-token cost
 		// selection. Exact public mapping, market and request compatibility stay
 		// with the WAND gate; the existing face-retry path stays type 54 only.
@@ -220,7 +223,7 @@ func selectOriginDraftSeedanceChannel(c *gin.Context, group, name string, channe
 		}
 	}
 	for _, ch := range channels {
-		if ch != nil && ch.Id == originTask.ChannelId && ratio_setting.WorkBuddyRouteAllowsChannel(group, name, ch.GetGroups()) {
+		if ch != nil && ch.Id == originTask.ChannelId && ChannelAllowsCaller(c, ch) && ratio_setting.WorkBuddyRouteAllowsChannel(group, name, ch.GetGroups()) {
 			return ch
 		}
 	}

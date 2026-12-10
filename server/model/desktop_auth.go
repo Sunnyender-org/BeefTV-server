@@ -542,6 +542,27 @@ func EnforceBeefTVMintedTokenLease(token *Token) (authoritative bool, err error)
 	}
 }
 
+// IsBeefTVDesktopManagedTokenID reports whether tokenID belongs to an active
+// BeefTV desktop-auth device lease. Used by background retry/fallback paths
+// that hold only a persisted token_id rather than a live TokenAuth request.
+func IsBeefTVDesktopManagedTokenID(tokenID int) bool {
+	if tokenID <= 0 || DB == nil {
+		return false
+	}
+	device, err := lookupBeefTVDesktopAuthByTokenID(tokenID)
+	if err != nil || device == nil {
+		return false
+	}
+	switch device.Status {
+	case DesktopAuthStatusConsumed:
+		return true
+	case DesktopAuthStatusApproved:
+		return device.ExpiresTime >= common.GetTimestamp()
+	default:
+		return false
+	}
+}
+
 func ReapExpiredUnackedDesktopAuth(device *DesktopAuthDevice) error {
 	if device == nil || !IsRetryableDesktopAuthClient(device.ClientId) {
 		return nil

@@ -299,8 +299,10 @@ func TestTestTokenRejectsNonAdminWhenButtonRestricted(t *testing.T) {
 	setting := operation_setting.GetTokenSetting()
 	previous := setting.TestButtonVisibleToAllUsers
 	setting.TestButtonVisibleToAllUsers = false
+	operation_setting.RefreshTokenSettingSnapshot()
 	t.Cleanup(func() {
 		setting.TestButtonVisibleToAllUsers = previous
+		operation_setting.RefreshTokenSettingSnapshot()
 	})
 
 	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/1/test", map[string]string{"mode": "chat"}, 1)

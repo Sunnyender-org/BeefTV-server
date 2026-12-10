@@ -29,6 +29,24 @@
   --workspace-page-content-gap: 20px;
 }
 .enterprise-api-keys .global-workspace-header { align-items: center; }
+.enterprise-api-keys .global-workspace-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.enterprise-api-keys .api-key-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--workspace-danger, #b42318);
+  background: rgba(217, 45, 32, 0.1);
+}
 .enterprise-api-keys .api-key-actions {
   display: flex;
   align-items: center;

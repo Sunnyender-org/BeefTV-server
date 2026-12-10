@@ -107,6 +107,11 @@ func GetStatus(c *gin.Context) {
 		"self_use_mode_enabled":                  operation_setting.SelfUseModeEnabled,
 		"default_use_auto_group":                 setting.DefaultUseAutoGroup,
 		"token_test_button_visible_to_all_users": operation_setting.IsTokenTestButtonVisibleToAllUsers(),
+		"external_api_disabled":                operation_setting.IsExternalAPIDisabled(),
+		"manual_token_creation_disabled":       operation_setting.IsManualTokenCreationDisabled(),
+		"external_api_max_concurrent_per_user": operation_setting.GetExternalAPIMaxConcurrentPerUser(),
+		"external_api_image_ipm_per_user":      operation_setting.GetExternalAPIImageIPMPerUser(),
+		"external_api_request_rpm_per_user":    operation_setting.GetExternalAPIRequestRPMPerUser(),
 
 		"usd_exchange_rate":           operation_setting.USDExchangeRate,
 		"usd_exchange_rate_last_sync": operation_setting.USDExchangeRateLastSync,

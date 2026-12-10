@@ -89,9 +89,85 @@ type VideoAdmissionGate struct {
 }
 
 var ErrVideoCapacity = errors.New("video in-flight capacity reached")
+var ErrExternalVideoConcurrency = errors.New("external api video concurrency limit reached")
+
+func desktopManagedTokenIDSet(tx *gorm.DB, userID int) map[int]bool {
+	out := map[int]bool{}
+	if tx == nil || userID <= 0 {
+		return out
+	}
+	var ids []int
+	if err := tx.Model(&DesktopAuthDevice{}).
+		Where("user_id = ? AND client_id = ? AND token_id > ?", userID, DesktopAuthBeefTVClientID, 0).
+		Distinct("token_id").
+		Pluck("token_id", &ids).Error; err != nil {
+		return out
+	}
+	for _, id := range ids {
+		if id > 0 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionID string) (int64, error) {
+	if tx == nil || userID <= 0 {
+		return 0, nil
+	}
+	desktopSet := desktopManagedTokenIDSet(tx, userID)
+
+	var activeTasks []Task
+	if err := videoPollingTasks(tx).
+		Select("id", "task_id", "private_data").
+		Where("user_id = ?", userID).
+		Find(&activeTasks).Error; err != nil {
+		return 0, err
+	}
+	var count int64
+	for _, t := range activeTasks {
+		tid := t.PrivateData.TokenId
+		if tid > 0 && !desktopSet[tid] {
+			count++
+		}
+	}
+
+	q := tx.Table("video_submissions AS s").
+		Where("s.user_id = ? AND s.token_id > ? AND s.channel_id > ? AND s.state IN ?", userID, 0, 0, []string{"submitting", "unknown"}).
+		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)")
+	if excludeSubmissionID != "" {
+		q = q.Where("s.id <> ?", excludeSubmissionID)
+	}
+	if len(desktopSet) > 0 {
+		desktopIDs := make([]int, 0, len(desktopSet))
+		for id := range desktopSet {
+			desktopIDs = append(desktopIDs, id)
+		}
+		q = q.Where("s.token_id NOT IN ?", desktopIDs)
+	}
+	var reserved int64
+	if err := q.Select("COALESCE(SUM(COALESCE(s.requested_count, 1)), 0)").Scan(&reserved).Error; err != nil {
+		return 0, err
+	}
+	return count + reserved, nil
+}
+
+// CountUserExternalInflightVideos returns the current number of active/reserved
+// async video/audio/upscale generation slots held by external manual API keys
+// for userID, excluding BeefTV desktop-managed and web sessions.
+func CountUserExternalInflightVideos(ctx context.Context, userID int) int {
+	if DB == nil || userID <= 0 {
+		return 0
+	}
+	n, err := countExternalInflightVideoSlots(DB.WithContext(ctx), userID, "")
+	if err != nil || n < 0 {
+		return 0
+	}
+	return int(n)
+}
 
 func AdmitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, userLimit, channelLimit int, globalLimits ...int) error {
-	return admitVideoSubmission(ctx, row, channelID, 1, userLimit, channelLimit, globalLimits...)
+	return AdmitVideoBatchSubmission(ctx, row, channelID, 1, userLimit, channelLimit, globalLimits...)
 }
 
 // AdmitVideoBatchSubmission reserves count slots in one short transaction. A
@@ -101,10 +177,24 @@ func AdmitVideoBatchSubmission(ctx context.Context, row *VideoSubmission, channe
 	if count < 1 {
 		count = 1
 	}
-	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimits...)
+	globalLimit := 0
+	if len(globalLimits) > 0 {
+		globalLimit = globalLimits[0]
+	}
+	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, 0, 0)
 }
 
-func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit int, globalLimits ...int) error {
+// AdmitVideoBatchSubmissionWithExternalLimit enforces both standard video
+// admission limits and an external-API-only combined concurrency cap across
+// active external async video tasks plus other in-flight external sync/image leases.
+func AdmitVideoBatchSubmissionWithExternalLimit(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int) error {
+	if count < 1 {
+		count = 1
+	}
+	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight)
+}
+
+func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int) error {
 	db := DB.WithContext(ctx)
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&VideoAdmissionGate{ID: 1}).Error; err != nil {
 		return err
@@ -143,7 +233,7 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 			}
 			return sum, nil
 		}
-		if len(globalLimits) > 0 && globalLimits[0] > 0 {
+		if globalLimit > 0 {
 			var n int64
 			if err := videoPollingTasks(tx).Count(&n).Error; err != nil {
 				return err
@@ -152,8 +242,18 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 			if err != nil {
 				return err
 			}
-			if n+r+need > int64(globalLimits[0]) {
+			if n+r+need > int64(globalLimit) {
 				return ErrVideoCapacity
+			}
+		}
+		if externalUserLimit > 0 {
+			extSlots, err := countExternalInflightVideoSlots(tx, row.UserID, row.ID)
+			if err != nil {
+				return err
+			}
+			other := int64(max(0, externalOtherInflight))
+			if extSlots+other+need > int64(externalUserLimit) {
+				return ErrExternalVideoConcurrency
 			}
 		}
 		if userLimit > 0 {

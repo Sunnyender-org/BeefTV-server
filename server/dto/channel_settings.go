@@ -98,6 +98,11 @@ type ChannelSettings struct {
 	// 默认值 false 表示参与自动测试；置为 true 后仅排除自动测试，
 	// 不影响手动单测和手动批量测试。
 	AutoTestDisabled bool `json:"auto_test_disabled,omitempty"`
+	// ExternalAPIDisabled controls whether external manual API keys are barred
+	// from routing to this channel. When true, only first-party callers (BeefTV
+	// desktop-managed sessions, web online experience/playground, and admin tests)
+	// may use the channel. Default false preserves existing API access.
+	ExternalAPIDisabled bool `json:"external_api_disabled,omitempty"`
 	// MediaDeliveryMode controls how this channel delivers generated media outputs
 	// (video, audio, and images):
 	//   - "" or "cos": managed COS transfer/proxy delivery (default, recommended for overseas/self-hosted/MPS upstreams).
@@ -222,6 +227,10 @@ func IsValidMediaDeliveryMode(raw string) bool {
 	default:
 		return false
 	}
+}
+
+func (s ChannelSettings) IsExternalAPIDisabled() bool {
+	return s.ExternalAPIDisabled
 }
 
 func (s ChannelSettings) ResolveMediaDeliveryMode() string {

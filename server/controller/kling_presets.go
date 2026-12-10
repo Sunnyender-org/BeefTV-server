@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -47,6 +48,14 @@ func handleKlingPresetList(c *gin.Context, kind string) {
 	}
 	ch, key, err := resolveAuthorizedKlingPresetChannel(c, kind)
 	if err != nil {
+		if errors.Is(err, errKlingPresetExternalAPIBlocked) {
+			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
+				"message": service.ExternalAPIBlockedMessage(c, service.ExternalAPIGloballyBlocked(c)),
+				"type":    string(types.ErrorCodeAccessDenied),
+				"code":    string(types.ErrorCodeAccessDenied),
+			}})
+			return
+		}
 		status := http.StatusForbidden
 		if errors.Is(err, errKlingPresetChannelUnavailable) {
 			status = http.StatusNotFound
@@ -131,6 +140,7 @@ func handleKlingPresetList(c *gin.Context, kind string) {
 }
 
 var errKlingPresetChannelUnavailable = errors.New("no enabled Kling 4.0 channel is available for this account")
+var errKlingPresetExternalAPIBlocked = errors.New("external API access is disabled for Kling 4.0 channels")
 
 func parseKlingPresetPagination(c *gin.Context) (int, int, error) {
 	pageNum := 1
@@ -176,12 +186,17 @@ func resolveAuthorizedKlingPresetChannel(c *gin.Context, kind string) (*model.Ch
 		eligibleModels = filtered
 	}
 
+	if service.ExternalAPIGloballyBlocked(c) {
+		return nil, "", errKlingPresetExternalAPIBlocked
+	}
+
 	groups := resolveKlingPresetGroups(c, eligibleModels)
 	if len(groups) == 0 || model.DB == nil {
 		return nil, "", errKlingPresetChannelUnavailable
 	}
 
 	seenChannels := map[int]bool{}
+	sawRestrictedChannel := false
 	for _, group := range groups {
 		for _, m := range eligibleModels {
 			abilities, err := model.GetEnabledAbilitiesWithChannels(group, m)
@@ -203,11 +218,18 @@ func resolveAuthorizedKlingPresetChannel(c *gin.Context, kind string) (*model.Ch
 				if ch.CooldownUntil > common.GetTimestamp() {
 					continue
 				}
+				if !service.ChannelAllowsCaller(c, ch) {
+					sawRestrictedChannel = true
+					continue
+				}
 				if key := firstEnabledChannelKey(ch); key != "" {
 					return ch, key, nil
 				}
 			}
 		}
+	}
+	if sawRestrictedChannel {
+		return nil, "", errKlingPresetExternalAPIBlocked
 	}
 	return nil, "", errKlingPresetChannelUnavailable
 }

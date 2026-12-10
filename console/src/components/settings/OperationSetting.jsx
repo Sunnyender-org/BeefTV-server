@@ -152,6 +152,11 @@ const OperationSetting = () => {
 
     /* 令牌设置 */
     'token_setting.max_user_tokens': 1000,
+    'token_setting.external_api_disabled': false,
+    'token_setting.manual_token_creation_disabled': false,
+    'token_setting.external_api_max_concurrent_per_user': 0,
+    'token_setting.external_api_image_ipm_per_user': 0,
+    'token_setting.external_api_request_rpm_per_user': 0,
   });
 
   let [loading, setLoading] = useState(false);

@@ -708,6 +708,40 @@ export const useChannelsData = () => {
     }
   };
 
+  const batchSetChannelExternalAPIDisabled = async (
+    disabled,
+    idsOverride = null,
+  ) => {
+    const ids = (Array.isArray(idsOverride)
+      ? idsOverride
+      : selectedChannels.map((channel) => channel?.id)
+    ).filter((id) => Number(id) > 0);
+    if (ids.length === 0) {
+      showError(t('请先选择要调控的渠道！'));
+      return;
+    }
+    try {
+      const res = await API.post('/api/channel/batch/external_api', {
+        ids,
+        external_api_disabled: Boolean(disabled),
+      });
+      const { success, message, data } = res.data || {};
+      if (success) {
+        showSuccess(
+          (disabled
+            ? t('已为 ${count} 个渠道禁止外部 API Key 调用（仅限产品内使用）')
+            : t('已为 ${count} 个渠道恢复外部 API Key 调用')
+          ).replace('${count}', data ?? ids.length),
+        );
+        await refresh();
+      } else {
+        showError(message || t('操作失败'));
+      }
+    } catch (error) {
+      showError(error?.message || t('操作失败'));
+    }
+  };
+
   const batchDeleteChannels = async () => {
     if (selectedChannels.length === 0) {
       showError(t('请先选择要删除的通道！'));
@@ -1326,6 +1360,7 @@ export const useChannelsData = () => {
     closeEdit,
     handleRow,
     batchSetChannelTag,
+    batchSetChannelExternalAPIDisabled,
     batchDeleteChannels,
     testAllChannels,
     deleteAllDisabledChannels,

@@ -269,6 +269,9 @@ func collectVideoSubmitFailoverTargets(ctx context.Context, plan *model.VideoSub
 		if ch == nil || ch.Type != channelType || ch.Status != common.ChannelStatusEnabled {
 			return
 		}
+		if !service.ChannelAllowsTokenID(plan.TokenID, ch) {
+			return
+		}
 		if requiresDomesticWatermark && !service.IsDomesticSandAIEndpoint(ch.GetBaseURL()) {
 			return
 		}
@@ -453,10 +456,9 @@ func newVideoSubmitRelayContext(ctx context.Context, plan *model.VideoSubmitPlan
 	common.SetContextKey(relayCtx, constant.ContextKeyOriginalModel, plan.ModelName)
 	common.SetContextKey(relayCtx, constant.ContextKeyUsingGroup, plan.RoutingGroup)
 	common.SetContextKey(relayCtx, constant.ContextKeyUserId, plan.UserID)
-	common.SetContextKey(relayCtx, constant.ContextKeyTokenId, plan.TokenID)
 	common.SetContextKey(relayCtx, common.RequestIdKey, plan.RequestID)
 	relayCtx.Set("id", plan.UserID)
-	relayCtx.Set("token_id", plan.TokenID)
+	service.ApplyTokenCallerContext(relayCtx, plan.TokenID)
 	relayCtx.Set(common.RequestIdKey, plan.RequestID)
 	relayCtx.Set("token_site_scope", plan.Market)
 	relayCtx.Set("market", plan.Market)

@@ -69,3 +69,66 @@ func isChannelIDInList(list []int, channelID int) bool {
 	}
 	return false
 }
+
+// GetEnabledChannelIDsForGroupModel returns the distinct enabled channel IDs
+// serving modelName (or its normalized matching name) in group.
+func GetEnabledChannelIDsForGroupModel(group string, modelName string) []int {
+	if group == "" || modelName == "" {
+		return nil
+	}
+	if !common.MemoryCacheEnabled {
+		return getEnabledChannelIDsForGroupModelDB(group, modelName)
+	}
+
+	channelSyncLock.RLock()
+	defer channelSyncLock.RUnlock()
+
+	if group2model2channels == nil {
+		return nil
+	}
+	raw := group2model2channels[group][modelName]
+	if len(raw) == 0 {
+		normalized := ratio_setting.FormatMatchingModelName(modelName)
+		if normalized != "" && normalized != modelName {
+			raw = group2model2channels[group][normalized]
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]int, len(raw))
+	copy(out, raw)
+	return out
+}
+
+func getEnabledChannelIDsForGroupModelDB(group string, modelName string) []int {
+	if DB == nil {
+		return nil
+	}
+	groupCol := quotedGroupColumn()
+	var ids []int
+	err := DB.Table("abilities").
+		Distinct("abilities.channel_id").
+		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities."+groupCol+" = ? and abilities.model = ? and abilities.enabled = ? and channels.status = ?",
+			group, modelName, true, common.ChannelStatusEnabled).
+		Pluck("abilities.channel_id", &ids).Error
+	if err == nil && len(ids) > 0 {
+		return ids
+	}
+	normalized := ratio_setting.FormatMatchingModelName(modelName)
+	if normalized == "" || normalized == modelName {
+		return nil
+	}
+	ids = nil
+	err = DB.Table("abilities").
+		Distinct("abilities.channel_id").
+		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities."+groupCol+" = ? and abilities.model = ? and abilities.enabled = ? and channels.status = ?",
+			group, normalized, true, common.ChannelStatusEnabled).
+		Pluck("abilities.channel_id", &ids).Error
+	if err != nil {
+		return nil
+	}
+	return ids
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -51,6 +52,20 @@ func getEnterpriseCatalogSnapshot(c *gin.Context) enterpriseCatalogSnapshot {
 			if allow[item.ModelName] {
 				filtered = append(filtered, item)
 			}
+		}
+	}
+	if service.IsExternalAPIKeyContext(c) {
+		if operation_setting.IsExternalAPIDisabled() {
+			filtered = nil
+		} else {
+			allowedExternal := make([]model.Pricing, 0, len(filtered))
+			for _, item := range filtered {
+				source, configured := ratio_setting.EnterprisePricedModelSourceGroup(item.ModelName)
+				if configured && !service.ModelBlockedByExternalAPIPolicyForGroups([]string{source}, item.ModelName) {
+					allowedExternal = append(allowedExternal, item)
+				}
+			}
+			filtered = allowedExternal
 		}
 	}
 	priceRows := enterprisePriceRows(filtered)
