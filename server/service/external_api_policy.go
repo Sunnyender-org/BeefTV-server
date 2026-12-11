@@ -1,10 +1,12 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -47,6 +49,42 @@ func IsExternalAPIKeyContext(c *gin.Context) bool {
 // paused globally for this caller context.
 func ExternalAPIGloballyBlocked(c *gin.Context) bool {
 	return IsExternalAPIKeyContext(c) && operation_setting.IsExternalAPIDisabled()
+}
+
+func loadUserExternalAPIConcurrencyOverride(userID int) (int, error) {
+	if userID <= 0 || model.DB == nil {
+		return 0, nil
+	}
+	fromDB := !common.RedisEnabled || common.RDB == nil
+	userSetting, err := model.GetUserSetting(userID, fromDB)
+	if err != nil {
+		return 0, err
+	}
+	return max(0, userSetting.ExternalAPIMaxConcurrent), nil
+}
+
+// EffectiveExternalAPIMaxConcurrent resolves the active external manual API key
+// concurrency cap for userID. A positive admin per-user override wins over the
+// global setting; zero falls back to token_setting.external_api_max_concurrent_per_user
+// (where 0 means no extra external-API-only concurrency cap).
+func EffectiveExternalAPIMaxConcurrent(c *gin.Context, userID int) int {
+	if c != nil {
+		if userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting); ok {
+			if override := max(0, userSetting.ExternalAPIMaxConcurrent); override > 0 {
+				return override
+			}
+			return operation_setting.GetExternalAPIMaxConcurrentPerUser()
+		}
+	}
+	if userID > 0 {
+		override, err := loadUserExternalAPIConcurrencyOverride(userID)
+		if err != nil {
+			common.SysLog(fmt.Sprintf("failed to load user %d external API concurrency setting, falling back to global default: %v", userID, err))
+		} else if override > 0 {
+			return override
+		}
+	}
+	return operation_setting.GetExternalAPIMaxConcurrentPerUser()
 }
 
 // ChannelAllowsTokenID checks whether channel may serve a deferred/background

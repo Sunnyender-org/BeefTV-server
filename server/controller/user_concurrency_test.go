@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -242,4 +245,121 @@ func TestMutateUserSettingCASInterleavedWritersDoNotLoseAdminOverride(t *testing
 	require.NoError(t, err)
 	require.Equal(t, "en", persisted.Language)
 	require.Equal(t, 300, persisted.RelayMaxConcurrent)
+}
+
+func TestSetUserExternalAPIConcurrencyAdminOverrideAndIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupUserConcurrencyTestDB(t)
+
+	prevTokenCfg := operation_setting.GetTokenSettingSnapshot()
+	t.Cleanup(func() {
+		require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("token_setting"), map[string]string{
+			"external_api_max_concurrent_per_user": fmt.Sprintf("%d", prevTokenCfg.ExternalAPIMaxConcurrentPerUser),
+		}))
+		operation_setting.RefreshTokenSettingSnapshot()
+	})
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("token_setting"), map[string]string{
+		"external_api_max_concurrent_per_user": "5",
+	}))
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	target := &model.User{
+		Id:       52,
+		Username: "api_partner",
+		AffCode:  "api52",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "企业",
+	}
+	target.SetSetting(dto.UserSetting{RelayMaxConcurrent: 120})
+	require.NoError(t, db.Create(target).Error)
+
+	router := gin.New()
+	router.PUT("/api/user/:id/concurrency", func(c *gin.Context) {
+		c.Set("role", common.RoleAdminUser)
+		SetUserConcurrency(c)
+	})
+	router.PUT("/api/user/setting", func(c *gin.Context) {
+		c.Set("id", target.Id)
+		UpdateUserSetting(c)
+	})
+
+	// 1. Setting only external_api_max_concurrent preserves RelayMaxConcurrent=120.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/user/52/concurrency", bytes.NewBufferString(`{"external_api_max_concurrent":25}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			RelayMaxConcurrent                int `json:"relay_max_concurrent"`
+			ExternalAPIMaxConcurrent          int `json:"external_api_max_concurrent"`
+			DefaultExternalAPIMaxConcurrent   int `json:"default_external_api_max_concurrent"`
+			EffectiveExternalAPIMaxConcurrent int `json:"effective_external_api_max_concurrent"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.Equal(t, 120, resp.Data.RelayMaxConcurrent)
+	require.Equal(t, 25, resp.Data.ExternalAPIMaxConcurrent)
+	require.Equal(t, 5, resp.Data.DefaultExternalAPIMaxConcurrent)
+	require.Equal(t, 25, resp.Data.EffectiveExternalAPIMaxConcurrent)
+
+	// AdminUserView exposes both per-user override and global default.
+	reloaded, err := model.GetUserById(52, false)
+	require.NoError(t, err)
+	views, err := model.BuildAdminUserViews([]*model.User{reloaded})
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	require.Equal(t, 120, views[0].RelayMaxConcurrent)
+	require.Equal(t, 25, views[0].ExternalAPIMaxConcurrent)
+	require.Equal(t, 5, views[0].DefaultExternalAPIMaxConcurrent)
+
+	// 2. Self-service UpdateUserSetting cannot tamper with or erase ExternalAPIMaxConcurrent.
+	selfRec := httptest.NewRecorder()
+	selfReq := httptest.NewRequest(http.MethodPut, "/api/user/setting", bytes.NewBufferString(`{"record_ip_log":true,"external_api_max_concurrent":9999}`))
+	selfReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(selfRec, selfReq)
+	require.Equal(t, http.StatusOK, selfRec.Code)
+	afterSelf, err := model.GetUserSetting(52, true)
+	require.NoError(t, err)
+	require.Equal(t, 25, afterSelf.ExternalAPIMaxConcurrent)
+	require.Equal(t, 120, afterSelf.RelayMaxConcurrent)
+
+	// 3. Invalid external_api_max_concurrent values rejected without mutating stored setting.
+	for _, badBody := range []string{`{"external_api_max_concurrent":-1}`, `{"external_api_max_concurrent":10001}`, `{"external_api_max_concurrent":"abc"}`} {
+		badRec := httptest.NewRecorder()
+		badReq := httptest.NewRequest(http.MethodPut, "/api/user/52/concurrency", bytes.NewBufferString(badBody))
+		badReq.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(badRec, badReq)
+		var badResp struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, json.Unmarshal(badRec.Body.Bytes(), &badResp))
+		require.False(t, badResp.Success, "body %s should fail", badBody)
+	}
+
+	// 4. Clearing with null reverts to global default (5) while preserving RelayMaxConcurrent.
+	clearRec := httptest.NewRecorder()
+	clearReq := httptest.NewRequest(http.MethodPut, "/api/user/52/concurrency", bytes.NewBufferString(`{"external_api_max_concurrent":null}`))
+	clearReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(clearRec, clearReq)
+	require.NoError(t, json.Unmarshal(clearRec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.Equal(t, 120, resp.Data.RelayMaxConcurrent)
+	require.Equal(t, 0, resp.Data.ExternalAPIMaxConcurrent)
+	require.Equal(t, 5, resp.Data.EffectiveExternalAPIMaxConcurrent)
+
+	// 5. Updating both fields atomically in one call succeeds.
+	bothRec := httptest.NewRecorder()
+	bothReq := httptest.NewRequest(http.MethodPut, "/api/user/52/concurrency", bytes.NewBufferString(`{"max_concurrent":200,"external_api_max_concurrent":40}`))
+	bothReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(bothRec, bothReq)
+	require.NoError(t, json.Unmarshal(bothRec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.Equal(t, 200, resp.Data.RelayMaxConcurrent)
+	require.Equal(t, 40, resp.Data.ExternalAPIMaxConcurrent)
+	require.Equal(t, 40, resp.Data.EffectiveExternalAPIMaxConcurrent)
 }

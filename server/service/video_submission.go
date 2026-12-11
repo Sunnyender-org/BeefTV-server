@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -47,7 +46,7 @@ func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
 	extLimit := 0
 	extOtherInflight := 0
 	if IsExternalAPIKeyContext(c) {
-		extLimit = operation_setting.GetExternalAPIMaxConcurrentPerUser()
+		extLimit = EffectiveExternalAPIMaxConcurrent(c, row.UserID)
 		if extLimit > 0 && ExternalAPIActiveConcurrencyCountFn != nil {
 			// Video-admitted paths do not hold an ext sync/image lease, so this count
 			// reflects only other active external sync/managed-image executions.

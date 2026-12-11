@@ -69,6 +69,21 @@ const renderUsername = (
           </Tag>
         </Tooltip>
       ) : null}
+      {Number(record.external_api_max_concurrent || 0) > 0 ? (
+        <Tooltip
+          content={t('该用户外部手动 API Key 独立并发上限：{{n}}', {
+            n: Number(record.external_api_max_concurrent),
+          })}
+          position='top'
+          showArrow
+        >
+          <Tag color='blue' shape='circle' size='small'>
+            {t('API并发 {{n}}', {
+              n: Number(record.external_api_max_concurrent),
+            })}
+          </Tag>
+        </Tooltip>
+      ) : null}
       {granted ? (
         <Tag color='red' shape='circle' size='small'>
           {t('永久 8 折')}

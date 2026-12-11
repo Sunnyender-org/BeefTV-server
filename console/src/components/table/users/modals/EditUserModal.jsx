@@ -182,6 +182,14 @@ const EditUserModal = (props) => {
   const [defaultRelayMaxConcurrent, setDefaultRelayMaxConcurrent] =
     useState(50);
   const [concurrencyLoading, setConcurrencyLoading] = useState(false);
+  const [externalApiMaxConcurrentLocal, setExternalApiMaxConcurrentLocal] =
+    useState(null);
+  const [
+    defaultExternalApiMaxConcurrent,
+    setDefaultExternalApiMaxConcurrent,
+  ] = useState(0);
+  const [externalApiConcurrencyLoading, setExternalApiConcurrencyLoading] =
+    useState(false);
 
   const isEdit = Boolean(userId);
 
@@ -246,6 +254,18 @@ const EditUserModal = (props) => {
           data.default_relay_max_concurrent === null
           ? 50
           : Number(data.default_relay_max_concurrent),
+      );
+      const customExternalConcurrency = Number(
+        data.external_api_max_concurrent || 0,
+      );
+      setExternalApiMaxConcurrentLocal(
+        customExternalConcurrency > 0 ? customExternalConcurrency : null,
+      );
+      setDefaultExternalApiMaxConcurrent(
+        data.default_external_api_max_concurrent === undefined ||
+          data.default_external_api_max_concurrent === null
+          ? 0
+          : Number(data.default_external_api_max_concurrent),
       );
     } else {
       showError(message);
@@ -324,7 +344,7 @@ const EditUserModal = (props) => {
   };
 
   const saveUserConcurrency = async (overrideValue = relayMaxConcurrentLocal) => {
-    if (!userId) return;
+    if (!userId || concurrencyLoading || externalApiConcurrencyLoading) return;
     const normalized =
       overrideValue === '' || overrideValue === null || overrideValue === undefined
         ? 0
@@ -369,6 +389,59 @@ const EditUserModal = (props) => {
       showError(e.response?.data?.message || e.message);
     } finally {
       setConcurrencyLoading(false);
+    }
+  };
+
+  const saveExternalApiConcurrency = async (
+    overrideValue = externalApiMaxConcurrentLocal,
+  ) => {
+    if (!userId || concurrencyLoading || externalApiConcurrencyLoading) return;
+    const normalized =
+      overrideValue === '' || overrideValue === null || overrideValue === undefined
+        ? 0
+        : Math.trunc(Number(overrideValue));
+    if (!Number.isInteger(normalized) || normalized < 0 || normalized > 10000) {
+      showError(t('请输入 0–10000 之间的整数并发上限'));
+      return;
+    }
+    setExternalApiConcurrencyLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/concurrency`, {
+        external_api_max_concurrent: normalized,
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const savedLimit = Number(
+          data?.external_api_max_concurrent ?? normalized,
+        );
+        const nextDefault =
+          data?.default_external_api_max_concurrent === undefined
+            ? defaultExternalApiMaxConcurrent
+            : Number(data.default_external_api_max_concurrent);
+        setExternalApiMaxConcurrentLocal(savedLimit > 0 ? savedLimit : null);
+        setDefaultExternalApiMaxConcurrent(nextDefault);
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                external_api_max_concurrent: savedLimit,
+                default_external_api_max_concurrent: nextDefault,
+              }
+            : prev,
+        );
+        showSuccess(
+          savedLimit > 0
+            ? t('外部 API Key 并发上限已保存')
+            : t('已恢复跟随全站默认外部 API 并发'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setExternalApiConcurrencyLoading(false);
     }
   };
 
@@ -851,6 +924,7 @@ const EditUserModal = (props) => {
                           <Button
                             theme='solid'
                             loading={concurrencyLoading}
+                            disabled={externalApiConcurrencyLoading}
                             onClick={() => saveUserConcurrency()}
                             style={{ width: '100%' }}
                           >
@@ -862,7 +936,9 @@ const EditUserModal = (props) => {
                         <Form.Slot label=' '>
                           <Button
                             type='tertiary'
-                            disabled={concurrencyLoading}
+                            disabled={
+                              concurrencyLoading || externalApiConcurrencyLoading
+                            }
                             onClick={() => saveUserConcurrency(0)}
                             style={{ width: '100%' }}
                           >
@@ -871,6 +947,134 @@ const EditUserModal = (props) => {
                         </Form.Slot>
                       </Col>
                     </Row>
+
+                    <div
+                      className='mt-4 pt-4'
+                      style={{
+                        borderTop: '1px solid var(--semi-color-border)',
+                      }}
+                    >
+                      <div className='flex items-center justify-between mb-2 gap-2 flex-wrap'>
+                        <div>
+                          <Text strong>{t('外部 API Key 并发上限')}</Text>
+                          <div className='text-xs text-gray-600'>
+                            {t(
+                              '仅限制该用户的外部手动 API Key 写提交，不影响 BeefTV 客户端与网页体验',
+                            )}
+                          </div>
+                        </div>
+                        <Tag
+                          color={
+                            Number(inputs?.external_api_max_concurrent || 0) > 0
+                              ? 'blue'
+                              : 'grey'
+                          }
+                          shape='circle'
+                        >
+                          {Number(inputs?.external_api_max_concurrent || 0) > 0
+                            ? t('自定义 {{n}} 并发', {
+                                n: Number(inputs.external_api_max_concurrent),
+                              })
+                            : defaultExternalApiMaxConcurrent > 0
+                              ? t('跟随全站默认 {{n}}', {
+                                  n: defaultExternalApiMaxConcurrent,
+                                })
+                              : t('默认不限')}
+                        </Tag>
+                      </div>
+                      <Row gutter={[12, 12]} align='bottom'>
+                        <Col span={14}>
+                          <Form.Slot label={t('单用户外部 API 并发')}>
+                            <InputNumber
+                              value={externalApiMaxConcurrentLocal}
+                              onChange={(v) => {
+                                if (v === '' || v === null || v === undefined) {
+                                  setExternalApiMaxConcurrentLocal(null);
+                                  return;
+                                }
+                                const parsed = Number(v);
+                                if (!Number.isFinite(parsed)) {
+                                  return;
+                                }
+                                setExternalApiMaxConcurrentLocal(
+                                  Math.trunc(parsed),
+                                );
+                              }}
+                              placeholder={
+                                defaultExternalApiMaxConcurrent > 0
+                                  ? t('留空或 0 使用全站默认（{{n}}）', {
+                                      n: defaultExternalApiMaxConcurrent,
+                                    })
+                                  : t('留空或 0 使用全站默认（不限）')
+                              }
+                              min={0}
+                              max={10000}
+                              step={5}
+                              precision={0}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Slot>
+                        </Col>
+                        <Col span={5}>
+                          <Form.Slot label=' '>
+                            <Button
+                              theme='solid'
+                              loading={externalApiConcurrencyLoading}
+                              disabled={concurrencyLoading}
+                              onClick={() => saveExternalApiConcurrency()}
+                              style={{ width: '100%' }}
+                            >
+                              {t('保存')}
+                            </Button>
+                          </Form.Slot>
+                        </Col>
+                        <Col span={5}>
+                          <Form.Slot label=' '>
+                            <Button
+                              type='tertiary'
+                              disabled={
+                                concurrencyLoading ||
+                                externalApiConcurrencyLoading
+                              }
+                              onClick={() => saveExternalApiConcurrency(0)}
+                              style={{ width: '100%' }}
+                            >
+                              {t('恢复默认')}
+                            </Button>
+                          </Form.Slot>
+                        </Col>
+                      </Row>
+                      {(() => {
+                        const effectiveTotal =
+                          Number(inputs?.relay_max_concurrent || 0) > 0
+                            ? Number(inputs.relay_max_concurrent)
+                            : defaultRelayMaxConcurrent;
+                        const previewExt =
+                          Number(externalApiMaxConcurrentLocal || 0) > 0
+                            ? Number(externalApiMaxConcurrentLocal)
+                            : Number(inputs?.external_api_max_concurrent || 0) > 0
+                              ? Number(inputs.external_api_max_concurrent)
+                              : defaultExternalApiMaxConcurrent;
+                        if (
+                          effectiveTotal > 0 &&
+                          previewExt > 0 &&
+                          previewExt > effectiveTotal
+                        ) {
+                          return (
+                            <div
+                              className='text-xs mt-2'
+                              style={{ color: 'var(--semi-color-warning)' }}
+                            >
+                              {t(
+                                '提示：当前账号总并发上限为 {{total}}，外部 API 实际并发不会超过总并发上限；如需更高并发请同步调高上方总并发。',
+                                { total: effectiveTotal },
+                              )}
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
                   </Card>
                 )}
 

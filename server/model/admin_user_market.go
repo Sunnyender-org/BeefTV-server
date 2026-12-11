@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -20,19 +21,21 @@ const (
 // adds the market-scoped facts that must never be inferred from users.quota.
 type AdminUserView struct {
 	User
-	DomesticWallet            WalletSnapshot                      `json:"domestic_wallet"`
-	GlobalWallet              WalletSnapshot                      `json:"global_wallet"`
-	EnterpriseWallet          WalletSnapshot                      `json:"enterprise_wallet"`
-	SignupMarket              string                              `json:"signup_market"`
-	SignupEntryHost           string                              `json:"signup_entry_host"`
-	DomesticKeyCount          int64                               `json:"domestic_key_count"`
-	GlobalKeyCount            int64                               `json:"global_key_count"`
-	EnterpriseKeyCount        int64                               `json:"enterprise_key_count"`
-	Markets                   []string                            `json:"markets"`
-	AffRateOverrides          map[string]*float64                 `json:"aff_rate_overrides,omitempty"`
-	AffiliateBalances         map[string]AffiliateBalanceSnapshot `json:"affiliate_balances,omitempty"`
-	RelayMaxConcurrent        int                                 `json:"relay_max_concurrent"`
-	DefaultRelayMaxConcurrent int                                 `json:"default_relay_max_concurrent"`
+	DomesticWallet                  WalletSnapshot                      `json:"domestic_wallet"`
+	GlobalWallet                    WalletSnapshot                      `json:"global_wallet"`
+	EnterpriseWallet                WalletSnapshot                      `json:"enterprise_wallet"`
+	SignupMarket                    string                              `json:"signup_market"`
+	SignupEntryHost                 string                              `json:"signup_entry_host"`
+	DomesticKeyCount                int64                               `json:"domestic_key_count"`
+	GlobalKeyCount                  int64                               `json:"global_key_count"`
+	EnterpriseKeyCount              int64                               `json:"enterprise_key_count"`
+	Markets                         []string                            `json:"markets"`
+	AffRateOverrides                map[string]*float64                 `json:"aff_rate_overrides,omitempty"`
+	AffiliateBalances               map[string]AffiliateBalanceSnapshot `json:"affiliate_balances,omitempty"`
+	RelayMaxConcurrent              int                                 `json:"relay_max_concurrent"`
+	DefaultRelayMaxConcurrent       int                                 `json:"default_relay_max_concurrent"`
+	ExternalAPIMaxConcurrent        int                                 `json:"external_api_max_concurrent"`
+	DefaultExternalAPIMaxConcurrent int                                 `json:"default_external_api_max_concurrent"`
 }
 
 type adminTokenScopeCount struct {
@@ -146,6 +149,7 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 
 	relayCfg := common.GetRelayIngressLimitConfig()
 	defaultRelayMaxConcurrent := max(0, relayCfg.DefaultMaxConcurrentPerUser)
+	defaultExternalAPIMaxConcurrent := operation_setting.GetExternalAPIMaxConcurrentPerUser()
 	for _, user := range users {
 		if user == nil {
 			continue
@@ -163,17 +167,19 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 		attribution := attrByUser[user.Id]
 		userSetting := user.GetSetting()
 		view := &AdminUserView{
-			User:                      sanitized,
-			DomesticWallet:            WalletSnapshot{UserID: user.Id, Market: WalletMarketDomestic, Quota: user.Quota, UsedQuota: user.UsedQuota, RequestCount: user.RequestCount},
-			GlobalWallet:              WalletSnapshot{UserID: user.Id, Market: WalletMarketGlobal, Quota: globalWallet.Quota, UsedQuota: globalWallet.UsedQuota, RequestCount: globalWallet.RequestCount},
-			EnterpriseWallet:          WalletSnapshot{UserID: user.Id, Market: WalletMarketEnterprise, Quota: enterpriseWallet.Quota, UsedQuota: enterpriseWallet.UsedQuota, RequestCount: enterpriseWallet.RequestCount},
-			EnterpriseKeyCount:        enterpriseKeys[user.Id],
-			SignupMarket:              attribution.SignupMarket,
-			SignupEntryHost:           attribution.SignupEntryHost,
-			DomesticKeyCount:          domesticKeys[user.Id],
-			GlobalKeyCount:            globalKeys[user.Id],
-			RelayMaxConcurrent:        max(0, userSetting.RelayMaxConcurrent),
-			DefaultRelayMaxConcurrent: defaultRelayMaxConcurrent,
+			User:                            sanitized,
+			DomesticWallet:                  WalletSnapshot{UserID: user.Id, Market: WalletMarketDomestic, Quota: user.Quota, UsedQuota: user.UsedQuota, RequestCount: user.RequestCount},
+			GlobalWallet:                    WalletSnapshot{UserID: user.Id, Market: WalletMarketGlobal, Quota: globalWallet.Quota, UsedQuota: globalWallet.UsedQuota, RequestCount: globalWallet.RequestCount},
+			EnterpriseWallet:                WalletSnapshot{UserID: user.Id, Market: WalletMarketEnterprise, Quota: enterpriseWallet.Quota, UsedQuota: enterpriseWallet.UsedQuota, RequestCount: enterpriseWallet.RequestCount},
+			EnterpriseKeyCount:              enterpriseKeys[user.Id],
+			SignupMarket:                    attribution.SignupMarket,
+			SignupEntryHost:                 attribution.SignupEntryHost,
+			DomesticKeyCount:                domesticKeys[user.Id],
+			GlobalKeyCount:                  globalKeys[user.Id],
+			RelayMaxConcurrent:              max(0, userSetting.RelayMaxConcurrent),
+			DefaultRelayMaxConcurrent:       defaultRelayMaxConcurrent,
+			ExternalAPIMaxConcurrent:        max(0, userSetting.ExternalAPIMaxConcurrent),
+			DefaultExternalAPIMaxConcurrent: defaultExternalAPIMaxConcurrent,
 		}
 		if user.Quota != 0 || user.UsedQuota != 0 || user.RequestCount != 0 || view.DomesticKeyCount > 0 || view.SignupMarket == WalletMarketDomestic {
 			view.Markets = append(view.Markets, WalletMarketDomestic)

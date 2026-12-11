@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -299,7 +298,7 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 		isExternalCaller := service.IsExternalAPIKeyContext(c)
 		isReplay := isExternalCaller && isConfirmedIdempotentReplay(c)
 		if isExternalCaller && !isReplay && !isVideoSubmissionAdmittedPath(c) {
-			if extLimit := operation_setting.GetExternalAPIMaxConcurrentPerUser(); extLimit > 0 {
+			if extLimit := service.EffectiveExternalAPIMaxConcurrent(c, userID); extLimit > 0 {
 				activeVideos := model.CountUserExternalInflightVideos(c.Request.Context(), userID)
 				remainingExt := extLimit - activeVideos
 				if remainingExt <= 0 {

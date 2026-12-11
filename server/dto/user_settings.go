@@ -24,6 +24,9 @@ type UserSetting struct {
 	// RelayMaxConcurrent overrides the default per-user in-flight relay
 	// concurrency limit (admin-only). Zero uses the global default.
 	RelayMaxConcurrent int `json:"relay_max_concurrent,omitempty"`
+	// ExternalAPIMaxConcurrent overrides the global per-user external manual API
+	// key concurrency limit (admin-only). Zero follows the global setting.
+	ExternalAPIMaxConcurrent int `json:"external_api_max_concurrent,omitempty"`
 }
 
 var (

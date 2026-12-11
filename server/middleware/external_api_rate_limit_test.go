@@ -17,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -699,4 +700,146 @@ func TestExternalAPIFundedIdempotentReplayAndCrossSurfaceVideoConcurrency(t *tes
 	require.NoError(t, db.Create(subOver).Error)
 	vidCtx.Set(service.VideoSubmissionContextKey, subOver)
 	require.ErrorIs(t, service.AdmitVideoRequest(vidCtx, 1, 1), model.ErrExternalVideoConcurrency)
+}
+
+func TestExternalAPIPerUserConcurrencyOverrideAboveBelowAndZeroGlobal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clock := time.Date(2026, 12, 11, 11, 0, 0, 0, time.UTC)
+	useIsolatedExternalAPIStores(t, &clock)
+
+	prevCfg := common.GetRelayIngressLimitConfig()
+	common.SetRelayIngressLimitConfig(common.RelayIngressLimitConfig{
+		UserConcurrencyEnabled:      true,
+		DefaultMaxConcurrentPerUser: 50,
+	})
+	t.Cleanup(func() { common.SetRelayIngressLimitConfig(prevCfg) })
+
+	prevDB := model.DB
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = db
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.Task{}, &model.DesktopAuthDevice{}))
+	t.Cleanup(func() {
+		model.DB = prevDB
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	// Case 1: Global = 1, VIP user 301 has ExternalAPIMaxConcurrent = 3 -> allows 3 sync requests, rejects 4th with limit=3.
+	setExternalAPILimitsForTest(t, false, 1, 0, 0)
+	started := make(chan struct{}, 3)
+	release := make(chan struct{})
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 301)
+		c.Set("token_id", 7001)
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{
+			ExternalAPIMaxConcurrent: 3,
+		})
+		c.Next()
+	}, RelayUserConcurrencyLimit())
+	r.POST("/v1/images/generations", func(c *gin.Context) {
+		if c.GetHeader("X-Hold") == "1" {
+			started <- struct{}{}
+			<-release
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/images/generations", strings.NewReader(`{"model":"gpt-image-1","n":1}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Hold", "1")
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+		}()
+	}
+	for i := 0; i < 3; i++ {
+		<-started
+	}
+
+	req4 := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/images/generations", strings.NewReader(`{"model":"gpt-image-1","n":1}`))
+	req4.Header.Set("Content-Type", "application/json")
+	rec4 := httptest.NewRecorder()
+	r.ServeHTTP(rec4, req4)
+	require.Equal(t, http.StatusTooManyRequests, rec4.Code)
+	require.Equal(t, "external-api-concurrency", rec4.Header().Get("X-BeefAPI-Limit-Scope"))
+	require.Contains(t, rec4.Body.String(), "3 个并发")
+
+	close(release)
+	wg.Wait()
+
+	// Case 2: Global = 0 (unlimited), throttled user 302 has ExternalAPIMaxConcurrent = 1 -> AdmitVideoRequest allows 1st, rejects 2nd.
+	setExternalAPILimitsForTest(t, false, 0, 0, 0)
+	prevCountFn := service.ExternalAPIActiveConcurrencyCountFn
+	service.ExternalAPIActiveConcurrencyCountFn = func(context.Context, int) int { return 0 }
+	t.Cleanup(func() { service.ExternalAPIActiveConcurrencyCountFn = prevCountFn })
+
+	vidCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	vidCtx.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+	vidCtx.Set("id", 302)
+	vidCtx.Set("token_id", 7002)
+	common.SetContextKey(vidCtx, constant.ContextKeyUserSetting, dto.UserSetting{
+		ExternalAPIMaxConcurrent: 1,
+	})
+
+	sub1 := &model.VideoSubmission{ID: "sub-302-1", UserID: 302, TokenID: 7002, Market: model.WalletMarketEnterprise, State: "submitting"}
+	require.NoError(t, db.Create(sub1).Error)
+	vidCtx.Set(service.VideoSubmissionContextKey, sub1)
+	require.NoError(t, service.AdmitVideoRequest(vidCtx, 1, 1))
+
+	sub2 := &model.VideoSubmission{ID: "sub-302-2", UserID: 302, TokenID: 7002, Market: model.WalletMarketEnterprise, State: "submitting"}
+	require.NoError(t, db.Create(sub2).Error)
+	vidCtx.Set(service.VideoSubmissionContextKey, sub2)
+	require.ErrorIs(t, service.AdmitVideoRequest(vidCtx, 1, 1), model.ErrExternalVideoConcurrency)
+
+	// Case 3: Desktop-managed token for the SAME user 302 is STILL exempt from ExternalAPIMaxConcurrent=1!
+	desktopCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	desktopCtx.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+	desktopCtx.Set("id", 302)
+	desktopCtx.Set("token_id", 7003)
+	common.SetContextKey(desktopCtx, constant.ContextKeyTokenDesktopManaged, true)
+	common.SetContextKey(desktopCtx, constant.ContextKeyUserSetting, dto.UserSetting{
+		ExternalAPIMaxConcurrent: 1,
+	})
+	subDesk := &model.VideoSubmission{ID: "sub-302-desk", UserID: 302, TokenID: 7003, Market: model.WalletMarketEnterprise, State: "submitting"}
+	require.NoError(t, db.Create(subDesk).Error)
+	desktopCtx.Set(service.VideoSubmissionContextKey, subDesk)
+	require.NoError(t, service.AdmitVideoRequest(desktopCtx, 1, 1))
+
+	// Case 4: Deferred dispatch fallback (no ContextKeyUserSetting on gin.Context) loads override from DB.
+	setExternalAPILimitsForTest(t, false, 5, 0, 0)
+	dbUser := &model.User{
+		Id:       303,
+		Username: "deferred_vip",
+		AffCode:  "def303",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "企业",
+	}
+	dbUser.SetSetting(dto.UserSetting{ExternalAPIMaxConcurrent: 1})
+	require.NoError(t, db.Create(dbUser).Error)
+
+	deferredCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	deferredCtx.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+	deferredCtx.Set("id", 303)
+	deferredCtx.Set("token_id", 7004)
+	require.Equal(t, 1, service.EffectiveExternalAPIMaxConcurrent(deferredCtx, 303))
+
+	subDef1 := &model.VideoSubmission{ID: "sub-303-1", UserID: 303, TokenID: 7004, Market: model.WalletMarketEnterprise, State: "submitting"}
+	require.NoError(t, db.Create(subDef1).Error)
+	deferredCtx.Set(service.VideoSubmissionContextKey, subDef1)
+	require.NoError(t, service.AdmitVideoRequest(deferredCtx, 1, 1))
+
+	subDef2 := &model.VideoSubmission{ID: "sub-303-2", UserID: 303, TokenID: 7004, Market: model.WalletMarketEnterprise, State: "submitting"}
+	require.NoError(t, db.Create(subDef2).Error)
+	deferredCtx.Set(service.VideoSubmissionContextKey, subDef2)
+	require.ErrorIs(t, service.AdmitVideoRequest(deferredCtx, 1, 1), model.ErrExternalVideoConcurrency)
 }

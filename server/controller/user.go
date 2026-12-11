@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
@@ -1016,15 +1017,35 @@ func UpdateUser(c *gin.Context) {
 	return
 }
 
-// SetUserConcurrency sets or clears a per-user in-flight relay concurrency override (admin only).
+// parseOptionalConcurrencyField parses an optional integer concurrency field
+// from a JSON object map. Null or empty string resets the override to 0.
+func parseOptionalConcurrencyField(raw map[string]json.RawMessage, key string, maxAllowed int) (present bool, limit int, err error) {
+	fieldRaw, ok := raw[key]
+	if !ok {
+		return false, 0, nil
+	}
+	trimmed := strings.TrimSpace(string(fieldRaw))
+	if trimmed == "null" || trimmed == `""` {
+		return true, 0, nil
+	}
+	var parsed int
+	if err := common.Unmarshal(fieldRaw, &parsed); err != nil {
+		return true, 0, errors.New("invalid_params")
+	}
+	if parsed < 0 || parsed > maxAllowed {
+		return true, 0, fmt.Errorf("%s must be an integer in [0, %d]", key, maxAllowed)
+	}
+	return true, parsed, nil
+}
+
+// SetUserConcurrency sets or clears per-user concurrency overrides (admin only).
 //
 // PUT /api/user/:id/concurrency
 //
-// Body:
+// Body (at least one key required):
 //
-//	{ "max_concurrent": 350 }  // custom limit for this user
-//	{ "max_concurrent": 0 }    // clear override, follow global default
-//	{ "max_concurrent": null } // clear override, follow global default
+//	{ "max_concurrent": 350 }              // custom account-wide relay concurrency limit (0 or null clears)
+//	{ "external_api_max_concurrent": 20 }  // custom external manual API key concurrency limit (0 or null clears)
 func SetUserConcurrency(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
@@ -1037,25 +1058,27 @@ func SetUserConcurrency(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	limitRaw, present := raw["max_concurrent"]
-	if !present {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+	hasRelay, relayLimit, err := parseOptionalConcurrencyField(raw, "max_concurrent", performance_setting.MaxRelayUserConcurrency)
+	if err != nil {
+		if err.Error() == "invalid_params" {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		} else {
+			common.ApiError(c, err)
+		}
 		return
 	}
-
-	limit := 0
-	trimmed := strings.TrimSpace(string(limitRaw))
-	if trimmed != "null" && trimmed != `""` {
-		var parsed int
-		if err := common.Unmarshal(limitRaw, &parsed); err != nil {
+	hasExternal, externalLimit, err := parseOptionalConcurrencyField(raw, "external_api_max_concurrent", operation_setting.MaxExternalAPIMaxConcurrentPerUser)
+	if err != nil {
+		if err.Error() == "invalid_params" {
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
-			return
+		} else {
+			common.ApiError(c, err)
 		}
-		if parsed < 0 || parsed > performance_setting.MaxRelayUserConcurrency {
-			common.ApiError(c, fmt.Errorf("max_concurrent must be an integer in [0, %d]", performance_setting.MaxRelayUserConcurrency))
-			return
-		}
-		limit = parsed
+		return
+	}
+	if !hasRelay && !hasExternal {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
 	}
 
 	originUser, err := model.GetUserById(id, false)
@@ -1069,40 +1092,68 @@ func SetUserConcurrency(c *gin.Context) {
 		return
 	}
 
-	if _, err := model.MutateUserSettingCAS(id, func(current *dto.UserSetting) (bool, error) {
-		if current.RelayMaxConcurrent == limit {
-			return false, nil
+	updatedSettings, err := model.MutateUserSettingCAS(id, func(current *dto.UserSetting) (bool, error) {
+		changed := false
+		if hasRelay && current.RelayMaxConcurrent != relayLimit {
+			current.RelayMaxConcurrent = relayLimit
+			changed = true
 		}
-		current.RelayMaxConcurrent = limit
-		return true, nil
-	}); err != nil {
+		if hasExternal && current.ExternalAPIMaxConcurrent != externalLimit {
+			current.ExternalAPIMaxConcurrent = externalLimit
+			changed = true
+		}
+		return changed, nil
+	})
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
+	finalRelayLimit := max(0, updatedSettings.RelayMaxConcurrent)
 	relayCfg := common.GetRelayIngressLimitConfig()
-	defaultLimit := max(0, relayCfg.DefaultMaxConcurrentPerUser)
-	effective := 0
+	defaultRelayLimit := max(0, relayCfg.DefaultMaxConcurrentPerUser)
+	effectiveRelay := 0
 	if relayCfg.UserConcurrencyEnabled {
-		effective = limit
-		if effective <= 0 {
-			effective = defaultLimit
+		effectiveRelay = finalRelayLimit
+		if effectiveRelay <= 0 {
+			effectiveRelay = defaultRelayLimit
 		}
 	}
-	logMsg := fmt.Sprintf("admin set user %s relay_max_concurrent = %d (effective=%d)", originUser.Username, limit, effective)
-	if limit == 0 {
-		logMsg = fmt.Sprintf("admin cleared user %s relay_max_concurrent override (follow default=%d)", originUser.Username, defaultLimit)
+
+	finalExternalLimit := max(0, updatedSettings.ExternalAPIMaxConcurrent)
+	defaultExternalLimit := operation_setting.GetExternalAPIMaxConcurrentPerUser()
+	effectiveExternal := finalExternalLimit
+	if effectiveExternal <= 0 {
+		effectiveExternal = defaultExternalLimit
 	}
-	model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
-	common.SysLog(logMsg)
+
+	if hasRelay {
+		logMsg := fmt.Sprintf("admin set user %s relay_max_concurrent = %d (effective=%d)", originUser.Username, finalRelayLimit, effectiveRelay)
+		if finalRelayLimit == 0 {
+			logMsg = fmt.Sprintf("admin cleared user %s relay_max_concurrent override (follow default=%d)", originUser.Username, defaultRelayLimit)
+		}
+		model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
+	if hasExternal {
+		logMsg := fmt.Sprintf("admin set user %s external_api_max_concurrent = %d (effective=%d)", originUser.Username, finalExternalLimit, effectiveExternal)
+		if finalExternalLimit == 0 {
+			logMsg = fmt.Sprintf("admin cleared user %s external_api_max_concurrent override (follow default=%d)", originUser.Username, defaultExternalLimit)
+		}
+		model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"relay_max_concurrent":           limit,
-			"default_relay_max_concurrent":   defaultLimit,
-			"effective_relay_max_concurrent": effective,
+			"relay_max_concurrent":                  finalRelayLimit,
+			"default_relay_max_concurrent":          defaultRelayLimit,
+			"effective_relay_max_concurrent":        effectiveRelay,
+			"external_api_max_concurrent":           finalExternalLimit,
+			"default_external_api_max_concurrent":   defaultExternalLimit,
+			"effective_external_api_max_concurrent": effectiveExternal,
 		},
 	})
 }
