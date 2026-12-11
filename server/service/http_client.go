@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -129,10 +130,16 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 
 	switch parsedURL.Scheme {
 	case "http", "https":
+		// Disable HTTP/2 on proxy transports (ForceAttemptHTTP2=false plus an empty non-nil
+		// TLSNextProto to prevent ALPN h2). Over high-RTT overseas proxies (~350ms), HTTP/2
+		// multiplexes all requests onto one TCP socket and hits small upstream stream windows
+		// (e.g. Envoy 64KB), throttling multi-MB prompt uploads to ~88 KB/s instead of HTTP/1.1's
+		// independent per-request TCP windows.
 		transport := &http.Transport{
 			MaxIdleConns:          common.RelayMaxIdleConns,
 			MaxIdleConnsPerHost:   common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:     true,
+			ForceAttemptHTTP2:     false,
+			TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 			Proxy:                 http.ProxyURL(parsedURL),
 			DialContext:           relayDialContext(),
 			TLSHandshakeTimeout:   relayTLSHandshakeTimeout,
@@ -175,7 +182,8 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 		transport := &http.Transport{
 			MaxIdleConns:          common.RelayMaxIdleConns,
 			MaxIdleConnsPerHost:   common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:     true,
+			ForceAttemptHTTP2:     false,
+			TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 			TLSHandshakeTimeout:   relayTLSHandshakeTimeout,
 			IdleConnTimeout:       relayIdleConnTimeout,
 			ExpectContinueTimeout: relayExpectContinueTimeout,

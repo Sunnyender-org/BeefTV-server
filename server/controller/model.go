@@ -288,6 +288,7 @@ func ListModels(c *gin.Context, modelType int) {
 			applyImageModelCapabilities(c, &userOpenAiModels[i], imageGroups)
 			applyDeclaredModelContextWindow(&userOpenAiModels[i])
 			applyDeclaredModelInputModalities(&userOpenAiModels[i])
+			applyDeclaredModelReasoningEfforts(&userOpenAiModels[i])
 		}
 	}
 
@@ -388,6 +389,7 @@ func ListPublicModels(c *gin.Context) {
 		applyImageModelCapabilities(c, &entry, []string{ratio_setting.GlobalUSDPricebookGroup})
 		applyDeclaredModelContextWindow(&entry)
 		applyDeclaredModelInputModalities(&entry)
+		applyDeclaredModelReasoningEfforts(&entry)
 		out = append(out, entry)
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -496,6 +498,50 @@ func applyDeclaredModelInputModalities(entry *dto.OpenAIModels) {
 		return
 	}
 	entry.InputModalities = append([]string(nil), modalities...)
+}
+
+var (
+	fullReasoningEffortOptions = []dto.ReasoningEffortOption{
+		{ID: "none", Value: "none", Label: "关闭", Default: false},
+		{ID: "minimal", Value: "minimal", Label: "极简", Default: false},
+		{ID: "low", Value: "low", Label: "轻量", Default: true},
+		{ID: "medium", Value: "medium", Label: "标准", Default: false},
+		{ID: "high", Value: "high", Label: "深度", Default: false},
+	}
+	alwaysOnReasoningEffortOptions = []dto.ReasoningEffortOption{
+		{ID: "minimal", Value: "minimal", Label: "极简", Default: false},
+		{ID: "low", Value: "low", Label: "轻量", Default: true},
+		{ID: "medium", Value: "medium", Label: "标准", Default: false},
+		{ID: "high", Value: "high", Label: "深度", Default: false},
+	}
+)
+
+func declaredModelReasoningEfforts(modelName string) (string, []dto.ReasoningEffortOption) {
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "deepseek-v4.1-flash",
+		"deepseek-v4-pro",
+		"qwen3.8-omni-flash":
+		return "low", fullReasoningEffortOptions
+	case "glm-5.3-flash":
+		return "low", alwaysOnReasoningEffortOptions
+	default:
+		return "", nil
+	}
+}
+
+func applyDeclaredModelReasoningEfforts(entry *dto.OpenAIModels) {
+	if entry == nil || len(entry.ReasoningEfforts) > 0 {
+		return
+	}
+	defaultEffort, efforts := declaredModelReasoningEfforts(entry.Id)
+	if len(efforts) == 0 {
+		return
+	}
+	entry.SupportsReasoningEffort = true
+	if strings.TrimSpace(entry.ReasoningEffort) == "" {
+		entry.ReasoningEffort = defaultEffort
+	}
+	entry.ReasoningEfforts = append([]dto.ReasoningEffortOption(nil), efforts...)
 }
 
 func toAnthropicModel(m dto.OpenAIModels) dto.AnthropicModel {
@@ -646,6 +692,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		}
 		applyDeclaredModelContextWindow(&aiModel)
 		applyDeclaredModelInputModalities(&aiModel)
+		applyDeclaredModelReasoningEfforts(&aiModel)
 		switch modelType {
 		case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeWeb:
 			c.JSON(200, toAnthropicModel(aiModel))
