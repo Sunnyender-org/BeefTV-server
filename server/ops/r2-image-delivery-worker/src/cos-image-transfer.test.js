@@ -62,7 +62,7 @@ test('provider bytes stream to COS before EOF with MIME, expected size and overw
     expect(options.headers.Authorization).toBeUndefined();
     if (!options.method) {
       expect(url).toBe(sourceURL);
-      expect(options.headers).toEqual({ Accept: 'image/png, image/jpeg, image/webp', 'Accept-Encoding': 'identity' });
+      expect(options.headers).toEqual({ Accept: 'image/png, image/jpeg, image/webp, image/gif, image/svg+xml', 'Accept-Encoding': 'identity' });
       return source(body);
     }
     expect(url).toBe(target());
@@ -92,8 +92,8 @@ test('known-length source uses the native pipe without a per-chunk JS transform'
   expect(await response.json()).toMatchObject({ size: 11 });
 });
 
-test('PNG, JPEG and WebP retain their normalized MIME', async () => {
-  for (const mime of ['image/png', 'image/jpeg', 'image/webp']) {
+test('PNG, JPEG, WebP, GIF and SVG retain their normalized MIME', async () => {
+  for (const mime of ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']) {
     const r = await handleCOSImageTransfer(await request(), env, async (url, options) => {
       if (!options.method) return source('image-bytes', { 'content-type': mime.toUpperCase() + '; charset=binary', 'content-encoding': 'identity' });
       expect(options.headers['Content-Type']).toBe(mime);
@@ -166,7 +166,7 @@ test('unsafe redirects, invalid/oversize lengths, non-image MIME and encoded res
     new Response(null, { status: 302, headers: { location: 'https://127.0.0.1/private' } }),
     new Response(null, { status: 204 }), new Response('x', { status: 403 }),
     source('x', { 'content-type': 'text/html' }), source('x', { 'content-type': 'application/octet-stream' }),
-    source('x', { 'content-type': 'image/svg+xml' }), source('x', { 'content-type': 'image/gif' }),
+    source('x', { 'content-type': 'application/javascript' }), source('x', { 'content-type': 'text/plain' }),
     ...['', '0', '-1', '1.5', '11junk', '1e1', String(maxBytes + 1)].map(length => source('x', { 'content-length': length })),
     ...['gzip', 'br', 'deflate', 'identity, gzip'].map(encoding => source('x', { 'content-encoding': encoding })),
   ];
@@ -331,7 +331,7 @@ test('safe cross-origin and relative HTTPS redirects are checked one hop at a ti
     }
     if (options.method) return consume(url, options);
     expect(options.redirect).toBe('manual');
-    expect(options.headers).toEqual({ Accept: 'image/png, image/jpeg, image/webp', 'Accept-Encoding': 'identity' });
+    expect(options.headers).toEqual({ Accept: 'image/png, image/jpeg, image/webp, image/gif, image/svg+xml', 'Accept-Encoding': 'identity' });
     const body = () => new ReadableStream({ cancel() { cancelled++; } });
     if (calls === 1) return new Response(body(), { status: 302, headers: { location: 'https://cdn.provider.example/next' } });
     if (calls === 2) return new Response(body(), { status: 307, headers: { location: '/final.png?token=REDIRECT_SECRET' } });

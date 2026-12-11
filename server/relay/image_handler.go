@@ -366,7 +366,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	// calculation (both price-based and ratio-based paths).
 	// Adaptors may have already set a more accurate count from the
 	// upstream response; only set the default when they haven't.
-	if _, hasN := info.PriceData.OtherRatios["n"]; !hasN {
+	if actualN, hasN := info.PriceData.OtherRatios["n"]; hasN && actualN > 0 {
+		imageN = uint(actualN)
+	} else {
 		info.PriceData.AddOtherRatio("n", float64(imageN))
 	}
 

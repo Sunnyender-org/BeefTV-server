@@ -930,3 +930,72 @@ func TestReferenceValidatorInlineUploadExtendsServerReadTimeout(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", string(respBody))
 	require.Equal(t, payload, received)
 }
+
+func TestReferenceValidatorCOSTransferAcceptsSVGAndGIF(t *testing.T) {
+	oldLookup := validatorTransferLookupIP
+	oldSrc := referenceValidatorSourceTransport
+	oldDst := referenceValidatorTransport
+	t.Cleanup(func() {
+		validatorTransferLookupIP = oldLookup
+		referenceValidatorSourceTransport = oldSrc
+		referenceValidatorTransport = oldDst
+	})
+	validatorTransferLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.IPv4(203, 0, 113, 9)}}, nil
+	}
+
+	keys, key := validatorTestKeys(t)
+	allowedHost := "owned-1234567890.cos.ap-guangzhou.myqcloud.com"
+	handler, err := NewReferenceValidatorHandler(keys, allowedHost)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		mime     string
+		body     []byte
+		wantCode int
+	}{
+		{name: "svg", mime: "image/svg+xml; charset=utf-8", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`), wantCode: http.StatusOK},
+		{name: "gif", mime: "image/gif", body: []byte("GIF89a-synthetic-stream"), wantCode: http.StatusOK},
+		{name: "html_rejected", mime: "text/html", body: []byte("<html>nope</html>"), wantCode: http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var putBody []byte
+			var putMime string
+			referenceValidatorSourceTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+				require.Contains(t, r.Header.Get("Accept"), "image/svg+xml")
+				require.Contains(t, r.Header.Get("Accept"), "image/gif")
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(tc.body)),
+					Header:        http.Header{"Content-Type": []string{tc.mime}},
+					Body:          io.NopCloser(bytes.NewReader(tc.body)),
+				}, nil
+			})
+			referenceValidatorTransport = validatorRoundTrip(func(r *http.Request) (*http.Response, error) {
+				putMime = r.Header.Get("Content-Type")
+				putBody, _ = io.ReadAll(r.Body)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+			})
+
+			job := validatorCOSTransferJob{
+				ObjectKey: validatorTestKey,
+				SourceURL: "https://1250000003.vod2.myqcloud.com/output/" + tc.name,
+				TargetURL: "https://" + allowedHost + "/" + validatorTestKey + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=ok&X-Amz-SignedHeaders=host%3Bx-cos-forbid-overwrite",
+				ExpiresAt: time.Now().Add(time.Minute).Unix(),
+			}
+			rawJob, err := common.Marshal(job)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "https://validator.example.invalid/internal/cos-image-transfer", bytes.NewReader(rawJob))
+			req.Header.Set("X-Transfer-Key-Id", "k1")
+			req.Header.Set("X-Transfer-Signature", base64.RawURLEncoding.EncodeToString(referenceValidationMAC(key, "cos-image-transfer-v1", rawJob)))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			require.Equal(t, tc.wantCode, w.Code, "body=%s", w.Body.String())
+			if tc.wantCode == http.StatusOK {
+				require.Equal(t, tc.body, putBody)
+				require.Equal(t, strings.Split(tc.mime, ";")[0], putMime)
+			}
+		})
+	}
+}

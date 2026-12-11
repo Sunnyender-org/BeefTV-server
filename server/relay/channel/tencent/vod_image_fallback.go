@@ -40,7 +40,7 @@ func legacyVODImageBase64(ctx context.Context, rawURL string) (string, error) {
 	if !handled {
 		body, _, err = imagefetch.Download(ctx, rawURL, service.MaxStableOpenAIImageBytes)
 		if err == nil {
-			_, err = imagefetch.Validate(body)
+			_, err = imagefetch.ValidateGenerated(body)
 		}
 	}
 	if err != nil {

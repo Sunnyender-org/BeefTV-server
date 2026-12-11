@@ -92,7 +92,7 @@ export async function handleCOSImageTransfer(request, env, fetchImpl = fetch) {
       visited.add(sourceURL);
       source = await bounded(fetchImpl(sourceURL, {
         redirect: 'manual', signal: controller.signal,
-        headers: { Accept: 'image/png, image/jpeg, image/webp', 'Accept-Encoding': 'identity' },
+        headers: { Accept: 'image/png, image/jpeg, image/webp, image/gif, image/svg+xml', 'Accept-Encoding': 'identity' },
       }));
       if (!redirects.has(source.status)) break;
       const location = source.headers.get('location');
@@ -108,7 +108,7 @@ export async function handleCOSImageTransfer(request, env, fetchImpl = fetch) {
     const encoding = (source.headers.get('content-encoding') || '').trim().toLowerCase();
     if (source.status !== 200 || !source.body ||
         (length !== null && (!/^[1-9][0-9]*$/.test(length) || !Number.isSafeInteger(size) || size > maxBytes)) ||
-        !['image/png', 'image/jpeg', 'image/webp'].includes(mime) || (encoding && encoding !== 'identity')) {
+        !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'].includes(mime) || (encoding && encoding !== 'identity')) {
       return fail(422, 'source_invalid', { source_status: source.status });
     }
     const sourceHeadersMS = Date.now() - started;

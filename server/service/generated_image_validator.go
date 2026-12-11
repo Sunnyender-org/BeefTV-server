@@ -108,7 +108,7 @@ func validGeneratedImageClaims(job referenceValidationRequest) bool {
 		return false
 	}
 	switch job.Mime {
-	case "image/png", "image/jpeg", "image/webp":
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml":
 		return true
 	default:
 		return false
@@ -136,13 +136,23 @@ func validGeneratedImageSourceTTL(raw string, remaining int64) bool {
 func inspectGeneratedImageSource(ctx context.Context, source *referenceCapabilitySource, job referenceValidationRequest) (GeneratedImageValidation, error) {
 	var empty GeneratedImageValidation
 	source.pinImageETag = true
-	result, err := imagefetch.ValidateStreamWithFormats(func() (io.ReadCloser, error) {
+	open := func() (io.ReadCloser, error) {
 		body, _, err := source.Get(ctx, job.Key)
 		if err != nil {
 			return nil, err
 		}
 		return &limitedGeneratedImageBody{Reader: io.LimitReader(body, job.Bytes+1), Closer: body}, nil
-	}, MaxGeneratedImagePixels, imagefetch.StandardImageMime)
+	}
+	var (
+		result imagefetch.StreamValidation
+		err    error
+	)
+	switch job.Mime {
+	case "image/gif", "image/svg+xml":
+		result, err = imagefetch.ValidateGIFOrSVGStream(open, MaxGeneratedImagePixels)
+	default:
+		result, err = imagefetch.ValidateStreamWithFormats(open, MaxGeneratedImagePixels, imagefetch.StandardImageMime)
+	}
 	if source.failure != nil {
 		return empty, source.failure
 	}

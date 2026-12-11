@@ -717,7 +717,7 @@ func validValidatorCOSTransferJob(job validatorCOSTransferJob, allowedHost strin
 			}
 			maxBytes = job.MaxBytes
 		}
-		allowedMimes = []string{"image/png", "image/jpeg", "image/webp"}
+		allowedMimes = []string{"image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"}
 	}
 	u, err := url.Parse(job.TargetURL)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.EscapedPath() != "/"+job.ObjectKey ||
@@ -971,7 +971,7 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 				srcReq.Header.Set("Accept", "video/*")
 			}
 		} else {
-			srcReq.Header.Set("Accept", "image/png, image/jpeg, image/webp")
+			srcReq.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/gif, image/svg+xml")
 		}
 		srcReq.Header.Set("Accept-Encoding", "identity")
 		resp, doErr := srcClient.Do(srcReq) // #nosec G704 -- redirects and environment proxies are disabled on client.

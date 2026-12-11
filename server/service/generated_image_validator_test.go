@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/png"
 	"io"
 	"net/http"
@@ -48,11 +50,22 @@ func TestGeneratedImageValidatorDecodesAndSignsCompleteDigest(t *testing.T) {
 	require.NoError(t, err)
 	webp, err := base64.StdEncoding.DecodeString("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
 	require.NoError(t, err)
+	var gifBuf bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&gifBuf, &gif.GIF{
+		Image: []*image.Paletted{image.NewPaletted(image.Rect(0, 0, 2, 2), color.Palette{color.Black, color.White})},
+		Delay: []int{10},
+	}))
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>`)
 	for _, tc := range []struct {
-		mime string
-		data []byte
+		mime      string
+		data      []byte
+		wantReads int
 	}{
-		{"image/png", tinyPNG(t)}, {"image/jpeg", tinyJPEG(t)}, {"image/webp", webp},
+		{"image/png", tinyPNG(t), 2},
+		{"image/jpeg", tinyJPEG(t), 2},
+		{"image/webp", webp, 2},
+		{"image/gif", gifBuf.Bytes(), 2},
+		{"image/svg+xml", svg, 1},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
 			job := generatedImageTestJob(tc.data)
@@ -72,7 +85,7 @@ func TestGeneratedImageValidatorDecodesAndSignsCompleteDigest(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 			require.Equal(t, http.StatusOK, w.Code)
-			require.Equal(t, 2, reads)
+			require.Equal(t, tc.wantReads, reads)
 			var receipt referenceValidationReceipt
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &receipt))
 			require.Empty(t, receipt.Error)
@@ -101,7 +114,7 @@ func TestGeneratedImageValidatorRejectsClaimsAndAuthenticationBeforeRead(t *test
 		"bad digest":        func(j *referenceValidationRequest) { j.SHA256 = "not-a-digest" },
 		"uppercase hash":    func(j *referenceValidationRequest) { j.SHA256 = strings.Repeat("AB", 32) },
 		"noncanonical mime": func(j *referenceValidationRequest) { j.Mime = "image/png; charset=utf-8" },
-		"unsupported mime":  func(j *referenceValidationRequest) { j.Mime = "image/gif" },
+		"unsupported mime":  func(j *referenceValidationRequest) { j.Mime = "text/html" },
 		"wrong purpose":     func(j *referenceValidationRequest) { j.Kind = "generated_video" },
 		"customer identity": func(j *referenceValidationRequest) { j.UserID = 1 },
 		"token identity":    func(j *referenceValidationRequest) { j.TokenID = 1 },

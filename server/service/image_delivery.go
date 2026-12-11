@@ -485,7 +485,7 @@ func (d *ImageDelivery) fetchStableOpenAIImage(ctx context.Context, rawURL strin
 	if err != nil {
 		return nil, "", [sha256.Size]byte{}, "fetch_error", fmt.Errorf("image result download failed")
 	}
-	contentType, err := imagefetch.Validate(body)
+	contentType, err := imagefetch.ValidateGenerated(body)
 	if err != nil {
 		return body, "", [sha256.Size]byte{}, "decode_error", fmt.Errorf("image result is not a complete decodable image")
 	}
@@ -664,15 +664,7 @@ func (d *ImageDelivery) putRedirectWithContext(ctx context.Context, namespace st
 		return "", fmt.Errorf("r2 image delivery is not configured")
 	}
 	if COSImageTransferEnabled() && d.mode == ImageDeliveryModeCOSRedirect && (kind == ObjectKindTransientImage || kind == ObjectKindTransientImageJob) {
-		var (
-			object GeneratedImageObject
-			err    error
-		)
-		if contentType == "image/gif" || contentType == "image/svg+xml" {
-			object, err = storeGeneratedGIFOrSVGBytes(ctx, body, contentType, "", kind)
-		} else {
-			object, err = storeGeneratedImageBytes(ctx, body, contentType, "", kind)
-		}
+		object, err := storeGeneratedAnyImageBytes(ctx, body, contentType, "", kind)
 		if err != nil {
 			return "", err
 		}

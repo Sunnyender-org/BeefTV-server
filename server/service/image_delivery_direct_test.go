@@ -151,12 +151,13 @@ func TestShouldUseDirectImageDeliveryChannelModeAndOverrides(t *testing.T) {
 	require.False(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), &b64Info))
 	require.False(t, ShouldUseSeedreamDirectImageDelivery(newCtx("direct", false, ""), &b64Info))
 
-	// Non-raster gif/svg outputs stay on managed delivery.
-	for _, fmtName := range []string{"gif", "svg", "GIF"} {
+	// GIF and SVG outputs also honor channel direct delivery and explicit direct opt-in.
+	for _, fmtName := range []string{"gif", "svg", "GIF", "SVG"} {
 		nrInfo := *directInfo
 		nrInfo.Request = &dto.ImageRequest{OutputFormat: json.RawMessage(`"` + fmtName + `"`)}
-		require.False(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), &nrInfo), fmtName)
-		require.False(t, ShouldUseSeedreamDirectImageDelivery(newCtx("direct", false, ""), &nrInfo), fmtName)
+		require.True(t, ShouldUseDirectImageDelivery(newCtx("", false, ""), &nrInfo), fmtName)
+		require.True(t, ShouldUseSeedreamDirectImageDelivery(newCtx("direct", false, ""), &nrInfo), fmtName)
+		require.False(t, ShouldUseDirectImageDelivery(newCtx("managed", false, ""), &nrInfo), fmtName)
 	}
 
 	// WorkBuddy stable-image contract blocks direct delivery on every adapter.

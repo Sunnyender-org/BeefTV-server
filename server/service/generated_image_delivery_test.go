@@ -96,6 +96,7 @@ type generatedDeliveryFixture struct {
 	lastURLSource               atomic.Value
 	validatedKey, validatedSHA  atomic.Value
 	png                         []byte
+	urlObjects                  map[string]memoryStoredObject
 }
 
 func newGeneratedDeliveryFixture(t *testing.T) *generatedDeliveryFixture {
@@ -171,6 +172,11 @@ func newGeneratedDeliveryFixture(t *testing.T) *generatedDeliveryFixture {
 		storedMime := "image/png"
 		if inline && job.Mime != "" {
 			storedMime = job.Mime
+		} else if !inline && f.urlObjects != nil {
+			if override, ok := f.urlObjects[job.Source]; ok {
+				data = override.Body
+				storedMime = override.ContentType
+			}
 		}
 		f.api.mu.Lock()
 		_, existed := f.api.objects[job.Key]
@@ -792,4 +798,40 @@ func TestGeneratedImageOverseasPutAccelerateAndDomesticFallback(t *testing.T) {
 	require.Equal(t, stdHost, downloadURL.Host)
 	require.False(t, validValidatorTransferTargetHost(accelHost, stdHost, false))
 	require.False(t, validValidatorTransferTargetHost(accelHost, stdHost, true))
+}
+
+func TestCompleteSyncImageStreamsSVGAndGIFViaCOSWithoutAPIDownload(t *testing.T) {
+	task := seedRecoverableImage(t, model.WalletMarketDomestic)
+	task.PrivateData.ImageRecovery.OutputFormat = "svg"
+	task.PrivateData.ImageRecovery.OutputCount = 2
+	task.PrivateData.DirectImageDelivery = false
+	require.NoError(t, task.Update())
+
+	f := newGeneratedDeliveryFixture(t)
+	// Simulate an SVG + PNG pair returned from Tencent VOD where COS transfer must stream both without API media download.
+	svgURL := "https://1250000003.vod2.myqcloud.com/aigc/layered.svg"
+	pngURL := "https://1250000003.vod2.myqcloud.com/aigc/layered.png"
+	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#123456"/></svg>`)
+	f.urlObjects = map[string]memoryStoredObject{
+		svgURL: {Body: svgPayload, ContentType: "image/svg+xml"},
+		pngURL: {Body: f.png, ContentType: "image/png"},
+	}
+
+	body, err := common.Marshal(map[string]any{
+		"data": []dto.ImageData{{Url: svgURL}, {Url: pngURL}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, CompleteSyncImage(context.Background(), task, body))
+	require.EqualValues(t, 2, f.transfers.Load(), "both SVG and PNG URLs must stream via COS transfer")
+	require.Zero(t, f.inlineUploads.Load(), "URL outputs must not use API inline uploads")
+	require.Zero(t, f.api.mediaGets.Load(), "API process must never download generated SVG bytes")
+	require.Zero(t, f.api.mediaPuts.Load(), "API process must never PUT generated SVG bytes")
+
+	got, err := ReadDurableImageResult(context.Background(), readTask(t, task.ID), "url")
+	require.NoError(t, err)
+	var resp dto.ImageResponse
+	require.NoError(t, common.Unmarshal(got, &resp))
+	require.Len(t, resp.Data, 2)
+	require.Contains(t, resp.Data[0].Url, "https://api.example.invalid/v1/images/proxy?t=v2.")
+	require.Contains(t, resp.Data[1].Url, "https://api.example.invalid/v1/images/proxy?t=v2.")
 }

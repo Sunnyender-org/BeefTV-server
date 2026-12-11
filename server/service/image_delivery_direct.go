@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -103,23 +102,14 @@ func directImageRequestDisallowed(c *gin.Context, info *relaycommon.RelayInfo) b
 	if strings.EqualFold(strings.TrimSpace(req.ResponseFormat), "b64_json") {
 		return true
 	}
-	if len(req.OutputFormat) > 0 {
-		var format string
-		if err := common.Unmarshal(req.OutputFormat, &format); err == nil {
-			switch strings.ToLower(strings.TrimSpace(format)) {
-			case "gif", "svg":
-				return true
-			}
-		}
-	}
 	return false
 }
 
 // ShouldUseDirectImageDelivery resolves whether a channel-configured direct
 // media delivery policy applies to this image request. Explicit caller
-// "managed" preference, WorkBuddy stable-image requests, b64_json / gif / svg
-// outputs, and unmanaged direct-protocol calls outside /v1/media/tasks stay on
-// managed delivery.
+// "managed" preference, WorkBuddy stable-image requests, b64_json outputs, and
+// unmanaged direct-protocol calls outside /v1/media/tasks stay on managed
+// delivery.
 func ShouldUseDirectImageDelivery(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	if !ChannelDirectMediaDeliveryEnabled(info) {
 		return false
@@ -139,7 +129,7 @@ func ShouldUseDirectImageDelivery(c *gin.Context, info *relaycommon.RelayInfo) b
 
 // ShouldUseSeedreamDirectImageDelivery resolves direct delivery for native
 // Seedream responses, uniting explicit caller opt-in and channel-configured
-// direct mode behind the shared b64_json / non-raster / WorkBuddy stable gate.
+// direct mode behind the shared b64_json / WorkBuddy stable gate.
 func ShouldUseSeedreamDirectImageDelivery(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	if directImageRequestDisallowed(c, info) {
 		return false

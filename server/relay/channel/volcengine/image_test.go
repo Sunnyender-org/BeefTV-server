@@ -111,6 +111,19 @@ func TestSeedreamLayersChargeActualPixelsAndOnlySuccessfulOutputs(t *testing.T) 
 	require.NoError(t, err)
 	require.InDelta(t, .0165, v55Info.PriceData.ModelPrice*v55Info.PriceData.OtherRatios["n"], 1e-12)
 	require.Equal(t, 2, v55Info.PriceData.ImagePricing.OutputCount)
+
+	// Upstream returning more outputs than initially requested settles by actual count when usage matches.
+	overrunInfo := &relaycommon.RelayInfo{PriceData: types.PriceData{ImagePricing: &types.ImagePricing{Model: "seedream-4-5-251128", OutputCount: 1, OutputPrice: .04}}}
+	overrunCount := 3
+	_, err = settleSeedreamImages(overrunInfo, []seedreamImageData{
+		{URL: "https://example/1", Size: "2048x2048"},
+		{URL: "https://example/2", Size: "2048x2048"},
+		{URL: "https://example/3", Size: "2048x2048"},
+	}, seedreamImageUsage{Generated: &overrunCount, OutputTokens: 30000, TotalTokens: 30000})
+	require.NoError(t, err)
+	require.Equal(t, 3, overrunInfo.PriceData.ImagePricing.OutputCount)
+	require.Equal(t, 3.0, overrunInfo.PriceData.OtherRatios["n"])
+	require.InDelta(t, .12, overrunInfo.PriceData.ModelPrice*overrunInfo.PriceData.OtherRatios["n"], 1e-12)
 }
 
 func TestSeedreamStreamPartialFailureBillsDeliveredSuccessOnce(t *testing.T) {

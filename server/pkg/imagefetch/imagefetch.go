@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -29,6 +30,8 @@ import (
 const (
 	MaxDecodedImagePixels int64 = 32 * 1024 * 1024
 	maxDecodedImagePixels       = MaxDecodedImagePixels
+	maxGIFFrames                = 2048
+	maxSVGDepth                 = 512
 )
 
 var (
@@ -186,16 +189,25 @@ func ValidateWithDimensions(body []byte) (string, int, int, error) {
 	return contentType, config.Width, config.Height, nil
 }
 
+// ValidateGenerated accepts standard raster images as well as animated GIFs
+// and sanitized SVG documents produced by image generation channels.
+func ValidateGenerated(body []byte) (string, error) {
+	if contentType, err := Validate(body); err == nil {
+		return contentType, nil
+	}
+	return ValidateGIFOrSVG(body)
+}
+
 // ValidateGIFOrSVG validates animated GIFs and well-formed SVG documents for
 // explicit GIF/SVG image generation lanes while keeping Validate raster-only.
 func ValidateGIFOrSVG(body []byte) (string, error) {
 	if bytes.HasPrefix(body, []byte("GIF87a")) || bytes.HasPrefix(body, []byte("GIF89a")) {
-		config, err := gif.DecodeConfig(bytes.NewReader(body))
-		if err != nil || !validImageDimensions(config, maxDecodedImagePixels) {
+		width, height, err := validateGIFStructure(bytes.NewReader(body), maxDecodedImagePixels)
+		if err != nil {
 			return "", ErrNotImage
 		}
 		decoded, err := gif.DecodeAll(bytes.NewReader(body))
-		if err != nil || len(decoded.Image) == 0 || int64(config.Width)*int64(config.Height) > maxDecodedImagePixels/int64(len(decoded.Image)) {
+		if err != nil || len(decoded.Image) == 0 || int64(width)*int64(height) > maxDecodedImagePixels/int64(len(decoded.Image)) {
 			return "", ErrNotImage
 		}
 		return "image/gif", nil
@@ -204,6 +216,104 @@ func ValidateGIFOrSVG(body []byte) (string, error) {
 		return "image/svg+xml", nil
 	}
 	return "", ErrNotImage
+}
+
+// validateGIFStructure pre-scans GIF block headers in O(1) memory before
+// gif.DecodeAll allocates frame buffers, rejecting multi-frame decompression
+// bombs whose logical canvas or cumulative frame pixels exceed maxPixels.
+func validateGIFStructure(r io.Reader, maxPixels int64) (int, int, error) {
+	if maxPixels <= 0 {
+		return 0, 0, ErrNotImage
+	}
+	var header [13]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return 0, 0, ErrNotImage
+	}
+	if !bytes.Equal(header[:6], []byte("GIF87a")) && !bytes.Equal(header[:6], []byte("GIF89a")) {
+		return 0, 0, ErrNotImage
+	}
+	width := int(binary.LittleEndian.Uint16(header[6:8]))
+	height := int(binary.LittleEndian.Uint16(header[8:10]))
+	if !validImageDimensions(image.Config{Width: width, Height: height}, maxPixels) {
+		return 0, 0, ErrNotImage
+	}
+	if header[10]&0x80 != 0 {
+		gctBytes := int64(3) * (int64(1) << ((header[10] & 0x07) + 1))
+		if _, err := io.CopyN(io.Discard, r, gctBytes); err != nil {
+			return 0, 0, ErrNotImage
+		}
+	}
+	skipSubBlocks := func() error {
+		var lenBuf [1]byte
+		for {
+			if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+				return ErrNotImage
+			}
+			n := int64(lenBuf[0])
+			if n == 0 {
+				return nil
+			}
+			if _, err := io.CopyN(io.Discard, r, n); err != nil {
+				return ErrNotImage
+			}
+		}
+	}
+	var intro [1]byte
+	var desc [9]byte
+	frames := 0
+	canvasPixels := int64(width) * int64(height)
+	var totalFramePixels int64
+	for {
+		if _, err := io.ReadFull(r, intro[:]); err != nil {
+			return 0, 0, ErrNotImage
+		}
+		switch intro[0] {
+		case 0x3B: // Trailer
+			if frames == 0 {
+				return 0, 0, ErrNotImage
+			}
+			return width, height, nil
+		case 0x21: // Extension
+			if _, err := io.ReadFull(r, intro[:]); err != nil {
+				return 0, 0, ErrNotImage
+			}
+			if err := skipSubBlocks(); err != nil {
+				return 0, 0, err
+			}
+		case 0x2C: // Image Descriptor
+			if _, err := io.ReadFull(r, desc[:]); err != nil {
+				return 0, 0, ErrNotImage
+			}
+			frames++
+			if frames > maxGIFFrames || canvasPixels > maxPixels/int64(frames) {
+				return 0, 0, ErrNotImage
+			}
+			imgW := int(binary.LittleEndian.Uint16(desc[4:6]))
+			imgH := int(binary.LittleEndian.Uint16(desc[6:8]))
+			if imgW <= 0 || imgH <= 0 || int64(imgW) > maxPixels/int64(imgH) {
+				return 0, 0, ErrNotImage
+			}
+			framePixels := int64(imgW) * int64(imgH)
+			if totalFramePixels > maxPixels-framePixels {
+				return 0, 0, ErrNotImage
+			}
+			totalFramePixels += framePixels
+			if desc[8]&0x80 != 0 {
+				lctBytes := int64(3) * (int64(1) << ((desc[8] & 0x07) + 1))
+				if _, err := io.CopyN(io.Discard, r, lctBytes); err != nil {
+					return 0, 0, ErrNotImage
+				}
+			}
+			if _, err := io.ReadFull(r, intro[:]); err != nil { // LZW minimum code size
+				return 0, 0, ErrNotImage
+			}
+			if err := skipSubBlocks(); err != nil {
+				return 0, 0, err
+			}
+		default:
+			return 0, 0, ErrNotImage
+		}
+	}
 }
 
 func LooksLikeSVG(body []byte) bool {
@@ -216,9 +326,106 @@ func LooksLikeSVG(body []byte) bool {
 }
 
 func validateSVGDocument(body []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
+	return validateSVGDocumentReader(bytes.NewReader(body))
+}
+
+func isUnsafeSVGElement(name string) bool {
+	switch name {
+	case "script", "foreignobject", "iframe", "object", "embed", "handler", "applet", "meta", "base", "link":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizedSVGPrefix(value string, limit int) string {
+	var buf [512]byte
+	if limit > len(buf) {
+		limit = len(buf)
+	}
+	n := 0
+	for i := 0; i < len(value) && n < limit; i++ {
+		b := value[i]
+		if b <= 0x20 || b == 0x7f {
+			continue
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[n] = b
+		n++
+	}
+	return string(buf[:n])
+}
+
+func normalizedSVGText(value string) string {
+	buf := make([]byte, 0, len(value))
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b <= 0x20 || b == 0x7f {
+			continue
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf = append(buf, b)
+	}
+	return string(buf)
+}
+
+func isAllowedSVGRasterDataPrefix(prefix string) bool {
+	return strings.HasPrefix(prefix, "data:image/png;") ||
+		strings.HasPrefix(prefix, "data:image/jpeg;") ||
+		strings.HasPrefix(prefix, "data:image/jpg;") ||
+		strings.HasPrefix(prefix, "data:image/webp;") ||
+		strings.HasPrefix(prefix, "data:image/gif;")
+}
+
+func containsUnsafeSVGScheme(normalized string) bool {
+	return strings.Contains(normalized, "javascript:") ||
+		strings.Contains(normalized, "vbscript:") ||
+		strings.Contains(normalized, "data:text/html") ||
+		strings.Contains(normalized, "data:image/svg+xml") ||
+		strings.Contains(normalized, "data:application/")
+}
+
+func hasUnsafeSVGStyle(value string) bool {
+	normalized := normalizedSVGText(value)
+	return containsUnsafeSVGScheme(normalized) ||
+		strings.Contains(normalized, "expression(") ||
+		strings.Contains(normalized, "@import")
+}
+
+func hasUnsafeSVGAttrValue(attrName, value string) bool {
+	prefix := normalizedSVGPrefix(value, 512)
+	if containsUnsafeSVGScheme(prefix) {
+		return true
+	}
+	switch attrName {
+	case "href", "src", "action", "formaction", "from", "to", "values":
+		if strings.HasPrefix(prefix, "data:") && !isAllowedSVGRasterDataPrefix(prefix) {
+			return true
+		}
+	case "style":
+		return hasUnsafeSVGStyle(value)
+	}
+	// Embedded raster data URIs in <image href="data:image/png;base64,...">
+	// can be tens of megabytes; avoid allocating a full normalized copy once
+	// the prefix proves it is a raster image payload.
+	if isAllowedSVGRasterDataPrefix(prefix) {
+		return false
+	}
+	if len(value) > 512 {
+		return containsUnsafeSVGScheme(normalizedSVGText(value))
+	}
+	return false
+}
+
+func validateSVGDocumentReader(r io.Reader) error {
+	decoder := xml.NewDecoder(r)
 	seenRoot := false
 	depth := 0
+	styleDepth := 0
 	for {
 		tok, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
@@ -228,6 +435,10 @@ func validateSVGDocument(body []byte) error {
 			return ErrNotImage
 		}
 		switch t := tok.(type) {
+		case xml.ProcInst:
+			if !strings.EqualFold(t.Target, "xml") {
+				return ErrNotImage
+			}
 		case xml.Directive:
 			if strings.Contains(strings.ToUpper(string(t)), "ENTITY") {
 				return ErrNotImage
@@ -240,18 +451,30 @@ func validateSVGDocument(body []byte) error {
 				}
 				seenRoot = true
 			}
-			if name == "script" || name == "foreignobject" {
+			if isUnsafeSVGElement(name) {
 				return ErrNotImage
+			}
+			depth++
+			if depth > maxSVGDepth {
+				return ErrNotImage
+			}
+			if name == "style" {
+				styleDepth++
 			}
 			for _, attr := range t.Attr {
 				attrName := strings.ToLower(attr.Name.Local)
-				attrVal := strings.ToLower(strings.TrimSpace(attr.Value))
-				if strings.HasPrefix(attrName, "on") || strings.Contains(attrVal, "javascript:") {
+				if strings.HasPrefix(attrName, "on") || hasUnsafeSVGAttrValue(attrName, attr.Value) {
 					return ErrNotImage
 				}
 			}
-			depth++
+		case xml.CharData:
+			if styleDepth > 0 && hasUnsafeSVGStyle(string(t)) {
+				return ErrNotImage
+			}
 		case xml.EndElement:
+			if strings.EqualFold(t.Name.Local, "style") && styleDepth > 0 {
+				styleDepth--
+			}
 			depth--
 		}
 	}
@@ -259,6 +482,81 @@ func validateSVGDocument(body []byte) error {
 		return ErrNotImage
 	}
 	return nil
+}
+
+// ValidateGIFOrSVGStream validates and hashes an immutable GIF or SVG stream
+// without buffering the complete encoded payload in memory. Intended for
+// authenticated upstream generated media (GIF frame count and pixel budgets
+// are pre-scanned before gif.DecodeAll allocates frame buffers).
+func ValidateGIFOrSVGStream(open func() (io.ReadCloser, error), maxPixels int64) (StreamValidation, error) {
+	var empty StreamValidation
+	if maxPixels <= 0 {
+		return empty, ErrNotImage
+	}
+	header, err := open()
+	if err != nil {
+		return empty, err
+	}
+	bufferedHeader := bufio.NewReaderSize(header, 4096)
+	prefix, peekErr := bufferedHeader.Peek(1024)
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) && !errors.Is(peekErr, bufio.ErrBufferFull) {
+		_ = header.Close()
+		return empty, peekErr
+	}
+	if streamImageFormat(prefix) == "gif" {
+		width, height, scanErr := validateGIFStructure(bufferedHeader, maxPixels)
+		closeErr := header.Close()
+		if scanErr != nil {
+			return empty, ErrNotImage
+		}
+		if closeErr != nil {
+			return empty, closeErr
+		}
+		body, err := open()
+		if err != nil {
+			return empty, err
+		}
+		defer body.Close()
+		digest := sha256.New()
+		counter := &countedReader{reader: io.TeeReader(body, digest)}
+		decoded, decodeErr := gif.DecodeAll(counter)
+		_, drainErr := io.Copy(io.Discard, counter)
+		result := StreamValidation{
+			SizeBytes:   counter.bytes,
+			ContentType: "image/gif",
+			SHA256Hex:   hex.EncodeToString(digest.Sum(nil)),
+			Width:       width,
+			Height:      height,
+		}
+		if drainErr != nil {
+			return result, drainErr
+		}
+		if decodeErr != nil || len(decoded.Image) == 0 || int64(width)*int64(height) > maxPixels/int64(len(decoded.Image)) {
+			return result, ErrNotImage
+		}
+		return result, nil
+	}
+	if !LooksLikeSVG(prefix) {
+		_ = header.Close()
+		return empty, ErrNotImage
+	}
+	defer header.Close()
+	digest := sha256.New()
+	counter := &countedReader{reader: io.TeeReader(bufferedHeader, digest)}
+	svgErr := validateSVGDocumentReader(counter)
+	_, drainErr := io.Copy(io.Discard, counter)
+	result := StreamValidation{
+		SizeBytes:   counter.bytes,
+		ContentType: "image/svg+xml",
+		SHA256Hex:   hex.EncodeToString(digest.Sum(nil)),
+	}
+	if drainErr != nil {
+		return result, drainErr
+	}
+	if svgErr != nil {
+		return result, ErrNotImage
+	}
+	return result, nil
 }
 
 // StreamValidation describes a complete, decoded and hashed immutable image.

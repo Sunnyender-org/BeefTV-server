@@ -43,6 +43,7 @@ func (s *R2ObjectStore) TransferVideo(ctx context.Context, job *model.VideoDeliv
 type videoTransferError struct {
 	Code             string
 	WorkerStatus     int
+	SourceStatus     int
 	StorageStatus    int
 	StorageCode      string
 	StorageRequestID string
@@ -430,6 +431,7 @@ func sendMediaTransferWithProxy(req *http.Request, keyring *DeliveryKeyring, dom
 	var receipt struct {
 		Size             int64  `json:"size"`
 		Error            string `json:"error"`
+		SourceStatus     int    `json:"source_status"`
 		TransferMS       int64  `json:"transfer_ms"`
 		SourceHeadersMS  int64  `json:"source_headers_ms"`
 		StorageStatus    int    `json:"storage_status"`
@@ -441,14 +443,14 @@ func sendMediaTransferWithProxy(req *http.Request, keyring *DeliveryKeyring, dom
 		code := fmt.Sprintf("worker_http_%d", resp.StatusCode)
 		if receiptValid {
 			switch receipt.Error {
-			case "source_invalid", "source_fetch_failed", "source_read_timeout", "cos_put_failed", "cos_stream_failed", "cos_object_exists", "transfer_busy", "transfer_in_progress", "image_stream_failed", "receipt_stream_failed", "invalid_transfer", "invalid_existing_object", "object_size_mismatch", "transfer_failed", "storage_unavailable":
+			case "source_invalid", "source_too_large", "source_redirect_invalid", "source_fetch_failed", "source_read_timeout", "cos_put_failed", "cos_stream_failed", "cos_object_exists", "transfer_busy", "transfer_in_progress", "image_stream_failed", "receipt_stream_failed", "invalid_transfer", "invalid_existing_object", "object_size_mismatch", "transfer_failed", "storage_unavailable":
 				code = receipt.Error
 			}
 			if code == "cos_object_exists" && receipt.Size > 0 && receipt.Size <= maxReceiptBytes {
 				return receipt.Size, &videoTransferError{Code: code}
 			}
 		}
-		failure := &videoTransferError{Code: code, WorkerStatus: resp.StatusCode}
+		failure := &videoTransferError{Code: code, WorkerStatus: resp.StatusCode, SourceStatus: receipt.SourceStatus}
 		if receiptValid && code == "cos_put_failed" && receipt.StorageStatus >= 400 && receipt.StorageStatus <= 599 {
 			failure.StorageStatus = receipt.StorageStatus
 			failure.StorageCode = safeMediaStorageID(receipt.StorageCode)

@@ -179,8 +179,8 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 		result.Market = market
 		committed.PrivateData.WalletMarket = market
 		var subSnapshot *SubscriptionSettlementSnapshot
-		if result.Delta != 0 || current.PrivateData.BillingSource == "subscription" || current.PrivateData.BillingSource == "composite" || current.PrivateData.BillingReservationRequestID != "" {
-			if current.Platform == constant.TaskPlatformSyncImage && current.PrivateData.ImageRecovery != nil && (current.PrivateData.BillingReservationRequestID != "" || current.PrivateData.BillingSource == "composite") {
+		if result.Delta != 0 || current.PrivateData.BillingSource == "subscription" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding || current.PrivateData.BillingReservationRequestID != "" {
+			if current.Platform == constant.TaskPlatformSyncImage && current.PrivateData.ImageRecovery != nil && (current.PrivateData.BillingReservationRequestID != "" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding) {
 				result.AppliedDelta, subSnapshot, err = adjustImageFundingWithDB(tx, &committed, actualQuota, refund)
 			} else if current.PrivateData.BillingSource == "subscription" {
 				fundingDelta := result.Delta
@@ -203,10 +203,13 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 			}
 			// Deleted tokens cannot authorize more work. A soft-deleted row is
 			// still useful for identifying a legacy task's original market.
-			if result.Delta != 0 && token.Id > 0 && !token.DeletedAt.Valid {
+			chargedBefore := max(0, current.Quota-int(current.PrivateData.BillingShortfallQuota))
+			chargedAfter := max(0, actualQuota-int(committed.PrivateData.BillingShortfallQuota))
+			tokenDelta := chargedAfter - chargedBefore
+			if tokenDelta != 0 && token.Id > 0 && !token.DeletedAt.Valid {
 				updated := tx.Model(&Token{}).Where("id = ? AND user_id = ?", token.Id, current.UserId).Updates(map[string]interface{}{
-					"remain_quota":  gorm.Expr("remain_quota - ?", result.Delta),
-					"used_quota":    gorm.Expr("used_quota + ?", result.Delta),
+					"remain_quota":  gorm.Expr("remain_quota - ?", tokenDelta),
+					"used_quota":    gorm.Expr("used_quota + ?", tokenDelta),
 					"accessed_time": common.GetTimestamp(),
 				})
 				if updated.Error != nil {
@@ -223,12 +226,12 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 			}
 		}
 		if current.Platform == constant.TaskPlatformSyncImage && current.PrivateData.ImageRecovery != nil {
-			usageDelta, count := actualQuota, 1
+			usageDelta, count := max(0, actualQuota-int(committed.PrivateData.BillingShortfallQuota)), 1
 			if refund {
 				usageDelta = 0
 				count = 0
 				if current.PrivateData.BillingState == TaskBillingSettled {
-					usageDelta = -current.Quota
+					usageDelta = -max(0, current.Quota-int(current.PrivateData.BillingShortfallQuota))
 				}
 			}
 			if err := UpdateUserUsedQuotaAndRequestCountDeltaForMarketWithDB(tx, current.UserId, market, usageDelta, count); err != nil {
@@ -381,32 +384,50 @@ func adjustTaskSubscriptionSnapshotWithDB(tx *gorm.DB, task *Task, preConsumedIn
 	}
 	applied := false
 	usedBeforeDelta := sub.AmountUsed
-	if delta > 0 && (*epoch != sub.ResetEpoch || (sub.AmountTotal > 0 && int64(delta) > sub.AmountTotal-sub.AmountUsed)) {
+	var appliedInt64 int64
+	if delta > 0 && *epoch != sub.ResetEpoch {
 		// Match the existing durable subscription settle contract: an
-		// unfunded overrun is auditable shortfall, not an infrastructure
-		// failure or permission to debit another period/wallet.
+		// unfunded overrun after period reset is auditable shortfall, not an
+		// infrastructure failure or permission to debit another period/wallet.
 		task.PrivateData.BillingShortfallQuota = int64(delta)
+	} else if delta > 0 && sub.AmountTotal > 0 && int64(delta) > sub.AmountTotal-sub.AmountUsed {
+		headroom := sub.AmountTotal - sub.AmountUsed
+		if headroom > 0 {
+			var err error
+			applied, err = PostConsumeUserSubscriptionDeltaIfSamePeriodWithDB(tx, sub.Id, headroom, *epoch)
+			if err != nil {
+				return 0, nil, err
+			}
+			if applied {
+				appliedInt64 = headroom
+			}
+		}
+		task.PrivateData.BillingShortfallQuota = int64(delta) - appliedInt64
 	} else {
 		var err error
 		applied, err = PostConsumeUserSubscriptionDeltaIfSamePeriodWithDB(tx, sub.Id, int64(delta), *epoch)
 		if err != nil {
 			return 0, nil, err
 		}
+		if applied && delta != 0 {
+			appliedInt64 = int64(delta)
+		}
 	}
 	if task.PrivateData.FundingRequestID != "" {
 		status := "settled"
+		settledAmount := int64(actualQuota) - task.PrivateData.BillingShortfallQuota
 		if refund {
 			status = "refunded"
+			settledAmount = int64(actualQuota)
+		}
+		if settledAmount < 0 {
+			settledAmount = 0
 		}
 		if err := tx.Model(&SubscriptionPreConsumeRecord{}).Where("request_id = ?", task.PrivateData.FundingRequestID).Updates(map[string]interface{}{
-			"status": status, "settled_amount": actualQuota, "updated_at": common.GetTimestamp(),
+			"status": status, "settled_amount": settledAmount, "updated_at": common.GetTimestamp(),
 		}).Error; err != nil {
 			return 0, nil, err
 		}
-	}
-	var appliedInt64 int64
-	if applied && delta != 0 {
-		appliedInt64 = int64(delta)
 	}
 	var snapshot *SubscriptionSettlementSnapshot
 	if !refund && sub.AmountTotal > 0 && *epoch == sub.ResetEpoch {

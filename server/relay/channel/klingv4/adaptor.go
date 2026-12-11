@@ -700,12 +700,6 @@ func (a *Adaptor) NormalizeImageResponse(c *gin.Context, resp *http.Response, in
 	if len(urls) == 0 {
 		return nil, types.NewErrorWithStatusCode(errors.New("Kling Image 4.0 succeeded with no image outputs"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
-	if a.outputCount > 0 && len(urls) > a.outputCount {
-		return nil, types.NewErrorWithStatusCode(errors.New("Kling Image 4.0 returned more images than requested"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-	}
-	if info != nil && info.PriceData.ImagePricing != nil && len(urls) > info.PriceData.ImagePricing.OutputCount {
-		return nil, types.NewErrorWithStatusCode(errors.New("Kling Image 4.0 returned more images than priced"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-	}
 
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
@@ -761,7 +755,7 @@ func downloadKlingImageBase64(ctx context.Context, rawURL string) (string, error
 	if !handled {
 		body, _, err = imagefetch.Download(ctx, rawURL, service.MaxStableOpenAIImageBytes)
 		if err == nil {
-			_, err = imagefetch.Validate(body)
+			_, err = imagefetch.ValidateGenerated(body)
 		}
 	}
 	if err != nil {

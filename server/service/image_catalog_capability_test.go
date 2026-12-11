@@ -320,6 +320,4 @@ func TestNativeImageCatalogCapabilityForVODGG40(t *testing.T) {
 	require.Error(t, err)
 	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"nano-banana-3","operation":"generate","input":{"prompt":"cat"},"options":{"thinking_level":"high","task":"svg_layering"}}`))
 	require.NoError(t, err)
-	require.True(t, looksLikeRasterImageURL("https://store.vod-qcloud.com/abc/aigcImageGenFile_1.png?sign=1"))
-	require.False(t, looksLikeRasterImageURL("https://store.vod-qcloud.com/abc/aigcImageGenFile.svg?sign=1"))
 }

@@ -260,9 +260,6 @@ func normalizeTokenHubOGResponse(c *gin.Context, resp *http.Response, info *rela
 	if count == 0 || envelope.Usage.TotalTokens <= 0 {
 		return nil, types.NewOpenAIError(errors.New("TokenHub OG response is missing images or token usage"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
-	if p := info.PriceData.ImagePricing; p != nil && count > p.OutputCount {
-		return nil, types.NewOpenAIError(errors.New("Tencent returned more images than requested"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-	}
 	usage := &dto.Usage{PromptTokens: envelope.Usage.TotalTokens, TotalTokens: envelope.Usage.TotalTokens}
 	var payload map[string]json.RawMessage
 	if err = common.Unmarshal(body, &payload); err != nil {

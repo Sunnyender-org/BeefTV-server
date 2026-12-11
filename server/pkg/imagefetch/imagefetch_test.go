@@ -272,3 +272,119 @@ func TestDialPublicHTTPSBlocksGuangzhouInternalCOS(t *testing.T) {
 	require.False(t, IsPublicIP(net.ParseIP("169.254.0.47")))
 	require.True(t, IsPublicIP(net.ParseIP("93.184.216.34")))
 }
+
+func TestValidateGIFOrSVGStream(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 4, 4), palette)
+	frame2 := image.NewPaletted(image.Rect(0, 0, 4, 4), palette)
+	var gifBuf bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&gifBuf, &gif.GIF{
+		Image: []*image.Paletted{frame1, frame2},
+		Delay: []int{20, 20},
+	}))
+	gifSum := sha256.Sum256(gifBuf.Bytes())
+	gifRes, err := ValidateGIFOrSVGStream(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(gifBuf.Bytes())), nil
+	}, 1024)
+	require.NoError(t, err)
+	require.Equal(t, "image/gif", gifRes.ContentType)
+	require.EqualValues(t, len(gifBuf.Bytes()), gifRes.SizeBytes)
+	require.Equal(t, hex.EncodeToString(gifSum[:]), gifRes.SHA256Hex)
+	require.Equal(t, 4, gifRes.Width)
+	require.Equal(t, 4, gifRes.Height)
+
+	// Exceeding total frame pixel budget rejects the GIF on the first O(1)
+	// pre-scan pass before gif.DecodeAll is ever called.
+	openCalls := 0
+	_, err = ValidateGIFOrSVGStream(func() (io.ReadCloser, error) {
+		openCalls++
+		return io.NopCloser(bytes.NewReader(gifBuf.Bytes())), nil
+	}, 20)
+	require.ErrorIs(t, err, ErrNotImage)
+	require.Equal(t, 1, openCalls)
+
+	// Streaming SVG validation handles BOM + large payloads + embedded raster
+	// data URIs and safe <style> gradients without copying multi-MB attributes.
+	var svgBuf bytes.Buffer
+	svgBuf.Write([]byte("\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"))
+	svgBuf.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1088">`)
+	svgBuf.WriteString(`<defs><style>.bg{fill:url(#g1)}</style><linearGradient id="g1"/></defs>`)
+	svgBuf.WriteString(`<image href="data:image/png;base64,` + strings.Repeat("AAAA", 4096) + `"/>`)
+	for i := 0; i < 4000; i++ {
+		svgBuf.WriteString(`<rect x="0" y="0" width="10" height="10" class="bg"/>`)
+	}
+	svgBuf.WriteString(`</svg>`)
+	svgBytes := svgBuf.Bytes()
+	svgSum := sha256.Sum256(svgBytes)
+	svgRes, err := ValidateGIFOrSVGStream(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(svgBytes)), nil
+	}, 1024)
+	require.NoError(t, err)
+	require.Equal(t, "image/svg+xml", svgRes.ContentType)
+	require.EqualValues(t, len(svgBytes), svgRes.SizeBytes)
+	require.Equal(t, hex.EncodeToString(svgSum[:]), svgRes.SHA256Hex)
+
+	deepSVG := `<svg xmlns="http://www.w3.org/2000/svg">` + strings.Repeat("<g>", maxSVGDepth+2) + strings.Repeat("</g>", maxSVGDepth+2) + `</svg>`
+	for _, bad := range [][]byte{
+		[]byte("GIF89a"),
+		[]byte(`<html><body><svg></svg></body></html>`),
+		[]byte(`<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div/></foreignObject></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><iframe src="https://evil.invalid"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><object data="https://evil.invalid"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><embed src="https://evil.invalid"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><handler/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="java&#x09;script:alert(1)"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="vbscript:msgbox(1)"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,PHN2Zy8+"/></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><style>rect{width:expression(alert(1))}</style></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.invalid/a.css);</style></svg>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect style="background:url(javascript:alert(1))"/></svg>`),
+		[]byte(`<!DOCTYPE svg [<!ENTITY xxe "evil">]><svg xmlns="http://www.w3.org/2000/svg"/>`),
+		[]byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10">`),
+		[]byte(deepSVG),
+	} {
+		_, err := ValidateGIFOrSVGStream(func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(bad)), nil
+		}, 1024)
+		require.ErrorIs(t, err, ErrNotImage, "payload=%s", string(bad[:min(len(bad), 120)]))
+		_, err = ValidateGIFOrSVG(bad)
+		require.ErrorIs(t, err, ErrNotImage, "in-memory payload=%s", string(bad[:min(len(bad), 120)]))
+	}
+}
+
+func TestValidateGIFDecompressionBombRejectedBeforeDecode(t *testing.T) {
+	// Synthesize a tiny GIF claiming 40 frames of 1000x1000 (40M pixels > 32M budget)
+	// with minimal empty LZW sub-blocks. Pre-scan must reject before gif.DecodeAll.
+	var bomb bytes.Buffer
+	bomb.WriteString("GIF89a")
+	_ = binary.Write(&bomb, binary.LittleEndian, uint16(1000))
+	_ = binary.Write(&bomb, binary.LittleEndian, uint16(1000))
+	bomb.Write([]byte{0x80, 0x00, 0x00})       // 2-entry GCT (6 bytes)
+	bomb.Write([]byte{0, 0, 0, 255, 255, 255}) // GCT
+	for i := 0; i < 40; i++ {
+		bomb.WriteByte(0x2C)
+		_ = binary.Write(&bomb, binary.LittleEndian, uint16(0))
+		_ = binary.Write(&bomb, binary.LittleEndian, uint16(0))
+		_ = binary.Write(&bomb, binary.LittleEndian, uint16(1000))
+		_ = binary.Write(&bomb, binary.LittleEndian, uint16(1000))
+		bomb.WriteByte(0x00)       // no LCT
+		bomb.WriteByte(0x02)       // LZW min code size
+		bomb.Write([]byte{1, 0x44, 0})
+	}
+	bomb.WriteByte(0x3B)
+
+	_, err := ValidateGIFOrSVG(bomb.Bytes())
+	require.ErrorIs(t, err, ErrNotImage)
+	opens := 0
+	_, err = ValidateGIFOrSVGStream(func() (io.ReadCloser, error) {
+		opens++
+		return io.NopCloser(bytes.NewReader(bomb.Bytes())), nil
+	}, MaxDecodedImagePixels)
+	require.ErrorIs(t, err, ErrNotImage)
+	require.Equal(t, 1, opens)
+}

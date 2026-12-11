@@ -55,6 +55,10 @@ func imageProxyHandler(c *gin.Context) {
 	}
 	c.Writer.Header().Set("Content-Type", contentType)
 	c.Writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	c.Writer.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.EqualFold(strings.TrimSpace(strings.Split(contentType, ";")[0]), "image/svg+xml") {
+		c.Writer.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+	}
 	// Images are immutable for their lifetime; cache aggressively in the
 	// browser so repeated playground scroll / expand doesn't re-hit us.
 	c.Writer.Header().Set("Cache-Control", "private, max-age=1800")

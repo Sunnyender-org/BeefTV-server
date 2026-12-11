@@ -597,9 +597,6 @@ func (a *VODImageAdaptor) NormalizeImageResponse(c *gin.Context, resp *http.Resp
 	if payload.TaskID == "" {
 		payload.TaskID = payload.Result.Response.TaskID
 	}
-	fail := func(message string, status int) (*http.Response, *types.NewAPIError) {
-		return nil, vodImagePresentationError("unknown", "", message, payload.TaskID, payload.Result.Response.RequestID, status)
-	}
 	if payload.Unknown {
 		key, code, message := "unknown", "", "VOD image result is unknown; query the original task instead of resubmitting"
 		if payload.Result.Response.Error != nil {
@@ -655,9 +652,6 @@ func (a *VODImageAdaptor) NormalizeImageResponse(c *gin.Context, resp *http.Resp
 		}
 		return nil, vodImagePresentationError(vodImageErrorKey("task", task.ErrCodeExt), task.ErrCodeExt, task.Message, payload.TaskID, result.RequestID, http.StatusBadRequest)
 	}
-	if a.outputCount > 0 && len(task.Output.Files) > a.outputCount {
-		return fail("VOD returned more images than requested", http.StatusBadGateway)
-	}
 	if a.modelName == "MJ" && len(task.Output.Files) != 4 {
 		return nil, vodImagePresentationError("partial", "", "Midjourney did not return all four images; retain the original task", payload.TaskID, result.RequestID, http.StatusBadGateway)
 	}
@@ -684,9 +678,6 @@ func (a *VODImageAdaptor) NormalizeImageResponse(c *gin.Context, resp *http.Resp
 	}
 	if len(images) == 0 {
 		return nil, vodImagePresentationError("results_missing", "", "VOD image result contains no images", payload.TaskID, result.RequestID, http.StatusBadGateway)
-	}
-	if p := info.PriceData.ImagePricing; p != nil && len(images) > p.OutputCount {
-		return fail("VOD returned more images than requested", http.StatusBadGateway)
 	}
 	body, _ := common.Marshal(map[string]any{"created": time.Now().Unix(), "data": images, "task_id": payload.TaskID, "request_id": result.RequestID, "usage": &dto.Usage{PromptTokens: 1, TotalTokens: 1}})
 	info.PriceData.AddOtherRatio("n", float64(len(images)))

@@ -146,6 +146,7 @@ type TaskPrivateData struct {
 	ReferenceMediaKinds           []string              `json:"reference_media_kinds,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	BillingSource           string `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
+	ImageCompositeFunding   bool   `json:"image_composite_funding,omitempty"`
 	SubscriptionId          int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
 	SubscriptionPreConsumed int64  `json:"subscription_pre_consumed,omitempty"`
 	WalletPreConsumed       int64  `json:"wallet_pre_consumed,omitempty"`

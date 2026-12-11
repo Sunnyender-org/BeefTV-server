@@ -216,6 +216,14 @@ func storeGeneratedImageBytes(ctx context.Context, body []byte, mime, identity s
 
 var errGeneratedImageStoredIntegrity = errors.New("generated image stored integrity mismatch")
 
+func storeGeneratedAnyImageBytes(ctx context.Context, body []byte, mime, identity string, kind ObjectKind) (GeneratedImageObject, error) {
+	normalized := normalizeDeliveryContentType(mime)
+	if normalized == "image/gif" || normalized == "image/svg+xml" {
+		return storeGeneratedGIFOrSVGBytes(ctx, body, normalized, identity, kind)
+	}
+	return storeGeneratedImageBytes(ctx, body, normalized, identity, kind)
+}
+
 func storeGeneratedGIFOrSVGBytes(ctx context.Context, body []byte, mime, identity string, kind ObjectKind) (GeneratedImageObject, error) {
 	store := cosObjectStore
 	d := getImageDelivery()
@@ -280,9 +288,6 @@ func storeGeneratedGIFOrSVGBytes(ctx context.Context, body []byte, mime, identit
 
 func (object GeneratedImageObject) token(d *ImageDelivery, namespace string) (string, error) {
 	claims := referenceValidationRequest{Kind: generatedImageValidationKind, Key: object.Key, Bytes: object.SizeBytes, Mime: object.ContentType, SHA256: object.SHA256Hex}
-	if claims.Mime == "image/gif" || claims.Mime == "image/svg+xml" {
-		claims.Mime = "image/png"
-	}
 	if d == nil || d.keyring == nil || !validGeneratedImageClaims(claims) || object.SHA256Hex == "" {
 		return "", errors.New("stored generated image invalid")
 	}

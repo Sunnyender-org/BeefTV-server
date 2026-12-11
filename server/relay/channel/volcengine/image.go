@@ -178,7 +178,7 @@ func settleSeedreamImages(info *relaycommon.RelayInfo, items []seedreamImageData
 		}
 		amount = amount.Add(decimal.NewFromFloat(price))
 	}
-	if count == 0 || count > p.OutputCount || usage.Generated == nil || *usage.Generated != count {
+	if count == 0 || count > 64 || usage.Generated == nil || *usage.Generated != count {
 		return nil, errors.New("Seedream output count and authoritative usage do not agree")
 	}
 	// Reuse the common per-output settlement and its once-per-request reference

@@ -249,7 +249,7 @@ func decodeSyncImagePayload(ctx context.Context, upstream []byte) *syncImagePayl
 	for _, item := range response.Data {
 		if payload := decodeSyncImageBase64(item.B64JSON); payload != nil {
 			if COSImageTransferEnabled() {
-				object, err := storeGeneratedImageBytes(ctx, payload.body, payload.contentType, "", ObjectKindTransientImage)
+				object, err := storeGeneratedAnyImageBytes(ctx, payload.body, payload.contentType, "", ObjectKindTransientImage)
 				if err != nil {
 					continue
 				}
@@ -311,7 +311,7 @@ func CaptureValidatedImageForAudit(c *gin.Context, token string, body []byte, co
 	if c == nil || token == "" || c.GetString(SyncImageAuditResultContextKey) != "" {
 		return
 	}
-	if actual, err := imagefetch.Validate(body); err == nil && actual == normalizeDeliveryContentType(contentType) {
+	if actual, err := imagefetch.ValidateGenerated(body); err == nil && actual == normalizeDeliveryContentType(contentType) {
 		c.Set(SyncImageAuditResultContextKey, token)
 	}
 }
@@ -390,9 +390,14 @@ func decodeSyncImageBase64(encoded string) *syncImagePayload {
 // A provider link is usually short-lived, so the audit copy is fetched now
 // instead of stored as a URL that will rot.
 func downloadSyncImageURL(ctx context.Context, rawURL string) *syncImagePayload {
+	payload, _ := downloadSyncImageURLWithError(ctx, rawURL)
+	return payload
+}
+
+func downloadSyncImageURLWithError(ctx context.Context, rawURL string) (*syncImagePayload, error) {
 	source := strings.TrimSpace(rawURL)
 	if source == "" {
-		return nil
+		return nil, nil
 	}
 	downloader := imagefetch.Download
 	if d := getImageDelivery(); d != nil && d.downloadURL != nil {
@@ -401,21 +406,22 @@ func downloadSyncImageURL(ctx context.Context, rawURL string) *syncImagePayload 
 	body, _, err := downloader(ctx, source, MaxArtifactUploadFileSize)
 	if err != nil {
 		logger.LogWarn(ctx, "sync image audit copy could not fetch the provider image: "+err.Error())
-		return nil
+		return nil, err
 	}
-	return validatedSyncImagePayload(body)
+	payload := validatedSyncImagePayload(body)
+	if payload == nil {
+		return nil, imagefetch.ErrNotImage
+	}
+	return payload, nil
 }
 
 func validatedSyncImagePayload(body []byte) *syncImagePayload {
 	if len(body) == 0 || int64(len(body)) > MaxArtifactUploadFileSize {
 		return nil
 	}
-	contentType, err := imagefetch.Validate(body)
+	contentType, err := imagefetch.ValidateGenerated(body)
 	if err != nil {
-		contentType, err = imagefetch.ValidateGIFOrSVG(body)
-		if err != nil {
-			return nil
-		}
+		return nil
 	}
 	return &syncImagePayload{body: body, contentType: contentType}
 }

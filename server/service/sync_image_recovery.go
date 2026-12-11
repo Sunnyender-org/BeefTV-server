@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/imagefetch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -129,10 +129,8 @@ func ReserveSyncImage(c *gin.Context, info *relaycommon.RelayInfo, config model.
 	task.PrivateData.TokenId = info.TokenId
 	task.PrivateData.MediaDispatchStarted = true
 	task.PrivateData.MediaDispatchStartedAt = time.Now().Unix()
-	isNonRaster := config.OutputFormat == "gif" || config.OutputFormat == "svg"
 	task.PrivateData.DirectImageDelivery = ShouldUseDirectImageDelivery(c, info) &&
-		!strings.EqualFold(strings.TrimSpace(config.ResultFormat), "b64_json") &&
-		!isNonRaster
+		!strings.EqualFold(strings.TrimSpace(config.ResultFormat), "b64_json")
 	task.PrivateData.ImageRecovery = &config
 	task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: info.OriginModelName, PerCallBilling: true, PreConsumed: quota > 0}
 	preference := common.NormalizeBillingPreference(info.UserSetting.BillingPreference)
@@ -160,12 +158,81 @@ type durableImageResult struct {
 	Direct   bool                   `json:"direct,omitempty"`
 }
 
+const maxSyncImageOutputs = 64
+
+type terminalSyncImageError struct {
+	publicMessage string
+	cause         error
+}
+
+func (e *terminalSyncImageError) Error() string {
+	if e.cause != nil {
+		return e.cause.Error()
+	}
+	return e.publicMessage
+}
+
+func (e *terminalSyncImageError) Unwrap() error { return e.cause }
+
+func newTerminalSyncImageError(publicMessage string, cause error) error {
+	return &terminalSyncImageError{publicMessage: publicMessage, cause: cause}
+}
+
+func classifyTerminalSyncImageError(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var terminal *terminalSyncImageError
+	if errors.As(err, &terminal) {
+		return terminal.publicMessage, true
+	}
+	if errors.Is(err, errGeneratedImageStoredIntegrity) {
+		return "图片存储完整性校验失败，原预扣已退回", true
+	}
+	if errors.Is(err, imagefetch.ErrTooLarge) {
+		return "生成的图片文件超过当前存储上限，原预扣已退回", true
+	}
+	if errors.Is(err, imagefetch.ErrNotImage) || errors.Is(err, errVideoReferenceUploadFormat) || errors.Is(err, errVideoReferenceUploadMismatch) {
+		return "生成的图片格式或内容校验未通过，原预扣已退回", true
+	}
+	var transfer *videoTransferError
+	if errors.As(err, &transfer) {
+		switch transfer.Code {
+		case "source_too_large":
+			return "生成的图片文件超过当前存储上限，原预扣已退回", true
+		case "source_redirect_invalid":
+			return "生成的图片源地址跳转不受支持，原预扣已退回", true
+		case "source_invalid":
+			// Only treat source_invalid as terminal when the upstream source
+			// returned 200 with invalid headers/MIME/size (or no transient
+			// upstream HTTP status was reported). Transient 404/429/5xx stays retryable.
+			if transfer.SourceStatus == 0 || transfer.SourceStatus == http.StatusOK {
+				return "生成的图片格式或响应头校验未通过，原预扣已退回", true
+			}
+		}
+	}
+	return "", false
+}
+
+func syncImageOutputCap(task *model.Task) int {
+	requested := 0
+	if task != nil && task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.OutputCount > 0 {
+		requested = task.PrivateData.ImageRecovery.OutputCount
+	}
+	if requested*2 > maxSyncImageOutputs {
+		return requested * 2
+	}
+	return maxSyncImageOutputs
+}
+
 func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error {
 	var response dto.ImageResponse
-	if common.Unmarshal(body, &response) != nil || len(response.Data) == 0 || len(response.Data) > task.PrivateData.ImageRecovery.OutputCount {
-		return errors.New("invalid image recovery response")
+	if common.Unmarshal(body, &response) != nil || len(response.Data) == 0 {
+		return newTerminalSyncImageError("上游返回的图片结果格式异常，原预扣已退回", errors.New("invalid image recovery response"))
 	}
-	isNonRaster := task.PrivateData.ImageRecovery != nil && (task.PrivateData.ImageRecovery.OutputFormat == "gif" || task.PrivateData.ImageRecovery.OutputFormat == "svg")
+	if len(response.Data) > syncImageOutputCap(task) {
+		return newTerminalSyncImageError("上游返回的图片数量超出系统安全上限，原预扣已退回", errors.New("image recovery output count exceeds safety cap"))
+	}
 	allDirectURLs := len(response.Data) > 0
 	for _, item := range response.Data {
 		if strings.TrimSpace(item.B64Json) != "" || !IsDirectUpstreamImageURL(strings.TrimSpace(item.Url)) {
@@ -173,13 +240,13 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 			break
 		}
 	}
-	directMode := task.PrivateData.DirectImageDelivery && !isNonRaster && allDirectURLs
+	directMode := task.PrivateData.DirectImageDelivery && allDirectURLs
 	if task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.MediaProtocol == constant.ManagedMediaProtocolV1 {
 		if !directMode && !COSImageTransferEnabled() {
 			return errors.New("direct-media recovery storage is unavailable")
 		}
 		if err := ValidateDirectImageResponse(body); err != nil {
-			return err
+			return newTerminalSyncImageError("上游直连图片响应不符合协议要求，原预扣已退回", err)
 		}
 	}
 	response.Created = task.SubmitTime
@@ -195,31 +262,13 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 			if COSImageTransferEnabled() {
 				identity := fmt.Sprintf("task:%s:output:%d", task.TaskID, index)
 				var object GeneratedImageObject
-				switch {
-				case isNonRaster && item.B64Json == "" && looksLikeRasterImageURL(item.Url):
-					object, err = storeGeneratedImageURL(ctx, item.Url, identity)
-				case isNonRaster:
-					var payload *syncImagePayload
-					if item.B64Json != "" {
-						payload = decodeSyncImageBase64(item.B64Json)
-					} else {
-						payload = downloadSyncImageURL(ctx, item.Url)
-					}
-					if payload == nil {
-						return errors.New("image recovery download failed")
-					}
-					if payload.contentType == "image/gif" || payload.contentType == "image/svg+xml" {
-						object, err = storeGeneratedGIFOrSVGBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
-					} else {
-						object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
-					}
-				case item.B64Json != "":
+				if item.B64Json != "" {
 					payload := decodeSyncImageBase64(item.B64Json)
 					if payload == nil {
-						return errors.New("image recovery input invalid")
+						return newTerminalSyncImageError("上游返回的图片内容校验未通过，原预扣已退回", imagefetch.ErrNotImage)
 					}
-					object, err = storeGeneratedImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
-				default:
+					object, err = storeGeneratedAnyImageBytes(ctx, payload.body, payload.contentType, identity, ObjectKindTransientImage)
+				} else {
 					object, err = storeGeneratedImageURL(ctx, item.Url, identity)
 				}
 				if err != nil {
@@ -240,8 +289,15 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 			var payload *syncImagePayload
 			if item.B64Json != "" {
 				payload = decodeSyncImageBase64(item.B64Json)
+				if payload == nil {
+					return newTerminalSyncImageError("上游返回的图片内容校验未通过，原预扣已退回", imagefetch.ErrNotImage)
+				}
 			} else {
-				payload = downloadSyncImageURL(ctx, item.Url)
+				var dlErr error
+				payload, dlErr = downloadSyncImageURLWithError(ctx, item.Url)
+				if errors.Is(dlErr, imagefetch.ErrTooLarge) || errors.Is(dlErr, imagefetch.ErrNotImage) {
+					return fmt.Errorf("image recovery download failed: %w", dlErr)
+				}
 			}
 			if payload == nil {
 				return errors.New("image recovery download failed")
@@ -261,7 +317,7 @@ func CompleteSyncImage(ctx context.Context, task *model.Task, body []byte) error
 		return err
 	}
 	if int64(len(encoded)) > MaxImageReceiptBytes {
-		return errors.New("image recovery result exceeds storage limit")
+		return newTerminalSyncImageError("生成的图片结果超过当前存储上限，原预扣已退回", errors.New("image recovery result exceeds storage limit"))
 	}
 	// Identical results reuse a content-addressed receipt. A repaired image has
 	// a new locator; losing/orphan receipts retain the existing expiry cleanup.
@@ -396,8 +452,8 @@ func PollSyncImage(ctx context.Context, task *model.Task, ch *model.Channel) err
 		return nil
 	}
 	if err := CompleteSyncImage(ctx, task, body); err != nil {
-		if errors.Is(err, errGeneratedImageStoredIntegrity) {
-			return FailSyncImage(ctx, task, types.NewOpenAIError(errors.New("图片存储完整性校验失败，原预扣已退回"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+		if reason, terminal := classifyTerminalSyncImageError(err); terminal {
+			return FailSyncImage(ctx, task, types.NewOpenAIError(errors.New(reason), types.ErrorCodeBadResponse, http.StatusBadGateway))
 		}
 		return err
 	}
@@ -551,21 +607,13 @@ func PublishSyncImageBillingLog(ctx context.Context, task *model.Task) error {
 	if task.PrivateData.BillingState == model.TaskBillingRefunded {
 		content = "图片生成失败，原预扣已退回。"
 	}
+	other := map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID}
+	if task.PrivateData.BillingShortfallQuota > 0 {
+		other["billing_shortfall_quota"] = task.PrivateData.BillingShortfallQuota
+	}
+	chargedQuota := max(0, task.Quota-int(task.PrivateData.BillingShortfallQuota))
 	return model.RecordTaskBillingLogOnce(model.RecordTaskBillingLogParams{
-		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: task.Quota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID, SubmittedAt: task.SubmitTime,
-		Other: map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID},
+		UserId: task.UserId, LogType: model.LogTypeConsume, Content: content, ChannelId: task.ChannelId, ModelName: task.Properties.OriginModelName, Quota: chargedQuota, TokenId: task.PrivateData.TokenId, Group: task.Group, Market: task.PrivateData.WalletMarket, RequestID: task.PrivateData.ImageRecovery.RequestID, SubmittedAt: task.SubmitTime,
+		Other: other,
 	}, "sync-image:"+task.TaskID)
-}
-
-func looksLikeRasterImageURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(path.Ext(u.Path)) {
-	case ".png", ".jpg", ".jpeg", ".webp":
-		return true
-	default:
-		return false
-	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/imagefetch"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -372,4 +373,282 @@ func TestDurableImageChannelDirectModeSkipsCOSTransferAndProjectsDirect(t *testi
 	require.Equal(t, "image", projected.Outputs[0].Kind)
 	require.Equal(t, vodURL, projected.Outputs[0].URL)
 	require.Equal(t, `"direct"`, string(projected.Metadata["delivery"]))
+}
+
+func TestDurableImageDirectModeAllowsSVGOutputs(t *testing.T) {
+	t.Setenv("COS_IMAGE_TRANSFER_ENABLED", "true")
+	task := seedRecoverableImage(t, model.WalletMarketDomestic)
+	task.PrivateData.DirectImageDelivery = true
+	task.PrivateData.ImageRecovery.OutputFormat = "svg"
+	task.PrivateData.ImageRecovery.OutputCount = 2
+	task.PrivateData.ImageRecovery.ResultFormat = "url"
+	require.NoError(t, task.Update())
+
+	const svgURL = "https://1250000003.vod2.myqcloud.com/vod-gg/layered.svg?sign=ok"
+	const pngURL = "https://1250000003.vod2.myqcloud.com/vod-gg/layered.png?sign=ok"
+	body, err := common.Marshal(map[string]any{
+		"data": []map[string]string{{"url": svgURL}, {"url": pngURL}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, CompleteSyncImage(context.Background(), task, body))
+
+	persisted := readTask(t, task.ID)
+	require.EqualValues(t, model.TaskStatusSuccess, persisted.Status)
+	require.Equal(t, 6000, persisted.Quota)
+	require.Equal(t, 4000, getUserQuota(t, task.UserId))
+	got, err := ReadDurableImageResult(context.Background(), persisted, "url")
+	require.NoError(t, err)
+	require.Contains(t, string(got), svgURL)
+	require.Contains(t, string(got), pngURL)
+}
+
+func TestDurableImageOverrunActualOutputsSettlesWalletPooledAndComposite(t *testing.T) {
+	png := testSyncImagePNG(t)
+	threeImagesBody, err := common.Marshal(dto.ImageResponse{
+		Data: []dto.ImageData{
+			{B64Json: base64.StdEncoding.EncodeToString(png)},
+			{B64Json: base64.StdEncoding.EncodeToString(png)},
+			{B64Json: base64.StdEncoding.EncodeToString(png)},
+		},
+	})
+	require.NoError(t, err)
+
+	t.Run("enterprise_wallet_overrun", func(t *testing.T) {
+		task := seedRecoverableImage(t, model.WalletMarketEnterprise)
+		// Reserved 3000 for OutputCount=1; upstream emits 3 images -> settles 9000 (delta +6000).
+		require.NoError(t, CompleteSyncImage(context.Background(), task, threeImagesBody))
+		persisted := readTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusSuccess, persisted.Status)
+		require.Equal(t, 9000, persisted.Quota)
+		require.EqualValues(t, 6000, persisted.PrivateData.BillingAppliedDelta)
+		require.Equal(t, 1000, atomicWalletQuota(t, task, model.WalletMarketEnterprise))
+		require.Equal(t, 1000, getTokenRemainQuota(t, task.PrivateData.TokenId))
+	})
+
+	for _, tc := range []struct {
+		name               string
+		pooled             bool
+		composite          bool
+		preference         string
+		subLimit           int64
+		wantSubUsed        int64
+		wantWallet         int
+		wantShortfall      int64
+		wantApplied        int64
+		wantTokenRemain    int
+		wantUserUsed       int
+		wantLogQuota       int
+		wantBillingSource  string
+	}{
+		{name: "pooled_subscription_first_with_wallet_fallback", pooled: true, preference: "subscription_first", subLimit: 4000, wantSubUsed: 4000, wantWallet: 5000, wantShortfall: 0, wantApplied: 6000, wantTokenRemain: 1000, wantUserUsed: 9000, wantLogQuota: 9000, wantBillingSource: "composite"},
+		{name: "pooled_subscription_only_records_shortfall", pooled: true, preference: "subscription_only", subLimit: 4000, wantSubUsed: 4000, wantWallet: 10000, wantShortfall: 5000, wantApplied: 1000, wantTokenRemain: 6000, wantUserUsed: 4000, wantLogQuota: 4000, wantBillingSource: "subscription"},
+		{name: "legacy_composite_debits_wallet_overrun", pooled: false, composite: true, preference: "subscription_first", subLimit: 2000, wantSubUsed: 2000, wantWallet: 3000, wantShortfall: 0, wantApplied: 6000, wantTokenRemain: 1000, wantUserUsed: 9000, wantLogQuota: 9000, wantBillingSource: "composite"},
+		{name: "legacy_composite_sub_covers_reservation_then_wallet_fallback", pooled: false, composite: true, preference: "subscription_first", subLimit: 4000, wantSubUsed: 4000, wantWallet: 5000, wantShortfall: 0, wantApplied: 6000, wantTokenRemain: 1000, wantUserUsed: 9000, wantLogQuota: 9000, wantBillingSource: "composite"},
+		{name: "pure_subscription_partial_headroom_then_shortfall", pooled: false, composite: false, preference: "subscription_only", subLimit: 4000, wantSubUsed: 4000, wantWallet: 10000, wantShortfall: 5000, wantApplied: 1000, wantTokenRemain: 6000, wantUserUsed: 4000, wantLogQuota: 4000, wantBillingSource: "subscription"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := seedRecoverableImage(t, model.WalletMarketDomestic)
+			require.NoError(t, model.EnsureSQLiteSubscriptionTables())
+			require.NoError(t, model.DB.AutoMigrate(&model.BillingReservation{}, &model.BillingReservationAllocation{}, &model.Log{}))
+			t.Cleanup(func() {
+				for _, row := range []any{&model.BillingReservationAllocation{}, &model.BillingReservation{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.Log{}} {
+					require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(row).Error)
+				}
+			})
+			require.NoError(t, model.DB.Delete(task).Error)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", task.UserId).Updates(map[string]any{"quota": 10000, "used_quota": 0}).Error)
+			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", task.PrivateData.TokenId).Updates(map[string]any{"remain_quota": 10000, "used_quota": 0, "status": common.TokenStatusEnabled, "expired_time": -1}).Error)
+
+			planID := mcCreateDailyPlan(t, tc.subLimit)
+			subID := mcCreateActiveSub(t, task.UserId, planID, tc.subLimit, 0, time.Now().Unix()+3600)
+
+			task.ID, task.TaskID = 0, model.GenerateTaskID()
+			task.Quota = 3000
+			task.PrivateData.ImageRecovery.OutputCount = 1
+			task.PrivateData.UpstreamTaskID = ""
+			_, err := model.ReserveImageTask(context.Background(), task, "", tc.preference, "expires_first", time.Now().UnixMilli(), model.ImageFundingPolicy{Pooled: tc.pooled, Composite: tc.composite})
+			require.NoError(t, err)
+
+			require.NoError(t, CompleteSyncImage(context.Background(), task, threeImagesBody))
+			persisted := readTask(t, task.ID)
+			require.EqualValues(t, model.TaskStatusSuccess, persisted.Status)
+			require.Equal(t, 9000, persisted.Quota)
+			require.EqualValues(t, tc.wantSubUsed, mcSub(t, subID).AmountUsed)
+			require.Equal(t, tc.wantWallet, getUserQuota(t, task.UserId))
+			require.EqualValues(t, tc.wantShortfall, persisted.PrivateData.BillingShortfallQuota)
+			require.EqualValues(t, tc.wantApplied, persisted.PrivateData.BillingAppliedDelta)
+			require.Equal(t, tc.wantBillingSource, persisted.PrivateData.BillingSource)
+			require.Equal(t, tc.wantTokenRemain, getTokenRemainQuota(t, task.PrivateData.TokenId))
+
+			var user model.User
+			require.NoError(t, model.DB.Select("used_quota").First(&user, task.UserId).Error)
+			require.Equal(t, tc.wantUserUsed, user.UsedQuota)
+
+			require.NoError(t, PublishSyncImageBillingLog(context.Background(), persisted))
+			var logRow model.Log
+			require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", task.UserId, model.LogTypeConsume).Order("id desc").First(&logRow).Error)
+			require.Equal(t, tc.wantLogQuota, logRow.Quota)
+		})
+	}
+
+	// Legacy composite policy for a user with no active subscription (or exhausted
+	// subscription headroom) must fall back cleanly to wallet-only settlement and refund.
+	oneImageBody, err := common.Marshal(dto.ImageResponse{
+		Data: []dto.ImageData{{B64Json: base64.StdEncoding.EncodeToString(png)}},
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name           string
+		seedExhausted  bool
+		failAndRefund  bool
+	}{
+		{name: "legacy_composite_no_subscription_normal_settle", seedExhausted: false, failAndRefund: false},
+		{name: "legacy_composite_no_subscription_refund", seedExhausted: false, failAndRefund: true},
+		{name: "legacy_composite_exhausted_subscription_normal_settle", seedExhausted: true, failAndRefund: false},
+		{name: "legacy_composite_exhausted_subscription_refund", seedExhausted: true, failAndRefund: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := seedRecoverableImage(t, model.WalletMarketDomestic)
+			require.NoError(t, model.EnsureSQLiteSubscriptionTables())
+			t.Cleanup(func() {
+				for _, row := range []any{&model.UserSubscription{}, &model.SubscriptionPlan{}} {
+					require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(row).Error)
+				}
+			})
+			require.NoError(t, model.DB.Delete(task).Error)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", task.UserId).Updates(map[string]any{"quota": 10000, "used_quota": 0}).Error)
+			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", task.PrivateData.TokenId).Updates(map[string]any{"remain_quota": 10000, "used_quota": 0, "status": common.TokenStatusEnabled, "expired_time": -1}).Error)
+			if tc.seedExhausted {
+				planID := mcCreateDailyPlan(t, 2000)
+				_ = mcCreateActiveSub(t, task.UserId, planID, 2000, 2000, time.Now().Unix()+3600)
+			}
+
+			task.ID, task.TaskID = 0, model.GenerateTaskID()
+			task.Quota = 3000
+			task.PrivateData.ImageRecovery.OutputCount = 1
+			task.PrivateData.UpstreamTaskID = ""
+			_, err := model.ReserveImageTask(context.Background(), task, "", "subscription_first", "expires_first", time.Now().UnixMilli(), model.ImageFundingPolicy{Pooled: false, Composite: true})
+			require.NoError(t, err)
+			require.Equal(t, "wallet", task.PrivateData.BillingSource)
+			require.False(t, task.PrivateData.ImageCompositeFunding)
+
+			if tc.failAndRefund {
+				require.NoError(t, FailSyncImage(context.Background(), task, types.NewOpenAIError(errors.New("upstream failed"), types.ErrorCodeBadResponse, http.StatusBadGateway)))
+				persisted := readTask(t, task.ID)
+				require.EqualValues(t, model.TaskStatusFailure, persisted.Status)
+				require.Equal(t, model.TaskBillingRefunded, persisted.PrivateData.BillingState)
+				require.Equal(t, 10000, getUserQuota(t, task.UserId))
+				require.Equal(t, 10000, getTokenRemainQuota(t, task.PrivateData.TokenId))
+				return
+			}
+			require.NoError(t, CompleteSyncImage(context.Background(), task, oneImageBody))
+			persisted := readTask(t, task.ID)
+			require.EqualValues(t, model.TaskStatusSuccess, persisted.Status)
+			require.Equal(t, 3000, persisted.Quota)
+			require.Equal(t, 7000, getUserQuota(t, task.UserId))
+			require.Equal(t, 7000, getTokenRemainQuota(t, task.PrivateData.TokenId))
+		})
+	}
+}
+
+func TestPollSyncImageTerminatesOversizeLegacyDownload(t *testing.T) {
+	task := seedRecoverableImage(t, model.WalletMarketDomestic)
+	t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+		Mode: ImageDeliveryModeLegacy,
+		DownloadURL: func(context.Context, string, int64) ([]byte, string, error) {
+			return nil, "", imagefetch.ErrTooLarge
+		},
+	})))
+	oldResume := ResumeSyncImage
+	t.Cleanup(func() { ResumeSyncImage = oldResume })
+	ResumeSyncImage = func(context.Context, *model.Task, *model.Channel) ([]byte, *types.NewAPIError, error) {
+		body, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{{Url: "https://provider.example/huge.svg"}}})
+		require.NoError(t, err)
+		return body, nil, nil
+	}
+
+	require.NoError(t, PollSyncImage(context.Background(), task, &model.Channel{Id: task.ChannelId}))
+	settled := readTask(t, task.ID)
+	require.EqualValues(t, model.TaskStatusFailure, settled.Status)
+	require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
+	require.Equal(t, 10000, getUserQuota(t, task.UserId))
+}
+
+func TestPollSyncImageTerminatesDeterministicMediaAndCapFailures(t *testing.T) {
+	t.Run("overrun_exceeding_safety_cap_terminates_and_refunds", func(t *testing.T) {
+		task := seedRecoverableImage(t, model.WalletMarketDomestic)
+		items := make([]dto.ImageData, maxSyncImageOutputs+1)
+		for i := range items {
+			items[i] = dto.ImageData{Url: fmt.Sprintf("https://provider.example/%d.png", i)}
+		}
+		oldResume := ResumeSyncImage
+		t.Cleanup(func() { ResumeSyncImage = oldResume })
+		ResumeSyncImage = func(context.Context, *model.Task, *model.Channel) ([]byte, *types.NewAPIError, error) {
+			body, err := common.Marshal(dto.ImageResponse{Data: items})
+			require.NoError(t, err)
+			return body, nil, nil
+		}
+		require.NoError(t, PollSyncImage(context.Background(), task, &model.Channel{Id: task.ChannelId}))
+		settled := readTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusFailure, settled.Status)
+		require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
+		require.Equal(t, 10000, getUserQuota(t, task.UserId))
+	})
+
+	t.Run("unsafe_svg_download_terminates_and_refunds", func(t *testing.T) {
+		task := seedRecoverableImage(t, model.WalletMarketDomestic)
+		t.Cleanup(SetImageDeliveryForTest(NewImageDeliveryForTest(ImageDeliveryTestConfig{
+			Mode: ImageDeliveryModeLegacy,
+			DownloadURL: func(context.Context, string, int64) ([]byte, string, error) {
+				return []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), "image/svg+xml", nil
+			},
+		})))
+		oldResume := ResumeSyncImage
+		t.Cleanup(func() { ResumeSyncImage = oldResume })
+		ResumeSyncImage = func(context.Context, *model.Task, *model.Channel) ([]byte, *types.NewAPIError, error) {
+			body, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{{Url: "https://provider.example/bad.svg"}}})
+			require.NoError(t, err)
+			return body, nil, nil
+		}
+		require.NoError(t, PollSyncImage(context.Background(), task, &model.Channel{Id: task.ChannelId}))
+		settled := readTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusFailure, settled.Status)
+		require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
+		require.Equal(t, 10000, getUserQuota(t, task.UserId))
+	})
+
+	t.Run("malformed_recovery_body_terminates_and_refunds", func(t *testing.T) {
+		task := seedRecoverableImage(t, model.WalletMarketDomestic)
+		oldResume := ResumeSyncImage
+		t.Cleanup(func() { ResumeSyncImage = oldResume })
+		ResumeSyncImage = func(context.Context, *model.Task, *model.Channel) ([]byte, *types.NewAPIError, error) {
+			return []byte(`{"data":[]}`), nil, nil
+		}
+		require.NoError(t, PollSyncImage(context.Background(), task, &model.Channel{Id: task.ChannelId}))
+		settled := readTask(t, task.ID)
+		require.EqualValues(t, model.TaskStatusFailure, settled.Status)
+		require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
+		require.Equal(t, 10000, getUserQuota(t, task.UserId))
+	})
+
+	t.Run("classify_source_invalid_distinguishes_deterministic_200_from_transient_503", func(t *testing.T) {
+		_, terminal200 := classifyTerminalSyncImageError(&videoTransferError{Code: "source_invalid", WorkerStatus: 422, SourceStatus: 200})
+		require.True(t, terminal200)
+		_, terminal503 := classifyTerminalSyncImageError(&videoTransferError{Code: "source_invalid", WorkerStatus: 422, SourceStatus: 503})
+		require.False(t, terminal503)
+		_, terminalLarge := classifyTerminalSyncImageError(&videoTransferError{Code: "source_too_large", WorkerStatus: 422})
+		require.True(t, terminalLarge)
+	})
+}
+
+func TestDecodeSyncImagePayloadHandlesB64SVGWithCOS(t *testing.T) {
+	setupSyncImageTestDB(t)
+	_ = newGeneratedDeliveryFixture(t)
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#09f"/></svg>`)
+	raw, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{{B64Json: base64.StdEncoding.EncodeToString(svg)}}})
+	require.NoError(t, err)
+	payload := decodeSyncImagePayload(context.Background(), raw)
+	require.NotNil(t, payload)
+	require.NotEmpty(t, payload.managedKey)
+	require.Equal(t, "image/svg+xml", payload.contentType)
 }

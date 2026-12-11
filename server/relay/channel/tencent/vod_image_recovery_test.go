@@ -173,3 +173,38 @@ func TestVODRecoveryCreateRejectionDefinitiveness(t *testing.T) {
 		})
 	}
 }
+
+func TestVODRecoveryAllowsAutonomousMultiImageBeyondRequestedCount(t *testing.T) {
+	service.InitHttpClient()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "DescribeTaskDetail", r.Header.Get("X-TC-Action"))
+		io.WriteString(w, `{"Response":{"AigcImageTask":{"Status":"FINISH","ErrCode":0,"Output":{"FileInfos":[`+
+			`{"FileUrl":"https://1250000003.vod2.myqcloud.com/0.jpg"},`+
+			`{"FileUrl":"https://1250000003.vod2.myqcloud.com/1.png"},`+
+			`{"FileUrl":"https://1250000003.vod2.myqcloud.com/2.png"},`+
+			`{"FileUrl":"https://1250000003.vod2.myqcloud.com/3.png"},`+
+			`{"FileUrl":"https://1250000003.vod2.myqcloud.com/4.png"}`+
+			`]}}}}`)
+	}))
+	defer server.Close()
+
+	key := "vod|123|original-account|test-secret"
+	task := &model.Task{PrivateData: model.TaskPrivateData{
+		UpstreamTaskID: "gg4-multi-task",
+		ImageRecovery: &model.ImageRecovery{
+			BaseURL:               server.URL,
+			CredentialFingerprint: imageCredentialFingerprint(key),
+			SubAppID:              123,
+			ModelName:             "GG",
+			OutputCount:           1,
+		},
+	}}
+	body, failure, err := QueryVODImageTask(context.Background(), task, &model.Channel{Key: key})
+	require.NoError(t, err)
+	require.Nil(t, failure)
+	var resp dto.ImageResponse
+	require.NoError(t, common.Unmarshal(body, &resp))
+	require.Len(t, resp.Data, 5)
+	require.Equal(t, "https://1250000003.vod2.myqcloud.com/0.jpg", resp.Data[0].Url)
+	require.Equal(t, "https://1250000003.vod2.myqcloud.com/4.png", resp.Data[4].Url)
+}
