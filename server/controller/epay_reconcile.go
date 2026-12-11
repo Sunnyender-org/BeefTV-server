@@ -300,9 +300,15 @@ func validateQueriedEpaySubscriptionOrder(result *epayOrderQueryResponse, order 
 }
 
 func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID int) (*model.TopUp, bool, error) {
+	topUp, transitioned, _, err := completeEpayTopUpWithMeta(tradeNo, paymentMethod, paidMoney, expectedUserID, nil)
+	return topUp, transitioned, err
+}
+
+func completeEpayTopUpWithMeta(tradeNo, paymentMethod, paidMoney string, expectedUserID int, meta *model.TopUpPaymentMeta) (*model.TopUp, bool, bool, error) {
 	var topUp model.TopUp
 	var quotaToAdd int
 	var transitioned bool
+	var payerBackfilled bool
 
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -323,6 +329,19 @@ func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID 
 			return fmt.Errorf("订单 amount 超限: amount=%d", topUp.Amount)
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
+			hadPayer := topUp.PayerID != ""
+			if model.ApplyTopUpPaymentMeta(&topUp, meta) {
+				if err := tx.Model(&model.TopUp{}).Where("id = ?", topUp.Id).Updates(map[string]any{
+					"provider_trade_no": topUp.ProviderTradeNo,
+					"payer_id":          topUp.PayerID,
+					"bank_type":         topUp.BankType,
+				}).Error; err != nil {
+					return err
+				}
+				if !hadPayer && topUp.PayerID != "" {
+					payerBackfilled = true
+				}
+			}
 			return nil
 		}
 		if topUp.Status != common.TopUpStatusPending {
@@ -340,6 +359,7 @@ func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID 
 		quotaToAdd = int(dQuota.IntPart())
 		topUp.Status = common.TopUpStatusSuccess
 		topUp.CompleteTime = common.GetTimestamp()
+		model.ApplyTopUpPaymentMeta(&topUp, meta)
 		if err := tx.Save(&topUp).Error; err != nil {
 			return err
 		}
@@ -355,7 +375,7 @@ func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID 
 		return nil
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if !transitioned {
 		if topUp.Status == common.TopUpStatusSuccess {
@@ -365,7 +385,7 @@ func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID 
 			}
 			model.RecordFirstTopupReferralReward(topUp.UserId, int64(model.TopUpAffiliateBaseQuota(&topUp, alreadyQuota)), topUp.TradeNo)
 		}
-		return &topUp, false, nil
+		return &topUp, false, payerBackfilled, nil
 	}
 	model.ResetWalletQuotaAlertIfRecovered(topUp.UserId, topUp.WalletMarket())
 
@@ -385,7 +405,7 @@ func completeEpayTopUp(tradeNo, paymentMethod, paidMoney string, expectedUserID 
 	if topUp.WalletMarket() == model.WalletMarketDomestic || topUp.WalletMarket() == model.WalletMarketEnterprise {
 		sendTopUpReceiptForOrder(topUp.UserId, topUp.Money, topUp.Amount, topUp.TradeNo)
 	}
-	return &topUp, true, nil
+	return &topUp, true, false, nil
 }
 
 func ReconcileEpayTopUp(c *gin.Context) {
@@ -713,7 +733,8 @@ func runScheduledEpayReconciliation() {
 	}
 	defer epayReconcileRunning.Store(false)
 
-	summary := RunEpayReconciliationOnce(context.Background(), time.Now())
+	now := time.Now()
+	summary := RunEpayReconciliationOnce(context.Background(), now)
 	if summary.TopUpsCompleted > 0 || summary.SubscriptionsCompleted > 0 || summary.Mismatches > 0 || summary.Errors > 0 {
 		log.Printf(
 			"epay 自动查单完成: queried=%d topups_completed=%d subscriptions_completed=%d pending=%d mismatches=%d errors=%d",
@@ -725,4 +746,5 @@ func runScheduledEpayReconciliation() {
 			summary.Errors,
 		)
 	}
+	pollWeChatComplaintsIfDue(context.Background(), now)
 }

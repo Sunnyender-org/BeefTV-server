@@ -121,7 +121,7 @@ func TestWeChatPayNativeClientCreateQueryCloseWithRealRSA2048(t *testing.T) {
 			require.Equal(t, kp.cfg.MchID, reqPayload["mchid"])
 			require.Equal(t, tradeNo, reqPayload["out_trade_no"])
 			require.Equal(t, "https://beeftv.cn/api/payments/wechat/notify", reqPayload["notify_url"])
-			require.Equal(t, "2026-12-02T15:00:00+08:00", reqPayload["time_expire"])
+			require.Equal(t, "2026-12-02T14:33:00+08:00", reqPayload["time_expire"])
 			amt := reqPayload["amount"].(map[string]any)
 			require.EqualValues(t, 100, amt["total"])
 			require.Equal(t, "CNY", amt["currency"])
@@ -162,7 +162,7 @@ func TestWeChatPayNativeClientCreateQueryCloseWithRealRSA2048(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "weixin://wxpay/bizpayurl?pr=testcode123", orderResp.CodeURL)
-	require.Equal(t, "2026-12-02T15:00:00+08:00", orderResp.ExpiresAt.Format(time.RFC3339))
+	require.Equal(t, "2026-12-02T14:33:00+08:00", orderResp.ExpiresAt.Format(time.RFC3339))
 
 	tx, err := client.QueryOrderByOutTradeNo(context.Background(), tradeNo)
 	require.NoError(t, err)

@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -36,11 +37,14 @@ type TopUp struct {
 	Username         string  `json:"username,omitempty" gorm:"-"`
 	Email            string  `json:"email,omitempty" gorm:"-"`
 	Id               int     `json:"id"`
-	UserId           int     `json:"user_id" gorm:"index;index:idx_topup_user_product,priority:1"`
+	UserId           int     `json:"user_id" gorm:"index;index:idx_topup_user_product,priority:1;index:idx_topup_user_payer,priority:1"`
 	Amount           int64   `json:"amount"`
 	Money            float64 `json:"money"`
 	TradeNo          string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod    string  `json:"payment_method" gorm:"type:varchar(50)"`
+	ProviderTradeNo  string  `json:"provider_trade_no,omitempty" gorm:"type:varchar(64);default:'';index"`
+	PayerID          string  `json:"-" gorm:"type:varchar(128);default:'';index;index:idx_topup_user_payer,priority:2"`
+	BankType         string  `json:"bank_type,omitempty" gorm:"type:varchar(64);default:''"`
 	CreateTime       int64   `json:"create_time"`
 	CompleteTime     int64   `json:"complete_time"`
 	Status           string  `json:"status"`
@@ -958,4 +962,509 @@ func sumTopUpsBetween(userIDs []int, start, end int64, markets ...string) (UserT
 		MoneyCNY:   r.MoneyCNY,
 		MoneyUSD:   r.MoneyUSD,
 	}, nil
+}
+
+// TopUpPaymentMeta carries verified provider-side payment attributes (such as
+// WeChat Pay transaction_id, payer.openid, and bank_type) captured at order
+// settlement for auditing and anti-laundering risk detection.
+type TopUpPaymentMeta struct {
+	ProviderTradeNo string
+	PayerID         string
+	BankType        string
+}
+
+func trimTopUpMetaField(raw string, maxLen int) string {
+	v := strings.TrimSpace(raw)
+	if maxLen > 0 && len(v) > maxLen {
+		return v[:maxLen]
+	}
+	return v
+}
+
+// ApplyTopUpPaymentMeta backfills non-empty provider metadata onto topUp
+// without overwriting existing values, clamping lengths to column limits so
+// strict-mode databases never reject a real paid settlement.
+func ApplyTopUpPaymentMeta(topUp *TopUp, meta *TopUpPaymentMeta) bool {
+	if topUp == nil || meta == nil {
+		return false
+	}
+	changed := false
+	if v := trimTopUpMetaField(meta.ProviderTradeNo, 64); v != "" && topUp.ProviderTradeNo == "" {
+		topUp.ProviderTradeNo = v
+		changed = true
+	}
+	if v := trimTopUpMetaField(meta.PayerID, 128); v != "" && topUp.PayerID == "" {
+		topUp.PayerID = v
+		changed = true
+	}
+	if v := trimTopUpMetaField(meta.BankType, 64); v != "" && topUp.BankType == "" {
+		topUp.BankType = v
+		changed = true
+	}
+	return changed
+}
+
+// FindTopUpByProviderTradeNo looks up a top-up order by the upstream provider
+// transaction ID (e.g. WeChat Pay transaction_id or Alipay trade_no).
+func FindTopUpByProviderTradeNo(providerTradeNo string) (*TopUp, error) {
+	providerTradeNo = strings.TrimSpace(providerTradeNo)
+	if providerTradeNo == "" {
+		return nil, nil
+	}
+	var topUp TopUp
+	err := DB.Where("provider_trade_no = ?", providerTradeNo).First(&topUp).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &topUp, nil
+}
+
+// ListDistinctTopUpPayerIDs returns sorted distinct non-empty payer IDs from
+// settled top-up orders for userID on paymentMethod since sinceUnix.
+func ListDistinctTopUpPayerIDs(userID int, paymentMethod string, sinceUnix int64) ([]string, error) {
+	return listDistinctTopUpPayerIDsWithDB(DB, userID, paymentMethod, sinceUnix)
+}
+
+func listDistinctTopUpPayerIDsWithDB(tx *gorm.DB, userID int, paymentMethod string, sinceUnix int64) ([]string, error) {
+	if tx == nil || userID <= 0 || strings.TrimSpace(paymentMethod) == "" {
+		return nil, nil
+	}
+	var payerIDs []string
+	q := tx.Model(&TopUp{}).
+		Distinct("payer_id").
+		Where("user_id = ? AND payment_method = ? AND status = ? AND payer_id <> ''",
+			userID, paymentMethod, common.TopUpStatusSuccess)
+	if sinceUnix > 0 {
+		q = q.Where("complete_time >= ?", sinceUnix)
+	}
+	if err := q.Order("payer_id ASC").Pluck("payer_id", &payerIDs).Error; err != nil {
+		return nil, err
+	}
+	return payerIDs, nil
+}
+
+// ListDistinctTopUpUserIDsByPayerID returns sorted distinct user IDs that
+// settled top-ups with payerID on paymentMethod since sinceUnix.
+func ListDistinctTopUpUserIDsByPayerID(paymentMethod, payerID string, sinceUnix int64) ([]int, error) {
+	paymentMethod = strings.TrimSpace(paymentMethod)
+	payerID = strings.TrimSpace(payerID)
+	if paymentMethod == "" || payerID == "" {
+		return nil, nil
+	}
+	var userIDs []int
+	q := DB.Model(&TopUp{}).
+		Distinct("user_id").
+		Where("payment_method = ? AND payer_id = ? AND status = ?",
+			paymentMethod, payerID, common.TopUpStatusSuccess)
+	if sinceUnix > 0 {
+		q = q.Where("complete_time >= ?", sinceUnix)
+	}
+	if err := q.Order("user_id ASC").Pluck("user_id", &userIDs).Error; err != nil {
+		return nil, err
+	}
+	return userIDs, nil
+}
+
+// FirstSuccessfulTopUpIDForUserPayerSince returns the lowest top_ups.id matching
+// (userID, paymentMethod, payerID) since sinceUnix.
+func FirstSuccessfulTopUpIDForUserPayerSince(userID int, paymentMethod, payerID string, sinceUnix int64) (int, error) {
+	paymentMethod = strings.TrimSpace(paymentMethod)
+	payerID = strings.TrimSpace(payerID)
+	if userID <= 0 || paymentMethod == "" || payerID == "" {
+		return 0, nil
+	}
+	var agg struct {
+		MinID int `gorm:"column:min_id"`
+	}
+	q := DB.Model(&TopUp{}).
+		Select("COALESCE(MIN(id), 0) AS min_id").
+		Where("user_id = ? AND payment_method = ? AND payer_id = ? AND status = ?",
+			userID, paymentMethod, payerID, common.TopUpStatusSuccess)
+	if sinceUnix > 0 {
+		q = q.Where("complete_time >= ?", sinceUnix)
+	}
+	if err := q.Scan(&agg).Error; err != nil {
+		return 0, err
+	}
+	return agg.MinID, nil
+}
+
+func countPendingDirectTopUpsWithDB(tx *gorm.DB, userID int, paymentMethods []string, sinceUnix int64) (int64, error) {
+	if tx == nil || userID <= 0 || len(paymentMethods) == 0 {
+		return 0, nil
+	}
+	var count int64
+	q := tx.Model(&TopUp{}).
+		Where("user_id = ? AND payment_method IN ? AND status = ?",
+			userID, paymentMethods, common.TopUpStatusPending)
+	if sinceUnix > 0 {
+		q = q.Where("create_time >= ?", sinceUnix)
+	}
+	if err := q.Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func summarizePendingTopUpsSinceWithDB(tx *gorm.DB, userID int, paymentMethods []string, sinceUnix int64) (int64, float64, error) {
+	if tx == nil || userID <= 0 || len(paymentMethods) == 0 {
+		return 0, 0, nil
+	}
+	var agg struct {
+		Count      int64   `gorm:"column:cnt"`
+		TotalMoney float64 `gorm:"column:total_money"`
+	}
+	q := tx.Model(&TopUp{}).
+		Select("COUNT(*) AS cnt, COALESCE(SUM(money), 0) AS total_money").
+		Where("user_id = ? AND payment_method IN ? AND status = ?",
+			userID, paymentMethods, common.TopUpStatusPending)
+	if sinceUnix > 0 {
+		q = q.Where("create_time >= ?", sinceUnix)
+	}
+	if err := q.Scan(&agg).Error; err != nil {
+		return 0, 0, err
+	}
+	return agg.Count, agg.TotalMoney, nil
+}
+
+func summarizeSuccessfulTopUpsSinceWithDB(tx *gorm.DB, userID int, paymentMethods []string, sinceUnix int64) (int64, float64, error) {
+	if tx == nil || userID <= 0 || len(paymentMethods) == 0 {
+		return 0, 0, nil
+	}
+	var agg struct {
+		Count      int64   `gorm:"column:cnt"`
+		TotalMoney float64 `gorm:"column:total_money"`
+	}
+	q := tx.Model(&TopUp{}).
+		Select("COUNT(*) AS cnt, COALESCE(SUM(money), 0) AS total_money").
+		Where("user_id = ? AND payment_method IN ? AND status = ?",
+			userID, paymentMethods, common.TopUpStatusSuccess)
+	if sinceUnix > 0 {
+		q = q.Where("complete_time >= ?", sinceUnix)
+	}
+	if err := q.Scan(&agg).Error; err != nil {
+		return 0, 0, err
+	}
+	return agg.Count, agg.TotalMoney, nil
+}
+
+// ListPendingTopUpsByUser returns pending orders for userID across
+// paymentMethods (excluding excludeTradeNo) ordered newest-first for best-effort
+// cancellation when an account is auto-disabled by payment risk controls.
+func ListPendingTopUpsByUser(userID int, paymentMethods []string, excludeTradeNo string, limit int) ([]TopUp, error) {
+	if userID <= 0 || len(paymentMethods) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var orders []TopUp
+	q := DB.Where("user_id = ? AND payment_method IN ? AND status = ?",
+		userID, paymentMethods, common.TopUpStatusPending)
+	if trimmed := strings.TrimSpace(excludeTradeNo); trimmed != "" {
+		q = q.Where("trade_no <> ?", trimmed)
+	}
+	if err := q.Order("id DESC").Limit(limit).Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	return orders, nil
+}
+
+// DisableUserIfEnabledNonAdmin atomically transitions an enabled non-admin user
+// to disabled in a single conditional UPDATE.
+func DisableUserIfEnabledNonAdmin(userID int) (bool, error) {
+	if userID <= 0 {
+		return false, errors.New("invalid user id")
+	}
+	res := DB.Model(&User{}).
+		Where("id = ? AND status = ? AND role < ?", userID, common.UserStatusEnabled, common.RoleAdminUser).
+		Update("status", common.UserStatusDisabled)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+type DirectPaymentRiskRejectCode string
+
+const (
+	DirectRiskOK                  DirectPaymentRiskRejectCode = ""
+	DirectRiskRejectUserDisabled  DirectPaymentRiskRejectCode = "user_disabled"
+	DirectRiskRejectMultiPayer    DirectPaymentRiskRejectCode = "multi_payer"
+	DirectRiskRejectPendingFlood  DirectPaymentRiskRejectCode = "pending_flood"
+	DirectRiskRejectLowUsageCount DirectPaymentRiskRejectCode = "low_usage_repeat"
+	DirectRiskRejectLowUsageDaily DirectPaymentRiskRejectCode = "low_usage_daily_cap"
+)
+
+type DirectTopUpRiskLimitConfig struct {
+	DirectMethods          []string
+	LowUsageQuotaThreshold int64
+	LookbackSinceUnix      int64
+	PendingSinceUnix       int64
+	LivePendingSinceUnix   int64
+	Paid24hSinceUnix       int64
+	MaxPendingOrders       int64
+	LowUsageMaxOrders24h   int64
+	LowUsageMaxCNY24h      float64
+	MultiPayerLowUsageLim  int
+	MultiPayerActiveLim    int
+	IsPack                 bool
+}
+
+type DirectTopUpRiskResult struct {
+	RejectCode      DirectPaymentRiskRejectCode
+	TriggeredMethod string
+	DistinctPayers  int
+	PendingCount    int64
+	PaidCount24h    int64
+	PaidMoney24h    float64
+	UsedQuota       int64
+}
+
+func evaluateDirectCreateRiskLockedTx(tx *gorm.DB, userID int, requestMoney float64, cfg DirectTopUpRiskLimitConfig) (*DirectTopUpRiskResult, error) {
+	profile, err := getUserPaymentRiskProfileWithDB(tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Status != common.UserStatusEnabled {
+		return &DirectTopUpRiskResult{
+			RejectCode: DirectRiskRejectUserDisabled,
+			UsedQuota:  profile.TotalUsedQuota,
+		}, nil
+	}
+	if profile.Role >= common.RoleAdminUser || profile.PaymentRiskExempt {
+		return &DirectTopUpRiskResult{RejectCode: DirectRiskOK, UsedQuota: profile.TotalUsedQuota}, nil
+	}
+
+	effectiveLookback := EffectiveDirectRiskWindowStart(cfg.LookbackSinceUnix, profile.PaymentRiskResetAt)
+	effectivePending := EffectiveDirectRiskWindowStart(cfg.PendingSinceUnix, profile.PaymentRiskResetAt)
+	effectivePaid24h := EffectiveDirectRiskWindowStart(cfg.Paid24hSinceUnix, profile.PaymentRiskResetAt)
+	effectiveLivePending := EffectiveDirectRiskWindowStart(cfg.LivePendingSinceUnix, profile.PaymentRiskResetAt)
+
+	// Advanced users (RoleAdvancedUser) are manually promoted trusted customers
+	// and bypass the new-account/low-usage 24h cap while keeping active-tier
+	// multi-payer protections.
+	isLowUsage := profile.Role < common.RoleAdvancedUser && profile.TotalUsedQuota < cfg.LowUsageQuotaThreshold
+	multiPayerLimit := cfg.MultiPayerActiveLim
+	if isLowUsage {
+		multiPayerLimit = cfg.MultiPayerLowUsageLim
+	}
+	for _, method := range cfg.DirectMethods {
+		payers, pErr := listDistinctTopUpPayerIDsWithDB(tx, userID, method, effectiveLookback)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if len(payers) >= multiPayerLimit {
+			return &DirectTopUpRiskResult{
+				RejectCode:      DirectRiskRejectMultiPayer,
+				TriggeredMethod: method,
+				DistinctPayers:  len(payers),
+				UsedQuota:       profile.TotalUsedQuota,
+			}, nil
+		}
+	}
+
+	pendingCount, err := countPendingDirectTopUpsWithDB(tx, userID, cfg.DirectMethods, effectivePending)
+	if err != nil {
+		return nil, err
+	}
+	if pendingCount >= cfg.MaxPendingOrders {
+		return &DirectTopUpRiskResult{
+			RejectCode:   DirectRiskRejectPendingFlood,
+			PendingCount: pendingCount,
+			UsedQuota:    profile.TotalUsedQuota,
+		}, nil
+	}
+
+	if !cfg.IsPack && isLowUsage {
+		paidCount24h, paidMoney24h, err := summarizeSuccessfulTopUpsSinceWithDB(tx, userID, cfg.DirectMethods, effectivePaid24h)
+		if err != nil {
+			return nil, err
+		}
+		livePendingCount, livePendingMoney, err := summarizePendingTopUpsSinceWithDB(tx, userID, cfg.DirectMethods, effectiveLivePending)
+		if err != nil {
+			return nil, err
+		}
+		if paidCount24h+livePendingCount >= cfg.LowUsageMaxOrders24h {
+			return &DirectTopUpRiskResult{
+				RejectCode:   DirectRiskRejectLowUsageCount,
+				PaidCount24h: paidCount24h + livePendingCount,
+				PaidMoney24h: paidMoney24h + livePendingMoney,
+				UsedQuota:    profile.TotalUsedQuota,
+			}, nil
+		}
+		projected := decimal.NewFromFloat(paidMoney24h).
+			Add(decimal.NewFromFloat(livePendingMoney)).
+			Add(decimal.NewFromFloat(requestMoney))
+		if projected.GreaterThan(decimal.NewFromFloat(cfg.LowUsageMaxCNY24h)) {
+			return &DirectTopUpRiskResult{
+				RejectCode:   DirectRiskRejectLowUsageDaily,
+				PaidCount24h: paidCount24h + livePendingCount,
+				PaidMoney24h: paidMoney24h + livePendingMoney,
+				UsedQuota:    profile.TotalUsedQuota,
+			}, nil
+		}
+	}
+
+	return &DirectTopUpRiskResult{RejectCode: DirectRiskOK, UsedQuota: profile.TotalUsedQuota}, nil
+}
+
+// directOrderSQLiteMu serializes direct-order creation transactions on SQLite
+// (which omits FOR UPDATE and would otherwise hit SQLITE_BUSY/deadlock under bursts).
+// MySQL and PostgreSQL rely on lockSupplyPackUserScope row locks instead.
+var directOrderSQLiteMu sync.Mutex
+
+func lockDirectOrderCreationIfSQLite(db *gorm.DB) func() {
+	if db != nil && db.Dialector != nil && db.Dialector.Name() == "sqlite" {
+		directOrderSQLiteMu.Lock()
+		return directOrderSQLiteMu.Unlock
+	}
+	return func() {}
+}
+
+// CreateDirectTopUpWithRiskLimit locks the user row, checks all anti-laundering
+// caps + supply-pack caps, and inserts the pending TopUp atomically in a single
+// DB transaction.
+func CreateDirectTopUpWithRiskLimit(topUp *TopUp, cfg DirectTopUpRiskLimitConfig) (*DirectTopUpRiskResult, error) {
+	if topUp == nil {
+		return nil, errors.New("top up is nil")
+	}
+	unlock := lockDirectOrderCreationIfSQLite(DB)
+	defer unlock()
+	var result *DirectTopUpRiskResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockSupplyPackUserScope(tx, topUp.UserId); err != nil {
+			return err
+		}
+		res, evalErr := evaluateDirectCreateRiskLockedTx(tx, topUp.UserId, topUp.Money, cfg)
+		if evalErr != nil {
+			return evalErr
+		}
+		result = res
+		if res.RejectCode != DirectRiskOK {
+			return nil
+		}
+		return createTopUpWithSupplyPackLimitLockedTx(tx, topUp)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// UserPaymentRiskProfile aggregates account role, status, payment-risk overrides,
+// and total consumption across domestic (users) and enterprise/global (user_wallets) balances.
+type UserPaymentRiskProfile struct {
+	UserID             int
+	Username           string
+	Role               int
+	Status             int
+	PaymentRiskExempt  bool
+	PaymentRiskResetAt int64
+	TotalUsedQuota     int64
+	TotalRequestCount  int64
+}
+
+func GetUserPaymentRiskProfile(userID int) (UserPaymentRiskProfile, error) {
+	return getUserPaymentRiskProfileWithDB(DB, userID)
+}
+
+func getUserPaymentRiskProfileWithDB(tx *gorm.DB, userID int) (UserPaymentRiskProfile, error) {
+	if tx == nil || userID <= 0 {
+		return UserPaymentRiskProfile{}, errors.New("invalid user id")
+	}
+	var user User
+	if err := tx.Select("id", "username", "role", "status", "used_quota", "request_count", "payment_risk_exempt", "payment_risk_reset_at").
+		First(&user, userID).Error; err != nil {
+		return UserPaymentRiskProfile{}, err
+	}
+	profile := UserPaymentRiskProfile{
+		UserID:             user.Id,
+		Username:           user.Username,
+		Role:               user.Role,
+		Status:             user.Status,
+		PaymentRiskExempt:  user.PaymentRiskExempt,
+		PaymentRiskResetAt: user.PaymentRiskResetAt,
+		TotalUsedQuota:     int64(user.UsedQuota),
+		TotalRequestCount:  int64(user.RequestCount),
+	}
+	var walletAgg struct {
+		UsedQuota    int64 `gorm:"column:used_quota"`
+		RequestCount int64 `gorm:"column:request_count"`
+	}
+	err := tx.Model(&UserWallet{}).
+		Select("COALESCE(SUM(used_quota), 0) AS used_quota, COALESCE(SUM(request_count), 0) AS request_count").
+		Where("user_id = ?", userID).
+		Scan(&walletAgg).Error
+	if err == nil {
+		profile.TotalUsedQuota += walletAgg.UsedQuota
+		profile.TotalRequestCount += walletAgg.RequestCount
+	} else if tx.Migrator().HasTable(&UserWallet{}) {
+		return UserPaymentRiskProfile{}, err
+	}
+	return profile, nil
+}
+
+// EffectiveDirectRiskWindowStart returns the inclusive Unix-second lower bound
+// for direct-payment risk windows after an admin risk reset. When resetAt falls
+// within [baseSince, now], adding 1 second guarantees orders settled at or
+// before the reset second are excluded while subsequent orders are counted.
+func EffectiveDirectRiskWindowStart(baseSince, resetAt int64) int64 {
+	if resetAt > 0 && resetAt >= baseSince {
+		return resetAt + 1
+	}
+	return baseSince
+}
+
+// UpdateUserPaymentRiskControl atomically updates a user's payment-risk
+// whitelist flag, advances payment_risk_reset_at (preserving all historical
+// audit records while clearing active checkout blocks), and optionally
+// re-enables a disabled user account.
+func UpdateUserPaymentRiskControl(userID int, exempt *bool, resetNow bool, reEnable bool, nowUnix int64) (UserPaymentRiskProfile, bool, error) {
+	if userID <= 0 {
+		return UserPaymentRiskProfile{}, false, errors.New("invalid user id")
+	}
+	if nowUnix <= 0 {
+		nowUnix = common.GetTimestamp()
+	}
+	var profile UserPaymentRiskProfile
+	reEnabled := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := forUpdateTx(tx).
+			Select("id", "username", "role", "status", "payment_risk_exempt", "payment_risk_reset_at").
+			Where("id = ?", userID).
+			First(&user).Error; err != nil {
+			return err
+		}
+		updates := map[string]any{}
+		if exempt != nil {
+			updates["payment_risk_exempt"] = *exempt
+		}
+		if resetNow {
+			if nowUnix <= user.PaymentRiskResetAt {
+				nowUnix = user.PaymentRiskResetAt + 1
+			}
+			updates["payment_risk_reset_at"] = nowUnix
+		}
+		if reEnable && user.Status == common.UserStatusDisabled {
+			updates["status"] = common.UserStatusEnabled
+			reEnabled = true
+		}
+		if len(updates) > 0 {
+			if err := tx.Model(&User{}).Where("id = ?", userID).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		var pErr error
+		profile, pErr = getUserPaymentRiskProfileWithDB(tx, userID)
+		return pErr
+	})
+	if err != nil {
+		return UserPaymentRiskProfile{}, false, err
+	}
+	return profile, reEnabled, nil
 }

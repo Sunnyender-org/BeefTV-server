@@ -258,6 +258,9 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64,
 	if amount > MaxSingleTopupAmount {
 		return nil, http.StatusBadRequest, fmt.Sprintf("单次充值不能超过 %d 元", MaxSingleTopupAmount)
 	}
+	if msg := validateDirectPaymentTopUpAmount(PaymentMethodAlipayDirect, amount, minTopUp); msg != "" {
+		return nil, http.StatusBadRequest, msg
+	}
 	if math.IsNaN(operation_setting.Price) || math.IsInf(operation_setting.Price, 0) || operation_setting.Price <= 0 {
 		return nil, http.StatusServiceUnavailable, "充值价格配置异常，请联系管理员"
 	}
@@ -286,8 +289,36 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64,
 		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
 	}
 
-	createdAt := time.Unix(time.Now().Unix(), 0)
+	now := time.Now()
+	createdAt := time.Unix(now.Unix(), 0)
 	expiresAt := createdAt.Add(service.AlipayDefaultOrderExpiry)
+	topUp := &model.TopUp{
+		UserId:               userID,
+		Amount:               amount,
+		Money:                payMoney,
+		TradeNo:              tradeNo,
+		PaymentMethod:        PaymentMethodAlipayDirect,
+		CreateTime:           createdAt.Unix(),
+		Status:               common.TopUpStatusPending,
+		ProductType:          model.TopUpProductTypeEnterpriseCredit,
+		EntryHost:            site.EntryHost,
+		PaymentCodeExpiresAt: expiresAt.Unix(),
+	}
+	if riskStatus, riskMsg, createErr := createDirectPaymentPendingTopUp(topUp, false, now); createErr != nil {
+		log.Printf("alipay direct 创建本地订单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, createErr)
+		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
+	} else if riskStatus != 0 {
+		return nil, riskStatus, riskMsg
+	}
+
+	markFailedOnSignErr := func() {
+		if markErr := model.DB.Model(&model.TopUp{}).
+			Where("trade_no = ? AND status = ?", tradeNo, common.TopUpStatusPending).
+			Update("status", common.TopUpStatusFailed).Error; markErr != nil {
+			log.Printf("alipay direct 标记签名失败订单失败: trade_no=%s err=%v", tradeNo, markErr)
+		}
+	}
+
 	form, err := client.BuildPagePayForm(service.AlipayPagePayRequest{
 		OutTradeNo: tradeNo,
 		Subject:    alipayDirectOrderSubject(site.Brand),
@@ -297,6 +328,7 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64,
 		TimeExpire: expiresAt,
 	})
 	if err != nil {
+		markFailedOnSignErr()
 		log.Printf("alipay direct 签名下单表单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
 		return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
 	}
@@ -304,6 +336,7 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64,
 	if qrWidth > 0 {
 		embedReturnURL, embedErr := appendAlipayReturnEmbedMarker(returnURL)
 		if embedErr != nil {
+			markFailedOnSignErr()
 			log.Printf("alipay direct 构建内嵌返回地址失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, embedErr)
 			return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
 		}
@@ -318,26 +351,10 @@ func createAlipayDirectOrder(site service.SiteContext, userID int, amount int64,
 			QRCodeWidth: qrWidth,
 		})
 		if err != nil {
+			markFailedOnSignErr()
 			log.Printf("alipay direct 签名内嵌二维码表单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
 			return nil, http.StatusInternalServerError, "创建支付宝支付链接失败，请稍后重试"
 		}
-	}
-
-	topUp := &model.TopUp{
-		UserId:               userID,
-		Amount:               amount,
-		Money:                payMoney,
-		TradeNo:              tradeNo,
-		PaymentMethod:        PaymentMethodAlipayDirect,
-		CreateTime:           createdAt.Unix(),
-		Status:               common.TopUpStatusPending,
-		ProductType:          model.TopUpProductTypeEnterpriseCredit,
-		EntryHost:            site.EntryHost,
-		PaymentCodeExpiresAt: form.ExpiresAt.Unix(),
-	}
-	if err := model.CreateTopUpWithSupplyPackLimit(topUp); err != nil {
-		log.Printf("alipay direct 创建本地订单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
-		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
 	}
 
 	return &alipayDirectCreatedOrder{
@@ -535,7 +552,7 @@ func reconcileAlipayDirectOrder(ctx context.Context, order *model.TopUp) (weChat
 		}
 		LockOrder(order.TradeNo)
 		defer UnlockOrder(order.TradeNo)
-		_, transitioned, completeErr := completeEpayTopUp(order.TradeNo, PaymentMethodAlipayDirect, exactPaidMoney, order.UserId)
+		_, transitioned, completeErr := settleAlipayDirectTopUp(order.TradeNo, res.TradeNo, res.PayerID(), res.PrimaryFundChannel(), exactPaidMoney, order.UserId)
 		if completeErr != nil {
 			log.Printf("alipay direct 查单入账失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, completeErr)
 			return weChatNativeReconcileOutcome{}, http.StatusOK, "确认支付后入账失败，请联系管理员"
@@ -775,14 +792,16 @@ func AlipayDirectNotify(c *gin.Context) {
 		return
 	}
 
-	topUp, transitioned, err := completeEpayTopUp(outTradeNo, PaymentMethodAlipayDirect, exactPaidMoney, 0)
+	payerID := service.ExtractAlipayNotifyPayerID(values)
+	fundChannel := service.ExtractAlipayNotifyFundChannel(values)
+	topUp, transitioned, err := settleAlipayDirectTopUp(outTradeNo, alipayTradeNo, payerID, fundChannel, exactPaidMoney, 0)
 	if err != nil {
 		log.Printf("alipay notify 入账失败: trade_no=%s err=%v", outTradeNo, err)
 		c.String(http.StatusInternalServerError, "failure")
 		return
 	}
 	if transitioned {
-		log.Printf("alipay notify 入账成功: trade_no=%s user_id=%d money=%.2f", topUp.TradeNo, topUp.UserId, topUp.Money)
+		log.Printf("alipay notify 入账成功: trade_no=%s alipay_tx=%s user_id=%d money=%.2f fund_channel=%s", topUp.TradeNo, strings.TrimSpace(alipayTradeNo), topUp.UserId, topUp.Money, fundChannel)
 	}
 	common.MarkWebhookEventProcessed(dedupKey)
 	c.String(http.StatusOK, "success")

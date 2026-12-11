@@ -558,6 +558,7 @@ func GetUser(c *gin.Context) {
 	}
 	view.AffRateOverrides = overrides
 	view.AffiliateBalances = balances
+	hydrateAdminUserPaymentRiskView(view, time.Now())
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

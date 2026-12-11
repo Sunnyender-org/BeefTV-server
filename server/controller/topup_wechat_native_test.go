@@ -389,7 +389,7 @@ func TestCreateEnterpriseWeChatNativeTopUpLifecycleAndGuards(t *testing.T) {
 
 	// Explicit 400 business rejection marks pre-persisted order as failed and hides internals.
 	upstreamMode.Store("400")
-	w400 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", fix.user.Id, `{"amount":2}`, CreateEnterpriseWeChatNativeTopUp)
+	w400 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", fix.user.Id, `{"amount":10}`, CreateEnterpriseWeChatNativeTopUp)
 	require.Equal(t, http.StatusBadGateway, w400.Code)
 	require.NotContains(t, w400.Body.String(), "invalid param detail")
 	var latest400 model.TopUp
@@ -399,7 +399,7 @@ func TestCreateEnterpriseWeChatNativeTopUpLifecycleAndGuards(t *testing.T) {
 	// Indeterminate failures (502, 429, unsigned 200) must KEEP local order pending so a later callback/reconcile is never stranded.
 	for _, mode := range []string{"502", "429", "unsigned"} {
 		upstreamMode.Store(mode)
-		wIndet := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", fix.user.Id, `{"amount":3}`, CreateEnterpriseWeChatNativeTopUp)
+		wIndet := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", fix.user.Id, `{"amount":20}`, CreateEnterpriseWeChatNativeTopUp)
 		require.Equal(t, http.StatusBadGateway, wIndet.Code, mode)
 		require.NotContains(t, wIndet.Body.String(), "internal secret trace", mode)
 		var latestIndet model.TopUp

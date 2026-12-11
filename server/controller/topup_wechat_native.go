@@ -184,6 +184,9 @@ func createWeChatNativeOrder(ctx context.Context, site service.SiteContext, user
 	if amount > MaxSingleTopupAmount {
 		return nil, http.StatusBadRequest, fmt.Sprintf("单次充值不能超过 %d 元", MaxSingleTopupAmount)
 	}
+	if msg := validateDirectPaymentTopUpAmount(PaymentMethodWeChatNative, amount, minTopUp); msg != "" {
+		return nil, http.StatusBadRequest, msg
+	}
 	if math.IsNaN(operation_setting.Price) || math.IsInf(operation_setting.Price, 0) || operation_setting.Price <= 0 {
 		return nil, http.StatusServiceUnavailable, "充值价格配置异常，请联系管理员"
 	}
@@ -213,9 +216,10 @@ func createWeChatNativeOrder(ctx context.Context, site service.SiteContext, user
 		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
 	}
 
-	createdAt := time.Unix(time.Now().Unix(), 0)
-	// Persist pending order BEFORE requesting upstream WeChat Pay so an instant
-	// callback or user reconcile always sees a committed local order record.
+	now := time.Now()
+	createdAt := time.Unix(now.Unix(), 0)
+	// Atomically lock user scope, enforce anti-laundering & supply-pack caps,
+	// and persist pending order BEFORE requesting upstream WeChat Pay.
 	topUp := &model.TopUp{
 		UserId:        userID,
 		Amount:        amount,
@@ -227,9 +231,11 @@ func createWeChatNativeOrder(ctx context.Context, site service.SiteContext, user
 		ProductType:   model.TopUpProductTypeEnterpriseCredit,
 		EntryHost:     site.EntryHost,
 	}
-	if err := model.CreateTopUpWithSupplyPackLimit(topUp); err != nil {
-		log.Printf("wechat native 创建本地订单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
+	if riskStatus, riskMsg, createErr := createDirectPaymentPendingTopUp(topUp, false, now); createErr != nil {
+		log.Printf("wechat native 创建本地订单失败: trade_no=%s user_id=%d err=%v", tradeNo, userID, createErr)
 		return nil, http.StatusInternalServerError, "创建充值订单失败，请稍后重试"
+	} else if riskStatus != 0 {
+		return nil, riskStatus, riskMsg
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, weChatNativeRequestTimeout)
@@ -396,7 +402,7 @@ func reconcileWeChatNativeOrder(ctx context.Context, order *model.TopUp) (weChat
 		}
 		LockOrder(order.TradeNo)
 		defer UnlockOrder(order.TradeNo)
-		_, transitioned, completeErr := completeEpayTopUp(order.TradeNo, PaymentMethodWeChatNative, exactPaidMoney, order.UserId)
+		_, transitioned, completeErr := settleWeChatNativeTopUp(tx, exactPaidMoney, order.UserId)
 		if completeErr != nil {
 			log.Printf("wechat native 查单入账失败: trade_no=%s user_id=%d err=%v", order.TradeNo, order.UserId, completeErr)
 			return weChatNativeReconcileOutcome{}, http.StatusOK, "确认支付后入账失败，请联系管理员"
@@ -613,14 +619,14 @@ func WeChatPayNativeNotify(c *gin.Context) {
 		return
 	}
 
-	topUp, transitioned, err := completeEpayTopUp(tx.OutTradeNo, PaymentMethodWeChatNative, exactPaidMoney, 0)
+	topUp, transitioned, err := settleWeChatNativeTopUp(tx, exactPaidMoney, 0)
 	if err != nil {
 		log.Printf("wechat pay notify 入账失败: trade_no=%s err=%v", tx.OutTradeNo, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "FAIL", "message": "settlement failed"})
 		return
 	}
 	if transitioned {
-		log.Printf("wechat pay notify 入账成功: trade_no=%s user_id=%d money=%.2f", topUp.TradeNo, topUp.UserId, topUp.Money)
+		log.Printf("wechat pay notify 入账成功: trade_no=%s wx_tx=%s user_id=%d money=%.2f bank_type=%s", topUp.TradeNo, strings.TrimSpace(tx.TransactionID), topUp.UserId, topUp.Money, tx.NormalizedBankType())
 	}
 	common.MarkWebhookEventProcessed(dedupKey)
 	c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})

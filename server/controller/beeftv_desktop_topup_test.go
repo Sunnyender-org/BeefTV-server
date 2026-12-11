@@ -762,13 +762,15 @@ func TestBeefTVWeChatNativeCheckoutLaunchPollAndReconcileLifecycle(t *testing.T)
 	require.Equal(t, checkoutResp.Data.QRCodeURL, stored.PaymentCodeURL)
 	require.Equal(t, parsedExpiry.Unix(), stored.PaymentCodeExpiresAt)
 
-	// Launch URL exp aligns with the 30-minute QR order expiry (not truncated to 15 min).
+	// Launch URL exp aligns with the 3-minute anti-laundering QR order expiry.
 	parsedLaunch, err := url.Parse(checkoutResp.Data.CheckoutURL)
 	require.NoError(t, err)
 	launchExp, err := strconv.ParseInt(parsedLaunch.Query().Get("exp"), 10, 64)
 	require.NoError(t, err)
 	require.Equal(t, stored.PaymentCodeExpiresAt, launchExp)
-	require.Greater(t, launchExp, time.Now().Unix()+enterpriseTopUpLaunchTTLSec)
+	nowSec := time.Now().Unix()
+	require.GreaterOrEqual(t, launchExp, nowSec+120)
+	require.LessOrEqual(t, launchExp, nowSec+200)
 
 	// 2. Standalone browser launch renders SVG QR directly from persisted DB code_url (zero extra upstream calls).
 	launchRec := callEnterpriseLaunchHandler(t, "beeftv.app", checkoutResp.Data.CheckoutURL)

@@ -180,6 +180,11 @@ const EditUserModal = (props) => {
   const [inviterLoading, setInviterLoading] = useState(false);
   const [riskWhitelistLocal, setRiskWhitelistLocal] = useState(false);
   const [riskWhitelistLoading, setRiskWhitelistLoading] = useState(false);
+  const [paymentRiskExemptLocal, setPaymentRiskExemptLocal] = useState(false);
+  const [paymentRiskResetAtLocal, setPaymentRiskResetAtLocal] = useState(0);
+  const [paymentRiskPausedLocal, setPaymentRiskPausedLocal] = useState(false);
+  const [paymentRiskPayersLocal, setPaymentRiskPayersLocal] = useState(0);
+  const [paymentRiskLoading, setPaymentRiskLoading] = useState(false);
   const [relayMaxConcurrentLocal, setRelayMaxConcurrentLocal] = useState(null);
   const [defaultRelayMaxConcurrent, setDefaultRelayMaxConcurrent] =
     useState(50);
@@ -249,6 +254,10 @@ const EditUserModal = (props) => {
       setAffRateEnterpriseLocal(toPercent(overrides.enterprise));
       setInviterIdLocal(Number(data.inviter_id || 0));
       setRiskWhitelistLocal(Boolean(data.risk_control_whitelisted));
+      setPaymentRiskExemptLocal(Boolean(data.payment_risk_exempt));
+      setPaymentRiskResetAtLocal(Number(data.payment_risk_reset_at || 0));
+      setPaymentRiskPausedLocal(Boolean(data.payment_risk_paused));
+      setPaymentRiskPayersLocal(Number(data.payment_risk_payers_30d || 0));
       const customConcurrency = Number(data.relay_max_concurrent || 0);
       setRelayMaxConcurrentLocal(customConcurrency > 0 ? customConcurrency : null);
       setDefaultRelayMaxConcurrent(
@@ -478,6 +487,88 @@ const EditUserModal = (props) => {
       showError(e.response?.data?.message || e.message);
     } finally {
       setRiskWhitelistLoading(false);
+    }
+  };
+
+  const savePaymentRiskExempt = async (checked) => {
+    if (!userId) return;
+    setPaymentRiskLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/payment_risk`, {
+        payment_risk_exempt: Boolean(checked),
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const nextExempt = Boolean(data?.payment_risk_exempt ?? checked);
+        setPaymentRiskExemptLocal(nextExempt);
+        setPaymentRiskPausedLocal(Boolean(data?.payment_risk_paused));
+        setPaymentRiskPayersLocal(Number(data?.payment_risk_payers_30d || 0));
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                payment_risk_exempt: nextExempt,
+                payment_risk_paused: Boolean(data?.payment_risk_paused),
+                payment_risk_payers_30d: Number(
+                  data?.payment_risk_payers_30d || 0,
+                ),
+              }
+            : prev,
+        );
+        showSuccess(
+          nextExempt ? t('已加入支付风控白名单') : t('已移出支付风控白名单'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setPaymentRiskLoading(false);
+    }
+  };
+
+  const resetPaymentRisk = async () => {
+    if (!userId) return;
+    setPaymentRiskLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/payment_risk`, {
+        reset_payment_risk: true,
+        re_enable_user: true,
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const nextResetAt = Number(data?.payment_risk_reset_at || 0);
+        setPaymentRiskResetAtLocal(nextResetAt);
+        setPaymentRiskPausedLocal(Boolean(data?.payment_risk_paused));
+        setPaymentRiskPayersLocal(Number(data?.payment_risk_payers_30d || 0));
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: data?.status ?? prev.status,
+                payment_risk_reset_at: nextResetAt,
+                payment_risk_paused: Boolean(data?.payment_risk_paused),
+                payment_risk_payers_30d: Number(
+                  data?.payment_risk_payers_30d || 0,
+                ),
+              }
+            : prev,
+        );
+        showSuccess(
+          data?.re_enabled
+            ? t('已解除支付风控并重新启用账号')
+            : t('已解除支付风控拦截'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setPaymentRiskLoading(false);
     }
   };
 
@@ -1096,6 +1187,86 @@ const EditUserModal = (props) => {
                         }
                         return null;
                       })()}
+                    </div>
+                  </Card>
+                )}
+
+                {userId && (
+                  <Card className='!rounded-2xl shadow-sm border-0'>
+                    <div className='flex items-center justify-between mb-3'>
+                      <div className='flex items-center'>
+                        <Avatar
+                          size='small'
+                          color='amber'
+                          className='mr-2 shadow-md'
+                        >
+                          <IconAlertTriangle size={16} />
+                        </Avatar>
+                        <div>
+                          <Text className='text-lg font-medium'>
+                            {t('支付风控')}
+                          </Text>
+                          <div className='text-xs text-gray-600'>
+                            {t(
+                              '高级用户自动免除新号 24h ¥500 首充限额；此处可单独放行或解除直连风控',
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <Space>
+                        {paymentRiskPausedLocal ? (
+                          <Tag color='red' shape='circle'>
+                            {t('直连已暂停')}
+                          </Tag>
+                        ) : paymentRiskExemptLocal ? (
+                          <Tag color='green' shape='circle'>
+                            {t('已白名单')}
+                          </Tag>
+                        ) : (
+                          <Tag color='grey' shape='circle'>
+                            {t('正常')}
+                          </Tag>
+                        )}
+                      </Space>
+                    </div>
+                    <Row gutter={[12, 12]} align='middle'>
+                      <Col span={12}>
+                        <Form.Slot label={t('支付风控白名单')}>
+                          <Space>
+                            <Switch
+                              checked={paymentRiskExemptLocal}
+                              loading={paymentRiskLoading}
+                              onChange={savePaymentRiskExempt}
+                            />
+                            <Text type='tertiary' size='small'>
+                              {t('豁免限额与多付款人拦截')}
+                            </Text>
+                          </Space>
+                        </Form.Slot>
+                      </Col>
+                      <Col span={12}>
+                        <Form.Slot label={t('解除支付风控')}>
+                          <Space wrap>
+                            <Button
+                              size='small'
+                              theme='light'
+                              type='warning'
+                              loading={paymentRiskLoading}
+                              onClick={resetPaymentRisk}
+                            >
+                              {t('重置窗口并解除拦截')}
+                            </Button>
+                          </Space>
+                        </Form.Slot>
+                      </Col>
+                    </Row>
+                    <div className='text-xs text-gray-500 mt-2'>
+                      {t('当前窗口内独立付款人数')}：{paymentRiskPayersLocal}
+                      {paymentRiskResetAtLocal > 0
+                        ? ` · ${t('最近解除时间')}：${new Date(
+                            paymentRiskResetAtLocal * 1000,
+                          ).toLocaleString()}`
+                        : ''}
                     </div>
                   </Card>
                 )}

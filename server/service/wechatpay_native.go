@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
@@ -30,7 +31,7 @@ const (
 	weChatPayHTTPTimeout        = 10 * time.Second
 	weChatPayMaxResponseBytes   = 1 << 20
 	weChatPayMaxTimestampSkew   = 300
-	WeChatPayDefaultOrderExpiry = 30 * time.Minute
+	WeChatPayDefaultOrderExpiry = 3 * time.Minute
 	weChatPayGCMNonceBytes      = 12
 )
 
@@ -67,6 +68,10 @@ type WeChatPayAmount struct {
 	PayerCurrency string `json:"payer_currency"`
 }
 
+type WeChatPayPayer struct {
+	OpenID string `json:"openid"`
+}
+
 type WeChatPayTransaction struct {
 	AppID          string          `json:"appid"`
 	MchID          string          `json:"mchid"`
@@ -75,8 +80,47 @@ type WeChatPayTransaction struct {
 	TradeType      string          `json:"trade_type"`
 	TradeState     string          `json:"trade_state"`
 	TradeStateDesc string          `json:"trade_state_desc"`
+	BankType       string          `json:"bank_type,omitempty"`
 	SuccessTime    string          `json:"success_time"`
+	Payer          *WeChatPayPayer `json:"payer,omitempty"`
 	Amount         WeChatPayAmount `json:"amount"`
+}
+
+func (t *WeChatPayTransaction) PayerOpenID() string {
+	if t == nil || t.Payer == nil {
+		return ""
+	}
+	return strings.TrimSpace(t.Payer.OpenID)
+}
+
+func (t *WeChatPayTransaction) NormalizedBankType() string {
+	if t == nil {
+		return ""
+	}
+	return strings.TrimSpace(t.BankType)
+}
+
+type WeChatPayComplaintOrderInfo struct {
+	TransactionID string `json:"transaction_id"`
+	OutTradeNo    string `json:"out_trade_no"`
+	Amount        int64  `json:"amount"`
+}
+
+type WeChatPayComplaint struct {
+	ComplaintID        string                        `json:"complaint_id"`
+	ComplaintTime      string                        `json:"complaint_time"`
+	ComplaintDetail    string                        `json:"complaint_detail"`
+	ComplaintState     string                        `json:"complaint_state"`
+	PayerOpenID        string                        `json:"payer_openid"`
+	ComplaintedMchID   string                        `json:"complainted_mchid"`
+	ComplaintOrderInfo []WeChatPayComplaintOrderInfo `json:"complaint_order_info"`
+}
+
+type WeChatPayComplaintList struct {
+	Limit      int                  `json:"limit"`
+	Offset     int                  `json:"offset"`
+	TotalCount int                  `json:"total_count"`
+	Data       []WeChatPayComplaint `json:"data"`
 }
 
 type WeChatPayCallbackResource struct {
@@ -243,6 +287,43 @@ func (c *WeChatPayNativeClient) CloseOrder(ctx context.Context, outTradeNo strin
 		"mchid": c.cfg.MchID,
 	})
 	return err
+}
+
+// ListComplaints invokes GET /v3/merchant-service/complaints-v2 to retrieve
+// consumer complaints filed against this merchant within [beginDate, endDate]
+// (YYYY-MM-DD in CST).
+func (c *WeChatPayNativeClient) ListComplaints(ctx context.Context, beginDate, endDate string, limit, offset int) (*WeChatPayComplaintList, error) {
+	beginDate = strings.TrimSpace(beginDate)
+	endDate = strings.TrimSpace(endDate)
+	if _, err := time.Parse("2006-01-02", beginDate); err != nil {
+		return nil, errors.New("invalid wechat complaints begin_date")
+	}
+	if _, err := time.Parse("2006-01-02", endDate); err != nil {
+		return nil, errors.New("invalid wechat complaints end_date")
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	query.Set("offset", strconv.Itoa(offset))
+	query.Set("begin_date", beginDate)
+	query.Set("end_date", endDate)
+	requestPath := "/v3/merchant-service/complaints-v2?" + query.Encode()
+
+	rawResp, err := c.doJSON(ctx, http.MethodGet, requestPath, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var list WeChatPayComplaintList
+	if err := common.Unmarshal(rawResp, &list); err != nil {
+		return nil, fmt.Errorf("decode wechat complaints response: %w", err)
+	}
+	return &list, nil
 }
 
 func singleWeChatHeader(headers http.Header, key string) (string, bool) {

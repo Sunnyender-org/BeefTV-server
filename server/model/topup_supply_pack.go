@@ -338,6 +338,14 @@ func CreateTopUpWithSupplyPackLimit(topUp *TopUp) error {
 		if err := lockSupplyPackUserScope(tx, topUp.UserId); err != nil {
 			return err
 		}
+		return createTopUpWithSupplyPackLimitLockedTx(tx, topUp)
+	})
+}
+
+// createTopUpWithSupplyPackLimitLockedTx enforces supply-pack limits and inserts
+// topUp inside a transaction where the caller already holds lockSupplyPackUserScope.
+func createTopUpWithSupplyPackLimitLockedTx(tx *gorm.DB, topUp *TopUp) error {
+	if topUp.IsSupplyPack() {
 		now := common.GetTimestamp()
 		windowStart := int64(0)
 		pendingSince := int64(0)
@@ -362,8 +370,14 @@ func CreateTopUpWithSupplyPackLimit(topUp *TopUp) error {
 		if pendingCount > 0 {
 			return ErrSupplyPackPendingExists
 		}
-		return tx.Create(topUp).Error
-	})
+	}
+	if err := tx.Create(topUp).Error; err != nil {
+		return err
+	}
+	if !topUp.IsSupplyPack() {
+		return freezeAffiliateForTopUpTx(tx, topUp, nil)
+	}
+	return nil
 }
 
 func lockSupplyPackUserScope(tx *gorm.DB, userId int) error {

@@ -36,6 +36,11 @@ type AdminUserView struct {
 	DefaultRelayMaxConcurrent       int                                 `json:"default_relay_max_concurrent"`
 	ExternalAPIMaxConcurrent        int                                 `json:"external_api_max_concurrent"`
 	DefaultExternalAPIMaxConcurrent int                                 `json:"default_external_api_max_concurrent"`
+	PaymentRiskExempt               bool                                `json:"payment_risk_exempt"`
+	PaymentRiskResetAt              int64                               `json:"payment_risk_reset_at"`
+	PaymentRiskPaused               bool                                `json:"payment_risk_paused"`
+	PaymentRiskPausedMethod         string                              `json:"payment_risk_paused_method,omitempty"`
+	PaymentRiskPayers30d            int                                 `json:"payment_risk_payers_30d"`
 }
 
 type adminTokenScopeCount struct {
@@ -180,6 +185,8 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 			DefaultRelayMaxConcurrent:       defaultRelayMaxConcurrent,
 			ExternalAPIMaxConcurrent:        max(0, userSetting.ExternalAPIMaxConcurrent),
 			DefaultExternalAPIMaxConcurrent: defaultExternalAPIMaxConcurrent,
+			PaymentRiskExempt:               user.PaymentRiskExempt,
+			PaymentRiskResetAt:              user.PaymentRiskResetAt,
 		}
 		if user.Quota != 0 || user.UsedQuota != 0 || user.RequestCount != 0 || view.DomesticKeyCount > 0 || view.SignupMarket == WalletMarketDomestic {
 			view.Markets = append(view.Markets, WalletMarketDomestic)

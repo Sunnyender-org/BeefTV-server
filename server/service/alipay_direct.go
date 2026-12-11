@@ -17,12 +17,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 )
 
 const (
-	AlipayDefaultOrderExpiry = 30 * time.Minute
+	AlipayDefaultOrderExpiry = 3 * time.Minute
 
 	alipayHTTPTimeout       = 10 * time.Second
 	alipayMaxResponseBytes  = 1 << 20
@@ -33,8 +34,10 @@ const (
 	alipayProductCodePage   = "FAST_INSTANT_TRADE_PAY"
 	alipayMethodPagePay     = "alipay.trade.page.pay"
 	alipayMethodTradeQuery  = "alipay.trade.query"
+	alipayMethodTradeClose  = "alipay.trade.close"
 	alipayTimeLayout        = "2006-01-02 15:04:05"
 	alipayResponseNodeQuery = "alipay_trade_query_response"
+	alipayResponseNodeClose = "alipay_trade_close_response"
 
 	// AlipayQRPayModeCustom requests Alipay's official iframe-embeddable QR
 	// checkout view ("前置模式 - 订单码 - 自定义大小") for alipay.trade.page.pay.
@@ -73,22 +76,106 @@ type AlipayPagePayForm struct {
 	ExpiresAt time.Time
 }
 
+type AlipayFundBill struct {
+	FundChannel string `json:"fund_channel"`
+	Amount      string `json:"amount"`
+}
+
 type AlipayTradeQueryResult struct {
-	Code           string `json:"code"`
-	Msg            string `json:"msg"`
-	SubCode        string `json:"sub_code"`
-	SubMsg         string `json:"sub_msg"`
-	OutTradeNo     string `json:"out_trade_no"`
-	TradeNo        string `json:"trade_no"`
-	TradeStatus    string `json:"trade_status"`
-	TotalAmount    string `json:"total_amount"`
-	BuyerPayAmount string `json:"buyer_pay_amount"`
-	ReceiptAmount  string `json:"receipt_amount"`
-	RefundFee      string `json:"refund_fee"`
-	GmtRefund      string `json:"gmt_refund"`
-	SendPayDate    string `json:"send_pay_date"`
-	SellerID       string `json:"seller_id"`
-	NotExist       bool   `json:"-"`
+	Code           string           `json:"code"`
+	Msg            string           `json:"msg"`
+	SubCode        string           `json:"sub_code"`
+	SubMsg         string           `json:"sub_msg"`
+	OutTradeNo     string           `json:"out_trade_no"`
+	TradeNo        string           `json:"trade_no"`
+	TradeStatus    string           `json:"trade_status"`
+	TotalAmount    string           `json:"total_amount"`
+	BuyerPayAmount string           `json:"buyer_pay_amount"`
+	ReceiptAmount  string           `json:"receipt_amount"`
+	RefundFee      string           `json:"refund_fee"`
+	GmtRefund      string           `json:"gmt_refund"`
+	SendPayDate    string           `json:"send_pay_date"`
+	SellerID       string           `json:"seller_id"`
+	BuyerOpenID    string           `json:"buyer_open_id"`
+	BuyerUserID    string           `json:"buyer_user_id"`
+	FundBillList   []AlipayFundBill `json:"fund_bill_list"`
+	NotExist       bool             `json:"-"`
+}
+
+// PayerID returns the canonical Alipay buyer identifier, preferring
+// buyer_open_id (OpenID mode) and falling back to buyer_user_id (legacy UID).
+func (r *AlipayTradeQueryResult) PayerID() string {
+	if r == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(r.BuyerOpenID); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.BuyerUserID)
+}
+
+// PrimaryFundChannel returns the first non-empty funding channel reported by
+// Alipay (e.g. ALIPAYACCOUNT, PCREDIT, DEBITCARD) for audit logging.
+func (r *AlipayTradeQueryResult) PrimaryFundChannel() string {
+	if r == nil {
+		return ""
+	}
+	for _, bill := range r.FundBillList {
+		if ch := strings.TrimSpace(bill.FundChannel); ch != "" {
+			return ch
+		}
+	}
+	return ""
+}
+
+// ExtractAlipayNotifyPayerID extracts the canonical Alipay buyer identifier
+// from async notify form values, preferring buyer_open_id (OpenID mode) and
+// falling back to buyer_id / buyer_user_id (legacy UID mode).
+func ExtractAlipayNotifyPayerID(values url.Values) string {
+	if v := strings.TrimSpace(values.Get("buyer_open_id")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(values.Get("buyer_id")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(values.Get("buyer_user_id"))
+}
+
+// ExtractAlipayNotifyFundChannel parses Alipay async notify's fund_bill_list
+// JSON string (supporting both camelCase fundChannel and snake_case
+// fund_channel) and returns the first non-empty funding channel.
+func ExtractAlipayNotifyFundChannel(values url.Values) string {
+	raw := strings.TrimSpace(values.Get("fund_bill_list"))
+	if raw == "" {
+		return ""
+	}
+	var bills []struct {
+		FundChannelCamel string `json:"fundChannel"`
+		FundChannelSnake string `json:"fund_channel"`
+	}
+	if err := common.Unmarshal([]byte(raw), &bills); err != nil {
+		return ""
+	}
+	for _, b := range bills {
+		if ch := strings.TrimSpace(b.FundChannelCamel); ch != "" {
+			return ch
+		}
+		if ch := strings.TrimSpace(b.FundChannelSnake); ch != "" {
+			return ch
+		}
+	}
+	return ""
+}
+
+type AlipayTradeCloseResult struct {
+	Code       string `json:"code"`
+	Msg        string `json:"msg"`
+	SubCode    string `json:"sub_code"`
+	SubMsg     string `json:"sub_msg"`
+	OutTradeNo string `json:"out_trade_no"`
+	TradeNo    string `json:"trade_no"`
+	Closed     bool   `json:"-"`
+	NotExist   bool   `json:"-"`
 }
 
 type AlipayAPIError struct {
@@ -289,26 +376,80 @@ func (c *AlipayDirectClient) BuildPagePayForm(req AlipayPagePayRequest) (*Alipay
 // QueryOrder invokes alipay.trade.query and verifies the synchronous RSA2
 // response signature against the configured Alipay Public Key.
 func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) (*AlipayTradeQueryResult, error) {
+	nodeBytes, statusCode, err := c.doSignedTradeRequest(ctx, alipayMethodTradeQuery, alipayResponseNodeQuery, outTradeNo)
+	if err != nil {
+		return nil, err
+	}
+	var result AlipayTradeQueryResult
+	if err := common.Unmarshal(nodeBytes, &result); err != nil {
+		return nil, fmt.Errorf("decode alipay query response: %w", err)
+	}
+	if result.Code == "40004" && result.SubCode == "ACQ.TRADE_NOT_EXIST" {
+		result.NotExist = true
+		return &result, nil
+	}
+	if result.Code != "10000" {
+		return nil, &AlipayAPIError{
+			StatusCode: statusCode,
+			Code:       strings.TrimSpace(result.Code),
+			Msg:        strings.TrimSpace(result.Msg),
+			SubCode:    strings.TrimSpace(result.SubCode),
+			SubMsg:     strings.TrimSpace(result.SubMsg),
+		}
+	}
+	return &result, nil
+}
+
+// CloseOrder invokes alipay.trade.close and verifies the synchronous RSA2
+// response signature. ACQ.TRADE_NOT_EXIST is returned with NotExist=true
+// (Closed=false) because Alipay page-pay creates trades only after scan.
+func (c *AlipayDirectClient) CloseOrder(ctx context.Context, outTradeNo string) (*AlipayTradeCloseResult, error) {
+	nodeBytes, statusCode, err := c.doSignedTradeRequest(ctx, alipayMethodTradeClose, alipayResponseNodeClose, outTradeNo)
+	if err != nil {
+		return nil, err
+	}
+	var result AlipayTradeCloseResult
+	if err := common.Unmarshal(nodeBytes, &result); err != nil {
+		return nil, fmt.Errorf("decode alipay close response: %w", err)
+	}
+	if result.Code == "40004" && result.SubCode == "ACQ.TRADE_NOT_EXIST" {
+		result.NotExist = true
+		return &result, nil
+	}
+	if result.Code != "10000" {
+		return nil, &AlipayAPIError{
+			StatusCode: statusCode,
+			Code:       strings.TrimSpace(result.Code),
+			Msg:        strings.TrimSpace(result.Msg),
+			SubCode:    strings.TrimSpace(result.SubCode),
+			SubMsg:     strings.TrimSpace(result.SubMsg),
+		}
+	}
+	result.Closed = true
+	return &result, nil
+}
+
+func (c *AlipayDirectClient) doSignedTradeRequest(ctx context.Context, method, responseNode, outTradeNo string) ([]byte, int, error) {
 	if c == nil || !c.cfg.Configured() {
-		return nil, errors.New("alipay direct is not configured")
+		return nil, 0, errors.New("alipay direct is not configured")
 	}
 	if !operation_setting.IsAlipayDirectTradeNo(outTradeNo) {
-		return nil, errors.New("invalid alipay out_trade_no format")
+		return nil, 0, errors.New("invalid alipay out_trade_no format")
 	}
 
-	bizBytes, err := json.Marshal(struct {
+	bizBytes, err := common.Marshal(struct {
 		OutTradeNo string `json:"out_trade_no"`
 	}{
 		OutTradeNo: outTradeNo,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("marshal alipay query biz_content: %w", err)
+		return nil, 0, fmt.Errorf("marshal alipay %s biz_content: %w", method, err)
 	}
 
 	now := c.currentTime().In(alipayBeijingZone)
 	params := map[string]string{
 		"app_id":      c.cfg.AppID,
-		"method":      alipayMethodTradeQuery,
+		"method":      method,
 		"format":      alipayFormatJSON,
 		"charset":     alipayCharsetUTF8,
 		"sign_type":   alipaySignTypeRSA2,
@@ -318,7 +459,7 @@ func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) 
 	}
 	sig, err := signAlipayParams(params, c.cfg.PrivateKey)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	params["sign"] = sig
 
@@ -332,11 +473,11 @@ func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) 
 
 	actionURL, err := c.gatewayActionURLWithCharset()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, actionURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, errors.New("build alipay query request failed")
+		return nil, 0, errors.New("build alipay request failed")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
 	req.Header.Set("Accept", "application/json")
@@ -345,26 +486,26 @@ func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("alipay query request timed out")
+			return nil, 0, errors.New("alipay request timed out")
 		}
-		return nil, errors.New("alipay query request failed")
+		return nil, 0, errors.New("alipay request failed")
 	}
 	defer resp.Body.Close()
 
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, alipayMaxResponseBytes+1))
 	if err != nil {
-		return nil, errors.New("read alipay query response failed")
+		return nil, resp.StatusCode, errors.New("read alipay response failed")
 	}
 	if len(rawResp) > alipayMaxResponseBytes {
-		return nil, errors.New("alipay query response body too large")
+		return nil, resp.StatusCode, errors.New("alipay response body too large")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &AlipayAPIError{StatusCode: resp.StatusCode}
+		return nil, resp.StatusCode, &AlipayAPIError{StatusCode: resp.StatusCode}
 	}
 
-	nodeBytes, signStr, foundNode, err := extractAlipaySignedNodeAndSign(rawResp, alipayResponseNodeQuery)
+	nodeBytes, signStr, foundNode, err := extractAlipaySignedNodeAndSign(rawResp, responseNode)
 	if err != nil {
-		return nil, fmt.Errorf("parse alipay query response: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("parse alipay response: %w", err)
 	}
 	if !foundNode {
 		var errEnv struct {
@@ -375,8 +516,8 @@ func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) 
 				SubMsg  string `json:"sub_msg"`
 			} `json:"error_response"`
 		}
-		if json.Unmarshal(rawResp, &errEnv) == nil && errEnv.ErrorResponse != nil {
-			return nil, &AlipayAPIError{
+		if common.Unmarshal(rawResp, &errEnv) == nil && errEnv.ErrorResponse != nil {
+			return nil, resp.StatusCode, &AlipayAPIError{
 				StatusCode: resp.StatusCode,
 				Code:       strings.TrimSpace(errEnv.ErrorResponse.Code),
 				Msg:        strings.TrimSpace(errEnv.ErrorResponse.Msg),
@@ -384,31 +525,14 @@ func (c *AlipayDirectClient) QueryOrder(ctx context.Context, outTradeNo string) 
 				SubMsg:     strings.TrimSpace(errEnv.ErrorResponse.SubMsg),
 			}
 		}
-		return nil, errors.New("missing alipay_trade_query_response node")
+		return nil, resp.StatusCode, fmt.Errorf("missing %s node", responseNode)
 	}
 
 	if err := c.VerifySyncResponseSignature(nodeBytes, signStr); err != nil {
-		return nil, fmt.Errorf("verify alipay query response signature: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("verify alipay response signature: %w", err)
 	}
 
-	var result AlipayTradeQueryResult
-	if err := json.Unmarshal(nodeBytes, &result); err != nil {
-		return nil, fmt.Errorf("decode alipay query response: %w", err)
-	}
-	if result.Code == "40004" && result.SubCode == "ACQ.TRADE_NOT_EXIST" {
-		result.NotExist = true
-		return &result, nil
-	}
-	if result.Code != "10000" {
-		return nil, &AlipayAPIError{
-			StatusCode: resp.StatusCode,
-			Code:       strings.TrimSpace(result.Code),
-			Msg:        strings.TrimSpace(result.Msg),
-			SubCode:    strings.TrimSpace(result.SubCode),
-			SubMsg:     strings.TrimSpace(result.SubMsg),
-		}
-	}
-	return &result, nil
+	return nodeBytes, resp.StatusCode, nil
 }
 
 // VerifySyncResponseSignature verifies Alipay's RSA2 signature over the exact

@@ -287,6 +287,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.PUT("/:id/concurrency", controller.SetUserConcurrency)
 				adminRoute.PUT("/:id/aff_rate", controller.SetUserAffRate)
 				adminRoute.PUT("/:id/risk_control_whitelist", controller.SetUserRiskControlWhitelist)
+				adminRoute.PUT("/:id/payment_risk", controller.AdminUpdateUserPaymentRisk)
 				adminRoute.PUT("/:id/inviter", controller.SetUserInviter)
 				adminRoute.POST("/:id/aff_withdraw", controller.AdminCreateAffiliateWithdrawal)
 				adminRoute.POST("/aff/first_topup/:id/cancel", middleware.AuthenticatedCriticalRateLimit(), controller.AdminCancelFirstTopupReferralReward)

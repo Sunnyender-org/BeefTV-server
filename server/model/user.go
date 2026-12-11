@@ -65,6 +65,8 @@ type User struct {
 	QuotaAlertNotifiedAt        int64          `json:"-" gorm:"not null;default:0"`
 	Remark                      string         `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
 	StripeCustomer              string         `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
+	PaymentRiskExempt           bool           `json:"-" gorm:"not null;default:false;column:payment_risk_exempt"`
+	PaymentRiskResetAt          int64          `json:"-" gorm:"not null;default:0;column:payment_risk_reset_at"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -1049,6 +1051,10 @@ func (user *User) Update(updatePassword bool) error {
 			// row from `user_identity_claims`, which is the whole guarantee.
 			"email", "wechat_id", "github_id", "discord_id", "oidc_id",
 			"google_id", "telegram_id", "linux_do_id",
+			// Direct payment risk control overrides: owned exclusively by
+			// PUT /api/user/:id/payment_risk so generic profile saves never
+			// clobber admin exemptions or risk-reset timestamps.
+			"payment_risk_exempt", "payment_risk_reset_at",
 		).
 		Updates(newUser).Error; err != nil {
 		return err
