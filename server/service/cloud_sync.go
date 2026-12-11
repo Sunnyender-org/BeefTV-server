@@ -35,6 +35,8 @@ const (
 	cloudSyncDefaultCanvasLimit         = 100
 	cloudSyncMaxCanvasLimit             = 500
 	cloudSyncMaxTitleBytes              = 240
+	cloudSyncMaxFolderIDBytes           = 80
+	cloudSyncMaxFolderNameBytes         = 240
 	cloudSyncMaxSummaryBytes            = 240
 	cloudSyncMaxDeviceNameBytes         = 120
 	cloudSyncMaxActorNameBytes          = 120

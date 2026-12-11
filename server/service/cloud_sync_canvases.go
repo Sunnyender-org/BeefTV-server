@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,8 @@ import (
 type CloudSyncCanvasSummary struct {
 	CanvasID         string `json:"canvas_id"`
 	Title            string `json:"title"`
+	FolderID         string `json:"folder_id,omitempty"`
+	FolderName       string `json:"folder_name,omitempty"`
 	CloudRevision    int64  `json:"cloud_revision"`
 	ContentHash      string `json:"content_hash"`
 	ResourceCount    int    `json:"resource_count"`
@@ -37,6 +40,8 @@ type CloudSyncCanvasListResponse struct {
 type CloudSyncCanvasDetail struct {
 	CanvasID             string          `json:"canvas_id"`
 	Title                string          `json:"title"`
+	FolderID             string          `json:"folder_id,omitempty"`
+	FolderName           string          `json:"folder_name,omitempty"`
 	CloudRevision        int64           `json:"cloud_revision"`
 	ContentHash          string          `json:"content_hash"`
 	PayloadJSON          string          `json:"payload_json"`
@@ -56,6 +61,8 @@ type CloudSyncCanvasDetail struct {
 type CloudSyncPutCanvasRequest struct {
 	BaseRevision         int64             `json:"base_revision"`
 	Title                string            `json:"title"`
+	FolderID             *string           `json:"folder_id,omitempty"`
+	FolderName           *string           `json:"folder_name,omitempty"`
 	Summary              string            `json:"summary"`
 	DeviceName           string            `json:"device_name"`
 	PayloadJSON          string            `json:"payload_json"`
@@ -107,6 +114,84 @@ type CloudSyncRevisionDetail struct {
 	CreatedAt            int64           `json:"created_at"`
 }
 
+func resolveCloudSyncFolderMetaForPut(reqFolderID, reqFolderName *string, payloadBytes []byte, existing *model.CloudSyncCanvas) (folderID string, folderName string, err error) {
+	var parsedPayload bool
+	var payloadMeta struct {
+		FolderID      json.RawMessage `json:"folderId"`
+		LibraryFolder *struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"libraryFolder"`
+	}
+	parsePayload := func() (libID, libName string) {
+		if !parsedPayload {
+			parsedPayload = true
+			if len(bytes.TrimSpace(payloadBytes)) > 0 {
+				_ = json.Unmarshal(payloadBytes, &payloadMeta)
+			}
+		}
+		if payloadMeta.LibraryFolder != nil {
+			libID = strings.TrimSpace(payloadMeta.LibraryFolder.ID)
+			libName = strings.TrimSpace(payloadMeta.LibraryFolder.Name)
+		}
+		return libID, libName
+	}
+
+	reqName := ""
+	if reqFolderName != nil {
+		reqName = strings.TrimSpace(*reqFolderName)
+	}
+
+	// Case A: Modern folder-aware client explicitly provided folder_id.
+	if reqFolderID != nil {
+		id := strings.TrimSpace(*reqFolderID)
+		if len(id) > cloudSyncMaxFolderIDBytes {
+			return "", "", newCloudSyncError(http.StatusBadRequest, "invalid_request", "项目文件夹标识长度超过限制")
+		}
+		if id == "" {
+			return "", "", nil
+		}
+		name := reqName
+		if name == "" {
+			libID, libName := parsePayload()
+			if libName != "" && (libID == "" || libID == id) {
+				name = libName
+			}
+		}
+		name = strings.TrimSpace(truncateUTF8Bytes(name, cloudSyncMaxFolderNameBytes))
+		return id, name, nil
+	}
+
+	// Case B: Legacy client omitted folder_id; inspect payload_json safely.
+	libID, libName := parsePayload()
+	id := ""
+	trimmedRawFolderID := bytes.TrimSpace(payloadMeta.FolderID)
+	hasExplicitPayloadFolderID := len(trimmedRawFolderID) > 0
+	if hasExplicitPayloadFolderID {
+		var payloadFolderID string
+		if !bytes.Equal(trimmedRawFolderID, []byte("null")) && json.Unmarshal(trimmedRawFolderID, &payloadFolderID) == nil {
+			id = strings.TrimSpace(payloadFolderID)
+		}
+	} else {
+		id = libID
+	}
+	if len(id) > cloudSyncMaxFolderIDBytes {
+		id = ""
+	}
+	if id != "" {
+		name := reqName
+		if name == "" && libName != "" && (libID == "" || libID == id) {
+			name = libName
+		}
+		name = strings.TrimSpace(truncateUTF8Bytes(name, cloudSyncMaxFolderNameBytes))
+		return id, name, nil
+	}
+	if existing != nil && !existing.Deleted && existing.FolderID != "" {
+		return existing.FolderID, existing.FolderName, nil
+	}
+	return "", "", nil
+}
+
 func pruneCloudSyncCanvasRevisions(tx *gorm.DB, userID int, canvasID string, newRev int64) error {
 	if newRev <= cloudSyncMaxRevisions {
 		return nil
@@ -150,7 +235,7 @@ func ListCloudSyncCanvases(ctx context.Context, userID int, includeDeleted bool,
 	}
 
 	q := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvas{}).
-		Select("canvas_id, title, cloud_revision, content_hash, resource_count, last_editor_user_id, last_editor_name, last_device_name, deleted, created_at, updated_at").
+		Select("canvas_id, title, folder_id, folder_name, cloud_revision, content_hash, resource_count, last_editor_user_id, last_editor_name, last_device_name, deleted, created_at, updated_at").
 		Where("user_id = ?", userID)
 	if !includeDeleted {
 		q = q.Where("deleted = ?", false)
@@ -176,6 +261,8 @@ func ListCloudSyncCanvases(ctx context.Context, userID int, includeDeleted bool,
 		items = append(items, CloudSyncCanvasSummary{
 			CanvasID:         row.CanvasID,
 			Title:            row.Title,
+			FolderID:         row.FolderID,
+			FolderName:       row.FolderName,
 			CloudRevision:    row.CloudRevision,
 			ContentHash:      row.ContentHash,
 			ResourceCount:    row.ResourceCount,
@@ -220,6 +307,8 @@ func GetCloudSyncCanvas(ctx context.Context, userID int, canvasID string, includ
 	return &CloudSyncCanvasDetail{
 		CanvasID:             row.CanvasID,
 		Title:                row.Title,
+		FolderID:             row.FolderID,
+		FolderName:           row.FolderName,
 		CloudRevision:        row.CloudRevision,
 		ContentHash:          row.ContentHash,
 		PayloadJSON:          row.PayloadJSON,
@@ -252,16 +341,20 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 	if len(title) > cloudSyncMaxTitleBytes {
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "画布标题长度超过限制")
 	}
+	if req.FolderID != nil && len(strings.TrimSpace(*req.FolderID)) > cloudSyncMaxFolderIDBytes {
+		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "项目文件夹标识长度超过限制")
+	}
 	summary := truncateUTF8Bytes(strings.TrimSpace(req.Summary), cloudSyncMaxSummaryBytes)
 	deviceName := truncateUTF8Bytes(strings.TrimSpace(req.DeviceName), cloudSyncMaxDeviceNameBytes)
 
-	if len(req.PayloadJSON) == 0 {
+	payloadBytes := []byte(req.PayloadJSON)
+	if len(payloadBytes) == 0 {
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "payload_json 不能为空")
 	}
-	if len(req.PayloadJSON) > cloudSyncMaxPayloadBytes {
+	if len(payloadBytes) > cloudSyncMaxPayloadBytes {
 		return nil, newCloudSyncError(http.StatusRequestEntityTooLarge, "sync_payload_too_large", "画布数据体积超过 16 MiB 上限")
 	}
-	if !json.Valid([]byte(req.PayloadJSON)) {
+	if !json.Valid(payloadBytes) {
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "payload_json 必须为合法 JSON")
 	}
 
@@ -364,12 +457,23 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 			}
 		}
 
+		var existingForFolder *model.CloudSyncCanvas
+		if !isNewCanvas {
+			existingForFolder = &existing
+		}
+		folderID, folderName, err := resolveCloudSyncFolderMetaForPut(req.FolderID, req.FolderName, payloadBytes, existingForFolder)
+		if err != nil {
+			return err
+		}
+
 		if isNewCanvas {
 			createdAttempt = true
 			canvas := model.CloudSyncCanvas{
 				UserID:               userID,
 				CanvasID:             canvasID,
 				Title:                title,
+				FolderID:             folderID,
+				FolderName:           folderName,
 				CloudRevision:        1,
 				ContentHash:          contentHash,
 				PayloadJSON:          req.PayloadJSON,
@@ -408,6 +512,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 			result = &CloudSyncCanvasSummary{
 				CanvasID:         canvas.CanvasID,
 				Title:            canvas.Title,
+				FolderID:         canvas.FolderID,
+				FolderName:       canvas.FolderName,
 				CloudRevision:    canvas.CloudRevision,
 				ContentHash:      canvas.ContentHash,
 				ResourceCount:    canvas.ResourceCount,
@@ -427,6 +533,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 			Where("user_id = ? AND canvas_id = ? AND cloud_revision = ?", userID, canvasID, expectedRev).
 			Updates(map[string]any{
 				"title":                  title,
+				"folder_id":              folderID,
+				"folder_name":            folderName,
 				"cloud_revision":         newRev,
 				"content_hash":           contentHash,
 				"payload_json":           req.PayloadJSON,
@@ -472,6 +580,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		result = &CloudSyncCanvasSummary{
 			CanvasID:         canvasID,
 			Title:            title,
+			FolderID:         folderID,
+			FolderName:       folderName,
 			CloudRevision:    newRev,
 			ContentHash:      contentHash,
 			ResourceCount:    resourceCount,

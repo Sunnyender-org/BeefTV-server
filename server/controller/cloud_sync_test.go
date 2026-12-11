@@ -719,3 +719,107 @@ func TestEnterpriseBoundaryRejectsInvalidCloudSyncMethodsAndPaths(t *testing.T) 
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
 	}
 }
+
+func TestCloudSyncCanvasProjectFolderHTTPContract(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+
+	// 1. Explicit folder_id + folder_name round-trips across PUT / GET / LIST.
+	putRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_proj_1", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Shot 01",
+		"folder_id":     "proj_100",
+		"folder_name":   "广告片 A",
+		"payload_json":  `{"nodes":[]}`,
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+	var putResp struct {
+		Data service.CloudSyncCanvasSummary `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &putResp))
+	require.Equal(t, "proj_100", putResp.Data.FolderID)
+	require.Equal(t, "广告片 A", putResp.Data.FolderName)
+
+	getRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/c_proj_1", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var getResp struct {
+		Data service.CloudSyncCanvasDetail `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
+	require.Equal(t, "proj_100", getResp.Data.FolderID)
+	require.Equal(t, "广告片 A", getResp.Data.FolderName)
+
+	// 2. Legacy client omitting folder_id/folder_name falls back to payload_json.
+	putLegacy := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_proj_2", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Shot 02",
+		"payload_json":  `{"folderId":"proj_200","libraryFolder":{"id":"proj_200","name":"宣传片 B"}}`,
+	})
+	require.Equal(t, http.StatusOK, putLegacy.Code, putLegacy.Body.String())
+
+	// 3. Ungrouped canvas omits folder_id / folder_name in JSON output (omitempty backward compatibility).
+	putUngrouped := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_standalone", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Standalone",
+		"payload_json":  `{"nodes":[]}`,
+	})
+	require.Equal(t, http.StatusOK, putUngrouped.Code, putUngrouped.Body.String())
+	require.NotContains(t, putUngrouped.Body.String(), `"folder_id"`)
+	require.NotContains(t, putUngrouped.Body.String(), `"folder_name"`)
+
+	// 4. LIST returns all canvases with accurate folder metadata.
+	listRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	var listResp struct {
+		Data service.CloudSyncCanvasListResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	byID := map[string]service.CloudSyncCanvasSummary{}
+	for _, item := range listResp.Data.Items {
+		byID[item.CanvasID] = item
+	}
+	require.Equal(t, "proj_100", byID["c_proj_1"].FolderID)
+	require.Equal(t, "广告片 A", byID["c_proj_1"].FolderName)
+	require.Equal(t, "proj_200", byID["c_proj_2"].FolderID)
+	require.Equal(t, "宣传片 B", byID["c_proj_2"].FolderName)
+	require.Empty(t, byID["c_standalone"].FolderID)
+	require.Empty(t, byID["c_standalone"].FolderName)
+
+	// 5. Legacy PUT omitting folder_id/folder_name on an already-grouped live canvas preserves grouping.
+	legacyUpdateRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_proj_1", env.tokenA, map[string]any{
+		"base_revision": 1,
+		"title":         "Shot 01 (v2.9.4 edit)",
+		"payload_json":  `{"folderId":"","libraryFolder":{"id":"proj_stale","name":"过期"},"nodes":[{"id":"n1"}]}`,
+	})
+	require.Equal(t, http.StatusOK, legacyUpdateRec.Code, legacyUpdateRec.Body.String())
+	var legacyUpdateResp struct {
+		Data service.CloudSyncCanvasSummary `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(legacyUpdateRec.Body.Bytes(), &legacyUpdateResp))
+	require.Equal(t, "proj_100", legacyUpdateResp.Data.FolderID)
+	require.Equal(t, "广告片 A", legacyUpdateResp.Data.FolderName)
+
+	// 6. Modern explicit ungroup (`"folder_id": ""`) clears both folder_id and folder_name even with stale libraryFolder in payload_json.
+	ungroupRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_proj_1", env.tokenA, map[string]any{
+		"base_revision": 2,
+		"title":         "Shot 01 (ungrouped)",
+		"folder_id":     "",
+		"payload_json":  `{"folderId":"proj_100","libraryFolder":{"id":"proj_100","name":"广告片 A"}}`,
+	})
+	require.Equal(t, http.StatusOK, ungroupRec.Code, ungroupRec.Body.String())
+	require.NotContains(t, ungroupRec.Body.String(), `"folder_id"`)
+	require.NotContains(t, ungroupRec.Body.String(), `"folder_name"`)
+	getAfterUngroup := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/c_proj_1", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, getAfterUngroup.Code, getAfterUngroup.Body.String())
+	require.NotContains(t, getAfterUngroup.Body.String(), `"folder_id"`)
+	require.NotContains(t, getAfterUngroup.Body.String(), `"folder_name"`)
+
+	// 7. Overlong explicit folder_id rejected with 400 invalid_request.
+	badRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_bad_folder_http", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Bad",
+		"folder_id":     strings.Repeat("x", 81),
+		"payload_json":  `{}`,
+	})
+	require.Equal(t, http.StatusBadRequest, badRec.Code, badRec.Body.String())
+	require.Contains(t, badRec.Body.String(), `"invalid_request"`)
+}

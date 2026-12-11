@@ -28,6 +28,8 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 	require.True(t, db.Migrator().HasTable(&CloudSyncBlob{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncCanvas{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncCanvasRevision{}))
+	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
+	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
 	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_user_sha"))
 	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_user_status"))
 	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_user_canvas"))
@@ -64,4 +66,63 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 		Status:    CloudSyncBlobStatusPending,
 		CreatedAt: 1002,
 	}).Error)
+
+	t.Run("AutoMigrateLegacyTableAddsFolderColumns", func(t *testing.T) {
+		legacyDB := setupOnlineExperienceModelTestDB(t)
+		require.NoError(t, legacyDB.AutoMigrate(&legacyCloudSyncCanvasV294{}))
+		require.False(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
+		require.False(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
+
+		require.NoError(t, legacyDB.Create(&legacyCloudSyncCanvasV294{
+			UserID:               1,
+			CanvasID:             "legacy_canvas_1",
+			Title:                "Legacy Canvas",
+			CloudRevision:        3,
+			ContentHash:          "deadbeef",
+			PayloadJSON:          `{"nodes":[]}`,
+			DrawingsJSON:         `[]`,
+			ResourceManifestJSON: `[]`,
+			ResourceCount:        0,
+			LastEditorUserID:     1,
+			LastEditorName:       "Alice",
+			LastDeviceName:       "MacBook",
+			Deleted:              false,
+			CreatedAt:            1700000000,
+			UpdatedAt:            1700000100,
+		}).Error)
+
+		require.NoError(t, legacyDB.AutoMigrate(&CloudSyncCanvas{}))
+		require.True(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
+		require.True(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
+
+		var migrated CloudSyncCanvas
+		require.NoError(t, legacyDB.Where("user_id = ? AND canvas_id = ?", 1, "legacy_canvas_1").First(&migrated).Error)
+		require.Equal(t, "Legacy Canvas", migrated.Title)
+		require.Equal(t, int64(3), migrated.CloudRevision)
+		require.Equal(t, "", migrated.FolderID)
+		require.Equal(t, "", migrated.FolderName)
+	})
+}
+
+type legacyCloudSyncCanvasV294 struct {
+	ID                   int64  `gorm:"primaryKey;autoIncrement"`
+	UserID               int    `gorm:"not null;uniqueIndex:idx_cloud_sync_canvases_user_canvas,priority:1;index:idx_cloud_sync_canvases_user_updated,priority:1"`
+	CanvasID             string `gorm:"type:varchar(80);not null;uniqueIndex:idx_cloud_sync_canvases_user_canvas,priority:2"`
+	Title                string `gorm:"type:varchar(240);not null;default:''"`
+	CloudRevision        int64  `gorm:"not null;default:1"`
+	ContentHash          string `gorm:"type:varchar(64);not null;default:''"`
+	PayloadJSON          string `gorm:"not null"`
+	DrawingsJSON         string `gorm:"not null;default:'[]'"`
+	ResourceManifestJSON string `gorm:"not null;default:'[]'"`
+	ResourceCount        int    `gorm:"not null;default:0"`
+	LastEditorUserID     int    `gorm:"not null;default:0"`
+	LastEditorName       string `gorm:"type:varchar(120);not null;default:''"`
+	LastDeviceName       string `gorm:"type:varchar(120);not null;default:''"`
+	Deleted              bool   `gorm:"not null;default:false"`
+	CreatedAt            int64  `gorm:"bigint;not null"`
+	UpdatedAt            int64  `gorm:"bigint;not null;index:idx_cloud_sync_canvases_user_updated,priority:2"`
+}
+
+func (legacyCloudSyncCanvasV294) TableName() string {
+	return "cloud_sync_canvases"
 }

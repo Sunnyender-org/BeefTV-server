@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -670,4 +671,319 @@ func TestCloudSyncBetaAllowlist(t *testing.T) {
 	st3All, err := GetCloudSyncStatus(context.Background(), 3)
 	require.NoError(t, err)
 	require.True(t, st3All.Enabled)
+}
+
+func cloudSyncStrPtr(s string) *string {
+	return &s
+}
+
+func TestCloudSyncResolveFolderMeta(t *testing.T) {
+	// 1. Modern client: explicit fields trimmed and take precedence over payload.
+	id, name, err := resolveCloudSyncFolderMetaForPut(
+		cloudSyncStrPtr("  proj_explicit  "),
+		cloudSyncStrPtr("  显式项目  "),
+		[]byte(`{"folderId":"proj_old","libraryFolder":{"id":"proj_old","name":"旧项目"}}`),
+		nil,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "proj_explicit", id)
+	require.Equal(t, "显式项目", name)
+
+	// 2. Modern client: explicit empty folder_id ungroups and NEVER falls back to payload or existing.
+	liveExisting := &model.CloudSyncCanvas{FolderID: "proj_live", FolderName: "线上项目", Deleted: false}
+	id, name, err = resolveCloudSyncFolderMetaForPut(
+		cloudSyncStrPtr(""),
+		cloudSyncStrPtr("不应保留的旧名"),
+		[]byte(`{"folderId":"proj_stale","libraryFolder":{"id":"proj_stale","name":"过期项目"}}`),
+		liveExisting,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 3. Modern client: overlong explicit folder_id returns 400 invalid_request.
+	_, _, err = resolveCloudSyncFolderMetaForPut(cloudSyncStrPtr(strings.Repeat("f", 81)), nil, []byte(`{}`), nil)
+	var syncErr *CloudSyncError
+	require.True(t, errors.As(err, &syncErr))
+	require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+	require.Equal(t, "invalid_request", syncErr.Code)
+
+	// 4. Modern client: explicit folder_id + empty/nil folder_name falls back to libraryFolder.name when ID matches or is empty.
+	id, name, err = resolveCloudSyncFolderMetaForPut(cloudSyncStrPtr("proj_a"), nil, []byte(`{"libraryFolder":{"id":"proj_a","name":"项目 A"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_a", id)
+	require.Equal(t, "项目 A", name)
+
+	id, name, err = resolveCloudSyncFolderMetaForPut(cloudSyncStrPtr("proj_a"), cloudSyncStrPtr(""), []byte(`{"libraryFolder":{"name":"匿名 ID 项目"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_a", id)
+	require.Equal(t, "匿名 ID 项目", name)
+
+	// 5. Modern client: explicit folder_id + empty folder_name ignores mismatched libraryFolder.id.
+	id, name, err = resolveCloudSyncFolderMetaForPut(cloudSyncStrPtr("proj_b"), nil, []byte(`{"libraryFolder":{"id":"proj_a","name":"旧项目名"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_b", id)
+	require.Equal(t, "", name)
+
+	// 6. Legacy client (reqFolderID == nil): fallback from payload folderId + libraryFolder.name.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"folderId":"proj_v294","libraryFolder":{"id":"proj_v294","name":"短剧第一季"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_v294", id)
+	require.Equal(t, "短剧第一季", name)
+
+	// 7. Legacy client: fallback from libraryFolder.id ONLY when payload folderId key is omitted.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"libraryFolder":{"id":"proj_lib_only","name":"仅 LibraryFolder"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_lib_only", id)
+	require.Equal(t, "仅 LibraryFolder", name)
+
+	// 8. Legacy client on brand-new canvas: explicit payload "folderId": "" or null NEVER resurrects stale libraryFolder.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"folderId":"","libraryFolder":{"id":"proj_1","name":"旧项目"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"folderId":null,"libraryFolder":{"id":"proj_1","name":"旧项目"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 9. Legacy client on already-grouped live canvas with empty payload folderId + stale libraryFolder preserves existing grouping.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"folderId":"","libraryFolder":{"id":"proj_stale","name":"过期项目"}}`), liveExisting)
+	require.NoError(t, err)
+	require.Equal(t, "proj_live", id)
+	require.Equal(t, "线上项目", name)
+
+	// 10. Legacy client reviving soft-deleted canvas with no payload folder does NOT resurrect deleted folder.
+	deletedExisting := &model.CloudSyncCanvas{FolderID: "proj_deleted", FolderName: "已删除项目", Deleted: true}
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"nodes":[]}`), deletedExisting)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 11. Empty final folderID forces folderName to empty even if reqFolderName or libraryFolder.name is present.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, cloudSyncStrPtr("孤立项目名"), []byte(`{"nodes":[]}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, []byte(`{"libraryFolder":{"name":"无 ID 项目"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 12. Non-object JSON payload handled safely without panic or stray values.
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, cloudSyncStrPtr("ignored"), []byte(`["not","an","object"]`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 13. Overlong payload fallback folderId (>80 bytes) is dropped cleanly (never truncated into a forged prefix ID).
+	longID := strings.Repeat("目", 30)   // 90 UTF-8 bytes
+	longName := strings.Repeat("画", 90) // 270 UTF-8 bytes
+	overlongPayload, err := json.Marshal(map[string]any{
+		"folderId": longID,
+		"libraryFolder": map[string]any{
+			"id":   longID,
+			"name": longName,
+		},
+	})
+	require.NoError(t, err)
+	id, name, err = resolveCloudSyncFolderMetaForPut(nil, nil, overlongPayload, nil)
+	require.NoError(t, err)
+	require.Equal(t, "", id)
+	require.Equal(t, "", name)
+
+	// 14. Overlong folderName (>240 UTF-8 bytes) is cleanly truncated on UTF-8 rune boundaries.
+	id, name, err = resolveCloudSyncFolderMetaForPut(cloudSyncStrPtr("proj_utf8"), cloudSyncStrPtr(longName), []byte(`{}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, "proj_utf8", id)
+	require.LessOrEqual(t, len(name), cloudSyncMaxFolderNameBytes)
+	require.True(t, utf8.ValidString(name))
+	require.Equal(t, strings.Repeat("画", 80), name) // 240 bytes
+}
+
+func TestCloudSyncCanvasProjectFolderPersistenceLifecycle(t *testing.T) {
+	db := setupCloudSyncServiceTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "alice", DisplayName: "Alice", Status: common.UserStatusEnabled}).Error)
+
+	mockStore := newMockCloudSyncBlobStore()
+	restoreStore := SetCloudSyncStoreForTest(mockStore, &CloudSyncConfig{
+		DefaultQuotaBytes: 10 << 20,
+		MaxBlobBytes:      5 << 20,
+	})
+	t.Cleanup(restoreStore)
+
+	ctx := context.Background()
+
+	// 1. Explicit folder_id exceeding 80 UTF-8 bytes returns 400 invalid_request.
+	_, err := PutCloudSyncCanvas(ctx, 1, "c_bad_folder", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Too Long Folder ID",
+		FolderID:     cloudSyncStrPtr(strings.Repeat("f", 81)),
+		FolderName:   cloudSyncStrPtr("Valid Name"),
+		PayloadJSON:  `{}`,
+	})
+	var syncErr *CloudSyncError
+	require.True(t, errors.As(err, &syncErr))
+	require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+	require.Equal(t, "invalid_request", syncErr.Code)
+
+	// 2. Explicit folder_id + folder_name persisted and returned by Put / Get / List.
+	put1, err := PutCloudSyncCanvas(ctx, 1, "c_explicit", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Episode 1",
+		FolderID:     cloudSyncStrPtr("  folder_alpha  "),
+		FolderName:   cloudSyncStrPtr("  第一季项目  "),
+		PayloadJSON:  `{"nodes":[]}`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "folder_alpha", put1.FolderID)
+	require.Equal(t, "第一季项目", put1.FolderName)
+
+	got1, err := GetCloudSyncCanvas(ctx, 1, "c_explicit", false)
+	require.NoError(t, err)
+	require.Equal(t, "folder_alpha", got1.FolderID)
+	require.Equal(t, "第一季项目", got1.FolderName)
+
+	list1, err := ListCloudSyncCanvases(ctx, 1, false, 0, "", 20)
+	require.NoError(t, err)
+	require.Len(t, list1.Items, 1)
+	require.Equal(t, "folder_alpha", list1.Items[0].FolderID)
+	require.Equal(t, "第一季项目", list1.Items[0].FolderName)
+
+	// 3. Fallback extraction from payload_json (folderId + libraryFolder.name) when explicit fields are omitted.
+	putFallback, err := PutCloudSyncCanvas(ctx, 1, "c_fallback", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Legacy Client Canvas",
+		PayloadJSON:  `{"folderId":"folder_legacy","libraryFolder":{"id":"folder_legacy","name":"旧版客户端项目"}}`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "folder_legacy", putFallback.FolderID)
+	require.Equal(t, "旧版客户端项目", putFallback.FolderName)
+
+	gotFallback, err := GetCloudSyncCanvas(ctx, 1, "c_fallback", false)
+	require.NoError(t, err)
+	require.Equal(t, "folder_legacy", gotFallback.FolderID)
+	require.Equal(t, "旧版客户端项目", gotFallback.FolderName)
+
+	list2, err := ListCloudSyncCanvases(ctx, 1, false, 0, "", 20)
+	require.NoError(t, err)
+	byID := map[string]CloudSyncCanvasSummary{}
+	for _, item := range list2.Items {
+		byID[item.CanvasID] = item
+	}
+	require.Equal(t, "folder_legacy", byID["c_fallback"].FolderID)
+	require.Equal(t, "旧版客户端项目", byID["c_fallback"].FolderName)
+
+	// 4. Reassigning canvas to a different project updates both folder_id and folder_name.
+	putReassigned, err := PutCloudSyncCanvas(ctx, 1, "c_explicit", CloudSyncPutCanvasRequest{
+		BaseRevision: 1,
+		Title:        "Episode 1",
+		FolderID:     cloudSyncStrPtr("folder_beta"),
+		FolderName:   cloudSyncStrPtr("第二季项目"),
+		PayloadJSON:  `{"folderId":"folder_beta","libraryFolder":{"id":"folder_beta","name":"第二季项目"}}`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), putReassigned.CloudRevision)
+	require.Equal(t, "folder_beta", putReassigned.FolderID)
+	require.Equal(t, "第二季项目", putReassigned.FolderName)
+
+	gotReassigned, err := GetCloudSyncCanvas(ctx, 1, "c_explicit", false)
+	require.NoError(t, err)
+	require.Equal(t, "folder_beta", gotReassigned.FolderID)
+	require.Equal(t, "第二季项目", gotReassigned.FolderName)
+
+	// 4b. Legacy v2.9.4 update (FolderID == nil) on an already-grouped live canvas with payload "folderId": "" + stale libraryFolder preserves existing grouping.
+	putLegacyPreserve, err := PutCloudSyncCanvas(ctx, 1, "c_explicit", CloudSyncPutCanvasRequest{
+		BaseRevision: 2,
+		Title:        "Episode 1 (v2.9.4 edit)",
+		PayloadJSON:  `{"folderId":"","libraryFolder":{"id":"folder_stale","name":"过期项目"},"nodes":[{"id":"n1"}]}`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), putLegacyPreserve.CloudRevision)
+	require.Equal(t, "folder_beta", putLegacyPreserve.FolderID)
+	require.Equal(t, "第二季项目", putLegacyPreserve.FolderName)
+
+	// 5. Explicit ungrouping (FolderID = ptr("")) clears both folder_id and folder_name even when stale libraryFolder is present in payload_json.
+	putUngrouped, err := PutCloudSyncCanvas(ctx, 1, "c_explicit", CloudSyncPutCanvasRequest{
+		BaseRevision: 3,
+		Title:        "Episode 1",
+		FolderID:     cloudSyncStrPtr(""),
+		FolderName:   cloudSyncStrPtr("不应保留的旧名"),
+		PayloadJSON:  `{"folderId":"folder_beta","libraryFolder":{"id":"folder_beta","name":"第二季项目"}}`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), putUngrouped.CloudRevision)
+	require.Empty(t, putUngrouped.FolderID)
+	require.Empty(t, putUngrouped.FolderName)
+
+	gotUngrouped, err := GetCloudSyncCanvas(ctx, 1, "c_explicit", false)
+	require.NoError(t, err)
+	require.Empty(t, gotUngrouped.FolderID)
+	require.Empty(t, gotUngrouped.FolderName)
+
+	listUngrouped, err := ListCloudSyncCanvases(ctx, 1, false, 0, "", 20)
+	require.NoError(t, err)
+	for _, item := range listUngrouped.Items {
+		if item.CanvasID == "c_explicit" {
+			require.Empty(t, item.FolderID)
+			require.Empty(t, item.FolderName)
+		}
+	}
+
+	// 5b. Brand-new legacy canvas with explicit empty payload folderId + stale libraryFolder stays ungrouped.
+	putStaleNew, err := PutCloudSyncCanvas(ctx, 1, "c_stale_new", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Stale New",
+		PayloadJSON:  `{"folderId":"","libraryFolder":{"id":"proj_1","name":"旧项目"}}`,
+	})
+	require.NoError(t, err)
+	require.Empty(t, putStaleNew.FolderID)
+	require.Empty(t, putStaleNew.FolderName)
+
+	// 5c. Overlong payload fallback folderId (>80 bytes) is dropped cleanly (not truncated into a forged ID).
+	overlongID := strings.Repeat("p", 85)
+	putOverlongFallback, err := PutCloudSyncCanvas(ctx, 1, "c_overlong_fallback", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Overlong Fallback",
+		PayloadJSON:  fmt.Sprintf(`{"folderId":%q,"libraryFolder":{"id":%q,"name":"超长项目"}}`, overlongID, overlongID),
+	})
+	require.NoError(t, err)
+	require.Empty(t, putOverlongFallback.FolderID)
+	require.Empty(t, putOverlongFallback.FolderName)
+
+	// 6. Soft-delete and revive stores the new folder_id + folder_name.
+	delResp, err := DeleteCloudSyncCanvas(ctx, 1, "c_fallback", nil, "MacBook")
+	require.NoError(t, err)
+	require.True(t, delResp.Deleted)
+
+	revived, err := PutCloudSyncCanvas(ctx, 1, "c_fallback", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "Revived Canvas",
+		FolderID:     cloudSyncStrPtr("folder_revived"),
+		FolderName:   cloudSyncStrPtr("复活后的项目"),
+		PayloadJSON:  `{"nodes":[{"id":"n2"}]}`,
+	})
+	require.NoError(t, err)
+	require.False(t, revived.Deleted)
+	require.Equal(t, "folder_revived", revived.FolderID)
+	require.Equal(t, "复活后的项目", revived.FolderName)
+
+	gotRevived, err := GetCloudSyncCanvas(ctx, 1, "c_fallback", false)
+	require.NoError(t, err)
+	require.Equal(t, "folder_revived", gotRevived.FolderID)
+	require.Equal(t, "复活后的项目", gotRevived.FolderName)
+
+	listAfterRevive, err := ListCloudSyncCanvases(ctx, 1, false, 0, "", 20)
+	require.NoError(t, err)
+	foundRevived := false
+	for _, item := range listAfterRevive.Items {
+		if item.CanvasID == "c_fallback" {
+			foundRevived = true
+			require.Equal(t, "folder_revived", item.FolderID)
+			require.Equal(t, "复活后的项目", item.FolderName)
+		}
+	}
+	require.True(t, foundRevived)
 }

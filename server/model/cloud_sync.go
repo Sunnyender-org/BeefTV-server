@@ -26,6 +26,8 @@ type CloudSyncCanvas struct {
 	UserID               int    `gorm:"not null;uniqueIndex:idx_cloud_sync_canvases_user_canvas,priority:1;index:idx_cloud_sync_canvases_user_updated,priority:1" json:"user_id"`
 	CanvasID             string `gorm:"type:varchar(80);not null;uniqueIndex:idx_cloud_sync_canvases_user_canvas,priority:2" json:"canvas_id"`
 	Title                string `gorm:"type:varchar(240);not null;default:''" json:"title"`
+	FolderID             string `gorm:"type:varchar(80);not null;default:''" json:"folder_id"`
+	FolderName           string `gorm:"type:varchar(240);not null;default:''" json:"folder_name"`
 	CloudRevision        int64  `gorm:"not null;default:1" json:"cloud_revision"`
 	ContentHash          string `gorm:"type:varchar(64);not null;default:''" json:"content_hash"`
 	PayloadJSON          string `gorm:"not null" json:"payload_json"`
