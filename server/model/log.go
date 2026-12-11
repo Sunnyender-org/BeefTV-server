@@ -1126,15 +1126,33 @@ const (
 )
 
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, markets ...string) (stat Stat, err error) {
+	market := ""
+	if len(markets) > 0 {
+		market = markets[0]
+	}
+	return sumUsedQuota(0, logType, startTimestamp, endTimestamp, modelName, username, tokenName, 0, channel, group, "", market)
+}
+
+func SumUserUsedQuota(userID int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, tokenID int, channel int, group string, requestID string, market string) (stat Stat, err error) {
+	if userID <= 0 {
+		return Stat{}, nil
+	}
+	return sumUsedQuota(userID, logType, startTimestamp, endTimestamp, modelName, "", tokenName, tokenID, channel, group, requestID, market)
+}
+
+func sumUsedQuota(userID int, logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, tokenID int, channel int, group string, requestID string, market string) (stat Stat, err error) {
 	tx := LOG_DB.Table("logs").Select("sum(case when type = 6 then -quota else quota end) quota, sum(case when market = ? then case when type = 6 then -quota else quota end else 0 end) usd_quota, sum(case when market = ? then case when type = 6 then -quota else quota end else 0 end) enterprise_quota", BusinessMarketGlobal, WalletMarketEnterprise)
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, sum(prompt_tokens) + sum(completion_tokens) tpm")
-	if len(markets) > 0 && markets[0] != "" {
-		tx = tx.Where("market = ?", markets[0])
-		rpmTpmQuery = rpmTpmQuery.Where("market = ?", markets[0])
+	if market != "" {
+		tx = tx.Where("market = ?", market)
+		rpmTpmQuery = rpmTpmQuery.Where("market = ?", market)
 	}
-
+	if userID > 0 {
+		tx = tx.Where("user_id = ?", userID)
+		rpmTpmQuery = rpmTpmQuery.Where("user_id = ?", userID)
+	}
 	if username != "" {
 		tx = tx.Where("username = ?", username)
 		rpmTpmQuery = rpmTpmQuery.Where("username = ?", username)
@@ -1142,6 +1160,14 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if tokenName != "" {
 		tx = tx.Where("token_name = ?", tokenName)
 		rpmTpmQuery = rpmTpmQuery.Where("token_name = ?", tokenName)
+	}
+	if tokenID > 0 {
+		tx = tx.Where("token_id = ?", tokenID)
+		rpmTpmQuery = rpmTpmQuery.Where("token_id = ?", tokenID)
+	}
+	if requestID != "" {
+		tx = queryRequestId(tx, requestID)
+		rpmTpmQuery = queryRequestId(rpmTpmQuery, requestID)
 	}
 	if startTimestamp != 0 {
 		tx = tx.Where("created_at >= ?", startTimestamp)

@@ -548,6 +548,7 @@ func SetApiRouter(router *gin.Engine) {
 			taskRoute.POST(constant.VideoCallbackRelativePath+":task_id", middleware.VideoCallbackRateLimit(), controller.VideoCallback)
 			taskRoute.POST(constant.ProviderCallbackRelativePath+":provider", middleware.VideoCallbackRateLimit(), controller.ProviderCallback)
 			taskRoute.GET("/self", middleware.UserAuth(), controller.GetUserTask)
+			taskRoute.GET("/self/stat", middleware.UserAuth(), controller.GetUserTaskStat)
 			taskRoute.GET("/", middleware.AdminAuth(), controller.GetAllTask)
 		}
 

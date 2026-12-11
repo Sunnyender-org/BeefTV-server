@@ -1,6 +1,7 @@
 import UsageTrendChart from '../../../components/workspace/UsageTrendChart';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import RecordPagination from '../../../components/workspace/RecordPagination';
+import RecordSummaryStrip from '../../../components/workspace/RecordSummaryStrip';
 import DisclosureIcon from '../../../components/workspace/DisclosureIcon';
 /*
 Copyright (C) 2025 QuantumNous
@@ -72,6 +73,12 @@ const COPY = {
   refresh: '刷新用量',
   apply: '应用',
   reset: '重置',
+  summaryAria: '当前筛选消耗汇总',
+  summaryTotalSpend: '消耗总额',
+  summaryRecordCount: '记录条数',
+  summaryScope: '统计范围',
+  summaryError: '汇总暂不可用',
+  defaultRangeLabel: '近 30 天',
   title: '用量记录',
   time: '时间',
   request: '请求',
@@ -592,10 +599,36 @@ function EnglishDateField({
   );
 }
 
+const formatUsageScope = (appliedFilters = {}) => {
+  const start = String(appliedFilters?.start || '').trim();
+  const end = String(appliedFilters?.end || '').trim();
+  const rangeLabel =
+    start && end
+      ? `${start} 至 ${end}`
+      : start
+        ? `${start} 起`
+        : end
+          ? `截至 ${end}（前 30 天）`
+          : COPY.defaultRangeLabel;
+  const parts = [];
+  const model = String(appliedFilters?.model || '').trim();
+  const requestId = String(appliedFilters?.requestId || '').trim();
+  if (model) parts.push(`模型 ${model}`);
+  if (requestId) parts.push(`请求 ${requestId}`);
+  return {
+    rangeLabel,
+    detail: parts.join(' · '),
+  };
+};
+
 export function GlobalUsageView({
   loading,
   logs,
   series,
+  summary,
+  summaryLoading,
+  summaryError = false,
+  appliedFilters = {},
   tokenId = '',
   keys = [],
   keysLoading = false,
@@ -624,6 +657,41 @@ export function GlobalUsageView({
   const models = [
     ...new Set(logs.map((log) => log.model_name).filter(Boolean)),
   ].sort();
+  const showSummary =
+    !recordsError && (summary !== undefined || summaryError);
+  const isSummaryLoading = summaryLoading ?? loading;
+  const scopeInfo = formatUsageScope(appliedFilters);
+  const totalPages = Math.max(1, Math.ceil(Number(total || 0) / pageSize));
+  const summaryItems = showSummary
+    ? [
+        {
+          key: 'spend',
+          label: COPY.summaryTotalSpend,
+          value:
+            isSummaryLoading || summaryError || summary == null
+              ? '—'
+              : formatGlobalUsageCost(summary.quota),
+          detail: !isSummaryLoading && summaryError ? COPY.summaryError : '',
+          primary: true,
+          error: !isSummaryLoading && summaryError,
+        },
+        {
+          key: 'count',
+          label: COPY.summaryRecordCount,
+          value: loading ? '—' : `${formatCount(total)} 条`,
+          detail:
+            !loading && Number(total || 0) > pageSize
+              ? `共 ${formatCount(totalPages)} 页`
+              : '',
+        },
+        {
+          key: 'scope',
+          label: COPY.summaryScope,
+          value: scopeInfo.rangeLabel,
+          detail: scopeInfo.detail,
+        },
+      ]
+    : [];
   const toggle = (id) =>
     setExpanded((current) => {
       const next = new Set(current);
@@ -790,6 +858,12 @@ export function GlobalUsageView({
                   </button>
                 </div>
               </form>
+              {showSummary ? (
+                <RecordSummaryStrip
+                  ariaLabel={COPY.summaryAria}
+                  items={summaryItems}
+                />
+              ) : null}
               <div className='global-usage-head' aria-hidden='true'>
                 <span>{COPY.time}</span>
                 <span>{COPY.request}</span>
@@ -974,44 +1048,95 @@ const GlobalUsage = () => {
   const [chartError, setChartError] = useState(false);
   const [loadedScope, setLoadedScope] = useState(null);
   const loadVersion = useRef(0);
+  const summaryVersion = useRef(0);
   const [logs, setLogs] = useState([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [recordsError, setRecordsError] = useState(false);
+  const [summary, setSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryError, setSummaryError] = useState(false);
   const [series, setSeries] = useState(() => buildDailyUsageBars([]));
   const [appliedFilters, setAppliedFilters] = useState({});
   const [loading, setLoading] = useState(true);
 
-  const load = async (filters = {}, nextPage = 1) => {
-    if (filters.start && filters.end && filters.start > filters.end) {
+  const loadSummary = (normalized, start, endTimestamp) => {
+    const version = ++summaryVersion.current;
+    setSummaryLoading(true);
+    setSummaryError(false);
+    const statParams = new URLSearchParams({
+      type: '0',
+      token_name: '',
+      model_name: normalized.model,
+      start_timestamp: String(start),
+      end_timestamp: String(endTimestamp),
+      group: '',
+      request_id: normalized.requestId,
+    });
+    if (tokenId) statParams.set('token_id', tokenId);
+    API.get(`/api/log/self/stat?${statParams.toString()}`)
+      .then((statResponse) => {
+        if (version !== summaryVersion.current) return;
+        const statQuota = Number(statResponse?.data?.data?.quota);
+        if (statResponse?.data?.success && Number.isFinite(statQuota)) {
+          setSummary({ quota: statQuota });
+          setSummaryError(false);
+        } else {
+          setSummary(null);
+          setSummaryError(true);
+        }
+      })
+      .catch(() => {
+        if (version !== summaryVersion.current) return;
+        setSummary(null);
+        setSummaryError(true);
+      })
+      .finally(() => {
+        if (version === summaryVersion.current) {
+          setSummaryLoading(false);
+        }
+      });
+  };
+
+  const load = async (filters = {}, nextPage = 1, { refreshSummary = true } = {}) => {
+    const normalized = {
+      model: String(filters?.model || '').trim(),
+      start: String(filters?.start || '').trim(),
+      end: String(filters?.end || '').trim(),
+      requestId: String(filters?.requestId || '').trim(),
+    };
+    if (normalized.start && normalized.end && normalized.start > normalized.end) {
       showError('开始日期不能晚于结束日期');
       return;
     }
     const version = ++loadVersion.current;
     setRecordsError(false);
-    setAppliedFilters(filters);
+    setAppliedFilters(normalized);
     setLoading(true);
     const nowMs = Date.now();
     const end = Math.floor(nowMs / 1000);
-    const start = filters.start
-      ? Math.floor(new Date(`${filters.start}T00:00:00Z`).getTime() / 1000)
-      : end - 30 * 24 * 60 * 60;
-    const endTimestamp = filters.end
-      ? Math.floor(new Date(`${filters.end}T23:59:59Z`).getTime() / 1000)
+    const endTimestamp = normalized.end
+      ? Math.floor(new Date(`${normalized.end}T23:59:59Z`).getTime() / 1000)
       : end;
+    const start = normalized.start
+      ? Math.floor(new Date(`${normalized.start}T00:00:00Z`).getTime() / 1000)
+      : endTimestamp - 30 * 24 * 60 * 60;
     const params = new URLSearchParams({
       p: String(nextPage),
       page_size: '30',
       type: '0',
       token_name: '',
-      model_name: filters.model || '',
+      model_name: normalized.model,
       start_timestamp: String(start),
       end_timestamp: String(endTimestamp),
       group: '',
-      request_id: filters.requestId || '',
+      request_id: normalized.requestId,
       view: 'requests',
     });
     if (tokenId) params.set('token_id', tokenId);
+    if (refreshSummary) {
+      loadSummary(normalized, start, endTimestamp);
+    }
     const chartStart =
       Math.floor(utcDayStartMs(nowMs) / 1000) -
       (DAILY_USAGE_DAYS - 1) * 24 * 60 * 60;
@@ -1039,8 +1164,12 @@ const GlobalUsage = () => {
       );
     } catch (error) {
       if (version !== loadVersion.current) return;
+      summaryVersion.current++;
       setLogs([]);
       setTotal(0);
+      setSummary(null);
+      setSummaryLoading(false);
+      setSummaryError(false);
       setRecordsError(error?.message || '读取用量记录失败，请重试。');
       setChartError(true);
 
@@ -1078,9 +1207,10 @@ const GlobalUsage = () => {
   }, [beefTV]);
 
   useEffect(() => {
-    load(appliedFilters);
+    load(appliedFilters, 1, { refreshSummary: true });
     return () => {
       loadVersion.current++;
+      summaryVersion.current++;
     };
   }, [tokenId]);
 
@@ -1103,15 +1233,19 @@ const GlobalUsage = () => {
       loading={loading || loadedScope !== tokenId}
       logs={logs}
       series={series}
+      summary={summary}
+      summaryLoading={summaryLoading || loadedScope !== tokenId}
+      summaryError={summaryError}
+      appliedFilters={appliedFilters}
       page={page}
       total={total}
-      onPageChange={(next) => load(appliedFilters, next)}
-      onRefresh={() => load(appliedFilters, page)}
-      onApplyFilters={load}
+      onPageChange={(next) => load(appliedFilters, next, { refreshSummary: false })}
+      onRefresh={() => load(appliedFilters, page, { refreshSummary: true })}
+      onApplyFilters={(nextFilters) => load(nextFilters, 1, { refreshSummary: true })}
       onResetFilters={() => {
         setAppliedFilters({});
         if (tokenId) setSearchParams({});
-        else load();
+        else load({}, 1, { refreshSummary: true });
       }}
     />
   );

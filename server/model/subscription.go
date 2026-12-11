@@ -754,6 +754,19 @@ type SubscriptionPlanSalesSummary struct {
 // SubscriptionOrders in [start, end] (complete_time). Mirrors SumAllTopUpsBetween's purpose:
 // give the admin a per-window "monthly card sold" stat alongside 充值额度.
 func SumSuccessfulSubscriptionOrdersBetween(start, end int64) (SubscriptionOrdersSummary, error) {
+	return sumSuccessfulSubscriptionOrdersBetween(nil, start, end)
+}
+
+// SumSuccessfulSubscriptionOrdersForUsersBetween scopes successful subscription order
+// totals to the specified users. Empty userIDs returns a zero summary rather than all users.
+func SumSuccessfulSubscriptionOrdersForUsersBetween(userIDs []int, start, end int64) (SubscriptionOrdersSummary, error) {
+	if len(userIDs) == 0 {
+		return SubscriptionOrdersSummary{}, nil
+	}
+	return sumSuccessfulSubscriptionOrdersBetween(userIDs, start, end)
+}
+
+func sumSuccessfulSubscriptionOrdersBetween(userIDs []int, start, end int64) (SubscriptionOrdersSummary, error) {
 	type row struct {
 		Count    int64
 		MoneyCNY float64
@@ -761,6 +774,9 @@ func SumSuccessfulSubscriptionOrdersBetween(start, end int64) (SubscriptionOrder
 	}
 	var r row
 	q := DB.Model(&SubscriptionOrder{}).Where("status = ?", common.TopUpStatusSuccess)
+	if len(userIDs) > 0 {
+		q = q.Where("user_id IN ?", userIDs)
+	}
 	if start > 0 {
 		q = q.Where("complete_time >= ?", start)
 	}
@@ -785,6 +801,9 @@ func SumSuccessfulSubscriptionOrdersBetween(start, end int64) (SubscriptionOrder
 		Select("subscription_orders.plan_id AS plan_id, COALESCE(subscription_plans.title, '') AS plan_title, COUNT(subscription_orders.id) AS count").
 		Joins("LEFT JOIN subscription_plans ON subscription_plans.id = subscription_orders.plan_id").
 		Where("subscription_orders.status = ?", common.TopUpStatusSuccess)
+	if len(userIDs) > 0 {
+		planQ = planQ.Where("subscription_orders.user_id IN ?", userIDs)
+	}
 	if start > 0 {
 		planQ = planQ.Where("subscription_orders.complete_time >= ?", start)
 	}

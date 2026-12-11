@@ -1,5 +1,6 @@
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import RecordPagination from '../../../components/workspace/RecordPagination';
+import RecordSummaryStrip from '../../../components/workspace/RecordSummaryStrip';
 import DisclosureIcon from '../../../components/workspace/DisclosureIcon';
 /*
 Copyright (C) 2025 QuantumNous
@@ -85,6 +86,13 @@ const COPY = {
   show: '查看详情',
   hide: '收起详情',
   loadError: '读取任务失败，请刷新重试。',
+  summaryAria: '任务消耗汇总',
+  summaryCharged: '实际消耗',
+  summaryPending: '进行中预扣',
+  summaryTotal: '任务总数',
+  summaryError: '汇总暂不可用',
+  defaultRangeLabel: '近 30 天',
+  filteredRangeLabel: '当前筛选',
   pageLabel: (total, page, pages) =>
     `共 ${total} 条 · 第 ${page} / ${pages} 页`,
 };
@@ -285,6 +293,10 @@ export const GlobalTaskReceipt = ({ record, id }) => {
 
 export const GlobalTaskView = ({
   tasks = [],
+  summary,
+  summaryLoading,
+  summaryError = false,
+  appliedTaskId = '',
   loading = false,
   error = false,
   page = 1,
@@ -306,6 +318,63 @@ export const GlobalTaskView = ({
       else next.add(id);
       return next;
     });
+
+  const showSummary = !error && (summary !== undefined || summaryError);
+  const isSummaryLoading = summaryLoading ?? loading;
+  const completedCount = Number(summary?.completed_count || 0);
+  const pendingCount = Number(summary?.pending_count || 0);
+  const failedCount = Number(summary?.failed_count || 0);
+  const totalCount =
+    summary && Number.isFinite(Number(summary.total_count))
+      ? Number(summary.total_count)
+      : Number(total || 0);
+  const scopeText = String(appliedTaskId || '').trim()
+    ? COPY.filteredRangeLabel
+    : COPY.defaultRangeLabel;
+  const summaryItems = showSummary
+    ? [
+        {
+          key: 'charged',
+          label: COPY.summaryCharged,
+          value:
+            isSummaryLoading || summaryError || summary == null
+              ? '—'
+              : formatEnterpriseTaskCost(summary.charged_quota),
+          detail:
+            !isSummaryLoading && summaryError
+              ? COPY.summaryError
+              : !isSummaryLoading && completedCount > 0
+                ? `已结算 ${completedCount.toLocaleString('zh-CN')} 条`
+                : '',
+          primary: true,
+          error: !isSummaryLoading && summaryError,
+        },
+        {
+          key: 'pending',
+          label: COPY.summaryPending,
+          value:
+            isSummaryLoading || summaryError || summary == null
+              ? '—'
+              : formatEnterpriseTaskCost(summary.pending_reserved_quota),
+          detail:
+            !isSummaryLoading && !summaryError && pendingCount > 0
+              ? `${pendingCount.toLocaleString('zh-CN')} 条待结算`
+              : '',
+        },
+        {
+          key: 'total',
+          label: COPY.summaryTotal,
+          value:
+            loading && isSummaryLoading
+              ? '—'
+              : `${totalCount.toLocaleString('zh-CN')} 条`,
+          detail:
+            !isSummaryLoading && !summaryError && failedCount > 0
+              ? `${scopeText} · 失败退回 ${failedCount.toLocaleString('zh-CN')} 条`
+              : scopeText,
+        },
+      ]
+    : [];
 
   return (
     <main className='global-console-page global-usage-page global-task-page'>
@@ -367,6 +436,12 @@ export const GlobalTaskView = ({
                   </button>
                 </div>
               </form>
+              {showSummary ? (
+                <RecordSummaryStrip
+                  ariaLabel={COPY.summaryAria}
+                  items={summaryItems}
+                />
+              ) : null}
               <div className='global-usage-head' aria-hidden='true'>
                 <span>{COPY.time}</span>
                 <span>{COPY.model}</span>
@@ -475,27 +550,77 @@ export const GlobalTaskView = ({
 
 const GlobalTask = () => {
   const loadVersion = useRef(0);
+  const summaryVersion = useRef(0);
   const [taskId, setTaskId] = useState('');
   const [appliedTaskId, setAppliedTaskId] = useState('');
   const [tasks, setTasks] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryError, setSummaryError] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const pageSize = 20;
 
-  const load = async (nextPage = 1, id = appliedTaskId) => {
+  const loadSummary = (id, startTimestamp, endTimestamp) => {
+    const version = ++summaryVersion.current;
+    setSummaryLoading(true);
+    setSummaryError(false);
+    const statParams = new URLSearchParams({
+      task_id: id || '',
+      start_timestamp: String(startTimestamp),
+      end_timestamp: String(endTimestamp),
+    });
+    API.get(`/api/task/self/stat?${statParams.toString()}`)
+      .then((statResponse) => {
+        if (version !== summaryVersion.current) return;
+        if (
+          statResponse?.data?.success &&
+          statResponse.data?.data &&
+          Number.isFinite(Number(statResponse.data.data.charged_quota))
+        ) {
+          setSummary(statResponse.data.data);
+          setSummaryError(false);
+        } else {
+          setSummary(null);
+          setSummaryError(true);
+        }
+      })
+      .catch(() => {
+        if (version !== summaryVersion.current) return;
+        setSummary(null);
+        setSummaryError(true);
+      })
+      .finally(() => {
+        if (version === summaryVersion.current) {
+          setSummaryLoading(false);
+        }
+      });
+  };
+
+  const load = async (
+    nextPage = 1,
+    id = appliedTaskId,
+    { refreshSummary = true } = {},
+  ) => {
+    const trimmedId = String(id || '').trim();
     const version = ++loadVersion.current;
     setLoading(true);
     setError(false);
     const now = Math.floor(Date.now() / 1000);
+    const startTimestamp = now - 30 * 24 * 60 * 60;
+    const endTimestamp = now + 3600;
     const params = new URLSearchParams({
       p: String(nextPage),
       page_size: String(pageSize),
-      task_id: id || '',
-      start_timestamp: String(now - 30 * 24 * 60 * 60),
-      end_timestamp: String(now + 3600),
+      task_id: trimmedId,
+      start_timestamp: String(startTimestamp),
+      end_timestamp: String(endTimestamp),
     });
+    if (refreshSummary) {
+      loadSummary(trimmedId, startTimestamp, endTimestamp);
+    }
     try {
       const response = await API.get(`/api/task/self?${params.toString()}`);
       if (version !== loadVersion.current) return;
@@ -508,8 +633,12 @@ const GlobalTask = () => {
       setPage(Number(payload.page || nextPage));
     } catch (err) {
       if (version !== loadVersion.current) return;
+      summaryVersion.current++;
       setTasks([]);
       setTotal(0);
+      setSummary(null);
+      setSummaryLoading(false);
+      setSummaryError(false);
       setError(err.message || COPY.loadError);
     } finally {
       if (version === loadVersion.current) setLoading(false);
@@ -517,12 +646,20 @@ const GlobalTask = () => {
   };
 
   useEffect(() => {
-    load(1, '');
+    load(1, '', { refreshSummary: true });
+    return () => {
+      loadVersion.current++;
+      summaryVersion.current++;
+    };
   }, []);
 
   return (
     <GlobalTaskView
       tasks={tasks}
+      summary={summary}
+      summaryLoading={summaryLoading}
+      summaryError={summaryError}
+      appliedTaskId={appliedTaskId}
       loading={loading}
       error={error}
       page={page}
@@ -531,16 +668,20 @@ const GlobalTask = () => {
       taskId={taskId}
       onTaskIdChange={setTaskId}
       onApply={() => {
-        setAppliedTaskId(taskId);
-        load(1, taskId);
+        const trimmed = String(taskId || '').trim();
+        setTaskId(trimmed);
+        setAppliedTaskId(trimmed);
+        load(1, trimmed, { refreshSummary: true });
       }}
       onReset={() => {
         setTaskId('');
         setAppliedTaskId('');
-        load(1, '');
+        load(1, '', { refreshSummary: true });
       }}
-      onRefresh={() => load(page, appliedTaskId)}
-      onPageChange={(next) => load(next, appliedTaskId)}
+      onRefresh={() => load(page, appliedTaskId, { refreshSummary: true })}
+      onPageChange={(next) =>
+        load(next, appliedTaskId, { refreshSummary: false })
+      }
     />
   );
 };

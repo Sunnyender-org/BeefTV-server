@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -58,15 +59,10 @@ func GetAllTask(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-func GetUserTask(c *gin.Context) {
-	pageInfo := common.GetPageQuery(c)
-
-	userId := c.GetInt("id")
-
+func userTaskQueryParams(c *gin.Context) model.SyncTaskQueryParams {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-
-	queryParams := model.SyncTaskQueryParams{
+	return model.SyncTaskQueryParams{
 		SiteMarket:     service.ResolveSiteContext(c.Request.Host).Market,
 		Platform:       constant.TaskPlatform(c.Query("platform")),
 		TaskID:         c.Query("task_id"),
@@ -77,6 +73,13 @@ func GetUserTask(c *gin.Context) {
 		StartTimestamp: startTimestamp,
 		EndTimestamp:   endTimestamp,
 	}
+}
+
+func GetUserTask(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+
+	userId := c.GetInt("id")
+	queryParams := userTaskQueryParams(c)
 
 	items := model.TaskGetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	total := model.TaskCountAllUserTask(userId, queryParams)
@@ -88,6 +91,19 @@ func GetUserTask(c *gin.Context) {
 	}
 	pageInfo.SetItems(rows)
 	common.ApiSuccess(c, pageInfo)
+}
+
+func GetUserTaskStat(c *gin.Context) {
+	userId := c.GetInt("id")
+	queryParams := userTaskQueryParams(c)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	summary, err := model.TaskSummarizeUserTasks(ctx, userId, queryParams)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
 }
 
 func tasksToDto(c *gin.Context, tasks []*model.Task, fillUser bool) ([]*dto.TaskDto, error) {

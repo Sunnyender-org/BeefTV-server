@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -20,12 +21,12 @@ func GetAllLogs(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	username := c.Query("username")
+	username := strings.TrimSpace(c.Query("username"))
 	tokenName := c.Query("token_name")
-	modelName := c.Query("model_name")
+	modelName := strings.TrimSpace(c.Query("model_name"))
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	group := c.Query("group")
-	requestId := c.Query("request_id")
+	requestId := strings.TrimSpace(c.Query("request_id"))
 	includeDeferred, _ := strconv.ParseBool(c.Query("include_deferred"))
 	getLogs := model.GetAllLogs
 	if c.Query("view") == "requests" {
@@ -49,9 +50,9 @@ func GetUserLogs(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
-	modelName := c.Query("model_name")
+	modelName := strings.TrimSpace(c.Query("model_name"))
 	group := c.Query("group")
-	requestId := c.Query("request_id")
+	requestId := strings.TrimSpace(c.Query("request_id"))
 	includeDeferred, _ := strconv.ParseBool(c.Query("include_deferred"))
 	getLogs := model.GetUserLogs
 	if c.Query("view") == "requests" {
@@ -130,8 +131,8 @@ func GetLogsStat(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
-	username := c.Query("username")
-	modelName := c.Query("model_name")
+	username := strings.TrimSpace(c.Query("username"))
+	modelName := strings.TrimSpace(c.Query("model_name"))
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	group := c.Query("group")
 	stat, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, market)
@@ -139,22 +140,46 @@ func GetLogsStat(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	// 同窗口内的全平台在线支付统计（admin 视角，扣除兑换码——兑换码不进
-	// top_ups 表所以天然不计）。订阅成功会镜像到 top_ups，因此前端
-	// 的"支付额度"展示使用 topup_money_cny/topup_money_usd 作为现金主账。
-	topup, terr := model.SumAllTopUpsBetween(startTimestamp, endTimestamp, market)
-	if terr != nil {
-		common.SysError("GetLogsStat: SumAllTopUpsBetween failed: " + terr.Error())
-	}
-	// 同窗口内全平台月卡售出汇总（成功订阅订单）。金额不再叠加到支付额度展示，
-	// 前端主要用 plan counts 渲染 "月卡售出 N 张" chip。失败不阻塞主指标。
+	// 同窗口内的在线支付统计（admin 视角，扣除兑换码——兑换码不进 top_ups 表
+	// 所以天然不计）。按用户名筛选时仅汇总该用户的支付记录；查不到该用户时返回
+	// 零值，若查库出错则显式标记 topup_error=true，绝不把故障伪装成 ¥0.00。
+	var topup model.UserTopUpSummary
+	var terr error
 	var subStat model.SubscriptionOrdersSummary
 	var sterr error
-	if market == "" || market == model.WalletMarketDomestic {
-		subStat, sterr = model.SumSuccessfulSubscriptionOrdersBetween(startTimestamp, endTimestamp)
-	}
-	if sterr != nil {
-		common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersBetween failed: " + sterr.Error())
+	topupError := false
+	if username != "" {
+		userIDs, uerr := model.FindUserIDsByUsername(username)
+		if uerr != nil {
+			topupError = true
+			common.SysError("GetLogsStat: FindUserIDsByUsername failed: " + uerr.Error())
+		} else if len(userIDs) > 0 {
+			topup, terr = model.SumTopUpsForUsersBetween(userIDs, startTimestamp, endTimestamp, market)
+			if terr != nil {
+				topupError = true
+				common.SysError("GetLogsStat: SumTopUpsForUsersBetween failed: " + terr.Error())
+			}
+			if market == "" || market == model.WalletMarketDomestic {
+				subStat, sterr = model.SumSuccessfulSubscriptionOrdersForUsersBetween(userIDs, startTimestamp, endTimestamp)
+			}
+			if sterr != nil {
+				common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersForUsersBetween failed: " + sterr.Error())
+			}
+		}
+	} else {
+		topup, terr = model.SumAllTopUpsBetween(startTimestamp, endTimestamp, market)
+		if terr != nil {
+			topupError = true
+			common.SysError("GetLogsStat: SumAllTopUpsBetween failed: " + terr.Error())
+		}
+		// 同窗口内全平台月卡售出汇总（成功订阅订单）。金额不再叠加到支付额度展示，
+		// 前端主要用 plan counts 渲染 "月卡售出 N 张" chip。失败不阻塞主指标。
+		if market == "" || market == model.WalletMarketDomestic {
+			subStat, sterr = model.SumSuccessfulSubscriptionOrdersBetween(startTimestamp, endTimestamp)
+		}
+		if sterr != nil {
+			common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersBetween failed: " + sterr.Error())
+		}
 	}
 	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, "")
 	c.JSON(http.StatusOK, gin.H{
@@ -171,6 +196,7 @@ func GetLogsStat(c *gin.Context) {
 			"topup_count":              topup.Count,
 			"topup_money_cny":          topup.MoneyCNY,
 			"topup_money_usd":          topup.MoneyUSD,
+			"topup_error":              topupError,
 			"subscription_count":       subStat.Count,
 			"subscription_money_cny":   subStat.MoneyCNY,
 			"subscription_money_usd":   subStat.MoneyUSD,
@@ -181,15 +207,33 @@ func GetLogsStat(c *gin.Context) {
 }
 
 func GetLogsSelfStat(c *gin.Context) {
-	username := c.GetString("username")
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"success": false,
+			"message": "无权访问该统计",
+		})
+		return
+	}
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
-	modelName := c.Query("model_name")
+	modelName := strings.TrimSpace(c.Query("model_name"))
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	group := c.Query("group")
-	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, middleware.GetSiteContext(c).Market)
+	requestId := strings.TrimSpace(c.Query("request_id"))
+	market := middleware.GetSiteContext(c).Market
+	var tokenID int
+	if raw, selected := c.GetQuery("token_id"); selected && strings.TrimSpace(raw) != "" {
+		parsedID, parseErr := strconv.Atoi(strings.TrimSpace(raw))
+		if parseErr != nil || parsedID <= 0 {
+			keyUsageError(c, 400, "Invalid API key selection")
+			return
+		}
+		tokenID = parsedID
+	}
+	quotaNum, err := model.SumUserUsedQuota(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, tokenID, channel, group, requestId, market)
 	if err != nil {
 		common.ApiError(c, err)
 		return

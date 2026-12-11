@@ -189,4 +189,111 @@ func TestSumSuccessfulSubscriptionOrdersBetweenIncludesPlanCounts(t *testing.T) 
 	}
 	require.EqualValues(t, 2, planCounts["端午会员"])
 	require.EqualValues(t, 1, planCounts["高级会员"])
+
+	// User-scoped subscription summary isolates by user_id and fails closed on empty slice.
+	user1Stat, err := SumSuccessfulSubscriptionOrdersForUsersBetween([]int{1}, 90, 120)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, user1Stat.Count)
+	require.InDelta(t, 25, user1Stat.MoneyCNY, 0.000001)
+	require.InDelta(t, 0, user1Stat.MoneyUSD, 0.000001)
+	require.Len(t, user1Stat.Plans, 1)
+	require.Equal(t, "端午会员", user1Stat.Plans[0].PlanTitle)
+
+	emptySubStat, err := SumSuccessfulSubscriptionOrdersForUsersBetween(nil, 90, 120)
+	require.NoError(t, err)
+	require.Zero(t, emptySubStat.Count)
+	require.Zero(t, emptySubStat.MoneyCNY)
+	require.Zero(t, emptySubStat.MoneyUSD)
+}
+
+func TestSumTopUpsForUsersBetweenIsolatesUsersAndFailsClosed(t *testing.T) {
+	truncateTables(t)
+	previousQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = float64(dollar)
+	t.Cleanup(func() {
+		common.QuotaPerUnit = previousQuotaPerUnit
+	})
+
+	alice := &User{Username: "alice-pay", Password: "x", AffCode: "ALICEPAY1"}
+	bob := &User{Username: "bob-pay", Password: "x", AffCode: "BOBPAY1"}
+	require.NoError(t, DB.Create(alice).Error)
+	require.NoError(t, DB.Create(bob).Error)
+
+	rows := []*TopUp{
+		{
+			UserId:        alice.Id,
+			Amount:        100,
+			Money:         100,
+			TradeNo:       "u-alice-ent-cny",
+			PaymentMethod: "wxpay",
+			ProductType:   TopUpProductTypeEnterpriseCredit,
+			CompleteTime:  200,
+			Status:        common.TopUpStatusSuccess,
+		},
+		{
+			UserId:        alice.Id,
+			Amount:        50 * dollar,
+			Money:         10,
+			TradeNo:       "u-alice-ent-usd",
+			PaymentMethod: "anyway",
+			ProductType:   TopUpProductTypeEnterpriseCredit,
+			ProductKey:    EnterpriseCardCreditProductID,
+			CompleteTime:  210,
+			Status:        common.TopUpStatusSuccess,
+		},
+		{
+			UserId:        alice.Id,
+			Amount:        50,
+			Money:         50,
+			TradeNo:       "u-alice-dom-cny",
+			PaymentMethod: "alipay",
+			CompleteTime:  220,
+			Status:        common.TopUpStatusSuccess,
+		},
+		{
+			UserId:        bob.Id,
+			Amount:        500,
+			Money:         500,
+			TradeNo:       "u-bob-ent-cny",
+			PaymentMethod: "alipay",
+			ProductType:   TopUpProductTypeEnterpriseCredit,
+			CompleteTime:  205,
+			Status:        common.TopUpStatusSuccess,
+		},
+	}
+	for _, row := range rows {
+		require.NoError(t, DB.Create(row).Error)
+	}
+
+	ids, err := FindUserIDsByUsername("  alice-pay  ")
+	require.NoError(t, err)
+	require.Equal(t, []int{alice.Id}, ids)
+
+	missingIDs, err := FindUserIDsByUsername("nobody")
+	require.NoError(t, err)
+	require.Empty(t, missingIDs)
+
+	aliceAll, err := SumTopUpsForUsersBetween(ids, 190, 250)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, aliceAll.Count)
+	require.InDelta(t, 150, aliceAll.MoneyCNY, 0.000001)
+	require.InDelta(t, 10, aliceAll.MoneyUSD, 0.000001)
+
+	aliceEnt, err := SumTopUpsForUsersBetween(ids, 190, 250, WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, aliceEnt.Count)
+	require.InDelta(t, 100, aliceEnt.MoneyCNY, 0.000001)
+	require.InDelta(t, 10, aliceEnt.MoneyUSD, 0.000001)
+
+	aliceDom, err := SumTopUpsForUsersBetween(ids, 190, 250, WalletMarketDomestic)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, aliceDom.Count)
+	require.InDelta(t, 50, aliceDom.MoneyCNY, 0.000001)
+	require.InDelta(t, 0, aliceDom.MoneyUSD, 0.000001)
+
+	emptyStat, err := SumTopUpsForUsersBetween(nil, 190, 250)
+	require.NoError(t, err)
+	require.Zero(t, emptyStat.Count)
+	require.Zero(t, emptyStat.MoneyCNY)
+	require.Zero(t, emptyStat.MoneyUSD)
 }

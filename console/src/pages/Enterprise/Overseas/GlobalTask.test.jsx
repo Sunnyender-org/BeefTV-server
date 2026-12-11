@@ -315,3 +315,63 @@ test('enterprise task receipt shows submitting API key name when present and omi
   );
   expect(withoutKey).not.toContain('<dt>API Key</dt>');
 });
+
+test('enterprise task view shows summary strip separating settled and pending amounts', () => {
+  const html = renderToStaticMarkup(
+    <GlobalTaskView
+      tasks={[settled]}
+      total={12}
+      summary={{
+        total_count: 12,
+        completed_count: 7,
+        pending_count: 3,
+        failed_count: 2,
+        charged_quota: 6200000,
+        pending_reserved_quota: 1500000,
+      }}
+    />,
+  );
+  expect(html).toContain('实际消耗');
+  expect(html).toContain('¥12.4');
+  expect(html).toContain('已结算 7 条');
+  expect(html).toContain('进行中预扣');
+  expect(html).toContain('¥3');
+  expect(html).toContain('3 条待结算');
+  expect(html).toContain('任务总数');
+  expect(html).toContain('12 条');
+  expect(html).toContain('近 30 天 · 失败退回 2 条');
+
+  const loadingHtml = renderToStaticMarkup(
+    <GlobalTaskView tasks={[]} loading summary={null} />,
+  );
+  expect(loadingHtml).toContain('实际消耗');
+  expect(loadingHtml).not.toContain('¥0');
+
+  const errHtml = renderToStaticMarkup(
+    <GlobalTaskView tasks={[settled]} total={1} summary={null} summaryError />,
+  );
+  const summaryHtml = errHtml.match(
+    /<section class="workspace-record-summary"[\s\S]*?<\/section>/,
+  )?.[0];
+  expect(summaryHtml).toBeTruthy();
+  expect(summaryHtml).toContain('汇总暂不可用');
+  expect(summaryHtml).toContain('—');
+  expect(summaryHtml).not.toContain('¥0');
+
+  // Task rows render immediately even while summary is still loading
+  const decoupledHtml = renderToStaticMarkup(
+    <GlobalTaskView
+      tasks={[settled]}
+      total={1}
+      loading={false}
+      summaryLoading={true}
+      summary={null}
+    />,
+  );
+  expect(decoupledHtml).toContain('seedance-1-5-pro');
+  const decoupledSummary = decoupledHtml.match(
+    /<section class="workspace-record-summary"[\s\S]*?<\/section>/,
+  )?.[0];
+  expect(decoupledSummary).toContain('—');
+  expect(decoupledSummary).not.toContain('¥0');
+});

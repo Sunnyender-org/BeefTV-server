@@ -861,6 +861,47 @@ type UserTopUpSummary struct {
 	MoneyUSD   float64 `json:"money_usd"` // stripe/infini/waffo/paypal/anyway (USD checkout amount)
 }
 
+// FindUserIDsByUsername resolves user IDs matching the exact username across
+// both users (including soft-deleted rows) and historical logs (covering
+// hard-deleted accounts whose logs and top_ups still remain).
+func FindUserIDsByUsername(username string) ([]int, error) {
+	trimmed := strings.TrimSpace(username)
+	if trimmed == "" || DB == nil {
+		return nil, nil
+	}
+	var ids []int
+	if err := DB.Unscoped().Model(&User{}).Where("username = ?", trimmed).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	seen := make(map[int]struct{}, len(ids))
+	result := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			result = append(result, id)
+		}
+	}
+	if LOG_DB != nil {
+		var logIDs []int
+		if err := LOG_DB.Model(&Log{}).Distinct("user_id").Where("username = ? AND user_id > 0", trimmed).Pluck("user_id", &logIDs).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range logIDs {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				result = append(result, id)
+			}
+		}
+	}
+	return result, nil
+}
+
 // SumAllTopUpsBetween 返回 [start, end] 时间区间内**所有用户**的成功充值合计：
 // 到账额度（兼容旧 topup_quota）、实际支付金额分币种、笔数。
 //
@@ -870,6 +911,19 @@ type UserTopUpSummary struct {
 //
 // start/end 都是 Unix 秒；end<=0 视为不限上界（含未来）；start<=0 不限下界。
 func SumAllTopUpsBetween(start, end int64, markets ...string) (UserTopUpSummary, error) {
+	return sumTopUpsBetween(nil, start, end, markets...)
+}
+
+// SumTopUpsForUsersBetween 返回 [start, end] 时间区间内指定用户集合的成功充值合计。
+// 当 userIDs 为空时直接返回零值，避免误退化为全平台统计。
+func SumTopUpsForUsersBetween(userIDs []int, start, end int64, markets ...string) (UserTopUpSummary, error) {
+	if len(userIDs) == 0 {
+		return UserTopUpSummary{}, nil
+	}
+	return sumTopUpsBetween(userIDs, start, end, markets...)
+}
+
+func sumTopUpsBetween(userIDs []int, start, end int64, markets ...string) (UserTopUpSummary, error) {
 	type row struct {
 		DomesticAmount int64
 		GlobalQuota    int64
@@ -879,6 +933,9 @@ func SumAllTopUpsBetween(start, end int64, markets ...string) (UserTopUpSummary,
 	}
 	var r row
 	q := scopeUserTopUpMarket(DB.Model(&TopUp{}).Where("status = ?", common.TopUpStatusSuccess), markets...)
+	if len(userIDs) > 0 {
+		q = q.Where("user_id IN ?", userIDs)
+	}
 	if start > 0 {
 		q = q.Where("complete_time >= ?", start)
 	}

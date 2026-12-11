@@ -22,21 +22,10 @@ import { Tag, Space, Skeleton } from '@douyinfe/semi-ui';
 import { formatTpmStat, renderMixedQuota } from '../../../helpers';
 import CompactModeToggle from '../../common/ui/CompactModeToggle';
 import { useMinimumLoadingTime } from '../../../hooks/common/useMinimumLoadingTime';
-
-const formatMoney = (value) => {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n)) return '0.00';
-  return n.toFixed(2);
-};
-
-const renderTopupPaymentMoney = (stat) => {
-  const moneyCny = Number(stat?.topup_money_cny || 0);
-  const moneyUsd = Number(stat?.topup_money_usd || 0);
-  const parts = [];
-  if (moneyCny > 0) parts.push(`¥${formatMoney(moneyCny)}`);
-  if (moneyUsd > 0) parts.push(`$${formatMoney(moneyUsd)}`);
-  return parts.length > 0 ? parts.join(' · ') : '¥0.00';
-};
+import {
+  renderTopupPaymentMoney,
+  getPaymentQuotaTooltip,
+} from './usage-logs-actions-format';
 
 const renderSubscriptionPlanCounts = (stat, t) => {
   const plans = Array.isArray(stat?.subscription_plan_counts)
@@ -55,6 +44,8 @@ const renderSubscriptionPlanCounts = (stat, t) => {
 
 const LogsActions = ({
   stat,
+  statUsername = '',
+  statError = false,
   loadingStat,
   showStat,
   compactMode,
@@ -84,6 +75,13 @@ const LogsActions = ({
   return (
     <div className='flex flex-col md:flex-row justify-between items-start md:items-center gap-2 w-full'>
       <Skeleton loading={needSkeleton} active placeholder={placeholder}>
+        {statError || !stat ? (
+          <Space wrap>
+            <Tag color='red' style={statTagStyle} className='!rounded-lg'>
+              {t('统计暂不可用，请重试')}
+            </Tag>
+          </Space>
+        ) : (
         <Space wrap>
           <Tag
             color='blue'
@@ -97,19 +95,20 @@ const LogsActions = ({
               enterprise: stat.enterprise_quota,
             })}
           </Tag>
-          {/* 支付额度：仅管理员视角展示，代表当前时间窗内全平台成功支付金额。
+          {/* 支付额度：仅管理员视角展示，随时间范围、市场及用户名筛选联动。
               会员支付已进入该口径；会员售出 chip 只展示套餐结构。 */}
           {isAdminUser && (
             <Tag
-              color='green'
+              color={stat?.topup_error ? 'red' : 'green'}
               style={statTagStyle}
               className='!rounded-lg'
+              title={getPaymentQuotaTooltip(statUsername, t, Boolean(stat?.topup_error))}
             >
               {t('支付额度')}: {renderTopupPaymentMoney(stat)}
             </Tag>
           )}
           {/* 会员售出只展示结构明细；金额已进入支付额度口径，避免重复读数。 */}
-          {isAdminUser && (stat.subscription_count || 0) > 0 && (
+          {isAdminUser && !stat?.topup_error && (stat.subscription_count || 0) > 0 && (
             <Tag
               color='orange'
               style={statTagStyle}
@@ -151,6 +150,7 @@ const LogsActions = ({
             }
           </Tag>
         </Space>
+        )}
       </Skeleton>
 
       <CompactModeToggle

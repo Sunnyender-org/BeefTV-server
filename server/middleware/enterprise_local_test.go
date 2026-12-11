@@ -30,6 +30,8 @@ func TestEnterpriseLocalBoundaryRejectsUnintegratedFundsPaths(t *testing.T) {
 		{"GET", "/api/enterprise/workspace", "enterprise.localhost", 200},
 		{"GET", "/api/task", "enterprise.localhost", 200},
 		{"GET", "/api/task/self", "enterprise.localhost", 200},
+		{"GET", "/api/task/self/stat", "enterprise.localhost", 200},
+		{"POST", "/api/task/self/stat", "enterprise.localhost", 503},
 		{"GET", "/api/compute/h3", "enterprise.localhost", 200},
 		{"GET", "/api/compute/h3/internal", "enterprise.localhost", 200},
 		{"POST", "/api/compute/h3", "enterprise.localhost", 503},

@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -982,6 +983,122 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	query := applySyncTaskQueryParams(scopeTaskEnterpriseMarket(DB.Model(&Task{}).Where("user_id = ?", userId), queryParams.SiteMarket), queryParams, false)
 	_ = query.Count(&total).Error
 	return total
+}
+
+// UserTaskSummary aggregates customer-visible task billing totals across all
+// matching rows using the same settlement semantics as TaskUsageDisplayOf and
+// online image billing ledgers.
+type UserTaskSummary struct {
+	TotalCount           int64 `json:"total_count"`
+	CompletedCount       int64 `json:"completed_count"`
+	PendingCount         int64 `json:"pending_count"`
+	FailedCount          int64 `json:"failed_count"`
+	ChargedQuota         int64 `json:"charged_quota"`
+	PendingReservedQuota int64 `json:"pending_reserved_quota"`
+}
+
+const userTaskSummaryBatchSize = 500
+
+func TaskSummarizeUserTasks(ctx context.Context, userId int, queryParams SyncTaskQueryParams) (UserTaskSummary, error) {
+	var summary UserTaskSummary
+	if DB == nil || userId <= 0 {
+		return summary, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastID int64
+	for {
+		var batch []*Task
+		q := applySyncTaskQueryParams(
+			scopeTaskEnterpriseMarket(DB.WithContext(ctx).Model(&Task{}).Where("user_id = ?", userId), queryParams.SiteMarket),
+			queryParams,
+			false,
+		).Select("id, task_id, user_id, platform, status, quota, private_data").
+			Where("id > ?", lastID).
+			Order("id ASC").
+			Limit(userTaskSummaryBatchSize)
+		if err := q.Find(&batch).Error; err != nil {
+			return UserTaskSummary{}, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		lastID = batch[len(batch)-1].ID
+
+		var needsReserveHydration []*Task
+		var onlineImageIDs []string
+		for _, task := range batch {
+			if task == nil {
+				continue
+			}
+			if task.Platform == constant.TaskPlatformOnlineImage && task.TaskID != "" {
+				onlineImageIDs = append(onlineImageIDs, task.TaskID)
+				continue
+			}
+			if task.PrivateData.OriginalReservedQuota <= 0 &&
+				task.PrivateData.VideoSubmissionID != "" {
+				needsReserveHydration = append(needsReserveHydration, task)
+			}
+		}
+		if len(needsReserveHydration) > 0 {
+			HydrateOriginalReservedQuota(needsReserveHydration)
+		}
+		onlineLedgers := map[string]OnlineTaskBillingLedger{}
+		if len(onlineImageIDs) > 0 {
+			var ledgers []OnlineTaskBillingLedger
+			if err := DB.WithContext(ctx).Where("user_id = ? AND task_id IN ?", userId, onlineImageIDs).Find(&ledgers).Error; err != nil {
+				return UserTaskSummary{}, err
+			}
+			for _, ledger := range ledgers {
+				onlineLedgers[ledger.TaskID] = ledger
+			}
+		}
+		for _, task := range batch {
+			if task == nil {
+				continue
+			}
+			summary.TotalCount++
+			if ledger, ok := onlineLedgers[task.TaskID]; ok && task.Platform == constant.TaskPlatformOnlineImage {
+				switch ledger.State {
+				case OnlineTaskBillingStateSettled:
+					summary.CompletedCount++
+					charged := ledger.ActualQuota - ledger.ShortfallQuota
+					if charged < 0 {
+						charged = 0
+					}
+					summary.ChargedQuota += charged
+				case OnlineTaskBillingStateRefunded:
+					summary.FailedCount++
+				default:
+					summary.PendingCount++
+					if ledger.ReservedQuota > 0 {
+						summary.PendingReservedQuota += ledger.ReservedQuota
+					}
+				}
+				continue
+			}
+			usage := TaskUsageDisplayOf(task)
+			switch usage.State {
+			case TaskUsageCompleted:
+				summary.CompletedCount++
+				if usage.ChargedQuota > 0 {
+					summary.ChargedQuota += int64(usage.ChargedQuota)
+				}
+			case TaskUsageFailed:
+				summary.FailedCount++
+			default:
+				summary.PendingCount++
+				if usage.ReservedQuota > 0 {
+					summary.PendingReservedQuota += int64(usage.ReservedQuota)
+				}
+			}
+		}
+		if len(batch) < userTaskSummaryBatchSize {
+			break
+		}
+	}
+	return summary, nil
 }
 func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo := dto.NewOpenAIVideo()

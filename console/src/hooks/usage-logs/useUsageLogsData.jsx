@@ -97,10 +97,9 @@ export const useLogsData = () => {
     : 'logs-billing-display-mode-user';
 
   // Statistics state
-  const [stat, setStat] = useState({
-    quota: 0,
-    token: 0,
-  });
+  const [stat, setStat] = useState(null);
+  const [statUsername, setStatUsername] = useState('');
+  const [statError, setStatError] = useState(false);
 
   // Form state
   const [formApi, setFormApi] = useState(null);
@@ -111,6 +110,7 @@ export const useLogsData = () => {
     model_name: '',
     channel: '',
     group: '',
+    market: '',
     request_id: '',
     include_deferred: false,
     dateRange: [
@@ -263,7 +263,7 @@ export const useLogsData = () => {
     }
 
     return {
-      username: formValues.username || '',
+      username: String(formValues.username || '').trim(),
       token_name: formValues.token_name || '',
       model_name: formValues.model_name || '',
       start_timestamp,
@@ -278,7 +278,7 @@ export const useLogsData = () => {
   };
 
   // Statistics functions
-  const getLogSelfStat = async () => {
+  const getLogSelfStat = async (seq) => {
     const {
       token_name,
       model_name,
@@ -286,6 +286,7 @@ export const useLogsData = () => {
       end_timestamp,
       group,
       market,
+      request_id,
       logType: formLogType,
     } = getFormValues();
     const currentLogType = formLogType !== undefined ? formLogType : logType;
@@ -299,17 +300,24 @@ export const useLogsData = () => {
       end_timestamp: String(localEndTimestamp),
       group,
       market: market || '',
+      request_id: String(request_id || '').trim(),
     });
     let res = await API.get(`/api/log/self/stat?${params.toString()}`);
+    if (seq !== statSeqRef.current) return;
     const { success, message, data } = res.data;
     if (success) {
       setStat(data);
+      setStatUsername('');
+      setStatError(false);
     } else {
+      setStat(null);
+      setStatUsername('');
+      setStatError(true);
       showError(message);
     }
   };
 
-  const getLogStat = async () => {
+  const getLogStat = async (seq) => {
     const {
       username,
       token_name,
@@ -336,10 +344,16 @@ export const useLogsData = () => {
       market: market || '',
     });
     let res = await API.get(`/api/log/stat?${params.toString()}`);
+    if (seq !== statSeqRef.current) return;
     const { success, message, data } = res.data;
     if (success) {
       setStat(data);
+      setStatUsername(username);
+      setStatError(false);
     } else {
+      setStat(null);
+      setStatUsername('');
+      setStatError(true);
       showError(message);
     }
   };
@@ -347,17 +361,23 @@ export const useLogsData = () => {
   const handleEyeClick = async () => {
     const seq = ++statSeqRef.current;
     setLoadingStat(true);
+    setStatError(false);
     try {
       if (isAdminUser) {
-        await getLogStat();
+        await getLogStat(seq);
       } else {
-        await getLogSelfStat();
+        await getLogSelfStat(seq);
       }
       if (seq === statSeqRef.current) {
         setShowStat(true);
       }
     } catch {
-      // Error toast is already handled by API interceptor.
+      if (seq === statSeqRef.current) {
+        setStat(null);
+        setStatUsername('');
+        setStatError(true);
+        setShowStat(true);
+      }
     } finally {
       if (seq === statSeqRef.current) {
         setLoadingStat(false);
@@ -988,6 +1008,8 @@ export const useLogsData = () => {
     pageSize,
     logType,
     stat,
+    statUsername,
+    statError,
     isAdminUser,
 
     // Form state
