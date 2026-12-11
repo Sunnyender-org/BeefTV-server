@@ -128,6 +128,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		strings.HasPrefix(name, "veo-") ||
 		isAliWanVideoModel(name) ||
 		strings.HasPrefix(name, "vod/wand-vega-video/") ||
+		strings.HasPrefix(name, "vod/vs/") ||
 		strings.HasPrefix(name, "grok-imagine-video-") ||
 		strings.HasPrefix(name, "sora-2-") {
 		return "/v1/videos", true

@@ -14,8 +14,8 @@ func parseVegaResult(t *videoTask, upstream string) (*rc.TaskInfo, error) {
 }
 
 func parseVegaResultWithBilling(t *videoTask, upstream string, billing *rc.WandVideoBilling) (*rc.TaskInfo, error) {
-	version := strings.TrimPrefix(upstream, rc.WandVideoPrefix)
-	if t.Input.ModelName != "wand-vega-video" || t.Input.ModelVersion != version {
+	expectedModel, version, ok := rc.ParseVODVegaUpstream(upstream)
+	if !ok || t.Input.ModelName != expectedModel || t.Input.ModelVersion != version {
 		return nil, fmt.Errorf("video result does not match the submitted model")
 	}
 	result := &rc.TaskInfo{TaskID: t.TaskID, Status: model.TaskStatusSuccess, Progress: "100%", BillingResolution: t.Input.OutputConfig.Resolution}
@@ -33,7 +33,7 @@ func parseVegaResultWithBilling(t *videoTask, upstream string, billing *rc.WandV
 		return nil, fmt.Errorf("finished video task is missing its video")
 	}
 	switch version {
-	case "1.0-pro", "1.5-pro":
+	case "1.0-pro", "1.5-pro", "1.5-flash", "2.5-flash":
 		tokens, outSec, inSec, err := vegaBillingTokensWithSeconds(t, outputIndex, version, billing)
 		if err != nil {
 			return nil, err
@@ -95,7 +95,7 @@ func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string,
 	}
 	seconds := *u.OutputSeconds
 	maxSeconds := 15.0
-	if version == "1.5-pro" {
+	if rc.IsWandSeedance25Version(version) {
 		maxSeconds = 30
 	}
 	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 4 || seconds > maxSeconds ||

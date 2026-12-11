@@ -21,12 +21,12 @@ import (
 )
 
 type vegaPlan struct {
-	version, resolution string
-	body                map[string]any
-	files               []map[string]string
-	parameters          map[string]any
-	additional          map[string]any
-	seconds, cost       float64
+	modelName, version, upstream, resolution string
+	body                                     map[string]any
+	files                                    []map[string]string
+	parameters                               map[string]any
+	additional                               map[string]any
+	seconds, cost                            float64
 }
 
 func publicPricingInfo(info *rc.RelayInfo) *rc.RelayInfo {
@@ -44,25 +44,37 @@ func (a *TaskAdaptor) validateVega(c *gin.Context, info *rc.RelayInfo, req rc.Ta
 	if info.WalletMarket != model.WalletMarketEnterprise {
 		return fail(fmt.Errorf("video route is available only in the enterprise market"))
 	}
-	version := rc.ResolveWandVideoVersion(c, info)
+	mappedUpstream := rc.ResolveWandVideoUpstream(c, info)
+	version := rc.WandVideoVersion(info.OriginModelName, mappedUpstream)
+	modelName, _, ok := rc.ParseVODVegaUpstream(mappedUpstream)
 	// Admission also runs before model mapping. The final body below requires
 	// the exact explicit mapping; no public request can pick a supplier version.
-	if version == "" {
+	if version == "" || !ok {
 		return fail(fmt.Errorf("video model has no compatible supplier route"))
 	}
-	p := &vegaPlan{version: version,
-		body: map[string]any{}, parameters: map[string]any{"ReturnVegaUsage": true}, additional: map[string]any{}}
+	p := &vegaPlan{
+		modelName:  modelName,
+		version:    version,
+		upstream:   mappedUpstream,
+		body:       map[string]any{},
+		parameters: map[string]any{},
+		additional: map[string]any{},
+	}
 	var err error
 	switch p.version {
 	case "1.0-lite":
+		p.parameters["ReturnVegaUsage"] = true
 		err = p.buildH3(c, info)
 	default:
-		err = p.buildPro(c, info, req)
+		err = p.buildPro(c, info, req, mappedUpstream)
 	}
 	if err != nil {
 		return fail(err)
 	}
-	a.vega, a.upstream = p, rc.WandVideoPrefix+version
+	a.vega, a.upstream = p, p.upstream
+	if info.ChannelMeta != nil && (info.IsModelMapped || (info.UpstreamModelName != "" && info.UpstreamModelName != info.OriginModelName)) {
+		info.UpstreamModelName = p.upstream
+	}
 	draftID, _ := p.additional["draft_task_id"].(string)
 	omniType, _ := p.additional["omni_reference_task_type"].(string)
 	info.Action = vegaTaskAction(p.files, draftID, omniType)
@@ -94,7 +106,7 @@ func (p *vegaPlan) addFile(category, usage, source string) error {
 	return nil
 }
 
-func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmitReq) error {
+func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmitReq, mappedUpstream string) error {
 	var raw map[string]any
 	if err := rc.UnmarshalVideoRequest(c, &raw); err != nil {
 		return err
@@ -121,6 +133,15 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		return err
 	}
 	p.resolution = strings.ToLower(body.Resolution)
+	imageCount, videoCount, audioCount, _, _ := eff.MediaCounts()
+	selModel, selVersion, selUpstream, ok := rc.SelectVODSeedanceRoute(info.OriginModelName, mappedUpstream, p.resolution, videoCount > 0)
+	if !ok {
+		return fmt.Errorf("video model has no compatible supplier route")
+	}
+	p.modelName, p.version, p.upstream = selModel, selVersion, selUpstream
+	if p.modelName == "wand-vega-video" {
+		p.parameters["ReturnVegaUsage"] = true
+	}
 	out := map[string]any{"StorageMode": "Temporary", "Resolution": strings.ToUpper(p.resolution)}
 	if body.DraftTaskID != "" {
 		// Supplier 1.5-pro draft_task_id rejects resent generation fields such as
@@ -167,7 +188,6 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		p.additional["output_format"] = body.OutputFormat
 	}
 	var texts []string
-	imageCount, videoCount, audioCount, _, _ := eff.MediaCounts()
 	for _, item := range body.Content {
 		category, usage, source := "Image", "Reference", ""
 		switch item.Type {
@@ -307,7 +327,10 @@ func hasOnlyKeyframeFiles(files []map[string]string) bool {
 
 func (a *TaskAdaptor) buildVegaBody(info *rc.RelayInfo) (io.Reader, error) {
 	p := a.vega
-	if p == nil || info.WalletMarket != model.WalletMarketEnterprise || rc.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != p.version {
+	expectedModel, expectedVersion, ok := rc.ParseVODVegaUpstream(info.UpstreamModelName)
+	if p == nil || info.WalletMarket != model.WalletMarketEnterprise || !ok ||
+		expectedModel != p.modelName || expectedVersion != p.version ||
+		rc.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != p.version {
 		return nil, fmt.Errorf("video model requires an explicit compatible supplier mapping")
 	}
 	app, _, _, err := tencent.ParseVODCredential(a.key)
@@ -315,7 +338,7 @@ func (a *TaskAdaptor) buildVegaBody(info *rc.RelayInfo) (io.Reader, error) {
 		return nil, err
 	}
 	body := p.body
-	body["SubAppId"], body["ModelName"], body["ModelVersion"] = app, "wand-vega-video", p.version
+	body["SubAppId"], body["ModelName"], body["ModelVersion"] = app, p.modelName, p.version
 	if info.TaskRelayInfo != nil && info.PublicTaskID != "" {
 		body["SessionId"] = info.PublicTaskID
 	}
@@ -333,12 +356,14 @@ func (a *TaskAdaptor) buildVegaBody(info *rc.RelayInfo) (io.Reader, error) {
 		}
 		ext[key] = string(encoded)
 	}
-	encoded, err := common.Marshal(ext)
-	if err != nil {
-		return nil, err
+	if len(ext) > 0 {
+		encoded, err := common.Marshal(ext)
+		if err != nil {
+			return nil, err
+		}
+		body["ExtInfo"] = string(encoded)
 	}
-	body["ExtInfo"] = string(encoded)
-	encoded, err = common.Marshal(body)
+	encoded, err := common.Marshal(body)
 	return bytes.NewReader(encoded), err
 }
 
@@ -354,7 +379,7 @@ func (a *TaskAdaptor) estimateVega(c *gin.Context, info *rc.RelayInfo) map[strin
 }
 
 func (a *TaskAdaptor) EstimatePreConsumedQuota(c *gin.Context, info *rc.RelayInfo) (int, error) {
-	if a.vega != nil && strings.Contains(a.vega.version, "pro") {
+	if a.vega != nil && rc.IsWandSeedanceVersion(a.vega.version) {
 		return (&doubao.TaskAdaptor{}).EstimatePreConsumedQuota(c, publicPricingInfo(info))
 	}
 	return info.PriceData.Quota, nil

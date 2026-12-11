@@ -15,6 +15,7 @@ import (
 	taskklingv4 "github.com/QuantumNous/new-api/relay/channel/task/klingv4"
 	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	"github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
@@ -373,7 +374,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	if spec.Payload != "seedance" || spec.Seconds == nil {
 		return
 	}
-	if ratio_setting.SeedancePortraitBase(entry.Id) != "" || entry.Id == "seedance-2.0" || entry.Id == "seedance-2.5" {
+	if ratio_setting.SeedancePortraitBase(entry.Id) != "" || entry.Id == "seedance-2.0" || entry.Id == "seedance-2.5" || entry.Id == "seedance-2.5-flash" {
 		entry.DisplayName = spec.Label
 		entry.VideoPricing = map[string]any{
 			"currency":      "CNY",
@@ -382,6 +383,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"display_lines": formatVideoPricingDisplayLines(spec.Pricing),
 		}
 	}
+	minVideoPixels, maxVideoPixels := relaycommon.SeedanceReferenceVideoPixelBounds(spec.ID, "", true)
 	refs := map[string]any{
 		// The Seedance catalog and submit validator do not impose a character
 		// ceiling. Do not advertise an invented client-side rejection threshold.
@@ -395,7 +397,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		"maxAudioTotalDurationSeconds": spec.Audios.MaxTotalSeconds,
 		"minVideoWidth":                300, "maxVideoWidth": 6000, "minVideoHeight": 300, "maxVideoHeight": 6000,
 		"minVideoAspect": 0.4, "maxVideoAspect": 2.5,
-		"minVideoPixels": 407696, "maxVideoPixels": 8295044,
+		"minVideoPixels": minVideoPixels, "maxVideoPixels": maxVideoPixels,
 	}
 	applyVideoImageDimensionCapabilities(refs, spec)
 	operations := []string{"text_to_video"}

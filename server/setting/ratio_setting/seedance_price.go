@@ -33,15 +33,19 @@ var seedancePriceTiers = map[string][]SeedancePriceTier{
 		{"480p", 1, 42.0 / 70}, {"720p", 1, 42.0 / 70},
 		{"1080p", 77.0 / 70, 46.0 / 70},
 	},
+	"doubao-seedance-2-5-flash-261115": {
+		{"480p", 1, 28.0 / 46}, {"720p", 1, 28.0 / 46},
+	},
 }
 
 // Catalog names such as seedance-2.0 share the official token-tier shape.
 // Only SeedancePriceTiersForDisplay may follow these aliases. Billing still
 // uses SeedancePriceTiers / SeedanceTokenPriceRatio on the exact stored id.
 var seedanceDisplayAliases = map[string]string{
-	"seedance-2.0":      "doubao-seedance-2-0-260128",
-	"seedance-2.0-fast": "doubao-seedance-2-0-fast-260128",
-	"seedance-2.5":      "doubao-seedance-2-5-260628",
+	"seedance-2.0":       "doubao-seedance-2-0-260128",
+	"seedance-2.0-fast":  "doubao-seedance-2-0-fast-260128",
+	"seedance-2.5":       "doubao-seedance-2-5-260628",
+	"seedance-2.5-flash": "doubao-seedance-2-5-flash-261115",
 }
 
 func SeedancePriceTiers(model string) []SeedancePriceTier {

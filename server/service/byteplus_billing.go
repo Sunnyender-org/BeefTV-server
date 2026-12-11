@@ -162,6 +162,8 @@ func canonicalBytePlusModelKey(raw string) (key, label, lineCode, lineName strin
 	}
 
 	switch {
+	case strings.Contains(norm, "seedance-2.5-flash") || strings.Contains(norm, "seedance-2-5-flash"):
+		return "seedance-2.5-flash", "seedance-2.5-flash", "bp_video", "ModelArk 视频", true
 	case strings.Contains(norm, "seedance-2.5") || strings.Contains(norm, "seedance-2-5"):
 		return "seedance-2.5", "seedance-2.5", "bp_video", "ModelArk 视频", true
 	case strings.Contains(norm, "seedance-2.0-fast") || strings.Contains(norm, "seedance-2-0-fast"):

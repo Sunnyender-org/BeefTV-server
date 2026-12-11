@@ -586,6 +586,8 @@ func callTencentBillingAction(
 // BeefTV model keys. Both ClassifyTencentBillRow and CanonicalTencentModelKey use it.
 var tencentVODCodeToModel = map[string]string{
 	"vega15pro":    "seedance-2.5",
+	"vega15flash":  "seedance-2.5-flash",
+	"sv25flash":    "seedance-2.5-flash",
 	"vega1pro":     "seedance-2.0",
 	"vega1lite":    "minimax-h3",
 	"wan3":         "wan3.0-video",

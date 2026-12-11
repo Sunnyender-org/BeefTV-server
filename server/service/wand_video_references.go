@@ -31,19 +31,24 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 	}
 	maxSeconds, maxBytes, minDimension, maxDimension := 15.0, int64(50<<20), 300, 6000
 	maxImages, maxVideos, maxAudios, maxFiles := 9, 3, 3, 12
-	if version == "1.5-pro" {
-		maxSeconds, maxBytes = 30, 200<<20
-		maxImages, maxVideos, maxAudios, maxFiles = 30, 10, 10, 50
+	allowAudioOnly := false
+	var minPixels, maxPixels int64 = 409600, 8295044
+	if limits, ok := rc.WandSeedanceLimitsForVersion(version); ok {
+		maxSeconds = float64(limits.MaxSeconds)
+		maxBytes = limits.MaxVideoBytes
+		maxImages, maxVideos, maxAudios, maxFiles = limits.MaxImages, limits.MaxVideos, limits.MaxAudios, limits.MaxFiles
+		allowAudioOnly = limits.AllowAudioOnly
+		minPixels, maxPixels = limits.MinVideoPixels, limits.MaxVideoPixels
 	} else if version == "1.0-lite" {
 		minDimension, maxDimension = 256, 5760
-	} else if version != "1.0-pro" {
+	} else {
 		return nil, fmt.Errorf("unsupported video route")
 	}
 	counts := map[string]int{}
 	for _, ref := range refs {
 		counts[ref["Category"]]++
 	}
-	if counts["Image"] > maxImages || counts["Video"] > maxVideos || counts["Audio"] > maxAudios || len(refs) > maxFiles || counts["Audio"] > 0 && counts["Image"]+counts["Video"] == 0 {
+	if counts["Image"] > maxImages || counts["Video"] > maxVideos || counts["Audio"] > maxAudios || len(refs) > maxFiles || (!allowAudioOnly && counts["Audio"] > 0 && counts["Image"]+counts["Video"] == 0) {
 		return nil, fmt.Errorf("reference media exceeds this video route's limits")
 	}
 	facts := map[string]ReferenceVideoMetadata{}
@@ -129,7 +134,8 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 				(m.VideoCodec != "avc1" && m.VideoCodec != "avc3" && m.VideoCodec != "hvc1" && m.VideoCodec != "hev1") {
 				return nil, fmt.Errorf("reference video requires another compatible route")
 			}
-			if version != "1.0-lite" && (m.FrameRate < 23.5 || m.FrameRate > 60 || m.Width*m.Height < 409600 || m.Width*m.Height > 8295044 || version == "1.0-pro" && m.Width*m.Height > 2086876) {
+			pixels := int64(m.Width) * int64(m.Height)
+			if version != "1.0-lite" && (m.FrameRate < 23.5 || m.FrameRate > 60 || pixels < minPixels || pixels > maxPixels) {
 				return nil, fmt.Errorf("reference video dimensions or frame rate require another compatible route")
 			}
 			billing.InputVideoCount++
@@ -161,7 +167,7 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 		}
 	}
 	if images > maxImages || billing.InputVideoCount > maxVideos || audios > maxAudios || len(refs) > maxFiles ||
-		(!deferVideoDuration && billing.InputVideoSeconds > maxSeconds) || audioSeconds > maxSeconds || audios > 0 && images+billing.InputVideoCount == 0 {
+		(!deferVideoDuration && billing.InputVideoSeconds > maxSeconds) || audioSeconds > maxSeconds || (!allowAudioOnly && audios > 0 && images+billing.InputVideoCount == 0) {
 		return nil, fmt.Errorf("reference media exceeds this video route's limits")
 	}
 	return billing, nil

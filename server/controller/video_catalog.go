@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -103,10 +104,12 @@ func videoModelsForGroupWithPolicy(group string, limits map[string]bool, limited
 		if externalAPIOnly && ch.GetSetting().IsExternalAPIDisabled() {
 			continue
 		}
-		if (availableOnly && ch.Status != common.ChannelStatusEnabled) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, s.ID, ch.GetGroups()) || !ratio_setting.VideoCatalogAllowsChannel(group, s.ID, ch.Type) {
+		wandAllowed := ratio_setting.VideoCatalogApplies(group, s) &&
+			relaycommon.WandVideoChannelEligible(group, s.ID, ch.Type, ch.Key, ch.GetModelMapping())
+		if (availableOnly && ch.Status != common.ChannelStatusEnabled) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, s.ID, ch.GetGroups()) || (!wandAllowed && !ratio_setting.VideoCatalogAllowsChannel(group, s.ID, ch.Type)) {
 			continue
 		}
-		if s.Payload == "seedance" && ((s.Pricing.Mode == "tokens" && ch.Type != constant.ChannelTypeDoubaoVideo) || (s.Pricing.Mode == "combined_seconds" && ch.Type != constant.ChannelTypeOpenAI)) {
+		if !wandAllowed && s.Payload == "seedance" && ((s.Pricing.Mode == "tokens" && ch.Type != constant.ChannelTypeDoubaoVideo) || (s.Pricing.Mode == "combined_seconds" && ch.Type != constant.ChannelTypeOpenAI)) {
 			continue
 		}
 		if (s.Payload == "grok" || s.Payload == "grok-edit") && ch.Type != constant.ChannelTypeGrokBuild {

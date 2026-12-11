@@ -732,7 +732,7 @@ func cleanupMaterialGroup(base, key, proxy, owner, group string) {
 // Malformed/unknown results and losing pollers cannot release input materials.
 func (a *TaskAdaptor) AfterTaskSettled(task *model.Task) {
 	version := rc.WandVideoVersion(task.Properties.OriginModelName, task.Properties.UpstreamModelName)
-	if (version != "1.0-pro" && version != "1.5-pro") || (task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure) {
+	if !rc.IsWandSeedanceVersion(version) || (task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure) {
 		return
 	}
 	var result envelope

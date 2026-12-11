@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -313,7 +314,7 @@ func vodTaskFileAction(raw []byte) string {
 	}
 	t := payload.Response.Task
 	isSupportedModel := (t.Input.ModelName == "Wan" && t.Input.ModelVersion == "3.0") ||
-		t.Input.ModelName == "wand-vega-video"
+		commonRelay.IsVODVegaWireModel(t.Input.ModelName, t.Input.ModelVersion)
 	if !isSupportedModel || len(t.Input.FileInfos) == 0 {
 		return ""
 	}
@@ -676,13 +677,13 @@ func parseVideoTokenSettledUsage(raw []byte, bc *TaskBillingContext) (totalToken
 		}
 	}
 
-	// 2. Historical WAND Vega Pro (1.0-pro / 1.5-pro) payload: never use raw
+	// 2. Historical WAND Vega / VOD Seedance payload: never use raw
 	// upstream CompletionTokens; use the shared 24fps retail pixel-token helper
 	// and let the caller's quota reconciliation gate accept or reject it.
 	var vod vodVideoTaskPayload
 	if common.Unmarshal(raw, &vod) == nil && vod.Response.Task != nil {
 		t := vod.Response.Task
-		if t.Input.ModelName == "wand-vega-video" && (t.Input.ModelVersion == "1.0-pro" || t.Input.ModelVersion == "1.5-pro") {
+		if commonRelay.IsVODSeedanceWireModel(t.Input.ModelName, t.Input.ModelVersion) {
 			if t.Output.Usage.OutputSeconds == nil || !finitePositive(*t.Output.Usage.OutputSeconds) {
 				return 0, "", nil, nil, false
 			}

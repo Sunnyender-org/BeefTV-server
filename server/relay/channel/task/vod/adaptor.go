@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
-	if strings.HasPrefix(relaycommon.ResolveWandVideoUpstream(c, info), relaycommon.WandVideoPrefix) || relaycommon.WandVideoMapping(info.OriginModelName) != "" {
+	if relaycommon.IsVODVegaUpstream(relaycommon.ResolveWandVideoUpstream(c, info)) || relaycommon.WandVideoMapping(info.OriginModelName) != "" {
 		return a.validateVega(c, info, req)
 	}
 	if req.Model != ratio_setting.Wan3VideoModel || (info.UpstreamModelName != "" && info.UpstreamModelName != ratio_setting.Wan3VideoModel && info.UpstreamModelName != "vod/Wan/3.0") {
@@ -217,6 +218,20 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	}
 	data, err := common.Marshal(body)
 	return bytes.NewReader(data), err
+}
+
+var vodStandaloneVSTokenPattern = regexp.MustCompile(`\bvs\b`)
+
+func containsVODSupplierToken(lower string) bool {
+	for _, tok := range []string{
+		"wand-vega", "tencent", "sv25", "vega15", "vega1",
+		"1.5-flash", "2.5-flash", "1.5-pro", "1.0-pro", "1.0-lite",
+	} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return vodStandaloneVSTokenPattern.MatchString(lower)
 }
 
 func enabled(b bool) string {
@@ -473,10 +488,10 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 			r.Progress = "100%"
 			r.ErrorCode = t.ErrCodeExt
 			r.Reason = relaycommon.SanitizePollFailureReason(t.Message)
-			if strings.HasPrefix(a.upstream, relaycommon.WandVideoPrefix) {
+			if relaycommon.IsVODVegaUpstream(a.upstream) {
 				normalized, _ := relaycommon.NormalizeTaskPublicError(r.Reason, t.ErrCodeExt)
 				lowerNorm := strings.ToLower(normalized)
-				if normalized != "" && !strings.Contains(lowerNorm, "wand-vega") && !strings.Contains(lowerNorm, "tencent") {
+				if normalized != "" && !containsVODSupplierToken(lowerNorm) {
 					r.Reason = normalized
 				} else {
 					r.Reason = "视频生成失败，请保留任务编号联系支持"
@@ -489,7 +504,7 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 			}
 			return r, nil
 		}
-		if strings.HasPrefix(a.upstream, relaycommon.WandVideoPrefix) {
+		if relaycommon.IsVODVegaUpstream(a.upstream) {
 			return parseVegaResultWithBilling(t, a.upstream, a.wandBilling)
 		}
 		if isVODMagi2Upstream(a.upstream) || (strings.EqualFold(strings.TrimSpace(t.Input.ModelName), "MAGI") && strings.TrimSpace(t.Input.ModelVersion) == "2.0") {
@@ -610,7 +625,7 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 			return nil, err
 		}
 		video.SetMetadata("url", result.Url)
-		if strings.HasPrefix(a.upstream, relaycommon.WandVideoPrefix) {
+		if relaycommon.IsVODVegaUpstream(a.upstream) {
 			var response envelope
 			if err := common.Unmarshal(task.Data, &response); err != nil {
 				return nil, err

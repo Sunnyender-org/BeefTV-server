@@ -517,7 +517,35 @@ describe('GlobalPricing', () => {
     expect(fractionalTitles[1]).toContain('¥54.12 / 百万 Token');
     expect(fractionalTitles[1]).not.toContain('54.115');
 
-    // Unconfigured resolution (e.g. 2k without OfficialVideoTokensPerSecond entry) renders "—" + "秒" and never mixes in "百万 Token"
+    // 2k (86400 tok/s) converts cleanly to per-second CNY; truly unconfigured resolution (e.g. 8k) renders "—" + "秒" and never mixes in "百万 Token"
+    const twoKDom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'seedance-2.5-flash',
+              display_kind: 'video',
+              mode: 'video_tokens',
+              video_token_rates: [{ resolution: '2k', output_cny: 21, input_cny: 13 }],
+            },
+          ]}
+        />,
+      ),
+    );
+    const twoKTable = twoKDom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(twoKTable.textContent).not.toContain('百万 Token');
+    const twoKCells = [...twoKTable.querySelectorAll('tbody tr')].map(tr =>
+      [...tr.querySelectorAll('td')]
+        .filter(td => !td.classList.contains('workspace-pricing-comparison-cell'))
+        .map(td => td.textContent),
+    );
+    expect(twoKCells).toEqual([
+      ['¥1.81', '秒', '2k', '无参考视频'],
+      ['¥1.12', '秒', '2k', '有参考视频'],
+    ]);
+
     const unknownResDom = new JSDOM(
       renderToStaticMarkup(
         <GlobalPricingView
@@ -528,7 +556,7 @@ describe('GlobalPricing', () => {
               model_name: 'seedance-2.0-custom',
               display_kind: 'video',
               mode: 'video_tokens',
-              video_token_rates: [{ resolution: '2k', output_cny: 30, input_cny: 18 }],
+              video_token_rates: [{ resolution: '8k', output_cny: 30, input_cny: 18 }],
             },
           ]}
         />,
@@ -542,8 +570,8 @@ describe('GlobalPricing', () => {
         .map(td => td.textContent),
     );
     expect(unknownCells).toEqual([
-      ['—', '秒', '2k', '无参考视频'],
-      ['—', '秒', '2k', '有参考视频'],
+      ['—', '秒', '8k', '无参考视频'],
+      ['—', '秒', '8k', '有参考视频'],
     ]);
   });
 

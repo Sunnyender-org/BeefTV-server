@@ -63,6 +63,8 @@ func seedanceRouteFamily(name string) string {
 		return "seedance-2.0"
 	case "seedance-2.5", "seedance-2.5-official-relay", "doubao-seedance-2-5-260628":
 		return "seedance-2.5"
+	case "seedance-2.5-flash", "doubao-seedance-2-5-flash-261115":
+		return "seedance-2.5-flash"
 	case "seedance-2.0-fast", "doubao-seedance-2-0-fast-260128":
 		return "seedance-2.0-fast"
 	case "seedance-2.0-mini", "doubao-seedance-2-0-mini-260615":

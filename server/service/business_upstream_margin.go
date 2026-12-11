@@ -200,6 +200,8 @@ func CanonicalTencentModelKey(modelName string) (key, label, fallbackLine, fallb
 		return "gpt-image-2", "gpt-image-2", "p_vod", "点播VOD"
 	case name == "seedance-2.5":
 		return "seedance-2.5", "seedance-2.5", "p_vod", "点播VOD"
+	case name == "seedance-2.5-flash":
+		return "seedance-2.5-flash", "seedance-2.5-flash", "p_vod", "点播VOD"
 	case name == "seedance-2.0":
 		return "seedance-2.0", "seedance-2.0", "p_vod", "点播VOD"
 	case name == "minimax-h3":

@@ -611,3 +611,46 @@ func TestOnlineMiniDiscoveryQuoteAndPayloadWithoutStoredCatalog(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, capabilities, "OpenAI channel must not advertise token Mini")
 }
+
+func TestOnlineExperienceDiscoverSeedance25FlashOnlyOnEnterpriseVODChannel(t *testing.T) {
+	db := setupOnlineExperienceCapabilityDB(t)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"企业":"企业","member":"member"}`))
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID, spec.Label, spec.Family, spec.SourceGroup = "seedance-2.5-flash", "Seedance 2.5 Flash", "seedance", "企业"
+	spec.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {Output: 46, Input: 28}, "720p": {Output: 46, Input: 28}}}
+	spec.Resolutions = []string{"720p", "480p"}
+	spec.Seconds = &ratio_setting.VideoSeconds{Min: 4, Max: 30, Default: 5, Auto: true}
+	rawCatalog, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{"seedance-2.5-flash": spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(rawCatalog)))
+
+	require.NoError(t, db.Create(&model.User{Id: 42, Username: "ent-user", Group: "企业", AffCode: "aff-ent-42", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 43, Username: "member-user", Group: "member", AffCode: "aff-mem-43", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+
+	mapped := `{"seedance-2.5-flash":"vod/wand-vega-video/1.5-flash"}`
+	// Non-vod TokenHub key with mapping must not advertise WAND video route.
+	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeTencent, Key: "sk-tokenhub", Name: "th", Status: common.ChannelStatusEnabled, Models: "seedance-2.5-flash", Group: "企业", ModelMapping: common.GetPointer(mapped)}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "seedance-2.5-flash", ChannelId: 1, Enabled: true}).Error)
+	caps, err := service.ResolveOnlineExperienceCapabilities(42)
+	require.NoError(t, err)
+	require.Empty(t, caps)
+
+	// Non-enterprise group with vod| key and mapping must not advertise WAND video route.
+	require.NoError(t, db.Create(&model.Channel{Id: 2, Type: constant.ChannelTypeTencent, Key: "vod|1|a|b", Name: "vod-member", Status: common.ChannelStatusEnabled, Models: "seedance-2.5-flash", Group: "member", ModelMapping: common.GetPointer(mapped)}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "member", Model: "seedance-2.5-flash", ChannelId: 2, Enabled: true}).Error)
+	caps, err = service.ResolveOnlineExperienceCapabilities(43)
+	require.NoError(t, err)
+	require.Empty(t, caps)
+
+	// Enterprise Tencent vod| channel with valid mapping advertises seedance-2.5-flash video capabilities.
+	require.NoError(t, db.Create(&model.Channel{Id: 3, Type: constant.ChannelTypeTencent, Key: "vod|1|a|b", Name: "vod-ent", Status: common.ChannelStatusEnabled, Models: "seedance-2.5-flash", Group: "企业", ModelMapping: common.GetPointer(mapped)}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "seedance-2.5-flash", ChannelId: 3, Enabled: true}).Error)
+	caps, err = service.ResolveOnlineExperienceCapabilities(42)
+	require.NoError(t, err)
+	require.Len(t, caps, 1)
+	require.Equal(t, "seedance-2.5-flash", caps[0].Model)
+	require.ElementsMatch(t, []string{constant.TaskActionText2Video, constant.TaskActionImage2Video}, caps[0].Operations)
+}

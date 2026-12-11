@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm/clause"
@@ -21,6 +22,7 @@ var ErrOnlineExperienceCapabilityUnavailable = errors.New("online experience cap
 type onlineExperienceAbilityChannel struct {
 	model.Ability
 	ChannelType         int     `gorm:"column:channel_type"`
+	ChannelKey          string  `gorm:"column:channel_key"`
 	ChannelSetting      *string `gorm:"column:channel_setting"`
 	ChannelModelMapping *string `gorm:"column:channel_model_mapping"`
 }
@@ -77,7 +79,7 @@ func ResolveOnlineExperienceCapabilities(userID int) ([]dto.OnlineExperienceCapa
 
 	var rows []onlineExperienceAbilityChannel
 	err = model.DB.Table("abilities").
-		Select("abilities.*, channels.type AS channel_type, channels.setting AS channel_setting, channels.model_mapping AS channel_model_mapping").
+		Select("abilities.*, channels.type AS channel_type, channels.key AS channel_key, channels.setting AS channel_setting, channels.model_mapping AS channel_model_mapping").
 		Joins("JOIN channels ON abilities.channel_id = channels.id").
 		Where("abilities.enabled = ?", true).
 		Where(clause.IN{
@@ -103,7 +105,12 @@ func ResolveOnlineExperienceCapabilities(userID int) ([]dto.OnlineExperienceCapa
 		if dto.TencentImageFamily(modelName) != "" && row.ChannelType != constant.ChannelTypeTencent {
 			continue
 		}
-		if row.ChannelType == constant.ChannelTypeTencent && dto.TencentImageFamily(modelName) == "" && constant.TencentImageFallbackModel(modelName) == "" {
+		rawMapping := ""
+		if row.ChannelModelMapping != nil {
+			rawMapping = *row.ChannelModelMapping
+		}
+		wandVideoAllowed := relaycommon.WandVideoChannelEligible(row.Group, modelName, row.ChannelType, row.ChannelKey, rawMapping)
+		if row.ChannelType == constant.ChannelTypeTencent && !wandVideoAllowed && dto.TencentImageFamily(modelName) == "" && constant.TencentImageFallbackModel(modelName) == "" {
 			continue
 		}
 
@@ -143,7 +150,7 @@ func ResolveOnlineExperienceCapabilities(userID int) ([]dto.OnlineExperienceCapa
 		}
 
 		if spec, ok := ratio_setting.ResolveVideoCapability(modelName, row.Group); ok {
-			if !ratio_setting.VideoSpecAllowsChannel(spec, row.ChannelType) {
+			if !wandVideoAllowed && !ratio_setting.VideoSpecAllowsChannel(spec, row.ChannelType) {
 				continue
 			}
 			videoOperations := onlineExperienceVideoOperations(spec)

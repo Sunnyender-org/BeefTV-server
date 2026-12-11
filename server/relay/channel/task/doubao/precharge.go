@@ -172,12 +172,14 @@ func wandReservationReferenceSeconds(c *gin.Context, info *relaycommon.RelayInfo
 			count++
 		}
 	}
-	version := strings.TrimPrefix(relaycommon.WandVideoMapping(info.OriginModelName), relaycommon.WandVideoPrefix)
+	if !ok || billing == nil || !relaycommon.IsValidWandVideoVersionForModel(info.OriginModelName, billing.Version) {
+		return nil, fmt.Errorf("video reservation is missing compatible measured reference facts")
+	}
 	limit := 15.0
-	if version == "1.5-pro" {
+	if relaycommon.IsWandSeedance25Version(billing.Version) {
 		limit = 30
 	}
-	if !ok || billing == nil || version == "" || billing.Version != version || billing.InputVideoCount != count ||
+	if billing.InputVideoCount != count ||
 		math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) ||
 		count == 0 && billing.InputVideoSeconds != 0 || count > 0 && (billing.InputVideoSeconds < float64(count)*2 || billing.InputVideoSeconds > limit) {
 		return nil, fmt.Errorf("video reservation is missing compatible measured reference facts")

@@ -423,15 +423,21 @@ func defaultOfficialVideoTokenPrices() map[string]OfficialModelPrice {
 		{Resolution: "720p", Output: 70, Input: 42},
 		{Resolution: "1080p", Output: 77, Input: 46},
 	}
+	seedance25Flash := []OfficialVideoTokenRate{
+		{Resolution: "480p", Output: 46, Input: 28},
+		{Resolution: "720p", Output: 46, Input: 28},
+	}
 	return map[string]OfficialModelPrice{
-		"doubao-seedance-2-0-260128":      {VideoTokenRates: seedance20, Source: volcSource},
-		"seedance-2.0":                    {VideoTokenRates: seedance20, Source: volcSource},
-		"doubao-seedance-2-0-fast-260128": {VideoTokenRates: seedance20Fast, Source: volcSource},
-		"seedance-2.0-fast":               {VideoTokenRates: seedance20Fast, Source: volcSource},
-		"doubao-seedance-2-0-mini-260615": {VideoTokenRates: seedance20Mini, Source: volcSource},
-		"seedance-2.0-mini":               {VideoTokenRates: seedance20Mini, Source: volcSource},
-		"doubao-seedance-2-5-260628":      {VideoTokenRates: seedance25, Source: volcSource},
-		"seedance-2.5":                    {VideoTokenRates: seedance25, Source: volcSource},
+		"doubao-seedance-2-0-260128":       {VideoTokenRates: seedance20, Source: volcSource},
+		"seedance-2.0":                     {VideoTokenRates: seedance20, Source: volcSource},
+		"doubao-seedance-2-0-fast-260128":  {VideoTokenRates: seedance20Fast, Source: volcSource},
+		"seedance-2.0-fast":                {VideoTokenRates: seedance20Fast, Source: volcSource},
+		"doubao-seedance-2-0-mini-260615":  {VideoTokenRates: seedance20Mini, Source: volcSource},
+		"seedance-2.0-mini":                {VideoTokenRates: seedance20Mini, Source: volcSource},
+		"doubao-seedance-2-5-260628":       {VideoTokenRates: seedance25, Source: volcSource},
+		"seedance-2.5":                     {VideoTokenRates: seedance25, Source: volcSource},
+		"doubao-seedance-2-5-flash-261115": {VideoTokenRates: seedance25Flash, Source: volcSource},
+		"seedance-2.5-flash":               {VideoTokenRates: seedance25Flash, Source: volcSource},
 	}
 }
 
@@ -833,10 +839,11 @@ func OfficialPriceForModel(modelName string, prices map[string]OfficialModelPric
 }
 
 var officialVideoModelAliases = map[string]string{
-	"seedance-2.0":      "doubao-seedance-2-0-260128",
-	"seedance-2.0-fast": "doubao-seedance-2-0-fast-260128",
-	"seedance-2.0-mini": "doubao-seedance-2-0-mini-260615",
-	"seedance-2.5":      "doubao-seedance-2-5-260628",
+	"seedance-2.0":       "doubao-seedance-2-0-260128",
+	"seedance-2.0-fast":  "doubao-seedance-2-0-fast-260128",
+	"seedance-2.0-mini":  "doubao-seedance-2-0-mini-260615",
+	"seedance-2.5":       "doubao-seedance-2-5-260628",
+	"seedance-2.5-flash": "doubao-seedance-2-5-flash-261115",
 }
 
 // OfficialVideoTokensPerSecond is the 16:9 / 24fps estimate used only for
@@ -849,6 +856,8 @@ func OfficialVideoTokensPerSecond(resolution string) (float64, bool) {
 		return 21600, true
 	case "1080p":
 		return 48600, true
+	case "2k":
+		return 86400, true
 	case "4k":
 		return 194400, true
 	default:

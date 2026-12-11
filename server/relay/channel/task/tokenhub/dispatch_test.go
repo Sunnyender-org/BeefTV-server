@@ -157,4 +157,18 @@ func TestDispatchRoutesMagi2IndependentlyFromKlingAndVOD(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, string(vodProjected), "https://store.vod-qcloud.com/ok.mp4")
 	}
+
+	// Persisted VOD VS/2.5-flash tasks also project through vod.TaskAdaptor.
+	vsRaw := `{"Response":{"AigcVideoTask":{"TaskId":"vod-vs-1","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"VS","ModelVersion":"2.5-flash","OutputConfig":{"Resolution":"480P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/vs.mp4","MetaData":{"Width":854,"Height":480,"VideoDuration":4.042,"VideoStreamSet":[{"Width":854,"Height":480,"Fps":24}]}}],"Usage":{"InputSeconds":0,"OutputSeconds":4,"TotalSeconds":4}}}}}`
+	projectedVS, err := a.ConvertToOpenAIVideo(&model.Task{
+		TaskID:     "task_vs_proj",
+		Status:     model.TaskStatusSuccess,
+		Progress:   "100%",
+		Properties: model.Properties{OriginModelName: "seedance-2.5-flash", UpstreamModelName: relaycommon.VODVS25FlashUpstream},
+		Data:       []byte(vsRaw),
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(projectedVS), `"model":"seedance-2.5-flash"`)
+	require.Contains(t, string(projectedVS), `"url":"https://example.com/vs.mp4"`)
+	require.NotContains(t, string(projectedVS), `"draft":true`)
 }

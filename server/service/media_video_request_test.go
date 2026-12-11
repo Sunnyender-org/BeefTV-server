@@ -56,6 +56,16 @@ func TestManagedVideoEnvelopeTranslatesWebSearchAndAllowsTools(t *testing.T) {
 
 	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"ws-i2v","media_type":"video","model":"seedance-2.5","operation":"image_to_video","input":{"prompt":"x","references":[{"kind":"image","role":"first_frame","url":"https://media.example.invalid/a.png"}]},"options":{"web_search":true}}`))
 	require.Error(t, err)
+
+	// Seedance 2.5 / 2.5 Flash support output_format (mp4/mov) on /v1/media/tasks,
+	// while unrelated models keep rejecting it.
+	_, rawFmt, pathFmt, err := DecodeMediaTaskRequest([]byte(`{"task_ref":"s25f-mov","media_type":"video","model":"seedance-2.5-flash","operation":"text_to_video","input":{"prompt":"bamboo"},"options":{"output_format":"mov","duration":5}}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/videos", pathFmt)
+	require.Equal(t, "mov", gjson.GetBytes(rawFmt, "output_format").String())
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"other-mov","media_type":"video","model":"kling-4.0","operation":"text_to_video","input":{"prompt":"bamboo"},"options":{"output_format":"mov"}}`))
+	require.Error(t, err)
 }
 
 func TestManagedVideoEnvelopeRejectsTransportOverridesAndBatch(t *testing.T) {

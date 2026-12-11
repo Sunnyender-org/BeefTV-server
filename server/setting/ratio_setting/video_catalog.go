@@ -784,12 +784,13 @@ func (s VideoModelSpec) DefaultResolution() string {
 }
 
 // SupportsDraft480p reports whether the model accepts Seedance 2.5 draft mode
-// at the configured 480p token tier.
+// at the configured 480p token tier. Flash variants do not support draft mode.
 func (s VideoModelSpec) SupportsDraft480p() bool {
 	if s.Payload != "seedance" || s.Pricing.Mode != "tokens" || common.StringsContains(s.Unsupported, "draft") {
 		return false
 	}
-	if !strings.Contains(s.ID, "2.5") && !strings.Contains(s.ID, "2-5") {
+	lowerID := strings.ToLower(strings.TrimSpace(s.ID))
+	if (!strings.Contains(lowerID, "2.5") && !strings.Contains(lowerID, "2-5")) || strings.Contains(lowerID, "flash") {
 		return false
 	}
 	if !common.StringsContains(s.Resolutions, "480p") {

@@ -18,7 +18,7 @@ func wandVideoAllowsRequest(c *gin.Context, name string, ch *model.Channel) (han
 		return false, false
 	}
 	upstream, ok := rc.ResolveModelMappingChain(name, ch.GetModelMapping())
-	if !ok || !strings.HasPrefix(upstream, rc.WandVideoPrefix) {
+	if !ok || !rc.IsVODVegaUpstream(upstream) {
 		return false, false
 	}
 	version := rc.WandVideoVersion(name, upstream)
@@ -30,9 +30,13 @@ func wandVideoAllowsRequest(c *gin.Context, name string, ch *model.Channel) (han
 		return true, false
 	}
 	meta, _ := raw["metadata"].(map[string]any)
-	if strings.Contains(version, "pro") {
-		if version != "1.5-pro" {
+	if rc.IsWandSeedanceVersion(version) {
+		if !rc.IsWandSeedance25Version(version) {
 			if op, err := rc.VideoOperation(raw); err != nil || op == "inpaint" || op == "replace_element" || op == "style_transfer" || op == "extend" || op == "draft_to_final" {
+				return true, false
+			}
+		} else if rc.IsWandSeedance25FlashVersion(version) {
+			if op, err := rc.VideoOperation(raw); err != nil || op == "draft_to_final" {
 				return true, false
 			}
 		}

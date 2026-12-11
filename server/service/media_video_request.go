@@ -50,7 +50,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
-			if req.Operation != "video_translation" && !(key == "output_format" && (req.Operation == "depth_capture" || ratio_setting.IsHappyWanVideoModel(req.Model))) {
+			if req.Operation != "video_translation" && !(key == "output_format" && (req.Operation == "depth_capture" || ratio_setting.IsHappyWanVideoModel(req.Model) || isManagedVideoOutputFormatSupported(req.Model))) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
 		default:
@@ -259,4 +259,19 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 	}
 	body, err := common.Marshal(out)
 	return req, body, "/v1/videos", err
+}
+
+func isManagedVideoOutputFormatSupported(modelName string) bool {
+	trimmed := strings.TrimSpace(modelName)
+	if trimmed == "" {
+		return false
+	}
+	if spec, ok := ratio_setting.ConfiguredVideoModel(trimmed); ok && len(spec.OutputFormats) > 0 {
+		return true
+	}
+	if spec, ok := ratio_setting.ResolveEnterpriseVideoModel(trimmed); ok && len(spec.OutputFormats) > 0 {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "seedance-2.5") || strings.Contains(lower, "seedance-2-5")
 }

@@ -93,9 +93,20 @@ func TestPrepareOnlineExperienceVideoQuoteRejectsUnsupportedParamsAndTokenMode(t
 	}, spec)
 	require.ErrorIs(t, err, ErrOnlineExperienceVideoEstimateUnavailable)
 
-	spec.Resolutions = append(spec.Resolutions, "2k")
-	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "2k": {Output: 80, Input: 40}}
-	unknown := "2k"
+	spec.Resolutions = append(spec.Resolutions, "2k", "8k")
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{"720p": {Output: 46, Input: 28}, "2k": {Output: 21, Input: 13}, "8k": {Output: 80, Input: 40}}
+	res2k := "2k"
+	quote2k, err := PrepareOnlineExperienceVideoQuote(dto.OnlineExperienceTaskSubmitRequest{
+		Operation:  constant.TaskActionText2Video,
+		Seconds:    &seconds,
+		Resolution: &res2k,
+	}, spec)
+	require.NoError(t, err)
+	perSecond2k := model.OfficialVideoSecondCNY(21, "2k")
+	require.NotNil(t, perSecond2k)
+	require.Equal(t, int64(common.QuotaFromFloat(*perSecond2k*4*common.QuotaPerUnit)), quote2k.EstimatedQuota)
+
+	unknown := "8k"
 	_, err = PrepareOnlineExperienceVideoQuote(dto.OnlineExperienceTaskSubmitRequest{
 		Operation:  constant.TaskActionText2Video,
 		Seconds:    &seconds,

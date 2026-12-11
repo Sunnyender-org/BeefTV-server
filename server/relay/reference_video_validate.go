@@ -53,7 +53,8 @@ func validateSeedanceReferenceVideos(c *gin.Context, info *relaycommon.RelayInfo
 	if c.GetString(service.MediaTaskTypeContextKey) == "video" {
 		loader = service.LoadManagedReferenceVideo
 	}
-	return validateMeasuredSeedanceVideosForTask(c, spec, eff.Items, taskType, maxSeconds, loader)
+	minPixels, maxPixels := relaycommon.SeedanceReferenceVideoPixelBounds(info.OriginModelName, info.UpstreamModelName, c.GetBool("seedance_material_conversion"))
+	return validateMeasuredSeedanceVideosWithBounds(c, spec, eff.Items, taskType, maxSeconds, minPixels, maxPixels, loader)
 }
 
 func validateMeasuredSeedanceVideos(c *gin.Context, spec ratio_setting.VideoModelSpec, items []map[string]any, maxSeconds float64, load func(context.Context, string) (service.ReferenceVideoMetadata, error)) error {
@@ -61,6 +62,11 @@ func validateMeasuredSeedanceVideos(c *gin.Context, spec ratio_setting.VideoMode
 }
 
 func validateMeasuredSeedanceVideosForTask(c *gin.Context, spec ratio_setting.VideoModelSpec, items []map[string]any, taskType string, maxSeconds float64, load func(context.Context, string) (service.ReferenceVideoMetadata, error)) error {
+	minPixels, maxPixels := relaycommon.SeedanceReferenceVideoPixelBounds(spec.ID, "", c.GetBool("seedance_material_conversion"))
+	return validateMeasuredSeedanceVideosWithBounds(c, spec, items, taskType, maxSeconds, minPixels, maxPixels, load)
+}
+
+func validateMeasuredSeedanceVideosWithBounds(c *gin.Context, spec ratio_setting.VideoModelSpec, items []map[string]any, taskType string, maxSeconds float64, minimumPixels, maximumPixels int64, load func(context.Context, string) (service.ReferenceVideoMetadata, error)) error {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), service.ReferenceAudioProbeTimeout)
 	defer cancel()
 	cache, _ := c.Get("measured_reference_video_metadata")
@@ -68,10 +74,6 @@ func validateMeasuredSeedanceVideosForTask(c *gin.Context, spec ratio_setting.Vi
 	if measured == nil {
 		measured = map[string]service.ReferenceVideoMetadata{}
 		c.Set("measured_reference_video_metadata", measured)
-	}
-	minimumPixels := int64(409600)
-	if c.GetBool("seedance_material_conversion") {
-		minimumPixels = 407696
 	}
 	count, total := 0, 0.0
 	for _, item := range items {
@@ -107,8 +109,8 @@ func validateMeasuredSeedanceVideosForTask(c *gin.Context, spec ratio_setting.Vi
 			return fmt.Errorf("%s宽高比为 %.3f，需要 0.4–2.5；请调整尺寸后再提交", label, aspect)
 		}
 		pixels := int64(value.Width) * int64(value.Height)
-		if pixels < minimumPixels || pixels > 8295044 {
-			return fmt.Errorf("%s像素总量为 %d（%d×%d），需要 %d–8295044 像素；请换用更高分辨率的原视频或调整尺寸后再提交，修改生成分辨率不会改变参考视频", label, pixels, value.Width, value.Height, minimumPixels)
+		if pixels < minimumPixels || pixels > maximumPixels {
+			return fmt.Errorf("%s像素总量为 %d（%d×%d），需要 %d–%d 像素；请换用更高分辨率的原视频或调整尺寸后再提交，修改生成分辨率不会改变参考视频", label, pixels, value.Width, value.Height, minimumPixels, maximumPixels)
 		}
 		if value.SizeBytes > service.SeedanceReferenceVideoMaxBytes {
 			return fmt.Errorf("%s文件不能超过 200MB", label)

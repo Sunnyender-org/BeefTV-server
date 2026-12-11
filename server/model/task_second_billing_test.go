@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -979,4 +980,59 @@ func TestPublicTaskVideoSecondBillingFailsClosedOnRefundedFailedAndMismatched(t 
 		require.NoError(t, err)
 		require.NotContains(t, other, "video_second_billing")
 	}
+}
+
+func TestPublicTaskVideoTokenReceiptForVODSeedance25Flash(t *testing.T) {
+	// Both wand-vega-video/1.5-flash and VS/2.5-flash reconstruct retail video_tokens receipts.
+	tokens := WandVegaBillableTokens(1920, 1080, 4, 4.5)
+	ratePerMillion := 19.0
+	quota := common.QuotaFromFloat((float64(tokens) / 1e6) * ratePerMillion * common.QuotaPerUnit)
+	for _, tc := range []struct {
+		modelName, version, upstream string
+	}{
+		{"wand-vega-video", "1.5-flash", "vod/wand-vega-video/1.5-flash"},
+		{"VS", "2.5-flash", "vod/VS/2.5-flash"},
+	} {
+		task := &Task{
+			TaskID: "task_flash_" + tc.version,
+			Action: constant.TaskActionGenerate,
+			Status: TaskStatusSuccess,
+			Quota:  quota,
+			Properties: Properties{
+				OriginModelName:   "seedance-2.5-flash",
+				UpstreamModelName: tc.upstream,
+			},
+			PrivateData: TaskPrivateData{
+				WalletMarket: WalletMarketEnterprise,
+				BillingContext: &TaskBillingContext{
+					OriginModelName: "seedance-2.5-flash",
+					BillingCurrency: "CNY",
+					ModelRatio:      ratePerMillion / 2,
+					GroupRatio:      1,
+					WandVideoBilling: &commonRelay.WandVideoBilling{
+						Version:           tc.version,
+						InputVideoCount:   1,
+						InputVideoSeconds: 4.5,
+					},
+				},
+			},
+			Data: []byte(`{"Response":{"AigcVideoTask":{"Input":{"ModelName":"` + tc.modelName + `","ModelVersion":"` + tc.version + `","FileInfos":[{"Category":"Video","Usage":"Reference"}],"OutputConfig":{"Duration":4,"Resolution":"1080P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/out.mp4","UsageType":"","MetaData":{"Width":1920,"Height":1080,"VideoDuration":4.042,"VideoStreamSet":[{"Width":1920,"Height":1080,"Fps":24}]}}],"Usage":{"InputSeconds":4,"OutputSeconds":4,"TotalSeconds":8}}}}}`),
+		}
+		require.Equal(t, constant.TaskActionReferenceGenerate, PublicTaskAction(task), tc.upstream)
+		got := PublicTaskVideoSecondBilling(task)
+		require.NotNil(t, got, tc.upstream)
+		require.Equal(t, "video_tokens", got["billing_mode"])
+		require.Equal(t, "1080p", got["resolution"])
+		require.Equal(t, tokens, got["total_tokens"])
+		require.Equal(t, 4.0, got["output_seconds"])
+		require.Equal(t, 4.5, got["input_video_seconds"])
+	}
+
+	// 2K official token-per-second display helper & Seedance 2.5 Flash official price defaults.
+	tps2k, ok := OfficialVideoTokensPerSecond("2k")
+	require.True(t, ok)
+	require.Equal(t, 86400.0, tps2k)
+	official, ok := OfficialPriceForModel("seedance-2.5-flash", DefaultOfficialDisplayPrices())
+	require.True(t, ok)
+	require.Len(t, official.VideoTokenRates, 2)
 }

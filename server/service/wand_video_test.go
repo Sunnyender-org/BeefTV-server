@@ -18,7 +18,7 @@ import (
 )
 
 func TestWandRoutesUseValidatedEnterpriseMarketAndExactMapping(t *testing.T) {
-	for _, name := range []string{"seedance-2.0", "seedance-2.5", "minimax-h3"} {
+	for _, name := range []string{"seedance-2.0", "seedance-2.5", "seedance-2.5-flash", "minimax-h3"} {
 		mapping := common.MapToJsonStr(map[string]interface{}{name: rc.WandVideoMapping(name)})
 		ch := &model.Channel{Type: constant.ChannelTypeTencent, ModelMapping: &mapping}
 		for _, market := range []string{"enterprise", "domestic", "global", ""} {
@@ -46,6 +46,41 @@ func TestWandRoutesUseValidatedEnterpriseMarketAndExactMapping(t *testing.T) {
 	handled, allowed := wandVideoAllowsRequest(c, "seedance-2.0", &model.Channel{Type: constant.ChannelTypeTencent})
 	require.False(t, handled)
 	require.False(t, allowed)
+
+	// Explicit vod/VS/2.5-flash mapping is accepted only for seedance-2.5-flash in enterprise market.
+	vsMap := common.MapToJsonStr(map[string]interface{}{"seedance-2.5-flash": rc.VODVS25FlashUpstream})
+	chVS := &model.Channel{Type: constant.ChannelTypeTencent, ModelMapping: &vsMap}
+	cVS, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cVS.Request = httptest.NewRequest("POST", "/v1/videos", strings.NewReader(`{"model":"seedance-2.5-flash","prompt":"cube","duration":5}`))
+	cVS.Request.Header.Set("Content-Type", "application/json")
+	cVS.Set("token_site_scope", "enterprise")
+	require.True(t, VideoChannelAllowsRequest(cVS, "企业", "seedance-2.5-flash", chVS))
+
+	vsWrong := common.MapToJsonStr(map[string]interface{}{"seedance-2.5": rc.VODVS25FlashUpstream})
+	require.False(t, VideoChannelAllowsRequest(cVS, "企业", "seedance-2.5", &model.Channel{Type: constant.ChannelTypeTencent, ModelMapping: &vsWrong}))
+
+	// Audio-only is accepted on seedance-2.5-flash while draft and >20 references are rejected.
+	audioBytes, err := os.ReadFile("testdata/wand-reference-2s.wav")
+	require.NoError(t, err)
+	clipAudio := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(audioBytes)
+	flashMap := common.MapToJsonStr(map[string]interface{}{"seedance-2.5-flash": rc.WandVideoMapping("seedance-2.5-flash")})
+	chFlash := &model.Channel{Type: constant.ChannelTypeTencent, ModelMapping: &flashMap}
+	cAudioOnly, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cAudioOnly.Request = httptest.NewRequest("POST", "/v1/videos", strings.NewReader(`{"model":"seedance-2.5-flash","prompt":"sing","duration":5,"content":[{"type":"audio_url","role":"reference_audio","audio_url":{"url":"`+clipAudio+`"}}]}`))
+	cAudioOnly.Request.Header.Set("Content-Type", "application/json")
+	cAudioOnly.Set("token_site_scope", "enterprise")
+	require.True(t, VideoChannelAllowsRequest(cAudioOnly, "企业", "seedance-2.5-flash", chFlash))
+
+	for _, bad := range []string{
+		`{"model":"seedance-2.5-flash","prompt":"cube","duration":5,"draft":true}`,
+		`{"model":"seedance-2.5-flash","operation":"draft_to_final","draft_task_id":"task_123"}`,
+	} {
+		cBad, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cBad.Request = httptest.NewRequest("POST", "/v1/videos", strings.NewReader(bad))
+		cBad.Request.Header.Set("Content-Type", "application/json")
+		cBad.Set("token_site_scope", "enterprise")
+		require.False(t, VideoChannelAllowsRequest(cBad, "企业", "seedance-2.5-flash", chFlash), bad)
+	}
 }
 
 func TestWandUnsupportedRequestsRemainOnOriginalSupplier(t *testing.T) {

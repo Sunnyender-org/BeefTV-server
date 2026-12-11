@@ -28,6 +28,9 @@ func TestClassifyTencentBillRow(t *testing.T) {
 		wantCode string
 	}{
 		{"p_vod", "1000000001_aigc_video_vega15pro_480_daily", "", "AI视频处理", "seedance-2.5", "vega15pro"},
+		{"p_vod", "1000000001_aigc_video_vega15flash_480_daily", "", "AI视频处理", "seedance-2.5-flash", "vega15flash"},
+		{"p_vod", "1000000001_aigc_video_sv25flash_referoutput_1080_daily", "", "AI视频处理", "seedance-2.5-flash", "sv25flash"},
+		{"p_vod", "1000000001_aigc_video_sv25flash_referinput_1080_daily", "", "AI视频处理", "seedance-2.5-flash", "sv25flash"},
 		{"p_vod", "1000000001_aigc_video_vega1pro_720_daily", "", "AI视频处理", "seedance-2.0", "vega1pro"},
 		{"p_vod", "1000000001_aigc_video_vega1lite_768_daily", "", "AI视频处理", "minimax-h3", "vega1lite"},
 		{"p_vod", "1000000001_aigc_video_wan3_720_daily", "", "大模型视频处理", "wan3.0-video", "wan3"},

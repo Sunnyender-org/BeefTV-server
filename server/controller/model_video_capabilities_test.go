@@ -379,3 +379,90 @@ func TestSeedanceDirectDeliveryCapabilityFollowsExclusiveOfficialRoute(t *testin
 	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 101).Update("status", common.ChannelStatusAutoDisabled).Error)
 	require.False(t, hasDirect("seedance-2.0-fast", "企业"))
 }
+
+func TestSeedance25FlashCapabilitiesAndVODDiscovery(t *testing.T) {
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+
+	spec := ratio_setting.VideoTemplate("seedance")
+	spec.ID, spec.Label, spec.Family, spec.SourceGroup = "seedance-2.5-flash", "Seedance 2.5 Flash", "seedance", "企业"
+	spec.Pricing = ratio_setting.VideoPricing{
+		Mode: "tokens",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 46, Input: 28},
+			"720p":  {Output: 46, Input: 28},
+			"1080p": {Output: 31, Input: 19},
+			"2k":    {Output: 21, Input: 13},
+			"4k":    {Output: 11.5, Input: 7},
+		},
+	}
+	spec.Resolutions = []string{"720p", "480p", "1080p", "2k", "4k"}
+	spec.Seconds = &ratio_setting.VideoSeconds{Min: 4, Max: 30, Default: 5, Auto: true}
+	spec.Images = ratio_setting.VideoReferenceLimits{Max: 10, MaxBytes: 30 << 20}
+	spec.Videos = ratio_setting.VideoReferenceLimits{Max: 5, MaxBytes: 200 << 20, MaxTotalSeconds: 30}
+	spec.Audios = ratio_setting.VideoReferenceLimits{Max: 5, MaxBytes: 15 << 20, MaxTotalSeconds: 30}
+	spec.Ratios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
+	spec.Audio = true
+	spec.AudioOnly = true
+	spec.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	spec.OutputFormats = []string{"mp4", "mov"}
+	spec.FrameRatioAdaptive = true
+	// Even when Unsupported omits "draft", SupportsDraft480p must exclude flash variants.
+	spec.Unsupported = []string{"seed", "camera_fixed", "frames"}
+	require.False(t, spec.SupportsDraft480p())
+	spec.Unsupported = []string{"seed", "camera_fixed", "frames", "draft"}
+	rawCatalog, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{"seedance-2.5-flash": spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(rawCatalog)))
+
+	// Capabilities expose DisplayName, VideoPricing, audio_to_video, no draft, no draft_to_final,
+	// and unified flash reference-video pixel bounds.
+	entry := dto.OpenAIModels{Id: "seedance-2.5-flash"}
+	projectVideoModelCapabilitiesForGroup(&entry, spec, "企业")
+	require.Equal(t, "Seedance 2.5 Flash", entry.DisplayName)
+	require.NotNil(t, entry.VideoPricing)
+	require.Equal(t, map[string]any{"supported": false, "default": false}, entry.VideoCapabilities["draft"])
+	refs := entry.VideoCapabilities["references"].(map[string]any)
+	require.Equal(t, int64(407696), refs["minVideoPixels"])
+	require.Equal(t, int64(8847360), refs["maxVideoPixels"])
+	ops := entry.VideoCapabilities["operations"].([]string)
+	require.Contains(t, ops, "audio_to_video")
+	require.Contains(t, ops, "extend")
+	require.Contains(t, ops, "inpaint")
+	require.NotContains(t, ops, "draft_to_final")
+
+	// /api/video-models discovers seedance-2.5-flash ONLY on an enterprise Tencent vod| channel
+	// with a valid mapping; unmapped, non-vod TokenHub, and non-enterprise group rows are excluded.
+	db := setupVideoLifecycleControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+	prio := int64(50)
+	baseURL := "https://vod.tencentcloudapi.com"
+	unmapped := `{}`
+	require.NoError(t, db.Create(&model.Channel{Id: 201, Type: constant.ChannelTypeTencent, Key: "vod|1|a|b", Status: common.ChannelStatusEnabled, Group: "企业", BaseURL: &baseURL, ModelMapping: &unmapped}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "seedance-2.5-flash", ChannelId: 201, Enabled: true, Priority: &prio, Weight: 1}).Error)
+	rows, err := availableVideoModels("企业", nil, false)
+	require.NoError(t, err)
+	require.Empty(t, rows, "unmapped Tencent channel must not expose token Seedance model")
+
+	mapped := `{"seedance-2.5-flash":"vod/wand-vega-video/1.5-flash"}`
+	// Non-vod TokenHub key with mapping must still be rejected.
+	require.NoError(t, db.Create(&model.Channel{Id: 202, Type: constant.ChannelTypeTencent, Key: "sk-tokenhub-key", Status: common.ChannelStatusEnabled, Group: "企业", BaseURL: &baseURL, ModelMapping: &mapped}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: "seedance-2.5-flash", ChannelId: 202, Enabled: true, Priority: &prio, Weight: 1}).Error)
+	rows, err = availableVideoModels("企业", nil, false)
+	require.NoError(t, err)
+	require.Empty(t, rows, "non-vod Tencent channel must not expose token Seedance model")
+
+	// Non-enterprise group with vod| key and mapping must NOT expose WAND route.
+	require.NoError(t, db.Create(&model.Channel{Id: 203, Type: constant.ChannelTypeTencent, Key: "vod|1|a|b", Status: common.ChannelStatusEnabled, Group: "default", BaseURL: &baseURL, ModelMapping: &mapped}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "seedance-2.5-flash", ChannelId: 203, Enabled: true, Priority: &prio, Weight: 1}).Error)
+	rows, err = availableVideoModels("default", nil, false)
+	require.NoError(t, err)
+	require.Empty(t, rows, "non-enterprise group must not expose WAND Seedance route")
+
+	// Enterprise vod| channel with valid mapping exposes seedance-2.5-flash.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 201).Update("model_mapping", mapped).Error)
+	rows, err = availableVideoModels("企业", nil, false)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "seedance-2.5-flash", rows[0].ID)
+}

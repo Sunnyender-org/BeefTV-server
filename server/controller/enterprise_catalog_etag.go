@@ -141,6 +141,7 @@ var enterpriseModelDisplayNames = map[string]string{
 	"seedream-4-0-250828":               "Seedream 4.0",
 	"seedance-2.0":                      "Seedance 2.0",
 	"seedance-2.5":                      "Seedance 2.5",
+	"seedance-2.5-flash":                "Seedance 2.5 Flash",
 	"seedance-2.0-portrait":             "Seedance 2.0",
 	"seedance-2.5-portrait":             "Seedance 2.5",
 	"video-subtitle-erase":              "视频去字幕（标准无痕）",

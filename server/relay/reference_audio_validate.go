@@ -44,7 +44,7 @@ func seedanceReferenceAudioMax(models ...string) float64 {
 		switch model {
 		case "seedance-2.0-proxy", "seedance-2.0-official2", "seedance-2.0", "seedance-2.0-self-developed", "seedance-2.0-mini", "seedance-2.0-fast", "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615", "dreamina-seedance-2-0-260128", "dreamina-seedance-2-0-fast-260128", "dreamina-seedance-2-0-mini-260615":
 			return 15
-		case "seedance-2.5-official", "doubao-seedance-2-5-260528", "seedance-2.5", "seedance-2.5-self-developed", "doubao-seedance-2-5-260628", "dreamina-seedance-2-5-260628":
+		case "seedance-2.5-official", "doubao-seedance-2-5-260528", "seedance-2.5", "seedance-2.5-flash", "doubao-seedance-2-5-flash-261115", "seedance-2.5-self-developed", "doubao-seedance-2-5-260628", "dreamina-seedance-2-5-260628":
 			return 30
 		}
 	}
