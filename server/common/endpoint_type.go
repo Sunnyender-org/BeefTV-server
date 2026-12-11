@@ -85,7 +85,7 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 		case trimmedLower == "custom-model-og-v2" || trimmedLower == "custom-model-og-v2.5-f" || trimmedLower == "custom-model-og-v2.5-s" || trimmedLower == "custom-model-og-v2.6-f" || trimmedLower == "custom-model-og-v2.6-s":
 			return []constant.EndpointType{constant.EndpointTypeImageGeneration}
-		case strings.HasPrefix(trimmedLower, TokenHubMagiUpstreamModelPrefix):
+		case strings.HasPrefix(trimmedLower, TokenHubMagiUpstreamModelPrefix) || strings.HasPrefix(trimmedLower, VODMagiUpstreamModelPrefix):
 			return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 		case trimmedLower == "hy-asr-3.0-preview":
 			return []constant.EndpointType{constant.EndpointTypeAudioTranscriptions}

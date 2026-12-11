@@ -1187,6 +1187,9 @@ func (channel *Channel) ValidateSettings() error {
 	if !dto.IsValidMediaDeliveryMode(channelParams.MediaDeliveryMode) {
 		return errors.New("媒体交付方式仅支持 cos 或 direct")
 	}
+	if channelParams.VideoMaxConcurrent < 0 {
+		return errors.New("视频渠道并发上限不能为负数")
+	}
 	return nil
 }
 

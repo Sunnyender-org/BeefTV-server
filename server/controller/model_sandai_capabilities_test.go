@@ -153,6 +153,25 @@ func TestTokenHubMagi2CapabilitiesAndRetryGuard(t *testing.T) {
 		common.SetContextKey(c429, constant.ContextKeyOriginalModel, "magi-2")
 		c429.Set("video_submission_rejected", true)
 		require.True(t, shouldRetryTaskRelay(c429, 405, &dto.TaskError{StatusCode: http.StatusTooManyRequests, Code: "upstream_crowded"}, 2))
+
+		// VOD MAGI-2 (vod| key + vod/MAGI/2.0) shares the same non-idempotent guard:
+		// ambiguous 500 stops without cross-channel retry, explicit 429 may retry.
+		cVOD500, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cVOD500.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		cVOD500.Set("channel_type", constant.ChannelTypeTencent)
+		common.SetContextKey(cVOD500, constant.ContextKeyChannelKey, "vod|1234567890|id|secret")
+		common.SetContextKey(cVOD500, constant.ContextKeyOriginalModel, "magi-2")
+		cVOD500.Set("task_upstream_model", "vod/MAGI/2.0")
+		require.False(t, shouldRetryTaskRelay(cVOD500, 542, &dto.TaskError{StatusCode: http.StatusInternalServerError, Code: "do_request_failed"}, 2))
+
+		cVOD429, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cVOD429.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		cVOD429.Set("channel_type", constant.ChannelTypeTencent)
+		common.SetContextKey(cVOD429, constant.ContextKeyChannelKey, "vod|1234567890|id|secret")
+		common.SetContextKey(cVOD429, constant.ContextKeyOriginalModel, "magi-2")
+		cVOD429.Set("task_upstream_model", "vod/MAGI/2.0")
+		cVOD429.Set("video_submission_rejected", true)
+		require.True(t, shouldRetryTaskRelay(cVOD429, 542, &dto.TaskError{StatusCode: http.StatusTooManyRequests, Code: "upstream_crowded"}, 2))
 	})
 
 	t.Run("capability projection matches active distributor fallback across mixed, disabled, Higgsfield, and auto routes", func(t *testing.T) {

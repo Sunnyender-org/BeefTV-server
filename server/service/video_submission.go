@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -68,17 +71,97 @@ func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
 	)
 }
 
-func VideoChannelInflightLimit(channelID int) (int, error) {
+// VideoChannelEffectiveInflightLimit returns the single-source effective
+// inflight video concurrency limit for channel:
+//  1. Per-channel env override VIDEO_INFLIGHT_CHANNEL_LIMITS[<id>] (including 0 to uncap)
+//  2. Channel setting video_max_concurrent (when > 0)
+//  3. Global env VIDEO_INFLIGHT_PER_CHANNEL
+func VideoChannelEffectiveInflightLimit(channel *model.Channel) (int, error) {
 	channelLimit := max(0, common.GetEnvOrDefault("VIDEO_INFLIGHT_PER_CHANNEL", 0))
 	var limits map[string]int
 	if err := common.UnmarshalJsonStr(common.GetEnvOrDefaultString("VIDEO_INFLIGHT_CHANNEL_LIMITS", "{}"), &limits); err != nil {
 		return 0, fmt.Errorf("invalid video channel limits")
 	}
-	if configured, ok := limits[fmt.Sprint(channelID)]; ok {
-		if configured < 0 {
-			return 0, fmt.Errorf("invalid video channel limit")
+	if channel != nil && channel.Id > 0 {
+		if configured, ok := limits[fmt.Sprint(channel.Id)]; ok {
+			if configured < 0 {
+				return 0, fmt.Errorf("invalid video channel limit")
+			}
+			return configured, nil
 		}
-		channelLimit = configured
+		if settingLimit := channel.GetSetting().VideoMaxConcurrent; settingLimit > 0 {
+			return settingLimit, nil
+		}
 	}
 	return channelLimit, nil
+}
+
+func VideoChannelInflightLimit(channelID int) (int, error) {
+	var ch *model.Channel
+	if channelID > 0 {
+		if common.MemoryCacheEnabled || model.DB != nil {
+			if loaded, err := model.CacheGetChannel(channelID); err == nil && loaded != nil {
+				ch = loaded
+			}
+		}
+		if ch == nil {
+			ch = &model.Channel{Id: channelID}
+		}
+	}
+	return VideoChannelEffectiveInflightLimit(ch)
+}
+
+// videoChannelHasConcurrencyHeadroom checks the single-source effective cap
+// before channel selection: if channel is already saturated for this request's
+// slot count AND another eligible, non-saturated channel is available in the
+// same routing group, return false so the distributor spills over seamlessly.
+// Pinned specific_channel_id requests and lone-channel groups return true so
+// serialized admission enforcement returns a clear 429 Retry-After instead of 404/503.
+func videoChannelHasConcurrencyHeadroom(c *gin.Context, group, name string, channel *model.Channel) bool {
+	if channel == nil {
+		return false
+	}
+	if c != nil {
+		if _, pinned := c.Get("specific_channel_id"); pinned {
+			return true
+		}
+	}
+	if model.DB == nil {
+		return true
+	}
+	maxConc, err := VideoChannelEffectiveInflightLimit(channel)
+	if err != nil || maxConc <= 0 {
+		return true
+	}
+	need := requestedVideoSlotsForGate(c)
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	inflight, countErr := model.CountChannelInflightVideoSlots(ctx, channel.Id)
+	if countErr != nil {
+		return true
+	}
+	if inflight+int64(need) <= int64(maxConc) {
+		return true
+	}
+	return !HasAlternativeActiveVideoRoute(c, group, name, channel.Id, need)
+}
+
+func requestedVideoSlotsForGate(c *gin.Context) int {
+	if c == nil || c.Request == nil {
+		return 1
+	}
+	if !c.GetBool(string(constant.ContextKeyVideoBatchEntry)) {
+		return 1
+	}
+	var raw map[string]any
+	if relaycommon.UnmarshalVideoRequest(c, &raw) != nil || raw == nil {
+		return 1
+	}
+	count, err := relaycommon.RequestedVideoCount(raw)
+	if err != nil || count < 1 {
+		return 1
+	}
+	return count
 }

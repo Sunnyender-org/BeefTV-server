@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -89,6 +90,7 @@ type VideoAdmissionGate struct {
 }
 
 var ErrVideoCapacity = errors.New("video in-flight capacity reached")
+var ErrVideoChannelCapacity = fmt.Errorf("channel %w", ErrVideoCapacity)
 var ErrExternalVideoConcurrency = errors.New("external api video concurrency limit reached")
 
 func desktopManagedTokenIDSet(tx *gorm.DB, userID int) map[int]bool {
@@ -150,6 +152,32 @@ func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionI
 		return 0, err
 	}
 	return count + reserved, nil
+}
+
+// CountChannelInflightVideoSlots returns the current number of active polling
+// video tasks plus unlinked reserved submission slots targeting channelID.
+// Mirrors the exact channel capacity predicate enforced in admitVideoSubmission.
+func CountChannelInflightVideoSlots(ctx context.Context, channelID int) (int64, error) {
+	if DB == nil || channelID <= 0 {
+		return 0, nil
+	}
+	db := DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+	var activeTasks int64
+	if err := videoPollingTasks(db).Where("channel_id = ?", channelID).Count(&activeTasks).Error; err != nil {
+		return 0, err
+	}
+	var reserved int64
+	if err := db.Table("video_submissions AS s").
+		Where("s.channel_id = ? AND s.state IN ?", channelID, []string{"submitting", "unknown"}).
+		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)").
+		Select("COALESCE(SUM(COALESCE(s.requested_count, 1)), 0)").
+		Scan(&reserved).Error; err != nil {
+		return 0, err
+	}
+	return activeTasks + reserved, nil
 }
 
 // CountUserExternalInflightVideos returns the current number of active/reserved
@@ -280,7 +308,7 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 				return err
 			}
 			if n+r+need > int64(channelLimit) {
-				return ErrVideoCapacity
+				return ErrVideoChannelCapacity
 			}
 		}
 		if err := tx.Model(&VideoSubmission{}).Where("id = ? AND state = ?", row.ID, "submitting").Update("channel_id", channelID).Error; err != nil {

@@ -819,3 +819,328 @@ func TestTaskGetChannelFailurePreservesNoAvailableChannelAndRedactsInternal(t *t
 		}
 	})
 }
+
+func TestManagedMediaVODMagi2EndToEnd(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	t.Setenv("VIDEO_SUBMIT_TIMEOUT_SECONDS", "15")
+
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog)) })
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{
+		"1080p": {Output: 0.5, Input: 0},
+	}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{ratio_setting.SandAIMagi2Model: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+
+	db := setupArtifactControllerTestDB(t)
+	oldLog, oldBatch, oldRedis := model.LOG_DB, common.BatchUpdateEnabled, common.RedisEnabled
+	model.LOG_DB = db
+	common.BatchUpdateEnabled = false
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		model.LOG_DB = oldLog
+		common.BatchUpdateEnabled = oldBatch
+		common.RedisEnabled = oldRedis
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.VideoReconciliation{}, &model.VideoPoll{}, &model.VideoSubmitPlan{}, &model.Token{}, &model.Channel{}, &model.UserWallet{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 20000000).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "synthetic-vod-magi-token", SiteScope: model.WalletMarketDomestic, RemainQuota: 20000000, Status: 1}).Error)
+	configureManagedVideoHTTPStorage(t)
+
+	var (
+		mu        sync.Mutex
+		calls     int
+		gotAction string
+		gotAuth   string
+		gotBody   []byte
+		dispatch  sync.WaitGroup
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		gotAction = r.Header.Get("X-TC-Action")
+		gotAuth = r.Header.Get("Authorization")
+		gotBody = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"Response":{"TaskId":"1234567890-AigcVideoTask-e2e","RequestId":"req-e2e"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	mapping := `{"magi-2":"vod/MAGI/2.0"}`
+	settingJSON := `{"video_max_concurrent":5,"media_delivery_mode":"direct"}`
+	ch := model.Channel{
+		Id:           542,
+		Type:         constant.ChannelTypeTencent,
+		Name:         "synthetic-vod-magi2",
+		Key:          "vod|1234567890|synthetic-id|synthetic-secret",
+		BaseURL:      &upstream.URL,
+		Models:       ratio_setting.SandAIMagi2Model,
+		ModelMapping: &mapping,
+		Setting:      &settingJSON,
+		Group:        "企业",
+		Status:       1,
+	}
+	require.NoError(t, db.Create(&ch).Error)
+	service.InitHttpClient()
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		c.Set("token_id", 1)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set(common.RequestIdKey, common.GetUUID())
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.SandAIMagi2Model)
+	})
+	handler := func(c *gin.Context) {
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &ch, ratio_setting.SandAIMagi2Model))
+		RelayTask(c)
+	}
+	router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), handler)
+	router.GET("/v1/videos/:task_id", RelayTask)
+	srv := httptest.NewServer(router)
+	restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+		dispatch.Add(1)
+		return dispatch.Done
+	})
+	t.Cleanup(func() {
+		srv.Close()
+		dispatch.Wait()
+		restoreDispatch()
+	})
+
+	payload := `{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"misty mountain sunrise"},"options":{"seconds":4,"resolution":"1080p","aspect_ratio":"16:9","generate_audio":true,"enhance_prompt":false,"seed":42}}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+
+	var first dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(body, &first))
+	require.Equal(t, "video", first.MediaType)
+	require.Equal(t, "queued", first.Status)
+	require.NotNil(t, first.ReservedQuota)
+	// 4s * 0.5 CNY/s = 2.0 CNY = 1,000,000 quota
+	require.Equal(t, 1000000, *first.ReservedQuota)
+
+	var task model.Task
+	require.Eventually(t, func() bool {
+		return db.Where("task_id = ?", first.TaskID).First(&task).Error == nil &&
+			task.PrivateData.UpstreamTaskID == "1234567890-AigcVideoTask-e2e"
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeTencent)), task.Platform)
+	require.Equal(t, "vod/MAGI/2.0", task.Properties.UpstreamModelName)
+	require.Equal(t, "magi-2", task.Properties.OriginModelName)
+
+	mu.Lock()
+	require.Equal(t, 1, calls)
+	require.Equal(t, "CreateAigcVideoTask", gotAction)
+	require.True(t, strings.HasPrefix(gotAuth, "TC3-HMAC-SHA256 "))
+	var sent map[string]any
+	require.NoError(t, common.Unmarshal(gotBody, &sent))
+	mu.Unlock()
+	require.Equal(t, float64(1234567890), sent["SubAppId"])
+	require.Equal(t, "MAGI", sent["ModelName"])
+	require.Equal(t, "2.0", sent["ModelVersion"])
+	require.Equal(t, "Disabled", sent["EnhancePrompt"])
+	require.Equal(t, float64(42), sent["Seed"])
+	require.Equal(t, first.TaskID, sent["SessionId"])
+	outCfg := sent["OutputConfig"].(map[string]any)
+	require.Equal(t, "Temporary", outCfg["StorageMode"])
+	require.Equal(t, float64(4), outCfg["Duration"])
+	require.Equal(t, "1080P", outCfg["Resolution"])
+	require.Equal(t, "16:9", outCfg["AspectRatio"])
+	require.Equal(t, "Enabled", outCfg["AudioGeneration"])
+}
+
+func TestManagedMediaVODMagi2AdmissionRaceReselectsSandAIWithoutDoubleCharge(t *testing.T) {
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+	t.Setenv("VIDEO_SUBMIT_TIMEOUT_SECONDS", "15")
+	t.Setenv("VIDEO_INFLIGHT_PER_CHANNEL", "0")
+	t.Setenv("VIDEO_INFLIGHT_CHANNEL_LIMITS", "{}")
+
+	prevCatalog := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(prevCatalog)) })
+	spec := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+	spec.Pricing.Rates = map[string]ratio_setting.VideoRate{
+		"1080p": {Output: 0.5, Input: 0},
+	}
+	catalogRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{ratio_setting.SandAIMagi2Model: spec})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogRaw)))
+
+	db := setupArtifactControllerTestDB(t)
+	oldLog, oldBatch, oldRedis, oldCache, oldRetry := model.LOG_DB, common.BatchUpdateEnabled, common.RedisEnabled, common.MemoryCacheEnabled, common.RetryTimes
+	model.LOG_DB = db
+	common.BatchUpdateEnabled = false
+	common.RedisEnabled = false
+	common.MemoryCacheEnabled = false
+	common.RetryTimes = 0
+	t.Cleanup(func() {
+		model.LOG_DB = oldLog
+		common.BatchUpdateEnabled = oldBatch
+		common.RedisEnabled = oldRedis
+		common.MemoryCacheEnabled = oldCache
+		common.RetryTimes = oldRetry
+	})
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.ImageSubmission{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.VideoReconciliation{}, &model.VideoPoll{}, &model.VideoSubmitPlan{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.UserWallet{}, &model.VideoBatch{}, &model.VideoBatchItem{}))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 20000000).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "synthetic-race-token", SiteScope: model.WalletMarketDomestic, RemainQuota: 20000000, Status: 1}).Error)
+	configureManagedVideoHTTPStorage(t)
+
+	var (
+		mu          sync.Mutex
+		vodCalls    int
+		sandAICalls int
+		dispatch    sync.WaitGroup
+	)
+	vodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		vodCalls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(vodSrv.Close)
+
+	sandSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sandAICalls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"sand-race-fallback-1","status":"queued"}`)
+	}))
+	t.Cleanup(sandSrv.Close)
+
+	prio50 := int64(50)
+	prio10 := int64(10)
+	mapping := `{"magi-2":"vod/MAGI/2.0"}`
+	vodSetting := `{"video_max_concurrent":1,"media_delivery_mode":"direct"}`
+	vodCh := model.Channel{
+		Id:           542,
+		Type:         constant.ChannelTypeTencent,
+		Name:         "synthetic-vod-magi2",
+		Key:          "vod|1234567890|synthetic-id|synthetic-secret",
+		BaseURL:      &vodSrv.URL,
+		Models:       ratio_setting.SandAIMagi2Model,
+		ModelMapping: &mapping,
+		Setting:      &vodSetting,
+		Group:        "企业",
+		Priority:     &prio50,
+		Status:       common.ChannelStatusEnabled,
+	}
+	sandCh := model.Channel{
+		Id:       540,
+		Type:     constant.ChannelTypeSandAI,
+		Name:     "synthetic-sandai-magi2",
+		Key:      "sk-sandai-synthetic",
+		BaseURL:  &sandSrv.URL,
+		Models:   ratio_setting.SandAIMagi2Model,
+		Group:    "企业",
+		Priority: &prio10,
+		Status:   common.ChannelStatusEnabled,
+	}
+	require.NoError(t, db.Create(&vodCh).Error)
+	require.NoError(t, db.Create(&sandCh).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: ratio_setting.SandAIMagi2Model, ChannelId: vodCh.Id, Enabled: true, Priority: &prio50, Weight: 10}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "企业", Model: ratio_setting.SandAIMagi2Model, ChannelId: sandCh.Id, Enabled: true, Priority: &prio10, Weight: 10}).Error)
+
+	// Saturate VOD channel 542 with 1 active inflight task before our racing request enters admission.
+	require.NoError(t, db.Create(&model.Task{
+		TaskID:    "task_vod_already_busy",
+		UserId:    99,
+		ChannelId: vodCh.Id,
+		Platform:  constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeTencent)),
+		Status:    model.TaskStatusInProgress,
+	}).Error)
+	service.InitHttpClient()
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		c.Set("token_id", 1)
+		c.Set("token_site_scope", model.WalletMarketDomestic)
+		c.Set("group", "企业")
+		c.Set("token_group", "企业")
+		c.Set(common.RequestIdKey, common.GetUUID())
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "企业")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, ratio_setting.SandAIMagi2Model)
+	})
+	// Simulate the race where distributor selected VOD before the competing task committed admission.
+	handler := func(c *gin.Context) {
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &vodCh, ratio_setting.SandAIMagi2Model))
+		RelayTask(c)
+	}
+	router.POST("/v1/media/tasks", middleware.MediaTaskEnvelope(), middleware.MediaTaskSubmissionGuard(), middleware.MediaTaskRelayInput(), handler)
+	router.POST("/v1/videos", middleware.VideoSubmissionGuard(), handler)
+	srv := httptest.NewServer(router)
+	restoreDispatch := relay.SetVideoSubmitDispatchObserverForTest(func() func() {
+		dispatch.Add(1)
+		return dispatch.Done
+	})
+	t.Cleanup(func() {
+		srv.Close()
+		dispatch.Wait()
+		restoreDispatch()
+	})
+
+	payload := `{"media_type":"video","model":"magi-2","operation":"text_to_video","input":{"prompt":"misty mountain sunrise"},"options":{"seconds":4,"resolution":"1080p","aspect_ratio":"16:9"}}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/media/tasks", bytes.NewBufferString(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+	require.Empty(t, resp.Header.Get("Retry-After"), "successful reselection must clear stale Retry-After")
+
+	var first dto.MediaTaskProjection
+	require.NoError(t, common.Unmarshal(body, &first))
+	var task model.Task
+	require.Eventually(t, func() bool {
+		return db.Where("task_id = ?", first.TaskID).First(&task).Error == nil &&
+			task.PrivateData.UpstreamTaskID == "sand-race-fallback-1"
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, sandCh.Id, task.ChannelId)
+	require.Equal(t, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeSandAI)), task.Platform)
+	mu.Lock()
+	require.Equal(t, 0, vodCalls, "saturated VOD channel must not be called")
+	require.Equal(t, 1, sandAICalls, "Sand AI fallback channel must receive exactly 1 call")
+	mu.Unlock()
+
+	// Exactly one ¥2.00 (1,000,000 quota) reservation debit.
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	require.Equal(t, 19000000, user.Quota)
+
+	// When no fallback channel is active, the same admission race on /v1/videos returns 429 Retry-After: 5 with zero charge.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", sandCh.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", sandCh.Id).Update("enabled", false).Error)
+	req2, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/videos", bytes.NewBufferString(`{"model":"magi-2","prompt":"misty mountain sunrise","duration":4}`))
+	require.NoError(t, err)
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", "race-no-fallback-key")
+	resp2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+	body2, err := io.ReadAll(resp2.Body)
+	require.NoError(t, resp2.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp2.StatusCode, string(body2))
+	require.Equal(t, "5", resp2.Header.Get("Retry-After"))
+	require.NoError(t, db.First(&user, 1).Error)
+	require.Equal(t, 19000000, user.Quota)
+}

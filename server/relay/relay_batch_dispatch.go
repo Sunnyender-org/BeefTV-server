@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -106,8 +107,12 @@ func dispatchVideoBatchItem(ctx context.Context, claim model.VideoBatchDispatchI
 	}
 	info.InitChannelMeta(relayCtx)
 	info.OriginModelName = claim.Batch.ModelName
-	if upstream := claim.Task.Properties.UpstreamModelName; relaycommon.WandVideoVersion(info.OriginModelName, upstream) != "" {
+	if upstream := strings.TrimSpace(claim.Task.Properties.UpstreamModelName); upstream != "" && upstream != info.OriginModelName {
 		info.UpstreamModelName, info.IsModelMapped = upstream, true
+		if info.ChannelMeta != nil {
+			info.ChannelMeta.UpstreamModelName = upstream
+			info.ChannelMeta.IsModelMapped = true
+		}
 	}
 	info.PublicTaskID = claim.Task.TaskID
 	info.Action = claim.Task.Action

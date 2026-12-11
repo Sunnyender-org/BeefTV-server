@@ -64,6 +64,25 @@ func IsOpenAITextModel(modelName string) bool {
 // model family (e.g. custom-model-magi-v2).
 const TokenHubMagiUpstreamModelPrefix = "custom-model-magi-"
 
+// VODMagiUpstreamModelPrefix and VODMagi2UpstreamModel identify Tencent Cloud
+// VOD's native CreateAigcVideoTask MAGI 2.0 upstream mapping.
+const (
+	VODMagiUpstreamModelPrefix = "vod/magi/"
+	VODMagi2UpstreamModel      = "vod/MAGI/2.0"
+)
+
+// IsVODMagiUpstreamModel reports whether any supplied model name explicitly
+// targets Tencent Cloud VOD's MAGI video family (e.g. vod/MAGI/2.0).
+func IsVODMagiUpstreamModel(names ...string) bool {
+	for _, raw := range names {
+		m := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(m, VODMagiUpstreamModelPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsTokenHubMagiModel reports whether any supplied model name targets MAGI-2 on
 // TokenHub (either the public magi-2 alias or the custom-model-magi-* family).
 func IsTokenHubMagiModel(names ...string) bool {
@@ -98,6 +117,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		return "/v1/videos", true
 	}
 	if strings.HasPrefix(name, "vod/wan/") ||
+		strings.HasPrefix(name, VODMagiUpstreamModelPrefix) ||
 		strings.HasPrefix(name, "kling-video-") ||
 		strings.Contains(name, "seedance") ||
 		strings.HasPrefix(name, "minimax-h3") ||

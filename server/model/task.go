@@ -671,6 +671,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeSandAI ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeKlingV4 ||
 			ratio_setting.IsTokenHubMagiRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
+			ratio_setting.IsVODMagiRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
 			constant.IsMPSTaskPlatform(platform) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}

@@ -143,4 +143,18 @@ func TestDispatchRoutesMagi2IndependentlyFromKlingAndVOD(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Contains(t, string(projected), "/v1/videos/task_magi_proj/content")
+
+	// VOD MAGI-2 projection must route to vod.TaskAdaptor even though OriginModelName is magi-2,
+	// including case-variant vod/ prefixes.
+	for _, upstream := range []string{"vod/MAGI/2.0", "VOD/MAGI/2.0"} {
+		vodProjected, err := a.ConvertToOpenAIVideo(&model.Task{
+			TaskID:     "task_vod_magi_proj",
+			Status:     model.TaskStatusSuccess,
+			Progress:   "100%",
+			Data:       []byte(`{"Response":{"AigcVideoTask":{"TaskId":"1234567890-AigcVideoTask-proj","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"MAGI","ModelVersion":"2.0","OutputConfig":{"Duration":4,"Resolution":"1080P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/ok.mp4"}],"Usage":{"OutputSeconds":4,"TotalSeconds":0}}}}}`),
+			Properties: model.Properties{OriginModelName: "magi-2", UpstreamModelName: upstream},
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(vodProjected), "https://store.vod-qcloud.com/ok.mp4")
+	}
 }

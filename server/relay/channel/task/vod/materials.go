@@ -244,6 +244,25 @@ type vodMaterialSlot struct {
 	done          bool
 }
 
+// refreshVODTaskSessionFields ensures each frozen batch or deferred VOD send
+// carries its own server-owned SessionId and signed SessionContext rather than
+// reusing the batch leader's frozen identifiers.
+func refreshVODTaskSessionFields(body map[string]any, info *rc.RelayInfo) {
+	if info != nil && info.PublicTaskID != "" {
+		body["SessionId"] = info.PublicTaskID
+		if ctxRaw, ok := body["SessionContext"].(string); !ok || ctxRaw == "" || strings.HasPrefix(strings.TrimSpace(ctxRaw), service.TaskCallbackContextPrefix) {
+			if ctxToken := service.SignedTaskCallbackContext(info.PublicTaskID, 0); ctxToken != "" {
+				body["SessionContext"] = ctxToken
+			} else {
+				delete(body, "SessionContext")
+			}
+		}
+	} else {
+		delete(body, "SessionId")
+	}
+	delete(body, "callback_url") // injected by the generic batch callback helper
+}
+
 // No generation is sent unless every image/video has a completed registration.
 // This also operates on frozen batch/deferred bodies, where a.vega is not populated.
 func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reader io.Reader) (io.Reader, error) {
@@ -259,17 +278,9 @@ func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reade
 		if info.PublicTaskID == "" {
 			return nil, errors.New("missing material owner")
 		}
-		// A batch freezes one body before assigning each position its own task.
-		// The server-owned id, never the frozen sibling's SessionId, owns this send.
-		body["SessionId"] = info.PublicTaskID
-		if ctxRaw, ok := body["SessionContext"].(string); !ok || ctxRaw == "" || strings.HasPrefix(strings.TrimSpace(ctxRaw), service.TaskCallbackContextPrefix) {
-			if ctxToken := service.SignedTaskCallbackContext(info.PublicTaskID, 0); ctxToken != "" {
-				body["SessionContext"] = ctxToken
-			} else {
-				delete(body, "SessionContext")
-			}
-		}
-		delete(body, "callback_url") // injected by the generic batch callback helper
+		refreshVODTaskSessionFields(body, info)
+	} else if isVODMagi2Request(c, info) {
+		refreshVODTaskSessionFields(body, info)
 	}
 	reqCtx := context.Background()
 	if c != nil && c.Request != nil {

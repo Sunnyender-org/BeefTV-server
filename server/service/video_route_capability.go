@@ -1,13 +1,16 @@
 package service
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
 )
 
 // ExclusiveTopRouteChannelType reports the channel type shared by every
@@ -104,6 +107,111 @@ func HasActiveVideoRouteChannelType(group, modelName string, channelTypes ...int
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// HasAlternativeActiveVideoRoute reports whether group and modelName have at
+// least one other active, non-excluded, caller-allowed, WorkBuddy-allowed, and
+// capability-compatible channel besides excludeChannelID that is not itself
+// saturated for need slots under the unified effective concurrency cap.
+func HasAlternativeActiveVideoRoute(c *gin.Context, group, modelName string, excludeChannelID int, need int) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	if need < 1 {
+		need = 1
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	excluded := map[int]bool{excludeChannelID: true}
+	for _, id := range GetExcludedChannelsForRequest(c) {
+		excluded[id] = true
+	}
+	for _, ability := range abilities {
+		if excluded[ability.ChannelId] {
+			continue
+		}
+		excluded[ability.ChannelId] = true
+		ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId)
+		if ch == nil || loadErr != nil {
+			continue
+		}
+		if !ChannelAllowsCaller(c, ch) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, modelName, ch.GetGroups()) {
+			continue
+		}
+		if !videoChannelSupportsRequest(c, group, modelName, ch) {
+			continue
+		}
+		if maxConc, limitErr := VideoChannelEffectiveInflightLimit(ch); limitErr == nil && maxConc > 0 {
+			inflight, countErr := model.CountChannelInflightVideoSlots(ctx, ch.Id)
+			if countErr == nil && inflight+int64(need) > int64(maxConc) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func loadActiveChannelForVideoGate(id int) (*model.Channel, error) {
+	if id <= 0 {
+		return nil, nil
+	}
+	var ch *model.Channel
+	var err error
+	if common.MemoryCacheEnabled {
+		ch, err = model.CacheGetChannel(id)
+	}
+	if err != nil || ch == nil {
+		ch, err = model.GetChannelById(id, true)
+	}
+	if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled {
+		return nil, err
+	}
+	return ch, nil
+}
+
+// hasActiveSandAIFallbackForRequest reports whether group and modelName have at
+// least one active Sand AI channel that can actually serve the caller in c
+// (respecting external API policy, WorkBuddy group boundary, per-request
+// exclusions, and domestic-only watermark requirement when requested).
+func hasActiveSandAIFallbackForRequest(c *gin.Context, group, modelName string, domesticOnly bool) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	excluded := map[int]bool{}
+	for _, id := range GetExcludedChannelsForRequest(c) {
+		excluded[id] = true
+	}
+	for _, ability := range abilities {
+		if ability.ChannelType != constant.ChannelTypeSandAI || excluded[ability.ChannelId] {
+			continue
+		}
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		if domesticOnly && !IsDomesticSandAIEndpoint(ability.ChannelBaseURL) {
+			continue
+		}
+		ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId)
+		if ch == nil || loadErr != nil {
+			continue
+		}
+		if !ChannelAllowsCaller(c, ch) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, modelName, ch.GetGroups()) {
+			continue
+		}
+		return true
 	}
 	return false
 }

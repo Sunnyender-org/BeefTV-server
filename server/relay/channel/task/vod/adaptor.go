@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/ali"
+	tasksandai "github.com/QuantumNous/new-api/relay/channel/task/sandai"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -33,6 +34,7 @@ type TaskAdaptor struct {
 	key, baseURL  string
 	plan          *ali.AliVideoRequest
 	vega          *vegaPlan
+	magi          *tasksandai.SubmitPlan
 	upstream      string
 	action        string
 	materialOwner string
@@ -49,6 +51,9 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
+	if isVODMagi2Request(c, info) {
+		return a.validateMagi2(c, info)
+	}
 	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {
 		return err
 	}
@@ -103,6 +108,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	if a.vega != nil {
 		return a.estimateVega(c, info)
 	}
+	if a.magi != nil {
+		return a.estimateMagi2(c, info)
+	}
 	if a.plan == nil {
 		return nil
 	}
@@ -143,6 +151,9 @@ func (a *TaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) 
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	if a.vega != nil {
 		return a.buildVegaBody(info)
+	}
+	if a.magi != nil || isVODMagi2Request(c, info) {
+		return a.buildMagi2Body(c, info)
 	}
 	if a.plan == nil {
 		req, err := relaycommon.GetTaskRequest(c)
@@ -325,6 +336,12 @@ func vodRequestParameterRejection(code string) bool {
 	return false
 }
 
+func vodRateLimitRejection(code string) bool {
+	return strings.HasPrefix(code, "RequestLimitExceeded") ||
+		strings.HasPrefix(code, "LimitExceeded") ||
+		strings.HasPrefix(code, "ResourceInsufficient")
+}
+
 // vodAccountRejection names service-level refusals that arrive before any task
 // exists, so the reservation can be released without guessing about creation.
 // They are not the caller's parameter mistake, so they keep the channel-failure
@@ -333,9 +350,7 @@ func vodAccountRejection(code string) bool {
 	switch {
 	case strings.HasPrefix(code, "AuthFailure"),
 		strings.HasPrefix(code, "UnauthorizedOperation"),
-		strings.HasPrefix(code, "RequestLimitExceeded"),
-		strings.HasPrefix(code, "LimitExceeded"),
-		strings.HasPrefix(code, "ResourceInsufficient"):
+		vodRateLimitRejection(code):
 		return true
 	}
 	return false
@@ -349,6 +364,10 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return "", nil, service.TaskErrorWrapper(errors.New("VOD submission result is unknown"), "invalid_response", http.StatusBadGateway)
 	}
 	if result.Response.Error != nil {
+		if c != nil {
+			c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(body)))
+			c.Set(service.VideoProviderStatusKey, resp.StatusCode)
+		}
 		code := strings.TrimSpace(result.Response.Error.Code)
 		// A rejection only proves that this create did not start when the reply
 		// carries no task identity. An error next to a TaskId means the supplier
@@ -369,6 +388,10 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 			return "", body, service.TaskErrorWrapperLocal(
 				errors.New(i18n.TForSite(c, i18n.MsgRelayVideoCreateRejected, map[string]any{"Code": code})),
 				"vod_create_error", http.StatusBadRequest)
+		case vodRateLimitRejection(code) && (a.magi != nil || isVODMagi2Request(c, info)):
+			c.Set("video_submission_rejected", true)
+			cleanupMaterials(a.baseURL, a.key, info.ChannelSetting.Proxy, a.materialOwner)
+			return "", body, service.TaskErrorWrapper(errors.New("Video generation service is temporarily busy; please retry shortly"), "upstream_crowded", http.StatusTooManyRequests)
 		case vodAccountRejection(code):
 			c.Set("video_submission_rejected", true)
 			cleanupMaterials(a.baseURL, a.key, info.ChannelSetting.Proxy, a.materialOwner)
@@ -468,6 +491,9 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 		}
 		if strings.HasPrefix(a.upstream, relaycommon.WandVideoPrefix) {
 			return parseVegaResultWithBilling(t, a.upstream, a.wandBilling)
+		}
+		if isVODMagi2Upstream(a.upstream) || (strings.EqualFold(strings.TrimSpace(t.Input.ModelName), "MAGI") && strings.TrimSpace(t.Input.ModelVersion) == "2.0") {
+			return parseMagi2Result(t)
 		}
 		return parseWan3Result(t, a.action)
 	default:

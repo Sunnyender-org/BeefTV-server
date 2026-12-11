@@ -233,6 +233,10 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 // 构建/发送/解析上游请求 → 提交后计费调整(AdjustBillingOnSubmit)。
 // 控制器负责 defer Refund 和成功后 Settle。
 func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+	c.Set("video_channel_capacity_exceeded", false)
+	if c.Writer != nil && !c.Writer.Written() {
+		c.Writer.Header().Del("Retry-After")
+	}
 	info.InitChannelMeta(c)
 	// An "auto" token has already been routed to a concrete group by the
 	// distributor. Group-keyed validation and pricing (TokenBox per-second
@@ -386,6 +390,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapperLocal(errors.New(msg), "external_api_concurrency_limit_reached", http.StatusTooManyRequests)
 		}
 		if errors.Is(err, model.ErrVideoCapacity) {
+			if errors.Is(err, model.ErrVideoChannelCapacity) {
+				c.Set("video_channel_capacity_exceeded", true)
+			}
 			return nil, service.TaskErrorWrapperLocal(err, "video_capacity_exceeded", http.StatusTooManyRequests)
 		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("video admission unavailable"), "video_admission_unavailable", http.StatusServiceUnavailable)

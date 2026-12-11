@@ -25,6 +25,7 @@ func TestTencentAndGrokVideoModelsAdvertiseOnlyVideoEndpoint(t *testing.T) {
 		{constant.ChannelTypeAli, "wan3.0-video", "/v1/videos"},
 		{constant.ChannelTypeTencent, "kling-video-v3", "/v1/videos"},
 		{constant.ChannelTypeTencent, "magi-2", "/v1/videos"},
+		{constant.ChannelTypeTencent, "vod/MAGI/2.0", "/v1/videos"},
 		{constant.ChannelTypeGrokBuild, "grok-imagine-video-1.5", "/v1/videos"},
 		{constant.ChannelTypeXai, "grok-imagine-video", "/v1/videos/edits"},
 		{constant.ChannelTypeOpenAI, "sora-2", "/v1/videos"},

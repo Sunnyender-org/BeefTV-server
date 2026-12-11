@@ -891,6 +891,15 @@ func IsTokenHubMagiRoute(channelType int, apiKey, group string, names ...string)
 	return IsTokenHubMagiModel(group, names...)
 }
 
+// IsVODMagiRoute reports whether a request or task targets Tencent Cloud VOD's
+// native MAGI-2 CreateAigcVideoTask API on ChannelTypeTencent with a "vod|" key.
+func IsVODMagiRoute(channelType int, apiKey, group string, names ...string) bool {
+	if channelType != constant.ChannelTypeTencent || !strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
+		return false
+	}
+	return common.IsVODMagiUpstreamModel(names...) || IsTokenHubMagiModel(group, names...)
+}
+
 // Capability defaults are shared by the legacy catalog and enterprise pricing.
 // They must not disappear when the independent WorkBuddy pricebook is empty.
 func seedanceMiniVideoSpec() VideoModelSpec {

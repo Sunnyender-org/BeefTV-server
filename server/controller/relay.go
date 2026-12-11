@@ -1307,7 +1307,10 @@ func RelayTask(c *gin.Context) {
 		Retry:      common.GetPointer(0),
 	}
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	const maxVideoChannelCapacityReselections = 3
+	capacityReselections := 0
+	for allowCapacityReselect := false; retryParam.GetRetry() <= common.RetryTimes || allowCapacityReselect; retryParam.IncreaseRetry() {
+		allowCapacityReselect = false
 		var channel *model.Channel
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
@@ -1351,14 +1354,25 @@ func RelayTask(c *gin.Context) {
 		}
 
 		c.Set("task_upstream_model", relayInfo.UpstreamModelName)
-		isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(channel.Type, common.GetContextKeyString(c, constant.ContextKeyChannelKey), relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
-		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTokenHubMagi) && taskErr.StatusCode == http.StatusTooManyRequests) {
+		chKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+		isTencentMagi := ratio_setting.IsTokenHubMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
+			ratio_setting.IsVODMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
+		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTencentMagi) && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
 				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode))
 		}
 
+		if c.GetBool("video_channel_capacity_exceeded") {
+			if relayInfo.LockedChannel == nil && shouldRetryTaskRelay(c, channel.Id, taskErr, maxVideoChannelCapacityReselections-capacityReselections) {
+				capacityReselections++
+				allowCapacityReselect = true
+				service.ExcludeChannelForRequest(c, channel.Id)
+				continue
+			}
+			break
+		}
 		if !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
@@ -1515,6 +1529,21 @@ func taskErrorCause(taskErr *dto.TaskError) error {
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError, retryTimes int) bool {
+	if c != nil && c.GetBool("video_channel_capacity_exceeded") {
+		// Serialized channel-capacity admission failed before any funding or
+		// upstream call: allow clean reselection to the next compatible channel
+		// (closing any race window between pre-selection and admission).
+		if c.GetBool(service.VideoSubmissionSentKey) || service.ReservedVideoTask(c) != nil {
+			return false
+		}
+		if retryTimes <= 0 {
+			return false
+		}
+		if _, ok := c.Get("specific_channel_id"); ok {
+			return false
+		}
+		return true
+	}
 	if service.VideoSubmissionFromContext(c) != nil {
 		return false
 	}
@@ -1525,16 +1554,15 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 	// Kling 4.0 task creation is not idempotent; never rotate to another key/channel
 	// after an ambiguous paid create failure (5xx/transport error without explicit rejection).
 	channelType := c.GetInt("channel_type")
+	chKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+	usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	originModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	upstreamModel := c.GetString("task_upstream_model")
 	isNonIdempotent := channelType == constant.ChannelTypeHiggsfield ||
 		channelType == constant.ChannelTypeSandAI ||
 		channelType == constant.ChannelTypeKlingV4 ||
-		ratio_setting.IsTokenHubMagiRoute(
-			channelType,
-			common.GetContextKeyString(c, constant.ContextKeyChannelKey),
-			common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-			common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
-			c.GetString("task_upstream_model"),
-		)
+		ratio_setting.IsTokenHubMagiRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
+		ratio_setting.IsVODMagiRoute(channelType, chKey, usingGroup, originModel, upstreamModel)
 	if isNonIdempotent && !c.GetBool("video_submission_rejected") {
 		return false
 	}

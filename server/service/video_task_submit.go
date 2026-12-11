@@ -258,7 +258,8 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 		info.ChannelType == constant.ChannelTypeHiggsfield ||
 		info.ChannelType == constant.ChannelTypeSandAI ||
 		info.ChannelType == constant.ChannelTypeKlingV4 ||
-		ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)) && strings.TrimSpace(info.ApiKey) != "" {
+		ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
+		ratio_setting.IsVODMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)) && strings.TrimSpace(info.ApiKey) != "" {
 		task.PrivateData.Key = info.ApiKey
 	}
 	task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)

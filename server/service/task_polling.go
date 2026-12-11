@@ -429,6 +429,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		ch.Type == constant.ChannelTypeSandAI ||
 		ch.Type == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
+		ratio_setting.IsVODMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
 		return fmt.Errorf("video task is missing its stored channel credential")
 	}

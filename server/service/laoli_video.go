@@ -19,9 +19,20 @@ import (
 	"strings"
 )
 
-// VideoChannelAllowsRequest applies the provider-specific capability gate before
-// priority selection. Unsupported Ark options stay available on Ark channels.
+// VideoChannelAllowsRequest applies the provider-specific capability gate and
+// effective concurrency spillover before priority selection. Unsupported Ark
+// options stay available on Ark channels.
 func VideoChannelAllowsRequest(c *gin.Context, group, name string, channel *model.Channel) bool {
+	if !videoChannelSupportsRequest(c, group, name, channel) {
+		return false
+	}
+	return videoChannelHasConcurrencyHeadroom(c, group, name, channel)
+}
+
+// videoChannelSupportsRequest evaluates all provider-specific capability,
+// protocol, and mapping gates without checking inflight concurrency, so both
+// selection and alternative-route spillover share one exact predicate.
+func videoChannelSupportsRequest(c *gin.Context, group, name string, channel *model.Channel) bool {
 	if channel == nil {
 		return false
 	}

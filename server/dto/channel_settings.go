@@ -181,6 +181,13 @@ type ChannelSettings struct {
 	// generation (which can take 30s+ per call). Recommended production
 	// value: 2-3.
 	GptImageMaxConcurrent int `json:"gpt_image_max_concurrent,omitempty"`
+
+	// VideoMaxConcurrent caps inflight video generation tasks on this channel.
+	// 0 means no channel-level cap (falls back to VIDEO_INFLIGHT_PER_CHANNEL /
+	// VIDEO_INFLIGHT_CHANNEL_LIMITS). When >0 and another compatible active
+	// channel exists in the same routing group, pre-selection overflows excess
+	// requests to the fallback channel instead of failing or returning 429.
+	VideoMaxConcurrent int `json:"video_max_concurrent,omitempty"`
 }
 
 // Reservations are operator-reviewed ceilings, not supplier invoices or prices.

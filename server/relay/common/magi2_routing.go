@@ -19,11 +19,12 @@ var (
 )
 
 // Magi2SandAIRequirements captures capabilities requested by a MAGI-2 payload
-// that TokenHub's native endpoint does not support and must route to Sand AI
-// when an active Sand AI route is available.
+// that Tencent (TokenHub or VOD) MAGI-2 routes do not support and must route
+// to Sand AI when an active Sand AI route is available.
 type Magi2SandAIRequirements struct {
 	NeedsSandAI            bool
 	NeedsDomesticWatermark bool
+	HasReferenceVideo      bool
 }
 
 // ClassifyMagi2SandAIRequirements inspects a parsed video request body using
@@ -72,7 +73,6 @@ func ClassifyMagi2SandAIRequirements(raw map[string]any) Magi2SandAIRequirements
 		for _, item := range items {
 			if item.Role == "first_frame" || item.Role == "last_frame" {
 				req.NeedsSandAI = true
-				return req
 			}
 			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.URL)), "https://") {
 				req.NeedsSandAI = true
@@ -80,12 +80,18 @@ func ClassifyMagi2SandAIRequirements(raw map[string]any) Magi2SandAIRequirements
 			switch item.Kind {
 			case "image_url":
 				imageCount++
-			case "video_url", "audio_url":
+			case "video_url":
+				hasExplicitRef = true
+				req.HasReferenceVideo = true
+			case "audio_url":
 				hasExplicitRef = true
 			}
 			switch item.Role {
-			case "reference_image", "reference_video", "reference_audio":
+			case "reference_image", "reference_audio":
 				hasExplicitRef = true
+			case "reference_video":
+				hasExplicitRef = true
+				req.HasReferenceVideo = true
 			}
 		}
 		if len(items) > 0 && !hasExplicitRef && op != "reference_to_video" && op != "audio_to_video" && imageCount <= 2 {
@@ -97,33 +103,45 @@ func ClassifyMagi2SandAIRequirements(raw map[string]any) Magi2SandAIRequirements
 	for _, key := range Magi2FirstFrameFields {
 		if magi2ExtractURL(value(key)) != "" {
 			req.NeedsSandAI = true
-			return req
 		}
 	}
 	for _, key := range Magi2EndFrameFields {
 		if magi2ExtractURL(value(key)) != "" {
 			req.NeedsSandAI = true
-			return req
 		}
 	}
 
-	for _, fields := range [][]string{Magi2ReferenceImageArrayFields, Magi2ReferenceVideoArrayFields, Magi2ReferenceAudioArrayFields} {
-		for _, key := range fields {
-			if arr, ok := value(key).([]any); ok {
-				for _, elem := range arr {
-					if u := magi2ExtractURL(elem); u != "" && !strings.HasPrefix(strings.ToLower(u), "https://") {
+	for _, key := range Magi2ReferenceVideoArrayFields {
+		if arr, ok := value(key).([]any); ok {
+			for _, elem := range arr {
+				if u := magi2ExtractURL(elem); u != "" {
+					req.HasReferenceVideo = true
+					if !strings.HasPrefix(strings.ToLower(u), "https://") {
 						req.NeedsSandAI = true
-						return req
 					}
 				}
 			}
 		}
 	}
-	for _, key := range []string{"video_url", "target_audio_url"} {
-		if u := magi2ExtractURL(value(key)); u != "" && !strings.HasPrefix(strings.ToLower(u), "https://") {
-			req.NeedsSandAI = true
-			return req
+	for _, fields := range [][]string{Magi2ReferenceImageArrayFields, Magi2ReferenceAudioArrayFields} {
+		for _, key := range fields {
+			if arr, ok := value(key).([]any); ok {
+				for _, elem := range arr {
+					if u := magi2ExtractURL(elem); u != "" && !strings.HasPrefix(strings.ToLower(u), "https://") {
+						req.NeedsSandAI = true
+					}
+				}
+			}
 		}
+	}
+	if u := magi2ExtractURL(value("video_url")); u != "" {
+		req.HasReferenceVideo = true
+		if !strings.HasPrefix(strings.ToLower(u), "https://") {
+			req.NeedsSandAI = true
+		}
+	}
+	if u := magi2ExtractURL(value("target_audio_url")); u != "" && !strings.HasPrefix(strings.ToLower(u), "https://") {
+		req.NeedsSandAI = true
 	}
 	return req
 }
