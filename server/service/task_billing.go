@@ -63,7 +63,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		Group:     info.UsingGroup,
 		Other:     other,
 	})
-	model.UpdateUserUsedQuotaAndRequestCountForMarket(info.UserId, info.WalletMarket, info.PriceData.Quota)
+	if !isEnterpriseTeamRelay(info) {
+		model.UpdateUserUsedQuotaAndRequestCountForMarket(info.UserId, info.WalletMarket, info.PriceData.Quota)
+	}
 	model.UpdateChannelUsedQuota(info.ChannelId, info.WalletMarket, info.PriceData.Quota)
 }
 
@@ -113,6 +115,12 @@ func appendTaskBillingInfo(task *model.Task, logQuota int, other map[string]inte
 	}
 	other["billing_source"] = billingSource
 	other["billing_observed"] = true
+	if task.PrivateData.TeamID > 0 {
+		other["team_id"] = task.PrivateData.TeamID
+		if task.PrivateData.TeamPublicID != "" {
+			other["team_public_id"] = task.PrivateData.TeamPublicID
+		}
+	}
 	if task.PrivateData.SubscriptionId > 0 {
 		other["subscription_id"] = task.PrivateData.SubscriptionId
 	}
@@ -130,6 +138,10 @@ func appendTaskBillingInfo(task *model.Task, logQuota int, other map[string]inte
 		logQuota = -logQuota
 	}
 	switch billingSource {
+	case BillingSourceTeam:
+		other["subscription_consumed"] = int64(0)
+		other["wallet_quota_deducted"] = int64(0)
+		other["team_quota_deducted"] = int64(logQuota)
 	case BillingSourceSubscription:
 		other["subscription_consumed"] = int64(logQuota)
 		other["wallet_quota_deducted"] = int64(0)
@@ -208,7 +220,9 @@ func RecordTaskBillingCommit(ctx context.Context, task *model.Task, result model
 		if initialUsage {
 			count = 1
 		}
-		model.UpdateUserUsedQuotaAndRequestCountDeltaForMarket(task.UserId, result.Market, usageQuota, count)
+		if task.PrivateData.BillingSource != BillingSourceTeam && task.PrivateData.TeamID <= 0 {
+			model.UpdateUserUsedQuotaAndRequestCountDeltaForMarket(task.UserId, result.Market, usageQuota, count)
+		}
 		model.UpdateChannelUsedQuota(task.ChannelId, result.Market, usageQuota)
 	}
 	if regularTask && result.AppliedDelta != 0 && common.DataExportEnabled {

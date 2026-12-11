@@ -27,7 +27,9 @@ func (modelFailedRelayBillingRecorder) RecordObservedSettlement(ctx *gin.Context
 
 func (modelFailedRelayBillingRecorder) RecordEstimatedSettlement(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, quota int) {
 	channelID := relayChannelID(relayInfo)
-	model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+	if !isEnterpriseTeamRelay(relayInfo) {
+		model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+	}
 	model.UpdateChannelUsedQuota(channelID, relayInfo.WalletMarket, quota)
 
 	other := map[string]interface{}{
@@ -68,7 +70,16 @@ const (
 	// the overflow. Only set when both segments are non-zero; pure single-bucket requests keep
 	// reporting "wallet" / "subscription" for backward compatibility.
 	BillingSourceComposite = "composite"
+	// BillingSourceTeam means the request was strictly billed from a BeefTV team shared pool
+	// on beeftv.cn (enterprise market) and never falls back to the caller's personal wallet.
+	BillingSourceTeam = "team"
 )
+
+func isEnterpriseTeamRelay(relayInfo *relaycommon.RelayInfo) bool {
+	return relayInfo != nil &&
+		relayInfo.WalletMarket == model.WalletMarketEnterprise &&
+		relayInfo.TeamID > 0
+}
 
 func hasSubscriptionBillingAttribution(relayInfo *relaycommon.RelayInfo) bool {
 	return relayInfo != nil &&
@@ -157,7 +168,7 @@ func buildRelaySettlementAlertEvent(relayInfo *relaycommon.RelayInfo, actualQuot
 	if isPooled {
 		after := relayInfo.UserQuota
 		walletAfter = &after
-	} else if relayInfo.UserQuota > 0 && source != BillingSourceSubscription {
+	} else if relayInfo.UserQuota > 0 && source != BillingSourceSubscription && source != BillingSourceTeam {
 		walletConsumed := relayInfo.WalletPreConsumed + relayInfo.WalletPostDelta
 		if walletConsumed == 0 && source == BillingSourceWallet && actualQuota > 0 {
 			walletConsumed = int64(actualQuota)

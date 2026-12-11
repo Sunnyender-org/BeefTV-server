@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
@@ -18,6 +20,23 @@ func reserveTaskFundingWithDB(tx *gorm.DB, task *Task, preference, order string,
 	}
 	if task.PrivateData.OriginalReservedQuota <= 0 {
 		task.PrivateData.OriginalReservedQuota = int64(quota)
+	}
+	if market == WalletMarketEnterprise && task.PrivateData.TeamID > 0 {
+		// Strict team isolation: enterprise team requests spend ONLY the team pool
+		// and NEVER fall back to the member's personal wallet.
+		billingMonth, err := DecreaseTeamQuotaStrictWithDB(tx, task.PrivateData.TeamID, task.UserId, int64(quota), time.Now())
+		if err != nil {
+			return err
+		}
+		task.PrivateData.BillingSource = "team"
+		task.PrivateData.TeamBillingMonth = billingMonth
+		task.PrivateData.WalletPreConsumed = int64(quota)
+		if quota > 0 && apiToken {
+			if err := DecreaseVideoTokenQuotaWithDB(tx, task.PrivateData.TokenId, task.UserId, market, quota); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if quota > 0 {
 		wallet := func() error {

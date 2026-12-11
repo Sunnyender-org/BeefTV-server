@@ -235,7 +235,8 @@ func writeTokenCacheHash(token Token, overwrite bool) error {
 		"ModelLimits", token.ModelLimits, "AllowIps", tokenAllowIpsValue(token.AllowIps),
 		"UsedQuota", strconv.Itoa(token.UsedQuota), "Group", token.Group,
 		"CrossGroupRetry", strconv.FormatBool(token.CrossGroupRetry),
-		"SiteScope", token.SiteScope, "Managed", strconv.FormatBool(token.Managed),
+		"SiteScope", token.SiteScope, "TeamID", strconv.Itoa(token.TeamID),
+		"Managed", strconv.FormatBool(token.Managed),
 		"CanEnable", strconv.FormatBool(token.CanEnable),
 		cacheGenHashField, cacheGen,
 	).Err()
@@ -434,6 +435,11 @@ func decodeTokenHash(fields map[string]string) (*Token, error) {
 	if v := fields["CrossGroupRetry"]; v != "" {
 		if token.CrossGroupRetry, err = strconv.ParseBool(v); err != nil {
 			return nil, fmt.Errorf("parse CrossGroupRetry: %w", err)
+		}
+	}
+	if v := fields["TeamID"]; v != "" {
+		if token.TeamID, err = strconv.Atoi(v); err != nil {
+			return nil, fmt.Errorf("parse TeamID: %w", err)
 		}
 	}
 	return token, nil

@@ -163,7 +163,9 @@ func AttachVideoTaskAcceptance(ctx context.Context, submissionID string, pending
 		market = pending.PrivateData.WalletMarket
 		billingSource = pending.PrivateData.BillingSource
 		if acceptedQuota < initialQuota {
-			if billingSource != "subscription" {
+			if billingSource == "team" {
+				// Team pool refunds never trigger personal wallet alert resets.
+			} else if billingSource != "subscription" {
 				ResetWalletQuotaAlertIfRecovered(pending.UserId, market)
 			} else {
 				ResetUserSubscriptionQuotaAlertsIfRecovered(pending.UserId)
@@ -174,18 +176,21 @@ func AttachVideoTaskAcceptance(ctx context.Context, submissionID string, pending
 }
 
 func updateVideoUsageWithDB(tx *gorm.DB, task *Task, quota, count int) error {
-	updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", quota), "request_count": gorm.Expr("request_count + ?", count)}
 	market := normalizeWalletMarket(task.PrivateData.WalletMarket)
-	if market == WalletMarketDomestic {
-		if err := tx.Model(&User{}).Where("id = ?", task.UserId).Updates(updates).Error; err != nil {
-			return err
-		}
-	} else {
-		if err := ensureUserWalletWithDB(tx, task.UserId, market); err != nil {
-			return err
-		}
-		if err := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", task.UserId, market).Updates(updates).Error; err != nil {
-			return err
+	isTeamBilled := task.PrivateData.BillingSource == "team" || (market == WalletMarketEnterprise && task.PrivateData.TeamID > 0)
+	if !isTeamBilled {
+		updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", quota), "request_count": gorm.Expr("request_count + ?", count)}
+		if market == WalletMarketDomestic {
+			if err := tx.Model(&User{}).Where("id = ?", task.UserId).Updates(updates).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := ensureUserWalletWithDB(tx, task.UserId, market); err != nil {
+				return err
+			}
+			if err := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", task.UserId, market).Updates(updates).Error; err != nil {
+				return err
+			}
 		}
 	}
 	_, column := channelUsedQuotaColumn(market)
@@ -231,7 +236,9 @@ func AttachVideoBatchTaskAcceptanceFrom(ctx context.Context, batchID string, pen
 		_ = InvalidateUserCache(pending.UserId)
 		invalidateVideoToken(pending.PrivateData.TokenId)
 		if pending.Quota < initialQuota {
-			if pending.PrivateData.BillingSource != "subscription" {
+			if pending.PrivateData.BillingSource == "team" {
+				// Team pool refunds never reset personal wallet alerts.
+			} else if pending.PrivateData.BillingSource != "subscription" {
 				ResetWalletQuotaAlertIfRecovered(pending.UserId, pending.PrivateData.WalletMarket)
 			} else {
 				ResetUserSubscriptionQuotaAlertsIfRecovered(pending.UserId)
@@ -278,6 +285,16 @@ func applyVideoTaskAcceptanceWithDB(tx *gorm.DB, pending *Task, quota int, fromS
 			return task, err
 		}
 		task.PrivateData.SubscriptionPreConsumed = int64(quota)
+	} else if task.PrivateData.BillingSource == "team" {
+		if task.PrivateData.TeamID <= 0 {
+			return task, ErrBeefTVTeamNotFound
+		}
+		if delta != 0 {
+			if err := AdjustTeamQuotaSettlementWithDB(tx, task.PrivateData.TeamID, task.UserId, int64(delta), task.PrivateData.TeamBillingMonth, 0, time.Now()); err != nil {
+				return task, err
+			}
+		}
+		task.PrivateData.WalletPreConsumed = int64(quota)
 	} else {
 		if delta < 0 {
 			if err := IncreaseUserQuotaForMarketWithDB(tx, task.UserId, task.PrivateData.WalletMarket, -delta); err != nil {

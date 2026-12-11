@@ -22,15 +22,18 @@ import (
 const webToolRequestBodyLimit = 64 * 1024
 
 type webToolBillingLease struct {
-	userID       int
-	tokenID      int
-	tokenKey     string
-	tokenName    string
-	walletMarket string
-	usingGroup   string
-	quota        int
-	priceCNY     float64
-	reserved     bool
+	userID           int
+	tokenID          int
+	tokenKey         string
+	tokenName        string
+	walletMarket     string
+	teamID           int
+	teamPublicID     string
+	teamBillingMonth string
+	usingGroup       string
+	quota            int
+	priceCNY         float64
+	reserved         bool
 }
 
 func writeWebToolError(c *gin.Context, status int, errType, code, message string) {
@@ -91,12 +94,36 @@ func reserveWebToolBilling(c *gin.Context, priceCNY float64) (*webToolBillingLea
 		tokenKey:     c.GetString("token_key"),
 		tokenName:    c.GetString("token_name"),
 		walletMarket: model.WalletMarketEnterprise,
+		teamID:       common.GetContextKeyInt(c, constant.ContextKeyTeamId),
+		teamPublicID: common.GetContextKeyString(c, constant.ContextKeyTeamPublicId),
 		usingGroup:   common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
 		quota:        service.WebToolsQuotaForCNY(priceCNY),
 		priceCNY:     priceCNY,
 	}
 	if lease.userID <= 0 {
 		return nil, http.StatusUnauthorized, "unauthorized", "鉴权失败，请重新登录或检查 API Key"
+	}
+	if lease.teamID > 0 {
+		bm, err := model.ReserveWebToolTeamQuota(lease.teamID, lease.userID, lease.tokenID, lease.tokenKey, lease.quota, time.Now())
+		if err != nil {
+			if errors.Is(err, model.ErrBeefTVTeamMemberFrozen) ||
+				errors.Is(err, model.ErrBeefTVTeamInactive) ||
+				errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
+				errors.Is(err, model.ErrBeefTVTeamNotFound) {
+				return nil, http.StatusForbidden, "access_denied", err.Error()
+			}
+			if errors.Is(err, model.ErrTokenQuotaInsufficient) {
+				return nil, http.StatusPaymentRequired, "insufficient_user_quota", "当前 API Key 可用额度不足"
+			}
+			if errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient) || errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded) {
+				return nil, http.StatusPaymentRequired, "insufficient_user_quota", err.Error()
+			}
+			common.SysError(fmt.Sprintf("web tools team preconsume failed user=%d team=%d token=%d err=%v", lease.userID, lease.teamID, lease.tokenID, err))
+			return nil, http.StatusInternalServerError, "billing_error", "额度预扣失败，请稍后重试"
+		}
+		lease.teamBillingMonth = bm
+		lease.reserved = true
+		return lease, 0, "", ""
 	}
 	if lease.quota <= 0 {
 		return lease, 0, "", ""
@@ -116,10 +143,19 @@ func reserveWebToolBilling(c *gin.Context, priceCNY float64) (*webToolBillingLea
 }
 
 func (l *webToolBillingLease) refund(reason string) {
-	if l == nil || !l.reserved || l.quota <= 0 {
+	if l == nil || !l.reserved {
 		return
 	}
 	l.reserved = false
+	if l.teamID > 0 {
+		if err := model.RefundWebToolTeamQuota(l.teamID, l.userID, l.tokenID, l.tokenKey, l.teamBillingMonth, l.quota, time.Now()); err != nil {
+			common.SysError(fmt.Sprintf("web tools team refund failed user=%d team=%d token=%d quota=%d reason=%s err=%v", l.userID, l.teamID, l.tokenID, l.quota, reason, err))
+		}
+		return
+	}
+	if l.quota <= 0 {
+		return
+	}
 	if err := model.RefundWebToolQuota(l.userID, l.tokenID, l.tokenKey, l.walletMarket, l.quota); err != nil {
 		common.SysError(fmt.Sprintf("web tools refund failed user=%d token=%d market=%s quota=%d reason=%s err=%v", l.userID, l.tokenID, l.walletMarket, l.quota, reason, err))
 	}
@@ -130,13 +166,23 @@ func (l *webToolBillingLease) settle(c *gin.Context, modelName, content, upstrea
 		return
 	}
 	l.reserved = false
-	model.UpdateUserUsedQuotaAndRequestCountForMarket(l.userID, l.walletMarket, l.quota)
+	if l.teamID <= 0 {
+		model.UpdateUserUsedQuotaAndRequestCountForMarket(l.userID, l.walletMarket, l.quota)
+	}
 	if other == nil {
 		other = map[string]any{}
 	}
 	other["model_price"] = l.priceCNY
 	other["group_ratio"] = 1.0
 	other["billing_currency"] = "CNY"
+	if l.teamID > 0 {
+		other["billing_source"] = service.BillingSourceTeam
+		other["team_id"] = l.teamID
+		if l.teamPublicID != "" {
+			other["team_public_id"] = l.teamPublicID
+		}
+		other["team_quota_deducted"] = l.quota
+	}
 	service.AttachAdminMetadataToOther(c, other)
 	// Keep internal upstream provider strictly inside admin_info so customer-facing
 	// /api/log/self responses strip it automatically via formatUserLogs.

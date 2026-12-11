@@ -1,0 +1,196 @@
+export function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 GB';
+  const tb = 1024 ** 4;
+  const gb = 1024 ** 3;
+  const mb = 1024 ** 2;
+  if (n >= tb) {
+    const val = n / tb;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} TB`;
+  }
+  if (n >= gb) {
+    const val = n / gb;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} GB`;
+  }
+  const val = Math.max(1, Math.round(n / mb));
+  return `${val} MB`;
+}
+
+export function formatFenCNY(fen) {
+  const value = Number(fen || 0);
+  if (!Number.isFinite(value)) return '¥0';
+  const yuan = value / 100;
+  const isWhole = value % 100 === 0;
+  return new Intl.NumberFormat('zh-CN', {
+    style: 'currency',
+    currency: 'CNY',
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(yuan);
+}
+
+export function computeSubscribeCostFen(plan, billingCycle = 'monthly', extraSeats = 0) {
+  if (!plan) return 0;
+  const cycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
+  const baseFen = cycle === 'yearly' ? Number(plan.yearly_price_fen || 0) : Number(plan.monthly_price_fen || 0);
+  if (plan.scope !== 'team') return baseFen;
+  const seats = Math.max(0, Math.floor(Number(extraSeats) || 0));
+  const monthlySeatFen = Number(plan.extra_seat_monthly_fen || 0);
+  const rawYearlySeatFen = Number(plan.extra_seat_yearly_fen || 0);
+  const seatUnitFen = cycle === 'yearly'
+    ? (rawYearlySeatFen > 0 ? rawYearlySeatFen : monthlySeatFen * 12)
+    : monthlySeatFen;
+  return baseFen + seats * seatUnitFen;
+}
+
+export function estimateSeatExpansionFen(
+  plan,
+  billingCycle = 'monthly',
+  addSeats = 1,
+  periodEndUnix = 0,
+  nowUnix = Math.floor(Date.now() / 1000),
+) {
+  const count = Math.max(0, Math.floor(Number(addSeats) || 0));
+  if (!plan || count <= 0) return 0;
+  const monthlySeatFen = Number(plan.extra_seat_monthly_fen || 0);
+  const rawYearlySeatFen = Number(plan.extra_seat_yearly_fen || 0);
+  const yearlySeatFen = rawYearlySeatFen > 0 ? rawYearlySeatFen : monthlySeatFen * 12;
+  const remainingSec = Math.max(0, Number(periodEndUnix || 0) - Number(nowUnix || 0));
+  let months = 1;
+  if (remainingSec > 0) {
+    months = Math.min(12, Math.max(1, Math.ceil(remainingSec / (30 * 86400))));
+  }
+  let perSeatFen = monthlySeatFen * months;
+  if (billingCycle === 'yearly' && yearlySeatFen > 0) {
+    if (remainingSec >= 335 * 86400 || perSeatFen > yearlySeatFen) {
+      perSeatFen = yearlySeatFen;
+    }
+  }
+  return count * perSeatFen;
+}
+
+export function validateCNYInput(raw, { allowZero = false, max = 1000000 } = {}) {
+  const text = String(raw ?? '').trim();
+  if (!text) return allowZero ? '' : '请输入金额（元）。';
+  if (!/^\d+(\.\d{1,4})?$/.test(text)) {
+    return '金额须为有效数字，最多保留 4 位小数。';
+  }
+  const num = Number(text);
+  if (!Number.isFinite(num) || num < 0) return '金额不能为负数。';
+  if (!allowZero && num <= 0) return '金额必须大于 0 元。';
+  if (num > max) return '金额超出允许范围。';
+  return '';
+}
+
+export function roleLabel(role) {
+  switch (role) {
+    case 'owner':
+      return '所有者';
+    case 'admin':
+      return '管理员';
+    case 'member':
+      return '成员';
+    default:
+      return role || '成员';
+  }
+}
+
+export function memberStatusLabel(status) {
+  switch (status) {
+    case 'active':
+      return '正常';
+    case 'frozen':
+      return '已冻结';
+    case 'removed':
+      return '已移除';
+    default:
+      return status || '未知';
+  }
+}
+
+export function formatMemberLimitSummary(member, renderQuotaFn) {
+  if (!member) return '—';
+  switch (member.limit_mode) {
+    case 'total':
+      return `总上限 ${renderQuotaFn(member.spend_limit_quota || 0)}`;
+    case 'monthly':
+      return `每月 ${renderQuotaFn(member.spend_limit_quota || 0)}`;
+    case 'unlimited':
+    default:
+      return '不限额';
+  }
+}
+
+export function ledgerKindLabel(kind) {
+  switch (kind) {
+    case 'transfer_in':
+      return '转入团队池';
+    case 'transfer_out':
+      return '退回个人余额';
+    case 'seat_upgrade':
+      return '增购席位';
+    case 'admin_adjust':
+      return '管理员调整';
+    default:
+      return kind || '余额变动';
+  }
+}
+
+export function inviteStatusInfo(invite, nowSeconds = Math.floor(Date.now() / 1000)) {
+  if (!invite) return { key: 'invalid', label: '无效' };
+  if (invite.status === 'revoked') return { key: 'revoked', label: '已撤销' };
+  if (invite.max_uses > 0 && invite.used_count >= invite.max_uses) {
+    return { key: 'exhausted', label: '已用完' };
+  }
+  if (invite.expires_at > 0 && invite.expires_at <= nowSeconds) {
+    return { key: 'expired', label: '已过期' };
+  }
+  if (invite.status === 'active') return { key: 'active', label: '有效' };
+  return { key: 'expired', label: '已失效' };
+}
+
+export function canManageTeamMember(myRole, myUserId, target) {
+  if (!target) return { canEdit: false, canRemove: false, canLeave: false };
+  const isSelf = Number(myUserId) > 0 && Number(myUserId) === Number(target.user_id);
+  if (target.role === 'owner') {
+    return { canEdit: false, canRemove: false, canLeave: false };
+  }
+  if (isSelf) {
+    return { canEdit: false, canRemove: false, canLeave: true };
+  }
+  if (myRole === 'owner') {
+    return { canEdit: true, canRemove: true, canLeave: false };
+  }
+  if (myRole === 'admin' && target.role === 'member') {
+    return { canEdit: true, canRemove: true, canLeave: false };
+  }
+  return { canEdit: false, canRemove: false, canLeave: false };
+}
+
+export function formatDateShort(unixSeconds) {
+  const ts = Number(unixSeconds || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return '长期有效';
+  return new Date(ts * 1000).toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+}
+
+export function formatDateTimeShort(unixSeconds) {
+  const ts = Number(unixSeconds || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return '—';
+  return new Date(ts * 1000).toLocaleString('zh-CN', {
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function makeClientRequestId(prefix = 'req') {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`;
+}

@@ -49,6 +49,7 @@ const Dashboard = lazy(() => import('./Overseas/index'));
 const Keys = lazy(() => import('./Overseas/GlobalApiKeys'));
 const Usage = lazy(() => import('./Overseas/GlobalUsage'));
 const Billing = lazy(() => import('./Overseas/GlobalTopUp'));
+const Membership = lazy(() => import('./Overseas/GlobalMembershipTeam'));
 const Invitation = lazy(() => import('./Overseas/GlobalInvitation'));
 const Pricing = lazy(() => import('./Overseas/GlobalPricing'));
 const Task = lazy(() => import('./Overseas/GlobalTask'));
@@ -374,6 +375,8 @@ export default function EnterpriseApp() {
                     element={<Navigate to='/console/compute' replace />}
                   />
                   <Route path='/console/topup' element={gated(<Billing />)} />
+                  <Route path='/console/membership' element={gated(<Membership />)} />
+                  <Route path='/membership' element={gated(<Membership />)} />
                   <Route
                     path='/console/invitation'
                     element={gated(<Invitation />)}

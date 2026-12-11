@@ -201,18 +201,28 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		}
 	}
 
-	userQuota, err := model.GetUserQuota(info.UserId, false)
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: err.Error(),
+	isTeam := info.WalletMarket == model.WalletMarketEnterprise && info.TeamID > 0
+	if isTeam {
+		if apiErr := service.PreConsumeBilling(c, priceData.Quota, info); apiErr != nil {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: apiErr.Error(),
+			}
 		}
-	}
+	} else {
+		userQuota, err := model.GetUserQuota(info.UserId, false)
+		if err != nil {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: err.Error(),
+			}
+		}
 
-	if userQuota-priceData.Quota < 0 {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "quota_not_enough",
+		if userQuota-priceData.Quota < 0 {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: "quota_not_enough",
+			}
 		}
 	}
 	requestURL := getMjRequestPath(c.Request.URL.String())
@@ -220,13 +230,22 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 	mjResp, _, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	if err != nil {
+		if isTeam && info.Billing != nil {
+			info.Billing.Refund(c)
+		}
 		return &mjResp.Response
 	}
 	defer func() {
 		if mjResp.StatusCode == 200 && mjResp.Response.Code == 1 {
-			err := service.PostConsumeQuota(info, priceData.Quota, 0, true)
-			if err != nil {
-				common.SysLog("error consuming token remain quota: " + err.Error())
+			if isTeam {
+				if err := service.SettleBilling(c, info, priceData.Quota); err != nil {
+					common.SysLog("error settling team midjourney swap-face quota: " + err.Error())
+				}
+			} else {
+				err := service.PostConsumeQuota(info, priceData.Quota, 0, true)
+				if err != nil {
+					common.SysLog("error consuming token remain quota: " + err.Error())
+				}
 			}
 
 			tokenName := c.GetString("token_name")
@@ -242,8 +261,12 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 				Group:     info.UsingGroup,
 				Other:     other,
 			})
-			model.UpdateUserUsedQuotaAndRequestCountForMarket(info.UserId, info.WalletMarket, priceData.Quota)
+			if !isTeam {
+				model.UpdateUserUsedQuotaAndRequestCountForMarket(info.UserId, info.WalletMarket, priceData.Quota)
+			}
 			model.UpdateChannelUsedQuota(info.ChannelId, info.WalletMarket, priceData.Quota)
+		} else if isTeam && info.Billing != nil {
+			info.Billing.Refund(c)
 		}
 	}()
 	midjResponse := &mjResp.Response
@@ -511,32 +534,53 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
-	userQuota, err := model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: err.Error(),
+	isTeam := relayInfo.WalletMarket == model.WalletMarketEnterprise && relayInfo.TeamID > 0
+	if isTeam {
+		if consumeQuota {
+			if apiErr := service.PreConsumeBilling(c, priceData.Quota, relayInfo); apiErr != nil {
+				return &dto.MidjourneyResponse{
+					Code:        4,
+					Description: apiErr.Error(),
+				}
+			}
 		}
-	}
+	} else {
+		userQuota, err := model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
+		if err != nil {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: err.Error(),
+			}
+		}
 
-	if consumeQuota && userQuota-priceData.Quota < 0 {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "quota_not_enough",
+		if consumeQuota && userQuota-priceData.Quota < 0 {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: "quota_not_enough",
+			}
 		}
 	}
 
 	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	if err != nil {
+		if isTeam && relayInfo.Billing != nil {
+			relayInfo.Billing.Refund(c)
+		}
 		return &midjResponseWithStatus.Response
 	}
 	midjResponse := &midjResponseWithStatus.Response
 
 	defer func() {
 		if consumeQuota && midjResponseWithStatus.StatusCode == 200 {
-			err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true)
-			if err != nil {
-				common.SysLog("error consuming token remain quota: " + err.Error())
+			if isTeam {
+				if err := service.SettleBilling(c, relayInfo, priceData.Quota); err != nil {
+					common.SysLog("error settling team midjourney submit quota: " + err.Error())
+				}
+			} else {
+				err := service.PostConsumeQuota(relayInfo, priceData.Quota, 0, true)
+				if err != nil {
+					common.SysLog("error consuming token remain quota: " + err.Error())
+				}
 			}
 			tokenName := c.GetString("token_name")
 			logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, midjRequest.Action, midjResponse.Result)
@@ -551,8 +595,12 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 				Group:     relayInfo.UsingGroup,
 				Other:     other,
 			})
-			model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, priceData.Quota)
+			if !isTeam {
+				model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, priceData.Quota)
+			}
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, relayInfo.WalletMarket, priceData.Quota)
+		} else if isTeam && relayInfo.Billing != nil {
+			relayInfo.Billing.Refund(c)
 		}
 	}()
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -179,8 +180,22 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 		result.Market = market
 		committed.PrivateData.WalletMarket = market
 		var subSnapshot *SubscriptionSettlementSnapshot
-		if result.Delta != 0 || current.PrivateData.BillingSource == "subscription" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding || current.PrivateData.BillingReservationRequestID != "" {
-			if current.Platform == constant.TaskPlatformSyncImage && current.PrivateData.ImageRecovery != nil && (current.PrivateData.BillingReservationRequestID != "" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding) {
+		if result.Delta != 0 || current.PrivateData.BillingSource == "subscription" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding || current.PrivateData.BillingReservationRequestID != "" || (current.PrivateData.BillingSource == "team" && refund) {
+			if current.PrivateData.BillingSource == "team" {
+				teamBillingMonth := current.PrivateData.TeamBillingMonth
+				if teamBillingMonth == "" && current.SubmitTime > 0 {
+					teamBillingMonth = BeefTVBillingMonthCST(time.Unix(current.SubmitTime, 0))
+				}
+				if current.PrivateData.TeamID <= 0 {
+					err = ErrBeefTVTeamNotFound
+				} else if refund {
+					err = RefundTeamQuotaWithDB(tx, current.PrivateData.TeamID, current.UserId, int64(current.Quota), teamBillingMonth, true, time.Now())
+					result.AppliedDelta = int64(result.Delta)
+				} else if result.Delta != 0 {
+					err = AdjustTeamQuotaSettlementWithDB(tx, current.PrivateData.TeamID, current.UserId, int64(result.Delta), teamBillingMonth, 0, time.Now())
+					result.AppliedDelta = int64(result.Delta)
+				}
+			} else if current.Platform == constant.TaskPlatformSyncImage && current.PrivateData.ImageRecovery != nil && (current.PrivateData.BillingReservationRequestID != "" || current.PrivateData.BillingSource == "composite" || current.PrivateData.ImageCompositeFunding) {
 				result.AppliedDelta, subSnapshot, err = adjustImageFundingWithDB(tx, &committed, actualQuota, refund)
 			} else if current.PrivateData.BillingSource == "subscription" {
 				fundingDelta := result.Delta
@@ -234,8 +249,10 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 					usageDelta = -max(0, current.Quota-int(current.PrivateData.BillingShortfallQuota))
 				}
 			}
-			if err := UpdateUserUsedQuotaAndRequestCountDeltaForMarketWithDB(tx, current.UserId, market, usageDelta, count); err != nil {
-				return err
+			if current.PrivateData.BillingSource != "team" && current.PrivateData.TeamID <= 0 {
+				if err := UpdateUserUsedQuotaAndRequestCountDeltaForMarketWithDB(tx, current.UserId, market, usageDelta, count); err != nil {
+					return err
+				}
 			}
 			if err := UpdateChannelUsedQuotaWithDB(tx, current.ChannelId, market, usageDelta); err != nil {
 				return err
@@ -305,14 +322,14 @@ func PublishTaskBillingCommit(task *Task, result TaskBillingResult) {
 		source = "wallet"
 	}
 	if result.AppliedDelta < 0 {
-		if source != "subscription" {
+		if source != "subscription" && source != "team" {
 			ResetWalletQuotaAlertIfRecovered(task.UserId, result.Market)
 		}
 		if source == "subscription" || source == "composite" || task.PrivateData.SubscriptionId > 0 || task.PrivateData.SubscriptionPreConsumed > 0 || task.PrivateData.BillingReservationRequestID != "" {
 			ResetUserSubscriptionQuotaAlertsIfRecovered(task.UserId)
 		}
 	}
-	if task.Status == TaskStatusSuccess && task.Quota > 0 && TaskBillingSettledHook != nil {
+	if task.Status == TaskStatusSuccess && task.Quota > 0 && source != "team" && TaskBillingSettledHook != nil {
 		TaskBillingSettledHook(QuotaSettlementEvent{
 			UserID:        task.UserId,
 			Market:        result.Market,
@@ -323,12 +340,14 @@ func PublishTaskBillingCommit(task *Task, result TaskBillingResult) {
 }
 
 func taskFundingMarket(task *Task, token *Token, changesFunds bool) (string, error) {
-	if source := task.PrivateData.BillingSource; source != "" && source != "wallet" && source != "subscription" && !(source == "composite" && task.Platform == constant.TaskPlatformSyncImage && task.PrivateData.ImageRecovery != nil) {
+	if source := task.PrivateData.BillingSource; source != "" && source != "wallet" && source != "subscription" && source != "team" && !(source == "composite" && task.Platform == constant.TaskPlatformSyncImage && task.PrivateData.ImageRecovery != nil) {
 		return "", fmt.Errorf("unsupported async task funding source %q", source)
 	}
 	market := strings.TrimSpace(task.PrivateData.WalletMarket)
 	if market == "" {
 		switch {
+		case task.PrivateData.BillingSource == "team":
+			market = WalletMarketEnterprise
 		case task.PrivateData.BillingSource == "subscription":
 			market = WalletMarketDomestic
 		case token != nil && token.Id > 0:
@@ -344,6 +363,9 @@ func taskFundingMarket(task *Task, token *Token, changesFunds bool) (string, err
 	}
 	if market != WalletMarketDomestic && market != WalletMarketGlobal && market != WalletMarketEnterprise {
 		return "", errors.New("invalid task wallet market")
+	}
+	if task.PrivateData.BillingSource == "team" && (market != WalletMarketEnterprise || task.PrivateData.TeamID <= 0) {
+		return "", errors.New("team task funding requires enterprise market and valid team")
 	}
 	if (task.PrivateData.BillingSource == "subscription" || task.PrivateData.BillingSource == "composite" || task.PrivateData.BillingReservationRequestID != "") && market != WalletMarketDomestic {
 		return "", errors.New("global tasks cannot spend a domestic subscription")

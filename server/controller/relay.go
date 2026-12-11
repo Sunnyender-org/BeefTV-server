@@ -1451,6 +1451,9 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
 		task.PrivateData.SubscriptionPreConsumed = relayInfo.SubscriptionPreConsumed
 		task.PrivateData.WalletPreConsumed = relayInfo.WalletPreConsumed
+		task.PrivateData.TeamID = relayInfo.TeamID
+		task.PrivateData.TeamPublicID = relayInfo.TeamPublicID
+		task.PrivateData.TeamBillingMonth = relayInfo.TeamBillingMonth
 		task.PrivateData.TokenId = relayInfo.TokenId
 		pricebookID := c.GetString("pricebook_id")
 		task.PrivateData.BillingContext = &model.TaskBillingContext{

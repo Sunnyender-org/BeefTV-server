@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -26,6 +27,11 @@ type VideoReservationDetails struct {
 }
 
 func VideoReservationTaskError(c *gin.Context, info *relaycommon.RelayInfo, err error, requiredQuota int) *dto.TaskError {
+	if IsTeamFundingForbidden(err) {
+		result := TaskErrorWrapperLocal(err, string(types.ErrorCodeAccessDenied), http.StatusForbidden)
+		result.UserFacing = true
+		return result
+	}
 	status := http.StatusServiceUnavailable
 	if IsVideoFundingInsufficient(err) {
 		status = http.StatusPaymentRequired
@@ -42,6 +48,27 @@ func VideoReservationTaskError(c *gin.Context, info *relaycommon.RelayInfo, err 
 		var token model.Token
 		if model.DB.WithContext(c.Request.Context()).Select("id", "remain_quota").Where("id = ? AND user_id = ?", info.TokenId, info.UserId).First(&token).Error == nil {
 			details.AvailableQuota = common.GetPointer(token.RemainQuota)
+		}
+	case errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient):
+		details.Reason, details.FundingSource = "team_quota_insufficient", "team"
+		// Role-based privacy: never expose exact team cash pool balance to regular members.
+		if info.TeamID > 0 {
+			if state, e := model.GetBeefTVTeamBillingState(info.TeamID, info.UserId, time.Now()); e == nil {
+				if state.Member.Status == model.BeefTVTeamMemberStatusActive &&
+					(state.Member.Role == model.BeefTVTeamRoleOwner || state.Member.Role == model.BeefTVTeamRoleAdmin) {
+					avail := clampQuotaInt64ToInt(state.Team.Quota)
+					details.AvailableQuota = common.GetPointer(avail)
+				}
+			}
+		}
+	case errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded):
+		details.Reason, details.FundingSource = "team_member_limit_exceeded", "team"
+		// Only report the caller's own remaining personal spend cap, never the team pool balance.
+		if info.TeamID > 0 {
+			if state, e := model.GetBeefTVTeamBillingState(info.TeamID, info.UserId, time.Now()); e == nil && state.MemberHasLimit {
+				avail := clampQuotaInt64ToInt(state.MemberRemaining)
+				details.AvailableQuota = common.GetPointer(avail)
+			}
 		}
 	case errors.Is(err, model.ErrInsufficientWalletQuota):
 		details.Reason, details.FundingSource = "wallet_quota_insufficient", "wallet"

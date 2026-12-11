@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -29,6 +30,9 @@ type Token struct {
 	Group                string         `json:"group" gorm:"default:''"`
 	CrossGroupRetry      bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
 	SiteScope            string         `json:"site_scope" gorm:"type:varchar(16);default:'domestic';index"`
+	TeamID               int            `json:"-" gorm:"default:0;index"`
+	TeamPublicID         string         `json:"team_public_id,omitempty" gorm:"-"`
+	TeamName             string         `json:"team_name,omitempty" gorm:"-"`
 	Managed              bool           `json:"managed,omitempty" gorm:"-"`
 	BeefTVDesktopManaged bool           `json:"-" gorm:"-"`
 	CanEnable            bool           `json:"can_enable" gorm:"-"`
@@ -764,6 +768,99 @@ func RefundWebToolQuota(userID, tokenID int, tokenKey, market string, quota int)
 		return err
 	}
 	if tokenID > 0 && common.RedisEnabled {
+		if cacheErr := cacheIncrTokenQuota(tokenKey, int64(quota)); cacheErr != nil {
+			common.SysLog("failed to increase token quota cache, invalidating key: " + cacheErr.Error())
+			invalidateTokenCacheAfterCommit(tokenKey)
+		}
+	}
+	return nil
+}
+
+// ReserveWebToolTeamQuota atomically debits a BeefTV team's shared pool + member spend cap
+// and the API key's remaining quota in a single SQL transaction, never touching personal wallets.
+func ReserveWebToolTeamQuota(teamID, userID, tokenID int, tokenKey string, quota int, now time.Time) (string, error) {
+	if quota < 0 {
+		return "", errors.New("quota 不能为负数！")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUnix := now.Unix()
+	var billingMonth string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var bmErr error
+		billingMonth, bmErr = DecreaseTeamQuotaStrictWithDB(tx, teamID, userID, int64(quota), now)
+		if bmErr != nil {
+			return bmErr
+		}
+		if tokenID <= 0 || quota == 0 {
+			return nil
+		}
+		requiredRemain := quota
+		if common.BatchUpdateEnabled {
+			if pendingDelta, _, _ := pendingTokenQuotaSnapshot(tokenID); pendingDelta < 0 {
+				requiredRemain += -pendingDelta
+			}
+		}
+		result := tx.Model(&Token{}).
+			Where(
+				"id = ? AND user_id = ? AND status = ? AND (expired_time <= ? OR expired_time > ?) AND (unlimited_quota = ? OR remain_quota >= ?)",
+				tokenID, userID, common.TokenStatusEnabled, 0, nowUnix, true, requiredRemain,
+			).
+			Updates(map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota - ?", quota),
+				"used_quota":    gorm.Expr("used_quota + ?", quota),
+				"accessed_time": nowUnix,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrTokenQuotaInsufficient
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if tokenID > 0 && quota > 0 && common.RedisEnabled {
+		if cacheErr := cacheDecrTokenQuota(tokenKey, int64(quota)); cacheErr != nil {
+			common.SysLog("failed to decrease token quota cache, invalidating key: " + cacheErr.Error())
+			invalidateTokenCacheAfterCommit(tokenKey)
+		}
+	}
+	return billingMonth, nil
+}
+
+// RefundWebToolTeamQuota atomically refunds a BeefTV team's shared pool + member counters
+// and the API key's remaining quota in a single SQL transaction.
+func RefundWebToolTeamQuota(teamID, userID, tokenID int, tokenKey, billingMonth string, quota int, now time.Time) error {
+	if quota < 0 {
+		return errors.New("quota 不能为负数！")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUnix := now.Unix()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := RefundTeamQuotaWithDB(tx, teamID, userID, int64(quota), billingMonth, true, now); err != nil {
+			return err
+		}
+		if tokenID <= 0 || quota == 0 {
+			return nil
+		}
+		return tx.Model(&Token{}).
+			Where("id = ? AND user_id = ?", tokenID, userID).
+			Updates(map[string]interface{}{
+				"remain_quota":  gorm.Expr("remain_quota + ?", quota),
+				"used_quota":    gorm.Expr("used_quota - ?", quota),
+				"accessed_time": nowUnix,
+			}).Error
+	})
+	if err != nil {
+		return err
+	}
+	if tokenID > 0 && quota > 0 && common.RedisEnabled {
 		if cacheErr := cacheIncrTokenQuota(tokenKey, int64(quota)); cacheErr != nil {
 			common.SysLog("failed to increase token quota cache, invalidating key: " + cacheErr.Error())
 			invalidateTokenCacheAfterCommit(tokenKey)

@@ -37,6 +37,26 @@ func TestEnterpriseLocalBoundaryRejectsUnintegratedFundsPaths(t *testing.T) {
 		{"POST", "/api/compute/h3", "enterprise.localhost", 503},
 		{"POST", "/api/compute/h3/internal", "enterprise.localhost", 503},
 		{"GET", "/console/task", "enterprise.localhost", 200},
+		{"GET", "/console/membership", "enterprise.localhost", 200},
+		{"GET", "/membership", "enterprise.localhost", 200},
+		{"POST", "/console/membership", "enterprise.localhost", 503},
+		{"GET", "/api/beeftv/membership", "enterprise.localhost", 200},
+		{"POST", "/api/beeftv/membership/subscribe", "enterprise.localhost", 200},
+		{"GET", "/api/beeftv/teams", "enterprise.localhost", 200},
+		{"POST", "/api/beeftv/teams", "enterprise.localhost", 503},
+		{"POST", "/api/beeftv/teams/invites/accept", "enterprise.localhost", 200},
+		{"GET", "/api/beeftv/teams/team_abc", "enterprise.localhost", 200},
+		{"PUT", "/api/beeftv/teams/team_abc", "enterprise.localhost", 200},
+		{"DELETE", "/api/beeftv/teams/team_abc", "enterprise.localhost", 503},
+		{"POST", "/api/beeftv/teams/team_abc/wallet/transfer", "enterprise.localhost", 200},
+		{"POST", "/api/beeftv/teams/team_abc/seats", "enterprise.localhost", 200},
+		{"GET", "/api/beeftv/teams/team_abc/ledger", "enterprise.localhost", 200},
+		{"GET", "/api/beeftv/teams/team_abc/invites", "enterprise.localhost", 200},
+		{"POST", "/api/beeftv/teams/team_abc/invites", "enterprise.localhost", 200},
+		{"DELETE", "/api/beeftv/teams/team_abc/invites/12", "enterprise.localhost", 200},
+		{"PUT", "/api/beeftv/teams/team_abc/members/9", "enterprise.localhost", 200},
+		{"DELETE", "/api/beeftv/teams/team_abc/members/9", "enterprise.localhost", 200},
+		{"GET", "/api/beeftv/admin/membership/plans", "enterprise.localhost", 503},
 		{"GET", "/console/compute", "enterprise.localhost", 200},
 		{"GET", "/compute", "enterprise.localhost", 200},
 		{"POST", "/console/compute", "enterprise.localhost", 503},
@@ -352,6 +372,38 @@ func TestBeefTVAdminPerformanceAPIRouteAdmitted(t *testing.T) {
 		{"beeftv.app", "GET", "/api/performance/stats", 200},
 		{"beeftv.cn", "GET", "/api/performance-other", 503},
 		{"enterprise.beefapi.com", "GET", "/api/performance/stats", 503},
+	} {
+		r := gin.New()
+		r.Use(SiteContext(), EnterpriseLocalBoundary())
+		r.Any(tc.path, func(c *gin.Context) { c.Status(200) })
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
+	}
+}
+
+func TestBeefTVAdminMembershipRoutesAdmitted(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	for _, tc := range []struct {
+		host   string
+		method string
+		path   string
+		status int
+	}{
+		{"beeftv.cn", "GET", "/api/beeftv/admin/membership/plans", 200},
+		{"beeftv.cn", "PUT", "/api/beeftv/admin/membership/plans/pro", 200},
+		{"beeftv.cn", "POST", "/api/beeftv/admin/membership/grant", 200},
+		{"beeftv.cn", "GET", "/api/beeftv/admin/teams", 200},
+		{"beeftv.cn", "GET", "/api/beeftv/admin/users/12/overview", 200},
+		{"beeftv.cn", "POST", "/api/beeftv/admin/teams/team_abc/members", 200},
+		{"beeftv.cn", "PUT", "/api/beeftv/admin/teams/team_abc/members/12", 200},
+		{"beeftv.cn", "DELETE", "/api/beeftv/admin/teams/team_abc/members/12", 200},
+		{"beeftv.app", "GET", "/api/beeftv/admin/membership/plans", 200},
+		{"beeftv.app", "GET", "/api/beeftv/admin/teams", 200},
+		{"enterprise.beefapi.com", "GET", "/api/beeftv/admin/membership/plans", 503},
+		{"enterprise.beefapi.com", "GET", "/api/beeftv/admin/teams", 503},
+		{"enterprise.beefapi.com", "POST", "/api/beeftv/admin/teams/team_abc/members", 503},
 	} {
 		r := gin.New()
 		r.Use(SiteContext(), EnterpriseLocalBoundary())

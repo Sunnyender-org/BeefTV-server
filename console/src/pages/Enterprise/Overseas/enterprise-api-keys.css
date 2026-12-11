@@ -430,6 +430,14 @@ body.enterprise-site-app .enterprise-api-keys :is(.api-key-agent-include-toggle 
   border-color: color-mix(in srgb, var(--workspace-success) 40%, var(--global-line));
   color: var(--workspace-success);
 }
+.enterprise-api-keys .api-key-tag--team {
+  border-color: color-mix(in srgb, var(--global-accent) 40%, var(--global-line));
+  color: var(--global-accent-deep, var(--global-ink));
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .enterprise-api-keys .api-key-meta {
   margin-top: 2px;
   color: var(--global-dim);
@@ -450,8 +458,8 @@ body.beeftv-workspace-active .api-key-form :is(label, .api-key-field-label) { fo
 body.beeftv-workspace-active .api-key-form .api-key-hint { font-size: 12px; line-height: 18px; color: var(--global-dim); }
 body.beeftv-workspace-active .api-key-form .api-key-subcontrol { display: grid; gap: 6px; }
 body.beeftv-workspace-active .api-key-form .api-key-subcontrol-label { font-size: 13px; line-height: 20px; font-weight: 400; color: var(--global-dim); }
-body.beeftv-workspace-active .api-key-form :is(input, textarea) { width: 100%; padding: 8px 12px; background: var(--global-card); color: var(--global-ink); border: 1px solid var(--global-line); border-radius: 8px; font: inherit; box-sizing: border-box; }
-body.beeftv-workspace-active .api-key-form input { min-height: 40px; }
+body.beeftv-workspace-active .api-key-form :is(input, select, textarea) { width: 100%; padding: 8px 12px; background: var(--global-card); color: var(--global-ink); border: 1px solid var(--global-line); border-radius: 8px; font: inherit; box-sizing: border-box; }
+body.beeftv-workspace-active .api-key-form :is(input, select) { min-height: 40px; }
 body.beeftv-workspace-active .api-key-form textarea { min-height: 76px; resize: vertical; font-family: var(--workspace-font-code, monospace); font-size: 13px; line-height: 20px; }
 body.beeftv-workspace-active .api-key-form .api-key-quota-input-wrap { position: relative; display: flex; align-items: center; }
 body.beeftv-workspace-active .api-key-form .api-key-currency-prefix { position: absolute; left: 12px; color: var(--global-dim); pointer-events: none; font-variant-numeric: tabular-nums; }

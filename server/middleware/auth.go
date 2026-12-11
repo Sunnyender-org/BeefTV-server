@@ -3,10 +3,12 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -501,7 +503,11 @@ func TokenAuth() func(c *gin.Context) {
 		}
 
 		userCache.WriteContext(c)
-		if token.EffectiveSiteScope() == model.WalletMarketGlobal || token.EffectiveSiteScope() == model.WalletMarketEnterprise {
+		if token.EffectiveSiteScope() == model.WalletMarketEnterprise {
+			if ok := resolveBeefTVEnterpriseTeamContext(c, token); !ok {
+				return
+			}
+		} else if token.EffectiveSiteScope() == model.WalletMarketGlobal {
 			walletQuota, walletErr := model.GetUserQuotaForMarket(token.UserId, token.EffectiveSiteScope(), false)
 			if walletErr != nil {
 				abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
@@ -603,4 +609,61 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		}
 	}
 	return nil
+}
+
+func resolveBeefTVEnterpriseTeamContext(c *gin.Context, token *model.Token) bool {
+	headerTeamPublicID := strings.TrimSpace(c.GetHeader(constant.HeaderBeefTVTeamID))
+	targetTeamID := token.TeamID
+
+	if targetTeamID <= 0 && headerTeamPublicID != "" {
+		team, err := model.GetBeefTVTeamByPublicID(headerTeamPublicID)
+		if err != nil {
+			if errors.Is(err, model.ErrBeefTVTeamNotFound) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, err.Error(), types.ErrorCodeAccessDenied)
+			} else {
+				common.SysLog(fmt.Sprintf("TokenAuth GetBeefTVTeamByPublicID error (%s): %v", headerTeamPublicID, err))
+				abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+			}
+			return false
+		}
+		targetTeamID = team.ID
+	}
+
+	if targetTeamID > 0 {
+		state, err := model.GetBeefTVTeamBillingState(targetTeamID, token.UserId, time.Now())
+		if err != nil {
+			if errors.Is(err, model.ErrBeefTVTeamNotFound) ||
+				errors.Is(err, model.ErrBeefTVTeamInactive) ||
+				errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
+				errors.Is(err, model.ErrBeefTVTeamMemberFrozen) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, err.Error(), types.ErrorCodeAccessDenied)
+			} else {
+				common.SysLog(fmt.Sprintf("TokenAuth GetBeefTVTeamBillingState error (team=%d user=%d): %v", targetTeamID, token.UserId, err))
+				abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+			}
+			return false
+		}
+		if token.TeamID > 0 && headerTeamPublicID != "" && headerTeamPublicID != state.Team.PublicID {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "当前 API Key 已绑定固定团队空间，不允许切换至其他团队", types.ErrorCodeAccessDenied)
+			return false
+		}
+		common.SetContextKey(c, constant.ContextKeyTeamId, state.Team.ID)
+		common.SetContextKey(c, constant.ContextKeyTeamPublicId, state.Team.PublicID)
+		effQuota := state.EffectiveQuota
+		if effQuota > int64(math.MaxInt) {
+			effQuota = int64(math.MaxInt)
+		} else if effQuota < int64(math.MinInt) {
+			effQuota = int64(math.MinInt)
+		}
+		common.SetContextKey(c, constant.ContextKeyUserQuota, int(effQuota))
+		return true
+	}
+
+	walletQuota, walletErr := model.GetUserQuotaForMarket(token.UserId, model.WalletMarketEnterprise, false)
+	if walletErr != nil {
+		abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+		return false
+	}
+	common.SetContextKey(c, constant.ContextKeyUserQuota, walletQuota)
+	return true
 }

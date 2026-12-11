@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -95,18 +96,35 @@ func populateEnterpriseManagedTokens(userID int, scope string, tokens []*model.T
 		return nil
 	}
 	ids := make([]int, 0, len(tokens))
+	teamIDs := make([]int, 0)
 	for _, t := range tokens {
 		if t != nil && t.Id > 0 {
 			ids = append(ids, t.Id)
+		}
+		if t != nil && t.TeamID > 0 {
+			teamIDs = append(teamIDs, t.TeamID)
 		}
 	}
 	managedIDs, err := model.GetBeefTVManagedTokenIDs(userID, ids)
 	if err != nil {
 		return err
 	}
+	var teamsMap map[int]model.BeefTVTeam
+	if len(teamIDs) > 0 {
+		teamsMap, err = model.GetBeefTVTeamsMapByIDs(teamIDs)
+		if err != nil {
+			return err
+		}
+	}
 	for _, t := range tokens {
 		if t != nil {
 			t.Managed = managedIDs[t.Id]
+			if t.TeamID > 0 {
+				if team, ok := teamsMap[t.TeamID]; ok {
+					t.TeamPublicID = team.PublicID
+					t.TeamName = team.Name
+				}
+			}
 		}
 	}
 	return nil
@@ -279,6 +297,7 @@ type tokenUpsertRequest struct {
 	Subnet              *string `json:"subnet"`
 	UpdateRemainQuota   *bool   `json:"update_remain_quota"`
 	ExpectedRemainQuota *int    `json:"expected_remain_quota"`
+	TeamPublicID        string  `json:"team_public_id"`
 }
 
 func resolveRequestAllowIps(allowIps, subnet *string) *string {
@@ -351,9 +370,23 @@ func AddToken(c *gin.Context) {
 	// Admins / root bypass this check — see validateTokenGroup.
 	scope := tokenSiteScopeForRequest(c)
 	safeGroup := service.GlobalUserGroup
-	if tokenSiteScopeForRequest(c) == model.WalletMarketEnterprise {
+	boundTeamID := 0
+	if scope == model.WalletMarketEnterprise {
 		safeGroup = service.EnterpriseUserGroup
 		token.CrossGroupRetry = false
+		if reqTeamPublicID := strings.TrimSpace(req.TeamPublicID); reqTeamPublicID != "" {
+			team, tErr := model.GetBeefTVTeamByPublicID(reqTeamPublicID)
+			if tErr != nil {
+				writeBeefTVDomainError(c, tErr)
+				return
+			}
+			state, sErr := model.GetBeefTVTeamBillingState(team.ID, c.GetInt("id"), time.Now())
+			if sErr != nil {
+				writeBeefTVDomainError(c, sErr)
+				return
+			}
+			boundTeamID = state.Team.ID
+		}
 	}
 	if scope == model.WalletMarketDomestic {
 		safeGroup, err = validateTokenGroup(c.GetInt("id"), c.GetInt("role"), token.Group)
@@ -383,6 +416,7 @@ func AddToken(c *gin.Context) {
 		Group:              safeGroup,
 		CrossGroupRetry:    token.CrossGroupRetry,
 		SiteScope:          scope,
+		TeamID:             boundTeamID,
 	}
 	err = cleanToken.Insert()
 	if err != nil {

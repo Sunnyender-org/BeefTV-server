@@ -37,7 +37,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 		allowed := (c.Request.Method == http.MethodGet && (path == "/api/status" || path == "/api/status-center" || path == "/api/compute/h3" || path == "/api/compute/h3/internal" || path == "/api/user/session" || path == "/api/user/self" || path == "/api/user/self/groups" || path == "/api/user/models" || path == "/api/user/groups" || path == "/api/user/token" || path == "/api/user/token/self" || path == "/api/pricing" || path == "/api/enterprise/prices" || path == "/api/enterprise/workspace" || path == "/api/enterprise/catalog" || path == "/api/user-agreement" || path == "/api/privacy-policy" || path == "/api/user/logout" || path == "/api/log/self" || path == "/api/log/self/stat" || path == "/api/task" || path == "/api/task/self" || path == "/api/task/self/stat" || path == "/api/user/topup/self" || path == "/api/data/self" || path == "/api/usage/self" || path == "/api/user/passkey" || path == "/api/user/2fa/status" || path == "/api/user/oauth/bindings")) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
-			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
+			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/api/payments/enterprise/topup-launch/status" || path == "/api/payments/alipay/return" || path == "/api/payments/alipay/return/embed" || path == "/v1/beeftv/topup/info" || path == "/v1/beeftv/topup/status" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
@@ -288,7 +288,7 @@ func enterpriseAdminControlRoute(brand, method, path string) bool {
 		"/api/subscription/admin",
 		"/api/prefill_group", "/api/vendors", "/api/ratio_sync",
 		"/api/secure-verification", "/api/log", "/api/data", "/api/group",
-		"/api/deployments", "/api/admin", "/api/task",
+		"/api/deployments", "/api/admin", "/api/task", "/api/beeftv/admin",
 	} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
@@ -305,7 +305,7 @@ func enterpriseWebRoute(method, path string) bool {
 		return true
 	}
 	switch path {
-	case "", "/login", "/register", "/reset", "/user/reset", "/oauth/google", "/pricing", "/terms", "/user-agreement", "/privacy", "/privacy-policy", "/status", "/console", "/console/token", "/token", "/console/log", "/console/task", "/task", "/console/compute", "/compute", "/console/topup", "/console/pricing", "/console/models", "/models", "/console/account", "/console/personal", "/console/docs", "/console/status", "/docs", "/desktop-auth", "/console/channel", "/channel", "/console/user", "/user", "/console/deployment", "/deployment", "/console/redemption", "/redemption", "/console/business", "/business", "/console/risk", "/risk", "/console/subscription", "/subscription", "/console/setting", "/setting", "/console/admin/data", "/console/admin/log", "/console/admin/task", "/console/admin/topup", "/favicon.ico", "/global-icon.svg", "/logo.png", "/logo.svg":
+	case "", "/login", "/register", "/reset", "/user/reset", "/oauth/google", "/pricing", "/terms", "/user-agreement", "/privacy", "/privacy-policy", "/status", "/console", "/console/token", "/token", "/console/log", "/console/task", "/task", "/console/compute", "/compute", "/console/topup", "/console/membership", "/membership", "/console/pricing", "/console/models", "/models", "/console/account", "/console/personal", "/console/docs", "/console/status", "/docs", "/desktop-auth", "/console/channel", "/channel", "/console/user", "/user", "/console/deployment", "/deployment", "/console/redemption", "/redemption", "/console/business", "/business", "/console/risk", "/risk", "/console/subscription", "/subscription", "/console/setting", "/setting", "/console/admin/data", "/console/admin/log", "/console/admin/task", "/console/admin/topup", "/favicon.ico", "/global-icon.svg", "/logo.png", "/logo.svg":
 		return true
 	}
 	for _, prefix := range []string{"/assets/", "/beeftv/", "/enterprise/", "/global-docs/", "/docs/", "/console/docs/", "/console/token/", "/token/", "/console/business/", "/business/", "/console/risk/", "/risk/"} {
@@ -337,6 +337,51 @@ func enterpriseWeComKFRoute(brand, method, path string) bool {
 		rawID := strings.TrimSuffix(strings.TrimPrefix(path, "/api/support/wechat/feedback/"), "/media")
 		if id, err := strconv.ParseInt(rawID, 10, 64); err == nil && id > 0 && !strings.Contains(rawID, "/") {
 			return true
+		}
+	}
+	return false
+}
+
+func enterpriseBeefTVTeamMembershipRoute(method, path string) bool {
+	switch path {
+	case "/api/beeftv/membership":
+		return method == http.MethodGet
+	case "/api/beeftv/membership/subscribe":
+		return method == http.MethodPost
+	case "/api/beeftv/teams":
+		return method == http.MethodGet
+	case "/api/beeftv/teams/invites/accept":
+		return method == http.MethodPost
+	}
+	if !strings.HasPrefix(path, "/api/beeftv/teams/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/api/beeftv/teams/"), "/")
+	if len(parts) == 0 || parts[0] == "" || parts[0] == "invites" {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return method == http.MethodGet || method == http.MethodPut
+	case 2:
+		switch parts[1] {
+		case "seats":
+			return method == http.MethodPost
+		case "ledger":
+			return method == http.MethodGet
+		case "invites":
+			return method == http.MethodGet || method == http.MethodPost
+		}
+	case 3:
+		switch parts[1] {
+		case "wallet":
+			return parts[2] == "transfer" && method == http.MethodPost
+		case "invites":
+			id, err := strconv.Atoi(parts[2])
+			return err == nil && id > 0 && method == http.MethodDelete
+		case "members":
+			id, err := strconv.Atoi(parts[2])
+			return err == nil && id > 0 && (method == http.MethodPut || method == http.MethodDelete)
 		}
 	}
 	return false

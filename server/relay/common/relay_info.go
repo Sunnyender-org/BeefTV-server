@@ -183,6 +183,9 @@ type RelayInfo struct {
 	UserEmail                             string
 	UserQuota                             int
 	WalletMarket                          string
+	TeamID                                int
+	TeamPublicID                          string
+	TeamBillingMonth                      string
 	RelayFormat                           types.RelayFormat
 	SendResponseCount                     int
 	ReceivedResponseCount                 int
@@ -846,7 +849,9 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 			}
 			return market
 		}(),
-		UserEmail: common.GetContextKeyString(c, constant.ContextKeyUserEmail),
+		TeamID:       common.GetContextKeyInt(c, constant.ContextKeyTeamId),
+		TeamPublicID: common.GetContextKeyString(c, constant.ContextKeyTeamPublicId),
+		UserEmail:    common.GetContextKeyString(c, constant.ContextKeyUserEmail),
 
 		OriginModelName: common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
 

@@ -50,7 +50,8 @@ func ReserveVideoBatch(ctx context.Context, submissionID string, batch *VideoBat
 			}
 			if normalizeWalletMarket(task.PrivateData.WalletMarket) != market ||
 				task.UserId != primary.UserId || task.ChannelId != primary.ChannelId ||
-				task.PrivateData.TokenId != primary.PrivateData.TokenId {
+				task.PrivateData.TokenId != primary.PrivateData.TokenId ||
+				task.PrivateData.TeamID != primary.PrivateData.TeamID {
 				return errors.New("video batch funding ownership mismatch")
 			}
 			total += task.Quota
@@ -68,7 +69,32 @@ func ReserveVideoBatch(ctx context.Context, submissionID string, batch *VideoBat
 		// One funding source for the whole batch: a short source refuses every
 		// item instead of quietly splitting the batch across two accounts.
 		source := "wallet"
-		if total > 0 {
+		teamBillingMonth := ""
+		if market == WalletMarketEnterprise && primary.PrivateData.TeamID > 0 {
+			month, err := DecreaseTeamQuotaStrictWithDB(tx, primary.PrivateData.TeamID, primary.UserId, int64(total), time.Now())
+			if err != nil {
+				return err
+			}
+			// DecreaseTeamQuotaStrictWithDB accounts for 1 request; align counts to len(tasks)
+			// so per-item failures cleanly decrement 1 request count each.
+			if extra := len(tasks) - 1; extra > 0 {
+				if err := tx.Model(&BeefTVTeam{}).Where("id = ?", primary.PrivateData.TeamID).
+					Update("request_count", gorm.Expr("request_count + ?", extra)).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&BeefTVTeamMember{}).Where("team_id = ? AND user_id = ?", primary.PrivateData.TeamID, primary.UserId).
+					Update("request_count", gorm.Expr("request_count + ?", extra)).Error; err != nil {
+					return err
+				}
+			}
+			source = "team"
+			teamBillingMonth = month
+			if total > 0 {
+				if err := DecreaseVideoTokenQuotaWithDB(tx, primary.PrivateData.TokenId, primary.UserId, market, total); err != nil {
+					return err
+				}
+			}
+		} else if total > 0 {
 			wallet := func() error {
 				if err := DecreaseUserQuotaStrictForMarketWithDB(tx, primary.UserId, market, total); err != nil {
 					return err
@@ -140,6 +166,9 @@ func ReserveVideoBatch(ctx context.Context, submissionID string, batch *VideoBat
 			task.PrivateData.FundingRequestID = task.TaskID
 			task.PrivateData.WalletMarket = market
 			task.PrivateData.BillingSource = source
+			if source == "team" {
+				task.PrivateData.TeamBillingMonth = teamBillingMonth
+			}
 			if task.PrivateData.OriginalReservedQuota <= 0 {
 				task.PrivateData.OriginalReservedQuota = int64(task.Quota)
 			}

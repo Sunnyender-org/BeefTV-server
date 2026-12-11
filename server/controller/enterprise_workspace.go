@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -36,6 +37,9 @@ func GetEnterpriseWorkspace(c *gin.Context) {
 	for _, item := range catalog {
 		publicModels = append(publicModels, gin.H{"model_name": item.ModelName, "description": item.Description, "supported_endpoint_types": item.SupportedEndpointTypes})
 	}
+	now := time.Now()
+	membership, _ := model.ResolveEffectiveUserMembership(user.Id, now.Unix())
+	teams, _ := listProjectedUserBeefTVTeams(user.Id, now)
 	// Query through the existing controller endpoints for paginated Key, log and
 	// order lists. The bootstrap contains no unbounded record dump.
 	common.ApiSuccess(c, gin.H{
@@ -44,6 +48,8 @@ func GetEnterpriseWorkspace(c *gin.Context) {
 		"api_base":      middleware.GetSiteContext(c).APIBase,
 		"relay_enabled": service.EnterpriseRelayEnabled(),
 		"models":        publicModels, "prices": enterprisePriceRows(catalog),
+		"membership": membership,
+		"teams":      teams,
 	})
 }
 

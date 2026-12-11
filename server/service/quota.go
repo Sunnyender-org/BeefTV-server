@@ -93,9 +93,22 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	if relayInfo.UsePrice {
 		return nil
 	}
-	userQuota, err := model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
-	if err != nil {
-		return err
+	var userQuota int
+	var teamAvailable int64
+	isTeam := isEnterpriseTeamRelay(relayInfo)
+	if isTeam {
+		state, err := model.GetBeefTVTeamBillingState(relayInfo.TeamID, relayInfo.UserId, time.Now())
+		if err != nil {
+			return err
+		}
+		teamAvailable = state.EffectiveQuota
+		userQuota = clampQuotaInt64ToInt(teamAvailable)
+	} else {
+		var err error
+		userQuota, err = model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
+		if err != nil {
+			return err
+		}
 	}
 	relayInfo.UserQuota = userQuota
 
@@ -142,12 +155,34 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 
 	quota := calculateAudioQuota(quotaInfo)
 
-	if userQuota < quota {
+	if isTeam {
+		if teamAvailable < int64(quota) {
+			return model.ErrBeefTVTeamQuotaInsufficient
+		}
+	} else if userQuota < quota {
 		return fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(userQuota), logger.FormatQuota(quota))
 	}
 
 	if !token.UnlimitedQuota && token.RemainQuota < quota {
 		return fmt.Errorf("%w: token remain quota: %s, need quota: %s", model.ErrTokenQuotaInsufficient, logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
+	}
+
+	if isTeam {
+		now := time.Now()
+		bm, err := model.DecreaseTeamQuotaStrict(relayInfo.TeamID, relayInfo.UserId, int64(quota), now)
+		if err != nil {
+			return err
+		}
+		relayInfo.BillingSource = BillingSourceTeam
+		relayInfo.TeamBillingMonth = bm
+		if !relayInfo.IsPlayground && quota > 0 {
+			if err := model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota); err != nil {
+				_ = model.RefundTeamQuota(relayInfo.TeamID, relayInfo.UserId, int64(quota), bm, true, now)
+				return err
+			}
+		}
+		logger.LogInfo(ctx, "realtime streaming team consume quota success, quota: "+fmt.Sprintf("%d", quota))
+		return nil
 	}
 
 	err = PostConsumeQuota(relayInfo, quota, 0, true)
@@ -213,7 +248,9 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
 	} else {
-		model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+		if !isEnterpriseTeamRelay(relayInfo) {
+			model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+		}
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, relayInfo.WalletMarket, quota)
 	}
 
@@ -314,7 +351,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, relayInfo.OriginModelName, relayInfo.FinalPreConsumedQuota))
 	} else {
-		model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+		if !isEnterpriseTeamRelay(relayInfo) {
+			model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, quota)
+		}
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, relayInfo.WalletMarket, quota)
 	}
 
@@ -386,13 +425,26 @@ func postConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		preBalance = relayInfo.UserQuota
 	}
 
-	// 1) Consume from wallet quota OR subscription item.
-	// Only a *pure* "subscription" BillingSource goes to the subscription bucket here.
-	// "composite" (monthly-card fallback) requests are always settled via the BillingSession's
-	// CompositeFunding, so any session-less caller (violation fee, etc.) that sees a leftover
-	// "composite" on relayInfo falls through to the wallet — this is the safety net.
-	useSubscription := !forceWallet && relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription
-	if useSubscription {
+	// 1) Consume from team shared pool, wallet quota, OR subscription item.
+	useTeam := isEnterpriseTeamRelay(relayInfo)
+	useSubscription := !useTeam && !forceWallet && relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription
+	if useTeam {
+		if quota != 0 {
+			now := time.Now()
+			billingMonth := relayInfo.TeamBillingMonth
+			if billingMonth == "" {
+				if !relayInfo.StartTime.IsZero() {
+					billingMonth = model.BeefTVBillingMonthCST(relayInfo.StartTime)
+				} else {
+					billingMonth = model.BeefTVBillingMonthCST(now)
+				}
+			}
+			if err := model.AdjustTeamQuotaSettlement(relayInfo.TeamID, relayInfo.UserId, int64(quota), billingMonth, 0, now); err != nil {
+				return err
+			}
+		}
+		relayInfo.BillingSource = BillingSourceTeam
+	} else if useSubscription {
 		if relayInfo.SubscriptionId == 0 {
 			return errors.New("subscription id is missing")
 		}
@@ -430,7 +482,7 @@ func postConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		}
 	}
 
-	if sendEmail {
+	if sendEmail && !useTeam {
 		actualTotal := quota + preConsumedQuota
 		if actualTotal != 0 {
 			if useSubscription {
@@ -649,7 +701,7 @@ func PublishQuotaSettlementAlert(event model.QuotaSettlementEvent) {
 		}
 	}
 
-	if source == BillingSourceSubscription {
+	if source == BillingSourceSubscription || source == BillingSourceTeam {
 		return
 	}
 	if event.UserSetting != nil {

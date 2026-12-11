@@ -32,6 +32,7 @@ import DeleteUserModal from './modals/DeleteUserModal';
 import ResetPasskeyModal from './modals/ResetPasskeyModal';
 import ResetTwoFAModal from './modals/ResetTwoFAModal';
 import UserSubscriptionsModal from './modals/UserSubscriptionsModal';
+import UserBeefTVTeamModal from './modals/UserBeefTVTeamModal';
 import AffiliateWithdrawalModal from './modals/AffiliateWithdrawalModal';
 import NewUserQuotaGrantModal from './modals/NewUserQuotaGrantModal';
 import GrantRechargeDiscountModal from './modals/GrantRechargeDiscountModal';
@@ -80,6 +81,7 @@ const UsersTable = (usersData) => {
   const [showResetTwoFAModal, setShowResetTwoFAModal] = useState(false);
   const [showUserSubscriptionsModal, setShowUserSubscriptionsModal] =
     useState(false);
+  const [showUserBeefTVTeamModal, setShowUserBeefTVTeamModal] = useState(false);
   const [showAffiliateWithdrawalModal, setShowAffiliateWithdrawalModal] =
     useState(false);
   const [showNewUserQuotaGrantModal, setShowNewUserQuotaGrantModal] =
@@ -120,6 +122,11 @@ const UsersTable = (usersData) => {
   const showUserSubscriptionsUserModal = (user) => {
     setModalUser(user);
     setShowUserSubscriptionsModal(true);
+  };
+
+  const showUserBeefTVTeamUserModal = (user) => {
+    setModalUser(user);
+    setShowUserBeefTVTeamModal(true);
   };
 
   const showAffiliateWithdrawalUserModal = (user) => {
@@ -171,6 +178,7 @@ const UsersTable = (usersData) => {
       showResetPasskeyModal: showResetPasskeyUserModal,
       showResetTwoFAModal: showResetTwoFAUserModal,
       showUserSubscriptionsModal: showUserSubscriptionsUserModal,
+      showUserBeefTVTeamModal: showUserBeefTVTeamUserModal,
       showAffiliateWithdrawalModal: showAffiliateWithdrawalUserModal,
       showNewUserQuotaGrantModal: showNewUserQuotaGrantUserModal,
       showGrantRechargeDiscount: (user) => openGrantRechargeDiscount([user]),
@@ -192,6 +200,7 @@ const UsersTable = (usersData) => {
     showResetPasskeyUserModal,
     showResetTwoFAUserModal,
     showUserSubscriptionsUserModal,
+    showUserBeefTVTeamUserModal,
     showAffiliateWithdrawalUserModal,
     showNewUserQuotaGrantUserModal,
     openGrantRechargeDiscount,
@@ -305,6 +314,14 @@ const UsersTable = (usersData) => {
       <UserSubscriptionsModal
         visible={showUserSubscriptionsModal}
         onCancel={() => setShowUserSubscriptionsModal(false)}
+        user={modalUser}
+        t={t}
+        onSuccess={() => refresh?.()}
+      />
+
+      <UserBeefTVTeamModal
+        visible={showUserBeefTVTeamModal}
+        onCancel={() => setShowUserBeefTVTeamModal(false)}
         user={modalUser}
         t={t}
         onSuccess={() => refresh?.()}

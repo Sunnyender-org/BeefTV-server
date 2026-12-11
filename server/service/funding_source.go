@@ -85,6 +85,65 @@ func (w *WalletFunding) Refund() error {
 }
 
 // ---------------------------------------------------------------------------
+// TeamWalletFunding — BeefTV 企业团队共享资金池实现（严格隔离，永不回退个人钱包）
+// ---------------------------------------------------------------------------
+
+type TeamWalletFunding struct {
+	teamId             int
+	userId             int
+	consumed           int
+	billingMonth       string
+	requestCounted     bool
+	settleDeltaApplied int64
+	refunded           bool
+}
+
+func (t *TeamWalletFunding) Source() string { return BillingSourceTeam }
+
+func (t *TeamWalletFunding) PreConsume(amount int) error {
+	if amount < 0 {
+		return errors.New("quota cannot be negative")
+	}
+	month, err := model.DecreaseTeamQuotaStrict(t.teamId, t.userId, int64(amount), time.Now())
+	if err != nil {
+		return err
+	}
+	t.consumed = amount
+	t.billingMonth = month
+	t.requestCounted = true
+	return nil
+}
+
+func (t *TeamWalletFunding) Settle(delta int) error {
+	if delta == 0 {
+		return nil
+	}
+	countDelta := 0
+	if !t.requestCounted && delta > 0 {
+		countDelta = 1
+	}
+	if err := model.AdjustTeamQuotaSettlement(t.teamId, t.userId, int64(delta), t.billingMonth, countDelta, time.Now()); err != nil {
+		return err
+	}
+	if countDelta > 0 {
+		t.requestCounted = true
+	}
+	t.settleDeltaApplied += int64(delta)
+	return nil
+}
+
+func (t *TeamWalletFunding) Refund() error {
+	if t.refunded || (t.consumed <= 0 && !t.requestCounted) {
+		return nil
+	}
+	if err := model.RefundTeamQuota(t.teamId, t.userId, int64(t.consumed), t.billingMonth, t.requestCounted, time.Now()); err != nil {
+		return err
+	}
+	t.refunded = true
+	return nil
+}
+
+// ---------------------------------------------------------------------------
 // SubscriptionFunding — 订阅资金来源实现
 // ---------------------------------------------------------------------------
 

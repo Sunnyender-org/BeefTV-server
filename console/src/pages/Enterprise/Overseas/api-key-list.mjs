@@ -195,6 +195,7 @@ export function createInitialApiKeyForm(item = null, quotaPerUnit = DEFAULT_QUOT
       customExpiry: '',
       initialCustomExpiry: '',
       allowIps: '',
+      teamPublicId: '',
     };
   }
   const unlimitedQuota = item.unlimited_quota !== false;
@@ -212,6 +213,7 @@ export function createInitialApiKeyForm(item = null, quotaPerUnit = DEFAULT_QUOT
     customExpiry: formattedExpiry,
     initialCustomExpiry: formattedExpiry,
     allowIps: getApiKeyAllowIps(item).join('\n'),
+    teamPublicId: item.team_public_id || '',
   };
 }
 
@@ -299,6 +301,7 @@ export function buildApiKeyPayload(
             ? { expected_remain_quota: Number(existing.remain_quota) }
             : {}),
         };
+  const teamPublicId = !isEdit ? String(form?.teamPublicId ?? '').trim() : '';
   const payload = {
     ...(isEdit ? { id: existing.id } : {}),
     name: String(form.name).trim(),
@@ -309,6 +312,7 @@ export function buildApiKeyPayload(
     model_limits: existing?.model_limits || '',
     group: existing?.group || '',
     cross_group_retry: Boolean(existing?.cross_group_retry),
+    ...(teamPublicId ? { team_public_id: teamPublicId } : {}),
   };
   return { payload, errors, firstError: '' };
 }

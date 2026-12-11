@@ -117,6 +117,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   const [revealed, setRevealed] = useState(null);
   const [selectedAgentKeyId, setSelectedAgentKeyId] = useState('');
   const [agentCollapsed, setAgentCollapsed] = useState(false);
+  const [availableTeams, setAvailableTeams] = useState([]);
   const deletingSnapshot = useRef(null);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -160,7 +161,27 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   useEffect(() => {
     if (initialItems !== undefined) return undefined;
     load();
+    let cancelled = false;
+    API.get('/api/beeftv/teams', { forceRefresh: true })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res?.data?.data?.teams;
+        if (Array.isArray(list)) {
+          setAvailableTeams(
+            list.filter(
+              (entry) =>
+                entry?.team?.id &&
+                entry?.team?.status === 'active' &&
+                entry?.my_member?.status === 'active',
+            ),
+          );
+        }
+      })
+      .catch(() => {
+        // Teams are optional; keep personal key creation available even if teams endpoint is absent.
+      });
     return () => {
+      cancelled = true;
       generation.current++;
     };
   }, [initialItems, load]);
@@ -481,6 +502,14 @@ export default function GlobalApiKeys({ initialItems } = {}) {
                               <div className='api-key-name-cell'>
                                 <span>{displayName}</span>
                                 {item.managed && <span className='api-key-tag'>桌面端连接</span>}
+                                {(item.team_name || item.team_public_id) && (
+                                  <span
+                                    className='api-key-tag api-key-tag--team'
+                                    title={`计费空间：团队 ${item.team_name || item.team_public_id}`}
+                                  >
+                                    团队：{item.team_name || item.team_public_id}
+                                  </span>
+                                )}
                                 {allowIps.length > 0 && (
                                   <span
                                     className='api-key-tag api-key-tag--ip'
@@ -634,6 +663,42 @@ export default function GlobalApiKeys({ initialItems } = {}) {
               </p>
             )}
           </div>
+
+          {dialogMode === 'create' && availableTeams.length > 0 && (
+            <div className='api-key-field'>
+              <label htmlFor='api-key-team-scope'>计费空间</label>
+              <select
+                id='api-key-team-scope'
+                value={form.teamPublicId || ''}
+                disabled={busy}
+                onChange={e => {
+                  setForm(prev => ({ ...prev, teamPublicId: e.target.value }));
+                  setError('');
+                }}
+              >
+                <option value=''>个人账户余额</option>
+                {availableTeams.map(entry => (
+                  <option key={entry.team.id} value={entry.team.id}>
+                    团队共享池：{entry.team.name}
+                  </option>
+                ))}
+              </select>
+              <p className='api-key-hint'>
+                {form.teamPublicId
+                  ? '此密钥的所有调用将仅从该团队共享余额池扣费，绝不动用个人余额；创建后不可更改归属团队。'
+                  : '默认使用个人账户余额扣费。'}
+              </p>
+            </div>
+          )}
+
+          {dialogMode === 'edit' && (editing?.team_name || editing?.team_public_id) && (
+            <div className='api-key-field'>
+              <span className='api-key-field-label'>计费空间</span>
+              <p className='api-key-hint'>
+                已绑定团队「{editing.team_name || editing.team_public_id}」（仅从团队共享池扣费，创建后不可修改归属团队）。
+              </p>
+            </div>
+          )}
 
           <div className='api-key-field'>
             <span className='api-key-field-label'>额度限制</span>

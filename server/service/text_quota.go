@@ -521,7 +521,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			}
 		}
 		if usageReceiptClaim == nil {
-			model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, summary.Quota)
+			if !isEnterpriseTeamRelay(relayInfo) {
+				model.UpdateUserUsedQuotaAndRequestCountForMarket(relayInfo.UserId, relayInfo.WalletMarket, summary.Quota)
+			}
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, relayInfo.WalletMarket, summary.Quota)
 		}
 	}
@@ -535,7 +537,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		if usageReceiptClaim.Created {
 			requestCountDelta = 1
 		}
-		model.UpdateUserUsedQuotaAndRequestCountDeltaForMarket(relayInfo.UserId, relayInfo.WalletMarket, usageStatsQuota, requestCountDelta)
+		if !isEnterpriseTeamRelay(relayInfo) {
+			model.UpdateUserUsedQuotaAndRequestCountDeltaForMarket(relayInfo.UserId, relayInfo.WalletMarket, usageStatsQuota, requestCountDelta)
+		}
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, relayInfo.WalletMarket, usageStatsQuota)
 	}
 

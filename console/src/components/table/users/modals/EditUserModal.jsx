@@ -64,6 +64,7 @@ import {
   IconAlertTriangle,
 } from '@douyinfe/semi-icons';
 import UserBindingManagementModal from './UserBindingManagementModal';
+import UserBeefTVTeamModal from './UserBeefTVTeamModal';
 import UserEmail from '../UserEmail';
 import AffiliateManualCreditPanel from './AffiliateManualCreditPanel';
 
@@ -165,6 +166,7 @@ const EditUserModal = (props) => {
   const isMobile = useIsMobile();
   const [groupOptions, setGroupOptions] = useState([]);
   const [bindingModalVisible, setBindingModalVisible] = useState(false);
+  const [beeftvTeamModalVisible, setBeeftvTeamModalVisible] = useState(false);
   const formApiRef = useRef(null);
   const [showAdjustQuotaRaw, setShowAdjustQuotaRaw] = useState(false);
   const [inputs, setInputs] = useState(null);
@@ -489,7 +491,14 @@ const EditUserModal = (props) => {
     loadUser();
     if (userId) fetchGroups();
     setBindingModalVisible(false);
+    setBeeftvTeamModalVisible(false);
   }, [props.editingUser.id]);
+
+  useEffect(() => {
+    if (!props.visible) {
+      setBeeftvTeamModalVisible(false);
+    }
+  }, [props.visible]);
 
   const openBindingModal = () => {
     setBindingModalVisible(true);
@@ -790,6 +799,19 @@ const EditUserModal = (props) => {
                           />
                         ),
                       )}
+                    </div>
+                    <div className='mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--semi-color-border)]'>
+                      <Text type='secondary' size='small'>
+                        {t('BeefTV 团队归属（加入/移出团队、角色与消费上限）与会员权益')}
+                      </Text>
+                      <Button
+                        size='small'
+                        theme='outline'
+                        icon={<IconUserGroup />}
+                        onClick={() => setBeeftvTeamModalVisible(true)}
+                      >
+                        {t('管理团队归属与会员')}
+                      </Button>
                     </div>
                   </Card>
                 )}
@@ -1524,6 +1546,15 @@ const EditUserModal = (props) => {
           </div>
         </div>
       </Modal>
+      <UserBeefTVTeamModal
+        visible={beeftvTeamModalVisible}
+        onCancel={() => setBeeftvTeamModalVisible(false)}
+        user={
+          Number(inputs?.id) === Number(userId) ? inputs : props.editingUser
+        }
+        t={t}
+        onSuccess={() => props.refresh?.()}
+      />
     </>
   );
 };

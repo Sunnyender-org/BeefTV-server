@@ -3,8 +3,10 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -111,6 +113,10 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	switch f := s.funding.(type) {
 	case *WalletFunding:
 		s.relayInfo.BillingSource = f.Source()
+		s.relayInfo.WalletPostDelta += f.settleDeltaApplied
+	case *TeamWalletFunding:
+		s.relayInfo.BillingSource = f.Source()
+		s.relayInfo.TeamBillingMonth = f.billingMonth
 		s.relayInfo.WalletPostDelta += f.settleDeltaApplied
 	case *SubscriptionFunding:
 		s.relayInfo.BillingSource = f.Source()
@@ -242,6 +248,8 @@ func (s *BillingSession) needsRefundLocked() bool {
 	}
 	// 订阅可能在 tokenConsumed=0 时仍预扣了额度
 	switch f := s.funding.(type) {
+	case *TeamWalletFunding:
+		return !f.refunded && (f.consumed > 0 || f.requestCounted)
 	case *SubscriptionFunding:
 		return f.preConsumed > 0
 	case *CompositeFunding:
@@ -331,6 +339,15 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		// clean insufficient-quota response instead of a generic 500. Cursor
 		// Agent uses 402; ordinary channels retain their legacy 403 contract.
 		// Covers the TOCTOU race where two pre-consumes contend for one balance.
+		if errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient) || errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded) {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, insufficientBillingStatus(s.relayInfo), types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+		if errors.Is(err, model.ErrBeefTVTeamMemberFrozen) ||
+			errors.Is(err, model.ErrBeefTVTeamInactive) ||
+			errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
+			errors.Is(err, model.ErrBeefTVTeamNotFound) {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
 		if errors.Is(err, model.ErrInsufficientWalletQuota) {
 			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgBillingWalletInsufficientRace, map[string]any{"Error": err.Error()})), types.ErrorCodeInsufficientUserQuota, insufficientBillingStatus(s.relayInfo), types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -379,6 +396,9 @@ func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 	if _, ok := s.funding.(*PooledFunding); ok {
 		return false
 	}
+	if _, ok := s.funding.(*TeamWalletFunding); ok {
+		return false
+	}
 
 	switch s.funding.Source() {
 	case BillingSourceWallet:
@@ -412,6 +432,9 @@ func (s *BillingSession) syncRelayInfo() {
 	}
 
 	switch f := s.funding.(type) {
+	case *TeamWalletFunding:
+		info.WalletPreConsumed = int64(f.consumed)
+		clearSub()
 	case *SubscriptionFunding:
 		info.SubscriptionAllocations = nil
 		info.SubscriptionId = f.subscriptionId
@@ -463,11 +486,91 @@ func (s *BillingSession) syncRelayInfo() {
 // NewBillingSession 工厂 — 根据计费偏好创建会话并处理回退
 // ---------------------------------------------------------------------------
 
+func clampQuotaInt64ToInt(v int64) int {
+	if v > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	if v < int64(math.MinInt) {
+		return math.MinInt
+	}
+	return int(v)
+}
+
+func formatEnterpriseQuotaInt64(quota int64) string {
+	return fmt.Sprintf("¥%.6f", float64(quota)/common.QuotaPerUnit)
+}
+
 // NewBillingSession 根据用户计费偏好创建 BillingSession，处理 subscription_first / wallet_first 的回退。
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
 	if relayInfo == nil {
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
+	// Strict team billing isolation: enterprise team requests spend ONLY the team pool
+	// and must check team/member state BEFORE touching the caller's personal wallet
+	// (a team member may legitimately have ¥0 personal balance).
+	if isEnterpriseTeamRelay(relayInfo) {
+		state, err := model.GetBeefTVTeamBillingState(relayInfo.TeamID, relayInfo.UserId, time.Now())
+		if err != nil {
+			if errors.Is(err, model.ErrBeefTVTeamNotFound) ||
+				errors.Is(err, model.ErrBeefTVTeamInactive) ||
+				errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
+				errors.Is(err, model.ErrBeefTVTeamMemberFrozen) {
+				return nil, types.NewErrorWithStatusCode(
+					err,
+					types.ErrorCodeAccessDenied,
+					http.StatusForbidden,
+					types.ErrOptionWithSkipRetry(),
+					types.ErrOptionWithNoRecordErrorLog(),
+				)
+			}
+			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+		}
+		if state.Team.Quota < 0 {
+			return nil, types.NewErrorWithStatusCode(
+				model.ErrBeefTVTeamQuotaInsufficient,
+				types.ErrorCodeInsufficientUserQuota,
+				http.StatusPaymentRequired,
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
+		if state.Team.Quota <= 0 || state.Team.Quota < int64(preConsumedQuota) {
+			return nil, types.NewErrorWithStatusCode(
+				model.ErrBeefTVTeamQuotaInsufficient,
+				types.ErrorCodeInsufficientUserQuota,
+				insufficientBillingStatus(relayInfo),
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
+		if state.MemberHasLimit && (state.MemberRemaining <= 0 || state.MemberRemaining < int64(preConsumedQuota)) {
+			msg := fmt.Sprintf("已达到你在当前团队的消费限额（个人剩余限额 %s，本次预估需要 %s），请联系团队管理员调整限额",
+				formatEnterpriseQuotaInt64(state.MemberRemaining),
+				formatEnterpriseQuotaInt64(int64(preConsumedQuota)))
+			return nil, types.NewErrorWithStatusCode(
+				errors.New(msg),
+				types.ErrorCodeInsufficientUserQuota,
+				insufficientBillingStatus(relayInfo),
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
+		relayInfo.UserQuota = clampQuotaInt64ToInt(state.EffectiveQuota)
+		teamFunding := &TeamWalletFunding{
+			teamId: relayInfo.TeamID,
+			userId: relayInfo.UserId,
+		}
+		session := &BillingSession{
+			relayInfo: relayInfo,
+			funding:   teamFunding,
+		}
+		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
+			return nil, apiErr
+		}
+		relayInfo.TeamBillingMonth = teamFunding.billingMonth
+		return session, nil
+	}
+
 	walletQuota, err := model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())

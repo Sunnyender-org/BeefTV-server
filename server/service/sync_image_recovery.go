@@ -52,11 +52,17 @@ func IsDurableSyncImage(info *relaycommon.RelayInfo) bool {
 }
 
 func DurableSyncImageReservationError(c *gin.Context, info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+	if IsTeamFundingForbidden(err) {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+	}
 	if IsVideoFundingInsufficient(err) {
 		if errors.Is(err, model.ErrTokenQuotaInsufficient) {
 			return insufficientQuotaAPIError(c)
 		}
 		status := insufficientBillingStatus(info)
+		if errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient) || errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded) {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
 		var pooledInsufficient *model.BillingReservationInsufficientError
 		if errors.As(err, &pooledInsufficient) {
 			if pooledInsufficient.Preference == "subscription_only" {
@@ -610,6 +616,17 @@ func PublishSyncImageBillingLog(ctx context.Context, task *model.Task) error {
 	other := map[string]any{"is_task": true, "task_id": task.TaskID, "billing_state": task.PrivateData.BillingState, "pre_consumed_quota": task.PrivateData.OriginalReservedQuota, "settled_quota": task.Quota, "funding_applied_delta": task.PrivateData.BillingAppliedDelta, "funding_request_id": task.PrivateData.FundingRequestID, "billing_source": task.PrivateData.BillingSource, "subscription_pre_consumed": task.PrivateData.SubscriptionPreConsumed, "wallet_pre_consumed": task.PrivateData.WalletPreConsumed, "billing_reservation_request_id": task.PrivateData.BillingReservationRequestID}
 	if task.PrivateData.BillingShortfallQuota > 0 {
 		other["billing_shortfall_quota"] = task.PrivateData.BillingShortfallQuota
+	}
+	if task.PrivateData.BillingSource == BillingSourceTeam && task.PrivateData.TeamID > 0 {
+		other["team_id"] = task.PrivateData.TeamID
+		if task.PrivateData.TeamPublicID != "" {
+			other["team_public_id"] = task.PrivateData.TeamPublicID
+		}
+		if task.PrivateData.BillingState == model.TaskBillingSettled {
+			other["team_quota_deducted"] = task.Quota
+		} else {
+			other["team_quota_deducted"] = 0
+		}
 	}
 	chargedQuota := max(0, task.Quota-int(task.PrivateData.BillingShortfallQuota))
 	return model.RecordTaskBillingLogOnce(model.RecordTaskBillingLogParams{

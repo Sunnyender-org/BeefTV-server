@@ -201,6 +201,7 @@ const renderOperations = (
     showResetPasskeyModal,
     showResetTwoFAModal,
     showUserSubscriptionsModal,
+    showUserBeefTVTeamModal,
     showAffiliateWithdrawalModal,
     showNewUserQuotaGrantModal,
     showGrantRechargeDiscount,
@@ -237,6 +238,11 @@ const renderOperations = (
       node: 'item',
       name: t('订阅管理'),
       onClick: () => showUserSubscriptionsModal(record),
+    },
+    {
+      node: 'item',
+      name: t('BeefTV 团队与会员'),
+      onClick: () => showUserBeefTVTeamModal?.(record),
     },
     {
       node: 'item',
@@ -299,7 +305,7 @@ const renderOperations = (
       >
         {t('详情')}
       </Button>
-      <Dropdown menu={moreMenu} trigger='click' position='bottomRight'>
+      <Dropdown menu={moreMenu} trigger='click' clickToHide position='bottomRight'>
         <Button
           type='tertiary'
           size='small'
@@ -325,6 +331,7 @@ export const getUsersColumns = ({
   showResetPasskeyModal,
   showResetTwoFAModal,
   showUserSubscriptionsModal,
+  showUserBeefTVTeamModal,
   showAffiliateWithdrawalModal,
   showNewUserQuotaGrantModal,
   showGrantRechargeDiscount,
@@ -375,6 +382,7 @@ export const getUsersColumns = ({
         showResetPasskeyModal,
         showResetTwoFAModal,
         showUserSubscriptionsModal,
+        showUserBeefTVTeamModal,
         showAffiliateWithdrawalModal,
         showNewUserQuotaGrantModal,
         showGrantRechargeDiscount,

@@ -106,6 +106,7 @@ const GLOBAL_SIDEBAR_COPY = {
   account: '账号设置',
   accountMenu: '账号菜单',
   billing: '余额充值',
+  membership: '会员与团队',
   invite: '邀请',
   pricing: '模型与价格',
   docs: '开发文档',
@@ -118,6 +119,7 @@ const GLOBAL_SIDEBAR_COPY = {
 // Console-hosted copies of the public pages so the sidebar stays in place.
 const GLOBAL_CONSOLE_ROUTES = {
   topup: '/console/topup',
+  membership: '/console/membership',
   invitation: '/console/invitation',
   pricing: '/console/pricing',
   compute: '/console/compute',
@@ -125,7 +127,7 @@ const GLOBAL_CONSOLE_ROUTES = {
 };
 
 const BEEFTV_WORKSPACE_ORDER = [
-  'detail', 'topup', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
+  'detail', 'topup', 'membership', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
 ];
 
 const GLOBAL_AVATAR_COLORS = [
@@ -186,6 +188,11 @@ const SiderBar = ({ onNavigate = () => {} }) => {
               to: GLOBAL_CONSOLE_ROUTES.topup,
             },
             {
+              text: GLOBAL_SIDEBAR_COPY.membership,
+              itemKey: 'membership',
+              to: GLOBAL_CONSOLE_ROUTES.membership,
+            },
+            {
               text: fixedExpanded ? '邀请有礼' : GLOBAL_SIDEBAR_COPY.invite,
               itemKey: 'invitation',
               to: GLOBAL_CONSOLE_ROUTES.invitation,
@@ -219,6 +226,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         globalSite &&
         (item.itemKey === 'token' ||
           item.itemKey === 'topup' ||
+          item.itemKey === 'membership' ||
           item.itemKey === 'invitation' ||
           item.itemKey === 'task' ||
           item.itemKey === 'compute')
@@ -455,6 +463,9 @@ const SiderBar = ({ onNavigate = () => {} }) => {
 
     if (!matchingKey && currentPath === '/task') {
       matchingKey = 'task';
+    }
+    if (!matchingKey && currentPath === '/membership') {
+      matchingKey = 'membership';
     }
     if (!matchingKey && currentPath === GLOBAL_CONSOLE_ROUTES.pricing) {
       matchingKey = 'pricing';

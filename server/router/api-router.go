@@ -59,6 +59,41 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.POST("/support/wechat/handoff", controller.WeComKFHandoff)
 	apiRouter.GET("/support/wechat/messages", middleware.RootAuth(), controller.ListWeComKFMessages)
 	apiRouter.GET("/enterprise/workspace", middleware.UserAuth(), controller.GetEnterpriseWorkspace)
+
+	beeftvRoute := apiRouter.Group("/beeftv")
+	beeftvRoute.Use(middleware.UserAuth())
+	{
+		beeftvRoute.GET("/membership", controller.GetBeefTVMembership)
+		beeftvRoute.POST("/membership/subscribe", middleware.AuthenticatedCriticalRateLimit(), controller.SubscribeBeefTVMembership)
+		beeftvRoute.GET("/teams", controller.ListBeefTVTeams)
+		beeftvRoute.POST("/teams/invites/accept", middleware.AuthenticatedCriticalRateLimit(), controller.AcceptBeefTVTeamInvite)
+		beeftvRoute.GET("/teams/:public_id", controller.GetBeefTVTeamDetail)
+		beeftvRoute.PUT("/teams/:public_id", controller.UpdateBeefTVTeam)
+		beeftvRoute.POST("/teams/:public_id/wallet/transfer", middleware.AuthenticatedCriticalRateLimit(), controller.TransferBeefTVTeamWallet)
+		beeftvRoute.POST("/teams/:public_id/seats", middleware.AuthenticatedCriticalRateLimit(), controller.AddBeefTVTeamSeats)
+		beeftvRoute.GET("/teams/:public_id/ledger", controller.ListBeefTVTeamLedger)
+		beeftvRoute.GET("/teams/:public_id/invites", controller.ListBeefTVTeamInvites)
+		beeftvRoute.POST("/teams/:public_id/invites", middleware.AuthenticatedCriticalRateLimit(), controller.CreateBeefTVTeamInvite)
+		beeftvRoute.DELETE("/teams/:public_id/invites/:invite_id", controller.RevokeBeefTVTeamInvite)
+		beeftvRoute.PUT("/teams/:public_id/members/:user_id", controller.UpdateBeefTVTeamMember)
+		beeftvRoute.DELETE("/teams/:public_id/members/:user_id", controller.RemoveBeefTVTeamMember)
+	}
+	beeftvAdminRoute := apiRouter.Group("/beeftv/admin")
+	beeftvAdminRoute.Use(middleware.AdminAuth())
+	{
+		beeftvAdminRoute.GET("/membership/plans", controller.AdminListBeefTVPlans)
+		beeftvAdminRoute.GET("/teams", controller.AdminListBeefTVTeams)
+		beeftvAdminRoute.GET("/users/:user_id/overview", controller.AdminGetUserBeefTVOverview)
+		beeftvAdminRoute.POST("/teams/:public_id/members", controller.AdminAddBeefTVTeamMember)
+		beeftvAdminRoute.PUT("/teams/:public_id/members/:user_id", controller.AdminUpdateBeefTVTeamMember)
+		beeftvAdminRoute.DELETE("/teams/:public_id/members/:user_id", controller.AdminRemoveBeefTVTeamMember)
+	}
+	beeftvRootRoute := apiRouter.Group("/beeftv/admin")
+	beeftvRootRoute.Use(middleware.RootAuth())
+	{
+		beeftvRootRoute.PUT("/membership/plans/:code", controller.AdminUpdateBeefTVPlan)
+		beeftvRootRoute.POST("/membership/grant", controller.AdminGrantBeefTVMembership)
+	}
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)

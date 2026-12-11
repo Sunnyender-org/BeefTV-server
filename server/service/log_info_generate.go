@@ -241,6 +241,12 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 	}
 	other["billing_source"] = billingSource
 	other["billing_observed"] = true
+	if relayInfo.TeamID > 0 {
+		other["team_id"] = relayInfo.TeamID
+		if relayInfo.TeamPublicID != "" {
+			other["team_public_id"] = relayInfo.TeamPublicID
+		}
+	}
 	if relayInfo.BillingShortfallQuota > 0 {
 		other["billing_shortfall_quota"] = relayInfo.BillingShortfallQuota
 	}
@@ -258,11 +264,18 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 	}
 
 	walletDeducted := relayInfo.WalletPreConsumed + relayInfo.WalletPostDelta
-	if relayInfo.WalletPreConsumed == 0 && billingSource == BillingSourceWallet && relayInfo.FinalPreConsumedQuota > 0 {
+	if relayInfo.WalletPreConsumed == 0 && (billingSource == BillingSourceWallet || billingSource == BillingSourceTeam) && relayInfo.FinalPreConsumedQuota > 0 {
 		walletDeducted = int64(relayInfo.FinalPreConsumedQuota) + relayInfo.WalletPostDelta
 	}
 	if walletDeducted < 0 {
 		walletDeducted = 0
+	}
+
+	if billingSource == BillingSourceTeam {
+		other["subscription_consumed"] = 0
+		other["wallet_quota_deducted"] = 0
+		other["team_quota_deducted"] = walletDeducted
+		return
 	}
 
 	// composite(月卡 fallback): expose both segments so ops/users can see monthly-card vs wallet split.

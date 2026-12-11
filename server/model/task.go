@@ -154,6 +154,9 @@ type TaskPrivateData struct {
 	// preconsume; this stays the usage-log 预扣.
 	OriginalReservedQuota       int64               `json:"original_reserved_quota,omitempty"`
 	WalletMarket                string              `json:"wallet_market,omitempty"`
+	TeamID                      int                 `json:"team_id,omitempty"`
+	TeamPublicID                string              `json:"team_public_id,omitempty"`
+	TeamBillingMonth            string              `json:"team_billing_month,omitempty"`
 	BillingReservationRequestID string              `json:"billing_reservation_request_id,omitempty"`
 	FundingRequestID            string              `json:"funding_request_id,omitempty"`
 	SubscriptionPeriodEpoch     *int64              `json:"subscription_period_epoch,omitempty"`
@@ -660,6 +663,8 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	properties := Properties{}
 	privateData := TaskPrivateData{
 		WalletMarket:     normalizeWalletMarket(relayInfo.WalletMarket),
+		TeamID:           relayInfo.TeamID,
+		TeamPublicID:     relayInfo.TeamPublicID,
 		FundingRequestID: relayInfo.RequestId,
 	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {

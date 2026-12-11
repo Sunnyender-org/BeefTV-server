@@ -419,10 +419,29 @@ func finishRejectedVideoTask(ctx context.Context, task *model.Task, reason strin
 	}
 	return nil
 }
-func IsVideoFundingInsufficient(err error) bool {
-	return errors.Is(err, model.ErrInsufficientWalletQuota) || errors.Is(err, model.ErrTokenQuotaInsufficient) || errors.Is(err, model.ErrNoActiveSubscription) || errors.Is(err, model.ErrSubscriptionQuotaInsufficient)
+func IsTeamFundingForbidden(err error) bool {
+	return errors.Is(err, model.ErrBeefTVTeamMemberFrozen) ||
+		errors.Is(err, model.ErrBeefTVTeamInactive) ||
+		errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
+		errors.Is(err, model.ErrBeefTVTeamNotFound)
 }
+
+func IsVideoFundingInsufficient(err error) bool {
+	return errors.Is(err, model.ErrInsufficientWalletQuota) ||
+		errors.Is(err, model.ErrTokenQuotaInsufficient) ||
+		errors.Is(err, model.ErrNoActiveSubscription) ||
+		errors.Is(err, model.ErrSubscriptionQuotaInsufficient) ||
+		errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient) ||
+		errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded)
+}
+
 func VideoSubmissionError(err error) error {
+	if IsTeamFundingForbidden(err) {
+		return err
+	}
+	if errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient) || errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded) {
+		return err
+	}
 	if IsVideoFundingInsufficient(err) {
 		return fmt.Errorf("insufficient balance for this video request")
 	}

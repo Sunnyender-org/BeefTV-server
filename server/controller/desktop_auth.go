@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -388,6 +389,19 @@ func GetBeefTVConnection(c *gin.Context) {
 		payload["catalog_etag"] = catalogETag
 	}
 	appendBeefTVWalletFields(payload, user.Id)
+	now := time.Now()
+	if membership, err := model.ResolveEffectiveUserMembership(user.Id, now.Unix()); err == nil {
+		payload["membership"] = membership
+	}
+	if teams, err := listProjectedUserBeefTVTeams(user.Id, now); err == nil {
+		payload["teams"] = teams
+	}
+	if token.TeamID > 0 {
+		if team, err := model.GetBeefTVTeamByID(token.TeamID); err == nil && team != nil {
+			payload["active_team_public_id"] = team.PublicID
+			payload["active_team_name"] = team.Name
+		}
+	}
 	c.JSON(http.StatusOK, payload)
 }
 
