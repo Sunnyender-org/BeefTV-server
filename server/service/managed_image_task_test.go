@@ -54,6 +54,11 @@ func TestManagedImageDispatchFenceSurvivesTaskReloadAndDoesNotCreateLedger(t *te
 	require.NoError(t, err)
 	require.Equal(t, "unknown", projection.Status)
 	require.Equal(t, "media_result_unknown", projection.Error.Code)
+	byTaskID, err := ResolveManagedImageTask(context.Background(), caller, row.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, row.TaskID, byTaskID.TaskID)
+	require.Equal(t, projection.Status, byTaskID.Status)
+	require.Equal(t, projection.Error.Code, byTaskID.Error.Code)
 	var count int64
 	require.NoError(t, db.Model(&model.Task{}).Count(&count).Error)
 	require.EqualValues(t, 1, count)

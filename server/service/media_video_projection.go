@@ -145,6 +145,32 @@ func resolveManagedTaskAuto(ctx context.Context, caller MediaTaskCaller, ref str
 	}
 }
 
+// FindManagedVideoSubmissionByTaskID is a read-only fallback for GET /v1/media/tasks/{id}
+// and exhausted-token read recovery when callers pass the server-generated task_id (task_...)
+// instead of task_ref. Never call this from POST idempotency guards.
+func FindManagedVideoSubmissionByTaskID(ctx context.Context, caller MediaTaskCaller, taskID string) (*model.VideoSubmission, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || !strings.HasPrefix(taskID, "task_") || !ValidMediaTaskRef(taskID) || model.DB == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	db := model.DB.WithContext(ctx)
+	var row model.VideoSubmission
+	q := db.Where("public_task_id = ? AND user_id = ? AND market = ?", taskID, caller.UserID, caller.Market)
+	if !caller.DesktopManaged {
+		q = q.Where("token_id = ?", caller.TokenID)
+	}
+	if err := q.Order("created_at desc").First(&row).Error; err != nil {
+		return nil, err
+	}
+	allowed, checkErr := ManagedTaskTokenAllowed(caller, row.TokenID)
+	if checkErr != nil {
+		return nil, checkErr
+	}
+	if !allowed {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &row, nil
+}
+
 func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, kind string) (dto.MediaTaskProjection, error) {
 	out := dto.MediaTaskProjection{TaskRef: ref, MediaType: kind, Status: "queued", Outputs: []dto.MediaTaskOutput{}}
 	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
@@ -152,6 +178,9 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 	}
 	db := model.DB.WithContext(ctx)
 	foundRow, _, err := FindManagedVideoSubmission(ctx, caller, ref)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		foundRow, err = FindManagedVideoSubmissionByTaskID(ctx, caller, ref)
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return out, ErrMediaTaskNotFound
 	}

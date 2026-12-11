@@ -1,13 +1,15 @@
 package middleware
 
 import (
-	"github.com/QuantumNous/new-api/service"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const imageQuotaReplayOnlyKey = "image_quota_replay_only"
@@ -44,7 +46,11 @@ func imageQuotaReplayAllowed(c *gin.Context, token *model.Token) bool {
 		return false
 	}
 	caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
-	if _, _, err := service.FindManagedImageSubmission(c.Request.Context(), caller, key); err != nil {
+	_, _, err = service.FindManagedImageSubmission(c.Request.Context(), caller, key)
+	if err != nil && isMediaRead && errors.Is(err, gorm.ErrRecordNotFound) {
+		_, err = service.FindManagedImageSubmissionByTaskID(c.Request.Context(), caller, key)
+	}
+	if err != nil {
 		return false
 	}
 	if !isMediaRead {

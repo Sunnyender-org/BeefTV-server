@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const videoQuotaReplayOnlyKey = "video_quota_replay_only"
@@ -37,7 +39,11 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 			return false
 		}
 		caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
-		if _, _, err := service.FindManagedVideoSubmission(c.Request.Context(), caller, key); err != nil {
+		_, _, err = service.FindManagedVideoSubmission(c.Request.Context(), caller, key)
+		if err != nil && managedRead && errors.Is(err, gorm.ErrRecordNotFound) {
+			_, err = service.FindManagedVideoSubmissionByTaskID(c.Request.Context(), caller, key)
+		}
+		if err != nil {
 			return false
 		}
 		if managedCreate {

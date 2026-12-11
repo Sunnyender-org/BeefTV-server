@@ -170,12 +170,98 @@ func FindManagedImageSubmission(ctx context.Context, caller MediaTaskCaller, ref
 	return &row, scopeByID[row.ID], nil
 }
 
+func managedImageTaskVisible(caller MediaTaskCaller, task *model.Task) bool {
+	return task != nil &&
+		task.PrivateData.WalletMarket == caller.Market &&
+		!task.ResultHidden() &&
+		modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(task))
+}
+
+func loadOwnedImageTask(ctx context.Context, caller MediaTaskCaller, taskID string, requireSyncImagePlatform bool) (*model.Task, bool, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || taskID == "" || model.DB == nil {
+		return nil, false, nil
+	}
+	q := model.DB.WithContext(ctx).Omit("data").Where("user_id = ? AND task_id = ?", caller.UserID, taskID)
+	if requireSyncImagePlatform {
+		q = q.Where("platform = ?", constant.TaskPlatformSyncImage)
+	}
+	var task model.Task
+	err := q.First(&task).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	allowed, err := ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
+	if err != nil {
+		return nil, false, err
+	}
+	if !allowed || !managedImageTaskVisible(caller, &task) {
+		return nil, false, nil
+	}
+	return &task, true, nil
+}
+
+// findManagedImageSubmissionAndTaskByTaskID is a read-only fallback for GET /v1/media/tasks/{id}
+// when callers pass the server-generated task_id (task_...) of a managed image task.
+// It resolves ownership via the indexed tasks.task_id lookup with Omit("data") and
+// platform='sync_image' first, then loads the matching ImageSubmission via its indexed
+// request_id without scanning image_submissions. Never call this from POST idempotency guards.
+func findManagedImageSubmissionAndTaskByTaskID(ctx context.Context, caller MediaTaskCaller, taskID string) (*model.ImageSubmission, *model.Task, error) {
+	if caller.UserID <= 0 || caller.TokenID <= 0 || !strings.HasPrefix(taskID, "task_") || !ValidMediaTaskRef(taskID) || model.DB == nil {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	task, exists, err := loadOwnedImageTask(ctx, caller, taskID, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !exists || task == nil {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	isManaged := task.PrivateData.MediaProtocol == ManagedMediaProtocolV1 ||
+		(task.PrivateData.ImageRecovery != nil && task.PrivateData.ImageRecovery.MediaProtocol == ManagedMediaProtocolV1)
+	if !isManaged {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	reqID := ""
+	if task.PrivateData.ImageRecovery != nil {
+		reqID = strings.TrimSpace(task.PrivateData.ImageRecovery.RequestID)
+	}
+	if reqID == "" {
+		reqID = strings.TrimSpace(task.PrivateData.FundingRequestID)
+	}
+	if reqID == "" {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	var row model.ImageSubmission
+	if err := model.DB.WithContext(ctx).
+		Where("request_id = ? AND task_id = ? AND media_protocol = ?", reqID, task.TaskID, ManagedMediaProtocolV1).
+		Order("created_at desc").
+		First(&row).Error; err != nil {
+		return nil, nil, err
+	}
+	return &row, task, nil
+}
+
+// FindManagedImageSubmissionByTaskID is a read-only fallback for GET /v1/media/tasks/{id}
+// and exhausted-token read recovery when callers pass the server-generated task_id (task_...).
+// Never call this from POST idempotency guards.
+func FindManagedImageSubmissionByTaskID(ctx context.Context, caller MediaTaskCaller, taskID string) (*model.ImageSubmission, error) {
+	row, _, err := findManagedImageSubmissionAndTaskByTaskID(ctx, caller, taskID)
+	return row, err
+}
+
 func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref string) (dto.MediaTaskProjection, error) {
 	out := dto.MediaTaskProjection{TaskRef: ref, MediaType: "image", Status: "queued", Outputs: []dto.MediaTaskOutput{}}
 	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
 		return out, ErrMediaTaskNotFound
 	}
 	foundRow, _, err := FindManagedImageSubmission(ctx, caller, ref)
+	var preloadedTask *model.Task
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		foundRow, preloadedTask, err = findManagedImageSubmissionAndTaskByTaskID(ctx, caller, ref)
+	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return out, ErrMediaTaskNotFound
@@ -186,12 +272,16 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 	expiry := row.CreatedAt + int64(ImageReceiptRetention/time.Second)
 	var task *model.Task
 	if row.TaskID != "" {
-		found, exists, err := GetOwnedTaskForCaller(caller, row.TaskID)
-		if err != nil {
-			return out, err
-		}
-		if !exists || found.PrivateData.WalletMarket != caller.Market || found.ResultHidden() {
-			return out, ErrMediaTaskNotFound
+		found := preloadedTask
+		if found == nil {
+			var exists bool
+			found, exists, err = loadOwnedImageTask(ctx, caller, row.TaskID, false)
+			if err != nil {
+				return out, err
+			}
+			if !exists {
+				return out, ErrMediaTaskNotFound
+			}
 		}
 		task = found
 		out.TaskID = task.TaskID

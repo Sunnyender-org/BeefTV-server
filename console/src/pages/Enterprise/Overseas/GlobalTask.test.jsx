@@ -302,3 +302,16 @@ test('wan3 reference task shows reference label and per-second billing breakdown
   expect(failedHtml).not.toContain('¥17.01');
   expect(failedHtml).toContain('已退回');
 });
+
+test('enterprise task receipt shows submitting API key name when present and omits it when absent', () => {
+  const withKey = renderToStaticMarkup(
+    <GlobalTaskReceipt record={{ ...settled, token_name: 'ai' }} id='with-key' />,
+  );
+  expect(withKey).toContain('API Key');
+  expect(withKey).toContain('<dd>ai</dd>');
+
+  const withoutKey = renderToStaticMarkup(
+    <GlobalTaskReceipt record={settled} id='without-key' />,
+  );
+  expect(withoutKey).not.toContain('<dt>API Key</dt>');
+});

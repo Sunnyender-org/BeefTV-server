@@ -27,6 +27,7 @@ import './enterprise-compute.css';
 const POLL_INTERVAL_MS = 5000;
 const SELF_HOSTED_MODEL_ID = 'minimax-h3-beeftv';
 const SELF_HOSTED_SUFFIX = '-beeftv';
+const SELF_HOSTED_DOCS_BASE = 'https://docs.beeftv.cn/docs/api/self-hosted-models';
 
 const COPY = {
   title: '自部署模型',
@@ -476,9 +477,19 @@ function ComputeModelSummary({ catalog, initialModelId = SELF_HOSTED_MODEL_ID })
             <h2 id='compute-model-title'>{activeModel.name}</h2>
             <CopyableModelId key={activeModel.id} modelId={activeModel.id} />
           </div>
-          {hasMultiple ? (
-            <span className='compute-model-shared-note'>共用下方 GPU 集群</span>
-          ) : null}
+          <div className='compute-model-head-meta'>
+            {hasMultiple ? (
+              <span className='compute-model-shared-note'>共用下方 GPU 集群</span>
+            ) : null}
+            <a
+              className='compute-model-docs-link'
+              href={`${SELF_HOSTED_DOCS_BASE}?model=${encodeURIComponent(activeModel.id)}#model-explorer`}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
+              API 接入文档
+            </a>
+          </div>
         </header>
 
         {catalog === null ? (

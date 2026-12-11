@@ -380,7 +380,7 @@ body.sidebar-collapsed .beeftv-workspace :is(.ent-sidebar-contact, .global-sideb
 .workspace-task-detail-fields { display: grid; gap: 10px; margin: 0; }
 .workspace-task-detail-fields > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 28px; }
 .workspace-task-detail-fields dt { color: var(--global-soft); }
-.workspace-task-detail-fields dd { margin: 0; min-width: 0; color: var(--global-ink); text-align: left; font-variant-numeric: tabular-nums; }
+.workspace-task-detail-fields dd { margin: 0; min-width: 0; color: var(--global-ink); text-align: left; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .workspace-task-detail-billing .workspace-task-detail-fields dd { white-space: nowrap; }
 .workspace-task-detail-billing .workspace-task-detail-fields dd.workspace-task-detail-formula { white-space: normal; overflow-wrap: break-word; }
 .workspace-task-detail-fields .workspace-task-detail-final { font-weight: 500; }

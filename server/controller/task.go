@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"net/url"
 	"strconv"
 	"strings"
@@ -105,6 +106,7 @@ func tasksToDto(c *gin.Context, tasks []*model.Task, fillUser bool) ([]*dto.Task
 		}
 	}
 	model.HydrateOriginalReservedQuota(tasks)
+	tokenNameMap := loadTaskLogTokenNames(c, tasks, fillUser)
 	var site service.SiteContext
 	hasSite := c != nil && c.Request != nil && strings.TrimSpace(c.Request.Host) != ""
 	if hasSite {
@@ -126,6 +128,9 @@ func tasksToDto(c *gin.Context, tasks []*model.Task, fillUser bool) ([]*dto.Task
 		if fillUser && adminSession {
 			dtoRow = relay.TaskModel2AdminDto(task)
 		}
+		if tokenInfo, ok := tokenNameMap[task.PrivateData.TokenId]; ok && tokenInfo.userID == task.UserId {
+			dtoRow.TokenName = tokenInfo.name
+		}
 		if hasSite {
 			dtoRow.ResultURL = rewriteDashboardVideoContentURL(dtoRow.ResultURL, task, site, adminSession)
 		}
@@ -140,6 +145,59 @@ func tasksToDto(c *gin.Context, tasks []*model.Task, fillUser bool) ([]*dto.Task
 		return nil, err
 	}
 	return result, nil
+}
+
+type taskLogTokenInfo struct {
+	userID int
+	name   string
+}
+
+func loadTaskLogTokenNames(c *gin.Context, tasks []*model.Task, fillUser bool) map[int]taskLogTokenInfo {
+	if model.DB == nil || len(tasks) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(tasks))
+	ids := make([]int, 0, len(tasks))
+	for _, task := range tasks {
+		if task == nil || task.PrivateData.TokenId <= 0 {
+			continue
+		}
+		if _, ok := seen[task.PrivateData.TokenId]; ok {
+			continue
+		}
+		seen[task.PrivateData.TokenId] = struct{}{}
+		ids = append(ids, task.PrivateData.TokenId)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	q := model.DB.WithContext(ctx).Unscoped().Model(&model.Token{}).Select("id", "user_id", "name").Where("id IN ?", ids)
+	if !fillUser && c != nil {
+		if userID := c.GetInt("id"); userID > 0 {
+			q = q.Where("user_id = ?", userID)
+		}
+	}
+	var rows []struct {
+		Id     int
+		UserId int
+		Name   string
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil
+	}
+	out := make(map[int]taskLogTokenInfo, len(rows))
+	for _, row := range rows {
+		name := strings.TrimSpace(row.Name)
+		if row.Id <= 0 || name == "" {
+			continue
+		}
+		out[row.Id] = taskLogTokenInfo{userID: row.UserId, name: name}
+	}
+	return out
 }
 
 func rewriteDashboardVideoContentURL(rawURL string, task *model.Task, site service.SiteContext, adminSession bool) string {

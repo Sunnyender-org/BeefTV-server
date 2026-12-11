@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const mediaTaskNotFoundMessage = "Task not found under this API key. Make sure you use the same API key that submitted the task and pass its task_ref or task_id. Keep its reference; do not resubmit."
+
 func GetMediaTask(c *gin.Context) {
 	kind := c.Query("media_type")
 	if kind != "" && kind != "image" && kind != "video" && kind != "upscale" && kind != "audio" {
@@ -27,7 +29,7 @@ func GetMediaTask(c *gin.Context) {
 		return
 	}
 	if cachedMiss {
-		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "media_task_not_found", "category": "unknown", "message": "This query did not establish the original attempt. Keep its reference; do not resubmit."}})
+		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "media_task_not_found", "category": "unknown", "message": mediaTaskNotFoundMessage}})
 		return
 	}
 	var out dto.MediaTaskProjection
@@ -45,7 +47,7 @@ func GetMediaTask(c *gin.Context) {
 			service.RecordMediaTaskNotFound(caller, ref, kind, observedGen)
 			status = 404
 			code = "media_task_not_found"
-			message = "This query did not establish the original attempt. Keep its reference; do not resubmit."
+			message = mediaTaskNotFoundMessage
 		}
 		c.JSON(status, gin.H{"error": gin.H{"code": code, "category": "unknown", "message": message}})
 		return

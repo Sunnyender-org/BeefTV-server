@@ -105,3 +105,41 @@ func TestEnterpriseTaskListHidesSupplierPlatformsAndKeepsAdminRawPlatform(t *tes
 	require.Equal(t, "mps_subtitle_erase", adminRows[0].Platform)
 	require.Equal(t, string(constant.TaskPlatformFalUpscale), adminRows[1].Platform)
 }
+
+func TestTaskLogIncludesOwnedTokenNameWithoutExposingSecret(t *testing.T) {
+	db := setupArtifactControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	require.NoError(t, db.Create(&model.Token{Id: 801, UserId: 1, Name: "ai", Key: "secret-key-should-never-appear-1"}).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 802, UserId: 2, Name: "other-user-key", Key: "secret-key-should-never-appear-2"}).Error)
+
+	tasks := []*model.Task{
+		{
+			TaskID:      "task_with_owned_token",
+			UserId:      1,
+			Platform:    constant.TaskPlatform("66"),
+			Status:      model.TaskStatusSuccess,
+			Properties:  model.Properties{OriginModelName: "minimax-h3-beeftv"},
+			PrivateData: model.TaskPrivateData{TokenId: 801, WalletMarket: model.WalletMarketEnterprise},
+		},
+		{
+			TaskID:      "task_with_mismatched_token",
+			UserId:      1,
+			Platform:    constant.TaskPlatform("66"),
+			Status:      model.TaskStatusSuccess,
+			Properties:  model.Properties{OriginModelName: "minimax-h3-beeftv"},
+			PrivateData: model.TaskPrivateData{TokenId: 802, WalletMarket: model.WalletMarketEnterprise},
+		},
+	}
+
+	cCustomer, _ := newAuthenticatedContext(t, http.MethodGet, "https://beeftv.cn/api/task/self", nil, 1)
+	cCustomer.Set("role", common.RoleCommonUser)
+	rows, err := tasksToDto(cCustomer, tasks, false)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "ai", rows[0].TokenName)
+	require.Empty(t, rows[1].TokenName)
+
+	body, err := common.Marshal(rows)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "secret-key-should-never-appear")
+}

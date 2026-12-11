@@ -335,11 +335,14 @@ describe('GlobalComputeView', () => {
     expect(h3Html).toContain('原画幅 · 12s');
     expect(h3Html).not.toContain('source · 12s');
     expect(h3Html).toContain('语音合成');
+    expect(h3Html).toContain('API 接入文档');
+    expect(h3Html).toContain('https://docs.beeftv.cn/docs/api/self-hosted-models?model=minimax-h3-beeftv#model-explorer');
 
     const depthHtml = renderToStaticMarkup(
       <GlobalComputeView modelCatalog={extracted} initialModelId='video-depth-anything-small-beeftv' />,
     );
     expect(depthHtml).toContain('video-depth-anything-small-beeftv');
+    expect(depthHtml).toContain('https://docs.beeftv.cn/docs/api/self-hosted-models?model=video-depth-anything-small-beeftv#model-explorer');
     expect(depthHtml).toContain('¥0.02');
     expect(depthHtml).toContain('灰度深度参考');
     expect(depthHtml).not.toContain('最多 9 张图');
@@ -348,6 +351,7 @@ describe('GlobalComputeView', () => {
       <GlobalComputeView modelCatalog={extracted} initialModelId='qwen3-tts-beeftv' />,
     );
     expect(ttsHtml).toContain('qwen3-tts-beeftv');
+    expect(ttsHtml).toContain('https://docs.beeftv.cn/docs/api/self-hosted-models?model=qwen3-tts-beeftv#model-explorer');
     expect(ttsHtml).toContain('¥20');
     expect(ttsHtml).toContain('/ 百万字符');
     expect(ttsHtml).toContain('9 种音色 + 3 秒克隆');

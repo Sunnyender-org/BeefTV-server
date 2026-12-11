@@ -75,6 +75,7 @@ const COPY = {
   final: '最终费用',
   duration: '用时',
   taskId: '任务编号',
+  apiKey: 'API Key',
   reason: '失败原因',
   preview: '查看结果',
   copy: '复制',
@@ -144,6 +145,7 @@ export const GlobalTaskReceipt = ({ record, id }) => {
           usageState: usage.state,
         });
   const taskId = String(record?.task_id || '').trim();
+  const tokenName = String(record?.token_name || '').trim();
   const reason = String(record?.fail_reason || '').trim();
   const resultUrl = taskLogResultUrl(record);
   return (
@@ -251,6 +253,12 @@ export const GlobalTaskReceipt = ({ record, id }) => {
                 {taskId && <button type='button' className='global-row-action' aria-label={`复制${COPY.taskId}`} onClick={async () => { if (await copy(taskId)) showSuccess('任务编号已复制'); }}>{COPY.copy}</button>}
               </dd>
             </div>
+            {tokenName && (
+              <div>
+                <dt>{COPY.apiKey}</dt>
+                <dd>{tokenName}</dd>
+              </div>
+            )}
             {taskLogDurationSeconds(record) != null && <div><dt>{COPY.duration}</dt><dd>{taskLogDurationSeconds(record)} s</dd></div>}
             {resultUrl && (
               <div>

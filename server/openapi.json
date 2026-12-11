@@ -335,7 +335,7 @@
         },
         "responses": {
           "202": {
-            "description": "任务已受理（同步生图可能已在本次响应内直接返回 `status: \"completed\"` 与 `outputs`）。",
+            "description": "任务已受理（同步生图可能已在本次响应内直接返回 `status: \"completed\"` 与 `outputs`）。**注意**：视频/超分/音频任务进入下游参数校验或预扣余额失败时，HTTP 仍返回 `202`，但 JSON 中会直接给出 `status: \"failed\"` 与 `error.code: \"media_submission_rejected\"`（未扣费），客户端请先检查 `status`。",
             "headers": {
               "Location": {
                 "$ref": "#/components/headers/TaskLocation"
@@ -397,11 +397,26 @@
                       "status": "queued",
                       "task_id": "task_7yBr8tHUC9E9KGNeNW1wSEZgkAqqgmgz",
                       "outputs": [],
+                      "billing_state": "reserved",
                       "quota": 125000,
                       "reserved_quota": 125000,
-                      "charged_quota": 125000,
+                      "charged_quota": 0,
                       "adjustment_quota": 0,
                       "usage_state": "pending"
+                    }
+                  },
+                  "submission_rejected": {
+                    "summary": "下游参数校验拒绝（HTTP 202 + status: failed，未扣费）",
+                    "value": {
+                      "task_ref": "shot-01-invalid",
+                      "media_type": "video",
+                      "status": "failed",
+                      "outputs": [],
+                      "error": {
+                        "code": "media_submission_rejected",
+                        "category": "input",
+                        "message": "minimax-h3-beeftv only supports 480p, 768p, or 1080p"
+                      }
                     }
                   }
                 }
@@ -573,13 +588,13 @@
           "统一媒体任务"
         ],
         "summary": "查询统一媒体任务",
-        "description": "按提交时保存的 `task_ref`（或服务端自动生成的 `mtask_...`）只读查询任务当前状态、成片链接、上游元数据、用量与错误信息。\n\n- 通常无需传 `?media_type=`，服务端会自动识别任务类型；仅当同一个 Key 下把同一个 `task_ref` 同时用于图片与视频任务时，会返回 `409 ambiguous_media_type`，此时补传 `media_type` 即可。\n- 即使 API Key 额度耗尽，仍可查询此前已提交任务的状态与结果。",
+        "description": "按提交时保存的 `task_ref`（或服务端自动生成的 `mtask_...`）只读查询任务当前状态、成片链接、上游元数据、用量与错误信息；也兼容直接传入服务端返回的 `task_id`（`task_...`）。\n\n- **必须使用提交任务时的同一个 API Key**：同账号下手动创建的多个 API Key 之间严格隔离，换另一个 Key 查询会返回 `404 media_task_not_found`（可在控制台「任务日志」展开明细核对发起该任务的 API Key 名称）。\n- 通常无需传 `?media_type=`，服务端会自动识别任务类型；仅当同一个 Key 下把同一个 `task_ref` 同时用于图片与视频任务时，会返回 `409 ambiguous_media_type`，此时补传 `media_type` 即可。\n- 即使 API Key 额度耗尽，仍可查询此前已提交任务的状态与结果。",
         "parameters": [
           {
             "name": "task_ref",
             "in": "path",
             "required": true,
-            "description": "提交 `POST /v1/media/tasks` 时传入或服务端返回的 `task_ref`。",
+            "description": "提交 `POST /v1/media/tasks` 时传入或服务端返回的 `task_ref`（含 `mtask_...`）；也兼容直接传入服务端返回的 `task_id`（`task_...`）。",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -788,7 +803,7 @@
             }
           },
           "404": {
-            "description": "当前 Key 下未查到该 `task_ref`。切勿凭 404 自动重新提交高价任务，请核对 Key、域名和原 `task_ref`。",
+            "description": "当前 API Key 下未查到该 `task_ref` 或 `task_id`（同账号不同 Key 之间严格隔离）。切勿凭 404 自动重新提交高价任务，请核对是否使用提交时的同一个 API Key、域名与编号。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -803,7 +818,7 @@
                   "error": {
                     "code": "media_task_not_found",
                     "category": "unknown",
-                    "message": "This query did not establish the original attempt. Keep its reference; do not resubmit."
+                    "message": "Task not found under this API key. Make sure you use the same API key that submitted the task and pass its task_ref or task_id. Keep its reference; do not resubmit."
                   }
                 }
               }
@@ -1077,12 +1092,12 @@
                   "$ref": "#/components/schemas/MediaUploadCompleteResult"
                 },
                 "example": {
-                  "url": "https://<bucket>.cos.ap-guangzhou.myqcloud.com/transient/image/v1/cos-object/example?X-Amz-Expires=262800&X-Amz-Signature=example",
+                  "url": "https://beeftv.cn/v1/media/refs/example_opaque_token",
                   "kind": "image",
                   "mime": "image/png",
                   "bytes": 3961,
                   "sha256": "b33654334e561511dbf73d20550443ce75ea5c56e647a6a18ae9e008cccf4656",
-                  "expires_at": "2026-11-29T05:38:08Z"
+                  "expires_at": "2026-11-27T05:38:08Z"
                 }
               }
             }
@@ -3349,17 +3364,16 @@
                 "type": "object",
                 "required": [
                   "model",
-                  "prompt",
                   "image"
                 ],
                 "properties": {
                   "model": {
                     "type": "string",
-                    "description": "精确图片模型 ID，如 `gpt-image-2.6`、`gpt-image-2.5`。"
+                    "description": "精确图片模型 ID，如 `gpt-image-2.6`、`gpt-image-2.5`、`birefnet-beeftv`。"
                   },
                   "prompt": {
                     "type": "string",
-                    "description": "编辑指令。"
+                    "description": "编辑指令（通用编辑模型必填；`birefnet-beeftv` 前景抠图无需填写）。"
                   },
                   "image": {
                     "type": "string",
@@ -5285,7 +5299,7 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "公网可访问 HTTPS 链接，或经 `POST /v1/media/uploads/complete` 换取的广州 COS 临时链接。（注意：`POST /v1/media/tasks` 不接受直接回传站内 `/v1/images/proxy?t=...` 代理短链；Topaz 超分须先经 `/v1/media/uploads` 上传至广州 COS。）"
+            "description": "公网可访问 HTTPS 链接，或经 `POST /v1/media/uploads/complete` 换取的 24 小时站内私有引用链接（`https://beeftv.cn/v1/media/refs/...`，归属当前账号，公网直接访问返回 403）。（注意：`POST /v1/media/tasks` 不接受直接回传站内 `/v1/images/proxy?t=...` 代理短链。）"
           }
         }
       },
@@ -5660,7 +5674,8 @@
             "enum": [
               "image",
               "video",
-              "audio"
+              "audio",
+              "subtitle"
             ],
             "description": "上传文件大类。"
           },
@@ -5780,7 +5795,8 @@
             "enum": [
               "image",
               "video",
-              "audio"
+              "audio",
+              "subtitle"
             ],
             "description": "经服务端校验确认后的素材类型。"
           },
@@ -7426,7 +7442,17 @@
               "audio",
               "sse"
             ],
-            "description": "可选流式返回模式（默认省略；`minimax-music-v2.6` 与 `mureka-music-v8` 仅接受 `sse` 或省略，显式传 `audio` 会返回 `400`）。"
+            "description": "可选流式返回模式（默认省略；`minimax-music-v2.6` 与 `mureka-music-v8` 仅接受 `sse` 或省略，显式传 `audio` 会返回 `400`；`qwen3-tts-beeftv` 不支持 `sse`）。"
+          },
+          "ref_audio": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选 3 秒音色克隆参考音频 HTTPS 链接或 `/v1/media/refs/...` 短链（支持 MP3 / WAV，适用于 `qwen3-tts-beeftv` 等克隆模型；也可放在 `metadata.references` 内）。"
+          },
+          "ref_text": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "可选参考音频文字抄写（最长 500 字符，仅 `/v1/audio/speech` 支持，配合 `ref_audio` 提升 `qwen3-tts-beeftv` 克隆准确度）。"
           },
           "metadata": {
             "type": "object",
