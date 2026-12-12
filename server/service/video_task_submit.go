@@ -341,6 +341,19 @@ func AcceptVideoTask(c *gin.Context, info *relaycommon.RelayInfo, upstreamID str
 	return nil
 }
 
+// IsDefiniteVideoCreateRejection reports statuses that prove the provider
+// refused the request. 408 and 5xx stay ambiguous so a paid reservation is
+// never refunded or replayed on a guess.
+func IsDefiniteVideoCreateRejection(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired,
+		http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
 // Once dispatch started, only an explicit rejection establishes non-acceptance.
 // Transport errors, 408, 5xx and malformed successful responses stay unknown.
 func FinishFailedVideoSubmit(c *gin.Context, reason string) {

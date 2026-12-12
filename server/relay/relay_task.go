@@ -620,8 +620,7 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
 		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
-		switch resp.StatusCode {
-		case 400, 401, 402, 403, 404, 413, 422, 429:
+		if service.IsDefiniteVideoCreateRejection(resp.StatusCode) {
 			c.Set("video_submission_rejected", true)
 		}
 		responseBody, responseReadErr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
@@ -637,8 +636,8 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 			}
 			return nil, service.TaskErrorWrapperLocal(errors.New(service.DescribeArkSeedAudioError(resp.StatusCode, responseBody)), "seed_audio_rejected", resp.StatusCode)
 		}
-		if resp.StatusCode == http.StatusPaymentRequired && responseReadErr == nil && len(responseBody) <= 1<<20 && info.ChannelType == constant.ChannelTypeDoubaoVideo {
-			if code := service.SeedanceBalanceRejectionCode(responseBody); code != "" {
+		if responseReadErr == nil && len(responseBody) <= 1<<20 && info.ChannelType == constant.ChannelTypeDoubaoVideo {
+			if code := service.SeedanceBalanceRejectionForResponse(info.ChannelBaseUrl, resp.StatusCode, responseBody); code != "" {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), code, resp.StatusCode)
 			}
 		}

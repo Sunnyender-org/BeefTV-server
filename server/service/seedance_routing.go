@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"math"
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,18 +20,61 @@ func IsSeedanceInputFaceRestriction(code string) bool {
 	return model.IsSeedanceInputFaceRestriction(code)
 }
 
-// SeedanceBalanceRejectionCode is only used on a complete HTTP 402 create
-// response. Never infer non-acceptance from prose, polling, or transport errors.
-func SeedanceBalanceRejectionCode(body []byte) string {
+// seedanceViduCreditRejectionCode is Vidu's own name for an exhausted credit
+// account (documented as HTTP 400). Its create path also serves an
+// Ark-compatible envelope, so a Vidu base URL is inspected on any definite
+// create rejection instead of only 402.
+const seedanceViduCreditRejectionCode = "CreditInsufficient"
+
+// SeedanceBalanceRejectionForResponse decides whether a create response means
+// "this supplier cannot take new work until it is topped up". Ark-compatible
+// suppliers answer HTTP 402 with InsufficientBalance. Vidu answers
+// CreditInsufficient, which is normalised to the same canonical code so the
+// existing fallback machinery can move the request to another supplier.
+// Only a complete error body without an accepted receipt counts. Transport
+// errors, polling failures and prose are never treated as this rejection.
+func SeedanceBalanceRejectionForResponse(baseURL string, status int, body []byte) string {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return ""
+	}
+	vidu := relaycommon.IsViduSeedanceBaseURL(baseURL)
+	if vidu {
+		if !IsDefiniteVideoCreateRejection(status) {
+			return ""
+		}
+	} else if status != http.StatusPaymentRequired {
+		return ""
+	}
+	return seedanceBalanceRejectionCode(body, vidu)
+}
+
+func seedanceBalanceRejectionCode(body []byte, allowVidu bool) string {
 	var response struct {
-		ID     string `json:"id"`
-		TaskID string `json:"task_id"`
-		Error  struct {
-			Code string `json:"code"`
+		ID      string `json:"id"`
+		TaskID  string `json:"task_id"`
+		Code    any    `json:"code"`
+		Reason  any    `json:"reason"`
+		ErrCode any    `json:"err_code"`
+		Error   struct {
+			Code any `json:"code"`
 		} `json:"error"`
 	}
-	if common.Unmarshal(body, &response) == nil && response.ID == "" && response.TaskID == "" && response.Error.Code == model.SeedanceInsufficientBalanceCode {
-		return response.Error.Code
+	if common.Unmarshal(body, &response) != nil || response.ID != "" || response.TaskID != "" {
+		return ""
+	}
+	arkCode := videoProviderCodeString(response.Error.Code)
+	if arkCode == model.SeedanceInsufficientBalanceCode {
+		return arkCode
+	}
+	if !allowVidu {
+		return ""
+	}
+	// Vidu documents its own envelope (code/reason/message) and also serves an
+	// Ark-compatible one, so accept the business code from either shape.
+	for _, candidate := range []string{arkCode, videoProviderCodeString(response.Code), videoProviderCodeString(response.Reason), videoProviderCodeString(response.ErrCode)} {
+		if candidate == seedanceViduCreditRejectionCode {
+			return model.SeedanceInsufficientBalanceCode
+		}
 	}
 	return ""
 }
