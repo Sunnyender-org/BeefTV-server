@@ -85,6 +85,10 @@ func SeedanceChannelRoute(ch *model.Channel, publicModel string) (dto.SeedanceRo
 	if !ok {
 		return route, "", false
 	}
+	if relaycommon.IsViduSeedanceBaseURL(ch.GetBaseURL()) {
+		mapped, ok := relaycommon.ResolveModelMappingChain(publicModel, ch.GetModelMapping())
+		return route, mapped, ok && relaycommon.ViduSeedanceFamily(mapped) == publicModel
+	}
 	upstream := publicModel
 	if mapping := ch.GetModelMapping(); mapping != "" {
 		var names map[string]string
@@ -98,7 +102,7 @@ func SeedanceChannelRoute(ch *model.Channel, publicModel string) (dto.SeedanceRo
 	return route, upstream, seedanceRouteFamily(publicModel) == seedanceRouteFamily(upstream)
 }
 
-func seedanceRequestCost(c *gin.Context, group, name string, route dto.SeedanceRouteSettings) (float64, bool) {
+func seedanceRequestCost(c *gin.Context, group, name string, route dto.SeedanceRouteSettings, vidu bool) (float64, bool) {
 	if c == nil || c.Request == nil {
 		return 0, false
 	}
@@ -109,6 +113,25 @@ func seedanceRequestCost(c *gin.Context, group, name string, route dto.SeedanceR
 	eff, err := relaycommon.ParseSeedanceEffective(raw)
 	if err != nil {
 		return 0, false
+	}
+	if vidu {
+		// Draft identities belong to their original provider. Flash's public
+		// catalogue also includes high-resolution WAND-only outputs.
+		if eff.HasDraftTask() || (eff.Draft != nil && *eff.Draft) || eff.CameraFixed != nil || eff.Frames != nil || eff.Seed != nil {
+			return 0, false
+		}
+		if name == "seedance-2.5" || name == "seedance-2.5-flash" {
+			_, _, _, first, last := eff.MediaCounts()
+			if (first || last) && eff.Ratio != nil && *eff.Ratio != "" && *eff.Ratio != "adaptive" {
+				spec, ok := ratio_setting.ResolveEnterpriseVideoModel(name)
+				if op, err := relaycommon.VideoOperation(raw); !ok || err != nil || op == "" || !spec.FrameRatioAdaptive {
+					return 0, false
+				}
+			}
+		}
+		if eff.OutputFormat != nil && *eff.OutputFormat == "mov" && name != "seedance-2.5" {
+			return 0, false
+		}
 	}
 	// Provider-account assets and caller callbacks cannot be moved transparently.
 	if eff.CallbackURL != nil && *eff.CallbackURL != "" && *eff.CallbackURL != c.GetString("seedance_managed_callback_url") {
@@ -136,6 +159,9 @@ func seedanceRequestCost(c *gin.Context, group, name string, route dto.SeedanceR
 			return 0, false
 		}
 		resolution = spec.EffectiveDefaultResolution(eff.Draft)
+	}
+	if vidu && name == "seedance-2.5-flash" && resolution != "480p" && resolution != "720p" {
+		return 0, false
 	}
 	price, ok := route.PricesCNY[strings.ToLower(resolution)]
 	if !ok {
@@ -183,9 +209,7 @@ func SelectSeedanceCostChannel(c *gin.Context, group, name string, excluded []in
 		if !ChannelAllowsCaller(c, ch) {
 			continue
 		}
-		// The enterprise WAND preference must run before native-token cost
-		// selection. Exact public mapping, market and request compatibility stay
-		// with the WAND gate; the existing face-retry path stays type 54 only.
+		// Enterprise preferred suppliers are visited in descending priority.
 		if !facesOnly {
 			if handled, allowed := wandVideoAllowsRequest(c, name, ch); handled && allowed && ratio_setting.WorkBuddyRouteAllowsChannel(group, name, ch.GetGroups()) {
 				return ch, nil
@@ -195,7 +219,11 @@ func SelectSeedanceCostChannel(c *gin.Context, group, name string, excluded []in
 		if !compatible || (facesOnly && !route.FacesVerified) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, name, ch.GetGroups()) || !VideoChannelAllowsRequest(c, group, name, ch) {
 			continue
 		}
-		cost, ok := seedanceRequestCost(c, group, name, route)
+		if relaycommon.IsViduSeedanceBaseURL(ch.GetBaseURL()) {
+			// VideoChannelAllowsRequest also checked the configured price tier.
+			return ch, nil
+		}
+		cost, ok := seedanceRequestCost(c, group, name, route, false)
 		if ok && (cost < bestCost || (cost == bestCost && (best == nil || ch.Id < best.Id))) {
 			best, bestCost = ch, cost
 		}

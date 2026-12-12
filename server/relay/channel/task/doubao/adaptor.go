@@ -106,6 +106,7 @@ type responseTask struct {
 	Error struct {
 		Code    string `json:"code"`
 		Type    string `json:"type"`
+		Param   string `json:"param"`
 		Message string `json:"message"`
 	} `json:"error"`
 	Code      string `json:"code,omitempty"`
@@ -385,7 +386,33 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, baseUrl, key str
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil || !relaycommon.IsViduSeedanceBaseURL(baseUrl) || resp.StatusCode != http.StatusBadRequest {
+		return resp, err
+	}
+	return viduPollResponse(resp, taskID)
+}
+
+// The common poller retries non-200 queries before reading their bodies.
+// Only this exact Vidu generation rejection is a terminal task result.
+func viduPollResponse(resp *http.Response, taskID string) (*http.Response, error) {
+	defer resp.Body.Close()
+	const limit = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	var result responseTask
+	if len(raw) <= limit && common.Unmarshal(raw, &result) == nil && result.viduFrameRejection() && (result.ID == "" || result.ID == taskID) {
+		resp.StatusCode = http.StatusOK
+		resp.Status = "200 OK"
+	}
+	return resp, nil
+}
+
+func (r responseTask) viduFrameRejection() bool {
+	return r.Status == "" && r.Error.Type == "BadRequest" && r.Error.Param == "ratio" && r.Error.Code == "InvalidParameter.TaskTypeConstraint"
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
@@ -432,6 +459,11 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		}
 	}
 
+	// Vidu may return this terminal frame rejection without a status.
+	// Other error-only replies remain retryable polling failures.
+	if relaycommon.IsViduSeedanceBaseURL(a.baseURL) && resTask.viduFrameRejection() {
+		resTask.Status = "failed"
+	}
 	// Map Doubao status to internal status
 	switch resTask.Status {
 	case "pending", "queued":
@@ -459,7 +491,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 			taskResult.BillableOutputSeconds = &dur
 		}
 		spec, configured := ratio_setting.ConfiguredVideoModel(resTask.Model)
-		if taskResult.TotalTokens <= 0 && (relaycommon.IsBytePlusArkBaseURL(a.baseURL) || relaycommon.BytePlusSeedanceFamily(resTask.Model) != "" || len(ratio_setting.SeedancePriceTiers(resTask.Model)) > 0 || (configured && spec.Pricing.Mode == "tokens")) {
+		if taskResult.TotalTokens <= 0 && (relaycommon.IsViduSeedanceBaseURL(a.baseURL) || relaycommon.IsBytePlusArkBaseURL(a.baseURL) || relaycommon.BytePlusSeedanceFamily(resTask.Model) != "" || len(ratio_setting.SeedancePriceTiers(resTask.Model)) > 0 || (configured && spec.Pricing.Mode == "tokens")) {
 			return nil, errors.New("successful video task is missing billable token usage")
 		}
 	case "failed", "cancelled", "expired":

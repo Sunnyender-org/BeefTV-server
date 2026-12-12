@@ -65,7 +65,11 @@ func queueSeedanceFaceFallback(ctx context.Context, task *model.Task, code strin
 			return false, err
 		}
 		excluded = append(excluded, target.Id)
-		_, upstream, _ := service.SeedanceChannelRoute(target, plan.ModelName)
+		_, upstream, compatible := service.SeedanceChannelRoute(target, plan.ModelName)
+		if !compatible {
+			// A frozen native payload cannot be replayed through WAND.
+			continue
+		}
 		key, index, keyErr := target.GetNextEnabledKey()
 		if keyErr != nil || key == "" {
 			continue

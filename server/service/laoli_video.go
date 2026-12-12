@@ -45,6 +45,14 @@ func videoChannelSupportsRequest(c *gin.Context, group, name string, channel *mo
 	if ResolveSelfHostedChannelUtilityModel(name, channel) != "" {
 		return channel.Type == constant.ChannelTypeOpenAI && ValidateSelfHostedOpenAIBaseURL(channel.GetBaseURL()) == nil
 	}
+	if channel.Type == constant.ChannelTypeDoubaoVideo && relaycommon.IsViduSeedanceBaseURL(channel.GetBaseURL()) && seedanceRouteFamily(name) != "" {
+		route, _, compatible := SeedanceChannelRoute(channel, name)
+		if !compatible || c == nil || c.GetString("token_site_scope") != model.WalletMarketEnterprise {
+			return false
+		}
+		_, supported := seedanceRequestCost(c, group, name, route, true)
+		return supported
+	}
 	if handled, allowed := wandVideoAllowsRequest(c, name, channel); handled {
 		return allowed
 	}
