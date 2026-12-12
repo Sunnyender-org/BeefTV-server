@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -148,6 +150,16 @@ type DeepSeekUsageResponse struct {
 	} `json:"balance_infos"`
 }
 
+type ViduCreditPackage struct {
+	CreditRemain   any    `json:"credit_remain"`
+	CreditRemain64 any    `json:"credit_remain_int64"`
+	ValidTo        string `json:"valid_to"`
+}
+
+type ViduCreditsResponse struct {
+	Packages []ViduCreditPackage `json:"packages"`
+}
+
 type OpenRouterCreditResponse struct {
 	Data struct {
 		TotalCredits float64 `json:"total_credits"`
@@ -240,6 +252,116 @@ func updateChannelOpenAISBBalance(channel *model.Channel) (float64, error) {
 	}
 	channel.UpdateBalance(balance)
 	return balance, nil
+}
+
+// viduCreditToCNY is the SD token credit price from the supplier's price
+// section (token 积分单价 国内 = ¥0.000001). It is not the consumer platform
+// credit price: this account's balance endpoint returns SD token packages, and
+// seven measured tasks consumed 12,265,362 credits whose documented token cost
+// was ¥12.27.
+const viduCreditToCNY = 0.000001
+
+// updateChannelViduBalance reports the remaining Vidu SD credits as CNY.
+func updateChannelViduBalance(channel *model.Channel) (float64, error) {
+	response, err := fetchViduCredits(channel, channel.GetBaseURL(), channel.Key)
+	if err != nil {
+		return 0, err
+	}
+	balance, err := viduCreditsCNY(response, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	channel.UpdateBalance(balance)
+	return balance, nil
+}
+
+func fetchViduCredits(channel *model.Channel, baseURL, key string) (ViduCreditsResponse, error) {
+	url := strings.TrimSuffix(baseURL, "/") + "/v2/credits?show_detail=true"
+	headers := http.Header{}
+	headers.Set("Authorization", "Token "+key)
+	body, err := GetResponseBody(http.MethodGet, url, channel, headers)
+	if err != nil {
+		return ViduCreditsResponse{}, err
+	}
+	var envelope struct {
+		Packages json.RawMessage `json:"packages"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ViduCreditsResponse{}, err
+	}
+	if len(envelope.Packages) == 0 || string(envelope.Packages) == "null" {
+		return ViduCreditsResponse{}, errors.New("vidu credits response has no packages field")
+	}
+	var response ViduCreditsResponse
+	if err := json.Unmarshal(envelope.Packages, &response.Packages); err != nil {
+		return ViduCreditsResponse{}, err
+	}
+	return response, nil
+}
+
+// viduCreditsCNY sums the live packages. An empty list is a real zero balance
+// (every pack expired or used up), not a fetch failure: the caller must be able
+// to show zero and alert instead of silently keeping the previous value.
+func viduCreditsCNY(response ViduCreditsResponse, now time.Time) (float64, error) {
+	if len(response.Packages) == 0 {
+		return 0, nil
+	}
+	var credits int64
+	usable := 0
+	for _, pkg := range response.Packages {
+		if expired, _ := viduPackageExpired(pkg.ValidTo, now); expired {
+			continue
+		}
+		remain, ok := viduCreditInt64(pkg.CreditRemain64)
+		if !ok {
+			remain, ok = viduCreditInt64(pkg.CreditRemain)
+		}
+		if !ok {
+			// Concurrency/test packages may not report credits at all.
+			continue
+		}
+		if remain < 0 {
+			return 0, errors.New("vidu package reports negative credits")
+		}
+		if credits > math.MaxInt64-remain {
+			return 0, errors.New("vidu credit total overflows")
+		}
+		credits += remain
+		usable++
+	}
+	if usable == 0 {
+		return 0, errors.New("vidu packages report no credit_remain")
+	}
+	return float64(credits) * viduCreditToCNY, nil
+}
+
+func viduCreditInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return n, err == nil
+	case float64:
+		if v != math.Trunc(v) || v < math.MinInt64 || v > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	}
+	return 0, false
+}
+
+func viduPackageExpired(validTo string, now time.Time) (bool, bool) {
+	validTo = strings.TrimSpace(validTo)
+	if validTo == "" {
+		return false, false
+	}
+	expiry, err := time.Parse(time.RFC3339, validTo)
+	if err != nil {
+		expiry, err = time.Parse("2006-01-02 15:04:05", validTo)
+	}
+	if err != nil || expiry.IsZero() {
+		return false, false
+	}
+	return expiry.Before(now), true
 }
 
 func updateChannelAIProxyBalance(channel *model.Channel) (float64, error) {
@@ -794,6 +916,10 @@ func updateChannelBalance(channel *model.Channel) (float64, error) {
 		default: // "" or "new-api"
 			return updateChannelNewAPIAccountBalance(channel)
 		}
+	}
+
+	if channel.Type == constant.ChannelTypeDoubaoVideo && relaycommon.IsViduSeedanceBaseURL(channel.GetBaseURL()) {
+		return updateChannelViduBalance(channel)
 	}
 
 	baseURL := constant.ChannelBaseURLs[channel.Type]
