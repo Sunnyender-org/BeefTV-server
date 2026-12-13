@@ -693,7 +693,9 @@ func AlipayDirectNotify(c *gin.Context) {
 	tradeStatus := values.Get("trade_status")
 	totalAmount := values.Get("total_amount")
 
-	if appID != cfg.AppID || !operation_setting.IsAlipayDirectTradeNo(outTradeNo) {
+	isTopUpOrder := operation_setting.IsAlipayDirectTradeNo(outTradeNo)
+	isMembershipOrder := operation_setting.IsAlipayDirectMembershipTradeNo(outTradeNo)
+	if appID != cfg.AppID || (!isTopUpOrder && !isMembershipOrder) {
 		common.SecurityAlert("alipay_notify_invalid", fmt.Sprintf("ip=%s", c.ClientIP()))
 		c.String(http.StatusBadRequest, "failure")
 		return
@@ -716,7 +718,11 @@ func AlipayDirectNotify(c *gin.Context) {
 			log.Printf("alipay notify 收到退款关单通知，转人工核查: trade_no=%s refund_fee=%s", outTradeNo, values.Get("refund_fee"))
 		} else {
 			LockOrder(outTradeNo)
-			if order, findErr := model.FindTopUpByTradeNo(outTradeNo); findErr == nil && order != nil &&
+			if isMembershipOrder {
+				if err := model.ExpireBeefTVMembershipOrder(outTradeNo, time.Now().Unix()); err != nil {
+					log.Printf("alipay membership notify 标记过期失败: trade_no=%s err=%v", outTradeNo, err)
+				}
+			} else if order, findErr := model.FindTopUpByTradeNo(outTradeNo); findErr == nil && order != nil &&
 				order.WalletMarket() == model.WalletMarketEnterprise &&
 				order.PaymentMethod == PaymentMethodAlipayDirect &&
 				order.Status == common.TopUpStatusPending {
@@ -755,6 +761,11 @@ func AlipayDirectNotify(c *gin.Context) {
 	dedupKey := fmt.Sprintf("alipay:%s:%s", alipayTradeNo, outTradeNo)
 	if common.IsWebhookEventProcessed(dedupKey) {
 		c.String(http.StatusOK, "success")
+		return
+	}
+
+	if isMembershipOrder {
+		handleAlipayMembershipNotify(c, outTradeNo, alipayTradeNo, totalAmount, dedupKey)
 		return
 	}
 
@@ -836,12 +847,18 @@ func AlipayDirectReturn(c *gin.Context) {
 		return
 	}
 	outTradeNo := strings.TrimSpace(queryValues.Get("out_trade_no"))
-	if queryValues.Get("app_id") != cfg.AppID || !operation_setting.IsAlipayDirectTradeNo(outTradeNo) {
+	isTopUpOrder := operation_setting.IsAlipayDirectTradeNo(outTradeNo)
+	isMembershipOrder := operation_setting.IsAlipayDirectMembershipTradeNo(outTradeNo)
+	if queryValues.Get("app_id") != cfg.AppID || (!isTopUpOrder && !isMembershipOrder) {
 		c.String(http.StatusBadRequest, "无法确认充值订单，请返回原付款页面查看支付结果。")
 		return
 	}
 	if expectedSeller := strings.TrimSpace(cfg.SellerID); expectedSeller != "" && queryValues.Get("seller_id") != "" && queryValues.Get("seller_id") != expectedSeller {
 		c.String(http.StatusBadRequest, "无法确认充值订单，请返回原付款页面查看支付结果。")
+		return
+	}
+	if isMembershipOrder {
+		handleAlipayMembershipReturn(c, outTradeNo, queryValues)
 		return
 	}
 	order := model.GetTopUpByTradeNo(outTradeNo)

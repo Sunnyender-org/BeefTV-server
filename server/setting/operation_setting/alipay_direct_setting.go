@@ -24,6 +24,7 @@ const (
 )
 
 var alipayDirectTradeNoPattern = regexp.MustCompile(`^ALT[A-Za-z0-9]{10,29}$`)
+var alipayDirectMembershipTradeNoPattern = regexp.MustCompile(`^ALM[A-Za-z0-9]{10,29}$`)
 
 // AlipayDirectConfig holds server-only Alipay Open Platform (RSA2 public-key
 // mode) credentials and rollout controls loaded exclusively from environment
@@ -210,6 +211,12 @@ func GetAlipayDirectMinTopUp() int {
 // format for self-hosted Alipay Direct orders.
 func IsAlipayDirectTradeNo(tradeNo string) bool {
 	return alipayDirectTradeNoPattern.MatchString(tradeNo)
+}
+
+// IsAlipayDirectMembershipTradeNo verifies the server-generated order number
+// format for standalone BeefTV membership / seat Alipay Direct orders.
+func IsAlipayDirectMembershipTradeNo(tradeNo string) bool {
+	return alipayDirectMembershipTradeNoPattern.MatchString(tradeNo)
 }
 
 // ValidateAlipayDirectHTTPSURL enforces a clean HTTPS URL with no userinfo,

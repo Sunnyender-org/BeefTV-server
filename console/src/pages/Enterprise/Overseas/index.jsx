@@ -33,7 +33,9 @@ import {
 import GlobalFirstRequest from './GlobalFirstRequest.jsx';
 import { getLogOther } from '../../../helpers/log';
 import '../../GlobalConsole/global-console.css';
+import './enterprise-membership.css';
 import { beefTVDocsOrigin, isBeefTVSite } from '../../../helpers/site-brand';
+import { formatBytes, percentUsed } from './membership-team-helpers.mjs';
 
 const COPY = {
   title: '概览',
@@ -203,6 +205,7 @@ const GlobalConsole = () => {
   const [tokens, setTokens] = useState([]);
   const [orders, setOrders] = useState([]);
   const [snapshot, setSnapshot] = useState(null);
+  const [membershipSummary, setMembershipSummary] = useState(null);
   const [keyCount, setKeyCount] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -214,7 +217,7 @@ const GlobalConsole = () => {
     setLoading(true);
     setLoadError(false);
     try {
-      const [selfRes, tokenRes, orderRes, activity] = await Promise.all([
+      const [selfRes, tokenRes, orderRes, activity, memberRes] = await Promise.all([
         API.get('/api/user/self'),
         beefTV
           ? Promise.resolve({ data: {} })
@@ -224,10 +227,16 @@ const GlobalConsole = () => {
           (next) => ({ snapshot: next }),
           (error) => ({ error }),
         ),
+        beefTV
+          ? API.get('/api/beeftv/membership').catch(() => ({ data: {} }))
+          : Promise.resolve({ data: {} }),
       ]);
       if (selfRes.data?.success) {
         userDispatch({ type: 'login', payload: selfRes.data.data });
         localStorage.setItem('user', JSON.stringify(selfRes.data.data));
+      }
+      if (memberRes?.data?.success) {
+        setMembershipSummary(memberRes.data.data || null);
       }
       if (tokenRes.data?.success) {
         const page = tokenRes.data.data;
@@ -331,6 +340,49 @@ const GlobalConsole = () => {
                 </article>
               ))}
             </section>
+
+            {beefTV && membershipSummary && (
+              <div className='enterprise-overview-cloud-strip' aria-label='云空间与会员摘要'>
+                <div className='enterprise-overview-cloud-left'>
+                  <strong>
+                    {membershipSummary.personal_membership?.plan_name || 'Free 免费版'}
+                  </strong>
+                  <span className='tabular-nums'>
+                    云空间 {formatBytes(membershipSummary.cloud_sync?.storage_used_bytes || 0)} /{' '}
+                    {formatBytes(
+                      membershipSummary.cloud_sync?.storage_limit_bytes ||
+                        membershipSummary.personal_membership?.storage_limit_bytes ||
+                        0,
+                    )}
+                  </span>
+                  <span className='enterprise-overview-cloud-bar' aria-hidden='true'>
+                    <span
+                      style={{
+                        width: `${percentUsed(
+                          membershipSummary.cloud_sync?.storage_used_bytes,
+                          membershipSummary.cloud_sync?.storage_limit_bytes ||
+                            membershipSummary.personal_membership?.storage_limit_bytes,
+                        )}%`,
+                      }}
+                    />
+                  </span>
+                  <span className='tabular-nums'>
+                    本月下载 {formatBytes(membershipSummary.cloud_sync?.monthly_download_used_bytes || 0)} /{' '}
+                    {formatBytes(
+                      membershipSummary.cloud_sync?.monthly_download_limit_bytes ||
+                        membershipSummary.personal_membership?.monthly_download_bytes ||
+                        0,
+                    )}
+                  </span>
+                  {(membershipSummary.teams || []).length > 0 && (
+                    <span>· 已加入 {membershipSummary.teams.length} 个团队</span>
+                  )}
+                </div>
+                <Link className='enterprise-membership-inline-link' to='/console/membership'>
+                  管理会员与云空间
+                </Link>
+              </div>
+            )}
 
             <div className='global-dashboard-main'>
               <section className='global-dashboard-panel global-dashboard-activity'>

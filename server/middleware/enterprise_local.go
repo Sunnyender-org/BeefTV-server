@@ -359,9 +359,15 @@ func enterpriseBeefTVTeamMembershipRoute(method, path string) bool {
 		return method == http.MethodGet
 	case "/api/beeftv/membership/subscribe":
 		return method == http.MethodPost
+	case "/api/beeftv/membership/orders":
+		return method == http.MethodGet
+	case "/api/beeftv/membership/orders/checkout", "/api/beeftv/membership/orders/reconcile":
+		return method == http.MethodPost
 	case "/api/beeftv/teams":
 		return method == http.MethodGet
 	case "/api/beeftv/teams/invites/accept":
+		return method == http.MethodPost
+	case "/api/beeftv/cloud-sync/trash/purge":
 		return method == http.MethodPost
 	}
 	if !strings.HasPrefix(path, "/api/beeftv/teams/") {

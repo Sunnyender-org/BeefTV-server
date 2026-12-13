@@ -70,16 +70,17 @@ func BeefTVBillingMonthCST(now time.Time) string {
 
 // BeefTVTeam is an enterprise shared-wallet & collaboration space on beeftv.cn.
 type BeefTVTeam struct {
-	ID           int    `json:"-" gorm:"primaryKey;autoIncrement"`
-	PublicID     string `json:"id" gorm:"type:varchar(32);uniqueIndex;not null"`
-	Name         string `json:"name" gorm:"type:varchar(80);not null"`
-	OwnerUserID  int    `json:"owner_user_id" gorm:"not null;index"`
-	Status       string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
-	Quota        int64  `json:"quota" gorm:"not null;default:0"`
-	UsedQuota    int64  `json:"used_quota" gorm:"not null;default:0"`
-	RequestCount int64  `json:"request_count" gorm:"not null;default:0"`
-	CreatedAt    int64  `json:"created_at" gorm:"bigint;not null;default:0"`
-	UpdatedAt    int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
+	ID                      int    `json:"-" gorm:"primaryKey;autoIncrement"`
+	PublicID                string `json:"id" gorm:"type:varchar(32);uniqueIndex;not null"`
+	Name                    string `json:"name" gorm:"type:varchar(80);not null"`
+	OwnerUserID             int    `json:"owner_user_id" gorm:"not null;index"`
+	Status                  string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
+	Quota                   int64  `json:"quota" gorm:"not null;default:0"`
+	UsedQuota               int64  `json:"used_quota" gorm:"not null;default:0"`
+	RequestCount            int64  `json:"request_count" gorm:"not null;default:0"`
+	CustomStorageLimitBytes int64  `json:"custom_storage_limit_bytes" gorm:"not null;default:0"`
+	CreatedAt               int64  `json:"created_at" gorm:"bigint;not null;default:0"`
+	UpdatedAt               int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
 }
 
 func (BeefTVTeam) TableName() string {
@@ -88,19 +89,20 @@ func (BeefTVTeam) TableName() string {
 
 // BeefTVTeamMember controls a member's role, freeze status, and spend cap inside a BeefTVTeam.
 type BeefTVTeamMember struct {
-	ID              int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	TeamID          int    `json:"-" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:1;index"`
-	UserID          int    `json:"user_id" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:2;index"`
-	Role            string `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
-	Status          string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
-	LimitMode       string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
-	SpendLimitQuota int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
-	TotalUsedQuota  int64  `json:"total_used_quota" gorm:"not null;default:0"`
-	MonthUsedQuota  int64  `json:"month_used_quota" gorm:"not null;default:0"`
-	UsageMonth      string `json:"usage_month" gorm:"type:varchar(7);not null;default:''"`
-	RequestCount    int64  `json:"request_count" gorm:"not null;default:0"`
-	JoinedAt        int64  `json:"joined_at" gorm:"bigint;not null;default:0"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
+	ID                int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	TeamID            int    `json:"-" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:1;index"`
+	UserID            int    `json:"user_id" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:2;index"`
+	Role              string `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
+	Status            string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
+	LimitMode         string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
+	SpendLimitQuota   int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
+	StorageLimitBytes int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	TotalUsedQuota    int64  `json:"total_used_quota" gorm:"not null;default:0"`
+	MonthUsedQuota    int64  `json:"month_used_quota" gorm:"not null;default:0"`
+	UsageMonth        string `json:"usage_month" gorm:"type:varchar(7);not null;default:''"`
+	RequestCount      int64  `json:"request_count" gorm:"not null;default:0"`
+	JoinedAt          int64  `json:"joined_at" gorm:"bigint;not null;default:0"`
+	UpdatedAt         int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
 }
 
 func (BeefTVTeamMember) TableName() string {
@@ -143,21 +145,22 @@ func (m *BeefTVTeamMember) EffectiveRemainingLimit(now time.Time) (int64, bool) 
 
 // BeefTVTeamInvite stores hashed invite links/codes for joining a BeefTVTeam.
 type BeefTVTeamInvite struct {
-	ID              int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	TeamID          int    `json:"-" gorm:"not null;index"`
-	InviterUserID   int    `json:"inviter_user_id" gorm:"not null"`
-	Role            string `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
-	LimitMode       string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
-	SpendLimitQuota int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
-	TokenHash       string `json:"-" gorm:"type:varchar(64);uniqueIndex;not null"`
-	TokenPrefix     string `json:"token_prefix" gorm:"type:varchar(24);not null;default:''"`
-	MaxUses         int    `json:"max_uses" gorm:"not null;default:1"`
-	UsedCount       int    `json:"used_count" gorm:"not null;default:0"`
-	Status          string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
-	Note            string `json:"note" gorm:"type:varchar(120);default:''"`
-	ExpiresAt       int64  `json:"expires_at" gorm:"bigint;not null;default:0"`
-	CreatedAt       int64  `json:"created_at" gorm:"bigint;not null;default:0"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
+	ID                int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	TeamID            int    `json:"-" gorm:"not null;index"`
+	InviterUserID     int    `json:"inviter_user_id" gorm:"not null"`
+	Role              string `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
+	LimitMode         string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
+	SpendLimitQuota   int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
+	StorageLimitBytes int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	TokenHash         string `json:"-" gorm:"type:varchar(64);uniqueIndex;not null"`
+	TokenPrefix       string `json:"token_prefix" gorm:"type:varchar(24);not null;default:''"`
+	MaxUses           int    `json:"max_uses" gorm:"not null;default:1"`
+	UsedCount         int    `json:"used_count" gorm:"not null;default:0"`
+	Status            string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
+	Note              string `json:"note" gorm:"type:varchar(120);default:''"`
+	ExpiresAt         int64  `json:"expires_at" gorm:"bigint;not null;default:0"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;not null;default:0"`
+	UpdatedAt         int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
 }
 
 func (BeefTVTeamInvite) TableName() string {
@@ -663,14 +666,15 @@ func TransferBeefTVTeamWallet(teamPublicID string, ownerUserID int, direction st
 }
 
 type BeefTVCreateInviteParams struct {
-	TeamPublicID    string
-	ActorUserID     int
-	Role            string // "admin" or "member"
-	LimitMode       string
-	SpendLimitQuota int64
-	MaxUses         int
-	ExpiresHours    int
-	Note            string
+	TeamPublicID      string
+	ActorUserID       int
+	Role              string // "admin" or "member"
+	LimitMode         string
+	SpendLimitQuota   int64
+	StorageLimitBytes int64
+	MaxUses           int
+	ExpiresHours      int
+	Note              string
 }
 
 // CreateBeefTVTeamInvite creates a hashed team invite and returns the plaintext invite code ONCE.
@@ -688,6 +692,9 @@ func CreateBeefTVTeamInvite(params BeefTVCreateInviteParams, now time.Time) (*Be
 	}
 	limitMode, spendLimit, err := validateBeefTVLimit(params.LimitMode, params.SpendLimitQuota)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := ValidateCloudSyncStorageLimitBytes(params.StorageLimitBytes); err != nil {
 		return nil, "", err
 	}
 	maxUses := params.MaxUses
@@ -757,20 +764,21 @@ func CreateBeefTVTeamInvite(params BeefTVCreateInviteParams, now time.Time) (*Be
 		}
 
 		invite = BeefTVTeamInvite{
-			TeamID:          team.ID,
-			InviterUserID:   params.ActorUserID,
-			Role:            role,
-			LimitMode:       limitMode,
-			SpendLimitQuota: spendLimit,
-			TokenHash:       tokenHash,
-			TokenPrefix:     tokenPrefix,
-			MaxUses:         maxUses,
-			UsedCount:       0,
-			Status:          BeefTVInviteStatusActive,
-			Note:            note,
-			ExpiresAt:       nowUnix + int64(expiresHours)*3600,
-			CreatedAt:       nowUnix,
-			UpdatedAt:       nowUnix,
+			TeamID:            team.ID,
+			InviterUserID:     params.ActorUserID,
+			Role:              role,
+			LimitMode:         limitMode,
+			SpendLimitQuota:   spendLimit,
+			StorageLimitBytes: params.StorageLimitBytes,
+			TokenHash:         tokenHash,
+			TokenPrefix:       tokenPrefix,
+			MaxUses:           maxUses,
+			UsedCount:         0,
+			Status:            BeefTVInviteStatusActive,
+			Note:              note,
+			ExpiresAt:         nowUnix + int64(expiresHours)*3600,
+			CreatedAt:         nowUnix,
+			UpdatedAt:         nowUnix,
 		}
 		return tx.Create(&invite).Error
 	})
@@ -885,6 +893,7 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			existingMember.Status = BeefTVTeamMemberStatusActive
 			existingMember.LimitMode = invite.LimitMode
 			existingMember.SpendLimitQuota = invite.SpendLimitQuota
+			existingMember.StorageLimitBytes = invite.StorageLimitBytes
 			// Preserve historical TotalUsedQuota, RequestCount, and same-month MonthUsedQuota
 			// so leaving and re-joining can never wipe audit history or reset spend caps.
 			if existingMember.UsageMonth != currentMonth {
@@ -899,15 +908,16 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			joinedMember = existingMember
 		} else {
 			created := BeefTVTeamMember{
-				TeamID:          team.ID,
-				UserID:          userID,
-				Role:            invite.Role,
-				Status:          BeefTVTeamMemberStatusActive,
-				LimitMode:       invite.LimitMode,
-				SpendLimitQuota: invite.SpendLimitQuota,
-				UsageMonth:      currentMonth,
-				JoinedAt:        nowUnix,
-				UpdatedAt:       nowUnix,
+				TeamID:            team.ID,
+				UserID:            userID,
+				Role:              invite.Role,
+				Status:            BeefTVTeamMemberStatusActive,
+				LimitMode:         invite.LimitMode,
+				SpendLimitQuota:   invite.SpendLimitQuota,
+				StorageLimitBytes: invite.StorageLimitBytes,
+				UsageMonth:        currentMonth,
+				JoinedAt:          nowUnix,
+				UpdatedAt:         nowUnix,
 			}
 			if err := tx.Create(&created).Error; err != nil {
 				return err
@@ -953,13 +963,14 @@ func RevokeBeefTVTeamInvite(teamPublicID string, actorUserID int, inviteID int) 
 }
 
 type BeefTVUpdateMemberParams struct {
-	TeamPublicID    string
-	ActorUserID     int
-	TargetUserID    int
-	Role            *string
-	Status          *string
-	LimitMode       *string
-	SpendLimitQuota *int64
+	TeamPublicID      string
+	ActorUserID       int
+	TargetUserID      int
+	Role              *string
+	Status            *string
+	LimitMode         *string
+	SpendLimitQuota   *int64
+	StorageLimitBytes *int64
 }
 
 func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember, error) {
@@ -1031,6 +1042,13 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 			}
 			target.LimitMode = validMode
 			target.SpendLimitQuota = validLimit
+		}
+
+		if params.StorageLimitBytes != nil {
+			if err := ValidateCloudSyncStorageLimitBytes(*params.StorageLimitBytes); err != nil {
+				return err
+			}
+			target.StorageLimitBytes = *params.StorageLimitBytes
 		}
 
 		target.UpdatedAt = time.Now().Unix()
@@ -1338,19 +1356,21 @@ func RefundTeamQuotaWithDB(tx *gorm.DB, teamID, userID int, amount int64, billin
 
 // BeefTVTeamMemberView enriches a member row with display user info for owner/admin views.
 type BeefTVTeamMemberView struct {
-	UserID          int    `json:"user_id"`
-	Username        string `json:"username"`
-	DisplayName     string `json:"display_name"`
-	Email           string `json:"email"`
-	Role            string `json:"role"`
-	Status          string `json:"status"`
-	LimitMode       string `json:"limit_mode"`
-	SpendLimitQuota int64  `json:"spend_limit_quota"`
-	TotalUsedQuota  int64  `json:"total_used_quota"`
-	MonthUsedQuota  int64  `json:"month_used_quota"`
-	UsageMonth      string `json:"usage_month"`
-	RequestCount    int64  `json:"request_count"`
-	JoinedAt        int64  `json:"joined_at"`
+	UserID            int    `json:"user_id"`
+	Username          string `json:"username"`
+	DisplayName       string `json:"display_name"`
+	Email             string `json:"email"`
+	Role              string `json:"role"`
+	Status            string `json:"status"`
+	LimitMode         string `json:"limit_mode"`
+	SpendLimitQuota   int64  `json:"spend_limit_quota"`
+	StorageLimitBytes int64  `json:"storage_limit_bytes"`
+	StorageUsedBytes  int64  `json:"storage_used_bytes"`
+	TotalUsedQuota    int64  `json:"total_used_quota"`
+	MonthUsedQuota    int64  `json:"month_used_quota"`
+	UsageMonth        string `json:"usage_month"`
+	RequestCount      int64  `json:"request_count"`
+	JoinedAt          int64  `json:"joined_at"`
 }
 
 func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberView, error) {
@@ -1379,23 +1399,41 @@ func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberVie
 	for _, u := range users {
 		userMap[u.Id] = u
 	}
+	storageUsedByUser := make(map[int]int64)
+	if DB.Migrator().HasTable(&CloudSyncBlob{}) {
+		var storageRows []struct {
+			UploaderUserID int   `gorm:"column:uploader_user_id"`
+			UsedBytes      int64 `gorm:"column:used_bytes"`
+		}
+		if err := DB.Model(&CloudSyncBlob{}).
+			Select("uploader_user_id, COALESCE(SUM(size_bytes), 0) AS used_bytes").
+			Where("team_id = ? AND uploader_user_id IN ? AND status IN ?", teamID, userIDs, []string{CloudSyncBlobStatusReady, CloudSyncBlobStatusDeleting}).
+			Group("uploader_user_id").
+			Scan(&storageRows).Error; err == nil {
+			for _, r := range storageRows {
+				storageUsedByUser[r.UploaderUserID] = r.UsedBytes
+			}
+		}
+	}
 	out := make([]BeefTVTeamMemberView, 0, len(members))
 	for _, m := range members {
 		u := userMap[m.UserID]
 		out = append(out, BeefTVTeamMemberView{
-			UserID:          m.UserID,
-			Username:        u.Username,
-			DisplayName:     u.DisplayName,
-			Email:           u.Email,
-			Role:            m.Role,
-			Status:          m.Status,
-			LimitMode:       m.LimitMode,
-			SpendLimitQuota: m.SpendLimitQuota,
-			TotalUsedQuota:  m.TotalUsedQuota,
-			MonthUsedQuota:  m.EffectiveMonthUsed(now),
-			UsageMonth:      currentMonth,
-			RequestCount:    m.RequestCount,
-			JoinedAt:        m.JoinedAt,
+			UserID:            m.UserID,
+			Username:          u.Username,
+			DisplayName:       u.DisplayName,
+			Email:             u.Email,
+			Role:              m.Role,
+			Status:            m.Status,
+			LimitMode:         m.LimitMode,
+			SpendLimitQuota:   m.SpendLimitQuota,
+			StorageLimitBytes: m.StorageLimitBytes,
+			StorageUsedBytes:  storageUsedByUser[m.UserID],
+			TotalUsedQuota:    m.TotalUsedQuota,
+			MonthUsedQuota:    m.EffectiveMonthUsed(now),
+			UsageMonth:        currentMonth,
+			RequestCount:      m.RequestCount,
+			JoinedAt:          m.JoinedAt,
 		})
 	}
 	return out, nil
@@ -1431,20 +1469,26 @@ func ListBeefTVTeamLedger(teamID int, page, pageSize int) ([]BeefTVTeamWalletLed
 // ---------------------------------------------------------------------------
 
 type BeefTVAdminTeamItem struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Status        string `json:"status"`
-	OwnerUserID   int    `json:"owner_user_id"`
-	OwnerUsername string `json:"owner_username"`
-	OwnerEmail    string `json:"owner_email"`
-	Quota         int64  `json:"quota"`
-	UsedQuota     int64  `json:"used_quota"`
-	SeatUsed      int    `json:"seat_used"`
-	SeatLimit     int    `json:"seat_limit"`
-	PlanCode      string `json:"plan_code"`
-	PlanStatus    string `json:"plan_status"`
-	PeriodEnd     int64  `json:"current_period_end"`
-	CreatedAt     int64  `json:"created_at"`
+	ID                        string `json:"id"`
+	Name                      string `json:"name"`
+	Status                    string `json:"status"`
+	OwnerUserID               int    `json:"owner_user_id"`
+	OwnerUsername             string `json:"owner_username"`
+	OwnerEmail                string `json:"owner_email"`
+	Quota                     int64  `json:"quota"`
+	UsedQuota                 int64  `json:"used_quota"`
+	SeatUsed                  int    `json:"seat_used"`
+	SeatLimit                 int    `json:"seat_limit"`
+	PlanCode                  string `json:"plan_code"`
+	PlanStatus                string `json:"plan_status"`
+	PeriodEnd                 int64  `json:"current_period_end"`
+	CustomStorageLimitBytes   int64  `json:"custom_storage_limit_bytes"`
+	StorageLimitBytes         int64  `json:"storage_limit_bytes"`
+	StorageUsedBytes          int64  `json:"storage_used_bytes"`
+	MonthlyDownloadLimitBytes int64  `json:"monthly_download_limit_bytes"`
+	MonthlyDownloadUsedBytes  int64  `json:"monthly_download_used_bytes"`
+	CanvasCount               int64  `json:"canvas_count"`
+	CreatedAt                 int64  `json:"created_at"`
 }
 
 func verifyAdminCanManageTeamOwner(tx *gorm.DB, actorRole int, ownerUserID int) error {
@@ -1588,8 +1632,67 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 	}
 
 	defaultStudioSeats := 5
-	if studioPlan, pErr := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio); pErr == nil && studioPlan != nil && studioPlan.IncludedSeats > 0 {
-		defaultStudioSeats = studioPlan.IncludedSeats
+	defaultStudioStorage := int64(200) * beefTVGiB
+	defaultStudioDownload := int64(1) * beefTVTiB
+	if studioPlan, pErr := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio); pErr == nil && studioPlan != nil {
+		if studioPlan.IncludedSeats > 0 {
+			defaultStudioSeats = studioPlan.IncludedSeats
+		}
+		if studioPlan.StorageLimitBytes > 0 {
+			defaultStudioStorage = studioPlan.StorageLimitBytes
+		}
+		if studioPlan.MonthlyDownloadBytes > 0 {
+			defaultStudioDownload = studioPlan.MonthlyDownloadBytes
+		}
+	}
+
+	storageUsedMap := make(map[int]int64, len(teamIDs))
+	if DB.Migrator().HasTable(&CloudSyncBlob{}) {
+		var blobRows []struct {
+			TeamID int   `gorm:"column:team_id"`
+			Bytes  int64 `gorm:"column:bytes"`
+		}
+		if err := DB.Model(&CloudSyncBlob{}).
+			Select("team_id, COALESCE(SUM(size_bytes), 0) AS bytes").
+			Where("team_id IN ? AND user_id = 0 AND status IN ?", teamIDs, []string{CloudSyncBlobStatusReady, CloudSyncBlobStatusDeleting}).
+			Group("team_id").
+			Scan(&blobRows).Error; err == nil {
+			for _, r := range blobRows {
+				storageUsedMap[r.TeamID] = r.Bytes
+			}
+		}
+	}
+	canvasCountMap := make(map[int]int64, len(teamIDs))
+	if DB.Migrator().HasTable(&CloudSyncCanvas{}) {
+		var canvasRows []struct {
+			TeamID int   `gorm:"column:team_id"`
+			Cnt    int64 `gorm:"column:cnt"`
+		}
+		if err := DB.Model(&CloudSyncCanvas{}).
+			Select("team_id, COUNT(*) AS cnt").
+			Where("team_id IN ? AND user_id = 0 AND deleted = ?", teamIDs, false).
+			Group("team_id").
+			Scan(&canvasRows).Error; err == nil {
+			for _, r := range canvasRows {
+				canvasCountMap[r.TeamID] = r.Cnt
+			}
+		}
+	}
+	dlUsedMap := make(map[int]int64, len(teamIDs))
+	currentMonth := BeefTVBillingMonthCST(now)
+	if DB.Migrator().HasTable(&CloudSyncDownloadUsage{}) {
+		var dlRows []struct {
+			ScopeID int   `gorm:"column:scope_id"`
+			Bytes   int64 `gorm:"column:bytes"`
+		}
+		if err := DB.Model(&CloudSyncDownloadUsage{}).
+			Select("scope_id, downloaded_bytes AS bytes").
+			Where("scope_type = ? AND scope_id IN ? AND usage_month = ?", CloudSyncScopeTypeTeam, teamIDs, currentMonth).
+			Scan(&dlRows).Error; err == nil {
+			for _, r := range dlRows {
+				dlUsedMap[r.ScopeID] = r.Bytes
+			}
+		}
 	}
 
 	out := make([]BeefTVAdminTeamItem, 0, len(teams))
@@ -1598,40 +1701,58 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 		seatLimit := defaultStudioSeats
 		planCode := BeefTVPlanStudio
 		planStatus := BeefTVMembershipStatusExpired
+		storageLimit := defaultStudioStorage
+		downloadLimit := defaultStudioDownload
 		var periodEnd int64
 		if best := memByTeam[t.ID]; best != nil {
 			seatLimit = best.SeatLimit
 			planCode = best.PlanCode
 			planStatus = effectiveMembershipStatus(best, nowUnix)
 			periodEnd = best.CurrentPeriodEnd
+			if storageLimit <= 0 && best.StorageLimitBytes > 0 {
+				storageLimit = best.StorageLimitBytes
+			}
+			if downloadLimit <= 0 && best.MonthlyDownloadBytes > 0 {
+				downloadLimit = best.MonthlyDownloadBytes
+			}
+		}
+		if t.CustomStorageLimitBytes > 0 {
+			storageLimit = t.CustomStorageLimitBytes
 		}
 		out = append(out, BeefTVAdminTeamItem{
-			ID:            t.PublicID,
-			Name:          t.Name,
-			Status:        t.Status,
-			OwnerUserID:   t.OwnerUserID,
-			OwnerUsername: u.Username,
-			OwnerEmail:    u.Email,
-			Quota:         t.Quota,
-			UsedQuota:     t.UsedQuota,
-			SeatUsed:      seatMap[t.ID],
-			SeatLimit:     seatLimit,
-			PlanCode:      planCode,
-			PlanStatus:    planStatus,
-			PeriodEnd:     periodEnd,
-			CreatedAt:     t.CreatedAt,
+			ID:                        t.PublicID,
+			Name:                      t.Name,
+			Status:                    t.Status,
+			OwnerUserID:               t.OwnerUserID,
+			OwnerUsername:             u.Username,
+			OwnerEmail:                u.Email,
+			Quota:                     t.Quota,
+			UsedQuota:                 t.UsedQuota,
+			SeatUsed:                  seatMap[t.ID],
+			SeatLimit:                 seatLimit,
+			PlanCode:                  planCode,
+			PlanStatus:                planStatus,
+			PeriodEnd:                 periodEnd,
+			CustomStorageLimitBytes:   t.CustomStorageLimitBytes,
+			StorageLimitBytes:         storageLimit,
+			StorageUsedBytes:          storageUsedMap[t.ID],
+			MonthlyDownloadLimitBytes: downloadLimit,
+			MonthlyDownloadUsedBytes:  dlUsedMap[t.ID],
+			CanvasCount:               canvasCountMap[t.ID],
+			CreatedAt:                 t.CreatedAt,
 		})
 	}
 	return out, total, nil
 }
 
 type AdminAddBeefTVTeamMemberParams struct {
-	ActorRole       int
-	TeamPublicID    string
-	TargetUserID    int
-	Role            string
-	LimitMode       string
-	SpendLimitQuota int64
+	ActorRole         int
+	TeamPublicID      string
+	TargetUserID      int
+	Role              string
+	LimitMode         string
+	SpendLimitQuota   int64
+	StorageLimitBytes int64
 }
 
 // AdminAddBeefTVTeamMember lets an authorized site admin directly add a user into a BeefTV team
@@ -1650,6 +1771,9 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 	}
 	limitMode, spendLimit, err := validateBeefTVLimit(params.LimitMode, params.SpendLimitQuota)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := ValidateCloudSyncStorageLimitBytes(params.StorageLimitBytes); err != nil {
 		return nil, nil, err
 	}
 	if now.IsZero() {
@@ -1715,12 +1839,13 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 
 		if hasExisting {
 			updates := map[string]any{
-				"role":              role,
-				"status":            BeefTVTeamMemberStatusActive,
-				"limit_mode":        limitMode,
-				"spend_limit_quota": spendLimit,
-				"joined_at":         nowUnix,
-				"updated_at":        nowUnix,
+				"role":                role,
+				"status":              BeefTVTeamMemberStatusActive,
+				"limit_mode":          limitMode,
+				"spend_limit_quota":   spendLimit,
+				"storage_limit_bytes": params.StorageLimitBytes,
+				"joined_at":           nowUnix,
+				"updated_at":          nowUnix,
 			}
 			if existing.UsageMonth != currentMonth {
 				updates["month_used_quota"] = int64(0)
@@ -1735,20 +1860,22 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 			existing.Status = BeefTVTeamMemberStatusActive
 			existing.LimitMode = limitMode
 			existing.SpendLimitQuota = spendLimit
+			existing.StorageLimitBytes = params.StorageLimitBytes
 			existing.JoinedAt = nowUnix
 			existing.UpdatedAt = nowUnix
 			joinedMember = existing
 		} else {
 			created := BeefTVTeamMember{
-				TeamID:          team.ID,
-				UserID:          params.TargetUserID,
-				Role:            role,
-				Status:          BeefTVTeamMemberStatusActive,
-				LimitMode:       limitMode,
-				SpendLimitQuota: spendLimit,
-				UsageMonth:      currentMonth,
-				JoinedAt:        nowUnix,
-				UpdatedAt:       nowUnix,
+				TeamID:            team.ID,
+				UserID:            params.TargetUserID,
+				Role:              role,
+				Status:            BeefTVTeamMemberStatusActive,
+				LimitMode:         limitMode,
+				SpendLimitQuota:   spendLimit,
+				StorageLimitBytes: params.StorageLimitBytes,
+				UsageMonth:        currentMonth,
+				JoinedAt:          nowUnix,
+				UpdatedAt:         nowUnix,
 			}
 			if err := tx.Create(&created).Error; err != nil {
 				return err
@@ -1766,8 +1893,18 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 
 // AdminUpdateBeefTVTeamMember lets an authorized site admin adjust a member's role, status, or spend limit.
 func AdminUpdateBeefTVTeamMember(actorRole int, teamPublicID string, targetUserID int, role, status, limitMode *string, spendLimitQuota *int64) (*BeefTVTeamMember, error) {
+	return AdminUpdateBeefTVTeamMemberWithStorage(actorRole, teamPublicID, targetUserID, role, status, limitMode, spendLimitQuota, nil)
+}
+
+// AdminUpdateBeefTVTeamMemberWithStorage lets an authorized site admin adjust a member's role, status, spend limit, and per-member storage cap.
+func AdminUpdateBeefTVTeamMemberWithStorage(actorRole int, teamPublicID string, targetUserID int, role, status, limitMode *string, spendLimitQuota *int64, storageLimitBytes *int64) (*BeefTVTeamMember, error) {
 	if targetUserID <= 0 {
 		return nil, fmt.Errorf("%w: 无效的目标用户 ID", ErrBeefTVInvalidInput)
+	}
+	if storageLimitBytes != nil {
+		if err := ValidateCloudSyncStorageLimitBytes(*storageLimitBytes); err != nil {
+			return nil, err
+		}
 	}
 	nowUnix := time.Now().Unix()
 	var updated BeefTVTeamMember
@@ -1833,18 +1970,75 @@ func AdminUpdateBeefTVTeamMember(actorRole int, teamPublicID string, targetUserI
 			target.LimitMode = validMode
 			target.SpendLimitQuota = validLimit
 		}
+		if storageLimitBytes != nil {
+			target.StorageLimitBytes = *storageLimitBytes
+		}
 		target.UpdatedAt = nowUnix
 		// Targeted column update avoids overwriting concurrent billing counters.
 		if err := tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
-			"role":              target.Role,
-			"status":            target.Status,
-			"limit_mode":        target.LimitMode,
-			"spend_limit_quota": target.SpendLimitQuota,
-			"updated_at":        target.UpdatedAt,
+			"role":                target.Role,
+			"status":              target.Status,
+			"limit_mode":          target.LimitMode,
+			"spend_limit_quota":   target.SpendLimitQuota,
+			"storage_limit_bytes": target.StorageLimitBytes,
+			"updated_at":          target.UpdatedAt,
 		}).Error; err != nil {
 			return err
 		}
 		updated = target
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+// AdminUpdateBeefTVTeam lets Root admins update team name, active/disabled status, or custom storage override.
+func AdminUpdateBeefTVTeam(actorRole int, teamPublicID string, name *string, status *string, customStorageLimitBytes *int64) (*BeefTVTeam, error) {
+	if actorRole != common.RoleRootUser {
+		return nil, ErrBeefTVTeamPermissionDenied
+	}
+	if customStorageLimitBytes != nil {
+		if err := ValidateCloudSyncStorageLimitBytes(*customStorageLimitBytes); err != nil {
+			return nil, err
+		}
+	}
+	nowUnix := time.Now().Unix()
+	var updated BeefTVTeam
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		team, lErr := lockBeefTVTeamForAdminWrite(tx, teamPublicID, nowUnix)
+		if lErr != nil {
+			return lErr
+		}
+		updates := map[string]any{
+			"updated_at": nowUnix,
+		}
+		if name != nil {
+			cleanName, nErr := validateBeefTVTeamName(*name)
+			if nErr != nil {
+				return nErr
+			}
+			team.Name = cleanName
+			updates["name"] = cleanName
+		}
+		if status != nil {
+			nextStatus := strings.ToLower(strings.TrimSpace(*status))
+			if nextStatus != BeefTVTeamStatusActive && nextStatus != BeefTVTeamStatusDisabled {
+				return fmt.Errorf("%w: 团队状态仅支持 active 或 disabled", ErrBeefTVInvalidInput)
+			}
+			team.Status = nextStatus
+			updates["status"] = nextStatus
+		}
+		if customStorageLimitBytes != nil {
+			team.CustomStorageLimitBytes = *customStorageLimitBytes
+			updates["custom_storage_limit_bytes"] = *customStorageLimitBytes
+		}
+		team.UpdatedAt = nowUnix
+		if err := tx.Model(&BeefTVTeam{}).Where("id = ?", team.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+		updated = *team
 		return nil
 	})
 	if err != nil {

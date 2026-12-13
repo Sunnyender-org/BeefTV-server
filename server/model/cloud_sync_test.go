@@ -13,65 +13,90 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 	for _, migration := range primaryMigrationModels() {
 		counts[migration.Name]++
 		switch migration.Name {
-		case "CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision":
+		case "CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride":
 			featureModels = append(featureModels, migration.Model)
 		}
 	}
-	for _, name := range []string{"CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision"} {
+	for _, name := range []string{"CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride"} {
 		require.Equal(t, 1, counts[name], "shared migration registry lost or duplicated "+name)
 	}
-	require.Len(t, featureModels, 3)
+	require.Len(t, featureModels, 5)
 
 	require.NoError(t, db.AutoMigrate(featureModels...))
+	require.NoError(t, EnsureCloudSyncSpaceIndexesWithDB(db))
 	require.NoError(t, db.AutoMigrate(featureModels...))
 
 	require.True(t, db.Migrator().HasTable(&CloudSyncBlob{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncCanvas{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncCanvasRevision{}))
+	require.True(t, db.Migrator().HasTable(&CloudSyncDownloadUsage{}))
+	require.True(t, db.Migrator().HasTable(&CloudSyncUserOverride{}))
+	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "team_id"))
 	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
 	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
-	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_user_sha"))
-	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_user_status"))
-	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_user_canvas"))
-	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_user_updated"))
-	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasRevision{}, "idx_cloud_sync_revs_unique"))
-	require.False(t, db.Migrator().HasIndex(&CloudSyncCanvasRevision{}, "idx_cloud_sync_revs_lookup"))
+	require.True(t, db.Migrator().HasColumn(&CloudSyncBlob{}, "team_id"))
+	require.True(t, db.Migrator().HasColumn(&CloudSyncBlob{}, "uploader_user_id"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_space_sha"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_space_status"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncBlob{}, "idx_cloud_sync_blobs_team_uploader"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_space_canvas"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_space_updated"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasRevision{}, "idx_cloud_sync_revs_space_unique"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncDownloadUsage{}, "idx_cloud_sync_dl_scope_month"))
 
 	sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	require.NoError(t, db.Create(&CloudSyncBlob{
-		UserID:    1,
-		SHA256:    sha,
-		ObjectKey: "sync/blobs/v1/u1/aa/" + sha,
-		SizeBytes: 128,
-		MimeType:  "image/png",
-		Status:    CloudSyncBlobStatusPending,
-		CreatedAt: 1000,
+		TeamID:         0,
+		UserID:         1,
+		UploaderUserID: 1,
+		SHA256:         sha,
+		ObjectKey:      "sync/blobs/v1/u1/aa/" + sha,
+		SizeBytes:      128,
+		MimeType:       "image/png",
+		Status:         CloudSyncBlobStatusPending,
+		CreatedAt:      1000,
 	}).Error)
-	// Same user + sha must fail unique index; different user + same sha must succeed.
+	// Same space + sha must fail unique index; different personal user or team space with same sha must succeed.
 	require.Error(t, db.Create(&CloudSyncBlob{
-		UserID:    1,
-		SHA256:    sha,
-		ObjectKey: "sync/blobs/v1/u1/aa/" + sha,
-		SizeBytes: 128,
-		MimeType:  "image/png",
-		Status:    CloudSyncBlobStatusPending,
-		CreatedAt: 1001,
+		TeamID:         0,
+		UserID:         1,
+		UploaderUserID: 1,
+		SHA256:         sha,
+		ObjectKey:      "sync/blobs/v1/u1/aa/" + sha,
+		SizeBytes:      128,
+		MimeType:       "image/png",
+		Status:         CloudSyncBlobStatusPending,
+		CreatedAt:      1001,
 	}).Error)
 	require.NoError(t, db.Create(&CloudSyncBlob{
-		UserID:    2,
-		SHA256:    sha,
-		ObjectKey: "sync/blobs/v1/u2/aa/" + sha,
-		SizeBytes: 128,
-		MimeType:  "image/png",
-		Status:    CloudSyncBlobStatusPending,
-		CreatedAt: 1002,
+		TeamID:         0,
+		UserID:         2,
+		UploaderUserID: 2,
+		SHA256:         sha,
+		ObjectKey:      "sync/blobs/v1/u2/aa/" + sha,
+		SizeBytes:      128,
+		MimeType:       "image/png",
+		Status:         CloudSyncBlobStatusPending,
+		CreatedAt:      1002,
+	}).Error)
+	require.NoError(t, db.Create(&CloudSyncBlob{
+		TeamID:         5,
+		UserID:         0,
+		UploaderUserID: 1,
+		SHA256:         sha,
+		ObjectKey:      "sync/blobs/v1/t5/aa/" + sha,
+		SizeBytes:      128,
+		MimeType:       "image/png",
+		Status:         CloudSyncBlobStatusPending,
+		CreatedAt:      1003,
 	}).Error)
 
-	t.Run("AutoMigrateLegacyTableAddsFolderColumns", func(t *testing.T) {
+	t.Run("AutoMigrateLegacyTableUpgradesIndexesAndAllowsTeamSpaceCoexistence", func(t *testing.T) {
 		legacyDB := setupOnlineExperienceModelTestDB(t)
 		require.NoError(t, legacyDB.AutoMigrate(&legacyCloudSyncCanvasV294{}))
 		require.False(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
-		require.False(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
+		require.False(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "team_id"))
+		require.True(t, legacyDB.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_user_canvas"))
 
 		require.NoError(t, legacyDB.Create(&legacyCloudSyncCanvasV294{
 			UserID:               1,
@@ -92,15 +117,35 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 		}).Error)
 
 		require.NoError(t, legacyDB.AutoMigrate(&CloudSyncCanvas{}))
+		require.NoError(t, EnsureCloudSyncSpaceIndexesWithDB(legacyDB))
+		require.True(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "team_id"))
 		require.True(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
 		require.True(t, legacyDB.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
+		require.False(t, legacyDB.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_user_canvas"))
+		require.True(t, legacyDB.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_space_canvas"))
 
 		var migrated CloudSyncCanvas
-		require.NoError(t, legacyDB.Where("user_id = ? AND canvas_id = ?", 1, "legacy_canvas_1").First(&migrated).Error)
+		require.NoError(t, legacyDB.Where("team_id = 0 AND user_id = ? AND canvas_id = ?", 1, "legacy_canvas_1").First(&migrated).Error)
 		require.Equal(t, "Legacy Canvas", migrated.Title)
 		require.Equal(t, int64(3), migrated.CloudRevision)
-		require.Equal(t, "", migrated.FolderID)
-		require.Equal(t, "", migrated.FolderName)
+		require.Equal(t, 0, migrated.TeamID)
+
+		// Same canvas_id in a Studio team space must coexist cleanly with personal canvas.
+		require.NoError(t, legacyDB.Create(&CloudSyncCanvas{
+			TeamID:               9,
+			UserID:               0,
+			CanvasID:             "legacy_canvas_1",
+			Title:                "Team Shared Copy",
+			CloudRevision:        1,
+			ContentHash:          "cafebabe",
+			PayloadJSON:          `{"nodes":[]}`,
+			DrawingsJSON:         `[]`,
+			ResourceManifestJSON: `[]`,
+			LastEditorUserID:     1,
+			LastEditorName:       "Alice",
+			CreatedAt:            1700000200,
+			UpdatedAt:            1700000200,
+		}).Error)
 	})
 }
 

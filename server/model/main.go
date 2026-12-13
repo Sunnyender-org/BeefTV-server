@@ -294,6 +294,9 @@ func migrateDB() error {
 	if err := EnsureDefaultBeefTVMembershipPlans(); err != nil {
 		return err
 	}
+	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
+		return err
+	}
 	if common.UsingSQLite {
 		if err := EnsureSQLiteSubscriptionTables(); err != nil {
 			return err
@@ -360,6 +363,9 @@ func migrateDBFast() error {
 		return err
 	}
 	if err := EnsureDefaultBeefTVMembershipPlans(); err != nil {
+		return err
+	}
+	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
 		return err
 	}
 	if common.UsingSQLite {
@@ -510,9 +516,12 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&CloudSyncBlob{}, "CloudSyncBlob"},
 		namedMigrationModel{&CloudSyncCanvas{}, "CloudSyncCanvas"},
 		namedMigrationModel{&CloudSyncCanvasRevision{}, "CloudSyncCanvasRevision"},
+		namedMigrationModel{&CloudSyncDownloadUsage{}, "CloudSyncDownloadUsage"},
+		namedMigrationModel{&CloudSyncUserOverride{}, "CloudSyncUserOverride"},
 		// BeefTV Phase A membership tiers and team shared-wallet control tables (enterprise only).
 		namedMigrationModel{&BeefTVMembershipPlan{}, "BeefTVMembershipPlan"},
 		namedMigrationModel{&BeefTVMembership{}, "BeefTVMembership"},
+		namedMigrationModel{&BeefTVMembershipOrder{}, "BeefTVMembershipOrder"},
 		namedMigrationModel{&BeefTVTeam{}, "BeefTVTeam"},
 		namedMigrationModel{&BeefTVTeamMember{}, "BeefTVTeamMember"},
 		namedMigrationModel{&BeefTVTeamInvite{}, "BeefTVTeamInvite"},

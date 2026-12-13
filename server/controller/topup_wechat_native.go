@@ -569,7 +569,9 @@ func WeChatPayNativeNotify(c *gin.Context) {
 		return
 	}
 
-	if !operation_setting.IsWeChatNativeTradeNo(tx.OutTradeNo) ||
+	isTopUpOrder := operation_setting.IsWeChatNativeTradeNo(tx.OutTradeNo)
+	isMembershipOrder := operation_setting.IsWeChatNativeMembershipTradeNo(tx.OutTradeNo)
+	if (!isTopUpOrder && !isMembershipOrder) ||
 		tx.AppID != cfg.AppID ||
 		tx.MchID != cfg.MchID ||
 		tx.TradeState != "SUCCESS" ||
@@ -584,6 +586,11 @@ func WeChatPayNativeNotify(c *gin.Context) {
 	dedupKey := fmt.Sprintf("wechatpay:%s:%s", tx.TransactionID, tx.OutTradeNo)
 	if common.IsWebhookEventProcessed(dedupKey) {
 		c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
+		return
+	}
+
+	if isMembershipOrder {
+		handleWeChatMembershipNotify(c, tx, dedupKey)
 		return
 	}
 

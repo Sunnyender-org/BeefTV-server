@@ -1,9 +1,10 @@
 export function formatBytes(bytes) {
   const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '0 GB';
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
   const tb = 1024 ** 4;
   const gb = 1024 ** 3;
   const mb = 1024 ** 2;
+  const kb = 1024;
   if (n >= tb) {
     const val = n / tb;
     return `${Number.isInteger(val) ? val : val.toFixed(1)} TB`;
@@ -12,8 +13,57 @@ export function formatBytes(bytes) {
     const val = n / gb;
     return `${Number.isInteger(val) ? val : val.toFixed(1)} GB`;
   }
-  const val = Math.max(1, Math.round(n / mb));
-  return `${val} MB`;
+  if (n >= mb) {
+    const val = n / mb;
+    return `${val >= 10 || Number.isInteger(val) ? Math.round(val) : val.toFixed(1)} MB`;
+  }
+  if (n >= kb) {
+    return `${Math.round(n / kb)} KB`;
+  }
+  return `${Math.round(n)} B`;
+}
+
+export function percentUsed(used, limit) {
+  const u = Number(used || 0);
+  const l = Number(limit || 0);
+  if (!Number.isFinite(u) || !Number.isFinite(l) || l <= 0 || u <= 0) return 0;
+  return Math.min(100, Math.max(1, Math.round((u / l) * 100)));
+}
+
+export function formatMemberStorageSummary(member) {
+  if (!member) return '—';
+  const used = Number(member.storage_used_bytes || 0);
+  const limit = Number(member.storage_limit_bytes || 0);
+  if (limit > 0) {
+    return `${formatBytes(used)} / ${formatBytes(limit)}`;
+  }
+  return used > 0 ? `${formatBytes(used)} · 共用池` : '共用团队池';
+}
+
+export function bytesToGBInput(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const gb = n / 1024 ** 3;
+  return Number.isInteger(gb) ? String(gb) : gb.toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function parseGBInputToBytes(raw, { allowZero = true, maxGB = 102400 } = {}) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { bytes: 0, error: allowZero ? '' : '请输入容量（GB）。' };
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+    return { bytes: 0, error: '容量须为有效数字，最多保留 2 位小数。' };
+  }
+  const num = Number(text);
+  if (!Number.isFinite(num) || num < 0) {
+    return { bytes: 0, error: '容量不能为负数。' };
+  }
+  if (!allowZero && num <= 0) {
+    return { bytes: 0, error: '容量必须大于 0 GB。' };
+  }
+  if (num > maxGB) {
+    return { bytes: 0, error: `容量不能超过 ${maxGB} GB。` };
+  }
+  return { bytes: Math.round(num * 1024 ** 3), error: '' };
 }
 
 export function formatFenCNY(fen) {

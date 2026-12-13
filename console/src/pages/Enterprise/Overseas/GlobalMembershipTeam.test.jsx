@@ -1,16 +1,21 @@
-import React from 'react';
+import React, { act } from 'react';
 import { describe, expect, it, mock } from 'bun:test';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { JSDOM } from 'jsdom';
 import { UserContext } from '../../../context/User';
 import { StatusContext } from '../../../context/Status';
 import {
+  bytesToGBInput,
   canManageTeamMember,
   computeSubscribeCostFen,
   estimateSeatExpansionFen,
   formatBytes,
   formatFenCNY,
+  formatMemberStorageSummary,
   inviteStatusInfo,
+  parseGBInputToBytes,
   validateCNYInput,
 } from './membership-team-helpers.mjs';
 import { buildApiKeyPayload, createInitialApiKeyForm } from './api-key-list.mjs';
@@ -32,6 +37,7 @@ mock.module('../../../helpers/utils.jsx', () => ({
 }));
 
 const { default: GlobalMembershipTeam } = await import('./GlobalMembershipTeam');
+const { MembershipCheckoutQRPanel } = await import('./MembershipModals');
 const { default: GlobalApiKeys } = await import('./GlobalApiKeys');
 
 const GB = 1024 ** 3;
@@ -154,6 +160,16 @@ describe('membership-team-helpers', () => {
     expect(inviteStatusInfo({ status: 'active', max_uses: 1, used_count: 1, expires_at: now + 60 }, now).key).toBe('exhausted');
     expect(inviteStatusInfo({ status: 'active', max_uses: 3, used_count: 0, expires_at: now - 10 }, now).key).toBe('expired');
   });
+
+  it('parses and formats member cloud storage limits cleanly', () => {
+    expect(parseGBInputToBytes('')).toEqual({ bytes: 0, error: '' });
+    expect(parseGBInputToBytes('50')).toEqual({ bytes: 50 * GB, error: '' });
+    expect(parseGBInputToBytes('-1').error).not.toBe('');
+    expect(bytesToGBInput(50 * GB)).toBe('50');
+    expect(bytesToGBInput(0)).toBe('');
+    expect(formatMemberStorageSummary({ storage_used_bytes: 0, storage_limit_bytes: 0 })).toBe('共用团队池');
+    expect(formatMemberStorageSummary({ storage_used_bytes: 2 * GB, storage_limit_bytes: 50 * GB })).toBe('2 GB / 50 GB');
+  });
 });
 
 describe('GlobalMembershipTeam SSR rendering', () => {
@@ -221,6 +237,188 @@ describe('GlobalMembershipTeam SSR rendering', () => {
     );
     expect(html).toContain('Pro 个人版');
     expect(html).toContain('生效中');
+  });
+
+  it('renders personal cloud storage usage, monthly download meter, and trash cleanup action when present', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/membership?tab=plans']}>
+        <UserContext.Provider value={[{ user: { id: 1 } }, () => {}]}>
+          <StatusContext.Provider value={[{ status: { quota_per_unit: 500000 } }, () => {}]}>
+            <GlobalMembershipTeam
+              initialData={{
+                plans: SAMPLE_PLANS,
+                personal_membership: {
+                  plan_code: 'pro',
+                  plan_name: 'Pro 个人版',
+                  storage_limit_bytes: 50 * GB,
+                  monthly_download_bytes: 100 * GB,
+                  current_period_end: 1_900_000_000,
+                  status: 'active',
+                },
+                cloud_sync: {
+                  enabled: true,
+                  storage_limit_bytes: 50 * GB,
+                  storage_used_bytes: 12 * GB,
+                  monthly_download_limit_bytes: 100 * GB,
+                  monthly_download_used_bytes: 25 * GB,
+                  canvas_count: 6,
+                  trash_canvas_count: 2,
+                },
+                teams: [],
+                wallet_quota: 500 * 500000,
+                quota_per_unit: 500000,
+                billing_month: '2026-12',
+              }}
+            />
+          </StatusContext.Provider>
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain('已用 12 GB / 50 GB');
+    expect(html).toContain('6 个画布');
+    expect(html).toContain('清理回收站（2）');
+    expect(html).toContain('本月下载 25 GB / 100 GB');
+  });
+
+  it('renders standalone WeChat/Alipay checkout wording and membership order history isolated from compute balance', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/membership?tab=plans']}>
+        <UserContext.Provider value={[{ user: { id: 1 } }, () => {}]}>
+          <StatusContext.Provider value={[{ status: { quota_per_unit: 500000 } }, () => {}]}>
+            <GlobalMembershipTeam
+              initialData={{
+                plans: SAMPLE_PLANS,
+                personal_membership: {
+                  plan_code: 'pro',
+                  plan_name: 'Pro 个人版',
+                  storage_limit_bytes: 50 * GB,
+                  monthly_download_bytes: 100 * GB,
+                  current_period_end: 1_900_000_000,
+                  status: 'active',
+                },
+                cloud_sync: {
+                  enabled: true,
+                  storage_limit_bytes: 50 * GB,
+                  storage_used_bytes: 0,
+                  monthly_download_limit_bytes: 100 * GB,
+                  monthly_download_used_bytes: 0,
+                  canvas_count: 0,
+                  trash_canvas_count: 0,
+                },
+                teams: [],
+                payment_methods: [
+                  { type: 'wechat_native', name: '微信支付' },
+                  { type: 'alipay_direct', name: '支付宝' },
+                ],
+                membership_orders: [
+                  {
+                    trade_no: 'WXM9A7K2P8L5M3N1Q6R4',
+                    action: 'subscribe',
+                    plan_code: 'pro',
+                    plan_name: 'Pro 个人版',
+                    billing_cycle: 'monthly',
+                    amount_fen: 2900,
+                    amount_cny: '29.00',
+                    money: 29,
+                    payment_method: 'wechat_native',
+                    status: 'success',
+                    create_time: 1_797_143_626,
+                  },
+                  {
+                    trade_no: 'ALM9A7K2P8L5M3N1Q6R5',
+                    action: 'subscribe',
+                    plan_code: 'pro',
+                    plan_name: 'Pro 个人版',
+                    billing_cycle: 'monthly',
+                    amount_fen: 2900,
+                    // Intentionally omit amount_cny to verify formatFenCNY fallback has no double ¥¥.
+                    payment_method: 'alipay_direct',
+                    status: 'pending',
+                    create_time: 1_797_143_700,
+                  },
+                ],
+                wallet_quota: 500 * 500000,
+                quota_per_unit: 500000,
+                billing_month: '2026-12',
+              }}
+            />
+          </StatusContext.Provider>
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain('会员独立支付');
+    expect(html).toContain('微信 / 支付宝续费 Pro');
+    expect(html).toContain('微信 / 支付宝开通 Studio');
+    expect(html).toContain('不扣减算力余额、不做自动扣费');
+    expect(html).toContain('会员独立订单记录');
+    expect(html).toContain('WXM9A7K2P8L5M3N1Q6R4');
+    expect(html).toContain('¥29.00');
+    expect(html).toContain('已开通');
+    expect(html).not.toContain('¥¥');
+  });
+
+  it('submits embedded Alipay QR form strictly once across repeated countdown re-renders', async () => {
+    const dom = new JSDOM('<div id="root"></div>', { url: 'https://beeftv.cn/console/membership' });
+    const keys = ['window', 'document', 'location', 'HTMLElement', 'HTMLFormElement', 'IS_REACT_ACT_ENVIRONMENT'];
+    const prev = Object.fromEntries(keys.map((k) => [k, globalThis[k]]));
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    globalThis.location = dom.window.location;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.HTMLFormElement = dom.window.HTMLFormElement;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+    let submitCount = 0;
+    dom.window.HTMLFormElement.prototype.submit = () => {
+      submitCount += 1;
+    };
+
+    const checkoutOrder = {
+      modal: 'subscribe',
+      status: 'pending',
+      trade_no: 'ALMSTABLEQR0000001',
+      payment_method: 'alipay_direct',
+      amount_cny: '29.00',
+      description: 'BeefTV Pro 个人版（按月）',
+      qr_embed: {
+        action_url: 'https://openapi.alipay.com/gateway.do?charset=utf-8',
+        fields: {
+          app_id: '2021007129684094',
+          method: 'alipay.trade.page.pay',
+          biz_content: '{"out_trade_no":"ALMSTABLEQR0000001"}',
+          sign: 'test-signature',
+        },
+      },
+    };
+
+    const root = createRoot(dom.window.document.getElementById('root'));
+    try {
+      for (const sec of [180, 179, 178, 177, 176]) {
+        await act(async () => {
+          root.render(
+            <MembershipCheckoutQRPanel
+              checkoutOrder={checkoutOrder}
+              countdownSec={sec}
+              reconciling={false}
+              modalError=''
+              onManualReconcile={() => {}}
+              onResetOrder={() => {}}
+              onClose={() => {}}
+            />,
+          );
+        });
+      }
+      expect(submitCount).toBe(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      for (const k of keys) {
+        if (prev[k] === undefined) delete globalThis[k];
+        else globalThis[k] = prev[k];
+      }
+      dom.window.close();
+    }
   });
 });
 

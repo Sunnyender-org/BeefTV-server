@@ -65,6 +65,9 @@ func SetApiRouter(router *gin.Engine) {
 	{
 		beeftvRoute.GET("/membership", controller.GetBeefTVMembership)
 		beeftvRoute.POST("/membership/subscribe", middleware.AuthenticatedCriticalRateLimit(), controller.SubscribeBeefTVMembership)
+		beeftvRoute.GET("/membership/orders", controller.ListBeefTVMembershipOrders)
+		beeftvRoute.POST("/membership/orders/checkout", middleware.AuthenticatedCriticalRateLimit(), controller.CreateBeefTVMembershipCheckout)
+		beeftvRoute.POST("/membership/orders/reconcile", middleware.EpayReconcileRateLimit(), controller.ReconcileBeefTVMembershipOrder)
 		beeftvRoute.GET("/teams", controller.ListBeefTVTeams)
 		beeftvRoute.POST("/teams/invites/accept", middleware.AuthenticatedCriticalRateLimit(), controller.AcceptBeefTVTeamInvite)
 		beeftvRoute.GET("/teams/:public_id", controller.GetBeefTVTeamDetail)
@@ -77,22 +80,29 @@ func SetApiRouter(router *gin.Engine) {
 		beeftvRoute.DELETE("/teams/:public_id/invites/:invite_id", controller.RevokeBeefTVTeamInvite)
 		beeftvRoute.PUT("/teams/:public_id/members/:user_id", controller.UpdateBeefTVTeamMember)
 		beeftvRoute.DELETE("/teams/:public_id/members/:user_id", controller.RemoveBeefTVTeamMember)
+		beeftvRoute.POST("/cloud-sync/trash/purge", middleware.AuthenticatedCriticalRateLimit(), controller.PurgeCloudSyncTrashWeb)
 	}
 	beeftvAdminRoute := apiRouter.Group("/beeftv/admin")
 	beeftvAdminRoute.Use(middleware.AdminAuth())
 	{
 		beeftvAdminRoute.GET("/membership/plans", controller.AdminListBeefTVPlans)
 		beeftvAdminRoute.GET("/teams", controller.AdminListBeefTVTeams)
+		beeftvAdminRoute.GET("/teams/:public_id", controller.AdminGetBeefTVTeamDetail)
 		beeftvAdminRoute.GET("/users/:user_id/overview", controller.AdminGetUserBeefTVOverview)
 		beeftvAdminRoute.POST("/teams/:public_id/members", controller.AdminAddBeefTVTeamMember)
 		beeftvAdminRoute.PUT("/teams/:public_id/members/:user_id", controller.AdminUpdateBeefTVTeamMember)
 		beeftvAdminRoute.DELETE("/teams/:public_id/members/:user_id", controller.AdminRemoveBeefTVTeamMember)
+		beeftvAdminRoute.GET("/cloud-sync/overview", controller.AdminGetCloudSyncOverview)
 	}
 	beeftvRootRoute := apiRouter.Group("/beeftv/admin")
 	beeftvRootRoute.Use(middleware.RootAuth())
 	{
 		beeftvRootRoute.PUT("/membership/plans/:code", controller.AdminUpdateBeefTVPlan)
 		beeftvRootRoute.POST("/membership/grant", controller.AdminGrantBeefTVMembership)
+		beeftvRootRoute.PUT("/teams/:public_id", controller.AdminUpdateBeefTVTeam)
+		beeftvRootRoute.PUT("/users/:user_id/cloud-sync-override", controller.AdminSetUserCloudSyncOverride)
+		beeftvRootRoute.PUT("/cloud-sync/config", controller.AdminUpdateCloudSyncConfig)
+		beeftvRootRoute.POST("/cloud-sync/gc", controller.AdminRunCloudSyncGC)
 	}
 	{
 		apiRouter.GET("/setup", controller.GetSetup)

@@ -1,0 +1,304 @@
+.btv-admin-hub {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 24px 48px;
+}
+
+.btv-admin-hub .semi-button-primary.semi-button-solid:not(.semi-button-danger) {
+  background: var(--global-ink, #18181b);
+  border-color: var(--global-ink, #18181b);
+}
+
+.btv-admin-hub .semi-button-primary.semi-button-solid:not(.semi-button-danger):hover {
+  background: #27272a;
+  border-color: #27272a;
+}
+
+.btv-admin-hub-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.btv-admin-hub-header h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--global-ink, var(--semi-color-text-0));
+  letter-spacing: -0.02em;
+}
+
+.btv-admin-hub-header p {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+.btv-admin-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.btv-admin-segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--global-surface, var(--semi-color-fill-0));
+  border: 1px solid var(--global-line, var(--semi-color-border));
+}
+
+.btv-admin-segmented button {
+  min-height: 34px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--global-soft, var(--semi-color-text-2));
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.btv-admin-segmented button:hover {
+  color: var(--global-ink, var(--semi-color-text-0));
+}
+
+.btv-admin-segmented button.is-selected {
+  background: var(--global-card, var(--semi-color-bg-2));
+  color: var(--global-ink, var(--semi-color-text-0));
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--global-line, var(--semi-color-border));
+}
+
+.btv-admin-card {
+  background: var(--global-card, var(--semi-color-bg-2));
+  border: 1px solid var(--global-line, var(--semi-color-border));
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+
+/* Plans Tab */
+.btv-admin-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.btv-admin-plan-card {
+  background: var(--global-card, var(--semi-color-bg-2));
+  border: 1px solid var(--global-line, var(--semi-color-border));
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.btv-admin-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--global-line, var(--semi-color-border));
+}
+
+.btv-admin-plan-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--global-ink, var(--semi-color-text-0));
+}
+
+.btv-admin-plan-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+.btv-admin-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.btv-admin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.btv-admin-field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+.btv-admin-plan-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--global-line, var(--semi-color-border));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* KPI Row */
+.btv-admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.btv-admin-kpi {
+  background: var(--global-card, var(--semi-color-bg-2));
+  border: 1px solid var(--global-line, var(--semi-color-border));
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.btv-admin-kpi-label {
+  font-size: 12.5px;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+.btv-admin-kpi-value {
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--global-ink, var(--semi-color-text-0));
+}
+
+.btv-admin-kpi-sub {
+  font-size: 12px;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+/* Cloud Sync 2-Col Split */
+.btv-admin-sync-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.btv-admin-section-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--global-ink, var(--semi-color-text-0));
+}
+
+.btv-admin-section-desc {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  color: var(--global-soft, var(--semi-color-text-2));
+}
+
+.btv-admin-allowlist-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.btv-admin-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.btv-admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.btv-admin-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--global-soft, var(--semi-color-text-2));
+  border-bottom: 1px solid var(--global-line, var(--semi-color-border));
+  white-space: nowrap;
+}
+
+.btv-admin-table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--global-line, var(--semi-color-border));
+  color: var(--global-ink, var(--semi-color-text-0));
+  vertical-align: middle;
+}
+
+.btv-admin-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.btv-admin-mini-bar {
+  width: 100%;
+  min-width: 72px;
+  max-width: 120px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--global-line, var(--semi-color-border));
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.btv-admin-mini-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--global-ink, var(--semi-color-text-0));
+}
+
+.btv-admin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1080px) {
+  .btv-admin-plans-grid {
+    grid-template-columns: 1fr;
+  }
+  .btv-admin-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .btv-admin-sync-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .btv-admin-hub {
+    padding: 14px 12px 32px;
+  }
+  .btv-admin-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

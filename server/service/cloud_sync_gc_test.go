@@ -314,7 +314,7 @@ func TestCloudSyncExpiredPendingClaimFenceAndConfirmedAtZeroAndOver100Users(t *t
 		CreatedAt: now.Unix() - cloudSyncPendingWindowSeconds - 10,
 	}).Error)
 
-	claimed, err := claimExpiredCloudSyncPendingBlobs(context.Background(), 1, now.Unix()-cloudSyncPendingWindowSeconds, 10)
+	claimed, err := claimExpiredCloudSyncPendingBlobsForSpace(context.Background(), 0, 1, now.Unix()-cloudSyncPendingWindowSeconds, 10)
 	require.NoError(t, err)
 	require.Equal(t, 1, claimed)
 

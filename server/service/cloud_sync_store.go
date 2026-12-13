@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -24,11 +25,17 @@ import (
 )
 
 const (
-	DefaultCloudSyncQuotaBytes            int64 = 1073741824 // 1 GiB
-	DefaultCloudSyncMaxBlobBytes          int64 = 524288000  // 500 MiB
+	DefaultCloudSyncQuotaBytes            int64 = 1073741824      // 1 GiB
+	DefaultCloudSyncMonthlyDownloadBytes  int64 = 5 * 1073741824  // 5 GiB
+	DefaultCloudSyncMaxBlobBytes          int64 = 524288000       // 500 MiB
+	CloudSyncHardMaxBlobBytes             int64 = 2048 << 20      // 2 GiB runtime ceiling
 	DefaultCloudSyncMaxCanvasesPerUser    int64 = 200
-	DefaultCloudSyncMaxCanvasJSONBytes    int64 = 256 << 20 // 256 MiB
-	DefaultCloudSyncTrashRetentionSeconds int64 = 24 * 3600 // 1 day
+	DefaultCloudSyncMaxCanvasJSONBytes    int64 = 256 << 20       // 256 MiB
+	DefaultCloudSyncTrashRetentionSeconds int64 = 24 * 3600       // 1 day
+
+	CloudSyncAccessModeOpen      = "open"
+	CloudSyncAccessModeAllowlist = "allowlist"
+	CloudSyncAccessModeDisabled  = "disabled"
 
 	cloudSyncDefaultPresignTTL = 15 * time.Minute
 	cloudSyncMaxPresignTTL     = 7 * 24 * time.Hour
@@ -36,27 +43,49 @@ const (
 
 var (
 	cloudSyncSHA256Regex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	cloudSyncObjectKeyRegex = regexp.MustCompile(`^sync/blobs/v1/u[1-9][0-9]*/([0-9a-f]{2})/([0-9a-f]{64})$`)
+	cloudSyncObjectKeyRegex = regexp.MustCompile(`^sync/blobs/v1/(?:u[1-9][0-9]*|t[1-9][0-9]*)/([0-9a-f]{2})/([0-9a-f]{64})$`)
 )
 
 // CloudSyncConfig holds runtime limits for BeefTV cloud sync storage.
 type CloudSyncConfig struct {
-	DefaultQuotaBytes     int64
-	MaxBlobBytes          int64
-	MaxCanvasesPerUser    int64
-	MaxCanvasJSONBytes    int64
-	TrashRetentionSeconds int64
-	AllowedUserIDs        map[int]struct{}
+	AccessMode                  string
+	DefaultQuotaBytes           int64
+	DefaultMonthlyDownloadBytes int64
+	MaxBlobBytes                int64
+	MaxCanvasesPerUser          int64
+	MaxCanvasJSONBytes          int64
+	TrashRetentionSeconds       int64
+	AllowedUserIDs              map[int]struct{}
 }
 
-// IsUserAllowed reports whether userID may access cloud sync. An empty
-// AllowedUserIDs map means general availability for all authenticated users.
+// EffectiveAccessMode returns the normalized access mode ("open", "allowlist", or "disabled").
+func (c CloudSyncConfig) EffectiveAccessMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.AccessMode)) {
+	case CloudSyncAccessModeDisabled:
+		return CloudSyncAccessModeDisabled
+	case CloudSyncAccessModeAllowlist:
+		return CloudSyncAccessModeAllowlist
+	case CloudSyncAccessModeOpen:
+		return CloudSyncAccessModeOpen
+	default:
+		if len(c.AllowedUserIDs) > 0 {
+			return CloudSyncAccessModeAllowlist
+		}
+		return CloudSyncAccessModeOpen
+	}
+}
+
+// IsUserAllowed reports whether userID may access cloud sync under the current access mode.
 func (c CloudSyncConfig) IsUserAllowed(userID int) bool {
-	if len(c.AllowedUserIDs) == 0 {
+	switch c.EffectiveAccessMode() {
+	case CloudSyncAccessModeDisabled:
+		return false
+	case CloudSyncAccessModeAllowlist:
+		_, ok := c.AllowedUserIDs[userID]
+		return ok
+	default:
 		return true
 	}
-	_, ok := c.AllowedUserIDs[userID]
-	return ok
 }
 
 func cloneUserIDSet(src map[int]struct{}) map[int]struct{} {
@@ -92,12 +121,34 @@ func parseUserIDAllowlistEnv(envName string) (map[int]struct{}, error) {
 
 func defaultCloudSyncConfig() CloudSyncConfig {
 	return CloudSyncConfig{
-		DefaultQuotaBytes:     DefaultCloudSyncQuotaBytes,
-		MaxBlobBytes:          DefaultCloudSyncMaxBlobBytes,
-		MaxCanvasesPerUser:    DefaultCloudSyncMaxCanvasesPerUser,
-		MaxCanvasJSONBytes:    DefaultCloudSyncMaxCanvasJSONBytes,
-		TrashRetentionSeconds: DefaultCloudSyncTrashRetentionSeconds,
+		AccessMode:                  CloudSyncAccessModeOpen,
+		DefaultQuotaBytes:           DefaultCloudSyncQuotaBytes,
+		DefaultMonthlyDownloadBytes: DefaultCloudSyncMonthlyDownloadBytes,
+		MaxBlobBytes:                DefaultCloudSyncMaxBlobBytes,
+		MaxCanvasesPerUser:          DefaultCloudSyncMaxCanvasesPerUser,
+		MaxCanvasJSONBytes:          DefaultCloudSyncMaxCanvasJSONBytes,
+		TrashRetentionSeconds:       DefaultCloudSyncTrashRetentionSeconds,
 	}
+}
+
+func parseUserIDAllowlistCSV(raw string) (map[int]struct{}, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[int]struct{}{}, nil
+	}
+	allowed := make(map[int]struct{})
+	for _, part := range strings.Split(trimmed, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			return nil, errors.New("allowlist contains an empty user id entry")
+		}
+		id, err := strconv.Atoi(token)
+		if err != nil || id <= 0 {
+			return nil, errors.New("allowlist must contain comma-separated positive integer user ids")
+		}
+		allowed[id] = struct{}{}
+	}
+	return allowed, nil
 }
 
 // CloudSyncBlobStore abstracts dedicated object storage operations for cloud
@@ -184,13 +235,19 @@ func InitCloudSyncStorage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	accessMode := CloudSyncAccessModeOpen
+	if len(allowedUserIDs) > 0 {
+		accessMode = CloudSyncAccessModeAllowlist
+	}
 	cfg := CloudSyncConfig{
-		DefaultQuotaBytes:     quotaBytes,
-		MaxBlobBytes:          maxBlobBytes,
-		MaxCanvasesPerUser:    maxCanvases,
-		MaxCanvasJSONBytes:    maxCanvasJSONBytes,
-		TrashRetentionSeconds: trashRetentionSeconds,
-		AllowedUserIDs:        allowedUserIDs,
+		AccessMode:                  accessMode,
+		DefaultQuotaBytes:           quotaBytes,
+		DefaultMonthlyDownloadBytes: DefaultCloudSyncMonthlyDownloadBytes,
+		MaxBlobBytes:                maxBlobBytes,
+		MaxCanvasesPerUser:          maxCanvases,
+		MaxCanvasJSONBytes:          maxCanvasJSONBytes,
+		TrashRetentionSeconds:       trashRetentionSeconds,
+		AllowedUserIDs:              allowedUserIDs,
 	}
 
 	bucket := strings.TrimSpace(os.Getenv("SYNC_COS_BUCKET"))
@@ -233,7 +290,11 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 
-	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, maxBlobBytes)
+	storeCeiling := maxBlobBytes
+	if storeCeiling < CloudSyncHardMaxBlobBytes {
+		storeCeiling = CloudSyncHardMaxBlobBytes
+	}
+	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, storeCeiling)
 	cloudSyncStoreMu.Lock()
 	cloudSyncStore = store
 	cloudSyncCfg = cfg
@@ -262,10 +323,14 @@ func GetCloudSyncBlobStore() CloudSyncBlobStore {
 
 func GetCloudSyncConfig() CloudSyncConfig {
 	cloudSyncStoreMu.RLock()
-	defer cloudSyncStoreMu.RUnlock()
 	cfg := cloudSyncCfg
+	cloudSyncStoreMu.RUnlock()
+
 	if cfg.DefaultQuotaBytes <= 0 {
 		cfg.DefaultQuotaBytes = DefaultCloudSyncQuotaBytes
+	}
+	if cfg.DefaultMonthlyDownloadBytes <= 0 {
+		cfg.DefaultMonthlyDownloadBytes = DefaultCloudSyncMonthlyDownloadBytes
 	}
 	if cfg.MaxBlobBytes <= 0 {
 		cfg.MaxBlobBytes = DefaultCloudSyncMaxBlobBytes
@@ -280,6 +345,40 @@ func GetCloudSyncConfig() CloudSyncConfig {
 		cfg.TrashRetentionSeconds = DefaultCloudSyncTrashRetentionSeconds
 	}
 	cfg.AllowedUserIDs = cloneUserIDSet(cfg.AllowedUserIDs)
+
+	// Overlay live admin runtime options stored in options table (zero restart).
+	common.OptionMapRWMutex.RLock()
+	if common.OptionMap != nil {
+		if rawMode, ok := common.OptionMap[model.CloudSyncAccessModeOptionKey]; ok {
+			switch strings.ToLower(strings.TrimSpace(rawMode)) {
+			case CloudSyncAccessModeOpen, CloudSyncAccessModeAllowlist, CloudSyncAccessModeDisabled:
+				cfg.AccessMode = strings.ToLower(strings.TrimSpace(rawMode))
+			}
+		}
+		if rawAllowlist, ok := common.OptionMap[model.CloudSyncAllowlistOptionKey]; ok {
+			if parsed, err := parseUserIDAllowlistCSV(rawAllowlist); err == nil {
+				cfg.AllowedUserIDs = parsed
+			}
+		}
+		if rawDays, ok := common.OptionMap[model.CloudSyncTrashRetentionDaysOptionKey]; ok {
+			if days, err := strconv.Atoi(strings.TrimSpace(rawDays)); err == nil && days >= 1 && days <= 30 {
+				cfg.TrashRetentionSeconds = int64(days) * 86400
+			}
+		}
+		if rawMB, ok := common.OptionMap[model.CloudSyncMaxBlobMBOptionKey]; ok {
+			if mb, err := strconv.Atoi(strings.TrimSpace(rawMB)); err == nil && mb >= 10 && mb <= 2048 {
+				cfg.MaxBlobBytes = int64(mb) << 20
+			}
+		}
+		if rawCanvases, ok := common.OptionMap[model.CloudSyncMaxCanvasesOptionKey]; ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(rawCanvases)); err == nil && n >= 10 && n <= 5000 {
+				cfg.MaxCanvasesPerUser = int64(n)
+			}
+		}
+	}
+	common.OptionMapRWMutex.RUnlock()
+
+	cfg.AccessMode = cfg.EffectiveAccessMode()
 	return cfg
 }
 
@@ -309,14 +408,28 @@ func SetCloudSyncStoreForTest(store CloudSyncBlobStore, cfg *CloudSyncConfig) fu
 }
 
 func BuildCloudSyncBlobObjectKey(userID int, sha256Hex string) (string, error) {
-	if userID <= 0 {
-		return "", fmt.Errorf("invalid cloud sync user id")
-	}
+	return BuildCloudSyncBlobObjectKeyForSpace(0, userID, sha256Hex)
+}
+
+func BuildCloudSyncBlobObjectKeyForSpace(teamID, ownerUserID int, sha256Hex string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(sha256Hex))
 	if !cloudSyncSHA256Regex.MatchString(normalized) {
 		return "", fmt.Errorf("invalid cloud sync sha256")
 	}
-	return fmt.Sprintf("sync/blobs/v1/u%d/%s/%s", userID, normalized[:2], normalized), nil
+	if teamID > 0 {
+		return fmt.Sprintf("sync/blobs/v1/t%d/%s/%s", teamID, normalized[:2], normalized), nil
+	}
+	if ownerUserID <= 0 {
+		return "", fmt.Errorf("invalid cloud sync user id")
+	}
+	return fmt.Sprintf("sync/blobs/v1/u%d/%s/%s", ownerUserID, normalized[:2], normalized), nil
+}
+
+func expectedCloudSyncObjectPrefix(teamID, ownerUserID int) string {
+	if teamID > 0 {
+		return fmt.Sprintf("sync/blobs/v1/t%d/", teamID)
+	}
+	return fmt.Sprintf("sync/blobs/v1/u%d/", ownerUserID)
 }
 
 func IsValidCloudSyncObjectKey(objectKey string) bool {

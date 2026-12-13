@@ -142,7 +142,6 @@ func resolveCloudSyncFolderMetaForPut(reqFolderID, reqFolderName *string, payloa
 		reqName = strings.TrimSpace(*reqFolderName)
 	}
 
-	// Case A: Modern folder-aware client explicitly provided folder_id.
 	if reqFolderID != nil {
 		id := strings.TrimSpace(*reqFolderID)
 		if len(id) > cloudSyncMaxFolderIDBytes {
@@ -162,7 +161,6 @@ func resolveCloudSyncFolderMetaForPut(reqFolderID, reqFolderName *string, payloa
 		return id, name, nil
 	}
 
-	// Case B: Legacy client omitted folder_id; inspect payload_json safely.
 	libID, libName := parsePayload()
 	id := ""
 	trimmedRawFolderID := bytes.TrimSpace(payloadMeta.FolderID)
@@ -192,12 +190,39 @@ func resolveCloudSyncFolderMetaForPut(reqFolderID, reqFolderName *string, payloa
 	return "", "", nil
 }
 
-func pruneCloudSyncCanvasRevisions(tx *gorm.DB, userID int, canvasID string, newRev int64) error {
-	if newRev <= cloudSyncMaxRevisions {
-		return nil
+func cloudSyncRevisionRetentionCutoff(versionHistoryDays int, nowUnix int64) int64 {
+	if versionHistoryDays <= 0 {
+		versionHistoryDays = 7
 	}
-	return tx.Where("user_id = ? AND canvas_id = ? AND cloud_revision <= ?", userID, canvasID, newRev-cloudSyncMaxRevisions).
-		Delete(&model.CloudSyncCanvasRevision{}).Error
+	cutoff := nowUnix - int64(versionHistoryDays)*86400
+	if cutoff < 0 {
+		return 0
+	}
+	return cutoff
+}
+
+func pruneCloudSyncCanvasRevisionsForSpace(tx *gorm.DB, teamID, ownerUserID int, canvasID string, newRev int64, versionHistoryDays int, nowUnix int64) error {
+	cutoff := cloudSyncRevisionRetentionCutoff(versionHistoryDays, nowUnix)
+	capCutoff := newRev - cloudSyncMaxRevisions
+	if capCutoff > 0 && cutoff > 0 {
+		return tx.Where(
+			"team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision < ? AND (cloud_revision <= ? OR created_at < ?)",
+			teamID, ownerUserID, canvasID, newRev, capCutoff, cutoff,
+		).Delete(&model.CloudSyncCanvasRevision{}).Error
+	}
+	if capCutoff > 0 {
+		return tx.Where(
+			"team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision <= ?",
+			teamID, ownerUserID, canvasID, capCutoff,
+		).Delete(&model.CloudSyncCanvasRevision{}).Error
+	}
+	if cutoff > 0 {
+		return tx.Where(
+			"team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision < ? AND created_at < ?",
+			teamID, ownerUserID, canvasID, newRev, cutoff,
+		).Delete(&model.CloudSyncCanvasRevision{}).Error
+	}
+	return nil
 }
 
 func parseCloudSyncCanvasCursor(raw string) (int64, string, bool, error) {
@@ -220,7 +245,16 @@ func parseCloudSyncCanvasCursor(raw string) (int64, string, bool, error) {
 }
 
 func ListCloudSyncCanvases(ctx context.Context, userID int, includeDeleted bool, since int64, cursor string, limit int) (*CloudSyncCanvasListResponse, error) {
-	if _, _, err := requireCloudSyncStoreAndUser(userID); err != nil {
+	return ListCloudSyncCanvasesForSpace(ctx, userID, "", includeDeleted, since, cursor, limit)
+}
+
+func ListCloudSyncCanvasesForSpace(ctx context.Context, userID int, teamPublicID string, includeDeleted bool, since int64, cursor string, limit int) (*CloudSyncCanvasListResponse, error) {
+	_, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
@@ -236,7 +270,7 @@ func ListCloudSyncCanvases(ctx context.Context, userID int, includeDeleted bool,
 
 	q := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvas{}).
 		Select("canvas_id, title, folder_id, folder_name, cloud_revision, content_hash, resource_count, last_editor_user_id, last_editor_name, last_device_name, deleted, created_at, updated_at").
-		Where("user_id = ?", userID)
+		Where("team_id = ? AND user_id = ?", space.TeamID, space.OwnerUserID)
 	if !includeDeleted {
 		q = q.Where("deleted = ?", false)
 	}
@@ -288,14 +322,25 @@ func ListCloudSyncCanvases(ctx context.Context, userID int, includeDeleted bool,
 }
 
 func GetCloudSyncCanvas(ctx context.Context, userID int, canvasID string, includeDeleted bool) (*CloudSyncCanvasDetail, error) {
-	if _, _, err := requireCloudSyncStoreAndUser(userID); err != nil {
+	return GetCloudSyncCanvasForSpace(ctx, userID, "", canvasID, includeDeleted)
+}
+
+func GetCloudSyncCanvasForSpace(ctx context.Context, userID int, teamPublicID string, canvasID string, includeDeleted bool) (*CloudSyncCanvasDetail, error) {
+	_, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateCloudSyncCanvasID(canvasID); err != nil {
 		return nil, err
 	}
 	var row model.CloudSyncCanvas
-	if err := model.DB.WithContext(ctx).Where("user_id = ? AND canvas_id = ?", userID, canvasID).First(&row).Error; err != nil {
+	if err := model.DB.WithContext(ctx).
+		Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).
+		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, newCloudSyncError(http.StatusNotFound, "sync_canvas_not_found", "云端画布不存在")
 		}
@@ -327,8 +372,19 @@ func GetCloudSyncCanvas(ctx context.Context, userID int, canvasID string, includ
 }
 
 func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req CloudSyncPutCanvasRequest) (*CloudSyncCanvasSummary, error) {
+	return PutCloudSyncCanvasForSpace(ctx, userID, "", canvasID, req)
+}
+
+func PutCloudSyncCanvasForSpace(ctx context.Context, userID int, teamPublicID string, canvasID string, req CloudSyncPutCanvasRequest) (*CloudSyncCanvasSummary, error) {
 	_, cfg, err := requireCloudSyncStoreAndUser(userID)
 	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := space.requireWriteAccess(); err != nil {
 		return nil, err
 	}
 	if err := validateCloudSyncCanvasID(canvasID); err != nil {
@@ -373,17 +429,17 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 	now := cloudSyncNow().Unix()
 	newJSONBytes := int64(len(req.PayloadJSON) + len(drawingsJSON) + len(manifestJSON))
 
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+	unlock := acquireCloudSyncSpaceSQLiteLock(space)
 	defer unlock()
 
 	var result *CloudSyncCanvasSummary
 	createdAttempt := false
 	txErr := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockCloudSyncUserQuota(tx, userID); err != nil {
+		if err := lockCloudSyncSpaceQuota(tx, space); err != nil {
 			return err
 		}
 
-		missing, err := findMissingReadyCloudSyncBlobs(tx, userID, uniqueSHAs)
+		missing, err := findMissingReadyCloudSyncBlobsForSpace(tx, space.TeamID, space.OwnerUserID, uniqueSHAs)
 		if err != nil {
 			return err
 		}
@@ -398,7 +454,7 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		}
 
 		var existing model.CloudSyncCanvas
-		lookupErr := tx.Where("user_id = ? AND canvas_id = ?", userID, canvasID).First(&existing).Error
+		lookupErr := tx.Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).First(&existing).Error
 		isNewCanvas := errors.Is(lookupErr, gorm.ErrRecordNotFound)
 		if lookupErr != nil && !isNewCanvas {
 			return lookupErr
@@ -418,39 +474,45 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 			}
 		}
 
-		// Enforce per-user active canvas count cap when creating or reviving.
 		if isNewCanvas || isRevive {
 			var activeCount int64
 			if err := tx.Model(&model.CloudSyncCanvas{}).
-				Where("user_id = ? AND deleted = ?", userID, false).
+				Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, false).
 				Count(&activeCount).Error; err != nil {
 				return err
 			}
-			if activeCount >= cfg.MaxCanvasesPerUser {
+			maxCanvases := cfg.MaxCanvasesPerUser
+			if space.TeamID > 0 {
+				maxCanvases = cfg.MaxCanvasesPerUser * 5
+			}
+			if activeCount >= maxCanvases {
 				return &CloudSyncError{
 					HTTPStatus: http.StatusRequestEntityTooLarge,
 					Code:       "sync_canvas_limit_exceeded",
-					Message:    fmt.Sprintf("云同步画布数量已达上限（%d 个）", cfg.MaxCanvasesPerUser),
+					Message:    fmt.Sprintf("云同步画布数量已达上限（%d 个）", maxCanvases),
 					Data: map[string]any{
-						"max_canvases":    cfg.MaxCanvasesPerUser,
+						"max_canvases":    maxCanvases,
 						"active_canvases": activeCount,
 					},
 				}
 			}
 		}
 
-		// Enforce per-user cumulative active canvas JSON budget.
-		otherCanvasBytes, err := sumCloudSyncActiveCanvasJSONBytes(tx, userID, canvasID)
+		otherCanvasBytes, err := sumCloudSyncSpaceActiveCanvasJSONBytes(tx, space.TeamID, space.OwnerUserID, canvasID)
 		if err != nil {
 			return err
 		}
-		if otherCanvasBytes+newJSONBytes > cfg.MaxCanvasJSONBytes {
+		maxJSONBytes := cfg.MaxCanvasJSONBytes
+		if space.TeamID > 0 {
+			maxJSONBytes = cfg.MaxCanvasJSONBytes * 5
+		}
+		if otherCanvasBytes+newJSONBytes > maxJSONBytes {
 			return &CloudSyncError{
 				HTTPStatus: http.StatusRequestEntityTooLarge,
 				Code:       "sync_canvas_budget_exceeded",
 				Message:    "云同步画布元数据总容量超出上限",
 				Data: map[string]any{
-					"max_canvas_json_bytes":  cfg.MaxCanvasJSONBytes,
+					"max_canvas_json_bytes":  maxJSONBytes,
 					"used_canvas_json_bytes": otherCanvasBytes,
 					"requested_bytes":        newJSONBytes,
 				},
@@ -469,7 +531,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		if isNewCanvas {
 			createdAttempt = true
 			canvas := model.CloudSyncCanvas{
-				UserID:               userID,
+				TeamID:               space.TeamID,
+				UserID:               space.OwnerUserID,
 				CanvasID:             canvasID,
 				Title:                title,
 				FolderID:             folderID,
@@ -491,7 +554,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 				return err
 			}
 			rev := model.CloudSyncCanvasRevision{
-				UserID:               userID,
+				TeamID:               space.TeamID,
+				UserID:               space.OwnerUserID,
 				CanvasID:             canvasID,
 				CloudRevision:        1,
 				Title:                title,
@@ -530,7 +594,7 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		expectedRev := existing.CloudRevision
 		newRev := expectedRev + 1
 		res := tx.Model(&model.CloudSyncCanvas{}).
-			Where("user_id = ? AND canvas_id = ? AND cloud_revision = ?", userID, canvasID, expectedRev).
+			Where("team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision = ?", space.TeamID, space.OwnerUserID, canvasID, expectedRev).
 			Updates(map[string]any{
 				"title":                  title,
 				"folder_id":              folderID,
@@ -555,7 +619,8 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		}
 
 		rev := model.CloudSyncCanvasRevision{
-			UserID:               userID,
+			TeamID:               space.TeamID,
+			UserID:               space.OwnerUserID,
 			CanvasID:             canvasID,
 			CloudRevision:        newRev,
 			Title:                title,
@@ -573,7 +638,7 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		if err := tx.Create(&rev).Error; err != nil {
 			return err
 		}
-		if err := pruneCloudSyncCanvasRevisions(tx, userID, canvasID, newRev); err != nil {
+		if err := pruneCloudSyncCanvasRevisionsForSpace(tx, space.TeamID, space.OwnerUserID, canvasID, newRev, space.VersionHistoryDays, now); err != nil {
 			return err
 		}
 
@@ -601,7 +666,7 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 		}
 		var latest model.CloudSyncCanvas
 		if lookupErr := model.DB.WithContext(ctx).
-			Where("user_id = ? AND canvas_id = ?", userID, canvasID).
+			Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).
 			First(&latest).Error; lookupErr == nil && (latest.CloudRevision != req.BaseRevision || errors.Is(txErr, errCloudSyncConcurrentConflict) || createdAttempt) {
 			return nil, newCloudSyncConflictError(canvasID, &latest)
 		}
@@ -611,7 +676,19 @@ func PutCloudSyncCanvas(ctx context.Context, userID int, canvasID string, req Cl
 }
 
 func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, baseRevision *int64, deviceName string) (*CloudSyncDeleteCanvasResponse, error) {
-	if _, _, err := requireCloudSyncStoreAndUser(userID); err != nil {
+	return DeleteCloudSyncCanvasForSpace(ctx, userID, "", canvasID, baseRevision, deviceName)
+}
+
+func DeleteCloudSyncCanvasForSpace(ctx context.Context, userID int, teamPublicID string, canvasID string, baseRevision *int64, deviceName string) (*CloudSyncDeleteCanvasResponse, error) {
+	_, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := space.requireWriteAccess(); err != nil {
 		return nil, err
 	}
 	if err := validateCloudSyncCanvasID(canvasID); err != nil {
@@ -624,13 +701,13 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 	actorName := resolveCloudSyncActorName(userID)
 	now := cloudSyncNow().Unix()
 
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+	unlock := acquireCloudSyncSpaceSQLiteLock(space)
 	defer unlock()
 
 	var result *CloudSyncDeleteCanvasResponse
 	txErr := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing model.CloudSyncCanvas
-		if err := tx.Where("user_id = ? AND canvas_id = ?", userID, canvasID).First(&existing).Error; err != nil {
+		if err := tx.Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).First(&existing).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return newCloudSyncError(http.StatusNotFound, "sync_canvas_not_found", "云端画布不存在")
 			}
@@ -639,7 +716,6 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 		if baseRevision != nil && existing.CloudRevision != *baseRevision {
 			return newCloudSyncConflictError(canvasID, &existing)
 		}
-		// Idempotent delete: already soft-deleted with matching (or omitted) base_revision.
 		if existing.Deleted {
 			result = &CloudSyncDeleteCanvasResponse{
 				CanvasID:      existing.CanvasID,
@@ -652,7 +728,7 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 
 		newRev := existing.CloudRevision + 1
 		res := tx.Model(&model.CloudSyncCanvas{}).
-			Where("user_id = ? AND canvas_id = ? AND cloud_revision = ?", userID, canvasID, existing.CloudRevision).
+			Where("team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision = ?", space.TeamID, space.OwnerUserID, canvasID, existing.CloudRevision).
 			Updates(map[string]any{
 				"deleted":             true,
 				"cloud_revision":      newRev,
@@ -669,7 +745,8 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 		}
 
 		rev := model.CloudSyncCanvasRevision{
-			UserID:               userID,
+			TeamID:               space.TeamID,
+			UserID:               space.OwnerUserID,
 			CanvasID:             canvasID,
 			CloudRevision:        newRev,
 			Title:                existing.Title,
@@ -687,7 +764,7 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 		if err := tx.Create(&rev).Error; err != nil {
 			return err
 		}
-		if err := pruneCloudSyncCanvasRevisions(tx, userID, canvasID, newRev); err != nil {
+		if err := pruneCloudSyncCanvasRevisionsForSpace(tx, space.TeamID, space.OwnerUserID, canvasID, newRev, space.VersionHistoryDays, now); err != nil {
 			return err
 		}
 
@@ -707,7 +784,7 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 		if errors.Is(txErr, errCloudSyncConcurrentConflict) || baseRevision != nil {
 			var latest model.CloudSyncCanvas
 			if lookupErr := model.DB.WithContext(ctx).
-				Where("user_id = ? AND canvas_id = ?", userID, canvasID).
+				Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).
 				First(&latest).Error; lookupErr == nil && (errors.Is(txErr, errCloudSyncConcurrentConflict) || (baseRevision != nil && latest.CloudRevision != *baseRevision)) {
 				return nil, newCloudSyncConflictError(canvasID, &latest)
 			}
@@ -718,7 +795,16 @@ func DeleteCloudSyncCanvas(ctx context.Context, userID int, canvasID string, bas
 }
 
 func ListCloudSyncCanvasRevisions(ctx context.Context, userID int, canvasID string, limit int) (*CloudSyncRevisionListResponse, error) {
-	if _, _, err := requireCloudSyncStoreAndUser(userID); err != nil {
+	return ListCloudSyncCanvasRevisionsForSpace(ctx, userID, "", canvasID, limit)
+}
+
+func ListCloudSyncCanvasRevisionsForSpace(ctx context.Context, userID int, teamPublicID string, canvasID string, limit int) (*CloudSyncRevisionListResponse, error) {
+	_, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateCloudSyncCanvasID(canvasID); err != nil {
@@ -727,19 +813,22 @@ func ListCloudSyncCanvasRevisions(ctx context.Context, userID int, canvasID stri
 	if limit <= 0 || limit > int(cloudSyncMaxRevisions) {
 		limit = int(cloudSyncMaxRevisions)
 	}
-	var count int64
-	if err := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvas{}).
-		Where("user_id = ? AND canvas_id = ?", userID, canvasID).
-		Count(&count).Error; err != nil {
+	var canvas model.CloudSyncCanvas
+	if err := model.DB.WithContext(ctx).
+		Select("cloud_revision").
+		Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).
+		First(&canvas).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, newCloudSyncError(http.StatusNotFound, "sync_canvas_not_found", "云端画布不存在")
+		}
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询画布历史版本失败")
 	}
-	if count == 0 {
-		return nil, newCloudSyncError(http.StatusNotFound, "sync_canvas_not_found", "云端画布不存在")
-	}
+	cutoff := cloudSyncRevisionRetentionCutoff(space.VersionHistoryDays, cloudSyncNow().Unix())
 	var rows []model.CloudSyncCanvasRevision
 	if err := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvasRevision{}).
 		Select("cloud_revision, title, summary, content_hash, resource_count, actor_user_id, actor_name, device_name, created_at").
-		Where("user_id = ? AND canvas_id = ?", userID, canvasID).
+		Where("team_id = ? AND user_id = ? AND canvas_id = ? AND (created_at >= ? OR cloud_revision = ?)",
+			space.TeamID, space.OwnerUserID, canvasID, cutoff, canvas.CloudRevision).
 		Order("cloud_revision DESC").
 		Limit(limit).
 		Find(&rows).Error; err != nil {
@@ -763,7 +852,16 @@ func ListCloudSyncCanvasRevisions(ctx context.Context, userID int, canvasID stri
 }
 
 func GetCloudSyncCanvasRevision(ctx context.Context, userID int, canvasID string, rev int64) (*CloudSyncRevisionDetail, error) {
-	if _, _, err := requireCloudSyncStoreAndUser(userID); err != nil {
+	return GetCloudSyncCanvasRevisionForSpace(ctx, userID, "", canvasID, rev)
+}
+
+func GetCloudSyncCanvasRevisionForSpace(ctx context.Context, userID int, teamPublicID string, canvasID string, rev int64) (*CloudSyncRevisionDetail, error) {
+	_, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateCloudSyncCanvasID(canvasID); err != nil {
@@ -772,12 +870,24 @@ func GetCloudSyncCanvasRevision(ctx context.Context, userID int, canvasID string
 	if rev <= 0 {
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "版本号必须为正整数")
 	}
+	var canvas model.CloudSyncCanvas
+	if err := model.DB.WithContext(ctx).
+		Select("cloud_revision").
+		Where("team_id = ? AND user_id = ? AND canvas_id = ?", space.TeamID, space.OwnerUserID, canvasID).
+		First(&canvas).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, newCloudSyncError(http.StatusNotFound, "sync_revision_not_found", "指定的历史版本不存在或已超出保留周期")
+		}
+		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "读取历史版本失败")
+	}
+	cutoff := cloudSyncRevisionRetentionCutoff(space.VersionHistoryDays, cloudSyncNow().Unix())
 	var row model.CloudSyncCanvasRevision
 	if err := model.DB.WithContext(ctx).
-		Where("user_id = ? AND canvas_id = ? AND cloud_revision = ?", userID, canvasID, rev).
+		Where("team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision = ? AND (created_at >= ? OR cloud_revision = ?)",
+			space.TeamID, space.OwnerUserID, canvasID, rev, cutoff, canvas.CloudRevision).
 		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, newCloudSyncError(http.StatusNotFound, "sync_revision_not_found", "指定的历史版本不存在或已超出保留上限")
+			return nil, newCloudSyncError(http.StatusNotFound, "sync_revision_not_found", "指定的历史版本不存在或已超出保留周期")
 		}
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "读取历史版本失败")
 	}

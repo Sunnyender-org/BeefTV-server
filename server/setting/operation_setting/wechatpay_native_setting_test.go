@@ -213,4 +213,12 @@ func TestIsWeChatNativeTradeNo(t *testing.T) {
 	require.False(t, IsWeChatNativeTradeNo("WXT1234567890/../close"))            // path injection
 	require.False(t, IsWeChatNativeTradeNo("WXT1234567890?mchid=1"))             // query injection
 	require.False(t, IsWeChatNativeTradeNo("WXT1234567890_abc"))                 // underscore rejected
+	require.False(t, IsWeChatNativeTradeNo("WXM1234567890"))                     // membership prefix must NOT match top-up
+
+	require.True(t, IsWeChatNativeMembershipTradeNo("WXM1234567890"))
+	require.True(t, IsWeChatNativeMembershipTradeNo("WXMAbCdEf0123456789xyz1234567890"))
+	require.False(t, IsWeChatNativeMembershipTradeNo("WXT1234567890")) // top-up prefix must NOT match membership
+	require.False(t, IsWeChatNativeMembershipTradeNo("ALM1234567890")) // alipay membership prefix rejected
+	require.False(t, IsWeChatNativeMembershipTradeNo("WXM123456789"))  // too short
+	require.False(t, IsWeChatNativeMembershipTradeNo("WXM1234567890/evil"))
 }

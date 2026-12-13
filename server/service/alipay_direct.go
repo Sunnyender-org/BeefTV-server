@@ -264,7 +264,7 @@ func (c *AlipayDirectClient) BuildPagePayForm(req AlipayPagePayRequest) (*Alipay
 	if c == nil || !c.cfg.Configured() {
 		return nil, errors.New("alipay direct is not configured")
 	}
-	if !operation_setting.IsAlipayDirectTradeNo(req.OutTradeNo) {
+	if !operation_setting.IsAlipayDirectTradeNo(req.OutTradeNo) && !operation_setting.IsAlipayDirectMembershipTradeNo(req.OutTradeNo) {
 		return nil, errors.New("invalid alipay out_trade_no format")
 	}
 	if req.TotalCents <= 0 {
@@ -433,7 +433,7 @@ func (c *AlipayDirectClient) doSignedTradeRequest(ctx context.Context, method, r
 	if c == nil || !c.cfg.Configured() {
 		return nil, 0, errors.New("alipay direct is not configured")
 	}
-	if !operation_setting.IsAlipayDirectTradeNo(outTradeNo) {
+	if !operation_setting.IsAlipayDirectTradeNo(outTradeNo) && !operation_setting.IsAlipayDirectMembershipTradeNo(outTradeNo) {
 		return nil, 0, errors.New("invalid alipay out_trade_no format")
 	}
 

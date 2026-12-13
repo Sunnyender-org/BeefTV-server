@@ -64,27 +64,41 @@ type CloudSyncBlobPresignDownloadItemResponse struct {
 }
 
 type CloudSyncBlobPresignDownloadResponse struct {
-	URLs             map[string]string                          `json:"urls"`
-	Missing          []string                                   `json:"missing"`
-	ExpiresInSeconds int                                        `json:"expires_in_seconds"`
-	Items            []CloudSyncBlobPresignDownloadItemResponse `json:"items"`
+	URLs                      map[string]string                          `json:"urls"`
+	Missing                   []string                                   `json:"missing"`
+	ExpiresInSeconds          int                                        `json:"expires_in_seconds"`
+	Items                     []CloudSyncBlobPresignDownloadItemResponse `json:"items"`
+	MonthlyDownloadUsedBytes  int64                                      `json:"monthly_download_used_bytes"`
+	MonthlyDownloadLimitBytes int64                                      `json:"monthly_download_limit_bytes"`
+	UsageMonth                string                                     `json:"usage_month"`
 }
 
-// sweepExpiredCloudSyncPendingBlobs atomically claims up to 50 expired pending
-// upload rows into terminal deleting state and drains their COS objects via the
-// unified lease-protected drainer.
-func sweepExpiredCloudSyncPendingBlobs(ctx context.Context, store CloudSyncBlobStore, userID int, nowUnix, cutoff int64) int {
-	claimed, err := claimExpiredCloudSyncPendingBlobs(ctx, userID, cutoff, cloudSyncMaxSweepPendingRows)
+// sweepExpiredCloudSyncPendingBlobsForSpace atomically claims up to 50 expired
+// pending upload rows for one space into terminal deleting state and drains
+// their COS objects via the unified lease-protected drainer.
+func sweepExpiredCloudSyncPendingBlobsForSpace(ctx context.Context, store CloudSyncBlobStore, teamID, ownerUserID int, nowUnix, cutoff int64) int {
+	claimed, err := claimExpiredCloudSyncPendingBlobsForSpace(ctx, teamID, ownerUserID, cutoff, cloudSyncMaxSweepPendingRows)
 	if err != nil || claimed == 0 {
 		return 0
 	}
-	deleted, _ := drainDeletingCloudSyncBlobs(ctx, store, userID, nowUnix, cloudSyncMaxSweepPendingRows)
+	deleted, _ := drainDeletingCloudSyncBlobsForSpace(ctx, store, teamID, ownerUserID, nowUnix, cloudSyncMaxSweepPendingRows)
 	return deleted
 }
 
 func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBlobPresignUploadRequest) (*CloudSyncBlobPresignUploadResponse, error) {
+	return PresignCloudSyncBlobUploadForSpace(ctx, userID, "", req)
+}
+
+func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPublicID string, req CloudSyncBlobPresignUploadRequest) (*CloudSyncBlobPresignUploadResponse, error) {
 	store, cfg, err := requireCloudSyncStoreAndUser(userID)
 	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := space.requireWriteAccess(); err != nil {
 		return nil, err
 	}
 	if len(req.Items) == 0 || len(req.Items) > cloudSyncMaxBatchBlobs {
@@ -130,20 +144,16 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 	cutoff := now - cloudSyncPendingWindowSeconds
 	presignTTLSeconds := int64(cloudSyncDefaultPresignTTL.Seconds())
 	expiresAt := nowTime.Add(cloudSyncDefaultPresignTTL).Unix()
-	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
+	expectedPrefix := space.objectPrefix()
 
-	// Step 1 (outside DB tx): sweep expired pending blobs & reconcile any
-	// existing pending or deleting rows for the requested SHAs against COS in
-	// bounded parallel so that:
-	// - abandoned uploads are cleaned from COS + DB
-	// - crash-before-confirm objects with exact matching size auto-promote
-	//   instead of deadlocking under x-cos-forbid-overwrite
-	// - mismatched/stale or GC-deleting COS objects are deleted before re-signing.
-	_ = sweepExpiredCloudSyncPendingBlobs(ctx, store, userID, now, cutoff)
+	_ = sweepExpiredCloudSyncPendingBlobsForSpace(ctx, store, space.TeamID, space.OwnerUserID, now, cutoff)
 
 	var preReconcileRows []model.CloudSyncBlob
 	if err := model.DB.WithContext(ctx).
-		Where("user_id = ? AND status IN ? AND sha256 IN ?", userID, []string{model.CloudSyncBlobStatusPending, model.CloudSyncBlobStatusDeleting}, allSHAs).
+		Where("team_id = ? AND user_id = ? AND status IN ? AND sha256 IN ?",
+			space.TeamID, space.OwnerUserID,
+			[]string{model.CloudSyncBlobStatusPending, model.CloudSyncBlobStatusDeleting},
+			allSHAs).
 		Find(&preReconcileRows).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询待确认素材失败")
 	}
@@ -205,17 +215,17 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 		}
 	}
 
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+	unlock := acquireCloudSyncSpaceSQLiteLock(space)
 	defer unlock()
 
 	var resp *CloudSyncBlobPresignUploadResponse
 	txErr := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockCloudSyncUserQuota(tx, userID); err != nil {
+		if err := lockCloudSyncSpaceQuota(tx, space); err != nil {
 			return err
 		}
 
 		var existingRows []model.CloudSyncBlob
-		if err := tx.Where("user_id = ? AND sha256 IN ?", userID, allSHAs).Find(&existingRows).Error; err != nil {
+		if err := tx.Where("team_id = ? AND user_id = ? AND sha256 IN ?", space.TeamID, space.OwnerUserID, allSHAs).Find(&existingRows).Error; err != nil {
 			return err
 		}
 		existingBySHA := make(map[string]model.CloudSyncBlob, len(existingRows))
@@ -227,6 +237,7 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 		toUpload := make([]normalizedUploadItem, 0, len(deduped))
 		excludeFromOtherPending := make([]string, 0, len(deduped))
 		var promoteBytes int64
+		var memberPromoteBytes int64
 		var uploadBatchBytes int64
 
 		for _, item := range deduped {
@@ -263,6 +274,9 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 					toPromote = append(toPromote, existing)
 					excludeFromOtherPending = append(excludeFromOtherPending, item.SHA256)
 					promoteBytes += existing.SizeBytes
+					if existing.UploaderUserID == userID {
+						memberPromoteBytes += existing.SizeBytes
+					}
 					continue
 				}
 			}
@@ -274,21 +288,36 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 			uploadBatchBytes += item.SizeBytes
 		}
 
-		readyBytes, _, err := sumCloudSyncReadyBytes(tx, userID)
+		readyBytes, _, err := sumCloudSyncSpaceReadyBytes(tx, space.TeamID, space.OwnerUserID)
 		if err != nil {
 			return err
 		}
-		otherPendingBytes, err := sumCloudSyncActivePendingBytes(tx, userID, cutoff, excludeFromOtherPending)
+		otherPendingBytes, err := sumCloudSyncSpaceActivePendingBytes(tx, space.TeamID, space.OwnerUserID, cutoff, excludeFromOtherPending)
 		if err != nil {
 			return err
 		}
-		if promoteBytes+uploadBatchBytes > 0 && readyBytes+otherPendingBytes+promoteBytes+uploadBatchBytes > cfg.DefaultQuotaBytes {
-			return newCloudSyncQuotaExceededError(cfg.DefaultQuotaBytes, readyBytes, otherPendingBytes, promoteBytes+uploadBatchBytes)
+		if promoteBytes+uploadBatchBytes > 0 && readyBytes+otherPendingBytes+promoteBytes+uploadBatchBytes > space.StorageLimitBytes {
+			return newCloudSyncQuotaExceededError(space.StorageLimitBytes, readyBytes, otherPendingBytes, promoteBytes+uploadBatchBytes)
+		}
+
+		// Enforce optional per-member storage cap inside team shared pool.
+		if space.TeamID > 0 && space.MemberStorageLimitBytes > 0 && memberPromoteBytes+uploadBatchBytes > 0 {
+			memberReadyBytes, mErr := sumCloudSyncMemberTeamReadyBytes(tx, space.TeamID, userID)
+			if mErr != nil {
+				return mErr
+			}
+			memberOtherPendingBytes, mErr := sumCloudSyncMemberTeamActivePendingBytes(tx, space.TeamID, userID, cutoff, excludeFromOtherPending)
+			if mErr != nil {
+				return mErr
+			}
+			if memberReadyBytes+memberOtherPendingBytes+memberPromoteBytes+uploadBatchBytes > space.MemberStorageLimitBytes {
+				return newCloudSyncMemberStorageExceededError(space.MemberStorageLimitBytes, memberReadyBytes, memberOtherPendingBytes, memberPromoteBytes+uploadBatchBytes)
+			}
 		}
 
 		for _, row := range toPromote {
 			res := tx.Model(&model.CloudSyncBlob{}).
-				Where("id = ? AND user_id = ? AND status = ?", row.ID, userID, model.CloudSyncBlobStatusPending).
+				Where("id = ? AND team_id = ? AND user_id = ? AND status = ?", row.ID, space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusPending).
 				Updates(map[string]any{
 					"status":       model.CloudSyncBlobStatusReady,
 					"confirmed_at": now,
@@ -307,7 +336,7 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 
 		signedBySHA := make(map[string]CloudSyncBlobPresignUploadItemResponse, len(toUpload))
 		for _, item := range toUpload {
-			objectKey, keyErr := BuildCloudSyncBlobObjectKey(userID, item.SHA256)
+			objectKey, keyErr := space.buildObjectKey(item.SHA256)
 			if keyErr != nil {
 				return newCloudSyncError(http.StatusBadRequest, "invalid_request", "素材键生成失败")
 			}
@@ -321,17 +350,19 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 					existing.ObjectKey == objectKey &&
 					existing.SizeBytes == item.SizeBytes &&
 					existing.MimeType == item.MimeType &&
+					existing.UploaderUserID == userID &&
 					existing.CreatedAt == now &&
 					existing.ConfirmedAt == 0
 				if !unchangedUnexpired {
 					res := tx.Model(&model.CloudSyncBlob{}).
-						Where("id = ? AND user_id = ? AND status = ?", existing.ID, userID, model.CloudSyncBlobStatusPending).
+						Where("id = ? AND team_id = ? AND user_id = ? AND status = ?", existing.ID, space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusPending).
 						Updates(map[string]any{
-							"object_key":   objectKey,
-							"size_bytes":   item.SizeBytes,
-							"mime_type":    item.MimeType,
-							"created_at":   now,
-							"confirmed_at": 0,
+							"uploader_user_id": userID,
+							"object_key":       objectKey,
+							"size_bytes":       item.SizeBytes,
+							"mime_type":        item.MimeType,
+							"created_at":       now,
+							"confirmed_at":     0,
 						})
 					if res.Error != nil {
 						return res.Error
@@ -342,14 +373,16 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 				}
 			} else {
 				row := model.CloudSyncBlob{
-					UserID:      userID,
-					SHA256:      item.SHA256,
-					ObjectKey:   objectKey,
-					SizeBytes:   item.SizeBytes,
-					MimeType:    item.MimeType,
-					Status:      model.CloudSyncBlobStatusPending,
-					CreatedAt:   now,
-					ConfirmedAt: 0,
+					TeamID:         space.TeamID,
+					UserID:         space.OwnerUserID,
+					UploaderUserID: userID,
+					SHA256:         item.SHA256,
+					ObjectKey:      objectKey,
+					SizeBytes:      item.SizeBytes,
+					MimeType:       item.MimeType,
+					Status:         model.CloudSyncBlobStatusPending,
+					CreatedAt:      now,
+					ConfirmedAt:    0,
 				}
 				if err := tx.Create(&row).Error; err != nil {
 					return err
@@ -387,7 +420,7 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 
 		resp = &CloudSyncBlobPresignUploadResponse{
 			Items:        itemsResp,
-			QuotaBytes:   cfg.DefaultQuotaBytes,
+			QuotaBytes:   space.StorageLimitBytes,
 			UsedBytes:    readyBytes,
 			PendingBytes: otherPendingBytes + uploadBatchBytes,
 		}
@@ -404,8 +437,19 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 }
 
 func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobConfirmRequest) (*CloudSyncBlobConfirmResponse, error) {
+	return ConfirmCloudSyncBlobsForSpace(ctx, userID, "", req)
+}
+
+func ConfirmCloudSyncBlobsForSpace(ctx context.Context, userID int, teamPublicID string, req CloudSyncBlobConfirmRequest) (*CloudSyncBlobConfirmResponse, error) {
 	store, cfg, err := requireCloudSyncStoreAndUser(userID)
 	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := space.requireWriteAccess(); err != nil {
 		return nil, err
 	}
 	shas, err := normalizeCloudSyncSHA256List(req.SHA256s)
@@ -414,7 +458,9 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 	}
 
 	var rows []model.CloudSyncBlob
-	if err := model.DB.WithContext(ctx).Where("user_id = ? AND sha256 IN ?", userID, shas).Find(&rows).Error; err != nil {
+	if err := model.DB.WithContext(ctx).
+		Where("team_id = ? AND user_id = ? AND sha256 IN ?", space.TeamID, space.OwnerUserID, shas).
+		Find(&rows).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询素材记录失败")
 	}
 	rowBySHA := make(map[string]model.CloudSyncBlob, len(rows))
@@ -438,9 +484,7 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		}
 	}
 
-	// Verify all pending objects on COS outside any DB transaction using
-	// bounded parallelism so large batches never stall on serial COS RTTs.
-	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
+	expectedPrefix := space.objectPrefix()
 	pendingToCheck := make([]model.CloudSyncBlob, 0, len(shas))
 	for _, sha := range shas {
 		row := rowBySHA[sha]
@@ -502,18 +546,18 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		verifiedSizes[row.SHA256] = checkedSizes[i]
 	}
 
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+	unlock := acquireCloudSyncSpaceSQLiteLock(space)
 	defer unlock()
 
 	now := cloudSyncNow().Unix()
 	var resp *CloudSyncBlobConfirmResponse
 	txErr := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockCloudSyncUserQuota(tx, userID); err != nil {
+		if err := lockCloudSyncSpaceQuota(tx, space); err != nil {
 			return err
 		}
 
 		var currentRows []model.CloudSyncBlob
-		if err := tx.Where("user_id = ? AND sha256 IN ?", userID, shas).Find(&currentRows).Error; err != nil {
+		if err := tx.Where("team_id = ? AND user_id = ? AND sha256 IN ?", space.TeamID, space.OwnerUserID, shas).Find(&currentRows).Error; err != nil {
 			return err
 		}
 		currentBySHA := make(map[string]model.CloudSyncBlob, len(currentRows))
@@ -523,6 +567,7 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 
 		var toFlip []model.CloudSyncBlob
 		var newlyReadyBytes int64
+		var newlyReadyMemberBytes int64
 		for _, sha := range shas {
 			row, ok := currentBySHA[sha]
 			if !ok {
@@ -555,19 +600,31 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 			}
 			toFlip = append(toFlip, row)
 			newlyReadyBytes += row.SizeBytes
+			if row.UploaderUserID == userID {
+				newlyReadyMemberBytes += row.SizeBytes
+			}
 		}
 
-		readyBytes, _, err := sumCloudSyncReadyBytes(tx, userID)
+		readyBytes, _, err := sumCloudSyncSpaceReadyBytes(tx, space.TeamID, space.OwnerUserID)
 		if err != nil {
 			return err
 		}
-		if newlyReadyBytes > 0 && readyBytes+newlyReadyBytes > cfg.DefaultQuotaBytes {
-			return newCloudSyncQuotaExceededError(cfg.DefaultQuotaBytes, readyBytes, 0, newlyReadyBytes)
+		if newlyReadyBytes > 0 && readyBytes+newlyReadyBytes > space.StorageLimitBytes {
+			return newCloudSyncQuotaExceededError(space.StorageLimitBytes, readyBytes, 0, newlyReadyBytes)
+		}
+		if space.TeamID > 0 && space.MemberStorageLimitBytes > 0 && newlyReadyMemberBytes > 0 {
+			memberReadyBytes, mErr := sumCloudSyncMemberTeamReadyBytes(tx, space.TeamID, userID)
+			if mErr != nil {
+				return mErr
+			}
+			if memberReadyBytes+newlyReadyMemberBytes > space.MemberStorageLimitBytes {
+				return newCloudSyncMemberStorageExceededError(space.MemberStorageLimitBytes, memberReadyBytes, 0, newlyReadyMemberBytes)
+			}
 		}
 
 		for _, row := range toFlip {
 			res := tx.Model(&model.CloudSyncBlob{}).
-				Where("id = ? AND user_id = ? AND status = ?", row.ID, userID, model.CloudSyncBlobStatusPending).
+				Where("id = ? AND team_id = ? AND user_id = ? AND status = ?", row.ID, space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusPending).
 				Updates(map[string]any{
 					"status":       model.CloudSyncBlobStatusReady,
 					"confirmed_at": now,
@@ -589,7 +646,7 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		resp = &CloudSyncBlobConfirmResponse{
 			Confirmed:  shas,
 			UsedBytes:  readyBytes + newlyReadyBytes,
-			QuotaBytes: cfg.DefaultQuotaBytes,
+			QuotaBytes: space.StorageLimitBytes,
 		}
 		return nil
 	})
@@ -604,7 +661,15 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 }
 
 func PresignCloudSyncBlobDownload(ctx context.Context, userID int, req CloudSyncBlobPresignDownloadRequest) (*CloudSyncBlobPresignDownloadResponse, error) {
-	store, _, err := requireCloudSyncStoreAndUser(userID)
+	return PresignCloudSyncBlobDownloadForSpace(ctx, userID, "", req)
+}
+
+func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamPublicID string, req CloudSyncBlobPresignDownloadRequest) (*CloudSyncBlobPresignDownloadResponse, error) {
+	store, cfg, err := requireCloudSyncStoreAndUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +680,7 @@ func PresignCloudSyncBlobDownload(ctx context.Context, userID int, req CloudSync
 
 	var rows []model.CloudSyncBlob
 	if err := model.DB.WithContext(ctx).
-		Where("user_id = ? AND status = ? AND sha256 IN ?", userID, model.CloudSyncBlobStatusReady, shas).
+		Where("team_id = ? AND user_id = ? AND status = ? AND sha256 IN ?", space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusReady, shas).
 		Find(&rows).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询素材记录失败")
 	}
@@ -624,12 +689,14 @@ func PresignCloudSyncBlobDownload(ctx context.Context, userID int, req CloudSync
 		rowBySHA[row.SHA256] = row
 	}
 
-	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
+	expectedPrefix := space.objectPrefix()
+	nowTime := cloudSyncNow()
 	expiresInSeconds := int(cloudSyncDefaultPresignTTL.Seconds())
-	expiresAt := cloudSyncNow().Add(cloudSyncDefaultPresignTTL).Unix()
+	expiresAt := nowTime.Add(cloudSyncDefaultPresignTTL).Unix()
 	urls := make(map[string]string, len(rows))
 	missing := make([]string, 0)
 	items := make([]CloudSyncBlobPresignDownloadItemResponse, 0, len(rows))
+	var batchBytes int64
 
 	for _, sha := range shas {
 		row, ok := rowBySHA[sha]
@@ -652,12 +719,31 @@ func PresignCloudSyncBlobDownload(ctx context.Context, userID int, req CloudSync
 			DownloadURL: downloadURL,
 			ExpiresAt:   expiresAt,
 		})
+		batchBytes += row.SizeBytes
 	}
+
+	var dlUsedAfter int64
+	if batchBytes > 0 {
+		dlUsedAfter, err = reserveCloudSyncDownloadBytesTx(ctx, space, batchBytes, int64(len(items)), nowTime.Unix())
+		if err != nil {
+			var syncErr *CloudSyncError
+			if errors.As(err, &syncErr) {
+				return nil, syncErr
+			}
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "记录云端下载流量失败")
+		}
+	} else {
+		dlUsedAfter, _, _ = getCloudSyncMonthlyDownloadUsage(model.DB.WithContext(ctx), space.ScopeType, space.ScopeID, space.UsageMonth)
+	}
+
 	sort.Strings(missing)
 	return &CloudSyncBlobPresignDownloadResponse{
-		URLs:             urls,
-		Missing:          missing,
-		ExpiresInSeconds: expiresInSeconds,
-		Items:            items,
+		URLs:                      urls,
+		Missing:                   missing,
+		ExpiresInSeconds:          expiresInSeconds,
+		Items:                     items,
+		MonthlyDownloadUsedBytes:  dlUsedAfter,
+		MonthlyDownloadLimitBytes: space.MonthlyDownloadLimitBytes,
+		UsageMonth:                space.UsageMonth,
 	}, nil
 }

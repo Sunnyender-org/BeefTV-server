@@ -18,6 +18,7 @@ func setupBeefTVTeamTestTables(t *testing.T) {
 	require.NoError(t, DB.AutoMigrate(
 		&BeefTVMembershipPlan{},
 		&BeefTVMembership{},
+		&BeefTVMembershipOrder{},
 		&BeefTVTeam{},
 		&BeefTVTeamMember{},
 		&BeefTVTeamInvite{},
@@ -33,6 +34,7 @@ func setupBeefTVTeamTestTables(t *testing.T) {
 	for _, tbl := range []string{
 		"beeftv_membership_plans",
 		"beeftv_memberships",
+		"beeftv_membership_orders",
 		"beeftv_teams",
 		"beeftv_team_members",
 		"beeftv_team_invites",
@@ -99,7 +101,39 @@ func TestBeefTVMembershipPlanSeedingAndLiveUpdate(t *testing.T) {
 	require.EqualValues(t, 3900, reloaded.MonthlyPriceFen)
 }
 
-func TestBeefTVMembershipWalletSubscribeRenewAndSeatUpgrade(t *testing.T) {
+func createAndCompleteTestMembershipOrder(t *testing.T, tradeNo string, params BeefTVMembershipOrderQuoteParams, now time.Time) (*BeefTVMembershipOrder, *BeefTVSubscribeResult, error) {
+	t.Helper()
+	quote, err := PrepareBeefTVMembershipOrderQuote(params, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	order := &BeefTVMembershipOrder{
+		TradeNo:       tradeNo,
+		UserID:        params.UserID,
+		Action:        quote.Action,
+		PlanCode:      quote.PlanCode,
+		PlanName:      quote.PlanName,
+		BillingCycle:  quote.BillingCycle,
+		TeamPublicID:  quote.TeamPublicID,
+		TeamName:      quote.TeamName,
+		ExtraSeats:    quote.ExtraSeats,
+		AddSeats:      quote.AddSeats,
+		AmountFen:     quote.AmountFen,
+		Money:         float64(quote.AmountFen) / 100.0,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     now.Add(3 * time.Minute).Unix(),
+		CreateTime:    now.Unix(),
+		UpdatedAt:     now.Unix(),
+	}
+	if err := CreateBeefTVMembershipOrder(order); err != nil {
+		return nil, nil, err
+	}
+	completed, res, _, err := CompleteBeefTVMembershipOrder(tradeNo, "wx_tx_"+tradeNo, quote.AmountFen, now)
+	return completed, res, err
+}
+
+func TestBeefTVMembershipDirectOrderSubscribeRenewSeatsAndTOCTOU(t *testing.T) {
 	setupBeefTVTeamTestTables(t)
 	oldQPU := common.QuotaPerUnit
 	common.QuotaPerUnit = 500000
@@ -113,86 +147,65 @@ func TestBeefTVMembershipWalletSubscribeRenewAndSeatUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, BeefTVPlanFree, effFree.PlanCode)
 
-	// Subscribe to Pro monthly (¥29) from enterprise wallet.
-	proRes, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	// Subscribe to Pro monthly (¥29) via standalone cash order.
+	_, proRes, err := createAndCompleteTestMembershipOrder(t, "WXMPRO000000000001", BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanPro,
 		BillingCycle: BeefTVBillingCycleMonthly,
-		RequestID:    "sub_pro_1",
 	}, now)
 	require.NoError(t, err)
 	require.EqualValues(t, 2900, proRes.PaidFen)
+	require.EqualValues(t, 0, proRes.PaidQuota)
 	require.Equal(t, BeefTVPlanPro, proRes.Membership.PlanCode)
 	require.Equal(t, now.Add(30*24*time.Hour).Unix(), proRes.Membership.CurrentPeriodEnd)
 
-	// Idempotent replay with the same RequestID must NOT double-charge.
-	proReplay, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
-		UserID:       owner.Id,
-		PlanCode:     BeefTVPlanPro,
-		BillingCycle: BeefTVBillingCycleMonthly,
-		RequestID:    "sub_pro_1",
-	}, now.Add(time.Minute))
+	// Replaying CompleteBeefTVMembershipOrder on the same trade_no is strictly idempotent.
+	replayed, _, transitioned, err := CompleteBeefTVMembershipOrder("WXMPRO000000000001", "wx_tx_WXMPRO000000000001", 2900, now.Add(time.Minute))
 	require.NoError(t, err)
-	require.Equal(t, proRes.Membership.ID, proReplay.Membership.ID)
-	require.EqualValues(t, 0, proReplay.PaidFen)
+	require.False(t, transitioned)
+	require.Equal(t, proRes.Membership.ID, replayed.MembershipID)
 
-	// Domestic wallet untouched; enterprise wallet deducted ¥29 once.
+	// Both enterprise and domestic compute wallets remain 100% UNTOUCHED.
 	entQuota, err := GetUserQuotaForMarket(owner.Id, WalletMarketEnterprise, true)
 	require.NoError(t, err)
-	require.Equal(t, (1000-29)*500000, entQuota)
+	require.Equal(t, 1000*500000, entQuota)
 	domQuota, err := GetUserQuotaForMarket(owner.Id, WalletMarketDomestic, true)
 	require.NoError(t, err)
 	require.Equal(t, 999*500000, domQuota)
 
 	// Renew Pro stacks another 30 days on top of existing CurrentPeriodEnd.
-	proRenew, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, proRenew, err := createAndCompleteTestMembershipOrder(t, "WXMPRO000000000002", BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanPro,
 		BillingCycle: BeefTVBillingCycleMonthly,
-		RequestID:    "sub_pro_2",
 	}, now.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, now.Add(60*24*time.Hour).Unix(), proRenew.Membership.CurrentPeriodEnd)
 
-	// Historical request_id ("sub_pro_1") MUST survive subsequent renewals without double-charging!
-	proOldReplay, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
-		UserID:       owner.Id,
-		PlanCode:     BeefTVPlanPro,
+	// Fallback team name with 60-rune DisplayName truncates safely on settlement.
+	longOwner := createEnterpriseTestUser(t, 0, 0)
+	longName := "长名称测试用户零一二三四五六七八九零一二三四五六七八九零一二三四五六七八九零一二三四五六七八九零一二三四五六七八九零一二"
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", longOwner.Id).Update("display_name", longName).Error)
+	_, longStudioRes, err := createAndCompleteTestMembershipOrder(t, "WXMSTDLONGNAME0001", BeefTVMembershipOrderQuoteParams{
+		UserID:       longOwner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
-		RequestID:    "sub_pro_1",
-	}, now.Add(2*time.Hour))
+	}, now)
 	require.NoError(t, err)
-	require.Equal(t, proRes.Membership.ID, proOldReplay.Membership.ID)
-	require.EqualValues(t, 0, proOldReplay.PaidFen)
-	require.EqualValues(t, 0, proOldReplay.PaidQuota)
-
-	// Replaying same request_id with mismatched billing cycle fails cleanly.
-	_, err = SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
-		UserID:       owner.Id,
-		PlanCode:     BeefTVPlanPro,
-		BillingCycle: BeefTVBillingCycleYearly,
-		RequestID:    "sub_pro_1",
-	}, now.Add(2*time.Hour))
-	require.ErrorIs(t, err, ErrBeefTVInvalidInput)
-
-	// Overlong request_id (>96 bytes) fails with ErrBeefTVInvalidInput (HTTP 400, not MySQL 500).
-	_, err = SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
-		UserID:       owner.Id,
-		PlanCode:     BeefTVPlanPro,
-		BillingCycle: BeefTVBillingCycleMonthly,
-		RequestID:    string(make([]byte, 120)),
-	}, now.Add(2*time.Hour))
-	require.ErrorIs(t, err, ErrBeefTVInvalidInput)
+	require.LessOrEqual(t, len([]rune(longStudioRes.Team.Name)), 60)
 
 	// Subscribe to Studio monthly with 1 extra seat (¥299 + ¥49 = ¥348) -> 6 seats total.
 	oneExtra := 1
-	studioRes, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, studioRes, err := createAndCompleteTestMembershipOrder(t, "WXMSTUDIO000000001", BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamName:     "后期主力团队",
 		ExtraSeats:   &oneExtra,
-		RequestID:    "sub_studio_1",
 	}, now)
 	require.NoError(t, err)
 	require.NotNil(t, studioRes.Team)
@@ -201,52 +214,183 @@ func TestBeefTVMembershipWalletSubscribeRenewAndSeatUpgrade(t *testing.T) {
 
 	// Mid-cycle seat upgrade (+2 seats with 15 days left -> ceiling 1 billing month: 2 * 4900 = 9800 fen).
 	halfTime := now.Add(15 * 24 * time.Hour)
-	seatRes, err := AddBeefTVTeamSeatsFromWallet(owner.Id, studioRes.Team.PublicID, 2, "seat_up_1", halfTime)
+	_, seatRes, err := createAndCompleteTestMembershipOrder(t, "WXMSTUDIOSEAT00001", BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionAddSeats,
+		TeamPublicID: studioRes.Team.PublicID,
+		AddSeats:     2,
+	}, halfTime)
 	require.NoError(t, err)
 	require.Equal(t, 8, seatRes.Membership.SeatLimit)
 	require.Equal(t, 3, seatRes.Membership.ExtraSeats)
 	require.EqualValues(t, 9800, seatRes.PaidFen)
 
-	// Replay seat upgrade with same request_id is idempotent (no double seats, no double charge).
-	seatReplay, err := AddBeefTVTeamSeatsFromWallet(owner.Id, studioRes.Team.PublicID, 2, "seat_up_1", halfTime.Add(time.Minute))
-	require.NoError(t, err)
-	require.Equal(t, 8, seatReplay.Membership.SeatLimit)
-	require.EqualValues(t, 0, seatReplay.PaidFen)
-
-	// Reusing seat_upgrade request_id on wallet transfer MUST fail with ErrBeefTVInvalidInput.
-	_, _, err = TransferBeefTVTeamWallet(studioRes.Team.PublicID, owner.Id, "to_team", 500000, "", "seat_up_1", halfTime)
-	require.ErrorIs(t, err, ErrBeefTVInvalidInput)
-
-	// Confirm seat_upgrade ledger row was recorded.
+	// Confirm seat_upgrade ledger row was recorded with 0 delta_quota.
 	ledgers, total, err := ListBeefTVTeamLedger(studioRes.Team.ID, 1, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Equal(t, "seat_upgrade", ledgers[0].EntryType)
 
-	// Active Studio renewal MUST reject changing extra_seats (prevents both silent seat drop and pricing bypass).
+	// Active Studio renewal MUST reject changing extra_seats at quote time.
 	zeroExtra := 0
-	_, err = SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, err = PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamPublicID: studioRes.Team.PublicID,
 		ExtraSeats:   &zeroExtra,
-		RequestID:    "sub_studio_shrink",
 	}, halfTime)
 	require.ErrorIs(t, err, ErrBeefTVInvalidSeatCount)
 
-	// Active Studio renewal with ExtraSeats == nil preserves all 3 paid extra seats (8 seats total).
-	renewKeepSeats, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	// Pending conflicting team order guard: pending renew order blocks creating add_seats order.
+	pendingRenewQuote, err := PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanStudio,
+		BillingCycle: BeefTVBillingCycleYearly,
+		TeamPublicID: studioRes.Team.PublicID,
+	}, halfTime)
+	require.NoError(t, err)
+	require.Equal(t, 3, pendingRenewQuote.ExtraSeats)
+	pendingRenewOrder := &BeefTVMembershipOrder{
+		TradeNo:       "WXMCONFLICTRENEW01",
+		UserID:        owner.Id,
+		Action:        BeefTVMembershipOrderActionSubscribe,
+		PlanCode:      pendingRenewQuote.PlanCode,
+		PlanName:      pendingRenewQuote.PlanName,
+		BillingCycle:  pendingRenewQuote.BillingCycle,
+		TeamPublicID:  pendingRenewQuote.TeamPublicID,
+		TeamName:      pendingRenewQuote.TeamName,
+		ExtraSeats:    pendingRenewQuote.ExtraSeats,
+		AmountFen:     pendingRenewQuote.AmountFen,
+		Money:         float64(pendingRenewQuote.AmountFen) / 100.0,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     halfTime.Add(3 * time.Minute).Unix(),
+		CreateTime:    halfTime.Unix(),
+		UpdatedAt:     halfTime.Unix(),
+	}
+	require.NoError(t, CreateBeefTVMembershipOrder(pendingRenewOrder))
+	_, err = PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionAddSeats,
+		TeamPublicID: studioRes.Team.PublicID,
+		AddSeats:     5,
+	}, halfTime.Add(10*time.Second))
+	require.ErrorIs(t, err, ErrBeefTVMembershipOrderConflict)
+
+	// Even if a conflicting add_seats order somehow completed first (e.g. legacy pending),
+	// settling an outdated subscribe order whose ExtraSeats no longer matches current.ExtraSeats MUST FAIL (no free seat arbitrage!).
+	require.NoError(t, ExpireBeefTVMembershipOrder("WXMCONFLICTRENEW01", halfTime.Unix()))
+	staleRenewOrder := &BeefTVMembershipOrder{
+		TradeNo:       "WXMSTALERENEW00001",
+		UserID:        owner.Id,
+		Action:        BeefTVMembershipOrderActionSubscribe,
+		PlanCode:      BeefTVPlanStudio,
+		PlanName:      "Studio 团队版",
+		BillingCycle:  BeefTVBillingCycleYearly,
+		TeamPublicID:  studioRes.Team.PublicID,
+		TeamName:      studioRes.Team.Name,
+		ExtraSeats:    0, // priced for 0 extra seats, but team currently has 3!
+		AmountFen:     298000,
+		Money:         2980,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     halfTime.Add(3 * time.Minute).Unix(),
+		CreateTime:    halfTime.Unix(),
+		UpdatedAt:     halfTime.Unix(),
+	}
+	require.NoError(t, CreateBeefTVMembershipOrder(staleRenewOrder))
+	_, _, _, err = CompleteBeefTVMembershipOrder("WXMSTALERENEW00001", "wx_stale_1", 298000, halfTime.Add(time.Minute))
+	require.ErrorIs(t, err, ErrBeefTVMembershipOrderConflict)
+	require.NoError(t, ExpireBeefTVMembershipOrder("WXMSTALERENEW00001", halfTime.Unix()))
+
+	// Amount mismatch at settlement MUST FAIL.
+	_, err = PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanPro,
+		BillingCycle: BeefTVBillingCycleMonthly,
+	}, halfTime)
+	require.NoError(t, err)
+	badAmtOrder := &BeefTVMembershipOrder{
+		TradeNo:       "WXMBADAMOUNT000001",
+		UserID:        owner.Id,
+		Action:        BeefTVMembershipOrderActionSubscribe,
+		PlanCode:      BeefTVPlanPro,
+		PlanName:      "Pro 个人版",
+		BillingCycle:  BeefTVBillingCycleMonthly,
+		AmountFen:     2900,
+		Money:         29,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     halfTime.Add(3 * time.Minute).Unix(),
+		CreateTime:    halfTime.Unix(),
+		UpdatedAt:     halfTime.Unix(),
+	}
+	require.NoError(t, CreateBeefTVMembershipOrder(badAmtOrder))
+	_, _, _, err = CompleteBeefTVMembershipOrder("WXMBADAMOUNT000001", "wx_bad_amt", 100, halfTime.Add(time.Minute))
+	require.ErrorIs(t, err, ErrBeefTVMembershipOrderAmountMismatch)
+
+	// Active Studio renewal with ExtraSeats == nil preserves all 3 paid extra seats (8 seats total).
+	_, renewKeepSeats, err := createAndCompleteTestMembershipOrder(t, "WXMSTUDIOKEEP00001", BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamPublicID: studioRes.Team.PublicID,
-		RequestID:    "sub_studio_keep_seats",
 	}, halfTime)
 	require.NoError(t, err)
 	require.Equal(t, 8, renewKeepSeats.Membership.SeatLimit)
 	require.Equal(t, 3, renewKeepSeats.Membership.ExtraSeats)
 	require.EqualValues(t, 29900+3*4900, renewKeepSeats.PaidFen)
+
+	// Add 5 extra members (total 6 members: owner + 5) then let membership expire:
+	// renewing with extra_seats=0 (5 seats < 6 occupied) MUST be rejected at quote AND settlement!
+	for i := 0; i < 5; i++ {
+		m := createEnterpriseTestUser(t, 0, 0)
+		_, _, addErr := AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
+			ActorRole:    common.RoleRootUser,
+			TeamPublicID: studioRes.Team.PublicID,
+			TargetUserID: m.Id,
+			Role:         BeefTVTeamRoleMember,
+		}, halfTime)
+		require.NoError(t, addErr)
+	}
+	afterExpiry := time.Unix(renewKeepSeats.Membership.CurrentPeriodEnd+86400, 0)
+	_, err = PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanStudio,
+		BillingCycle: BeefTVBillingCycleMonthly,
+		TeamPublicID: studioRes.Team.PublicID,
+		ExtraSeats:   &zeroExtra,
+	}, afterExpiry)
+	require.ErrorIs(t, err, ErrBeefTVTeamSeatFull)
+
+	// Also verify add_seats order created before expiry CANNOT settle after membership expires!
+	preExpirySeatOrder := &BeefTVMembershipOrder{
+		TradeNo:       "WXMEXPSEAT00000001",
+		UserID:        owner.Id,
+		Action:        BeefTVMembershipOrderActionAddSeats,
+		PlanCode:      BeefTVPlanStudio,
+		PlanName:      "Studio 团队版",
+		BillingCycle:  BeefTVBillingCycleMonthly,
+		TeamPublicID:  studioRes.Team.PublicID,
+		TeamName:      studioRes.Team.Name,
+		AddSeats:      2,
+		AmountFen:     9800,
+		Money:         98,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     afterExpiry.Add(3 * time.Minute).Unix(),
+		CreateTime:    afterExpiry.Unix(),
+		UpdatedAt:     afterExpiry.Unix(),
+	}
+	require.NoError(t, CreateBeefTVMembershipOrder(preExpirySeatOrder))
+	_, _, _, err = CompleteBeefTVMembershipOrder("WXMEXPSEAT00000001", "wx_exp_seat", 9800, afterExpiry.Add(time.Minute))
+	require.ErrorIs(t, err, ErrBeefTVStudioRequired)
 
 	// Yearly Studio seat expansion caps per-seat fee at ExtraSeatYearlyFen (¥490, NOT 12*¥49=¥588).
 	studioPlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
@@ -657,22 +801,22 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	u5 := createEnterpriseTestUser(t, 0, 0)
 
 	// Create a Studio team (default 5 seats: owner + 4 members) and a second team.
-	sub1, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, sub1, err := createAndCompleteTestMembershipOrder(t, "WXMADMINGOV0000001", BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamName:     "阿尔法剪辑组",
-		RequestID:    "admin_gov_sub_1",
 	}, now)
 	require.NoError(t, err)
 	team1 := sub1.Team
 
-	sub2, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, sub2, err := createAndCompleteTestMembershipOrder(t, "WXMADMINGOV0000002", BeefTVMembershipOrderQuoteParams{
 		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamName:     "贝塔后期组",
-		RequestID:    "admin_gov_sub_2",
 	}, now)
 	require.NoError(t, err)
 	team2 := sub2.Team
@@ -821,12 +965,12 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	// 8. SiteAdmin (role=10) cannot view or mutate a Root-owned team!
 	rootOwner := createEnterpriseTestUser(t, 0, 2000*500000)
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", rootOwner.Id).Update("role", common.RoleRootUser).Error)
-	rootSub, err := SubscribeBeefTVMembershipFromWallet(BeefTVSubscribeParams{
+	_, rootSub, err := createAndCompleteTestMembershipOrder(t, "WXMADMINGOVROOT001", BeefTVMembershipOrderQuoteParams{
 		UserID:       rootOwner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
 		PlanCode:     BeefTVPlanStudio,
 		BillingCycle: BeefTVBillingCycleMonthly,
 		TeamName:     "超管专属团队",
-		RequestID:    "admin_gov_sub_root",
 	}, now)
 	require.NoError(t, err)
 

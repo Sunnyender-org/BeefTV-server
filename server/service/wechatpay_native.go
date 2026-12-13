@@ -195,7 +195,7 @@ func (c *WeChatPayNativeClient) currentTime() time.Time {
 // CreateNativeOrder invokes POST /v3/pay/transactions/native and verifies the
 // returned code_url and optional Wechatpay-Signature response header.
 func (c *WeChatPayNativeClient) CreateNativeOrder(ctx context.Context, req WeChatNativeOrderRequest) (*WeChatNativeOrderResponse, error) {
-	if !operation_setting.IsWeChatNativeTradeNo(req.OutTradeNo) {
+	if !operation_setting.IsWeChatNativeTradeNo(req.OutTradeNo) && !operation_setting.IsWeChatNativeMembershipTradeNo(req.OutTradeNo) {
 		return nil, errors.New("invalid wechat out_trade_no format")
 	}
 	if req.TotalCents <= 0 {
@@ -258,7 +258,7 @@ func (c *WeChatPayNativeClient) CreateNativeOrder(ctx context.Context, req WeCha
 
 // QueryOrderByOutTradeNo invokes GET /v3/pay/transactions/out-trade-no/{out_trade_no}?mchid={mchid}.
 func (c *WeChatPayNativeClient) QueryOrderByOutTradeNo(ctx context.Context, outTradeNo string) (*WeChatPayTransaction, error) {
-	if !operation_setting.IsWeChatNativeTradeNo(outTradeNo) {
+	if !operation_setting.IsWeChatNativeTradeNo(outTradeNo) && !operation_setting.IsWeChatNativeMembershipTradeNo(outTradeNo) {
 		return nil, errors.New("invalid wechat out_trade_no format")
 	}
 	query := url.Values{}
@@ -279,7 +279,7 @@ func (c *WeChatPayNativeClient) QueryOrderByOutTradeNo(ctx context.Context, outT
 
 // CloseOrder invokes POST /v3/pay/transactions/out-trade-no/{out_trade_no}/close.
 func (c *WeChatPayNativeClient) CloseOrder(ctx context.Context, outTradeNo string) error {
-	if !operation_setting.IsWeChatNativeTradeNo(outTradeNo) {
+	if !operation_setting.IsWeChatNativeTradeNo(outTradeNo) && !operation_setting.IsWeChatNativeMembershipTradeNo(outTradeNo) {
 		return errors.New("invalid wechat out_trade_no format")
 	}
 	requestPath := "/v3/pay/transactions/out-trade-no/" + outTradeNo + "/close"

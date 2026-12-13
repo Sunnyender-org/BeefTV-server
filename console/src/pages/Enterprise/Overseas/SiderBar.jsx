@@ -316,7 +316,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         className: hasAdminRole ? '' : 'tableHiddle',
       },
       {
-        text: t('订阅管理'),
+        text: isBeefTVSite() ? '会员与云同步' : t('订阅管理'),
         itemKey: 'subscription',
         to: '/subscription',
         className: hasAdminRole ? '' : 'tableHiddle',

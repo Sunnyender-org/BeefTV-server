@@ -24,7 +24,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const RiskControlUserWhitelistOptionKey = "RiskControlUserWhitelist"
+const (
+	RiskControlUserWhitelistOptionKey    = "RiskControlUserWhitelist"
+	CloudSyncAccessModeOptionKey         = "CloudSyncAccessMode"
+	CloudSyncAllowlistOptionKey          = "CloudSyncAllowlistUserIDs"
+	CloudSyncTrashRetentionDaysOptionKey = "CloudSyncTrashRetentionDays"
+	CloudSyncMaxBlobMBOptionKey          = "CloudSyncMaxBlobMB"
+	CloudSyncMaxCanvasesOptionKey        = "CloudSyncMaxCanvasesPerUser"
+)
 
 var ErrOptionVersionConflict = errors.New("option version conflict")
 
@@ -81,6 +88,47 @@ func validateOptionValue(key, value string) error {
 	case "GlobalTesterEnabled":
 		if value != "true" && value != "false" {
 			return errors.New("invalid tester enabled value")
+		}
+	case CloudSyncAccessModeOptionKey:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "", "open", "allowlist", "disabled":
+		default:
+			return fmt.Errorf("invalid cloud sync access mode: %q", value)
+		}
+	case CloudSyncAllowlistOptionKey:
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			for _, part := range strings.Split(trimmed, ",") {
+				tok := strings.TrimSpace(part)
+				if tok == "" {
+					return errors.New("cloud sync allowlist contains an empty user id")
+				}
+				id, err := strconv.Atoi(tok)
+				if err != nil || id <= 0 {
+					return fmt.Errorf("cloud sync allowlist must contain positive integer user ids: %q", tok)
+				}
+			}
+		}
+	case CloudSyncTrashRetentionDaysOptionKey:
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			days, err := strconv.Atoi(trimmed)
+			if err != nil || days < 1 || days > 30 {
+				return fmt.Errorf("cloud sync trash retention days must be in [1, 30]: %q", value)
+			}
+		}
+	case CloudSyncMaxBlobMBOptionKey:
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			mb, err := strconv.Atoi(trimmed)
+			if err != nil || mb < 10 || mb > 2048 {
+				return fmt.Errorf("cloud sync max blob MB must be in [10, 2048]: %q", value)
+			}
+		}
+	case CloudSyncMaxCanvasesOptionKey:
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			n, err := strconv.Atoi(trimmed)
+			if err != nil || n < 10 || n > 5000 {
+				return fmt.Errorf("cloud sync max canvases per user must be in [10, 5000]: %q", value)
+			}
 		}
 	case "TencentCaptchaEnabled":
 		if value != "true" && value != "false" {
@@ -1284,6 +1332,9 @@ func updateOptionMap(key string, value string) (err error) {
 
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

@@ -12,15 +12,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -32,7 +29,7 @@ const (
 	cloudSyncMaxPayloadBytes            = 16 << 20 // 16 MiB
 	cloudSyncMaxDrawingsBytes           = 8 << 20  // 8 MiB
 	cloudSyncMaxManifestBytes           = 2 << 20  // 2 MiB
-	cloudSyncMaxRevisions         int64 = 50
+	cloudSyncMaxRevisions         int64 = 200
 	cloudSyncDefaultCanvasLimit         = 100
 	cloudSyncMaxCanvasLimit             = 500
 	cloudSyncMaxTitleBytes              = 240
@@ -48,9 +45,6 @@ var (
 	cloudSyncCanvasIDRegex         = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 	cloudSyncNow                   = time.Now
 	errCloudSyncConcurrentConflict = errors.New("cloud sync concurrent revision conflict")
-
-	cloudSyncSQLiteUserLocksMu sync.Mutex
-	cloudSyncSQLiteUserLocks   = map[int]*sync.Mutex{}
 
 	cloudSyncDisallowedMimeTypes = map[string]struct{}{
 		"text/html":                {},
@@ -111,19 +105,34 @@ type CloudSyncQuotaExceededData struct {
 }
 
 type CloudSyncStatusResponse struct {
-	Enabled             bool   `json:"enabled"`
-	UserID              int    `json:"user_id"`
-	Username            string `json:"username"`
-	QuotaBytes          int64  `json:"quota_bytes"`
-	UsedBytes           int64  `json:"used_bytes"`
-	PendingBytes        int64  `json:"pending_bytes"`
-	RemainingBytes      int64  `json:"remaining_bytes"`
-	MaxBlobBytes        int64  `json:"max_blob_bytes"`
-	BlobCount           int64  `json:"blob_count"`
-	CanvasCount         int64  `json:"canvas_count"`
-	TrashCanvasCount    int64  `json:"trash_canvas_count"`
-	TrashRetentionHours int    `json:"trash_retention_hours"`
-	ServerTime          int64  `json:"server_time"`
+	Enabled                   bool                    `json:"enabled"`
+	UserID                    int                     `json:"user_id"`
+	Username                  string                  `json:"username"`
+	SpaceType                 string                  `json:"space_type"`
+	TeamID                    string                  `json:"team_id"`
+	SpaceName                 string                  `json:"space_name"`
+	Role                      string                  `json:"role"`
+	PlanCode                  string                  `json:"plan_code"`
+	PlanName                  string                  `json:"plan_name"`
+	PlanStatus                string                  `json:"plan_status"`
+	QuotaBytes                int64                   `json:"quota_bytes"`
+	UsedBytes                 int64                   `json:"used_bytes"`
+	PendingBytes              int64                   `json:"pending_bytes"`
+	RemainingBytes            int64                   `json:"remaining_bytes"`
+	MemberStorageLimitBytes   int64                   `json:"member_storage_limit_bytes,omitempty"`
+	MemberStorageUsedBytes    int64                   `json:"member_storage_used_bytes,omitempty"`
+	MonthlyDownloadLimitBytes int64                   `json:"monthly_download_limit_bytes"`
+	MonthlyDownloadUsedBytes  int64                   `json:"monthly_download_used_bytes"`
+	UsageMonth                string                  `json:"usage_month"`
+	CanWrite                  bool                    `json:"can_write"`
+	CanPurgeTrash             bool                    `json:"can_purge_trash"`
+	MaxBlobBytes              int64                   `json:"max_blob_bytes"`
+	BlobCount                 int64                   `json:"blob_count"`
+	CanvasCount               int64                   `json:"canvas_count"`
+	TrashCanvasCount          int64                   `json:"trash_canvas_count"`
+	TrashRetentionHours       int                     `json:"trash_retention_hours"`
+	ServerTime                int64                   `json:"server_time"`
+	Spaces                    []CloudSyncSpaceSummary `json:"spaces"`
 }
 
 const cloudSyncCOSParallelLimit = 8
@@ -186,6 +195,9 @@ func requireCloudSyncStoreAndUser(userID int) (CloudSyncBlobStore, CloudSyncConf
 	if store == nil {
 		return nil, cfg, newCloudSyncError(http.StatusServiceUnavailable, "sync_disabled", "云同步服务尚未启用")
 	}
+	if cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
+		return nil, cfg, newCloudSyncError(http.StatusServiceUnavailable, "sync_disabled", "云同步服务已暂停维护，请稍后再试")
+	}
 	if !cfg.IsUserAllowed(userID) {
 		return nil, cfg, newCloudSyncError(http.StatusForbidden, "sync_beta_restricted", "云同步功能当前仅对内测用户开放")
 	}
@@ -229,83 +241,6 @@ func newCloudSyncQuotaExceededError(quotaBytes, usedBytes, pendingBytes, request
 			RemainingBytes: remaining,
 		},
 	}
-}
-
-// acquireCloudSyncSQLiteUserLock serializes per-user quota transactions in
-// SQLite deployments where SELECT ... FOR UPDATE is unavailable. Must be called
-// BEFORE opening the DB transaction and released via defer.
-func acquireCloudSyncSQLiteUserLock(userID int) func() {
-	if !common.UsingSQLite {
-		return func() {}
-	}
-	cloudSyncSQLiteUserLocksMu.Lock()
-	mu, ok := cloudSyncSQLiteUserLocks[userID]
-	if !ok {
-		mu = &sync.Mutex{}
-		cloudSyncSQLiteUserLocks[userID] = mu
-	}
-	cloudSyncSQLiteUserLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
-}
-
-func lockCloudSyncUserQuota(tx *gorm.DB, userID int) error {
-	if common.UsingSQLite {
-		return nil
-	}
-	var user model.User
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", userID).First(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
-	return err
-}
-
-// sumCloudSyncReadyBytes returns the user's occupied storage bytes (ready +
-// deleting rows still awaiting physical COS deletion, preventing quota drift
-// when COS deletes fail) and the active ready blob count.
-func sumCloudSyncReadyBytes(db *gorm.DB, userID int) (int64, int64, error) {
-	var agg struct {
-		TotalBytes int64 `gorm:"column:total_bytes"`
-		TotalCount int64 `gorm:"column:total_count"`
-	}
-	err := db.Model(&model.CloudSyncBlob{}).
-		Select("COALESCE(SUM(size_bytes), 0) AS total_bytes, COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS total_count", model.CloudSyncBlobStatusReady).
-		Where("user_id = ? AND status IN ?", userID, []string{model.CloudSyncBlobStatusReady, model.CloudSyncBlobStatusDeleting}).
-		Scan(&agg).Error
-	return agg.TotalBytes, agg.TotalCount, err
-}
-
-func sumCloudSyncActivePendingBytes(db *gorm.DB, userID int, cutoff int64, excludeSHA256s []string) (int64, error) {
-	var agg struct {
-		TotalBytes int64 `gorm:"column:total_bytes"`
-	}
-	q := db.Model(&model.CloudSyncBlob{}).
-		Select("COALESCE(SUM(size_bytes), 0) AS total_bytes").
-		Where("user_id = ? AND status = ? AND created_at >= ?", userID, model.CloudSyncBlobStatusPending, cutoff)
-	if len(excludeSHA256s) > 0 {
-		q = q.Where("sha256 NOT IN ?", excludeSHA256s)
-	}
-	err := q.Scan(&agg).Error
-	return agg.TotalBytes, err
-}
-
-func sumCloudSyncActiveCanvasJSONBytes(db *gorm.DB, userID int, excludeCanvasID string) (int64, error) {
-	var agg struct {
-		TotalBytes int64 `gorm:"column:total_bytes"`
-	}
-	expr := "COALESCE(SUM(OCTET_LENGTH(payload_json) + OCTET_LENGTH(drawings_json) + OCTET_LENGTH(resource_manifest_json)), 0) AS total_bytes"
-	if common.UsingSQLite {
-		expr = "COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB)) + LENGTH(CAST(drawings_json AS BLOB)) + LENGTH(CAST(resource_manifest_json AS BLOB))), 0) AS total_bytes"
-	}
-	q := db.Model(&model.CloudSyncCanvas{}).
-		Select(expr).
-		Where("user_id = ? AND deleted = ?", userID, false)
-	if excludeCanvasID != "" {
-		q = q.Where("canvas_id != ?", excludeCanvasID)
-	}
-	err := q.Scan(&agg).Error
-	return agg.TotalBytes, err
 }
 
 func resolveCloudSyncActorName(userID int) string {
@@ -466,7 +401,7 @@ func normalizeCloudSyncResources(rawResources []json.RawMessage, fallbackManifes
 	return string(manifestBytes), uniqueSHAs, len(normalizedObjects), nil
 }
 
-func findMissingReadyCloudSyncBlobs(db *gorm.DB, userID int, uniqueSHAs []string) ([]string, error) {
+func findMissingReadyCloudSyncBlobsForSpace(db *gorm.DB, teamID, ownerUserID int, uniqueSHAs []string) ([]string, error) {
 	if len(uniqueSHAs) == 0 {
 		return nil, nil
 	}
@@ -481,7 +416,7 @@ func findMissingReadyCloudSyncBlobs(db *gorm.DB, userID int, uniqueSHAs []string
 		}
 		if err := db.Model(&model.CloudSyncBlob{}).
 			Select("sha256").
-			Where("user_id = ? AND status = ? AND sha256 IN ?", userID, model.CloudSyncBlobStatusReady, uniqueSHAs[start:end]).
+			Where("team_id = ? AND user_id = ? AND status = ? AND sha256 IN ?", teamID, ownerUserID, model.CloudSyncBlobStatusReady, uniqueSHAs[start:end]).
 			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
@@ -508,74 +443,128 @@ func rawJSONArrayOrEmpty(raw string) json.RawMessage {
 }
 
 func GetCloudSyncStatus(ctx context.Context, userID int) (*CloudSyncStatusResponse, error) {
+	return GetCloudSyncStatusForSpace(ctx, userID, "")
+}
+
+func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID string) (*CloudSyncStatusResponse, error) {
 	if userID <= 0 {
 		return nil, newCloudSyncError(http.StatusUnauthorized, "unauthorized", "未登录或凭证无效")
 	}
-	now := cloudSyncNow().Unix()
+	nowTime := cloudSyncNow()
+	now := nowTime.Unix()
 	cfg := GetCloudSyncConfig()
 	username := resolveCloudSyncActorName(userID)
+	usageMonth := model.BeefTVBillingMonthCST(nowTime)
 	trashRetentionHours := int((cfg.TrashRetentionSeconds + 3599) / 3600)
 	if trashRetentionHours <= 0 {
 		trashRetentionHours = 1
 	}
 	if !IsCloudSyncEnabled() || !cfg.IsUserAllowed(userID) {
 		return &CloudSyncStatusResponse{
-			Enabled:             false,
-			UserID:              userID,
-			Username:            username,
-			QuotaBytes:          cfg.DefaultQuotaBytes,
-			UsedBytes:           0,
-			PendingBytes:        0,
-			RemainingBytes:      cfg.DefaultQuotaBytes,
-			MaxBlobBytes:        cfg.MaxBlobBytes,
-			BlobCount:           0,
-			CanvasCount:         0,
-			TrashCanvasCount:    0,
-			TrashRetentionHours: trashRetentionHours,
-			ServerTime:          now,
+			Enabled:                   false,
+			UserID:                    userID,
+			Username:                  username,
+			SpaceType:                 CloudSyncSpaceTypePersonal,
+			TeamID:                    "",
+			SpaceName:                 "个人空间",
+			Role:                      model.BeefTVTeamRoleOwner,
+			PlanCode:                  model.BeefTVPlanFree,
+			PlanName:                  "Free 免费版",
+			PlanStatus:                model.BeefTVMembershipStatusActive,
+			QuotaBytes:                cfg.DefaultQuotaBytes,
+			UsedBytes:                 0,
+			PendingBytes:              0,
+			RemainingBytes:            cfg.DefaultQuotaBytes,
+			MonthlyDownloadLimitBytes: cfg.DefaultMonthlyDownloadBytes,
+			MonthlyDownloadUsedBytes:  0,
+			UsageMonth:                usageMonth,
+			CanWrite:                  false,
+			CanPurgeTrash:             false,
+			MaxBlobBytes:              cfg.MaxBlobBytes,
+			BlobCount:                 0,
+			CanvasCount:               0,
+			TrashCanvasCount:          0,
+			TrashRetentionHours:       trashRetentionHours,
+			ServerTime:                now,
+			Spaces:                    []CloudSyncSpaceSummary{},
 		}, nil
 	}
 	if model.DB == nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "数据库服务暂不可用")
 	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
 	db := model.DB.WithContext(ctx)
-	usedBytes, blobCount, err := sumCloudSyncReadyBytes(db, userID)
+	usedBytes, blobCount, err := sumCloudSyncSpaceReadyBytes(db, space.TeamID, space.OwnerUserID)
 	if err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
 	}
-	pendingBytes, err := sumCloudSyncActivePendingBytes(db, userID, now-cloudSyncPendingWindowSeconds, nil)
+	pendingBytes, err := sumCloudSyncSpaceActivePendingBytes(db, space.TeamID, space.OwnerUserID, now-cloudSyncPendingWindowSeconds, nil)
+	if err != nil {
+		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+	}
+	var memberUsedBytes int64
+	if space.TeamID > 0 && space.MemberStorageLimitBytes > 0 {
+		memberUsedBytes, _ = sumCloudSyncMemberTeamReadyBytes(db, space.TeamID, userID)
+	}
+	dlUsedBytes, _, err := getCloudSyncMonthlyDownloadUsage(db, space.ScopeType, space.ScopeID, space.UsageMonth)
 	if err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
 	}
 	var canvasCount int64
 	if err := db.Model(&model.CloudSyncCanvas{}).
-		Where("user_id = ? AND deleted = ?", userID, false).
+		Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, false).
 		Count(&canvasCount).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
 	}
 	var trashCanvasCount int64
 	if err := db.Model(&model.CloudSyncCanvas{}).
-		Where("user_id = ? AND deleted = ?", userID, true).
+		Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, true).
 		Count(&trashCanvasCount).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
 	}
-	remaining := cfg.DefaultQuotaBytes - usedBytes - pendingBytes
+	remaining := space.StorageLimitBytes - usedBytes - pendingBytes
 	if remaining < 0 {
 		remaining = 0
 	}
+	spaces, _ := listCloudSyncUserSpaces(ctx, userID, cfg)
+	if spaces == nil {
+		spaces = []CloudSyncSpaceSummary{}
+	}
+	spaceName := "个人空间"
+	if space.TeamID > 0 {
+		spaceName = space.TeamName
+	}
 	return &CloudSyncStatusResponse{
-		Enabled:             true,
-		UserID:              userID,
-		Username:            username,
-		QuotaBytes:          cfg.DefaultQuotaBytes,
-		UsedBytes:           usedBytes,
-		PendingBytes:        pendingBytes,
-		RemainingBytes:      remaining,
-		MaxBlobBytes:        cfg.MaxBlobBytes,
-		BlobCount:           blobCount,
-		CanvasCount:         canvasCount,
-		TrashCanvasCount:    trashCanvasCount,
-		TrashRetentionHours: trashRetentionHours,
-		ServerTime:          now,
+		Enabled:                   true,
+		UserID:                    userID,
+		Username:                  username,
+		SpaceType:                 space.SpaceType,
+		TeamID:                    space.TeamPublicID,
+		SpaceName:                 spaceName,
+		Role:                      space.Role,
+		PlanCode:                  space.PlanCode,
+		PlanName:                  space.PlanName,
+		PlanStatus:                space.PlanStatus,
+		QuotaBytes:                space.StorageLimitBytes,
+		UsedBytes:                 usedBytes,
+		PendingBytes:              pendingBytes,
+		RemainingBytes:            remaining,
+		MemberStorageLimitBytes:   space.MemberStorageLimitBytes,
+		MemberStorageUsedBytes:    memberUsedBytes,
+		MonthlyDownloadLimitBytes: space.MonthlyDownloadLimitBytes,
+		MonthlyDownloadUsedBytes:  dlUsedBytes,
+		UsageMonth:                space.UsageMonth,
+		CanWrite:                  space.CanWrite,
+		CanPurgeTrash:             space.CanPurgeTrash,
+		MaxBlobBytes:              cfg.MaxBlobBytes,
+		BlobCount:                 blobCount,
+		CanvasCount:               canvasCount,
+		TrashCanvasCount:          trashCanvasCount,
+		TrashRetentionHours:       trashRetentionHours,
+		ServerTime:                now,
+		Spaces:                    spaces,
 	}, nil
 }

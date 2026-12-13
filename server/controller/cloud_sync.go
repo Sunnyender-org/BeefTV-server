@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -16,6 +18,39 @@ const (
 	cloudSyncSmallJSONBodyLimit  int64 = 1 << 20  // 1 MiB
 	cloudSyncCanvasJSONBodyLimit int64 = 26 << 20 // 26 MiB (16 MiB payload + 8 MiB drawings + 2 MiB manifest)
 )
+
+// resolveCloudSyncTeamID resolves the target cloud sync space for a request
+// while enforcing team-bound API key scope (TokenAuth sets ContextKeyTeamPublicId
+// when a token belongs to a fixed Studio team) and rejecting conflicting team
+// selectors between query and header.
+func resolveCloudSyncTeamID(c *gin.Context) (string, bool) {
+	ctxTeam := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTeamPublicId))
+	queryTeam := strings.TrimSpace(c.Query("team_id"))
+	headerTeam := strings.TrimSpace(c.GetHeader(constant.HeaderBeefTVTeamID))
+	if queryTeam != "" && headerTeam != "" && queryTeam != headerTeam {
+		writeCloudSyncError(c, &service.CloudSyncError{
+			HTTPStatus: http.StatusBadRequest,
+			Code:       "invalid_request",
+			Message:    "请求头与查询参数中的 team_id 不一致",
+		})
+		return "", false
+	}
+	if ctxTeam != "" {
+		if (queryTeam != "" && queryTeam != ctxTeam) || (headerTeam != "" && headerTeam != ctxTeam) {
+			writeCloudSyncError(c, &service.CloudSyncError{
+				HTTPStatus: http.StatusForbidden,
+				Code:       "sync_team_access_denied",
+				Message:    "当前 API Key 已绑定固定团队空间，不允许切换至其他团队",
+			})
+			return "", false
+		}
+		return ctxTeam, true
+	}
+	if queryTeam != "" {
+		return queryTeam, true
+	}
+	return headerTeam, true
+}
 
 func writeCloudSyncOK(c *gin.Context, data any) {
 	c.JSON(http.StatusOK, gin.H{
@@ -76,7 +111,6 @@ func decodeCloudSyncJSON(c *gin.Context, maxBytes int64, dst any) bool {
 		})
 		return false
 	}
-	// Reject trailing garbage after the first JSON value.
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
 		writeCloudSyncError(c, &service.CloudSyncError{
@@ -109,7 +143,11 @@ func parseCloudSyncIncludeDeleted(raw string) (bool, error) {
 }
 
 func GetCloudSyncStatus(c *gin.Context) {
-	resp, err := service.GetCloudSyncStatus(c.Request.Context(), c.GetInt("id"))
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
+	resp, err := service.GetCloudSyncStatusForSpace(c.Request.Context(), c.GetInt("id"), teamID)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -118,11 +156,15 @@ func GetCloudSyncStatus(c *gin.Context) {
 }
 
 func PresignCloudSyncBlobUpload(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var req service.CloudSyncBlobPresignUploadRequest
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.PresignCloudSyncBlobUpload(c.Request.Context(), c.GetInt("id"), req)
+	resp, err := service.PresignCloudSyncBlobUploadForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -131,11 +173,15 @@ func PresignCloudSyncBlobUpload(c *gin.Context) {
 }
 
 func ConfirmCloudSyncBlobs(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var req service.CloudSyncBlobConfirmRequest
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.ConfirmCloudSyncBlobs(c.Request.Context(), c.GetInt("id"), req)
+	resp, err := service.ConfirmCloudSyncBlobsForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -144,11 +190,15 @@ func ConfirmCloudSyncBlobs(c *gin.Context) {
 }
 
 func PresignCloudSyncBlobDownload(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var req service.CloudSyncBlobPresignDownloadRequest
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.PresignCloudSyncBlobDownload(c.Request.Context(), c.GetInt("id"), req)
+	resp, err := service.PresignCloudSyncBlobDownloadForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -157,6 +207,10 @@ func PresignCloudSyncBlobDownload(c *gin.Context) {
 }
 
 func ListCloudSyncCanvases(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	includeDeleted, err := parseCloudSyncIncludeDeleted(c.Query("include_deleted"))
 	if err != nil {
 		writeCloudSyncError(c, err)
@@ -189,7 +243,7 @@ func ListCloudSyncCanvases(c *gin.Context) {
 		limit = v
 	}
 	cursor := strings.TrimSpace(c.Query("cursor"))
-	resp, err := service.ListCloudSyncCanvases(c.Request.Context(), c.GetInt("id"), includeDeleted, since, cursor, limit)
+	resp, err := service.ListCloudSyncCanvasesForSpace(c.Request.Context(), c.GetInt("id"), teamID, includeDeleted, since, cursor, limit)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -198,12 +252,16 @@ func ListCloudSyncCanvases(c *gin.Context) {
 }
 
 func GetCloudSyncCanvas(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	includeDeleted, err := parseCloudSyncIncludeDeleted(c.Query("include_deleted"))
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
 	}
-	resp, err := service.GetCloudSyncCanvas(c.Request.Context(), c.GetInt("id"), c.Param("canvas_id"), includeDeleted)
+	resp, err := service.GetCloudSyncCanvasForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("canvas_id"), includeDeleted)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -212,11 +270,15 @@ func GetCloudSyncCanvas(c *gin.Context) {
 }
 
 func PutCloudSyncCanvas(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var req service.CloudSyncPutCanvasRequest
 	if !decodeCloudSyncJSON(c, cloudSyncCanvasJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.PutCloudSyncCanvas(c.Request.Context(), c.GetInt("id"), c.Param("canvas_id"), req)
+	resp, err := service.PutCloudSyncCanvasForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("canvas_id"), req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -225,6 +287,10 @@ func PutCloudSyncCanvas(c *gin.Context) {
 }
 
 func DeleteCloudSyncCanvas(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var baseRevision *int64
 	if raw := strings.TrimSpace(c.Query("base_revision")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
@@ -242,7 +308,7 @@ func DeleteCloudSyncCanvas(c *gin.Context) {
 	if deviceName == "" {
 		deviceName = strings.TrimSpace(c.GetHeader("X-Device-Name"))
 	}
-	resp, err := service.DeleteCloudSyncCanvas(c.Request.Context(), c.GetInt("id"), c.Param("canvas_id"), baseRevision, deviceName)
+	resp, err := service.DeleteCloudSyncCanvasForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("canvas_id"), baseRevision, deviceName)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -251,6 +317,10 @@ func DeleteCloudSyncCanvas(c *gin.Context) {
 }
 
 func ListCloudSyncCanvasRevisions(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	var limit int
 	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -264,7 +334,7 @@ func ListCloudSyncCanvasRevisions(c *gin.Context) {
 		}
 		limit = v
 	}
-	resp, err := service.ListCloudSyncCanvasRevisions(c.Request.Context(), c.GetInt("id"), c.Param("canvas_id"), limit)
+	resp, err := service.ListCloudSyncCanvasRevisionsForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("canvas_id"), limit)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -273,6 +343,10 @@ func ListCloudSyncCanvasRevisions(c *gin.Context) {
 }
 
 func GetCloudSyncCanvasRevision(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
 	rev, err := strconv.ParseInt(strings.TrimSpace(c.Param("rev")), 10, 64)
 	if err != nil || rev <= 0 {
 		writeCloudSyncError(c, &service.CloudSyncError{
@@ -282,7 +356,7 @@ func GetCloudSyncCanvasRevision(c *gin.Context) {
 		})
 		return
 	}
-	resp, err := service.GetCloudSyncCanvasRevision(c.Request.Context(), c.GetInt("id"), c.Param("canvas_id"), rev)
+	resp, err := service.GetCloudSyncCanvasRevisionForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("canvas_id"), rev)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -291,7 +365,56 @@ func GetCloudSyncCanvasRevision(c *gin.Context) {
 }
 
 func PurgeCloudSyncTrash(c *gin.Context) {
-	resp, err := service.PurgeCloudSyncTrash(c.Request.Context(), c.GetInt("id"))
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
+	resp, err := service.PurgeCloudSyncTrashForSpace(c.Request.Context(), c.GetInt("id"), teamID)
+	if err != nil {
+		writeCloudSyncError(c, err)
+		return
+	}
+	writeCloudSyncOK(c, resp)
+}
+
+// PurgeCloudSyncTrashWeb exposes one-click trash cleanup to logged-in browser
+// users on beeftv.cn (/console/membership) for their personal or managed team space.
+func PurgeCloudSyncTrashWeb(c *gin.Context) {
+	if !requireBeefTVEnterpriseSite(c) {
+		return
+	}
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
+	if c.Request != nil && c.Request.Body != nil && c.Request.ContentLength != 0 {
+		var body struct {
+			TeamID string `json:"team_id"`
+		}
+		limited := http.MaxBytesReader(c.Writer, c.Request.Body, cloudSyncSmallJSONBodyLimit)
+		dec := json.NewDecoder(limited)
+		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeCloudSyncError(c, &service.CloudSyncError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "请求体 JSON 格式无效",
+			})
+			return
+		}
+		bodyTeam := strings.TrimSpace(body.TeamID)
+		if bodyTeam != "" {
+			if teamID != "" && teamID != bodyTeam {
+				writeCloudSyncError(c, &service.CloudSyncError{
+					HTTPStatus: http.StatusBadRequest,
+					Code:       "invalid_request",
+					Message:    "请求体与查询参数中的 team_id 不一致",
+				})
+				return
+			}
+			teamID = bodyTeam
+		}
+	}
+	resp, err := service.PurgeCloudSyncTrashForSpace(c.Request.Context(), c.GetInt("id"), teamID)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return

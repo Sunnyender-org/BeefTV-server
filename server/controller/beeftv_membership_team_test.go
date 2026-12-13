@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -54,12 +55,20 @@ func setupBeefTVMembershipControllerTest(t *testing.T) (*gin.Engine, *model.User
 		&model.AnalyticsEvent{},
 		&model.BeefTVMembershipPlan{},
 		&model.BeefTVMembership{},
+		&model.BeefTVMembershipOrder{},
 		&model.BeefTVTeam{},
 		&model.BeefTVTeamMember{},
 		&model.BeefTVTeamInvite{},
 		&model.BeefTVTeamWalletLedger{},
+		&model.Option{},
+		&model.CloudSyncBlob{},
+		&model.CloudSyncCanvas{},
+		&model.CloudSyncCanvasRevision{},
+		&model.CloudSyncDownloadUsage{},
+		&model.CloudSyncUserOverride{},
 	))
 	require.NoError(t, model.EnsureDefaultBeefTVMembershipPlans())
+	require.NoError(t, model.EnsureCloudSyncSpaceIndexesWithDB(db))
 
 	owner := &model.User{Username: "owner_u", DisplayName: "Owner", Email: "owner@beeftv.local", AffCode: "aff_owner", Password: "x", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	admin := &model.User{Username: "admin_u", DisplayName: "Admin", Email: "admin@beeftv.local", AffCode: "aff_admin", Password: "x", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
@@ -90,6 +99,9 @@ func setupBeefTVMembershipControllerTest(t *testing.T) (*gin.Engine, *model.User
 	{
 		g.GET("/membership", GetBeefTVMembership)
 		g.POST("/membership/subscribe", SubscribeBeefTVMembership)
+		g.GET("/membership/orders", ListBeefTVMembershipOrders)
+		g.POST("/membership/orders/checkout", CreateBeefTVMembershipCheckout)
+		g.POST("/membership/orders/reconcile", ReconcileBeefTVMembershipOrder)
 		g.GET("/teams", ListBeefTVTeams)
 		g.POST("/teams/invites/accept", AcceptBeefTVTeamInvite)
 		g.GET("/teams/:public_id", GetBeefTVTeamDetail)
@@ -116,15 +128,21 @@ func setupBeefTVMembershipControllerTest(t *testing.T) (*gin.Engine, *model.User
 	{
 		ag.GET("/membership/plans", AdminListBeefTVPlans)
 		ag.GET("/teams", AdminListBeefTVTeams)
+		ag.GET("/teams/:public_id", AdminGetBeefTVTeamDetail)
 		ag.GET("/users/:user_id/overview", AdminGetUserBeefTVOverview)
 		ag.POST("/teams/:public_id/members", AdminAddBeefTVTeamMember)
 		ag.PUT("/teams/:public_id/members/:user_id", AdminUpdateBeefTVTeamMember)
 		ag.DELETE("/teams/:public_id/members/:user_id", AdminRemoveBeefTVTeamMember)
+		ag.GET("/cloud-sync/overview", AdminGetCloudSyncOverview)
 	}
 	rg := r.Group("/api/beeftv/admin", authShim, requireMinRole(common.RoleRootUser))
 	{
 		rg.PUT("/membership/plans/:code", AdminUpdateBeefTVPlan)
 		rg.POST("/membership/grant", AdminGrantBeefTVMembership)
+		rg.PUT("/teams/:public_id", AdminUpdateBeefTVTeam)
+		rg.PUT("/users/:user_id/cloud-sync-override", AdminSetUserCloudSyncOverride)
+		rg.PUT("/cloud-sync/config", AdminUpdateCloudSyncConfig)
+		rg.POST("/cloud-sync/gc", AdminRunCloudSyncGC)
 	}
 	tg := r.Group("/api/token", authShim)
 	{
@@ -167,6 +185,44 @@ func decodeBodyMap(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	return out
 }
 
+func createPaidStudioTeamForTest(t *testing.T, ownerID int, teamName, tradeNo string) string {
+	t.Helper()
+	now := time.Now()
+	quote, err := model.PrepareBeefTVMembershipOrderQuote(model.BeefTVMembershipOrderQuoteParams{
+		UserID:       ownerID,
+		Action:       model.BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     "studio",
+		BillingCycle: "monthly",
+		TeamName:     teamName,
+	}, now)
+	require.NoError(t, err)
+	order := &model.BeefTVMembershipOrder{
+		TradeNo:       tradeNo,
+		UserID:        ownerID,
+		Action:        quote.Action,
+		PlanCode:      quote.PlanCode,
+		PlanName:      quote.PlanName,
+		BillingCycle:  quote.BillingCycle,
+		TeamName:      quote.TeamName,
+		ExtraSeats:    quote.ExtraSeats,
+		AmountFen:     quote.AmountFen,
+		Money:         float64(quote.AmountFen) / 100.0,
+		PaymentMethod: PaymentMethodWeChatNative,
+		Status:        common.TopUpStatusPending,
+		EntryHost:     "beeftv.cn",
+		ExpiresAt:     now.Add(3 * time.Minute).Unix(),
+		CreateTime:    now.Unix(),
+		UpdatedAt:     now.Unix(),
+	}
+	require.NoError(t, model.CreateBeefTVMembershipOrder(order))
+	_, res, transitioned, err := model.CompleteBeefTVMembershipOrder(tradeNo, "wx_tx_"+tradeNo, quote.AmountFen, now)
+	require.NoError(t, err)
+	require.True(t, transitioned)
+	require.NotNil(t, res)
+	require.NotNil(t, res.Team)
+	return res.Team.PublicID
+}
+
 func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	r, owner, admin, member := setupBeefTVMembershipControllerTest(t)
 
@@ -174,18 +230,23 @@ func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	wDom := doJSONReq(t, r, "beefapi.com", http.MethodGet, "/api/beeftv/membership", owner, nil)
 	require.Equal(t, http.StatusNotFound, wDom.Code)
 
-	// 2. Owner subscribes to Studio monthly on beeftv.cn creating a team.
-	wSub := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/membership/subscribe", owner, map[string]any{
+	// 2. Legacy wallet-deduct endpoint is retired (410 Gone) so membership never mixes with compute balance.
+	wWalletSub := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/membership/subscribe", owner, map[string]any{
 		"plan_code":     "studio",
 		"billing_cycle": "monthly",
 		"team_name":     "影视宣发团队",
-		"request_id":    "http_sub_1",
 	})
-	require.Equal(t, http.StatusOK, wSub.Code, wSub.Body.String())
-	subBody := decodeBodyMap(t, wSub)
-	subData := subBody["data"].(map[string]any)
-	teamPublicID := subData["team"].(map[string]any)["id"].(string)
+	require.Equal(t, http.StatusGone, wWalletSub.Code)
+
+	// Provision Studio team via standalone direct payment order (compute wallet untouched).
+	walletBefore, err := model.GetUserWalletForMarket(owner.Id, model.WalletMarketEnterprise)
+	require.NoError(t, err)
+	teamPublicID := createPaidStudioTeamForTest(t, owner.Id, "影视宣发团队", "WXMteststudio00001")
 	require.NotEmpty(t, teamPublicID)
+	walletAfter, err := model.GetUserWalletForMarket(owner.Id, model.WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.Equal(t, walletBefore.Quota, walletAfter.Quota, "membership purchase must never touch compute wallet")
+	require.Equal(t, http.StatusGone, doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams/"+teamPublicID+"/seats", owner, map[string]any{"add_seats": 1}).Code)
 
 	// 3. Owner transfers ¥500 into team pool.
 	wTx := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams/"+teamPublicID+"/wallet/transfer", owner, map[string]any{
@@ -357,33 +418,10 @@ func TestAdminUserBeefTVTeamEndpointsAndRBAC(t *testing.T) {
 	require.NoError(t, model.DB.Create(peerAdmin).Error)
 	require.NoError(t, model.IncreaseUserQuotaForMarket(peerAdmin.Id, model.WalletMarketEnterprise, 2000*500000))
 
-	// Create 3 Studio teams: one owned by commonOwner (role=1), one by rootUser (role=100), one by peerAdmin (role=10).
-	wSubCommon := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/membership/subscribe", commonOwner, map[string]any{
-		"plan_code":     "studio",
-		"billing_cycle": "monthly",
-		"team_name":     "客户普通团队",
-		"request_id":    "http_admin_rbac_sub_common",
-	})
-	require.Equal(t, http.StatusOK, wSubCommon.Code, wSubCommon.Body.String())
-	commonTeamID := decodeBodyMap(t, wSubCommon)["data"].(map[string]any)["team"].(map[string]any)["id"].(string)
-
-	wSubRoot := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/membership/subscribe", rootUser, map[string]any{
-		"plan_code":     "studio",
-		"billing_cycle": "monthly",
-		"team_name":     "超管自有团队",
-		"request_id":    "http_admin_rbac_sub_root",
-	})
-	require.Equal(t, http.StatusOK, wSubRoot.Code, wSubRoot.Body.String())
-	rootTeamID := decodeBodyMap(t, wSubRoot)["data"].(map[string]any)["team"].(map[string]any)["id"].(string)
-
-	wSubPeer := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/membership/subscribe", peerAdmin, map[string]any{
-		"plan_code":     "studio",
-		"billing_cycle": "monthly",
-		"team_name":     "同级管理员团队",
-		"request_id":    "http_admin_rbac_sub_peer",
-	})
-	require.Equal(t, http.StatusOK, wSubPeer.Code, wSubPeer.Body.String())
-	peerTeamID := decodeBodyMap(t, wSubPeer)["data"].(map[string]any)["team"].(map[string]any)["id"].(string)
+	// Create 3 Studio teams via standalone paid orders: one owned by commonOwner (role=1), one by rootUser (role=100), one by peerAdmin (role=10).
+	commonTeamID := createPaidStudioTeamForTest(t, commonOwner.Id, "客户普通团队", "WXMtestrbac000001")
+	rootTeamID := createPaidStudioTeamForTest(t, rootUser.Id, "超管自有团队", "WXMtestrbac000002")
+	peerTeamID := createPaidStudioTeamForTest(t, peerAdmin.Id, "同级管理员团队", "WXMtestrbac000003")
 
 	// 1. Common user (role=1) is rejected on all /api/beeftv/admin/* endpoints with 403.
 	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/admin/teams", commonUser, nil).Code)
@@ -472,4 +510,58 @@ func TestAdminUserBeefTVTeamEndpointsAndRBAC(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, wRootAddAdmin.Code, wRootAddAdmin.Body.String())
 	require.Equal(t, http.StatusOK, doJSONReq(t, r, "beeftv.cn", http.MethodGet, fmt.Sprintf("/api/beeftv/admin/users/%d/overview", peerAdmin.Id), rootUser, nil).Code)
+
+	// 7. Root-only admin hub endpoints: team detail, team storage override, user storage override, cloud-sync overview/config/gc.
+	wTeamDetail := doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/admin/teams/"+rootTeamID, rootUser, nil)
+	require.Equal(t, http.StatusOK, wTeamDetail.Code, wTeamDetail.Body.String())
+	teamDetailData := decodeBodyMap(t, wTeamDetail)["data"].(map[string]any)
+	require.NotNil(t, teamDetailData["cloud_sync"])
+	require.NotNil(t, teamDetailData["members"])
+
+	// Non-Root admin cannot view Root-owned team detail or call Root-only config/override writes.
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/admin/teams/"+rootTeamID, siteAdmin, nil).Code)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, "/api/beeftv/admin/teams/"+rootTeamID, siteAdmin, map[string]any{"status": "disabled"}).Code)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, "/api/beeftv/admin/cloud-sync/config", siteAdmin, map[string]any{"access_mode": "open"}).Code)
+
+	// Root updates team custom storage override (500 GiB) and user personal storage override (100 GiB).
+	customTeamBytes := int64(500) << 30
+	wUpdTeam := doJSONReq(t, r, "beeftv.cn", http.MethodPut, "/api/beeftv/admin/teams/"+rootTeamID, rootUser, map[string]any{
+		"custom_storage_limit_bytes": customTeamBytes,
+	})
+	require.Equal(t, http.StatusOK, wUpdTeam.Code, wUpdTeam.Body.String())
+	require.EqualValues(t, customTeamBytes, decodeBodyMap(t, wUpdTeam)["data"].(map[string]any)["team"].(map[string]any)["custom_storage_limit_bytes"])
+
+	customUserBytes := int64(100) << 30
+	wUserOv := doJSONReq(t, r, "beeftv.cn", http.MethodPut, fmt.Sprintf("/api/beeftv/admin/users/%d/cloud-sync-override", commonUser.Id), rootUser, map[string]any{
+		"custom_storage_limit_bytes": customUserBytes,
+		"note":                       "VIP 定制",
+	})
+	require.Equal(t, http.StatusOK, wUserOv.Code, wUserOv.Body.String())
+	require.EqualValues(t, customUserBytes, decodeBodyMap(t, wUserOv)["data"].(map[string]any)["cloud_sync"].(map[string]any)["storage_limit_bytes"])
+
+	// Root updates cloud sync runtime config & runs GC.
+	common.OptionMapRWMutex.Lock()
+	prevOpt := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = prevOpt
+		common.OptionMapRWMutex.Unlock()
+	})
+	wCfg := doJSONReq(t, r, "beeftv.cn", http.MethodPut, "/api/beeftv/admin/cloud-sync/config", rootUser, map[string]any{
+		"access_mode":           "allowlist",
+		"allowlist_user_ids":    []int{rootUser.Id, commonUser.Id},
+		"trash_retention_days":  2,
+		"max_blob_mb":           600,
+		"max_canvases_per_user": 300,
+	})
+	require.Equal(t, http.StatusOK, wCfg.Code, wCfg.Body.String())
+	cfgView := decodeBodyMap(t, wCfg)["data"].(map[string]any)["config"].(map[string]any)
+	require.Equal(t, "allowlist", cfgView["access_mode"])
+	require.EqualValues(t, 2, cfgView["trash_retention_days"])
+	require.EqualValues(t, 600, cfgView["max_blob_mb"])
+
+	wGC := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/admin/cloud-sync/gc", rootUser, nil)
+	require.Equal(t, http.StatusOK, wGC.Code, wGC.Body.String())
 }

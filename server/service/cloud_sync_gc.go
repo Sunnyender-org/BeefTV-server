@@ -43,13 +43,14 @@ type CloudSyncTrashPurgeResponse struct {
 	QuotaBytes     int64 `json:"quota_bytes"`
 }
 
-// CloudSyncCleanupResult summarizes a background GC pass across users.
+// CloudSyncCleanupResult summarizes a background GC pass across spaces.
 type CloudSyncCleanupResult struct {
-	ExpiredPendingClaimed int
-	PurgedTrashCanvases   int
-	MarkedDeletingBlobs   int
-	DeletedCOSBlobs       int
-	FreedBytes            int64
+	ExpiredPendingClaimed int   `json:"expired_pending_claimed"`
+	PurgedTrashCanvases   int   `json:"purged_trash_canvases"`
+	PrunedRevisions       int   `json:"pruned_revisions"`
+	MarkedDeletingBlobs   int   `json:"marked_deleting_blobs"`
+	DeletedCOSBlobs       int   `json:"deleted_cos_blobs"`
+	FreedBytes            int64 `json:"freed_bytes"`
 }
 
 // StartCloudSyncGCTask launches the master-only periodic cloud sync garbage
@@ -79,11 +80,12 @@ func runCloudSyncGCOnce() {
 		logger.LogError(ctx, fmt.Sprintf("cloud sync cleanup failed: %v", err))
 		return
 	}
-	if syncGC.ExpiredPendingClaimed > 0 || syncGC.PurgedTrashCanvases > 0 || syncGC.MarkedDeletingBlobs > 0 || syncGC.DeletedCOSBlobs > 0 {
+	if syncGC.ExpiredPendingClaimed > 0 || syncGC.PurgedTrashCanvases > 0 || syncGC.PrunedRevisions > 0 || syncGC.MarkedDeletingBlobs > 0 || syncGC.DeletedCOSBlobs > 0 {
 		logger.LogInfo(ctx, fmt.Sprintf(
-			"cloud sync cleanup: expired_pending=%d purged_trash_canvases=%d marked_deleting=%d deleted_cos_blobs=%d freed_bytes=%d",
+			"cloud sync cleanup: expired_pending=%d purged_trash_canvases=%d pruned_revisions=%d marked_deleting=%d deleted_cos_blobs=%d freed_bytes=%d",
 			syncGC.ExpiredPendingClaimed,
 			syncGC.PurgedTrashCanvases,
+			syncGC.PrunedRevisions,
 			syncGC.MarkedDeletingBlobs,
 			syncGC.DeletedCOSBlobs,
 			syncGC.FreedBytes,
@@ -111,17 +113,16 @@ func extractManifestSHA256s(manifestJSON string, dst map[string]struct{}) error 
 	return nil
 }
 
-// collectUserReferencedCloudSyncSHAs streams the union of all SHA-256 digests
-// referenced by every remaining canvas row (active or <retention trash) and
-// every revision row for userID. Fails closed on corrupt manifest JSON so GC
-// never deletes a potentially referenced blob.
-func collectUserReferencedCloudSyncSHAs(tx *gorm.DB, userID int) (map[string]struct{}, error) {
+// collectSpaceReferencedCloudSyncSHAs streams the union of all SHA-256 digests
+// referenced by every remaining canvas row and every revision row in one space.
+// Fails closed on corrupt manifest JSON so GC never deletes a referenced blob.
+func collectSpaceReferencedCloudSyncSHAs(tx *gorm.DB, teamID, ownerUserID int) (map[string]struct{}, error) {
 	referenced := make(map[string]struct{})
 
 	scanManifestColumn := func(tableModel any, label string) error {
 		rows, err := tx.Model(tableModel).
 			Select("resource_manifest_json").
-			Where("user_id = ?", userID).
+			Where("team_id = ? AND user_id = ?", teamID, ownerUserID).
 			Rows()
 		if err != nil {
 			return err
@@ -133,7 +134,7 @@ func collectUserReferencedCloudSyncSHAs(tx *gorm.DB, userID int) (map[string]str
 				return err
 			}
 			if err := extractManifestSHA256s(raw, referenced); err != nil {
-				return fmt.Errorf("corrupt %s resource manifest for user %d: %w", label, userID, err)
+				return fmt.Errorf("corrupt %s resource manifest for team=%d user=%d: %w", label, teamID, ownerUserID, err)
 			}
 		}
 		return rows.Err()
@@ -148,11 +149,15 @@ func collectUserReferencedCloudSyncSHAs(tx *gorm.DB, userID int) (map[string]str
 	return referenced, nil
 }
 
-// claimExpiredCloudSyncPendingBlobs atomically transitions expired pending
-// upload rows to terminal status='deleting' (created_at=0, immediately
-// claimable) BEFORE any COS object deletion so Confirm/Presign can never
-// promote a blob whose COS object is about to be deleted.
-func claimExpiredCloudSyncPendingBlobs(ctx context.Context, userID int, cutoff int64, limit int) (int, error) {
+func claimExpiredCloudSyncPendingBlobsForSpace(ctx context.Context, teamID, ownerUserID int, cutoff int64, limit int) (int, error) {
+	return claimExpiredCloudSyncPendingBlobsInternal(ctx, true, teamID, ownerUserID, cutoff, limit)
+}
+
+func claimExpiredCloudSyncPendingBlobsAll(ctx context.Context, cutoff int64, limit int) (int, error) {
+	return claimExpiredCloudSyncPendingBlobsInternal(ctx, false, 0, 0, cutoff, limit)
+}
+
+func claimExpiredCloudSyncPendingBlobsInternal(ctx context.Context, scoped bool, teamID, ownerUserID int, cutoff int64, limit int) (int, error) {
 	if model.DB == nil {
 		return 0, nil
 	}
@@ -160,8 +165,8 @@ func claimExpiredCloudSyncPendingBlobs(ctx context.Context, userID int, cutoff i
 		Select("id").
 		Where("status = ? AND created_at < ?", model.CloudSyncBlobStatusPending, cutoff).
 		Order("created_at ASC, id ASC")
-	if userID > 0 {
-		q = q.Where("user_id = ?", userID)
+	if scoped {
+		q = q.Where("team_id = ? AND user_id = ?", teamID, ownerUserID)
 	}
 	if limit > 0 {
 		q = q.Limit(limit)
@@ -175,8 +180,8 @@ func claimExpiredCloudSyncPendingBlobs(ctx context.Context, userID int, cutoff i
 		end := min(start+cloudSyncBlobQueryChunkSize, len(ids))
 		upd := model.DB.WithContext(ctx).Model(&model.CloudSyncBlob{}).
 			Where("id IN ? AND status = ? AND created_at < ?", ids[start:end], model.CloudSyncBlobStatusPending, cutoff)
-		if userID > 0 {
-			upd = upd.Where("user_id = ?", userID)
+		if scoped {
+			upd = upd.Where("team_id = ? AND user_id = ?", teamID, ownerUserID)
 		}
 		res := upd.Updates(map[string]any{
 			"status":     model.CloudSyncBlobStatusDeleting,
@@ -190,32 +195,26 @@ func claimExpiredCloudSyncPendingBlobs(ctx context.Context, userID int, cutoff i
 	return totalClaimed, nil
 }
 
-// tryDrainDeletingCloudSyncBlob acquires an exclusive DB lease on one deleting
-// row (stored in created_at = nowUnix + leaseSec), deletes the COS object with
-// a timeout strictly shorter than the lease, and removes the DB row only if
-// COS confirms deletion. On COS failure, the lease stays in created_at for
-// automatic backoff and pushes the failing row behind unleased rows.
 func tryDrainDeletingCloudSyncBlob(ctx context.Context, store CloudSyncBlobStore, row model.CloudSyncBlob, nowUnix int64) (deleted bool, failed bool) {
 	if store == nil || model.DB == nil {
 		return false, false
 	}
-	// Always mint the 90s exclusive lease against fresh wall-clock so slow
-	// Presign pre-reconcile or Purge transactions can never mint an expired lease.
 	if freshNow := cloudSyncNow().Unix(); freshNow > nowUnix {
 		nowUnix = freshNow
 	}
-	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", row.UserID)
+	expectedPrefix := expectedCloudSyncObjectPrefix(row.TeamID, row.UserID)
 	if !strings.HasPrefix(row.ObjectKey, expectedPrefix) {
-		logger.LogWarn(ctx, fmt.Sprintf("cloud sync skip deleting blob with mismatched key prefix (blob_id=%d user_id=%d)", row.ID, row.UserID))
+		logger.LogWarn(ctx, fmt.Sprintf("cloud sync skip deleting blob with mismatched key prefix (blob_id=%d team_id=%d user_id=%d)", row.ID, row.TeamID, row.UserID))
 		return false, true
 	}
 
 	leaseUntil := nowUnix + cloudSyncDeletingLeaseSeconds
 	claimRes := model.DB.WithContext(ctx).Model(&model.CloudSyncBlob{}).
-		Where("id = ? AND user_id = ? AND status = ? AND created_at <= ?", row.ID, row.UserID, model.CloudSyncBlobStatusDeleting, nowUnix).
+		Where("id = ? AND team_id = ? AND user_id = ? AND status = ? AND created_at <= ?",
+			row.ID, row.TeamID, row.UserID, model.CloudSyncBlobStatusDeleting, nowUnix).
 		Update("created_at", leaseUntil)
 	if claimRes.Error != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("cloud sync deleting lease claim failed (blob_id=%d user_id=%d): %v", row.ID, row.UserID, claimRes.Error))
+		logger.LogWarn(ctx, fmt.Sprintf("cloud sync deleting lease claim failed (blob_id=%d team_id=%d user_id=%d): %v", row.ID, row.TeamID, row.UserID, claimRes.Error))
 		return false, true
 	}
 	if claimRes.RowsAffected != 1 {
@@ -226,25 +225,30 @@ func tryDrainDeletingCloudSyncBlob(ctx context.Context, store CloudSyncBlobStore
 	delErr := store.DeleteObject(delCtx, row.ObjectKey)
 	cancel()
 	if delErr != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("cloud sync COS delete failed, will retry after lease (blob_id=%d user_id=%d key=%s): %v", row.ID, row.UserID, row.ObjectKey, delErr))
+		logger.LogWarn(ctx, fmt.Sprintf("cloud sync COS delete failed, will retry after lease (blob_id=%d team_id=%d user_id=%d key=%s): %v", row.ID, row.TeamID, row.UserID, row.ObjectKey, delErr))
 		return false, true
 	}
 
 	delRes := model.DB.WithContext(ctx).
-		Where("id = ? AND user_id = ? AND status = ? AND created_at = ?", row.ID, row.UserID, model.CloudSyncBlobStatusDeleting, leaseUntil).
+		Where("id = ? AND team_id = ? AND user_id = ? AND status = ? AND created_at = ?",
+			row.ID, row.TeamID, row.UserID, model.CloudSyncBlobStatusDeleting, leaseUntil).
 		Delete(&model.CloudSyncBlob{})
 	if delRes.Error != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("cloud sync deleting row removal failed (blob_id=%d user_id=%d): %v", row.ID, row.UserID, delRes.Error))
+		logger.LogWarn(ctx, fmt.Sprintf("cloud sync deleting row removal failed (blob_id=%d team_id=%d user_id=%d): %v", row.ID, row.TeamID, row.UserID, delRes.Error))
 		return false, true
 	}
 	return delRes.RowsAffected == 1, false
 }
 
-// drainDeletingCloudSyncBlobs drains claimable deleting rows using keyset
-// pagination (ordered by id ASC so permanently failing rows never block
-// subsequent rows) and exclusive per-row leases. limit <= 0 drains all
-// currently claimable rows until ctx cancels.
-func drainDeletingCloudSyncBlobs(ctx context.Context, store CloudSyncBlobStore, userID int, nowUnix int64, limit int) (int, int64) {
+func drainDeletingCloudSyncBlobsForSpace(ctx context.Context, store CloudSyncBlobStore, teamID, ownerUserID int, nowUnix int64, limit int) (int, int64) {
+	return drainDeletingCloudSyncBlobsInternal(ctx, store, true, teamID, ownerUserID, nowUnix, limit)
+}
+
+func drainDeletingCloudSyncBlobsAll(ctx context.Context, store CloudSyncBlobStore, nowUnix int64, limit int) (int, int64) {
+	return drainDeletingCloudSyncBlobsInternal(ctx, store, false, 0, 0, nowUnix, limit)
+}
+
+func drainDeletingCloudSyncBlobsInternal(ctx context.Context, store CloudSyncBlobStore, scoped bool, teamID, ownerUserID int, nowUnix int64, limit int) (int, int64) {
 	if store == nil || model.DB == nil {
 		return 0, 0
 	}
@@ -273,8 +277,8 @@ func drainDeletingCloudSyncBlobs(ctx context.Context, store CloudSyncBlobStore, 
 			Where("status = ? AND created_at <= ? AND id > ?", model.CloudSyncBlobStatusDeleting, claimNow, afterID).
 			Order("id ASC").
 			Limit(batchLimit)
-		if userID > 0 {
-			q = q.Where("user_id = ?", userID)
+		if scoped {
+			q = q.Where("team_id = ? AND user_id = ?", teamID, ownerUserID)
 		}
 		var rows []model.CloudSyncBlob
 		if err := q.Find(&rows).Error; err != nil || len(rows) == 0 {
@@ -304,15 +308,15 @@ func drainDeletingCloudSyncBlobs(ctx context.Context, store CloudSyncBlobStore, 
 	return int(totalDeleted), totalFreedBytes
 }
 
-func deleteUserCloudSyncCanvasBatches(tx *gorm.DB, userID int, canvasIDs []string, cutoff int64) error {
+func deleteSpaceCloudSyncCanvasBatches(tx *gorm.DB, teamID, ownerUserID int, canvasIDs []string, cutoff int64) error {
 	for start := 0; start < len(canvasIDs); start += cloudSyncBlobQueryChunkSize {
 		end := min(start+cloudSyncBlobQueryChunkSize, len(canvasIDs))
 		chunk := canvasIDs[start:end]
-		if err := tx.Where("user_id = ? AND canvas_id IN ?", userID, chunk).
+		if err := tx.Where("team_id = ? AND user_id = ? AND canvas_id IN ?", teamID, ownerUserID, chunk).
 			Delete(&model.CloudSyncCanvasRevision{}).Error; err != nil {
 			return err
 		}
-		delCanvas := tx.Where("user_id = ? AND canvas_id IN ? AND deleted = ?", userID, chunk, true)
+		delCanvas := tx.Where("team_id = ? AND user_id = ? AND canvas_id IN ? AND deleted = ?", teamID, ownerUserID, chunk, true)
 		if cutoff > 0 {
 			delCanvas = delCanvas.Where("updated_at <= ?", cutoff)
 		}
@@ -323,12 +327,12 @@ func deleteUserCloudSyncCanvasBatches(tx *gorm.DB, userID int, canvasIDs []strin
 	return nil
 }
 
-func markUserReadyBlobsDeleting(tx *gorm.DB, userID int, blobIDs []int64) (int, error) {
+func markSpaceReadyBlobsDeleting(tx *gorm.DB, teamID, ownerUserID int, blobIDs []int64) (int, error) {
 	marked := 0
 	for start := 0; start < len(blobIDs); start += cloudSyncBlobQueryChunkSize {
 		end := min(start+cloudSyncBlobQueryChunkSize, len(blobIDs))
 		res := tx.Model(&model.CloudSyncBlob{}).
-			Where("id IN ? AND user_id = ? AND status = ?", blobIDs[start:end], userID, model.CloudSyncBlobStatusReady).
+			Where("id IN ? AND team_id = ? AND user_id = ? AND status = ?", blobIDs[start:end], teamID, ownerUserID, model.CloudSyncBlobStatusReady).
 			Updates(map[string]any{
 				"status":     model.CloudSyncBlobStatusDeleting,
 				"created_at": int64(0),
@@ -341,28 +345,36 @@ func markUserReadyBlobsDeleting(tx *gorm.DB, userID int, blobIDs []int64) (int, 
 	return marked, nil
 }
 
-// PurgeCloudSyncTrash immediately hard-deletes all soft-deleted canvases in the
-// caller's 1-day trash, marks newly unreferenced ready blobs as deleting, runs
-// a bounded fast COS drain so typical purges free quota immediately, and leaves
-// any overflow/transient failures to the periodic background GC.
 func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeResponse, error) {
+	return PurgeCloudSyncTrashForSpace(ctx, userID, "")
+}
+
+// PurgeCloudSyncTrashForSpace immediately hard-deletes all soft-deleted canvases
+// in the target space's trash, marks newly unreferenced ready blobs as deleting,
+// runs a bounded fast COS drain, and leaves overflow to periodic background GC.
+func PurgeCloudSyncTrashForSpace(ctx context.Context, userID int, teamPublicID string) (*CloudSyncTrashPurgeResponse, error) {
 	store, cfg, err := requireCloudSyncStoreAndUser(userID)
 	if err != nil {
 		return nil, err
 	}
+	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if !space.CanPurgeTrash {
+		return nil, newCloudSyncError(http.StatusForbidden, "sync_team_permission_denied", "仅团队所有者或管理员可清理团队回收站")
+	}
 	now := cloudSyncNow().Unix()
 	orphanGraceCutoff := now - cloudSyncManualPurgeGraceSeconds
 
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+	unlock := acquireCloudSyncSpaceSQLiteLock(space)
 	var purgedCanvases int
 
 	txErr := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockCloudSyncUserQuota(tx, userID); err != nil {
+		if err := lockCloudSyncSpaceQuota(tx, space); err != nil {
 			return err
 		}
 
-		// Keyset-paginate trashed canvases (200 per batch, canvas_id + manifest only)
-		// so large trash never loads multi-MB payload/drawings or unbounded manifest slices.
 		purgedSHAs := make(map[string]struct{})
 		afterCanvasID := ""
 		for {
@@ -372,7 +384,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 			}
 			if err := tx.Model(&model.CloudSyncCanvas{}).
 				Select("canvas_id, resource_manifest_json").
-				Where("user_id = ? AND deleted = ? AND canvas_id > ?", userID, true, afterCanvasID).
+				Where("team_id = ? AND user_id = ? AND deleted = ? AND canvas_id > ?", space.TeamID, space.OwnerUserID, true, afterCanvasID).
 				Order("canvas_id ASC").
 				Limit(cloudSyncBlobQueryChunkSize).
 				Scan(&trashed).Error; err != nil {
@@ -390,7 +402,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 
 			rows, rErr := tx.Model(&model.CloudSyncCanvasRevision{}).
 				Select("resource_manifest_json").
-				Where("user_id = ? AND canvas_id IN ?", userID, trashedIDs).
+				Where("team_id = ? AND user_id = ? AND canvas_id IN ?", space.TeamID, space.OwnerUserID, trashedIDs).
 				Rows()
 			if rErr != nil {
 				return rErr
@@ -409,7 +421,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 			}
 			_ = rows.Close()
 
-			if err := deleteUserCloudSyncCanvasBatches(tx, userID, trashedIDs, 0); err != nil {
+			if err := deleteSpaceCloudSyncCanvasBatches(tx, space.TeamID, space.OwnerUserID, trashedIDs, 0); err != nil {
 				return err
 			}
 			purgedCanvases += len(trashedIDs)
@@ -418,7 +430,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 			}
 		}
 
-		referenced, err := collectUserReferencedCloudSyncSHAs(tx, userID)
+		referenced, err := collectSpaceReferencedCloudSyncSHAs(tx, space.TeamID, space.OwnerUserID)
 		if err != nil {
 			return err
 		}
@@ -431,7 +443,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 		}
 		if err := tx.Model(&model.CloudSyncBlob{}).
 			Select("id, sha256, confirmed_at, created_at").
-			Where("user_id = ? AND status = ?", userID, model.CloudSyncBlobStatusReady).
+			Where("team_id = ? AND user_id = ? AND status = ?", space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusReady).
 			Scan(&readyBlobs).Error; err != nil {
 			return err
 		}
@@ -451,7 +463,7 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 			toDeleteIDs = append(toDeleteIDs, blob.ID)
 		}
 		if len(toDeleteIDs) > 0 {
-			if _, err := markUserReadyBlobsDeleting(tx, userID, toDeleteIDs); err != nil {
+			if _, err := markSpaceReadyBlobsDeleting(tx, space.TeamID, space.OwnerUserID, toDeleteIDs); err != nil {
 				return err
 			}
 		}
@@ -467,14 +479,11 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "清理回收站失败，请稍后重试")
 	}
 
-	// Bounded fast inline COS drain outside DB transaction so typical purges
-	// physically free quota immediately without risking HTTP gateway timeouts.
-	// Any remaining rows stay status='deleting' and are drained by periodic GC.
 	drainCtx, cancel := context.WithTimeout(ctx, cloudSyncManualPurgeInlineTimeout)
-	freedBlobs, freedBytes := drainDeletingCloudSyncBlobs(drainCtx, store, userID, now, cloudSyncManualPurgeInlineDrainLimit)
+	freedBlobs, freedBytes := drainDeletingCloudSyncBlobsForSpace(drainCtx, store, space.TeamID, space.OwnerUserID, now, cloudSyncManualPurgeInlineDrainLimit)
 	cancel()
 
-	usedBytes, _, err := sumCloudSyncReadyBytes(model.DB.WithContext(ctx), userID)
+	usedBytes, _, err := sumCloudSyncSpaceReadyBytes(model.DB.WithContext(ctx), space.TeamID, space.OwnerUserID)
 	if err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步已用空间失败")
 	}
@@ -484,16 +493,11 @@ func PurgeCloudSyncTrash(ctx context.Context, userID int) (*CloudSyncTrashPurgeR
 		FreedBlobs:     freedBlobs,
 		FreedBytes:     freedBytes,
 		UsedBytes:      usedBytes,
-		QuotaBytes:     cfg.DefaultQuotaBytes,
+		QuotaBytes:     space.StorageLimitBytes,
 	}, nil
 }
 
-// CleanupCloudSyncStorage runs one background GC pass:
-//  1. Atomically claim expired pending upload blobs (>1h) into status='deleting'.
-//  2. Keyset-paginate candidate users to hard-delete soft-deleted canvases past
-//     TrashRetentionSeconds (default 1 day) and mark unreferenced ready blobs
-//     (aged past cutoff) as deleting.
-//  3. Keyset-drain claimable deleting blobs from COS and remove their DB rows.
+// CleanupCloudSyncStorage runs one background GC pass across all personal and team spaces.
 func CleanupCloudSyncStorage(ctx context.Context, now time.Time) (CloudSyncCleanupResult, error) {
 	var result CloudSyncCleanupResult
 	store := GetCloudSyncBlobStore()
@@ -511,7 +515,7 @@ func CleanupCloudSyncStorage(ctx context.Context, now time.Time) (CloudSyncClean
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		claimed, err := claimExpiredCloudSyncPendingBlobs(ctx, 0, pendingCutoff, cloudSyncGCExpiredPendingBatch)
+		claimed, err := claimExpiredCloudSyncPendingBlobsAll(ctx, pendingCutoff, cloudSyncGCExpiredPendingBatch)
 		if err != nil {
 			return result, err
 		}
@@ -521,99 +525,196 @@ func CleanupCloudSyncStorage(ctx context.Context, now time.Time) (CloudSyncClean
 		}
 	}
 
-	// 2. Keyset-paginate candidate users (user_id > afterUserID ORDER BY user_id ASC)
-	// so >100 active users or a single poison-pill user can never starve others.
-	afterUserID := 0
+	// 2. Keyset-paginate candidate (team_id, user_id) spaces lexicographically so
+	// both personal (0, uid) and team (tid, 0) spaces are cleaned fairly.
+	afterTeamID := -1
+	afterUserID := -1
 	for {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		var trashUserIDs []int
+		var trashSpaces []cloudSyncSpaceKey
 		if err := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvas{}).
-			Distinct("user_id").
-			Where("deleted = ? AND updated_at <= ? AND user_id > ?", true, trashCutoff, afterUserID).
-			Order("user_id ASC").
+			Select("DISTINCT team_id, user_id AS owner_user_id").
+			Where("deleted = ? AND updated_at <= ? AND ((team_id > ?) OR (team_id = ? AND user_id > ?))",
+				true, trashCutoff, afterTeamID, afterTeamID, afterUserID).
+			Order("team_id ASC, user_id ASC").
 			Limit(cloudSyncGCUsersPageSize).
-			Pluck("user_id", &trashUserIDs).Error; err != nil {
+			Scan(&trashSpaces).Error; err != nil {
 			return result, err
 		}
-		var blobUserIDs []int
+		var blobSpaces []cloudSyncSpaceKey
 		if err := model.DB.WithContext(ctx).Model(&model.CloudSyncBlob{}).
-			Distinct("user_id").
-			Where("status = ? AND COALESCE(NULLIF(confirmed_at, 0), created_at) <= ? AND user_id > ?", model.CloudSyncBlobStatusReady, trashCutoff, afterUserID).
-			Order("user_id ASC").
+			Select("DISTINCT team_id, user_id AS owner_user_id").
+			Where("status = ? AND COALESCE(NULLIF(confirmed_at, 0), created_at) <= ? AND ((team_id > ?) OR (team_id = ? AND user_id > ?))",
+				model.CloudSyncBlobStatusReady, trashCutoff, afterTeamID, afterTeamID, afterUserID).
+			Order("team_id ASC, user_id ASC").
 			Limit(cloudSyncGCUsersPageSize).
-			Pluck("user_id", &blobUserIDs).Error; err != nil {
+			Scan(&blobSpaces).Error; err != nil {
 			return result, err
+		}
+		var revSpaces []cloudSyncSpaceKey
+		minRevCutoff := nowUnix - 86400
+		if minRevCutoff > 0 {
+			if err := model.DB.WithContext(ctx).Model(&model.CloudSyncCanvasRevision{}).
+				Select("DISTINCT team_id, user_id AS owner_user_id").
+				Where("created_at < ? AND ((team_id > ?) OR (team_id = ? AND user_id > ?))",
+					minRevCutoff, afterTeamID, afterTeamID, afterUserID).
+				Order("team_id ASC, user_id ASC").
+				Limit(cloudSyncGCUsersPageSize).
+				Scan(&revSpaces).Error; err != nil {
+				return result, err
+			}
 		}
 
-		mergedSet := make(map[int]struct{}, len(trashUserIDs)+len(blobUserIDs))
-		for _, uid := range trashUserIDs {
-			mergedSet[uid] = struct{}{}
+		mergedSet := make(map[cloudSyncSpaceKey]struct{}, len(trashSpaces)+len(blobSpaces)+len(revSpaces))
+		for _, k := range trashSpaces {
+			mergedSet[k] = struct{}{}
 		}
-		for _, uid := range blobUserIDs {
-			mergedSet[uid] = struct{}{}
+		for _, k := range blobSpaces {
+			mergedSet[k] = struct{}{}
+		}
+		for _, k := range revSpaces {
+			mergedSet[k] = struct{}{}
 		}
 		if len(mergedSet) == 0 {
 			break
 		}
-		pageUsers := make([]int, 0, len(mergedSet))
-		for uid := range mergedSet {
-			pageUsers = append(pageUsers, uid)
+		pageSpaces := make([]cloudSyncSpaceKey, 0, len(mergedSet))
+		for k := range mergedSet {
+			pageSpaces = append(pageSpaces, k)
 		}
-		sort.Ints(pageUsers)
-		if len(pageUsers) > cloudSyncGCUsersPageSize {
-			pageUsers = pageUsers[:cloudSyncGCUsersPageSize]
+		sort.Slice(pageSpaces, func(i, j int) bool {
+			if pageSpaces[i].TeamID != pageSpaces[j].TeamID {
+				return pageSpaces[i].TeamID < pageSpaces[j].TeamID
+			}
+			return pageSpaces[i].OwnerUserID < pageSpaces[j].OwnerUserID
+		})
+		if len(pageSpaces) > cloudSyncGCUsersPageSize {
+			pageSpaces = pageSpaces[:cloudSyncGCUsersPageSize]
 		}
 
-		for _, uid := range pageUsers {
+		for _, sp := range pageSpaces {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
-			afterUserID = uid
-			purged, marked, err := gcCloudSyncUserTx(ctx, uid, trashCutoff)
+			afterTeamID = sp.TeamID
+			afterUserID = sp.OwnerUserID
+			purged, prunedRevs, marked, err := gcCloudSyncSpaceTx(ctx, sp, trashCutoff, nowUnix)
 			if err != nil {
-				logger.LogWarn(ctx, fmt.Sprintf("cloud sync GC skipped user_id=%d due to error: %v", uid, err))
+				logger.LogWarn(ctx, fmt.Sprintf("cloud sync GC skipped team_id=%d user_id=%d due to error: %v", sp.TeamID, sp.OwnerUserID, err))
 				continue
 			}
 			result.PurgedTrashCanvases += purged
+			result.PrunedRevisions += prunedRevs
 			result.MarkedDeletingBlobs += marked
 		}
 	}
 
-	// 3. Keyset-drain all currently claimable deleting blobs across users,
-	// advancing lease wall-clock by elapsed GC time so long passes never mint
-	// already-expired leases.
+	// 3. Keyset-drain all currently claimable deleting blobs across all spaces.
 	drainNow := nowUnix + int64(time.Since(startedAt)/time.Second)
-	deletedCOS, freedBytes := drainDeletingCloudSyncBlobs(ctx, store, 0, drainNow, 0)
+	deletedCOS, freedBytes := drainDeletingCloudSyncBlobsAll(ctx, store, drainNow, 0)
 	result.DeletedCOSBlobs = deletedCOS
 	result.FreedBytes = freedBytes
 	return result, nil
 }
 
-func gcCloudSyncUserTx(ctx context.Context, userID int, cutoff int64) (purgedCanvases int, markedDeleting int, err error) {
-	unlock := acquireCloudSyncSQLiteUserLock(userID)
+func resolveSpaceRevisionHistoryDaysForGC(tx *gorm.DB, sp cloudSyncSpaceKey, nowUnix int64) int {
+	if !tx.Migrator().HasTable(&model.BeefTVMembershipPlan{}) {
+		if sp.TeamID > 0 {
+			return 90
+		}
+		return 7
+	}
+	if sp.TeamID > 0 {
+		if eff, err := model.ResolveEffectiveTeamMembershipWithDB(tx, sp.TeamID, nowUnix); err == nil && eff != nil && eff.VersionHistoryDays > 0 {
+			return eff.VersionHistoryDays
+		}
+		return 90
+	}
+	if sp.OwnerUserID > 0 {
+		if eff, err := model.ResolveEffectiveUserMembershipWithDB(tx, sp.OwnerUserID, nowUnix); err == nil && eff != nil && eff.VersionHistoryDays > 0 {
+			return eff.VersionHistoryDays
+		}
+	}
+	return 7
+}
+
+func gcCloudSyncSpaceTx(ctx context.Context, sp cloudSyncSpaceKey, cutoff int64, nowUnix int64) (purgedCanvases int, prunedRevisions int, markedDeleting int, err error) {
+	spaceCtx := cloudSyncSpaceContext{TeamID: sp.TeamID, OwnerUserID: sp.OwnerUserID}
+	unlock := acquireCloudSyncSpaceSQLiteLock(spaceCtx)
 	defer unlock()
 
 	err = model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if lockErr := lockCloudSyncUserQuota(tx, userID); lockErr != nil {
+		if lockErr := lockCloudSyncSpaceQuota(tx, spaceCtx); lockErr != nil {
 			return lockErr
 		}
 
 		var expiredCanvasIDs []string
 		if qErr := tx.Model(&model.CloudSyncCanvas{}).
-			Where("user_id = ? AND deleted = ? AND updated_at <= ?", userID, true, cutoff).
+			Where("team_id = ? AND user_id = ? AND deleted = ? AND updated_at <= ?", sp.TeamID, sp.OwnerUserID, true, cutoff).
 			Pluck("canvas_id", &expiredCanvasIDs).Error; qErr != nil {
 			return qErr
 		}
 		if len(expiredCanvasIDs) > 0 {
-			if dErr := deleteUserCloudSyncCanvasBatches(tx, userID, expiredCanvasIDs, cutoff); dErr != nil {
+			if dErr := deleteSpaceCloudSyncCanvasBatches(tx, sp.TeamID, sp.OwnerUserID, expiredCanvasIDs, cutoff); dErr != nil {
 				return dErr
 			}
 			purgedCanvases = len(expiredCanvasIDs)
 		}
 
-		referenced, refErr := collectUserReferencedCloudSyncSHAs(tx, userID)
+		// Prune historical canvas revisions beyond the space's plan retention window,
+		// always preserving each canvas's latest revision snapshot. Only target canvases
+		// that actually have expired revisions to avoid O(canvases) no-op DELETEs.
+		historyDays := resolveSpaceRevisionHistoryDaysForGC(tx, sp, nowUnix)
+		revCutoff := cloudSyncRevisionRetentionCutoff(historyDays, nowUnix)
+		if revCutoff > 0 {
+			var expiredRevCanvasIDs []string
+			if qErr := tx.Model(&model.CloudSyncCanvasRevision{}).
+				Distinct("canvas_id").
+				Where("team_id = ? AND user_id = ? AND created_at < ?", sp.TeamID, sp.OwnerUserID, revCutoff).
+				Pluck("canvas_id", &expiredRevCanvasIDs).Error; qErr != nil {
+				return qErr
+			}
+			if len(expiredRevCanvasIDs) > 0 {
+				var canvases []struct {
+					CanvasID      string `gorm:"column:canvas_id"`
+					CloudRevision int64  `gorm:"column:cloud_revision"`
+				}
+				if qErr := tx.Model(&model.CloudSyncCanvas{}).
+					Select("canvas_id, cloud_revision").
+					Where("team_id = ? AND user_id = ? AND canvas_id IN ?", sp.TeamID, sp.OwnerUserID, expiredRevCanvasIDs).
+					Scan(&canvases).Error; qErr != nil {
+					return qErr
+				}
+				latestByCanvas := make(map[string]int64, len(canvases))
+				for _, cv := range canvases {
+					latestByCanvas[cv.CanvasID] = cv.CloudRevision
+				}
+				for _, cid := range expiredRevCanvasIDs {
+					latestRev, exists := latestByCanvas[cid]
+					var res *gorm.DB
+					if exists {
+						res = tx.Where(
+							"team_id = ? AND user_id = ? AND canvas_id = ? AND cloud_revision < ? AND created_at < ?",
+							sp.TeamID, sp.OwnerUserID, cid, latestRev, revCutoff,
+						).Delete(&model.CloudSyncCanvasRevision{})
+					} else {
+						// Orphan revisions whose parent canvas row no longer exists.
+						res = tx.Where(
+							"team_id = ? AND user_id = ? AND canvas_id = ? AND created_at < ?",
+							sp.TeamID, sp.OwnerUserID, cid, revCutoff,
+						).Delete(&model.CloudSyncCanvasRevision{})
+					}
+					if res.Error != nil {
+						return res.Error
+					}
+					prunedRevisions += int(res.RowsAffected)
+				}
+			}
+		}
+
+		referenced, refErr := collectSpaceReferencedCloudSyncSHAs(tx, sp.TeamID, sp.OwnerUserID)
 		if refErr != nil {
 			return refErr
 		}
@@ -624,7 +725,8 @@ func gcCloudSyncUserTx(ctx context.Context, userID int, cutoff int64) (purgedCan
 		}
 		if qErr := tx.Model(&model.CloudSyncBlob{}).
 			Select("id, sha256").
-			Where("user_id = ? AND status = ? AND COALESCE(NULLIF(confirmed_at, 0), created_at) <= ?", userID, model.CloudSyncBlobStatusReady, cutoff).
+			Where("team_id = ? AND user_id = ? AND status = ? AND COALESCE(NULLIF(confirmed_at, 0), created_at) <= ?",
+				sp.TeamID, sp.OwnerUserID, model.CloudSyncBlobStatusReady, cutoff).
 			Scan(&agedReady).Error; qErr != nil {
 			return qErr
 		}
@@ -636,7 +738,7 @@ func gcCloudSyncUserTx(ctx context.Context, userID int, cutoff int64) (purgedCan
 			orphanIDs = append(orphanIDs, blob.ID)
 		}
 		if len(orphanIDs) > 0 {
-			marked, mErr := markUserReadyBlobsDeleting(tx, userID, orphanIDs)
+			marked, mErr := markSpaceReadyBlobsDeleting(tx, sp.TeamID, sp.OwnerUserID, orphanIDs)
 			if mErr != nil {
 				return mErr
 			}
@@ -644,5 +746,5 @@ func gcCloudSyncUserTx(ctx context.Context, userID int, cutoff int64) (purgedCan
 		}
 		return nil
 	})
-	return purgedCanvases, markedDeleting, err
+	return purgedCanvases, prunedRevisions, markedDeleting, err
 }

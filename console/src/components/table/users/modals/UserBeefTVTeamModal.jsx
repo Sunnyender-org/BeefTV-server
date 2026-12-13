@@ -17,10 +17,12 @@ import { IconPlusCircle, IconRefresh } from '@douyinfe/semi-icons';
 import { API, isRoot, showError, showSuccess } from '../../../../helpers';
 import { useIsMobile } from '../../../../hooks/common/useIsMobile';
 import {
+  bytesToGBInput,
   formatBytes,
   formatDateShort,
   formatMemberLimitSummary,
   memberStatusLabel,
+  parseGBInputToBytes,
   roleLabel,
   validateCNYInput,
 } from '../../../../pages/Enterprise/Overseas/membership-team-helpers.mjs';
@@ -64,6 +66,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     role: 'member',
     limitMode: 'unlimited',
     spendLimitCNY: '',
+    storageLimitGB: '',
   });
 
   // Edit membership modal
@@ -73,6 +76,14 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     status: 'active',
     limitMode: 'unlimited',
     spendLimitCNY: '',
+    storageLimitGB: '',
+  });
+
+  // Root personal storage override modal
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [overrideForm, setOverrideForm] = useState({
+    storageGB: '',
+    note: '',
   });
 
   // Root manual membership grant modal
@@ -183,6 +194,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
       setAddOpen(false);
       setEditTarget(null);
       setGrantOpen(false);
+      setOverrideOpen(false);
       return;
     }
     setOverview(null);
@@ -192,6 +204,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     setAddOpen(false);
     setEditTarget(null);
     setGrantOpen(false);
+    setOverrideOpen(false);
     loadOverview();
     loadTeams();
     return () => {
@@ -243,6 +256,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
       role: 'member',
       limitMode: 'unlimited',
       spendLimitCNY: '',
+      storageLimitGB: '',
     });
     setAddOpen(true);
     loadTeams();
@@ -264,6 +278,11 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
         return;
       }
     }
+    const parsedStorage = parseGBInputToBytes(addForm.storageLimitGB, { allowZero: true });
+    if (parsedStorage.error) {
+      showError(parsedStorage.error);
+      return;
+    }
     const epoch = sessionEpochRef.current;
     setBusy(true);
     try {
@@ -271,6 +290,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
         user_id: targetUserId,
         role: addForm.role,
         limit_mode: addForm.limitMode,
+        storage_limit_bytes: parsedStorage.bytes,
       };
       if (addForm.limitMode !== 'unlimited') {
         payload.spend_limit_cny = String(addForm.spendLimitCNY).trim();
@@ -311,6 +331,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
         member.limit_mode === 'unlimited'
           ? ''
           : quotaUnitsToCNYInput(member.spend_limit_quota || 0, quotaPerUnit),
+      storageLimitGB: bytesToGBInput(member.storage_limit_bytes || 0),
     });
   };
 
@@ -328,11 +349,17 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
         return;
       }
     }
+    const parsedStorage = parseGBInputToBytes(editForm.storageLimitGB, { allowZero: true });
+    if (parsedStorage.error) {
+      showError(parsedStorage.error);
+      return;
+    }
     const epoch = sessionEpochRef.current;
     setBusy(true);
     try {
       const payload = {
         limit_mode: editForm.limitMode,
+        storage_limit_bytes: parsedStorage.bytes,
       };
       if (!isOwner) {
         payload.role = editForm.role;
@@ -436,7 +463,41 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     }
   };
 
+  const handleSaveOverride = async () => {
+    const parsed = parseGBInputToBytes(overrideForm.storageGB, { allowZero: true });
+    if (parsed.error) {
+      showError(parsed.error);
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    setBusy(true);
+    try {
+      const res = await API.put(
+        `/api/beeftv/admin/users/${targetUserId}/cloud-sync-override`,
+        {
+          custom_storage_limit_bytes: parsed.bytes,
+          note: String(overrideForm.note || '').trim(),
+        },
+        { skipErrorHandler: true },
+      );
+      if (sessionEpochRef.current !== epoch) return;
+      if (res?.data?.success) {
+        showSuccess(parsed.bytes > 0 ? '已覆盖个人云空间上限' : '已恢复跟随套餐容量');
+        setOverrideOpen(false);
+        await loadOverview();
+      } else {
+        showError(res?.data?.message || '保存失败');
+      }
+    } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
+      showError(err?.response?.data?.message || err?.message || '保存失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const personal = overview?.personal_membership;
+  const personalCloud = overview?.cloud_sync;
   const userTeams = overview?.teams || [];
 
   return (
@@ -505,8 +566,11 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
                       )}
                   </div>
                   <div className='mt-1 text-xs text-[var(--semi-color-text-2)]'>
-                    云空间 {formatBytes(personal?.storage_limit_bytes)} · 每月下载{' '}
-                    {formatBytes(personal?.monthly_download_bytes)} ·{' '}
+                    云空间 {formatBytes(personalCloud?.storage_used_bytes || 0)} /{' '}
+                    {formatBytes(personalCloud?.storage_limit_bytes || personal?.storage_limit_bytes)}
+                    {personalCloud?.has_custom_storage_override ? '（超管定制）' : ''} · 本月下载{' '}
+                    {formatBytes(personalCloud?.monthly_download_used_bytes || 0)} /{' '}
+                    {formatBytes(personalCloud?.monthly_download_limit_bytes || personal?.monthly_download_bytes)} ·{' '}
                     {personal?.current_period_end
                       ? `${formatDateShort(personal.current_period_end)} 到期`
                       : '基础版长期有效'}
@@ -524,6 +588,21 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
                   >
                     刷新
                   </Button>
+                  {rootUser && (
+                    <Button
+                      size='small'
+                      theme='outline'
+                      onClick={() => {
+                        setOverrideForm({
+                          storageGB: bytesToGBInput(personalCloud?.custom_storage_limit_bytes || 0),
+                          note: personalCloud?.custom_storage_note || '',
+                        });
+                        setOverrideOpen(true);
+                      }}
+                    >
+                      定制空间
+                    </Button>
+                  )}
                   {rootUser && (
                     <Button
                       size='small'
@@ -655,6 +734,12 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
                           <span>
                             个人限额：{formatMemberLimitSummary(member, fmtQuota)}
                           </span>
+                          <span>
+                            云空间上限：
+                            {Number(member.storage_limit_bytes || 0) > 0
+                              ? formatBytes(member.storage_limit_bytes)
+                              : '共用团队池'}
+                          </span>
                           <span>本月已用：{fmtQuota(member.month_used_quota)}</span>
                           <span>累计已用：{fmtQuota(member.total_used_quota)}</span>
                         </div>
@@ -747,6 +832,16 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
               />
             </div>
           )}
+          <div>
+            <div className='mb-1 text-xs font-medium'>团队云空间个人上限（GB，留空表示共用团队池）</div>
+            <Input
+              value={addForm.storageLimitGB}
+              placeholder='例如：50（留空不设单独上限）'
+              onChange={(val) =>
+                setAddForm((prev) => ({ ...prev, storageLimitGB: val }))
+              }
+            />
+          </div>
         </div>
       </Modal>
 
@@ -764,7 +859,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
           <div className='space-y-4'>
             {editTarget.member?.role === 'owner' ? (
               <div className='text-xs text-[var(--semi-color-text-2)]'>
-                该用户是团队所有者，角色与正常状态不可更改，仅可调整其个人消费上限。
+                该用户是团队所有者，角色与正常状态不可更改，仅可调整其算力消费上限与团队云空间个人上限。
               </div>
             ) : (
               <>
@@ -825,8 +920,49 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
                 />
               </div>
             )}
+            <div>
+              <div className='mb-1 text-xs font-medium'>团队云空间个人上限（GB，留空或 0 表示共用团队池）</div>
+              <Input
+                value={editForm.storageLimitGB}
+                placeholder='例如：50（留空不设单独上限）'
+                onChange={(val) =>
+                  setEditForm((prev) => ({ ...prev, storageLimitGB: val }))
+                }
+              />
+            </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal 4: Root personal storage override */}
+      <Modal
+        title={`定制个人云空间 · ${user?.username || ''}`}
+        visible={overrideOpen}
+        onCancel={() => !busy && setOverrideOpen(false)}
+        onOk={handleSaveOverride}
+        confirmLoading={busy}
+        okText='保存'
+        width={440}
+      >
+        <div className='space-y-4'>
+          <div>
+            <div className='mb-1 text-xs font-medium'>个人云空间上限（GB，留空或填 0 恢复跟随会员套餐）</div>
+            <Input
+              value={overrideForm.storageGB}
+              placeholder='例如：200'
+              onChange={(val) => setOverrideForm((prev) => ({ ...prev, storageGB: val }))}
+            />
+          </div>
+          <div>
+            <div className='mb-1 text-xs font-medium'>备注（可选）</div>
+            <Input
+              maxLength={200}
+              value={overrideForm.note}
+              placeholder='例如：VIP 客户扩容'
+              onChange={(val) => setOverrideForm((prev) => ({ ...prev, note: val }))}
+            />
+          </div>
+        </div>
       </Modal>
 
       {/* Modal 3: Root-only manual membership grant / new Studio team */}

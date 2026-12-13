@@ -25,6 +25,7 @@ const (
 )
 
 var weChatNativeTradeNoPattern = regexp.MustCompile(`^WXT[A-Za-z0-9]{10,29}$`)
+var weChatNativeMembershipTradeNoPattern = regexp.MustCompile(`^WXM[A-Za-z0-9]{10,29}$`)
 
 // WeChatPayNativeConfig holds server-only WeChat Pay Native API v3 credentials
 // and rollout controls loaded exclusively from environment variables and
@@ -175,6 +176,12 @@ func GetWeChatPayNativeMinTopUp() int {
 // and cross-provider confusion).
 func IsWeChatNativeTradeNo(tradeNo string) bool {
 	return weChatNativeTradeNoPattern.MatchString(tradeNo)
+}
+
+// IsWeChatNativeMembershipTradeNo verifies the server-generated order number
+// format for standalone BeefTV membership / seat WeChat Pay Native orders.
+func IsWeChatNativeMembershipTradeNo(tradeNo string) bool {
+	return weChatNativeMembershipTradeNoPattern.MatchString(tradeNo)
 }
 
 // ValidateWeChatPayNotifyURL enforces an HTTPS notify URL with no userinfo,

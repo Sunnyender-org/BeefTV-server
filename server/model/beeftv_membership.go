@@ -365,9 +365,21 @@ func ResolveEffectiveUserMembershipWithDB(tx *gorm.DB, userID int, now int64) (*
 			plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, m.PlanCode)
 			planName := m.PlanCode
 			scope := BeefTVMembershipScopePersonal
+			storageLimit := m.StorageLimitBytes
+			dlLimit := m.MonthlyDownloadBytes
+			historyDays := m.VersionHistoryDays
 			if pErr == nil && plan != nil {
 				planName = plan.Name
 				scope = plan.Scope
+				if plan.StorageLimitBytes > 0 {
+					storageLimit = plan.StorageLimitBytes
+				}
+				if plan.MonthlyDownloadBytes > 0 {
+					dlLimit = plan.MonthlyDownloadBytes
+				}
+				if plan.VersionHistoryDays > 0 {
+					historyDays = plan.VersionHistoryDays
+				}
 			}
 			return &EffectiveBeefTVMembership{
 				PlanCode:             m.PlanCode,
@@ -377,9 +389,9 @@ func ResolveEffectiveUserMembershipWithDB(tx *gorm.DB, userID int, now int64) (*
 				BillingCycle:         m.BillingCycle,
 				SeatLimit:            m.SeatLimit,
 				ExtraSeats:           m.ExtraSeats,
-				StorageLimitBytes:    m.StorageLimitBytes,
-				MonthlyDownloadBytes: m.MonthlyDownloadBytes,
-				VersionHistoryDays:   m.VersionHistoryDays,
+				StorageLimitBytes:    storageLimit,
+				MonthlyDownloadBytes: dlLimit,
+				VersionHistoryDays:   historyDays,
 				MonthlyBonusQuota:    0,
 				CurrentPeriodStart:   m.CurrentPeriodStart,
 				CurrentPeriodEnd:     m.CurrentPeriodEnd,
@@ -439,8 +451,20 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 		}
 		effStatus := effectiveMembershipStatus(best, now)
 		planName := best.PlanCode
+		storageLimit := best.StorageLimitBytes
+		dlLimit := best.MonthlyDownloadBytes
+		historyDays := best.VersionHistoryDays
 		if plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, best.PlanCode); pErr == nil && plan != nil {
 			planName = plan.Name
+			if plan.StorageLimitBytes > 0 {
+				storageLimit = plan.StorageLimitBytes
+			}
+			if plan.MonthlyDownloadBytes > 0 {
+				dlLimit = plan.MonthlyDownloadBytes
+			}
+			if plan.VersionHistoryDays > 0 {
+				historyDays = plan.VersionHistoryDays
+			}
 		}
 		return &EffectiveBeefTVMembership{
 			PlanCode:             best.PlanCode,
@@ -450,9 +474,9 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 			BillingCycle:         best.BillingCycle,
 			SeatLimit:            best.SeatLimit,
 			ExtraSeats:           best.ExtraSeats,
-			StorageLimitBytes:    best.StorageLimitBytes,
-			MonthlyDownloadBytes: best.MonthlyDownloadBytes,
-			VersionHistoryDays:   best.VersionHistoryDays,
+			StorageLimitBytes:    storageLimit,
+			MonthlyDownloadBytes: dlLimit,
+			VersionHistoryDays:   historyDays,
 			MonthlyBonusQuota:    0,
 			CurrentPeriodStart:   best.CurrentPeriodStart,
 			CurrentPeriodEnd:     best.CurrentPeriodEnd,
@@ -483,16 +507,6 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 		MonthlyDownloadBytes: dlLimit,
 		VersionHistoryDays:   historyDays,
 	}, nil
-}
-
-type BeefTVSubscribeParams struct {
-	UserID       int
-	PlanCode     string
-	BillingCycle string
-	TeamPublicID string // optional: renew existing team; if empty on studio plan, creates a new team
-	TeamName     string // optional: name for new studio team
-	ExtraSeats   *int   // optional: when renewing an active team, nil preserves current extra_seats
-	RequestID    string // optional: idempotency key (max 96 bytes)
 }
 
 type BeefTVSubscribeResult struct {
@@ -571,393 +585,6 @@ func ComputeSeatExpansionPriceFen(plan *BeefTVMembershipPlan, billingCycle strin
 		}
 	}
 	return int64(addSeats) * perSeatFen
-}
-
-// SubscribeBeefTVMembershipFromWallet purchases or renews a BeefTV membership using the caller's
-// personal enterprise wallet balance. For Studio without an existing team, it atomically creates the team.
-func SubscribeBeefTVMembershipFromWallet(params BeefTVSubscribeParams, now time.Time) (*BeefTVSubscribeResult, error) {
-	if params.UserID <= 0 {
-		return nil, fmt.Errorf("%w: 无效的用户身份", ErrBeefTVInvalidInput)
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	nowUnix := now.Unix()
-	cycle := strings.ToLower(strings.TrimSpace(params.BillingCycle))
-	durationSec, err := billingCycleDurationSeconds(cycle)
-	if err != nil {
-		return nil, err
-	}
-	planCode := strings.ToLower(strings.TrimSpace(params.PlanCode))
-	if planCode == BeefTVPlanFree {
-		return nil, ErrBeefTVPlanNotPurchasable
-	}
-	reqID, err := validateBeefTVRequestID(params.RequestID)
-	if err != nil {
-		return nil, err
-	}
-
-	var out BeefTVSubscribeResult
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		// Lock user first in canonical order (User -> Team -> Membership) to eliminate
-		// concurrent first-purchase duplicate rows and request_id TOCTOU double-charges.
-		var user User
-		if err := forUpdateTx(tx).Select("id", "display_name", "username").First(&user, params.UserID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("%w: 用户不存在", ErrBeefTVInvalidInput)
-			}
-			return err
-		}
-
-		plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, planCode)
-		if pErr != nil {
-			return pErr
-		}
-		if !plan.Enabled {
-			return ErrBeefTVPlanNotFound
-		}
-
-		var existingTeam *BeefTVTeam
-		if plan.Scope == BeefTVMembershipScopeTeam && strings.TrimSpace(params.TeamPublicID) != "" {
-			var lockedTeam BeefTVTeam
-			if tErr := forUpdateTx(tx).Where("public_id = ?", strings.TrimSpace(params.TeamPublicID)).First(&lockedTeam).Error; tErr != nil {
-				if errors.Is(tErr, gorm.ErrRecordNotFound) {
-					return ErrBeefTVTeamNotFound
-				}
-				return tErr
-			}
-			if lockedTeam.OwnerUserID != params.UserID {
-				return ErrBeefTVTeamPermissionDenied
-			}
-			if lockedTeam.Status != BeefTVTeamStatusActive {
-				return ErrBeefTVTeamInactive
-			}
-			existingTeam = &lockedTeam
-		}
-
-		// Check idempotency AFTER acquiring locks so concurrent identical request_ids serialize cleanly.
-		if reqID != "" {
-			var existing BeefTVMembership
-			if findErr := tx.Where("request_id = ?", reqID).First(&existing).Error; findErr == nil {
-				if existing.PlanCode != planCode || existing.BillingCycle != cycle {
-					return fmt.Errorf("%w: 重复的请求标识且参数不一致", ErrBeefTVInvalidInput)
-				}
-				if existing.OwnerType == BeefTVMembershipOwnerUser {
-					if existing.OwnerID != params.UserID || plan.Scope != BeefTVMembershipScopePersonal {
-						return fmt.Errorf("%w: 重复的请求标识", ErrBeefTVInvalidInput)
-					}
-				} else if existing.OwnerType == BeefTVMembershipOwnerTeam {
-					if plan.Scope != BeefTVMembershipScopeTeam {
-						return fmt.Errorf("%w: 重复的请求标识", ErrBeefTVInvalidInput)
-					}
-					var replayTeam BeefTVTeam
-					if tErr := tx.First(&replayTeam, existing.OwnerID).Error; tErr != nil {
-						return fmt.Errorf("%w: 重复的请求标识", ErrBeefTVInvalidInput)
-					}
-					if replayTeam.OwnerUserID != params.UserID {
-						return fmt.Errorf("%w: 重复的请求标识", ErrBeefTVInvalidInput)
-					}
-					if strings.TrimSpace(params.TeamPublicID) != "" && replayTeam.PublicID != strings.TrimSpace(params.TeamPublicID) {
-						return fmt.Errorf("%w: 重复的请求标识且团队不一致", ErrBeefTVInvalidInput)
-					}
-					if params.ExtraSeats != nil && *params.ExtraSeats != existing.ExtraSeats {
-						return fmt.Errorf("%w: 重复的请求标识且席位数量不一致", ErrBeefTVInvalidInput)
-					}
-					out.Team = &replayTeam
-				}
-				out.Membership = &existing
-				out.PaidFen = 0
-				out.PaidQuota = 0
-				return nil
-			} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
-				return findErr
-			}
-		}
-
-		var ownerType string
-		var ownerID int
-		var team *BeefTVTeam
-		var periodStart = nowUnix
-		var periodEnd = nowUnix + durationSec
-
-		if plan.Scope == BeefTVMembershipScopeTeam {
-			ownerType = BeefTVMembershipOwnerTeam
-			if existingTeam != nil {
-				team = existingTeam
-				ownerID = existingTeam.ID
-			} else {
-				name := strings.TrimSpace(params.TeamName)
-				if name == "" {
-					label := strings.TrimSpace(user.DisplayName)
-					if label == "" {
-						label = strings.TrimSpace(user.Username)
-					}
-					if label != "" {
-						name = label + " 的团队"
-					} else {
-						name = "我的团队"
-					}
-				}
-				createdTeam, cErr := createBeefTVTeamWithDB(tx, params.UserID, name, nowUnix)
-				if cErr != nil {
-					return cErr
-				}
-				team = createdTeam
-				ownerID = createdTeam.ID
-			}
-		} else {
-			ownerType = BeefTVMembershipOwnerUser
-			ownerID = params.UserID
-		}
-
-		// Load current active/latest non-superseded membership row for period stacking.
-		var current BeefTVMembership
-		hasCurrent := false
-		if findErr := forUpdateTx(tx).
-			Where("owner_type = ? AND owner_id = ? AND plan_code = ? AND status NOT IN ?",
-				ownerType, ownerID, plan.Code, []string{BeefTVMembershipStatusCanceled, BeefTVMembershipStatusSuperseded}).
-			Order("current_period_end DESC, id DESC").
-			First(&current).Error; findErr == nil {
-			hasCurrent = true
-		} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
-			return findErr
-		}
-
-		extraSeats := 0
-		if plan.Scope == BeefTVMembershipScopeTeam {
-			if hasCurrent && current.CurrentPeriodEnd > nowUnix {
-				// Active Studio renewal: preserve existing paid extra seats; mid-cycle seat changes
-				// must go through AddBeefTVTeamSeatsFromWallet so seat pricing cannot be bypassed or dropped.
-				if params.ExtraSeats == nil {
-					extraSeats = current.ExtraSeats
-				} else if *params.ExtraSeats != current.ExtraSeats {
-					return fmt.Errorf("%w：当前套餐仍在有效期内，续费须保持现有 %d 个额外席位；如需扩容请使用「增购席位」", ErrBeefTVInvalidSeatCount, current.ExtraSeats)
-				} else {
-					extraSeats = *params.ExtraSeats
-				}
-			} else if params.ExtraSeats != nil {
-				extraSeats = *params.ExtraSeats
-			}
-			if extraSeats < 0 {
-				return ErrBeefTVInvalidSeatCount
-			}
-			if existingTeam != nil {
-				var seatUsed int64
-				if err := tx.Model(&BeefTVTeamMember{}).
-					Where("team_id = ? AND status IN ?", ownerID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-					Count(&seatUsed).Error; err != nil {
-					return err
-				}
-				if plan.IncludedSeats+extraSeats < int(seatUsed) {
-					return fmt.Errorf("%w：当前已有 %d 位成员，套餐席位数不能少于现有成员数", ErrBeefTVTeamSeatFull, seatUsed)
-				}
-			}
-		}
-
-		priceFen, priceErr := computeSubscriptionPriceFen(plan, cycle, extraSeats)
-		if priceErr != nil {
-			return priceErr
-		}
-		if priceFen <= 0 {
-			return ErrBeefTVPlanNotPurchasable
-		}
-		priceQuota := BeefTVFenToQuota(priceFen)
-		if priceQuota <= 0 || priceQuota > int64(math.MaxInt) {
-			return errors.New("套餐金额配置异常")
-		}
-
-		if hasCurrent && current.CurrentPeriodEnd > nowUnix {
-			periodStart = current.CurrentPeriodStart
-			if periodStart <= 0 {
-				periodStart = nowUnix
-			}
-			periodEnd = current.CurrentPeriodEnd + durationSec
-		}
-
-		// Charge personal enterprise wallet atomically.
-		if err := DecreaseUserQuotaStrictForMarketWithDB(tx, params.UserID, WalletMarketEnterprise, int(priceQuota)); err != nil {
-			return err
-		}
-
-		if hasCurrent {
-			if err := tx.Model(&BeefTVMembership{}).
-				Where("id = ?", current.ID).
-				Updates(map[string]any{
-					"status":     BeefTVMembershipStatusSuperseded,
-					"updated_at": nowUnix,
-				}).Error; err != nil {
-				return err
-			}
-		}
-
-		seatLimit := plan.IncludedSeats + extraSeats
-		graceUntil := periodEnd + int64(BeefTVMembershipGraceDays)*86400
-		var reqIDPtr *string
-		if reqID != "" {
-			r := reqID
-			reqIDPtr = &r
-		}
-
-		actionLabel := "开通"
-		if hasCurrent {
-			actionLabel = "续费"
-		}
-		saved := BeefTVMembership{
-			OwnerType:            ownerType,
-			OwnerID:              ownerID,
-			PlanCode:             plan.Code,
-			BillingCycle:         cycle,
-			Status:               BeefTVMembershipStatusActive,
-			SeatLimit:            seatLimit,
-			ExtraSeats:           extraSeats,
-			StorageLimitBytes:    plan.StorageLimitBytes,
-			MonthlyDownloadBytes: plan.MonthlyDownloadBytes,
-			VersionHistoryDays:   plan.VersionHistoryDays,
-			CurrentPeriodStart:   periodStart,
-			CurrentPeriodEnd:     periodEnd,
-			GraceUntil:           graceUntil,
-			Source:               "wallet",
-			PaidQuota:            priceQuota,
-			RequestID:            reqIDPtr,
-			Note:                 truncateBeefTVRunes(fmt.Sprintf("余额%s %s（%s）", actionLabel, plan.Name, cycle), 255),
-			CreatedAt:            nowUnix,
-			UpdatedAt:            nowUnix,
-		}
-		if err := tx.Create(&saved).Error; err != nil {
-			return err
-		}
-
-		out = BeefTVSubscribeResult{
-			Membership: &saved,
-			Team:       team,
-			PaidFen:    priceFen,
-			PaidQuota:  priceQuota,
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// AddBeefTVTeamSeatsFromWallet expands a team's active Studio seat limit from the owner's enterprise wallet.
-func AddBeefTVTeamSeatsFromWallet(ownerUserID int, teamPublicID string, addSeats int, requestID string, now time.Time) (*BeefTVSubscribeResult, error) {
-	if ownerUserID <= 0 || strings.TrimSpace(teamPublicID) == "" {
-		return nil, ErrBeefTVTeamNotFound
-	}
-	if addSeats <= 0 || addSeats > 100 {
-		return nil, ErrBeefTVInvalidSeatCount
-	}
-	reqID, err := validateBeefTVRequestID(requestID)
-	if err != nil {
-		return nil, err
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	nowUnix := now.Unix()
-	var out BeefTVSubscribeResult
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		var team BeefTVTeam
-		if err := forUpdateTx(tx).Where("public_id = ?", strings.TrimSpace(teamPublicID)).First(&team).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrBeefTVTeamNotFound
-			}
-			return err
-		}
-		if team.OwnerUserID != ownerUserID {
-			return ErrBeefTVTeamPermissionDenied
-		}
-		if team.Status != BeefTVTeamStatusActive {
-			return ErrBeefTVTeamInactive
-		}
-		var membership BeefTVMembership
-		if err := forUpdateTx(tx).
-			Where("owner_type = ? AND owner_id = ? AND status NOT IN ?",
-				BeefTVMembershipOwnerTeam, team.ID, []string{BeefTVMembershipStatusCanceled, BeefTVMembershipStatusSuperseded}).
-			Order("current_period_end DESC, id DESC").
-			First(&membership).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrBeefTVStudioRequired
-			}
-			return err
-		}
-		if reqID != "" {
-			var existingLedger BeefTVTeamWalletLedger
-			if findErr := tx.Where("request_id = ?", reqID).First(&existingLedger).Error; findErr == nil {
-				if existingLedger.TeamID != team.ID || existingLedger.ActorUserID != ownerUserID || existingLedger.EntryType != "seat_upgrade" {
-					return fmt.Errorf("%w: 重复的扩容请求标识", ErrBeefTVInvalidInput)
-				}
-				out = BeefTVSubscribeResult{
-					Membership: &membership,
-					Team:       &team,
-					PaidFen:    0,
-					PaidQuota:  0,
-				}
-				return nil
-			} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
-				return findErr
-			}
-		}
-		if effectiveMembershipStatus(&membership, nowUnix) != BeefTVMembershipStatusActive {
-			return ErrBeefTVStudioRequired
-		}
-		plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, membership.PlanCode)
-		if pErr != nil {
-			return pErr
-		}
-		nextSeats := membership.SeatLimit + addSeats
-		if plan.MaxSeats > 0 && nextSeats > plan.MaxSeats {
-			return fmt.Errorf("%w: 最多支持 %d 个席位", ErrBeefTVInvalidSeatCount, plan.MaxSeats)
-		}
-		priceFen := ComputeSeatExpansionPriceFen(plan, membership.BillingCycle, addSeats, nowUnix, membership.CurrentPeriodEnd)
-		priceQuota := BeefTVFenToQuota(priceFen)
-		if priceQuota > int64(math.MaxInt) {
-			return errors.New("席位扩容金额超出范围")
-		}
-		if priceQuota > 0 {
-			if err := DecreaseUserQuotaStrictForMarketWithDB(tx, ownerUserID, WalletMarketEnterprise, int(priceQuota)); err != nil {
-				return err
-			}
-		}
-		membership.SeatLimit = nextSeats
-		membership.ExtraSeats += addSeats
-		membership.PaidQuota += priceQuota
-		membership.UpdatedAt = nowUnix
-		if err := tx.Save(&membership).Error; err != nil {
-			return err
-		}
-		var reqIDPtr *string
-		if reqID != "" {
-			r := reqID
-			reqIDPtr = &r
-		}
-		seatLedger := BeefTVTeamWalletLedger{
-			TeamID:       team.ID,
-			ActorUserID:  ownerUserID,
-			EntryType:    "seat_upgrade",
-			DeltaQuota:   0,
-			BalanceAfter: team.Quota,
-			RequestID:    reqIDPtr,
-			Note:         truncateBeefTVRunes(fmt.Sprintf("增购 %d 个席位（总席位 %d，实付 ¥%.2f）", addSeats, nextSeats, float64(priceFen)/100.0), 255),
-			CreatedAt:    nowUnix,
-		}
-		if err := tx.Create(&seatLedger).Error; err != nil {
-			return err
-		}
-		out = BeefTVSubscribeResult{
-			Membership: &membership,
-			Team:       &team,
-			PaidFen:    priceFen,
-			PaidQuota:  priceQuota,
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 // UpdateBeefTVMembershipPlan lets root admins live-tune pricing, storage, download limits, or seats.

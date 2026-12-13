@@ -135,6 +135,13 @@ func TestAlipayDirectTradeNoAndURLValidation(t *testing.T) {
 	require.False(t, IsAlipayDirectTradeNo("WXT1234567890abcd"))
 	require.False(t, IsAlipayDirectTradeNo("ALT123"))
 	require.False(t, IsAlipayDirectTradeNo("ALT1234567890/evil"))
+	require.False(t, IsAlipayDirectTradeNo("ALM1234567890abcd")) // membership prefix must NOT match top-up
+
+	require.True(t, IsAlipayDirectMembershipTradeNo("ALM1234567890abcd"))
+	require.False(t, IsAlipayDirectMembershipTradeNo("ALT1234567890abcd")) // top-up prefix must NOT match membership
+	require.False(t, IsAlipayDirectMembershipTradeNo("WXM1234567890abcd")) // wechat prefix rejected
+	require.False(t, IsAlipayDirectMembershipTradeNo("ALM123"))
+	require.False(t, IsAlipayDirectMembershipTradeNo("ALM1234567890/evil"))
 
 	require.NoError(t, ValidateAlipayDirectHTTPSURL("notify URL", "https://beeftv.cn/api/payments/alipay/notify"))
 	require.Error(t, ValidateAlipayDirectHTTPSURL("notify URL", "http://beeftv.cn/api/payments/alipay/notify"))

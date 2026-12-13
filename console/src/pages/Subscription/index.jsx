@@ -19,8 +19,17 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React from 'react';
 import SubscriptionsPage from '../../components/table/subscriptions';
+import BeefTVAdminHub from '../Enterprise/Admin/BeefTVAdminHub';
+import { isBeefTVSite } from '../../helpers/site-brand';
 
 const Subscription = () => {
+  if (isBeefTVSite()) {
+    return (
+      <div className='mt-[56px] px-2'>
+        <BeefTVAdminHub />
+      </div>
+    );
+  }
   return (
     <div className='mt-[60px] px-2'>
       <SubscriptionsPage />

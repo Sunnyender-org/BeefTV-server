@@ -538,8 +538,8 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 	require.Contains(t, detailResp.Data.ResourceManifestJSON, `"kind":"image"`)
 	require.Equal(t, 1, detailResp.Data.ResourceCount)
 
-	// Push revisions 3..55 to verify the 50-revision cap (revisions 6..55 retained; 1..5 pruned).
-	for rev := int64(3); rev <= 55; rev++ {
+	// Push revisions 3..205 to verify the 200-revision safety cap (revisions 6..205 retained; 1..5 pruned).
+	for rev := int64(3); rev <= 205; rev++ {
 		rec = env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
 			"base_revision": rev - 1,
 			"title":         fmt.Sprintf("Storyboard v%d", rev),
@@ -556,9 +556,9 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 		Data service.CloudSyncRevisionListResponse `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(revsRec.Body.Bytes(), &revListResp))
-	require.Len(t, revListResp.Data.Items, 50)
-	require.Equal(t, int64(55), revListResp.Data.Items[0].CloudRevision)
-	require.Equal(t, int64(6), revListResp.Data.Items[49].CloudRevision)
+	require.Len(t, revListResp.Data.Items, 200)
+	require.Equal(t, int64(205), revListResp.Data.Items[0].CloudRevision)
+	require.Equal(t, int64(6), revListResp.Data.Items[199].CloudRevision)
 
 	// Pruned rev 5 returns 404; retained rev 6 returns exact snapshot with drawings & drawings_json.
 	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/5", env.tokenA, nil).Code)
@@ -572,17 +572,17 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 	require.Equal(t, `{"v":6}`, revDetail.Data.PayloadJSON)
 	require.JSONEq(t, `[]`, string(revDetail.Data.Drawings))
 
-	// Soft delete: stale base_revision -> 409; matching base_revision -> 200 tombstone + rev 56 summary "移出云同步".
-	require.Equal(t, http.StatusConflict, env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=54", env.tokenA, nil).Code)
+	// Soft delete: stale base_revision -> 409; matching base_revision -> 200 tombstone + rev 206 summary "移出云同步".
+	require.Equal(t, http.StatusConflict, env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=204", env.tokenA, nil).Code)
 
-	delRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=55&device_name=MacBook", env.tokenA, nil)
+	delRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1?base_revision=205&device_name=MacBook", env.tokenA, nil)
 	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
 	var delResp struct {
 		Data service.CloudSyncDeleteCanvasResponse `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(delRec.Body.Bytes(), &delResp))
 	require.True(t, delResp.Data.Deleted)
-	require.Equal(t, int64(56), delResp.Data.CloudRevision)
+	require.Equal(t, int64(206), delResp.Data.CloudRevision)
 
 	// Repeated DELETE is idempotent: does NOT increment cloud_revision or append duplicate revision.
 	delAgainRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil)
@@ -592,7 +592,7 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 	}
 	require.NoError(t, json.Unmarshal(delAgainRec.Body.Bytes(), &delAgainResp))
 	require.True(t, delAgainResp.Data.Deleted)
-	require.Equal(t, int64(56), delAgainResp.Data.CloudRevision)
+	require.Equal(t, int64(206), delAgainResp.Data.CloudRevision)
 
 	// GET soft-deleted canvas returns 404 by default, 200 with include_deleted=true.
 	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil).Code)
@@ -617,19 +617,19 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 	require.NoError(t, json.Unmarshal(listAllRec.Body.Bytes(), &listAllResp))
 	require.Len(t, listAllResp.Data.Items, 1)
 	require.True(t, listAllResp.Data.Items[0].Deleted)
-	require.Equal(t, int64(56), listAllResp.Data.Items[0].CloudRevision)
+	require.Equal(t, int64(206), listAllResp.Data.Items[0].CloudRevision)
 
-	// Delete revision recorded with exact summary "移出云同步" and cap preserved (revs 7..56).
-	rev56Rec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/56", env.tokenA, nil)
-	require.Equal(t, http.StatusOK, rev56Rec.Code)
-	require.NoError(t, json.Unmarshal(rev56Rec.Body.Bytes(), &revDetail))
+	// Delete revision recorded with exact summary "移出云同步" and cap preserved (revs 7..206).
+	rev206Rec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/206", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, rev206Rec.Code)
+	require.NoError(t, json.Unmarshal(rev206Rec.Body.Bytes(), &revDetail))
 	require.Equal(t, "移出云同步", revDetail.Data.Summary)
 	require.Equal(t, "MacBook", revDetail.Data.DeviceName)
 	require.Equal(t, http.StatusNotFound, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/6", env.tokenA, nil).Code)
 
-	// Reviving a soft-deleted canvas: stale non-zero base_revision -> 409; base_revision=0 -> revives to rev 57!
+	// Reviving a soft-deleted canvas: stale non-zero base_revision -> 409; base_revision=0 -> revives to rev 207!
 	require.Equal(t, http.StatusConflict, env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
-		"base_revision": 55, "title": "Stale Revive", "payload_json": `{"revived":false}`,
+		"base_revision": 205, "title": "Stale Revive", "payload_json": `{"revived":false}`,
 	}).Code)
 
 	reviveRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, map[string]any{
@@ -641,7 +641,7 @@ func TestCloudSyncCanvasConcurrencyRevisionsCapSoftDeleteAndRevive(t *testing.T)
 	}
 	require.NoError(t, json.Unmarshal(reviveRec.Body.Bytes(), &reviveResp))
 	require.False(t, reviveResp.Data.Deleted)
-	require.Equal(t, int64(57), reviveResp.Data.CloudRevision)
+	require.Equal(t, int64(207), reviveResp.Data.CloudRevision)
 	require.Equal(t, http.StatusOK, env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1", env.tokenA, nil).Code)
 }
 
@@ -896,4 +896,92 @@ func TestCloudSyncTrashPurgeHTTPContract(t *testing.T) {
 	require.NoError(t, json.Unmarshal(statusAfter.Body.Bytes(), &stAfter))
 	require.Equal(t, int64(0), stAfter.Data.TrashCanvasCount)
 	require.Equal(t, int64(0), stAfter.Data.UsedBytes)
+}
+
+func TestCloudSyncTeamBoundAPIKeyScopeAndMalformedWebPurge(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+	require.NoError(t, env.db.AutoMigrate(
+		&model.BeefTVMembershipPlan{},
+		&model.BeefTVMembership{},
+		&model.BeefTVTeam{},
+		&model.BeefTVTeamMember{},
+		&model.CloudSyncDownloadUsage{},
+		&model.CloudSyncUserOverride{},
+	))
+	require.NoError(t, model.EnsureDefaultBeefTVMembershipPlans())
+
+	// Create two Studio teams owned by User A.
+	teamA, _, err := model.CreateBeefTVTeamForAdmin(env.userA.Id, "Team A", 5, 30, time.Now())
+	require.NoError(t, err)
+	teamB, _, err := model.CreateBeefTVTeamForAdmin(env.userA.Id, "Team B", 5, 30, time.Now())
+	require.NoError(t, err)
+
+	// Put a personal canvas under User A so we prove team-bound key never touches personal space.
+	putPersonal := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_personal", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Personal Only",
+		"payload_json":  `{"nodes":[]}`,
+	})
+	require.Equal(t, http.StatusOK, putPersonal.Code, putPersonal.Body.String())
+
+	// Create a team-bound API key locked to Team A.
+	teamKey := "syncteamakey0123456789abcdef0123456789abcdef"
+	require.NoError(t, env.db.Create(&model.Token{
+		Id:             205,
+		UserId:         env.userA.Id,
+		Key:            teamKey,
+		Name:           "Team A Bound Key",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+		TeamID:         teamA.ID,
+	}).Error)
+	tokenTeamA := "sk-" + teamKey
+
+	// 1. Calling /status with team-bound key and NO ?team_id/header defaults to Team A (never personal!).
+	stRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/status", tokenTeamA, nil)
+	require.Equal(t, http.StatusOK, stRec.Code, stRec.Body.String())
+	var stBody struct {
+		Data service.CloudSyncStatusResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(stRec.Body.Bytes(), &stBody))
+	require.Equal(t, "team", stBody.Data.SpaceType)
+	require.Equal(t, teamA.PublicID, stBody.Data.TeamID)
+
+	// 2. Listing canvases with team-bound key sees zero personal canvases.
+	listRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases", tokenTeamA, nil)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	require.NotContains(t, listRec.Body.String(), "c_personal")
+
+	// 3. Attempting to escape to Team B via ?team_id=teamB is rejected with 403 sync_team_access_denied.
+	escapeRec := env.do(t, http.MethodGet, "/v1/beeftv/sync/status?team_id="+teamB.PublicID, tokenTeamA, nil)
+	require.Equal(t, http.StatusForbidden, escapeRec.Code, escapeRec.Body.String())
+	require.Contains(t, escapeRec.Body.String(), "sync_team_access_denied")
+
+	// 4. Personal key with conflicting header vs query team_id is rejected with 400 invalid_request.
+	req := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/beeftv/sync/status?team_id="+teamB.PublicID, nil)
+	req.Host = "beeftv.cn"
+	req.Header.Set("Authorization", "Bearer "+env.tokenA)
+	req.Header.Set("X-BeefTV-Team-ID", teamA.PublicID)
+	conflictRec := httptest.NewRecorder()
+	env.router.ServeHTTP(conflictRec, req)
+	require.Equal(t, http.StatusBadRequest, conflictRec.Code, conflictRec.Body.String())
+	require.Contains(t, conflictRec.Body.String(), "invalid_request")
+
+	// 5. PurgeCloudSyncTrashWeb rejects malformed JSON with 400 instead of silently purging personal trash.
+	webRouter := gin.New()
+	webRouter.Use(middleware.SiteContext(), func(c *gin.Context) {
+		c.Set("id", env.userA.Id)
+		c.Next()
+	})
+	webRouter.POST("/api/beeftv/cloud-sync/trash/purge", PurgeCloudSyncTrashWeb)
+	badReq := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/api/beeftv/cloud-sync/trash/purge", strings.NewReader(`{"team_id":`))
+	badReq.Host = "beeftv.cn"
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	webRouter.ServeHTTP(badRec, badReq)
+	require.Equal(t, http.StatusBadRequest, badRec.Code, badRec.Body.String())
+	require.Contains(t, badRec.Body.String(), "invalid_request")
 }
