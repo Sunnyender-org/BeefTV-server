@@ -146,7 +146,7 @@ func enterpriseCloudSyncRoute(method, path string) bool {
 	switch rest {
 	case "status", "canvases":
 		return method == http.MethodGet || method == http.MethodOptions
-	case "blobs/presign-upload", "blobs/confirm", "blobs/presign-download":
+	case "blobs/presign-upload", "blobs/confirm", "blobs/presign-download", "trash/purge":
 		return method == http.MethodPost || method == http.MethodOptions
 	}
 	if !strings.HasPrefix(rest, "canvases/") {

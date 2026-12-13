@@ -58,5 +58,6 @@ func SetDashboardRouter(router *gin.Engine) {
 		syncRouter.DELETE("/canvases/:canvas_id", middleware.BeefTVCloudSyncWriteRateLimit(), controller.DeleteCloudSyncCanvas)
 		syncRouter.GET("/canvases/:canvas_id/revisions", middleware.BeefTVCloudSyncReadRateLimit(), controller.ListCloudSyncCanvasRevisions)
 		syncRouter.GET("/canvases/:canvas_id/revisions/:rev", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncCanvasRevision)
+		syncRouter.POST("/trash/purge", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PurgeCloudSyncTrash)
 	}
 }

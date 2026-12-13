@@ -1,8 +1,9 @@
 package model
 
 const (
-	CloudSyncBlobStatusPending = "pending"
-	CloudSyncBlobStatusReady   = "ready"
+	CloudSyncBlobStatusPending  = "pending"
+	CloudSyncBlobStatusReady    = "ready"
+	CloudSyncBlobStatusDeleting = "deleting"
 )
 
 type CloudSyncBlob struct {

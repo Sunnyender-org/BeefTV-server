@@ -18,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -110,17 +111,58 @@ type CloudSyncQuotaExceededData struct {
 }
 
 type CloudSyncStatusResponse struct {
-	Enabled        bool   `json:"enabled"`
-	UserID         int    `json:"user_id"`
-	Username       string `json:"username"`
-	QuotaBytes     int64  `json:"quota_bytes"`
-	UsedBytes      int64  `json:"used_bytes"`
-	PendingBytes   int64  `json:"pending_bytes"`
-	RemainingBytes int64  `json:"remaining_bytes"`
-	MaxBlobBytes   int64  `json:"max_blob_bytes"`
-	BlobCount      int64  `json:"blob_count"`
-	CanvasCount    int64  `json:"canvas_count"`
-	ServerTime     int64  `json:"server_time"`
+	Enabled             bool   `json:"enabled"`
+	UserID              int    `json:"user_id"`
+	Username            string `json:"username"`
+	QuotaBytes          int64  `json:"quota_bytes"`
+	UsedBytes           int64  `json:"used_bytes"`
+	PendingBytes        int64  `json:"pending_bytes"`
+	RemainingBytes      int64  `json:"remaining_bytes"`
+	MaxBlobBytes        int64  `json:"max_blob_bytes"`
+	BlobCount           int64  `json:"blob_count"`
+	CanvasCount         int64  `json:"canvas_count"`
+	TrashCanvasCount    int64  `json:"trash_canvas_count"`
+	TrashRetentionHours int    `json:"trash_retention_hours"`
+	ServerTime          int64  `json:"server_time"`
+}
+
+const cloudSyncCOSParallelLimit = 8
+
+// runBoundedParallel executes fn(ctx, i) for i in [0, total) with at most limit
+// concurrent goroutines, cancelling remaining work on the first error.
+func runBoundedParallel(ctx context.Context, total, limit int, fn func(context.Context, int) error) error {
+	if total <= 0 {
+		return nil
+	}
+	if limit <= 1 || total == 1 {
+		for i := 0; i < total; i++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := fn(ctx, i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	g, runCtx := errgroup.WithContext(ctx)
+	g.SetLimit(min(limit, total))
+	for i := 0; i < total; i++ {
+		if runCtx.Err() != nil {
+			break
+		}
+		idx := i
+		g.Go(func() error {
+			if runCtx.Err() != nil {
+				return nil
+			}
+			return fn(runCtx, idx)
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func ComputeCloudSyncContentHash(title, payloadJSON, drawingsJSON, resourceManifestJSON string) string {
@@ -219,14 +261,17 @@ func lockCloudSyncUserQuota(tx *gorm.DB, userID int) error {
 	return err
 }
 
+// sumCloudSyncReadyBytes returns the user's occupied storage bytes (ready +
+// deleting rows still awaiting physical COS deletion, preventing quota drift
+// when COS deletes fail) and the active ready blob count.
 func sumCloudSyncReadyBytes(db *gorm.DB, userID int) (int64, int64, error) {
 	var agg struct {
 		TotalBytes int64 `gorm:"column:total_bytes"`
 		TotalCount int64 `gorm:"column:total_count"`
 	}
 	err := db.Model(&model.CloudSyncBlob{}).
-		Select("COALESCE(SUM(size_bytes), 0) AS total_bytes, COUNT(*) AS total_count").
-		Where("user_id = ? AND status = ?", userID, model.CloudSyncBlobStatusReady).
+		Select("COALESCE(SUM(size_bytes), 0) AS total_bytes, COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS total_count", model.CloudSyncBlobStatusReady).
+		Where("user_id = ? AND status IN ?", userID, []string{model.CloudSyncBlobStatusReady, model.CloudSyncBlobStatusDeleting}).
 		Scan(&agg).Error
 	return agg.TotalBytes, agg.TotalCount, err
 }
@@ -469,19 +514,25 @@ func GetCloudSyncStatus(ctx context.Context, userID int) (*CloudSyncStatusRespon
 	now := cloudSyncNow().Unix()
 	cfg := GetCloudSyncConfig()
 	username := resolveCloudSyncActorName(userID)
+	trashRetentionHours := int((cfg.TrashRetentionSeconds + 3599) / 3600)
+	if trashRetentionHours <= 0 {
+		trashRetentionHours = 1
+	}
 	if !IsCloudSyncEnabled() || !cfg.IsUserAllowed(userID) {
 		return &CloudSyncStatusResponse{
-			Enabled:        false,
-			UserID:         userID,
-			Username:       username,
-			QuotaBytes:     cfg.DefaultQuotaBytes,
-			UsedBytes:      0,
-			PendingBytes:   0,
-			RemainingBytes: cfg.DefaultQuotaBytes,
-			MaxBlobBytes:   cfg.MaxBlobBytes,
-			BlobCount:      0,
-			CanvasCount:    0,
-			ServerTime:     now,
+			Enabled:             false,
+			UserID:              userID,
+			Username:            username,
+			QuotaBytes:          cfg.DefaultQuotaBytes,
+			UsedBytes:           0,
+			PendingBytes:        0,
+			RemainingBytes:      cfg.DefaultQuotaBytes,
+			MaxBlobBytes:        cfg.MaxBlobBytes,
+			BlobCount:           0,
+			CanvasCount:         0,
+			TrashCanvasCount:    0,
+			TrashRetentionHours: trashRetentionHours,
+			ServerTime:          now,
 		}, nil
 	}
 	if model.DB == nil {
@@ -502,21 +553,29 @@ func GetCloudSyncStatus(ctx context.Context, userID int) (*CloudSyncStatusRespon
 		Count(&canvasCount).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
 	}
+	var trashCanvasCount int64
+	if err := db.Model(&model.CloudSyncCanvas{}).
+		Where("user_id = ? AND deleted = ?", userID, true).
+		Count(&trashCanvasCount).Error; err != nil {
+		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+	}
 	remaining := cfg.DefaultQuotaBytes - usedBytes - pendingBytes
 	if remaining < 0 {
 		remaining = 0
 	}
 	return &CloudSyncStatusResponse{
-		Enabled:        true,
-		UserID:         userID,
-		Username:       username,
-		QuotaBytes:     cfg.DefaultQuotaBytes,
-		UsedBytes:      usedBytes,
-		PendingBytes:   pendingBytes,
-		RemainingBytes: remaining,
-		MaxBlobBytes:   cfg.MaxBlobBytes,
-		BlobCount:      blobCount,
-		CanvasCount:    canvasCount,
-		ServerTime:     now,
+		Enabled:             true,
+		UserID:              userID,
+		Username:            username,
+		QuotaBytes:          cfg.DefaultQuotaBytes,
+		UsedBytes:           usedBytes,
+		PendingBytes:        pendingBytes,
+		RemainingBytes:      remaining,
+		MaxBlobBytes:        cfg.MaxBlobBytes,
+		BlobCount:           blobCount,
+		CanvasCount:         canvasCount,
+		TrashCanvasCount:    trashCanvasCount,
+		TrashRetentionHours: trashRetentionHours,
+		ServerTime:          now,
 	}, nil
 }

@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	DefaultCloudSyncQuotaBytes         int64 = 1073741824 // 1 GiB
-	DefaultCloudSyncMaxBlobBytes       int64 = 524288000  // 500 MiB
-	DefaultCloudSyncMaxCanvasesPerUser int64 = 200
-	DefaultCloudSyncMaxCanvasJSONBytes int64 = 256 << 20 // 256 MiB
+	DefaultCloudSyncQuotaBytes            int64 = 1073741824 // 1 GiB
+	DefaultCloudSyncMaxBlobBytes          int64 = 524288000  // 500 MiB
+	DefaultCloudSyncMaxCanvasesPerUser    int64 = 200
+	DefaultCloudSyncMaxCanvasJSONBytes    int64 = 256 << 20 // 256 MiB
+	DefaultCloudSyncTrashRetentionSeconds int64 = 24 * 3600 // 1 day
 
 	cloudSyncDefaultPresignTTL = 15 * time.Minute
 	cloudSyncMaxPresignTTL     = 7 * 24 * time.Hour
@@ -40,11 +41,12 @@ var (
 
 // CloudSyncConfig holds runtime limits for BeefTV cloud sync storage.
 type CloudSyncConfig struct {
-	DefaultQuotaBytes  int64
-	MaxBlobBytes       int64
-	MaxCanvasesPerUser int64
-	MaxCanvasJSONBytes int64
-	AllowedUserIDs     map[int]struct{}
+	DefaultQuotaBytes     int64
+	MaxBlobBytes          int64
+	MaxCanvasesPerUser    int64
+	MaxCanvasJSONBytes    int64
+	TrashRetentionSeconds int64
+	AllowedUserIDs        map[int]struct{}
 }
 
 // IsUserAllowed reports whether userID may access cloud sync. An empty
@@ -90,10 +92,11 @@ func parseUserIDAllowlistEnv(envName string) (map[int]struct{}, error) {
 
 func defaultCloudSyncConfig() CloudSyncConfig {
 	return CloudSyncConfig{
-		DefaultQuotaBytes:  DefaultCloudSyncQuotaBytes,
-		MaxBlobBytes:       DefaultCloudSyncMaxBlobBytes,
-		MaxCanvasesPerUser: DefaultCloudSyncMaxCanvasesPerUser,
-		MaxCanvasJSONBytes: DefaultCloudSyncMaxCanvasJSONBytes,
+		DefaultQuotaBytes:     DefaultCloudSyncQuotaBytes,
+		MaxBlobBytes:          DefaultCloudSyncMaxBlobBytes,
+		MaxCanvasesPerUser:    DefaultCloudSyncMaxCanvasesPerUser,
+		MaxCanvasJSONBytes:    DefaultCloudSyncMaxCanvasJSONBytes,
+		TrashRetentionSeconds: DefaultCloudSyncTrashRetentionSeconds,
 	}
 }
 
@@ -173,16 +176,21 @@ func InitCloudSyncStorage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	trashRetentionSeconds, err := parsePositiveInt64Env("SYNC_TRASH_RETENTION_SECONDS", DefaultCloudSyncTrashRetentionSeconds)
+	if err != nil {
+		return err
+	}
 	allowedUserIDs, err := parseUserIDAllowlistEnv("SYNC_ALLOWED_USER_IDS")
 	if err != nil {
 		return err
 	}
 	cfg := CloudSyncConfig{
-		DefaultQuotaBytes:  quotaBytes,
-		MaxBlobBytes:       maxBlobBytes,
-		MaxCanvasesPerUser: maxCanvases,
-		MaxCanvasJSONBytes: maxCanvasJSONBytes,
-		AllowedUserIDs:     allowedUserIDs,
+		DefaultQuotaBytes:     quotaBytes,
+		MaxBlobBytes:          maxBlobBytes,
+		MaxCanvasesPerUser:    maxCanvases,
+		MaxCanvasJSONBytes:    maxCanvasJSONBytes,
+		TrashRetentionSeconds: trashRetentionSeconds,
+		AllowedUserIDs:        allowedUserIDs,
 	}
 
 	bucket := strings.TrimSpace(os.Getenv("SYNC_COS_BUCKET"))
@@ -267,6 +275,9 @@ func GetCloudSyncConfig() CloudSyncConfig {
 	}
 	if cfg.MaxCanvasJSONBytes <= 0 {
 		cfg.MaxCanvasJSONBytes = DefaultCloudSyncMaxCanvasJSONBytes
+	}
+	if cfg.TrashRetentionSeconds <= 0 {
+		cfg.TrashRetentionSeconds = DefaultCloudSyncTrashRetentionSeconds
 	}
 	cfg.AllowedUserIDs = cloneUserIDSet(cfg.AllowedUserIDs)
 	return cfg

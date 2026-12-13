@@ -399,6 +399,7 @@ func TestDashboardBeefTVCloudSyncRoutesRequireTokenAuthAndPassEnterpriseBoundary
 		{http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1"},
 		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions"},
 		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/1"},
+		{http.MethodPost, "/v1/beeftv/sync/trash/purge"},
 	}
 
 	// Anonymous callers pass EnterpriseLocalBoundary, receive Cache-Control: no-store, and are rejected with 401 by TokenAuth.
@@ -478,8 +479,8 @@ func TestCloudSyncEveryRegisteredRoutePassesEnterpriseBoundary(t *testing.T) {
 		}
 		count++
 	}
-	if count != 10 {
-		t.Fatalf("expected 10 registered /v1/beeftv/sync/ routes, got %d", count)
+	if count != 11 {
+		t.Fatalf("expected 11 registered /v1/beeftv/sync/ routes, got %d", count)
 	}
 }
 

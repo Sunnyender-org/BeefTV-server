@@ -205,6 +205,7 @@ func setupCloudSyncHTTPTest(t *testing.T, enabled bool, quotaBytes, maxBlobBytes
 		g.DELETE("/canvases/:canvas_id", DeleteCloudSyncCanvas)
 		g.GET("/canvases/:canvas_id/revisions", ListCloudSyncCanvasRevisions)
 		g.GET("/canvases/:canvas_id/revisions/:rev", GetCloudSyncCanvasRevision)
+		g.POST("/trash/purge", PurgeCloudSyncTrash)
 	}
 
 	return &cloudSyncTestEnv{
@@ -822,4 +823,77 @@ func TestCloudSyncCanvasProjectFolderHTTPContract(t *testing.T) {
 	})
 	require.Equal(t, http.StatusBadRequest, badRec.Code, badRec.Body.String())
 	require.Contains(t, badRec.Body.String(), `"invalid_request"`)
+}
+
+func TestCloudSyncTrashPurgeHTTPContract(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10_000, 5_000)
+
+	shaA := strings.Repeat("1", 64)
+	presignRec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/presign-upload", env.tokenA, map[string]any{
+		"items": []map[string]any{{"sha256": shaA, "size_bytes": 4000, "mime_type": "video/mp4"}},
+	})
+	require.Equal(t, http.StatusOK, presignRec.Code, presignRec.Body.String())
+	var presignResp struct {
+		Data service.CloudSyncBlobPresignUploadResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(presignRec.Body.Bytes(), &presignResp))
+	env.store.PutObject(presignResp.Data.Items[0].ObjectKey, 4000)
+
+	confirmRec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/confirm", env.tokenA, map[string]any{
+		"sha256s": []string{shaA},
+	})
+	require.Equal(t, http.StatusOK, confirmRec.Code, confirmRec.Body.String())
+
+	putRec := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/c_trash_http", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "To Delete",
+		"payload_json":  `{"nodes":[],"connections":[]}`,
+		"resources":     []map[string]any{{"sha256": shaA, "size_bytes": 4000}},
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	delRec := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/c_trash_http", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+
+	// Status reports 1 trashed canvas with 24h retention and still 4000 bytes used until purged.
+	statusBefore := env.do(t, http.MethodGet, "/v1/beeftv/sync/status", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, statusBefore.Code)
+	var stBefore struct {
+		Data service.CloudSyncStatusResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(statusBefore.Body.Bytes(), &stBefore))
+	require.Equal(t, int64(1), stBefore.Data.TrashCanvasCount)
+	require.Equal(t, 24, stBefore.Data.TrashRetentionHours)
+	require.Equal(t, int64(4000), stBefore.Data.UsedBytes)
+
+	// User B purging their trash must NEVER affect User A's trash or blobs.
+	purgeB := env.do(t, http.MethodPost, "/v1/beeftv/sync/trash/purge", env.tokenB, nil)
+	require.Equal(t, http.StatusOK, purgeB.Code, purgeB.Body.String())
+	var purgeBResp struct {
+		Data service.CloudSyncTrashPurgeResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(purgeB.Body.Bytes(), &purgeBResp))
+	require.Equal(t, 0, purgeBResp.Data.PurgedCanvases)
+	require.Equal(t, 0, purgeBResp.Data.FreedBlobs)
+
+	// User A purging frees both trash canvas and its 4000-byte blob immediately.
+	purgeA := env.do(t, http.MethodPost, "/v1/beeftv/sync/trash/purge", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, purgeA.Code, purgeA.Body.String())
+	var purgeAResp struct {
+		Data service.CloudSyncTrashPurgeResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(purgeA.Body.Bytes(), &purgeAResp))
+	require.Equal(t, 1, purgeAResp.Data.PurgedCanvases)
+	require.Equal(t, 1, purgeAResp.Data.FreedBlobs)
+	require.Equal(t, int64(4000), purgeAResp.Data.FreedBytes)
+	require.Equal(t, int64(0), purgeAResp.Data.UsedBytes)
+
+	statusAfter := env.do(t, http.MethodGet, "/v1/beeftv/sync/status", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, statusAfter.Code)
+	var stAfter struct {
+		Data service.CloudSyncStatusResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(statusAfter.Body.Bytes(), &stAfter))
+	require.Equal(t, int64(0), stAfter.Data.TrashCanvasCount)
+	require.Equal(t, int64(0), stAfter.Data.UsedBytes)
 }

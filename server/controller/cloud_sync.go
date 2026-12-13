@@ -289,3 +289,12 @@ func GetCloudSyncCanvasRevision(c *gin.Context) {
 	}
 	writeCloudSyncOK(c, resp)
 }
+
+func PurgeCloudSyncTrash(c *gin.Context) {
+	resp, err := service.PurgeCloudSyncTrash(c.Request.Context(), c.GetInt("id"))
+	if err != nil {
+		writeCloudSyncError(c, err)
+		return
+	}
+	writeCloudSyncOK(c, resp)
+}

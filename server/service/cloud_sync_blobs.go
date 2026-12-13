@@ -70,30 +70,16 @@ type CloudSyncBlobPresignDownloadResponse struct {
 	Items            []CloudSyncBlobPresignDownloadItemResponse `json:"items"`
 }
 
-// sweepExpiredCloudSyncPendingBlobs removes up to 50 expired pending upload
-// rows and their orphaned COS objects (best-effort) outside any DB transaction
-// so abandoned uploads cannot silently leak storage past the user's quota.
-func sweepExpiredCloudSyncPendingBlobs(ctx context.Context, store CloudSyncBlobStore, userID int, cutoff int64) {
-	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
-	var expired []model.CloudSyncBlob
-	if err := model.DB.WithContext(ctx).
-		Where("user_id = ? AND status = ? AND created_at < ?", userID, model.CloudSyncBlobStatusPending, cutoff).
-		Order("created_at ASC").
-		Limit(cloudSyncMaxSweepPendingRows).
-		Find(&expired).Error; err != nil || len(expired) == 0 {
-		return
+// sweepExpiredCloudSyncPendingBlobs atomically claims up to 50 expired pending
+// upload rows into terminal deleting state and drains their COS objects via the
+// unified lease-protected drainer.
+func sweepExpiredCloudSyncPendingBlobs(ctx context.Context, store CloudSyncBlobStore, userID int, nowUnix, cutoff int64) int {
+	claimed, err := claimExpiredCloudSyncPendingBlobs(ctx, userID, cutoff, cloudSyncMaxSweepPendingRows)
+	if err != nil || claimed == 0 {
+		return 0
 	}
-	for _, row := range expired {
-		if !strings.HasPrefix(row.ObjectKey, expectedPrefix) {
-			continue
-		}
-		if err := store.DeleteObject(ctx, row.ObjectKey); err != nil {
-			continue
-		}
-		_ = model.DB.WithContext(ctx).
-			Where("id = ? AND user_id = ? AND status = ? AND created_at < ?", row.ID, userID, model.CloudSyncBlobStatusPending, cutoff).
-			Delete(&model.CloudSyncBlob{}).Error
-	}
+	deleted, _ := drainDeletingCloudSyncBlobs(ctx, store, userID, nowUnix, cloudSyncMaxSweepPendingRows)
+	return deleted
 }
 
 func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBlobPresignUploadRequest) (*CloudSyncBlobPresignUploadResponse, error) {
@@ -147,25 +133,38 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
 
 	// Step 1 (outside DB tx): sweep expired pending blobs & reconcile any
-	// existing pending rows for the requested SHAs against COS so that:
+	// existing pending or deleting rows for the requested SHAs against COS in
+	// bounded parallel so that:
 	// - abandoned uploads are cleaned from COS + DB
 	// - crash-before-confirm objects with exact matching size auto-promote
 	//   instead of deadlocking under x-cos-forbid-overwrite
-	// - mismatched/stale COS objects are deleted before re-signing.
-	sweepExpiredCloudSyncPendingBlobs(ctx, store, userID, cutoff)
+	// - mismatched/stale or GC-deleting COS objects are deleted before re-signing.
+	_ = sweepExpiredCloudSyncPendingBlobs(ctx, store, userID, now, cutoff)
 
-	var prePendingRows []model.CloudSyncBlob
+	var preReconcileRows []model.CloudSyncBlob
 	if err := model.DB.WithContext(ctx).
-		Where("user_id = ? AND status = ? AND sha256 IN ?", userID, model.CloudSyncBlobStatusPending, allSHAs).
-		Find(&prePendingRows).Error; err != nil {
+		Where("user_id = ? AND status IN ? AND sha256 IN ?", userID, []string{model.CloudSyncBlobStatusPending, model.CloudSyncBlobStatusDeleting}, allSHAs).
+		Find(&preReconcileRows).Error; err != nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询待确认素材失败")
 	}
-	promotableSizes := make(map[string]int64, len(prePendingRows))
-	for _, existing := range prePendingRows {
+	promotedSizes := make([]int64, len(preReconcileRows))
+	promotedMask := make([]bool, len(preReconcileRows))
+	if err := runBoundedParallel(ctx, len(preReconcileRows), cloudSyncCOSParallelLimit, func(runCtx context.Context, i int) error {
+		existing := preReconcileRows[i]
 		item := deduped[indexBySHA[existing.SHA256]]
+		if !strings.HasPrefix(existing.ObjectKey, expectedPrefix) {
+			return newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
+		}
+		if existing.Status == model.CloudSyncBlobStatusDeleting {
+			deleted, _ := tryDrainDeletingCloudSyncBlob(runCtx, store, existing, now)
+			if !deleted {
+				return newCloudSyncError(http.StatusConflict, "sync_blob_reclaiming", "该素材正在后台清理中，请稍后重试")
+			}
+			return nil
+		}
 		unexpired := existing.CreatedAt+presignTTLSeconds >= now
 		if unexpired && existing.SizeBytes != item.SizeBytes {
-			return nil, &CloudSyncError{
+			return &CloudSyncError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "sync_blob_size_mismatch",
 				Message:    "待上传素材在有效期内不允许变更大小",
@@ -176,22 +175,33 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 				},
 			}
 		}
-		if !strings.HasPrefix(existing.ObjectKey, expectedPrefix) {
-			return nil, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
-		}
-		exists, actualSize, headErr := store.HeadObject(ctx, existing.ObjectKey)
+		exists, actualSize, headErr := store.HeadObject(runCtx, existing.ObjectKey)
 		if headErr != nil {
-			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端待确认素材失败，请稍后重试")
+			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端待确认素材失败，请稍后重试")
 		}
 		if !exists {
-			continue
+			return nil
 		}
 		if actualSize == item.SizeBytes && actualSize == existing.SizeBytes {
-			promotableSizes[existing.SHA256] = actualSize
-			continue
+			promotedSizes[i] = actualSize
+			promotedMask[i] = true
+			return nil
 		}
-		if delErr := store.DeleteObject(ctx, existing.ObjectKey); delErr != nil {
-			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "清理异常待确认素材失败，请稍后重试")
+		if delErr := store.DeleteObject(runCtx, existing.ObjectKey); delErr != nil {
+			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "清理异常待确认素材失败，请稍后重试")
+		}
+		return nil
+	}); err != nil {
+		var syncErr *CloudSyncError
+		if errors.As(err, &syncErr) {
+			return nil, syncErr
+		}
+		return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端待确认素材失败，请稍后重试")
+	}
+	promotableSizes := make(map[string]int64, len(preReconcileRows))
+	for i, ok := range promotedMask {
+		if ok {
+			promotableSizes[preReconcileRows[i].SHA256] = promotedSizes[i]
 		}
 	}
 
@@ -256,6 +266,9 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 					continue
 				}
 			}
+			if ok && existing.Status == model.CloudSyncBlobStatusDeleting {
+				return newCloudSyncError(http.StatusConflict, "sync_blob_reclaiming", "该素材正在后台清理中，请稍后重试")
+			}
 			toUpload = append(toUpload, item)
 			excludeFromOtherPending = append(excludeFromOtherPending, item.SHA256)
 			uploadBatchBytes += item.SizeBytes
@@ -283,9 +296,10 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 			if res.Error != nil {
 				return res.Error
 			}
-			if res.RowsAffected == 1 {
-				readyBytes += row.SizeBytes
+			if res.RowsAffected != 1 {
+				return newCloudSyncError(http.StatusConflict, "sync_blob_reclaiming", "素材状态已变更，请重试")
 			}
+			readyBytes += row.SizeBytes
 			row.Status = model.CloudSyncBlobStatusReady
 			row.ConfirmedAt = now
 			existingBySHA[row.SHA256] = row
@@ -303,29 +317,27 @@ func PresignCloudSyncBlobUpload(ctx context.Context, userID int, req CloudSyncBl
 			}
 
 			if existing, ok := existingBySHA[item.SHA256]; ok {
-				res := tx.Model(&model.CloudSyncBlob{}).
-					Where("id = ? AND user_id = ? AND status = ?", existing.ID, userID, model.CloudSyncBlobStatusPending).
-					Updates(map[string]any{
-						"object_key": objectKey,
-						"size_bytes": item.SizeBytes,
-						"mime_type":  item.MimeType,
-						"created_at": now,
-					})
-				if res.Error != nil {
-					return res.Error
-				}
-				if res.RowsAffected == 0 {
-					var latest model.CloudSyncBlob
-					if err := tx.Where("user_id = ? AND sha256 = ?", userID, item.SHA256).First(&latest).Error; err != nil {
-						return err
+				unchangedUnexpired := existing.Status == model.CloudSyncBlobStatusPending &&
+					existing.ObjectKey == objectKey &&
+					existing.SizeBytes == item.SizeBytes &&
+					existing.MimeType == item.MimeType &&
+					existing.CreatedAt == now &&
+					existing.ConfirmedAt == 0
+				if !unchangedUnexpired {
+					res := tx.Model(&model.CloudSyncBlob{}).
+						Where("id = ? AND user_id = ? AND status = ?", existing.ID, userID, model.CloudSyncBlobStatusPending).
+						Updates(map[string]any{
+							"object_key":   objectKey,
+							"size_bytes":   item.SizeBytes,
+							"mime_type":    item.MimeType,
+							"created_at":   now,
+							"confirmed_at": 0,
+						})
+					if res.Error != nil {
+						return res.Error
 					}
-					if latest.Status == model.CloudSyncBlobStatusReady {
-						if latest.SizeBytes != item.SizeBytes {
-							return newCloudSyncError(http.StatusBadRequest, "sync_blob_size_mismatch", "素材大小与已存记录不一致")
-						}
-						existingBySHA[item.SHA256] = latest
-						uploadBatchBytes -= item.SizeBytes
-						continue
+					if res.RowsAffected == 0 {
+						return newCloudSyncError(http.StatusConflict, "sync_blob_reclaiming", "素材状态已变更，请重试")
 					}
 				}
 			} else {
@@ -426,9 +438,10 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		}
 	}
 
-	// Verify all pending objects on COS outside any DB transaction.
+	// Verify all pending objects on COS outside any DB transaction using
+	// bounded parallelism so large batches never stall on serial COS RTTs.
 	expectedPrefix := fmt.Sprintf("sync/blobs/v1/u%d/", userID)
-	verifiedSizes := make(map[string]int64, len(shas))
+	pendingToCheck := make([]model.CloudSyncBlob, 0, len(shas))
 	for _, sha := range shas {
 		row := rowBySHA[sha]
 		if !strings.HasPrefix(row.ObjectKey, expectedPrefix) {
@@ -437,31 +450,56 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		if row.Status == model.CloudSyncBlobStatusReady {
 			continue
 		}
-		exists, actualSize, headErr := store.HeadObject(ctx, row.ObjectKey)
+		if row.Status != model.CloudSyncBlobStatusPending {
+			return nil, &CloudSyncError{
+				HTTPStatus:    http.StatusNotFound,
+				Code:          "sync_blob_not_found",
+				Message:       "部分素材记录已失效，请重新申请上传凭证",
+				MissingSHA256: []string{sha},
+				Data:          map[string]any{"missing_sha256s": []string{sha}},
+			}
+		}
+		pendingToCheck = append(pendingToCheck, row)
+	}
+	checkedSizes := make([]int64, len(pendingToCheck))
+	if err := runBoundedParallel(ctx, len(pendingToCheck), cloudSyncCOSParallelLimit, func(runCtx context.Context, i int) error {
+		row := pendingToCheck[i]
+		exists, actualSize, headErr := store.HeadObject(runCtx, row.ObjectKey)
 		if headErr != nil {
-			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端素材失败，请稍后重试")
+			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端素材失败，请稍后重试")
 		}
 		if !exists {
-			return nil, &CloudSyncError{
+			return &CloudSyncError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "sync_blob_not_uploaded",
 				Message:    "云端尚未检测到已上传的素材对象",
-				Data:       map[string]any{"sha256": sha},
+				Data:       map[string]any{"sha256": row.SHA256},
 			}
 		}
 		if actualSize != row.SizeBytes {
-			return nil, &CloudSyncError{
+			return &CloudSyncError{
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "sync_blob_size_mismatch",
 				Message:    "云端素材字节数与声明不一致",
 				Data: map[string]any{
-					"sha256":         sha,
+					"sha256":         row.SHA256,
 					"expected_bytes": row.SizeBytes,
 					"actual_bytes":   actualSize,
 				},
 			}
 		}
-		verifiedSizes[sha] = actualSize
+		checkedSizes[i] = actualSize
+		return nil
+	}); err != nil {
+		var syncErr *CloudSyncError
+		if errors.As(err, &syncErr) {
+			return nil, syncErr
+		}
+		return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端素材失败，请稍后重试")
+	}
+	verifiedSizes := make(map[string]int64, len(pendingToCheck))
+	for i, row := range pendingToCheck {
+		verifiedSizes[row.SHA256] = checkedSizes[i]
 	}
 
 	unlock := acquireCloudSyncSQLiteUserLock(userID)
@@ -493,6 +531,15 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 			if row.Status == model.CloudSyncBlobStatusReady {
 				continue
 			}
+			if row.Status != model.CloudSyncBlobStatusPending {
+				return &CloudSyncError{
+					HTTPStatus:    http.StatusNotFound,
+					Code:          "sync_blob_not_found",
+					Message:       "部分素材记录已失效，请重新申请上传凭证",
+					MissingSHA256: []string{sha},
+					Data:          map[string]any{"missing_sha256s": []string{sha}},
+				}
+			}
 			verifiedSize, hasVerified := verifiedSizes[sha]
 			if !hasVerified || verifiedSize != row.SizeBytes {
 				return &CloudSyncError{
@@ -519,13 +566,23 @@ func ConfirmCloudSyncBlobs(ctx context.Context, userID int, req CloudSyncBlobCon
 		}
 
 		for _, row := range toFlip {
-			if err := tx.Model(&model.CloudSyncBlob{}).
+			res := tx.Model(&model.CloudSyncBlob{}).
 				Where("id = ? AND user_id = ? AND status = ?", row.ID, userID, model.CloudSyncBlobStatusPending).
 				Updates(map[string]any{
 					"status":       model.CloudSyncBlobStatusReady,
 					"confirmed_at": now,
-				}).Error; err != nil {
-				return err
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return &CloudSyncError{
+					HTTPStatus:    http.StatusNotFound,
+					Code:          "sync_blob_not_found",
+					Message:       "部分素材记录已失效，请重新申请上传凭证",
+					MissingSHA256: []string{row.SHA256},
+					Data:          map[string]any{"missing_sha256s": []string{row.SHA256}},
+				}
 			}
 		}
 
