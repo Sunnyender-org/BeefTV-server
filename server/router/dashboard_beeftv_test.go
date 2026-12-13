@@ -46,6 +46,10 @@ func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
 		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT123"},
 		{http.MethodPost, "/v1/beeftv/topup/checkout"},
 		{http.MethodPost, "/v1/beeftv/topup/reconcile"},
+		{http.MethodGet, "/v1/beeftv/membership"},
+		{http.MethodGet, "/v1/beeftv/membership/orders/status?trade_no=WXM123"},
+		{http.MethodPost, "/v1/beeftv/membership/orders/checkout"},
+		{http.MethodPost, "/v1/beeftv/membership/orders/reconcile"},
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
@@ -75,6 +79,12 @@ func TestEnterpriseBoundaryAdmitsBeefTVTopUpStatusRoutes(t *testing.T) {
 	}{
 		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT1234567890", http.StatusUnauthorized},
 		{http.MethodPost, "/v1/beeftv/topup/status", http.StatusServiceUnavailable},
+		{http.MethodGet, "/v1/beeftv/membership", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/beeftv/membership", http.StatusServiceUnavailable},
+		{http.MethodGet, "/v1/beeftv/membership/orders/status?trade_no=WXM1234567890", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/beeftv/membership/orders/status", http.StatusServiceUnavailable},
+		{http.MethodPost, "/v1/beeftv/membership/orders/checkout", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/beeftv/membership/orders/reconcile", http.StatusUnauthorized},
 		{http.MethodGet, "/api/payments/enterprise/topup-launch/status?trade_no=WXT1234567890&exp=1&sig=00", http.StatusBadRequest},
 		{http.MethodPost, "/api/payments/enterprise/topup-launch/status", http.StatusServiceUnavailable},
 		{http.MethodPost, "/api/payments/alipay/notify", http.StatusServiceUnavailable},
@@ -515,5 +525,88 @@ func TestBeefTVCloudSyncIngressRateLimitSetsPolicyHeaderBeforeAbort(t *testing.T
 	}
 	if got := second.Header().Get("Retry-After"); got == "" {
 		t.Fatalf("expected Retry-After header on 429")
+	}
+}
+
+func TestDesktopBeefTVMembershipReconcileUsesEpayRateLimitAndIsolatesStatus(t *testing.T) {
+	db := setupDashboardBeefTVTestDB(t)
+	if err := db.AutoMigrate(&model.BeefTVMembershipOrder{}); err != nil {
+		t.Fatalf("failed to migrate membership order table: %v", err)
+	}
+	// Use a unique user ID to isolate in-memory rate-limit buckets from other tests.
+	if err := db.Create(&model.User{
+		Id:          9012,
+		Username:    "mem-rl-user",
+		DisplayName: "会员限流测试",
+		Email:       "mem-rl@example.com",
+		Password:    "password",
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+	}).Error; err != nil {
+		t.Fatalf("failed to create user: %v", err)
+	}
+	if err := db.Create(&model.Token{
+		Id:             9012,
+		UserId:         9012,
+		Key:            "beeftvmemreconcilelimitkey",
+		Name:           "BeefTV - MacBook",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+	}).Error; err != nil {
+		t.Fatalf("failed to create token: %v", err)
+	}
+	if err := db.Create(&model.DesktopAuthDevice{
+		TokenId:        9012,
+		UserId:         9012,
+		DeviceCodeHash: "mem-rl-device-hash",
+		UserCode:       "MEMR-9012",
+		ClientId:       model.DesktopAuthBeefTVClientID,
+		Market:         "enterprise",
+		Status:         model.DesktopAuthStatusConsumed,
+		ExpiresTime:    common.GetTimestamp() + 600,
+	}).Error; err != nil {
+		t.Fatalf("failed to create desktop device: %v", err)
+	}
+
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	r := gin.New()
+	r.Use(middleware.SiteContext(), middleware.EnterpriseLocalBoundary())
+	SetDashboardRouter(r)
+
+	// 1st reconcile request passes EpayReconcileRateLimit (1/20s) and hits handler validation (400 missing trade_no).
+	firstRec := httptest.NewRecorder()
+	firstReq := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/beeftv/membership/orders/reconcile", strings.NewReader(`{}`))
+	firstReq.Host = "beeftv.cn"
+	firstReq.Header.Set("Authorization", "Bearer sk-beeftvmemreconcilelimitkey")
+	firstReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(firstRec, firstReq)
+	if firstRec.Code != http.StatusBadRequest {
+		t.Fatalf("1st desktop membership reconcile = %d, want 400 (body=%s)", firstRec.Code, firstRec.Body.String())
+	}
+
+	// Immediate 2nd reconcile request must be throttled with 429 by EpayReconcileRateLimit (1 req / 20s).
+	secondRec := httptest.NewRecorder()
+	secondReq := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/beeftv/membership/orders/reconcile", strings.NewReader(`{}`))
+	secondReq.Host = "beeftv.cn"
+	secondReq.Header.Set("Authorization", "Bearer sk-beeftvmemreconcilelimitkey")
+	secondReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(secondRec, secondReq)
+	if secondRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd desktop membership reconcile = %d, want 429 (body=%s)", secondRec.Code, secondRec.Body.String())
+	}
+
+	// Read-only status polling uses DesktopTopUpStatusRateLimit and remains completely unaffected.
+	statusRec := httptest.NewRecorder()
+	statusReq := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/beeftv/membership/orders/status?trade_no=WXMNOTFOUND", nil)
+	statusReq.Host = "beeftv.cn"
+	statusReq.Header.Set("Authorization", "Bearer sk-beeftvmemreconcilelimitkey")
+	r.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusNotFound {
+		t.Fatalf("desktop membership status after reconcile 429 = %d, want 404 (body=%s)", statusRec.Code, statusRec.Body.String())
 	}
 }

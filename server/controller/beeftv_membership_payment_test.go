@@ -362,3 +362,131 @@ func TestBeefTVMembershipDirectAlipayStudioSeatsNotifyReturnAndReconcile(t *test
 	require.NoError(t, err)
 	require.Equal(t, common.TopUpStatusExpired, reloadedExp.Status)
 }
+
+func TestBeefTVDesktopMembershipCheckoutStatusReconcileAndAuthBoundary(t *testing.T) {
+	var createdTradeNo string
+	var queryTradeState = "NOTPAY"
+	var upstreamQueryCalls int
+
+	user, token, _ := setupBeefTVDesktopWeChatNativeFixture(t, "on", func(f *weChatNativeTestFixture, w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v3/pay/transactions/native" {
+			var req struct {
+				OutTradeNo string `json:"out_trade_no"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createdTradeNo = req.OutTradeNo
+			f.writeSignedWeChatResponse(t, w, http.StatusOK, []byte(`{"code_url":"weixin://wxpay/bizpayurl?pr=desktopmem001"}`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v3/pay/transactions/out-trade-no/") {
+			upstreamQueryCalls++
+			payload := fmt.Sprintf(`{"appid":%q,"mchid":%q,"out_trade_no":%q,"transaction_id":"4200009999202612130088","trade_state":%q,"amount":{"total":2900,"currency":"CNY"}}`,
+				f.cfg.AppID, f.cfg.MchID, createdTradeNo, queryTradeState)
+			f.writeSignedWeChatResponse(t, w, http.StatusOK, []byte(payload))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	migrateBeefTVMembershipOrderTestTables(t)
+
+	require.NoError(t, model.IncreaseUserQuotaForMarket(user.Id, model.WalletMarketEnterprise, 500*500000))
+	walletBefore, err := model.GetUserWalletForMarket(user.Id, model.WalletMarketEnterprise)
+	require.NoError(t, err)
+
+	// 1. Raw non-desktop API token MUST be rejected with 403 desktop_token_required.
+	rawToken := &model.Token{
+		UserId:         user.Id,
+		Key:            "raw_non_desktop_mem_key_01",
+		Status:         common.TokenStatusEnabled,
+		Name:           "raw-key",
+		UnlimitedQuota: true,
+		SiteScope:      model.WalletMarketEnterprise,
+	}
+	require.NoError(t, model.DB.Create(rawToken).Error)
+	for _, tc := range []struct {
+		method, path, body string
+		handler            gin.HandlerFunc
+	}{
+		{http.MethodGet, "/v1/beeftv/membership", "", GetDesktopBeefTVMembership},
+		{http.MethodPost, "/v1/beeftv/membership/orders/checkout", `{"action":"subscribe","plan_code":"pro","billing_cycle":"monthly","payment_method":"wechat_native"}`, CreateDesktopBeefTVMembershipCheckout},
+		{http.MethodGet, "/v1/beeftv/membership/orders/status?trade_no=WXM1234567890", "", GetDesktopBeefTVMembershipOrderStatus},
+		{http.MethodPost, "/v1/beeftv/membership/orders/reconcile", `{"trade_no":"WXM1234567890"}`, ReconcileDesktopBeefTVMembershipOrder},
+	} {
+		w := callBeefTVDesktopHandler(t, tc.method, "beeftv.cn", tc.path, tc.body, user.Id, rawToken.Id, tc.handler)
+		require.Equal(t, http.StatusForbidden, w.Code, tc.path+": "+w.Body.String())
+		require.Contains(t, w.Body.String(), "desktop_token_required")
+	}
+
+	// 2. Desktop token reads membership info with plans & payment_methods.
+	wInfo := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.cn", "/v1/beeftv/membership", "", user.Id, token.Id, GetDesktopBeefTVMembership)
+	require.Equal(t, http.StatusOK, wInfo.Code, wInfo.Body.String())
+	require.Equal(t, "no-store", wInfo.Header().Get("Cache-Control"))
+	require.Contains(t, wInfo.Body.String(), `"wechat_native"`)
+	require.Contains(t, wInfo.Body.String(), `"pro"`)
+
+	// 3. Desktop token starts standalone Pro checkout via WeChat Native.
+	wOut := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.cn", "/v1/beeftv/membership/orders/checkout",
+		`{"action":"subscribe","plan_code":"pro","billing_cycle":"monthly","payment_method":"wechat_native"}`,
+		user.Id, token.Id, CreateDesktopBeefTVMembershipCheckout)
+	require.Equal(t, http.StatusOK, wOut.Code, wOut.Body.String())
+	require.True(t, strings.HasPrefix(createdTradeNo, "WXM"))
+	require.Contains(t, wOut.Body.String(), "weixin://wxpay/bizpayurl?pr=desktopmem001")
+
+	// 4. Desktop read-only status poll returns pending without hitting upstream, and blocks cross-user reads/reconcile.
+	wStatus1 := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.cn", "/v1/beeftv/membership/orders/status?trade_no="+createdTradeNo, "", user.Id, token.Id, GetDesktopBeefTVMembershipOrderStatus)
+	require.Equal(t, http.StatusOK, wStatus1.Code, wStatus1.Body.String())
+	require.Contains(t, wStatus1.Body.String(), `"settled":false`)
+	require.Equal(t, 0, upstreamQueryCalls, "status poll must be DB-only and make zero upstream payment queries")
+
+	otherUser := &model.User{
+		Username: "other_desktop_u",
+		Email:    "other_desktop_u@beeftv.local",
+		AffCode:  "aff_other_dt",
+		Status:   common.UserStatusEnabled,
+		Password: "password",
+	}
+	require.NoError(t, model.DB.Create(otherUser).Error)
+	otherToken := &model.Token{
+		UserId:         otherUser.Id,
+		Key:            "other_desktop_token_01",
+		Status:         common.TokenStatusEnabled,
+		Name:           "other-dt",
+		UnlimitedQuota: true,
+		SiteScope:      model.WalletMarketEnterprise,
+	}
+	require.NoError(t, model.DB.Create(otherToken).Error)
+	require.NoError(t, model.DB.Create(&model.DesktopAuthDevice{
+		TokenId:        otherToken.Id,
+		UserId:         otherUser.Id,
+		DeviceCodeHash: "other_dt_hash_01",
+		UserCode:       "OTHR-0001",
+		ClientId:       model.DesktopAuthBeefTVClientID,
+		Market:         "enterprise",
+		Status:         model.DesktopAuthStatusConsumed,
+		ExpiresTime:    common.GetTimestamp() + 600,
+	}).Error)
+	wForeign := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.cn", "/v1/beeftv/membership/orders/status?trade_no="+createdTradeNo, "", otherUser.Id, otherToken.Id, GetDesktopBeefTVMembershipOrderStatus)
+	require.Equal(t, http.StatusNotFound, wForeign.Code)
+	wForeignRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.cn", "/v1/beeftv/membership/orders/reconcile",
+		fmt.Sprintf(`{"trade_no":%q}`, createdTradeNo), otherUser.Id, otherToken.Id, ReconcileDesktopBeefTVMembershipOrder)
+	require.Equal(t, http.StatusNotFound, wForeignRec.Code)
+	require.Equal(t, 0, upstreamQueryCalls, "cross-user reconcile must reject before querying upstream")
+
+	// 5. Reconcile settles the Pro membership atomically, and subsequent status reports settled=true.
+	queryTradeState = "SUCCESS"
+	wRec := callBeefTVDesktopHandler(t, http.MethodPost, "beeftv.cn", "/v1/beeftv/membership/orders/reconcile",
+		fmt.Sprintf(`{"trade_no":%q}`, createdTradeNo), user.Id, token.Id, ReconcileDesktopBeefTVMembershipOrder)
+	require.Equal(t, http.StatusOK, wRec.Code, wRec.Body.String())
+	require.Contains(t, wRec.Body.String(), `"settled":true`)
+	require.Equal(t, 1, upstreamQueryCalls)
+
+	wStatus2 := callBeefTVDesktopHandler(t, http.MethodGet, "beeftv.cn", "/v1/beeftv/membership/orders/status?trade_no="+createdTradeNo, "", user.Id, token.Id, GetDesktopBeefTVMembershipOrderStatus)
+	require.Equal(t, http.StatusOK, wStatus2.Code, wStatus2.Body.String())
+	require.Contains(t, wStatus2.Body.String(), `"settled":true`)
+	require.Equal(t, 1, upstreamQueryCalls, "post-settlement status poll must remain DB-only")
+
+	// 6. Compute wallet balance must stay 100% untouched.
+	walletAfter, err := model.GetUserWalletForMarket(user.Id, model.WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.Equal(t, walletBefore.Quota, walletAfter.Quota)
+}

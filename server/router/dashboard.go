@@ -8,8 +8,8 @@ import (
 )
 
 func SetDashboardRouter(router *gin.Engine) {
-	// BeefTV desktop top-up polling endpoints use dedicated per-user limiters
-	// after TokenAuth so status/reconcile polling never consumes the shared
+	// BeefTV desktop top-up and membership polling endpoints use dedicated per-user
+	// limiters after TokenAuth so status/reconcile polling never consumes the shared
 	// per-IP GlobalAPIRateLimit budget behind corporate/carrier NAT.
 	desktopPollRouter := router.Group("/")
 	desktopPollRouter.Use(middleware.RouteTag("old_api"))
@@ -18,6 +18,8 @@ func SetDashboardRouter(router *gin.Engine) {
 	desktopPollRouter.Use(middleware.TokenAuth())
 	desktopPollRouter.GET("/v1/beeftv/topup/status", middleware.DesktopTopUpStatusRateLimit(), controller.GetBeefTVTopUpStatus)
 	desktopPollRouter.POST("/v1/beeftv/topup/reconcile", middleware.BeefTVDesktopReconcileRateLimit(), controller.ReconcileBeefTVTopUp)
+	desktopPollRouter.GET("/v1/beeftv/membership/orders/status", middleware.DesktopTopUpStatusRateLimit(), controller.GetDesktopBeefTVMembershipOrderStatus)
+	desktopPollRouter.POST("/v1/beeftv/membership/orders/reconcile", middleware.EpayReconcileRateLimit(), controller.ReconcileDesktopBeefTVMembershipOrder)
 
 	apiRouter := router.Group("/")
 	apiRouter.Use(middleware.RouteTag("old_api"))
@@ -34,6 +36,8 @@ func SetDashboardRouter(router *gin.Engine) {
 		apiRouter.DELETE("/v1/beeftv/connection", controller.RevokeBeefTVConnection)
 		apiRouter.GET("/v1/beeftv/topup/info", controller.GetBeefTVTopUpInfo)
 		apiRouter.POST("/v1/beeftv/topup/checkout", middleware.CriticalRateLimit(), controller.CreateBeefTVTopUpCheckout)
+		apiRouter.GET("/v1/beeftv/membership", controller.GetDesktopBeefTVMembership)
+		apiRouter.POST("/v1/beeftv/membership/orders/checkout", middleware.AuthenticatedCriticalRateLimit(), controller.CreateDesktopBeefTVMembershipCheckout)
 	}
 
 	syncRouter := router.Group("/v1/beeftv/sync")

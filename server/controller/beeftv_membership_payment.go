@@ -815,3 +815,69 @@ func handleAlipayMembershipReturn(c *gin.Context, outTradeNo string, queryValues
 	target.RawQuery = q.Encode()
 	c.Redirect(http.StatusFound, target.String())
 }
+
+// GetDesktopBeefTVMembership exposes standalone membership plans, spaces, payment
+// methods, and recent membership orders to an authenticated BeefTV Desktop client.
+// Route: GET /v1/beeftv/membership (TokenAuth + loadBeefTVConnection)
+func GetDesktopBeefTVMembership(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+		return
+	}
+	GetBeefTVMembership(c)
+}
+
+// CreateDesktopBeefTVMembershipCheckout creates a standalone WeChat Native or
+// Alipay Direct (embedded QR) membership/seat order for a connected Desktop client.
+// It never touches compute wallet balances or creates auto-deduct agreements.
+// Route: POST /v1/beeftv/membership/orders/checkout (TokenAuth + loadBeefTVConnection)
+func CreateDesktopBeefTVMembershipCheckout(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+		return
+	}
+	CreateBeefTVMembershipCheckout(c)
+}
+
+// GetDesktopBeefTVMembershipOrderStatus returns read-only order status for an owned
+// membership order without querying upstream payment gateways or consuming reconcile limits.
+// Route: GET /v1/beeftv/membership/orders/status (TokenAuth + DesktopTopUpStatusRateLimit)
+func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	_, _, user, ok := loadBeefTVConnection(c)
+	if !ok {
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Query("trade_no"))
+	if tradeNo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "会员订单号不能为空"})
+		return
+	}
+	order, err := model.FindBeefTVMembershipOrderByTradeNo(tradeNo)
+	if err != nil {
+		log.Printf("beeftv desktop membership status query failed: trade_no=%s user_id=%d err=%v", tradeNo, user.Id, err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "查询会员订单状态暂不可用，请稍后重试"})
+		return
+	}
+	if order == nil || order.UserID != user.Id {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		return
+	}
+	common.ApiSuccess(c, gin.H{
+		"trade_no": order.TradeNo,
+		"status":   order.Status,
+		"settled":  order.Status == common.TopUpStatusSuccess,
+		"order":    projectBeefTVMembershipOrder(*order),
+	})
+}
+
+// ReconcileDesktopBeefTVMembershipOrder actively queries WeChat Pay or Alipay
+// for an owned desktop membership order and settles it atomically.
+// Route: POST /v1/beeftv/membership/orders/reconcile (TokenAuth + EpayReconcileRateLimit)
+func ReconcileDesktopBeefTVMembershipOrder(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+		return
+	}
+	ReconcileBeefTVMembershipOrder(c)
+}
