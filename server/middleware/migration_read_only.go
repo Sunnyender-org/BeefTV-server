@@ -138,6 +138,7 @@ var migrationReadOnlyPrefixAllowedPaths = []string{
 	"/v1/models/",
 	"/v1beta/models/",
 	"/v1beta/openai/models/",
+	"/v1/audio/voice-previews/",
 }
 
 func writeMigrationReadOnlyResponse(c *gin.Context) {

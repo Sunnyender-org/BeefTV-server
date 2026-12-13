@@ -467,7 +467,7 @@ func shouldLimitRelayIngress(request *http.Request) bool {
 		return false
 	}
 	path := request.URL.Path
-	if path == "/v1/images/proxy" {
+	if path == "/v1/images/proxy" || strings.HasPrefix(path, "/v1/audio/voice-previews/") {
 		return false
 	}
 	if hasRelayPathPrefix(path, "/v1") ||

@@ -94,6 +94,8 @@ func SetRelayRouter(router *gin.Engine) {
 	// (58) channels. The handler tries each lookup in turn until one
 	// verifies; see imageProxyHandler comment for the routing rules.
 	router.GET("/v1/images/proxy", imageProxyHandler)
+	router.GET("/v1/audio/voice-previews/:family/:filename", controller.RedirectVoicePreview)
+	router.HEAD("/v1/audio/voice-previews/:family/:filename", controller.RedirectVoicePreview)
 	// https://platform.openai.com/docs/api-reference/introduction
 	//
 	// /v1/models 走"软鉴权"：列表 GET 在完全没带任何鉴权头时返回平台公开

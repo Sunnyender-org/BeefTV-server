@@ -15,7 +15,11 @@ func applyMediaModelCapabilities(c *gin.Context, entry *dto.OpenAIModels, groups
 	key := "managed_media_catalog:" + string(groupJSON)
 	value, ok := c.Get(key)
 	if !ok {
-		capabilities, err := service.ResolveMediaCatalogCapabilities(groups)
+		rawHost := ""
+		if c != nil && c.Request != nil {
+			rawHost = c.Request.Host
+		}
+		capabilities, err := service.ResolveMediaCatalogCapabilitiesForHost(groups, rawHost)
 		if err != nil {
 			common.SysLog("media catalog capabilities unavailable")
 			capabilities = map[string]map[string]dto.MediaTaskCapability{}

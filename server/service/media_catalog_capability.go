@@ -18,11 +18,6 @@ const (
 	SelfHostedBiRefNetModel = "birefnet-beeftv"
 )
 
-// SelfHostedQwen3TTSSpeakers is the single source of truth for allowed Qwen3-TTS voices.
-var SelfHostedQwen3TTSSpeakers = []string{
-	"auto", "vivian", "serena", "uncle_fu", "dylan", "eric", "ryan", "aiden", "ono_anna", "sohee",
-}
-
 var qwen3TTSVoiceOptions = []mediaLabeledOption{
 	{Value: "auto", Label: "自动（三秒零样本克隆 / 默认）"},
 	{Value: "vivian", Label: "Vivian（甜美自然女声）"},
@@ -34,6 +29,18 @@ var qwen3TTSVoiceOptions = []mediaLabeledOption{
 	{Value: "aiden", Label: "Aiden（自然英语男声）"},
 	{Value: "ono_anna", Label: "Ono Anna（日语女声）"},
 	{Value: "sohee", Label: "Sohee（韩语女声）"},
+}
+
+// SelfHostedQwen3TTSSpeakers is derived from qwen3TTSVoiceOptions so validation,
+// catalog enums, labels, and voice preview URLs share one single source of truth.
+var SelfHostedQwen3TTSSpeakers = mediaLabeledOptionValues(qwen3TTSVoiceOptions)
+
+func mediaLabeledOptionValues(options []mediaLabeledOption) []string {
+	out := make([]string, 0, len(options))
+	for _, opt := range options {
+		out = append(out, opt.Value)
+	}
+	return out
 }
 
 func IsSelfHostedQwen3TTSModel(name string) bool {
@@ -225,10 +232,14 @@ func ValidateSelfHostedBiRefNetRequest(isEdit bool, isMultipart bool, request *d
 }
 
 func ManagedAudioCapabilityForRoute(channelType int, publicModel, upstream string) *dto.MediaTaskCapability {
+	return managedAudioCapabilityForRouteWithAPIBase(channelType, publicModel, upstream, ResolveVoicePreviewAPIBase(""))
+}
+
+func managedAudioCapabilityForRouteWithAPIBase(channelType int, publicModel, upstream, apiBase string) *dto.MediaTaskCapability {
 	if channelType == constant.ChannelTypeOpenAI && ResolveSelfHostedUtilityOpenAIModel(publicModel, upstream) == SelfHostedQwen3TTSModel {
-		return ManagedAudioCapability(channelType, SelfHostedQwen3TTSModel)
+		return managedAudioCapabilityWithAPIBase(channelType, SelfHostedQwen3TTSModel, apiBase)
 	}
-	return ManagedAudioCapability(channelType, upstream)
+	return managedAudioCapabilityWithAPIBase(channelType, upstream, apiBase)
 }
 
 type mediaLabeledOption struct {
@@ -346,6 +357,10 @@ var seedAudioTranslationLangLabels = map[string]string{
 
 // Native rules use the mapped supplier ID on the server, never the public ID.
 func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapability {
+	return managedAudioCapabilityWithAPIBase(channelType, upstream, ResolveVoicePreviewAPIBase(""))
+}
+
+func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string) *dto.MediaTaskCapability {
 	num := func(minVal, maxVal, def float64) dto.MediaTaskControl {
 		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
 	}
@@ -358,7 +373,7 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 			OutputFormats:  []string{"mp3"},
 			PromptMaxChars: 4000,
 			Controls: map[string]dto.MediaTaskControl{
-				"voice":        labeledStringControl(qwen3TTSVoiceOptions, "vivian", false),
+				"voice":        voicePreviewControl(apiBase, VoicePreviewFamilyQwen3TTS, qwen3TTSVoiceOptions, "vivian", false),
 				"speed":        num(0.5, 2.0, 1.0),
 				"instructions": {Type: "string"},
 			},
@@ -375,7 +390,7 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 		capability.Options = []string{"voice", "speed", "pitch", "volume", "emotion"}
 		capability.PromptMaxChars = 10000
 		capability.Controls = map[string]dto.MediaTaskControl{
-			"voice":   labeledStringControl(minimaxSpeechVoiceOptions, "male-qn-qingse", true),
+			"voice":   voicePreviewControl(apiBase, VoicePreviewFamilyMinimaxSpeech, minimaxSpeechVoiceOptions, "male-qn-qingse", true),
 			"speed":   num(0.5, 2.0, 1.0),
 			"pitch":   num(-12, 12, 0),
 			"volume":  num(0.1, 10.0, 1.0),
@@ -389,7 +404,7 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 		// builder; 2000 is the character ceiling only for ASCII text.
 		capability.PromptMaxChars = 2000
 		capability.Controls = map[string]dto.MediaTaskControl{
-			"voice":        labeledStringControl(seedAudio10VoiceOptions, "auto", false),
+			"voice":        voicePreviewControl(apiBase, VoicePreviewFamilySeedAudio, seedAudio10VoiceOptions, "auto", false),
 			"speed":        num(0.5, 2.0, 1.0),
 			"pitch":        num(-12, 12, 0),
 			"volume":       num(0.5, 2.0, 1.0),
@@ -428,6 +443,11 @@ func ManagedAudioCapability(channelType int, upstream string) *dto.MediaTaskCapa
 }
 
 func ResolveMediaCatalogCapabilities(groups []string) (map[string]map[string]dto.MediaTaskCapability, error) {
+	return ResolveMediaCatalogCapabilitiesForHost(groups, "")
+}
+
+func ResolveMediaCatalogCapabilitiesForHost(groups []string, rawHost string) (map[string]map[string]dto.MediaTaskCapability, error) {
+	apiBase := ResolveVoicePreviewAPIBase(rawHost)
 	out := map[string]map[string]dto.MediaTaskCapability{}
 	if model.DB == nil || len(groups) == 0 || !common.GetEnvOrDefaultBool("VIDEO_SUBMISSION_GUARD_ENABLED", false) {
 		return out, nil
@@ -447,7 +467,7 @@ func ResolveMediaCatalogCapabilities(groups []string) (map[string]map[string]dto
 			continue
 		}
 		if ManagedAudioTasksEnabled() {
-			if capability := ManagedAudioCapabilityForRoute(row.ChannelType, row.Model, upstream); capability != nil {
+			if capability := managedAudioCapabilityForRouteWithAPIBase(row.ChannelType, row.Model, upstream, apiBase); capability != nil {
 				if row.ChannelType != constant.ChannelTypeOpenAI || SelfHostedOpenAIChannelReady(row.ChannelId) {
 					if out[row.Model] == nil {
 						out[row.Model] = map[string]dto.MediaTaskCapability{}

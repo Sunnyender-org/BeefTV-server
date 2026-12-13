@@ -23,6 +23,7 @@ type MediaTaskControl struct {
 	Type        string            `json:"type"` // number | integer | string | boolean
 	Enum        []any             `json:"enum,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
+	PreviewURLs map[string]string `json:"preview_urls,omitempty"`
 	Min         *float64          `json:"min,omitempty"`
 	Max         *float64          `json:"max,omitempty"`
 	Step        *float64          `json:"step,omitempty"`

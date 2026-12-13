@@ -100,6 +100,7 @@ func initCOSObjectStore(ctx context.Context) error {
 	}
 	mediaStorageBackend = backend
 	cosObjectStore = nil
+	cosStaticCDNSigner = cdnSigner
 	bucket, region := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET")), strings.TrimSpace(os.Getenv("COS_OBJECT_REGION"))
 	required := backend == mediaStorageBackendCOS || strings.EqualFold(strings.TrimSpace(os.Getenv("OBJECT_STORAGE_BACKEND")), mediaStorageBackendCOS) || strings.EqualFold(strings.TrimSpace(os.Getenv("IMAGE_DELIVERY_MODE")), ImageDeliveryModeCOSRedirect) || strings.EqualFold(strings.TrimSpace(os.Getenv("BEEFTV_SKILLHUB_STORAGE")), mediaStorageBackendCOS)
 	if !required && bucket == "" && region == "" {
@@ -324,6 +325,30 @@ func (s *COSObjectStore) signedClientReadURLNoExtend(ctx context.Context, key st
 	}
 	if !isCOSObjectKey(key) {
 		return "", fmt.Errorf("invalid COS object key")
+	}
+	if ttl <= 0 || ttl > 7*24*time.Hour {
+		return "", fmt.Errorf("COS object signature TTL out of range")
+	}
+	if s.cdn != nil {
+		if cdnURL, matched, err := s.cdn.Sign(key, ttl); matched {
+			if err != nil {
+				return "", &objectStoreError{message: "COS CDN signing failed", cause: err}
+			}
+			return cdnURL, nil
+		}
+	}
+	return s.presignGetObjectURL(ctx, key, ttl, "")
+}
+
+// SignStaticReadURL signs a read URL for a permanent static catalog asset
+// (such as pre-generated voice preview MP3s) without creating a COSObjectLease
+// cleanup record. Only explicitly allowlisted static prefixes may be signed.
+func (s *COSObjectStore) SignStaticReadURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("COS object storage unavailable")
+	}
+	if !isAllowedStaticVoicePreviewObjectKey(key) {
+		return "", fmt.Errorf("invalid static COS object key")
 	}
 	if ttl <= 0 || ttl > 7*24*time.Hour {
 		return "", fmt.Errorf("COS object signature TTL out of range")

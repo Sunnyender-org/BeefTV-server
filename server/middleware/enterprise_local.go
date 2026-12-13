@@ -35,6 +35,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 			return
 		}
 		allowed := (c.Request.Method == http.MethodGet && (path == "/api/status" || path == "/api/status-center" || path == "/api/compute/h3" || path == "/api/compute/h3/internal" || path == "/api/user/session" || path == "/api/user/self" || path == "/api/user/self/groups" || path == "/api/user/models" || path == "/api/user/groups" || path == "/api/user/token" || path == "/api/user/token/self" || path == "/api/pricing" || path == "/api/enterprise/prices" || path == "/api/enterprise/workspace" || path == "/api/enterprise/catalog" || path == "/api/user-agreement" || path == "/api/privacy-policy" || path == "/api/user/logout" || path == "/api/log/self" || path == "/api/log/self/stat" || path == "/api/task" || path == "/api/task/self" || path == "/api/task/self/stat" || path == "/api/user/topup/self" || path == "/api/data/self" || path == "/api/usage/self" || path == "/api/user/passkey" || path == "/api/user/2fa/status" || path == "/api/user/oauth/bindings")) ||
+			enterpriseVoicePreviewRoute(c.Request.Method, path) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
 			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
@@ -62,6 +63,13 @@ func isBeefTVPasskeyRoute(path string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, "/api/user/") && strings.HasSuffix(path, "/reset_passkey")
+}
+
+func enterpriseVoicePreviewRoute(method, path string) bool {
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+		return false
+	}
+	return strings.HasPrefix(path, "/v1/audio/voice-previews/") && len(path) > len("/v1/audio/voice-previews/")
 }
 
 // enterpriseArtifactDownloadRoute permits only read-only preview/download of a
@@ -211,6 +219,9 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 	}
 	if strings.HasPrefix(path, "/v1/media/refs/") && len(path) > len("/v1/media/refs/") {
 		return read
+	}
+	if enterpriseVoicePreviewRoute(method, path) {
+		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 4 && parts[0] == "v1" && (parts[1] == "media-upscale" || parts[1] == "video-subtitle-erase" || parts[1] == "video-smart-erase") && parts[2] == "tasks" && parts[3] != "" {
