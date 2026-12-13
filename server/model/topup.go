@@ -20,7 +20,7 @@ const TopUpProductTypeEnterpriseCredit = "enterprise_credit"
 
 func (t *TopUp) WalletMarket() string {
 	if t != nil {
-		if t.ProductType == TopUpProductTypeEnterpriseCredit {
+		if t.ProductType == TopUpProductTypeEnterpriseCredit || t.ProductType == TopUpProductTypeBeefTVMembership {
 			return WalletMarketEnterprise
 		}
 		if t.ProductType == "global_credit" {
@@ -31,6 +31,8 @@ func (t *TopUp) WalletMarket() string {
 }
 
 type TopUp struct {
+	OrderKey         string  `json:"order_key,omitempty" gorm:"-"`
+	OrderSource      string  `json:"order_source,omitempty" gorm:"-"`
 	PaymentCurrency  string  `json:"payment_currency,omitempty" gorm:"-"`
 	CreditCurrency   string  `json:"credit_currency,omitempty" gorm:"-"`
 	CreditAmount     string  `json:"credit_amount,omitempty" gorm:"-"`

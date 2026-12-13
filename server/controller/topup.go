@@ -776,34 +776,36 @@ func GetUserTopUps(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// GetAllTopUps 管理员获取全平台充值记录
+// GetAllTopUps 管理员获取全平台支付订单（含算力充值订单与 BeefTV 会员/云空间订单）
 func GetAllTopUps(c *gin.Context) {
 	market, valid := adminMarketQuery(c)
 	if !valid {
 		return
 	}
+	orderType, ok := model.NormalizeAdminPaymentOrderType(c.Query("order_type"))
+	if !ok {
+		common.ApiErrorMsg(c, "无效的订单类型筛选")
+		return
+	}
 	pageInfo := common.GetPageQuery(c)
 	keyword := c.Query("keyword")
 
-	var (
-		topups []*model.TopUp
-		total  int64
-		err    error
-	)
-	if keyword != "" {
-		topups, total, err = model.SearchAllTopUps(keyword, pageInfo, market)
-	} else {
-		topups, total, err = model.GetAllTopUps(pageInfo, market)
-	}
+	orders, total, err := model.ListAdminPaymentOrders(keyword, market, orderType, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
-	model.PopulateEnterpriseCardTopUpDetails(topups)
-	model.PopulateTopUpUsers(topups)
+	topupOnly := make([]*model.TopUp, 0, len(orders))
+	for _, item := range orders {
+		if item != nil && item.ProductType != model.TopUpProductTypeBeefTVMembership {
+			topupOnly = append(topupOnly, item)
+		}
+	}
+	model.PopulateEnterpriseCardTopUpDetails(topupOnly)
+	model.PopulateTopUpUsers(orders)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(topups)
+	pageInfo.SetItems(orders)
 	common.ApiSuccess(c, pageInfo)
 }
 

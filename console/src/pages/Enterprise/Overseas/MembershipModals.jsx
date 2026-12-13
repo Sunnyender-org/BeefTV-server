@@ -271,6 +271,7 @@ export default function MembershipModals({
       {/* Modal 1: Subscribe / Renew Membership (Direct WeChat / Alipay QR Checkout) */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title={
           subscribeModal?.plan?.scope === 'team'
             ? '开通 / 续费 Studio 团队版'
@@ -444,6 +445,7 @@ export default function MembershipModals({
       {/* Modal 2: Join Team via Invite Code */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title='加入团队'
         visible={joinModalOpen}
         onCancel={() => !busy && setJoinModalOpen(false)}
@@ -494,6 +496,7 @@ export default function MembershipModals({
       {/* Modal 3: Wallet Transfer */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title={transferModal?.direction === 'to_team' ? '转入团队共享余额池' : '退回至个人账户余额'}
         visible={!!transferModal}
         onCancel={() => !busy && setTransferModal(null)}
@@ -569,6 +572,7 @@ export default function MembershipModals({
       {/* Modal 4: Add Seats (Direct WeChat / Alipay QR Checkout) */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title='增购团队席位'
         visible={!!seatsModal}
         onCancel={() => !busy && onCloseCheckoutModal('seats')}
@@ -663,6 +667,7 @@ export default function MembershipModals({
       {/* Modal 5: Rename Team */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title='修改团队名称'
         visible={!!renameModal}
         onCancel={() => !busy && setRenameModal(null)}
@@ -712,6 +717,7 @@ export default function MembershipModals({
       {/* Modal 6: Create Invite */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title={createdInvite ? '邀请码已生成' : '生成团队邀请码'}
         visible={!!inviteModal}
         onCancel={() => {
@@ -889,6 +895,7 @@ export default function MembershipModals({
       {/* Modal 7: Edit Member (Role / Freeze / Spend Limit / Storage Cap) */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title={`调整成员：${memberModal?.member?.display_name || memberModal?.member?.username || ''}`}
         visible={!!memberModal}
         onCancel={() => !busy && setMemberModal(null)}
@@ -1007,6 +1014,7 @@ export default function MembershipModals({
       {/* Modal 8: Confirm Remove / Leave Member */}
       <Modal
         centered
+        className='enterprise-membership-dialog'
         title={removeTarget?.isSelf ? '确认退出团队' : '确认移除成员'}
         visible={!!removeTarget}
         onCancel={() => !busy && setRemoveTarget(null)}

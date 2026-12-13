@@ -71,7 +71,9 @@ const PAYMENT_METHOD_MAP = {
   creem: 'Creem',
   waffo: 'Waffo',
   alipay: '支付宝',
+  alipay_direct: '支付宝',
   wxpay: '微信',
+  wechat_native: '微信支付',
   infini: 'Infini',
   paypal: 'PayPal',
   anyway: 'Anyway',
@@ -89,8 +91,12 @@ const getUsdExchangeRate = (statusObj) => {
   }
 };
 
+const isBeefTVMembershipOrder = (record) =>
+  record?.product_type === 'beeftv_membership';
+
 const canAdminCompleteTopup = (record) =>
   record?.status === 'pending' &&
+  !isBeefTVMembershipOrder(record) &&
   record?.product_type !== 'global_credit' &&
   record?.product_key !== 'enterprise-card-credit';
 
@@ -138,6 +144,7 @@ const AdminTopUpsTable = () => {
   const [keywordInput, setKeywordInput] = useState('');
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [market, setMarket] = useState('');
+  const [orderType, setOrderType] = useState('all');
 
   const [showUserInfo, setShowUserInfoModal] = useState(false);
   const [userInfoData, setUserInfoData] = useState(null);
@@ -151,7 +158,7 @@ const AdminTopUpsTable = () => {
   const requestSeqRef = useRef(0);
 
   const loadTopups = useCallback(
-    async (nextPage, nextPageSize, nextKeyword, nextMarket) => {
+    async (nextPage, nextPageSize, nextKeyword, nextMarket, nextOrderType = 'all') => {
       const seq = ++requestSeqRef.current;
       setLoading(true);
       try {
@@ -159,6 +166,7 @@ const AdminTopUpsTable = () => {
           p: String(nextPage),
           page_size: String(nextPageSize),
           market: nextMarket || '',
+          order_type: nextOrderType || 'all',
         });
         const trimmed = String(nextKeyword || '').trim();
         if (trimmed) {
@@ -188,8 +196,8 @@ const AdminTopUpsTable = () => {
   );
 
   useEffect(() => {
-    loadTopups(page, pageSize, appliedKeyword, market);
-  }, [loadTopups, page, pageSize, appliedKeyword, market]);
+    loadTopups(page, pageSize, appliedKeyword, market, orderType);
+  }, [loadTopups, page, pageSize, appliedKeyword, market, orderType]);
 
   const showUserInfoFunc = useCallback(
     async (userId, marketScope) => {
@@ -223,7 +231,7 @@ const AdminTopUpsTable = () => {
         const { success, message } = res.data || {};
         if (success) {
           Toast.success({ content: t('补单成功') });
-          await loadTopups(page, pageSize, appliedKeyword, market);
+          await loadTopups(page, pageSize, appliedKeyword, market, orderType);
         } else {
           Toast.error({ content: message || t('补单失败') });
         }
@@ -233,7 +241,7 @@ const AdminTopUpsTable = () => {
         });
       }
     },
-    [appliedKeyword, loadTopups, market, page, pageSize, t],
+    [appliedKeyword, loadTopups, market, orderType, page, pageSize, t],
   );
 
   const confirmAdminComplete = useCallback(
@@ -278,7 +286,7 @@ const AdminTopUpsTable = () => {
         setRefundFactRecord(null);
         setRefundAmount('');
         setRefundReason('');
-        await loadTopups(page, pageSize, appliedKeyword, market);
+        await loadTopups(page, pageSize, appliedKeyword, market, orderType);
       } else {
         Toast.error({ content: message || t('登记退款失败') });
       }
@@ -295,7 +303,7 @@ const AdminTopUpsTable = () => {
     e?.preventDefault?.();
     const next = keywordInput.trim();
     if (next === appliedKeyword && page === 1) {
-      loadTopups(1, pageSize, next, market);
+      loadTopups(1, pageSize, next, market, orderType);
       return;
     }
     setAppliedKeyword(next);
@@ -307,13 +315,15 @@ const AdminTopUpsTable = () => {
       keywordInput === '' &&
       appliedKeyword === '' &&
       market === '' &&
+      orderType === 'all' &&
       page === 1;
     setKeywordInput('');
     setAppliedKeyword('');
     setMarket('');
+    setOrderType('all');
     setPage(1);
     if (unchanged) {
-      loadTopups(1, pageSize, '', '');
+      loadTopups(1, pageSize, '', '', 'all');
     }
   };
 
@@ -322,32 +332,40 @@ const AdminTopUpsTable = () => {
       {
         title: t('市场'),
         key: 'market',
-        render: (_, record) => (
-          <Tag
-            color={
-              record.product_type === 'enterprise_credit'
-                ? 'violet'
+        width: 72,
+        render: (_, record) => {
+          const isEnterprise =
+            record.product_type === 'enterprise_credit' ||
+            isBeefTVMembershipOrder(record);
+          return (
+            <Tag
+              color={
+                isEnterprise
+                  ? 'violet'
+                  : record.product_type === 'global_credit'
+                    ? 'blue'
+                    : 'grey'
+              }
+            >
+              {isEnterprise
+                ? t('企业')
                 : record.product_type === 'global_credit'
-                  ? 'blue'
-                  : 'grey'
-            }
-          >
-            {record.product_type === 'enterprise_credit'
-              ? t('企业')
-              : record.product_type === 'global_credit'
-                ? t('海外')
-                : t('国内')}
-          </Tag>
-        ),
+                  ? t('海外')
+                  : t('国内')}
+            </Tag>
+          );
+        },
       },
       {
         title: t('用户'),
         key: 'user',
+        width: 196,
         render: (_, record) => {
           const userId = record.user_id;
           if (!userId) return <Text type='tertiary'>-</Text>;
           const marketScope =
-            record.product_type === 'enterprise_credit'
+            record.product_type === 'enterprise_credit' ||
+            isBeefTVMembershipOrder(record)
               ? 'enterprise'
               : record.product_type === 'global_credit'
                 ? 'global'
@@ -381,22 +399,48 @@ const AdminTopUpsTable = () => {
         title: t('订单号'),
         dataIndex: 'trade_no',
         key: 'trade_no',
-        render: (text) => (text ? <Text copyable>{text}</Text> : '-'),
+        width: 248,
+        render: (text) =>
+          text ? (
+            <span className='whitespace-nowrap'>
+              <Text copyable>{text}</Text>
+            </span>
+          ) : (
+            '-'
+          ),
       },
       {
         title: t('支付方式'),
         dataIndex: 'payment_method',
         key: 'payment_method',
+        width: 100,
         render: (pm) => {
           const displayName = PAYMENT_METHOD_MAP[pm];
-          return <Text>{displayName ? t(displayName) : pm || '-'}</Text>;
+          return (
+            <Text className='whitespace-nowrap'>
+              {displayName ? t(displayName) : pm || '-'}
+            </Text>
+          );
         },
       },
       {
-        title: t('充值额度'),
+        title: t('订单内容'),
         dataIndex: 'amount',
         key: 'amount',
+        width: 236,
         render: (amount, record) => {
+          if (isBeefTVMembershipOrder(record)) {
+            return (
+              <div className='flex flex-col items-start gap-1'>
+                <Tag color='blue' shape='circle' size='small'>
+                  {t('会员与云空间')}
+                </Tag>
+                <Text size='small'>
+                  {record.product_name || record.product_key || t('BeefTV 会员')}
+                </Text>
+              </div>
+            );
+          }
           if (isSubscriptionTopup(record)) {
             return (
               <Tag color='purple' shape='circle' size='small'>
@@ -412,7 +456,7 @@ const AdminTopUpsTable = () => {
                 ? 'global'
                 : 'domestic';
           return (
-            <div className='flex flex-col gap-0.5'>
+            <div className='flex flex-col gap-0.5 whitespace-nowrap'>
               <span className='flex items-center gap-1'>
                 <Coins size={15} />
                 <Text>
@@ -436,8 +480,9 @@ const AdminTopUpsTable = () => {
         title: t('支付金额'),
         dataIndex: 'money',
         key: 'money',
+        width: 104,
         render: (money, record) => (
-          <Text type='danger'>
+          <Text type='danger' className='whitespace-nowrap'>
             {formatTopupPaymentAmount(money, record, usdExchangeRate)}
           </Text>
         ),
@@ -446,6 +491,7 @@ const AdminTopUpsTable = () => {
         title: t('状态'),
         dataIndex: 'status',
         key: 'status',
+        width: 88,
         render: (status) => {
           const config = STATUS_CONFIG[status] || {
             type: 'primary',
@@ -463,17 +509,28 @@ const AdminTopUpsTable = () => {
         title: t('创建时间'),
         dataIndex: 'create_time',
         key: 'create_time',
-        render: (time) => (time ? timestamp2string(time) : '-'),
+        width: 162,
+        render: (time) => (
+          <span className='whitespace-nowrap'>
+            {time ? timestamp2string(time) : '-'}
+          </span>
+        ),
       },
       {
         title: t('完成时间'),
         dataIndex: 'complete_time',
         key: 'complete_time',
-        render: (time) => (time > 0 ? timestamp2string(time) : '-'),
+        width: 162,
+        render: (time) => (
+          <span className='whitespace-nowrap'>
+            {time > 0 ? timestamp2string(time) : '-'}
+          </span>
+        ),
       },
       {
         title: t('操作'),
         key: 'action',
+        width: 88,
         render: (_, record) => {
           const actions = [];
           if (canAdminCompleteTopup(record)) {
@@ -525,7 +582,7 @@ const AdminTopUpsTable = () => {
       <Space>
         <div className='flex items-center gap-2'>
           <Receipt size={16} />
-          <Text strong>{t('充值订单')}</Text>
+          <Text strong>{t('支付订单')}</Text>
         </div>
         <Tag color='blue' className='!rounded-lg'>
           {t('共 {{total}} 条记录', { total })}
@@ -537,7 +594,9 @@ const AdminTopUpsTable = () => {
           size='small'
           icon={<RefreshCw size={14} />}
           loading={loading}
-          onClick={() => loadTopups(page, pageSize, appliedKeyword, market)}
+          onClick={() =>
+            loadTopups(page, pageSize, appliedKeyword, market, orderType)
+          }
         >
           {t('刷新')}
         </Button>
@@ -571,9 +630,24 @@ const AdminTopUpsTable = () => {
           { value: 'global', label: t('海外') },
         ]}
       />
+      <Select
+        aria-label={t('订单类型')}
+        value={orderType}
+        size='small'
+        style={{ minWidth: 132 }}
+        onChange={(value) => {
+          setOrderType(value);
+          setPage(1);
+        }}
+        optionList={[
+          { value: 'all', label: t('全部类型') },
+          { value: 'topup', label: t('算力充值') },
+          { value: 'membership', label: t('会员与云空间') },
+        ]}
+      />
       <Input
         prefix={<IconSearch />}
-        placeholder={t('搜索订单号、用户名、邮箱或用户 ID')}
+        placeholder={t('搜索订单号、用户名、邮箱、团队或方案')}
         value={keywordInput}
         size='small'
         style={{ minWidth: 260, flex: '1 1 260px', maxWidth: 420 }}
@@ -681,7 +755,12 @@ const AdminTopUpsTable = () => {
           columns={columns}
           dataSource={topups}
           loading={loading}
-          rowKey='id'
+          scroll={{ x: 'max-content' }}
+          rowKey={(record) =>
+            record?.order_key ||
+            record?.trade_no ||
+            `${record?.order_source || record?.product_type || 'topup'}-${record?.id}`
+          }
           pagination={false}
           hidePagination={true}
           compactMode={compactMode}
@@ -694,7 +773,7 @@ const AdminTopUpsTable = () => {
               darkModeImage={
                 <IllustrationNoResultDark style={{ width: 150, height: 150 }} />
               }
-              description={t('暂无充值记录')}
+              description={t('暂无支付订单')}
               style={{ padding: 30 }}
             />
           }

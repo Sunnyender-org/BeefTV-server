@@ -584,7 +584,47 @@
   line-height: 20px;
 }
 
-/* Modal Forms */
+/* Modal Portals & Forms */
+.enterprise-membership-dialog .semi-modal-content {
+  padding: 24px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.enterprise-membership-dialog .semi-modal-header {
+  padding: 0;
+  margin: 0 0 20px;
+  align-items: center;
+}
+
+.enterprise-membership-dialog .semi-modal-body {
+  padding: 0;
+}
+
+body.beeftv-workspace-active .enterprise-membership-dialog .semi-modal .semi-modal-close {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
+}
+
+body.beeftv-workspace-active .enterprise-membership-dialog .semi-modal .semi-modal-close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--global-ink) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.enterprise-membership-dialog .semi-modal-close:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (max-width: 767px) {
+  .enterprise-membership-dialog .semi-modal-content {
+    padding: 24px 20px;
+  }
+}
+
 .enterprise-membership-form {
   display: flex;
   flex-direction: column;
@@ -648,10 +688,13 @@
 }
 
 .enterprise-membership-price-row.is-total {
-  padding-top: 8px;
-  border-top: 1px solid var(--global-line);
   font-weight: 600;
   color: var(--global-ink);
+}
+
+.enterprise-membership-price-row.is-total:not(:first-child) {
+  padding-top: 8px;
+  border-top: 1px solid var(--global-line);
 }
 
 .enterprise-invite-code-box {
@@ -677,8 +720,8 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 10px;
+  margin-top: 8px;
 }
 
 .enterprise-empty-team-card {

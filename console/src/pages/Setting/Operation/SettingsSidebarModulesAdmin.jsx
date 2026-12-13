@@ -219,8 +219,8 @@ export default function SettingsSidebarModulesAdmin(props) {
         },
         {
           key: 'admin_topup',
-          title: t('充值订单'),
-          description: t('全平台充值账单、补单与退款登记'),
+          title: t('支付订单'),
+          description: t('全平台算力充值、会员与云空间支付订单查询及充值补单'),
         },
         {
           key: 'redemption',

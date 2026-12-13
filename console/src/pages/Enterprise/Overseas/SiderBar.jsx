@@ -340,7 +340,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         className: hasAdminRole ? '' : 'tableHiddle',
       },
       {
-        text: t('充值订单'),
+        text: t('支付订单'),
         itemKey: 'admin_topup',
         to: '/console/admin/topup',
         className: hasAdminRole ? '' : 'tableHiddle',
