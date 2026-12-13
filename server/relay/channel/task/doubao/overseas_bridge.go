@@ -27,11 +27,12 @@ var (
 )
 
 type doubaoContentRef struct {
-	mediaMap  map[string]any
-	kind      string
-	assetType string
-	sourceURL string
-	ordinal   int
+	mediaMap     map[string]any
+	kind         string
+	assetType    string
+	sourceURL    string
+	ordinal      int
+	contentIndex int
 }
 
 func collectDoubaoContentRefs(body map[string]any) []doubaoContentRef {
@@ -41,7 +42,7 @@ func collectDoubaoContentRefs(body map[string]any) []doubaoContentRef {
 	}
 	kindCounts := make(map[string]int)
 	var refs []doubaoContentRef
-	for _, rawItem := range items {
+	for contentIdx, rawItem := range items {
 		itemMap, _ := rawItem.(map[string]any)
 		if itemMap == nil {
 			continue
@@ -69,11 +70,12 @@ func collectDoubaoContentRefs(body map[string]any) []doubaoContentRef {
 		}
 		kindCounts[kind]++
 		refs = append(refs, doubaoContentRef{
-			mediaMap:  mediaMap,
-			kind:      kind,
-			assetType: assetType,
-			sourceURL: sourceURL,
-			ordinal:   kindCounts[kind],
+			mediaMap:     mediaMap,
+			kind:         kind,
+			assetType:    assetType,
+			sourceURL:    sourceURL,
+			ordinal:      kindCounts[kind],
+			contentIndex: contentIdx,
 		})
 	}
 	if dubbing, _ := body["dubbing_config"].(map[string]any); dubbing != nil {
@@ -81,11 +83,12 @@ func collectDoubaoContentRefs(body map[string]any) []doubaoContentRef {
 			if sourceURL, _ := sub["url"].(string); strings.TrimSpace(sourceURL) != "" {
 				kindCounts["subtitle"]++
 				refs = append(refs, doubaoContentRef{
-					mediaMap:  sub,
-					kind:      "subtitle",
-					assetType: "Subtitle",
-					sourceURL: strings.TrimSpace(sourceURL),
-					ordinal:   kindCounts["subtitle"],
+					mediaMap:     sub,
+					kind:         "subtitle",
+					assetType:    "Subtitle",
+					sourceURL:    strings.TrimSpace(sourceURL),
+					ordinal:      kindCounts["subtitle"],
+					contentIndex: -1,
 				})
 			}
 		}

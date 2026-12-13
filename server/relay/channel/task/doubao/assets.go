@@ -253,10 +253,6 @@ func validateNoClientArkAssetRefs(refs []doubaoContentRef) error {
 }
 
 func (a *TaskAdaptor) prepareArkAssets(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader) (io.Reader, []byte, error) {
-	return a.prepareArkAssetsWithOptions(c, info, cfg, reader, false)
-}
-
-func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, reader io.Reader, forceRequireAssetLibrary bool) (io.Reader, []byte, error) {
 	if reader == nil {
 		return nil, nil, nil
 	}
@@ -296,8 +292,42 @@ func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycom
 	prepCtx, prepCancel := context.WithTimeout(reqCtx, arkAssetPrepTimeout)
 	defer prepCancel()
 
-	// Convert any remaining inline data: URLs to Tencent COS HTTPS URLs so
-	// BytePlus/Volcengine pulls media directly from COS rather than through BeefAPI.
+	allowDirectFallback := !requiresArkAssetLibrary(c, bodyModel, originModel, upstreamModel)
+	hostedChanged, err := hostInlineDoubaoContentRefs(prepCtx, refs)
+	if err != nil {
+		return nil, nil, err
+	}
+	var directFallback []byte
+	if allowDirectFallback {
+		if hostedChanged {
+			if marshaled, marshalErr := common.Marshal(body); marshalErr == nil {
+				directFallback = marshaled
+			}
+		} else {
+			directFallback = rawBytes
+		}
+	}
+
+	assetIDs, err := registerDoubaoContentAssetRefs(prepCtx, c, info, cfg, refs, allowDirectFallback)
+	if err != nil {
+		return nil, directFallback, err
+	}
+
+	for i := range refs {
+		refs[i].mediaMap["url"] = "asset://" + assetIDs[i]
+	}
+
+	updated, err := common.Marshal(body)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bytes.NewReader(updated), nil, nil
+}
+
+// hostInlineDoubaoContentRefs converts inline data: URLs in refs to Tencent COS
+// HTTPS URLs so BytePlus/Volcengine pulls media directly from COS rather than
+// through BeefAPI, and verifies every ref URL is HTTP(S).
+func hostInlineDoubaoContentRefs(prepCtx context.Context, refs []doubaoContentRef) (bool, error) {
 	hostedData := make(map[string]string)
 	hostedChanged := false
 	for i := range refs {
@@ -313,7 +343,7 @@ func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycom
 					hosted, hostErr = service.HostVideoReferenceMedia(prepCtx, source, refs[i].kind)
 				}
 				if hostErr != nil {
-					return nil, nil, &relaycommon.ReferenceAssetPrepError{
+					return hostedChanged, &relaycommon.ReferenceAssetPrepError{
 						Kind:    refs[i].kind,
 						Ordinal: refs[i].ordinal,
 						Err:     fmt.Errorf("reference %s storage unavailable: %w", refs[i].kind, hostErr),
@@ -327,26 +357,17 @@ func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycom
 		}
 		parsedURL, parseErr := url.Parse(refs[i].sourceURL)
 		if parseErr != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
-			return nil, nil, &relaycommon.ReferenceAssetPrepError{
+			return hostedChanged, &relaycommon.ReferenceAssetPrepError{
 				Kind:    refs[i].kind,
 				Ordinal: refs[i].ordinal,
 				Err:     errors.New("invalid reference media URL"),
 			}
 		}
 	}
+	return hostedChanged, nil
+}
 
-	allowDirectFallback := !forceRequireAssetLibrary && !requiresArkAssetLibrary(c, bodyModel, originModel, upstreamModel)
-	var directFallback []byte
-	if allowDirectFallback {
-		if hostedChanged {
-			if marshaled, marshalErr := common.Marshal(body); marshalErr == nil {
-				directFallback = marshaled
-			}
-		} else {
-			directFallback = rawBytes
-		}
-	}
-
+func registerDoubaoContentAssetRefs(prepCtx context.Context, c *gin.Context, info *relaycommon.RelayInfo, cfg arkAssetClientConfig, refs []doubaoContentRef, allowDirectFallback bool) ([]string, error) {
 	imageBounds := relaycommon.SeedanceReferenceImageBounds
 	if spec, ok := relaycommon.RequestVideoCapability(c, info); ok {
 		if resolved, has := relaycommon.ReferenceImageBoundsForSpec(spec); has {
@@ -358,97 +379,89 @@ func (a *TaskAdaptor) prepareArkAssetsWithOptions(c *gin.Context, info *relaycom
 	if len(refs) == 1 {
 		assetID, regErr := registerOrReuseArkAsset(prepCtx, cfg, refs[0].assetType, refs[0].sourceURL, imageBounds, allowDirectFallback)
 		if regErr != nil {
-			return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
+			return nil, &relaycommon.ReferenceAssetPrepError{
 				Kind:    refs[0].kind,
 				Ordinal: refs[0].ordinal,
 				Err:     regErr,
 			}
 		}
 		assetIDs[0] = assetID
-	} else {
-		slotErrs := make([]error, len(refs))
-		done := make([]bool, len(refs))
-		batchCtx, cancelBatch := context.WithCancel(prepCtx)
-		defer cancelBatch()
+		return assetIDs, nil
+	}
 
-		var stateMu sync.Mutex
-		markDone := func(idx int, assetID string, regErr error) {
-			stateMu.Lock()
-			defer stateMu.Unlock()
-			assetIDs[idx] = assetID
-			slotErrs[idx] = regErr
-			done[idx] = true
-			for i := 0; i < len(refs); i++ {
-				if !done[i] {
-					return
-				}
-				if slotErrs[i] != nil {
-					cancelBatch()
-					return
-				}
+	slotErrs := make([]error, len(refs))
+	done := make([]bool, len(refs))
+	batchCtx, cancelBatch := context.WithCancel(prepCtx)
+	defer cancelBatch()
+
+	var stateMu sync.Mutex
+	markDone := func(idx int, assetID string, regErr error) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		assetIDs[idx] = assetID
+		slotErrs[idx] = regErr
+		done[idx] = true
+		for i := 0; i < len(refs); i++ {
+			if !done[i] {
+				return
+			}
+			if slotErrs[i] != nil {
+				cancelBatch()
+				return
 			}
 		}
+	}
 
-		workCh := make(chan int, len(refs))
-		for i := range refs {
-			workCh <- i
-		}
-		close(workCh)
+	workCh := make(chan int, len(refs))
+	for i := range refs {
+		workCh <- i
+	}
+	close(workCh)
 
-		workers := len(refs)
-		if globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
-			workers = 1
-		} else if workers > defaultArkAssetMaxConcurrency {
-			workers = defaultArkAssetMaxConcurrency
-		}
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer wg.Done()
-				for idx := range workCh {
-					if batchCtx.Err() != nil {
-						if errors.Is(batchCtx.Err(), context.DeadlineExceeded) && globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
-							markDone(idx, "", errArkCreateQueueSaturated)
-							continue
-						}
-						markDone(idx, "", errors.New("ark asset registration timed out"))
+	workers := len(refs)
+	if globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
+		workers = 1
+	} else if workers > defaultArkAssetMaxConcurrency {
+		workers = defaultArkAssetMaxConcurrency
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for idx := range workCh {
+				if batchCtx.Err() != nil {
+					if errors.Is(batchCtx.Err(), context.DeadlineExceeded) && globalArkAssetRegistry.isRateLimited(cfg.accountScopeKey(), arkAssetNow()) {
+						markDone(idx, "", errArkCreateQueueSaturated)
 						continue
 					}
-					assetID, regErr := registerOrReuseArkAsset(batchCtx, cfg, refs[idx].assetType, refs[idx].sourceURL, imageBounds, allowDirectFallback)
-					markDone(idx, assetID, regErr)
+					markDone(idx, "", errors.New("ark asset registration timed out"))
+					continue
 				}
-			}()
-		}
-		wg.Wait()
-
-		for i := range refs {
-			if slotErrs[i] != nil {
-				return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
-					Kind:    refs[i].kind,
-					Ordinal: refs[i].ordinal,
-					Err:     slotErrs[i],
-				}
+				assetID, regErr := registerOrReuseArkAsset(batchCtx, cfg, refs[idx].assetType, refs[idx].sourceURL, imageBounds, allowDirectFallback)
+				markDone(idx, assetID, regErr)
 			}
-			if !done[i] || strings.TrimSpace(assetIDs[i]) == "" {
-				return nil, directFallback, &relaycommon.ReferenceAssetPrepError{
-					Kind:    refs[i].kind,
-					Ordinal: refs[i].ordinal,
-					Err:     errors.New("ark asset registration timed out"),
-				}
-			}
-		}
+		}()
 	}
+	wg.Wait()
 
 	for i := range refs {
-		refs[i].mediaMap["url"] = "asset://" + assetIDs[i]
+		if slotErrs[i] != nil {
+			return nil, &relaycommon.ReferenceAssetPrepError{
+				Kind:    refs[i].kind,
+				Ordinal: refs[i].ordinal,
+				Err:     slotErrs[i],
+			}
+		}
+		if !done[i] || strings.TrimSpace(assetIDs[i]) == "" {
+			return nil, &relaycommon.ReferenceAssetPrepError{
+				Kind:    refs[i].kind,
+				Ordinal: refs[i].ordinal,
+				Err:     errors.New("ark asset registration timed out"),
+			}
+		}
 	}
-
-	updated, err := common.Marshal(body)
-	if err != nil {
-		return nil, nil, err
-	}
-	return bytes.NewReader(updated), nil, nil
+	return assetIDs, nil
 }
 
 func registerOrReuseArkAsset(ctx context.Context, cfg arkAssetClientConfig, assetType, sourceURL string, imageBounds relaycommon.ReferenceImageBounds, allowDirectFallback bool) (string, error) {
