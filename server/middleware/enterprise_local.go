@@ -154,6 +154,8 @@ func enterpriseCloudSyncRoute(method, path string) bool {
 	switch rest {
 	case "status", "canvases":
 		return method == http.MethodGet || method == http.MethodOptions
+	case "preferences":
+		return method == http.MethodGet || method == http.MethodPut || method == http.MethodOptions
 	case "blobs/presign-upload", "blobs/confirm", "blobs/presign-download", "trash/purge":
 		return method == http.MethodPost || method == http.MethodOptions
 	}
@@ -164,11 +166,14 @@ func enterpriseCloudSyncRoute(method, path string) bool {
 	if len(parts) == 1 && parts[0] != "" {
 		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete || method == http.MethodOptions
 	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "revisions" {
+	if len(parts) == 2 && parts[0] != "" && (parts[1] == "revisions" || parts[1] == "sessions") {
 		return method == http.MethodGet || method == http.MethodOptions
 	}
 	if len(parts) == 3 && parts[0] != "" && parts[1] == "revisions" && parts[2] != "" {
 		return method == http.MethodGet || method == http.MethodOptions
+	}
+	if len(parts) == 3 && parts[0] != "" && parts[1] == "sessions" && parts[2] != "" {
+		return method == http.MethodPut || method == http.MethodDelete || method == http.MethodOptions
 	}
 	return false
 }

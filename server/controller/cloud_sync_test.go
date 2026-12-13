@@ -107,6 +107,8 @@ func setupCloudSyncHTTPTest(t *testing.T, enabled bool, quotaBytes, maxBlobBytes
 		&model.CloudSyncBlob{},
 		&model.CloudSyncCanvas{},
 		&model.CloudSyncCanvasRevision{},
+		&model.CloudSyncUserPreferences{},
+		&model.CloudSyncCanvasSession{},
 	))
 	model.DB = db
 	model.LOG_DB = db
@@ -206,6 +208,11 @@ func setupCloudSyncHTTPTest(t *testing.T, enabled bool, quotaBytes, maxBlobBytes
 		g.GET("/canvases/:canvas_id/revisions", ListCloudSyncCanvasRevisions)
 		g.GET("/canvases/:canvas_id/revisions/:rev", GetCloudSyncCanvasRevision)
 		g.POST("/trash/purge", PurgeCloudSyncTrash)
+		g.GET("/preferences", GetCloudSyncPreferences)
+		g.PUT("/preferences", PutCloudSyncPreferences)
+		g.GET("/canvases/:canvas_id/sessions", ListCloudSyncCanvasSessions)
+		g.PUT("/canvases/:canvas_id/sessions/:session_id", PutCloudSyncCanvasSession)
+		g.DELETE("/canvases/:canvas_id/sessions/:session_id", DeleteCloudSyncCanvasSession)
 	}
 
 	return &cloudSyncTestEnv{
@@ -984,4 +991,176 @@ func TestCloudSyncTeamBoundAPIKeyScopeAndMalformedWebPurge(t *testing.T) {
 	webRouter.ServeHTTP(badRec, badReq)
 	require.Equal(t, http.StatusBadRequest, badRec.Code, badRec.Body.String())
 	require.Contains(t, badRec.Body.String(), "invalid_request")
+}
+
+func TestCloudSyncPreferencesAndSessionsHTTP(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+	require.NoError(t, env.db.AutoMigrate(
+		&model.BeefTVMembershipPlan{},
+		&model.BeefTVMembership{},
+		&model.BeefTVTeam{},
+		&model.BeefTVTeamMember{},
+		&model.CloudSyncDownloadUsage{},
+		&model.CloudSyncUserOverride{},
+	))
+	require.NoError(t, model.EnsureDefaultBeefTVMembershipPlans())
+
+	team, _, err := model.CreateBeefTVTeamForAdmin(env.userA.Id, "Studio Alpha", 5, 30, time.Now())
+	require.NoError(t, err)
+	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
+		ActorRole:    common.RoleRootUser,
+		TeamPublicID: team.PublicID,
+		TargetUserID: env.userB.Id,
+		Role:         model.BeefTVTeamRoleMember,
+		LimitMode:    model.BeefTVLimitModeUnlimited,
+	}, time.Now())
+	require.NoError(t, err)
+
+	// Create a team-bound API key locked to Studio Alpha.
+	teamKey := "syncteamalpha0123456789abcdef0123456789abcde"
+	require.NoError(t, env.db.Create(&model.Token{
+		Id:             209,
+		UserId:         env.userA.Id,
+		Key:            teamKey,
+		Name:           "Studio Alpha Key",
+		Status:         common.TokenStatusEnabled,
+		ExpiredTime:    -1,
+		UnlimitedQuota: true,
+		Group:          service.EnterpriseUserGroup,
+		SiteScope:      model.WalletMarketEnterprise,
+		TeamID:         team.ID,
+	}).Error)
+	tokenTeam := "sk-" + teamKey
+
+	// 1. Preferences must reject team-bound keys, X-BeefTV-Team-ID header, and ?team_id= query with 403.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		token  string
+		header string
+		body   any
+	}{
+		{"team-bound key GET", http.MethodGet, "/v1/beeftv/sync/preferences", tokenTeam, "", nil},
+		{"team-bound key PUT", http.MethodPut, "/v1/beeftv/sync/preferences", tokenTeam, "", map[string]any{"base_revision": 0, "preferences": map[string]any{"theme": "dark"}}},
+		{"personal key with ?team_id= GET", http.MethodGet, "/v1/beeftv/sync/preferences?team_id=" + team.PublicID, env.tokenA, "", nil},
+		{"personal key with ?team_id= PUT", http.MethodPut, "/v1/beeftv/sync/preferences?team_id=" + team.PublicID, env.tokenA, "", map[string]any{"base_revision": 0, "preferences": map[string]any{"theme": "dark"}}},
+		{"personal key with X-BeefTV-Team-ID GET", http.MethodGet, "/v1/beeftv/sync/preferences", env.tokenA, team.PublicID, nil},
+		{"personal key with X-BeefTV-Team-ID PUT", http.MethodPut, "/v1/beeftv/sync/preferences", env.tokenA, team.PublicID, map[string]any{"base_revision": 0, "preferences": map[string]any{"theme": "dark"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodyBuf bytes.Buffer
+			if tc.body != nil {
+				require.NoError(t, json.NewEncoder(&bodyBuf).Encode(tc.body))
+			}
+			req := httptest.NewRequest(tc.method, "https://beeftv.cn"+tc.path, &bodyBuf)
+			req.Host = "beeftv.cn"
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			if tc.body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if tc.header != "" {
+				req.Header.Set("X-BeefTV-Team-ID", tc.header)
+			}
+			rec := httptest.NewRecorder()
+			env.router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "sync_preferences_personal_only")
+		})
+	}
+
+	// 2. Personal key GET/PUT preferences: 200 -> 409 CAS -> 413 oversize.
+	getEmpty := env.do(t, http.MethodGet, "/v1/beeftv/sync/preferences", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, getEmpty.Code, getEmpty.Body.String())
+	require.Contains(t, getEmpty.Body.String(), `"exists":false`)
+
+	putPref := env.do(t, http.MethodPut, "/v1/beeftv/sync/preferences", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"device_name":   "Alice Mac",
+		"preferences": map[string]any{
+			"schema_version": 1,
+			"agents_md":      "Keep <shot> & lighting consistent",
+		},
+	})
+	require.Equal(t, http.StatusOK, putPref.Code, putPref.Body.String())
+	require.Contains(t, putPref.Body.String(), `"revision":1`)
+
+	casConflict := env.do(t, http.MethodPut, "/v1/beeftv/sync/preferences", env.tokenA, map[string]any{
+		"base_revision": 0,
+		"device_name":   "Alice Win",
+		"preferences":   map[string]any{"schema_version": 1, "agents_md": "Stale"},
+	})
+	require.Equal(t, http.StatusConflict, casConflict.Code, casConflict.Body.String())
+	require.Contains(t, casConflict.Body.String(), "sync_preferences_conflict")
+
+	oversizePref := env.do(t, http.MethodPut, "/v1/beeftv/sync/preferences", env.tokenA, map[string]any{
+		"base_revision": 1,
+		"preferences":   map[string]any{"blob": strings.Repeat("<", 520000)},
+	})
+	require.Equal(t, http.StatusRequestEntityTooLarge, oversizePref.Code, oversizePref.Body.String())
+
+	// 3. Team canvas sessions: Alice & Bob private isolation, include_payload parsing, 413 body limit, DELETE.
+	putCanvas := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_http_1?team_id="+team.PublicID, env.tokenA, map[string]any{
+		"base_revision": 0,
+		"title":         "Team Scene",
+		"payload_json":  `{"nodes":[]}`,
+	})
+	require.Equal(t, http.StatusOK, putCanvas.Code, putCanvas.Body.String())
+
+	putAliceSess := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:11111111-1111-1111-1111-111111111111?team_id="+team.PublicID, env.tokenA, map[string]any{
+		"force":       true,
+		"is_current":  true,
+		"title":       "Alice Thread",
+		"turn_count":  2,
+		"device_name": "Alice Mac",
+		"payload":     map[string]any{"schemaVersion": 1, "note": "alice-only"},
+	})
+	require.Equal(t, http.StatusOK, putAliceSess.Code, putAliceSess.Body.String())
+
+	putBobSess := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:22222222-2222-2222-2222-222222222222?team_id="+team.PublicID, env.tokenB, map[string]any{
+		"force":       true,
+		"is_current":  true,
+		"title":       "Bob Thread",
+		"turn_count":  1,
+		"device_name": "Bob Win",
+		"payload":     map[string]any{"schemaVersion": 1, "note": "bob-only"},
+	})
+	require.Equal(t, http.StatusOK, putBobSess.Code, putBobSess.Body.String())
+
+	// Invalid include_payload returns 400.
+	badQuery := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_http_1/sessions?team_id="+team.PublicID+"&include_payload=maybe", env.tokenA, nil)
+	require.Equal(t, http.StatusBadRequest, badQuery.Code, badQuery.Body.String())
+
+	// include_payload=1 returns ONLY caller's payload.
+	aliceWithPayload := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_http_1/sessions?team_id="+team.PublicID+"&include_payload=1", env.tokenA, nil)
+	require.Equal(t, http.StatusOK, aliceWithPayload.Code, aliceWithPayload.Body.String())
+	require.Contains(t, aliceWithPayload.Body.String(), "alice-only")
+	require.NotContains(t, aliceWithPayload.Body.String(), "bob-only")
+
+	// include_payload=0 omits payload.
+	bobSummary := env.do(t, http.MethodGet, "/v1/beeftv/sync/canvases/canvas_http_1/sessions?team_id="+team.PublicID+"&include_payload=0", env.tokenB, nil)
+	require.Equal(t, http.StatusOK, bobSummary.Code, bobSummary.Body.String())
+	require.Contains(t, bobSummary.Body.String(), "Bob Thread")
+	require.NotContains(t, bobSummary.Body.String(), "bob-only")
+	require.NotContains(t, bobSummary.Body.String(), "Alice Thread")
+
+	// Session payload > 1 MiB + 64 KiB body limit returns 413.
+	oversizeSess := env.do(t, http.MethodPut, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:33333333-3333-3333-3333-333333333333?team_id="+team.PublicID, env.tokenA, map[string]any{
+		"force":   true,
+		"payload": map[string]any{"big": strings.Repeat("x", (1<<20)+(80<<10))},
+	})
+	require.Equal(t, http.StatusRequestEntityTooLarge, oversizeSess.Code, oversizeSess.Body.String())
+
+	// DELETE own session returns deleted:true, repeating returns deleted:false; deleting Bob's returns deleted:false.
+	delOwn := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:11111111-1111-1111-1111-111111111111?team_id="+team.PublicID, env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delOwn.Code, delOwn.Body.String())
+	require.Contains(t, delOwn.Body.String(), `"deleted":true`)
+
+	delAgain := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:11111111-1111-1111-1111-111111111111?team_id="+team.PublicID, env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delAgain.Code, delAgain.Body.String())
+	require.Contains(t, delAgain.Body.String(), `"deleted":false`)
+
+	delBobByAlice := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:22222222-2222-2222-2222-222222222222?team_id="+team.PublicID, env.tokenA, nil)
+	require.Equal(t, http.StatusOK, delBobByAlice.Code, delBobByAlice.Body.String())
+	require.Contains(t, delBobByAlice.Body.String(), `"deleted":false`)
 }

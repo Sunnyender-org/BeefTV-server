@@ -117,6 +117,49 @@ func (CloudSyncUserOverride) TableName() string {
 	return "cloud_sync_user_overrides"
 }
 
+// CloudSyncUserPreferences stores personal, account-level client UX
+// preferences and assistant personalization (AGENTS.md + prompt templates).
+// Strictly personal per user_id (never team-shared); the client allowlist
+// governs which UX fields are synced while the server enforces per-user
+// isolation, valid JSON object structure, and size bounds.
+type CloudSyncUserPreferences struct {
+	UserID          int    `gorm:"primaryKey;autoIncrement:false" json:"user_id"`
+	Revision        int64  `gorm:"not null;default:1" json:"revision"`
+	ContentHash     string `gorm:"type:varchar(64);not null;default:''" json:"content_hash"`
+	PreferencesJSON string `gorm:"not null" json:"preferences_json"`
+	LastDeviceName  string `gorm:"type:varchar(120);not null;default:''" json:"last_device_name"`
+	UpdatedAt       int64  `gorm:"bigint;not null;default:0" json:"updated_at"`
+}
+
+func (CloudSyncUserPreferences) TableName() string {
+	return "cloud_sync_user_preferences"
+}
+
+// CloudSyncCanvasSession stores lightweight, portable built-in assistant
+// sessions attached to a synced canvas. Scoped strictly by (team_id, user_id,
+// canvas_id, session_id) where user_id is ALWAYS the caller's user ID so each
+// creator's assistant conversations stay private even on shared team canvases.
+type CloudSyncCanvasSession struct {
+	ID             int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	TeamID         int    `gorm:"not null;default:0;uniqueIndex:idx_cloud_sync_sessions_owner_unique,priority:1;index:idx_cloud_sync_sessions_lookup,priority:1;index:idx_cloud_sync_sessions_team_canvas,priority:1" json:"team_id"`
+	UserID         int    `gorm:"not null;uniqueIndex:idx_cloud_sync_sessions_owner_unique,priority:2;index:idx_cloud_sync_sessions_lookup,priority:2" json:"user_id"`
+	CanvasID       string `gorm:"type:varchar(80);not null;uniqueIndex:idx_cloud_sync_sessions_owner_unique,priority:3;index:idx_cloud_sync_sessions_lookup,priority:3;index:idx_cloud_sync_sessions_team_canvas,priority:2" json:"canvas_id"`
+	SessionID      string `gorm:"type:varchar(80);not null;uniqueIndex:idx_cloud_sync_sessions_owner_unique,priority:4" json:"session_id"`
+	IsCurrent      bool   `gorm:"not null;default:false" json:"is_current"`
+	Title          string `gorm:"type:varchar(240);not null;default:''" json:"title"`
+	TurnCount      int    `gorm:"not null;default:0" json:"turn_count"`
+	Revision       int64  `gorm:"not null;default:1" json:"revision"`
+	ContentHash    string `gorm:"type:varchar(64);not null;default:''" json:"content_hash"`
+	PayloadJSON    string `gorm:"not null" json:"payload_json"`
+	LastDeviceName string `gorm:"type:varchar(120);not null;default:''" json:"last_device_name"`
+	CreatedAt      int64  `gorm:"bigint;not null;default:0" json:"created_at"`
+	UpdatedAt      int64  `gorm:"bigint;not null;default:0;index:idx_cloud_sync_sessions_lookup,priority:4" json:"updated_at"`
+}
+
+func (CloudSyncCanvasSession) TableName() string {
+	return "cloud_sync_canvas_sessions"
+}
+
 func ValidateCloudSyncStorageLimitBytes(bytes int64) error {
 	if bytes < 0 || bytes > CloudSyncMaxCustomStorageBytes {
 		return fmt.Errorf("%w: 存储上限须在 0 到 100 TB 之间", ErrBeefTVInvalidInput)
@@ -200,6 +243,9 @@ func EnsureCloudSyncSpaceIndexesWithDB(tx *gorm.DB) error {
 		{&CloudSyncCanvas{}, "idx_cloud_sync_canvases_space_updated"},
 		{&CloudSyncCanvasRevision{}, "idx_cloud_sync_revs_space_unique"},
 		{&CloudSyncDownloadUsage{}, "idx_cloud_sync_dl_scope_month"},
+		{&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_owner_unique"},
+		{&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_lookup"},
+		{&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_team_canvas"},
 	}
 	for _, idx := range newIndexes {
 		if migrator.HasTable(idx.model) && !migrator.HasIndex(idx.model, idx.name) {

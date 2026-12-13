@@ -13,14 +13,14 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 	for _, migration := range primaryMigrationModels() {
 		counts[migration.Name]++
 		switch migration.Name {
-		case "CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride":
+		case "CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride", "CloudSyncUserPreferences", "CloudSyncCanvasSession":
 			featureModels = append(featureModels, migration.Model)
 		}
 	}
-	for _, name := range []string{"CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride"} {
+	for _, name := range []string{"CloudSyncBlob", "CloudSyncCanvas", "CloudSyncCanvasRevision", "CloudSyncDownloadUsage", "CloudSyncUserOverride", "CloudSyncUserPreferences", "CloudSyncCanvasSession"} {
 		require.Equal(t, 1, counts[name], "shared migration registry lost or duplicated "+name)
 	}
-	require.Len(t, featureModels, 5)
+	require.Len(t, featureModels, 7)
 
 	require.NoError(t, db.AutoMigrate(featureModels...))
 	require.NoError(t, EnsureCloudSyncSpaceIndexesWithDB(db))
@@ -31,6 +31,8 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 	require.True(t, db.Migrator().HasTable(&CloudSyncCanvasRevision{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncDownloadUsage{}))
 	require.True(t, db.Migrator().HasTable(&CloudSyncUserOverride{}))
+	require.True(t, db.Migrator().HasTable(&CloudSyncUserPreferences{}))
+	require.True(t, db.Migrator().HasTable(&CloudSyncCanvasSession{}))
 	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "team_id"))
 	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_id"))
 	require.True(t, db.Migrator().HasColumn(&CloudSyncCanvas{}, "folder_name"))
@@ -43,6 +45,9 @@ func TestCloudSyncMigrationAndIndexes(t *testing.T) {
 	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvas{}, "idx_cloud_sync_canvases_space_updated"))
 	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasRevision{}, "idx_cloud_sync_revs_space_unique"))
 	require.True(t, db.Migrator().HasIndex(&CloudSyncDownloadUsage{}, "idx_cloud_sync_dl_scope_month"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_owner_unique"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_lookup"))
+	require.True(t, db.Migrator().HasIndex(&CloudSyncCanvasSession{}, "idx_cloud_sync_sessions_team_canvas"))
 
 	sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	require.NoError(t, db.Create(&CloudSyncBlob{

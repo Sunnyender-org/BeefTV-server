@@ -309,12 +309,26 @@ func drainDeletingCloudSyncBlobsInternal(ctx context.Context, store CloudSyncBlo
 }
 
 func deleteSpaceCloudSyncCanvasBatches(tx *gorm.DB, teamID, ownerUserID int, canvasIDs []string, cutoff int64) error {
+	hasSessionsTable := tx.Migrator().HasTable(&model.CloudSyncCanvasSession{})
 	for start := 0; start < len(canvasIDs); start += cloudSyncBlobQueryChunkSize {
 		end := min(start+cloudSyncBlobQueryChunkSize, len(canvasIDs))
 		chunk := canvasIDs[start:end]
 		if err := tx.Where("team_id = ? AND user_id = ? AND canvas_id IN ?", teamID, ownerUserID, chunk).
 			Delete(&model.CloudSyncCanvasRevision{}).Error; err != nil {
 			return err
+		}
+		if hasSessionsTable {
+			var sessDel *gorm.DB
+			if teamID > 0 {
+				// Team canvas purge cleans up every team member's private assistant
+				// sessions attached to the permanently removed team canvas.
+				sessDel = tx.Where("team_id = ? AND canvas_id IN ?", teamID, chunk).Delete(&model.CloudSyncCanvasSession{})
+			} else {
+				sessDel = tx.Where("team_id = 0 AND user_id = ? AND canvas_id IN ?", ownerUserID, chunk).Delete(&model.CloudSyncCanvasSession{})
+			}
+			if sessDel.Error != nil {
+				return sessDel.Error
+			}
 		}
 		delCanvas := tx.Where("team_id = ? AND user_id = ? AND canvas_id IN ? AND deleted = ?", teamID, ownerUserID, chunk, true)
 		if cutoff > 0 {

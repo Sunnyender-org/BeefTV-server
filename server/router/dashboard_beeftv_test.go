@@ -410,6 +410,11 @@ func TestDashboardBeefTVCloudSyncRoutesRequireTokenAuthAndPassEnterpriseBoundary
 		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions"},
 		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/revisions/1"},
 		{http.MethodPost, "/v1/beeftv/sync/trash/purge"},
+		{http.MethodGet, "/v1/beeftv/sync/preferences"},
+		{http.MethodPut, "/v1/beeftv/sync/preferences"},
+		{http.MethodGet, "/v1/beeftv/sync/canvases/canvas_1/sessions"},
+		{http.MethodPut, "/v1/beeftv/sync/canvases/canvas_1/sessions/sess_1"},
+		{http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_1/sessions/sess_1"},
 	}
 
 	// Anonymous callers pass EnterpriseLocalBoundary, receive Cache-Control: no-store, and are rejected with 401 by TokenAuth.
@@ -480,6 +485,7 @@ func TestCloudSyncEveryRegisteredRoutePassesEnterpriseBoundary(t *testing.T) {
 		}
 		path := strings.ReplaceAll(route.Path, ":canvas_id", "canvas_fixture")
 		path = strings.ReplaceAll(path, ":rev", "1")
+		path = strings.ReplaceAll(path, ":session_id", "durable:11111111-1111-1111-1111-111111111111")
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(route.Method, "https://beeftv.cn"+path, nil)
 		req.Host = "beeftv.cn"
@@ -489,8 +495,8 @@ func TestCloudSyncEveryRegisteredRoutePassesEnterpriseBoundary(t *testing.T) {
 		}
 		count++
 	}
-	if count != 11 {
-		t.Fatalf("expected 11 registered /v1/beeftv/sync/ routes, got %d", count)
+	if count != 16 {
+		t.Fatalf("expected 16 registered /v1/beeftv/sync/ routes, got %d", count)
 	}
 }
 

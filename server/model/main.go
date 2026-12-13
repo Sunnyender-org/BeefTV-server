@@ -518,6 +518,8 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&CloudSyncCanvasRevision{}, "CloudSyncCanvasRevision"},
 		namedMigrationModel{&CloudSyncDownloadUsage{}, "CloudSyncDownloadUsage"},
 		namedMigrationModel{&CloudSyncUserOverride{}, "CloudSyncUserOverride"},
+		namedMigrationModel{&CloudSyncUserPreferences{}, "CloudSyncUserPreferences"},
+		namedMigrationModel{&CloudSyncCanvasSession{}, "CloudSyncCanvasSession"},
 		// BeefTV Phase A membership tiers and team shared-wallet control tables (enterprise only).
 		namedMigrationModel{&BeefTVMembershipPlan{}, "BeefTVMembershipPlan"},
 		namedMigrationModel{&BeefTVMembership{}, "BeefTVMembership"},

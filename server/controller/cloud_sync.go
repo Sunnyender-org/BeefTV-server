@@ -124,22 +124,7 @@ func decodeCloudSyncJSON(c *gin.Context, maxBytes int64, dst any) bool {
 }
 
 func parseCloudSyncIncludeDeleted(raw string) (bool, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false, nil
-	}
-	switch strings.ToLower(trimmed) {
-	case "1", "true":
-		return true, nil
-	case "0", "false":
-		return false, nil
-	default:
-		return false, &service.CloudSyncError{
-			HTTPStatus: http.StatusBadRequest,
-			Code:       "invalid_request",
-			Message:    "include_deleted 参数无效",
-		}
-	}
+	return parseCloudSyncBoolQuery(raw, "include_deleted")
 }
 
 func GetCloudSyncStatus(c *gin.Context) {
