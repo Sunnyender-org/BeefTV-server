@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 )
@@ -371,7 +373,11 @@ func RelayIngressLimit() gin.HandlerFunc {
 				return
 			}
 			if !allowed {
-				abortRelayIngressLimited(c, fmt.Sprintf("当前 IP 的 Relay API 速率已达到 %d 次/秒，突发容量为 %d，请稍后重试", cfg.RatePerSecond, cfg.Burst))
+				msg := "当前 IP 的请求速率已达到上限，请稍后重试"
+				if c != nil && c.Request != nil && service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+					msg = "Request rate limit reached for this IP. Please retry later."
+				}
+				abortRelayIngressLimited(c, "ip_rate_limit_reached", msg)
 				return
 			}
 		}
@@ -396,7 +402,11 @@ func RelayIngressLimit() gin.HandlerFunc {
 			return
 		}
 		if !acquired {
-			abortRelayIngressLimited(c, fmt.Sprintf("当前 IP 最多允许 %d 个并发 Relay API 请求，请稍后重试", cfg.MaxConcurrentPerIP))
+			msg := "当前 IP 的并发请求已达到上限，请稍后重试"
+			if c != nil && c.Request != nil && service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+				msg = "Concurrent request limit reached for this IP. Please retry later."
+			}
+			abortRelayIngressLimited(c, "ip_concurrency_limit_reached", msg)
 			return
 		}
 
@@ -415,10 +425,23 @@ func RelayIngressLimit() gin.HandlerFunc {
 	}
 }
 
-func abortRelayIngressLimited(c *gin.Context, message string) {
+func abortRelayIngressLimited(c *gin.Context, code, message string) {
 	c.Header("Retry-After", "1")
 	c.Header("X-BeefAPI-Limit-Scope", "relay-ip")
-	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message)
+	c.Header("x-should-retry", "true")
+	if c.GetString(service.MediaTaskRefContextKey) != "" || c.Request.URL.Path == "/v1/media/tasks" {
+		c.Header("Cache-Control", "no-store")
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+			"error": gin.H{
+				"code":       code,
+				"category":   "rate_limit",
+				"message":    message,
+				"request_id": c.GetString(common.RequestIdKey),
+			},
+		})
+		return
+	}
+	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message, types.ErrorCode(code))
 }
 
 func keepRelayIngressLeaseAlive(ctx context.Context, store relayIngressStore, clientIP, requestID string) {

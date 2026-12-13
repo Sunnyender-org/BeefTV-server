@@ -196,8 +196,8 @@ twofa.record_id_empty: "2FA记录ID不能为空"
 twofa.code_invalid: "验证码或备用码不正确"
 
 # Rate limit messages
-rate_limit.reached: "您已达到请求数限制：{{.Minutes}}分钟内最多请求{{.Max}}次"
-rate_limit.total_reached: "您已达到总请求数限制：{{.Minutes}}分钟内最多请求{{.Max}}次，包括失败次数"
+rate_limit.reached: "您已达到请求频率上限，请稍后重试"
+rate_limit.total_reached: "您已达到总请求频率上限，请稍后重试"
 
 # Setting messages
 setting.invalid_type: "无效的预警类型"

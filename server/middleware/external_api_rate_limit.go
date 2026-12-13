@@ -22,7 +22,6 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -866,8 +865,8 @@ func enforceExternalAPIRateLimits(c *gin.Context, userID int) bool {
 	if !service.IsExternalAPIKeyContext(c) || userID <= 0 {
 		return true
 	}
-	ipmLimit := operation_setting.GetExternalAPIImageIPMPerUser()
-	rpmLimit := operation_setting.GetExternalAPIRequestRPMPerUser()
+	ipmLimit := service.EffectiveExternalAPIImageIPM(c, userID)
+	rpmLimit := service.EffectiveExternalAPIRequestRPM(c, userID)
 	if ipmLimit <= 0 && rpmLimit <= 0 {
 		return true
 	}
@@ -909,10 +908,10 @@ func enforceExternalAPIRateLimits(c *gin.Context, userID int) bool {
 
 	switch res.Blocked {
 	case externalAPIRateBlockedIPM:
-		abortExternalAPIRateLimited(c, "external-api-ipm", "external_api_ipm_limit_reached", ipmLimit, retryAfterSeconds(res.RetryAfterMs), !res.Oversized)
+		abortExternalAPIRateLimited(c, "external-api-ipm", "external_api_ipm_limit_reached", retryAfterSeconds(res.RetryAfterMs), !res.Oversized)
 		return false
 	case externalAPIRateBlockedRPM:
-		abortExternalAPIRateLimited(c, "external-api-rpm", "external_api_rpm_limit_reached", rpmLimit, retryAfterSeconds(res.RetryAfterMs), !res.Oversized)
+		abortExternalAPIRateLimited(c, "external-api-rpm", "external_api_rpm_limit_reached", retryAfterSeconds(res.RetryAfterMs), !res.Oversized)
 		return false
 	default:
 		return true
@@ -930,14 +929,11 @@ func retryAfterSeconds(retryAfterMs int64) int {
 	return sec
 }
 
-func abortExternalAPIConcurrencyLimited(c *gin.Context, limit int) {
+func abortExternalAPIConcurrencyLimited(c *gin.Context) {
 	c.Header("Retry-After", "1")
 	c.Header("X-BeefAPI-Limit-Scope", "external-api-concurrency")
 	c.Header("x-should-retry", "true")
-	message := fmt.Sprintf("外部 API Key 当前最多允许 %d 个并发请求，请稍后重试或使用 BeefTV 客户端", limit)
-	if c != nil && c.Request != nil && service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
-		message = fmt.Sprintf("External API key concurrency limit reached (max %d concurrent requests). Retry shortly or use the BeefTV app.", limit)
-	}
+	message := service.ExternalAPIConcurrencyLimitMessage(c)
 	if c.GetString(service.MediaTaskRefContextKey) != "" || c.Request.URL.Path == "/v1/media/tasks" {
 		c.Header("Cache-Control", "no-store")
 		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
@@ -950,10 +946,10 @@ func abortExternalAPIConcurrencyLimited(c *gin.Context, limit int) {
 		})
 		return
 	}
-	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message)
+	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message, types.ErrorCode("external_api_concurrency_limit_reached"))
 }
 
-func abortExternalAPIRateLimited(c *gin.Context, scope, code string, limit, retrySec int, shouldRetry bool) {
+func abortExternalAPIRateLimited(c *gin.Context, scope, code string, retrySec int, shouldRetry bool) {
 	if shouldRetry {
 		c.Header("Retry-After", strconv.Itoa(retrySec))
 		c.Header("x-should-retry", "true")
@@ -964,16 +960,22 @@ func abortExternalAPIRateLimited(c *gin.Context, scope, code string, limit, retr
 	isGlobal := c != nil && c.Request != nil && service.ResolveSiteContext(c.Request.Host).SiteVariant == "global"
 	var message string
 	if scope == "external-api-ipm" {
-		if isGlobal {
-			message = fmt.Sprintf("External API key image rate limit reached (max %d images/min). Retry in %ds or use the BeefTV app.", limit, retrySec)
+		if !shouldRetry {
+			if isGlobal {
+				message = "Images requested in a single call exceed your external API key rate limit. Reduce the image count per request or contact support to raise it."
+			} else {
+				message = "单次请求生图张数超过外部 API Key 频率上限，请减少单次生成张数，或联系客服调整频率上限"
+			}
+		} else if isGlobal {
+			message = fmt.Sprintf("External API key image rate limit reached. Retry in %ds or contact support to raise it.", retrySec)
 		} else {
-			message = fmt.Sprintf("外部 API Key 生图频率超限（每分钟最多 %d 张），请 %d 秒后重试或使用 BeefTV 客户端", limit, retrySec)
+			message = fmt.Sprintf("外部 API Key 生图频率已达上限，请 %d 秒后重试，或联系客服调整频率上限", retrySec)
 		}
 	} else {
 		if isGlobal {
-			message = fmt.Sprintf("External API key request rate limit reached (max %d requests/min). Retry in %ds or use the BeefTV app.", limit, retrySec)
+			message = fmt.Sprintf("External API key request rate limit reached. Retry in %ds or contact support to raise it.", retrySec)
 		} else {
-			message = fmt.Sprintf("外部 API Key 调用频率超限（每分钟最多 %d 次），请 %d 秒后重试或使用 BeefTV 客户端", limit, retrySec)
+			message = fmt.Sprintf("外部 API Key 调用频率已达上限，请 %d 秒后重试，或联系客服调整频率上限", retrySec)
 		}
 	}
 	if c.GetString(service.MediaTaskRefContextKey) != "" || c.Request.URL.Path == "/v1/media/tasks" {
@@ -988,5 +990,5 @@ func abortExternalAPIRateLimited(c *gin.Context, scope, code string, limit, retr
 		})
 		return
 	}
-	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message)
+	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message, types.ErrorCode(code))
 }

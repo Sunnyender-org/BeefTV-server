@@ -197,6 +197,11 @@ const EditUserModal = (props) => {
   ] = useState(0);
   const [externalApiConcurrencyLoading, setExternalApiConcurrencyLoading] =
     useState(false);
+  const [externalApiIpmLocal, setExternalApiIpmLocal] = useState(null);
+  const [externalApiRpmLocal, setExternalApiRpmLocal] = useState(null);
+  const [defaultExternalApiIpm, setDefaultExternalApiIpm] = useState(0);
+  const [defaultExternalApiRpm, setDefaultExternalApiRpm] = useState(0);
+  const [externalApiRateLoading, setExternalApiRateLoading] = useState(false);
 
   const isEdit = Boolean(userId);
 
@@ -278,6 +283,14 @@ const EditUserModal = (props) => {
           ? 0
           : Number(data.default_external_api_max_concurrent),
       );
+      const customIpm = Number(data.external_api_image_ipm || 0);
+      const customRpm = Number(data.external_api_request_rpm || 0);
+      setExternalApiIpmLocal(customIpm > 0 ? customIpm : null);
+      setExternalApiRpmLocal(customRpm > 0 ? customRpm : null);
+      setDefaultExternalApiIpm(Number(data.default_external_api_image_ipm || 0));
+      setDefaultExternalApiRpm(
+        Number(data.default_external_api_request_rpm || 0),
+      );
     } else {
       showError(message);
     }
@@ -354,8 +367,13 @@ const EditUserModal = (props) => {
     }
   };
 
+  const anyConcurrencySaving =
+    concurrencyLoading ||
+    externalApiConcurrencyLoading ||
+    externalApiRateLoading;
+
   const saveUserConcurrency = async (overrideValue = relayMaxConcurrentLocal) => {
-    if (!userId || concurrencyLoading || externalApiConcurrencyLoading) return;
+    if (!userId || anyConcurrencySaving) return;
     const normalized =
       overrideValue === '' || overrideValue === null || overrideValue === undefined
         ? 0
@@ -403,10 +421,74 @@ const EditUserModal = (props) => {
     }
   };
 
+  // 保存该用户外部 API Key 的生图 IPM / 总请求 RPM 覆盖；0 或留空表示跟随全站默认。
+  const saveExternalApiRates = async (
+    ipmValue = externalApiIpmLocal,
+    rpmValue = externalApiRpmLocal,
+  ) => {
+    if (!userId || anyConcurrencySaving) return;
+    const normalize = (value) =>
+      value === '' || value === null || value === undefined
+        ? 0
+        : Math.trunc(Number(value));
+    const ipm = normalize(ipmValue);
+    const rpm = normalize(rpmValue);
+    const invalid = (n) => !Number.isInteger(n) || n < 0 || n > 100000;
+    if (invalid(ipm) || invalid(rpm)) {
+      showError(t('请输入 0–100000 之间的整数'));
+      return;
+    }
+    setExternalApiRateLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/concurrency`, {
+        external_api_image_ipm: ipm,
+        external_api_request_rpm: rpm,
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const savedIpm = Number(data?.external_api_image_ipm ?? ipm);
+        const savedRpm = Number(data?.external_api_request_rpm ?? rpm);
+        const nextDefaultIpm = Number(
+          data?.default_external_api_image_ipm ?? defaultExternalApiIpm,
+        );
+        const nextDefaultRpm = Number(
+          data?.default_external_api_request_rpm ?? defaultExternalApiRpm,
+        );
+        setExternalApiIpmLocal(savedIpm > 0 ? savedIpm : null);
+        setExternalApiRpmLocal(savedRpm > 0 ? savedRpm : null);
+        setDefaultExternalApiIpm(nextDefaultIpm);
+        setDefaultExternalApiRpm(nextDefaultRpm);
+        setInputs((prev) =>
+          prev
+            ? {
+                ...prev,
+                external_api_image_ipm: savedIpm,
+                external_api_request_rpm: savedRpm,
+                default_external_api_image_ipm: nextDefaultIpm,
+                default_external_api_request_rpm: nextDefaultRpm,
+              }
+            : prev,
+        );
+        showSuccess(
+          savedIpm > 0 || savedRpm > 0
+            ? t('外部 API 频率上限已保存')
+            : t('已恢复跟随全站默认频率上限'),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setExternalApiRateLoading(false);
+    }
+  };
+
   const saveExternalApiConcurrency = async (
     overrideValue = externalApiMaxConcurrentLocal,
   ) => {
-    if (!userId || concurrencyLoading || externalApiConcurrencyLoading) return;
+    if (!userId || anyConcurrencySaving) return;
     const normalized =
       overrideValue === '' || overrideValue === null || overrideValue === undefined
         ? 0
@@ -1037,7 +1119,10 @@ const EditUserModal = (props) => {
                           <Button
                             theme='solid'
                             loading={concurrencyLoading}
-                            disabled={externalApiConcurrencyLoading}
+                            disabled={
+                              externalApiConcurrencyLoading ||
+                              externalApiRateLoading
+                            }
                             onClick={() => saveUserConcurrency()}
                             style={{ width: '100%' }}
                           >
@@ -1049,9 +1134,7 @@ const EditUserModal = (props) => {
                         <Form.Slot label=' '>
                           <Button
                             type='tertiary'
-                            disabled={
-                              concurrencyLoading || externalApiConcurrencyLoading
-                            }
+                            disabled={anyConcurrencySaving}
                             onClick={() => saveUserConcurrency(0)}
                             style={{ width: '100%' }}
                           >
@@ -1133,7 +1216,9 @@ const EditUserModal = (props) => {
                             <Button
                               theme='solid'
                               loading={externalApiConcurrencyLoading}
-                              disabled={concurrencyLoading}
+                              disabled={
+                                concurrencyLoading || externalApiRateLoading
+                              }
                               onClick={() => saveExternalApiConcurrency()}
                               style={{ width: '100%' }}
                             >
@@ -1145,10 +1230,7 @@ const EditUserModal = (props) => {
                           <Form.Slot label=' '>
                             <Button
                               type='tertiary'
-                              disabled={
-                                concurrencyLoading ||
-                                externalApiConcurrencyLoading
-                              }
+                              disabled={anyConcurrencySaving}
                               onClick={() => saveExternalApiConcurrency(0)}
                               style={{ width: '100%' }}
                             >
@@ -1186,6 +1268,146 @@ const EditUserModal = (props) => {
                           );
                         }
                         return null;
+                      })()}
+                    </div>
+
+                    <div
+                      className='mt-4 pt-4'
+                      style={{
+                        borderTop: '1px solid var(--semi-color-border)',
+                      }}
+                    >
+                      {(() => {
+                        const savedIpm = Number(
+                          inputs?.external_api_image_ipm || 0,
+                        );
+                        const savedRpm = Number(
+                          inputs?.external_api_request_rpm || 0,
+                        );
+                        const draftIpm = Number(externalApiIpmLocal || 0);
+                        const draftRpm = Number(externalApiRpmLocal || 0);
+                        const ratesDirty =
+                          draftIpm !== savedIpm || draftRpm !== savedRpm;
+                        const hasCustomRates = draftIpm > 0 || draftRpm > 0;
+                        return (
+                          <>
+                            <div className='flex items-center justify-between mb-2 gap-2 flex-wrap'>
+                              <div>
+                                <Text strong>{t('外部 API Key 频率上限')}</Text>
+                                <div className='text-xs text-gray-600'>
+                                  {t(
+                                    '按每分钟生图张数（IPM）与总请求次数（RPM）限制该用户的外部手动 API Key，留空或 0 跟随全站默认（单独保存）',
+                                  )}
+                                </div>
+                              </div>
+                              <div className='flex items-center gap-1'>
+                                {ratesDirty && (
+                                  <Tag color='orange' shape='circle'>
+                                    {t('未保存')}
+                                  </Tag>
+                                )}
+                                <Tag
+                                  color={hasCustomRates ? 'blue' : 'grey'}
+                                  shape='circle'
+                                >
+                                  {hasCustomRates
+                                    ? t('已自定义')
+                                    : t('跟随全站默认')}
+                                </Tag>
+                              </div>
+                            </div>
+                            <Row gutter={[12, 12]} align='bottom'>
+                              <Col span={12}>
+                                <Form.Slot label={t('生图 IPM（张/分）')}>
+                                  <InputNumber
+                                    value={externalApiIpmLocal}
+                                    onChange={(v) => {
+                                      if (
+                                        v === '' ||
+                                        v === null ||
+                                        v === undefined
+                                      ) {
+                                        setExternalApiIpmLocal(null);
+                                        return;
+                                      }
+                                      const parsed = Number(v);
+                                      if (!Number.isFinite(parsed)) return;
+                                      setExternalApiIpmLocal(
+                                        Math.trunc(parsed),
+                                      );
+                                    }}
+                                    placeholder={
+                                      defaultExternalApiIpm > 0
+                                        ? t('默认 {{n}}（留空或 0 跟随）', {
+                                            n: defaultExternalApiIpm,
+                                          })
+                                        : t('默认不限（留空或 0 跟随）')
+                                    }
+                                    min={0}
+                                    max={100000}
+                                    step={10}
+                                    precision={0}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Slot>
+                              </Col>
+                              <Col span={12}>
+                                <Form.Slot label={t('总请求 RPM（次/分）')}>
+                                  <InputNumber
+                                    value={externalApiRpmLocal}
+                                    onChange={(v) => {
+                                      if (
+                                        v === '' ||
+                                        v === null ||
+                                        v === undefined
+                                      ) {
+                                        setExternalApiRpmLocal(null);
+                                        return;
+                                      }
+                                      const parsed = Number(v);
+                                      if (!Number.isFinite(parsed)) return;
+                                      setExternalApiRpmLocal(
+                                        Math.trunc(parsed),
+                                      );
+                                    }}
+                                    placeholder={
+                                      defaultExternalApiRpm > 0
+                                        ? t('默认 {{n}}（留空或 0 跟随）', {
+                                            n: defaultExternalApiRpm,
+                                          })
+                                        : t('默认不限（留空或 0 跟随）')
+                                    }
+                                    min={0}
+                                    max={100000}
+                                    step={10}
+                                    precision={0}
+                                    style={{ width: '100%' }}
+                                  />
+                                </Form.Slot>
+                              </Col>
+                            </Row>
+                            <div className='flex items-center gap-2 mt-3'>
+                              <Button
+                                theme='solid'
+                                loading={externalApiRateLoading}
+                                disabled={
+                                  concurrencyLoading ||
+                                  externalApiConcurrencyLoading
+                                }
+                                onClick={() => saveExternalApiRates()}
+                              >
+                                {t('保存频率上限')}
+                              </Button>
+                              <Button
+                                type='tertiary'
+                                disabled={anyConcurrencySaving}
+                                onClick={() => saveExternalApiRates(0, 0)}
+                              >
+                                {t('恢复默认')}
+                              </Button>
+                            </div>
+                          </>
+                        );
                       })()}
                     </div>
                   </Card>

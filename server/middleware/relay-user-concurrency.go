@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -302,7 +303,7 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 				activeVideos := model.CountUserExternalInflightVideos(c.Request.Context(), userID)
 				remainingExt := extLimit - activeVideos
 				if remainingExt <= 0 {
-					abortExternalAPIConcurrencyLimited(c, extLimit)
+					abortExternalAPIConcurrencyLimited(c)
 					return
 				}
 				var acquired, aborted bool
@@ -311,7 +312,7 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 					return
 				}
 				if !acquired {
-					abortExternalAPIConcurrencyLimited(c, extLimit)
+					abortExternalAPIConcurrencyLimited(c)
 					return
 				}
 			}
@@ -329,7 +330,7 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 			}
 			if !acquired {
 				extLease.release()
-				abortRelayUserConcurrencyLimited(c, limit)
+				abortRelayUserConcurrencyLimited(c)
 				return
 			}
 		}
@@ -361,11 +362,15 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 	}
 }
 
-func abortRelayUserConcurrencyLimited(c *gin.Context, limit int) {
+func abortRelayUserConcurrencyLimited(c *gin.Context) {
 	c.Header("Retry-After", "1")
 	c.Header("X-BeefAPI-Limit-Scope", "relay-user")
 	c.Header("x-should-retry", "true")
-	message := fmt.Sprintf("当前账号最多允许 %d 个并发请求，请稍后重试或联系管理员提升并发配额", limit)
+	// The configured ceiling is tuned per customer and deliberately not disclosed.
+	message := "当前账号已达到并发上限，请稍后重试，或联系客服调整并发配额"
+	if c != nil && c.Request != nil && service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+		message = "Account concurrency limit reached. Please retry later or contact support to raise it."
+	}
 	if c.GetString(service.MediaTaskRefContextKey) != "" || c.Request.URL.Path == "/v1/media/tasks" {
 		c.Header("Cache-Control", "no-store")
 		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
@@ -378,7 +383,7 @@ func abortRelayUserConcurrencyLimited(c *gin.Context, limit int) {
 		})
 		return
 	}
-	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message)
+	abortWithOpenAiMessage(c, http.StatusTooManyRequests, message, types.ErrorCode("user_concurrency_limit_reached"))
 }
 
 func keepRelayUserLeaseAlive(ctx context.Context, lease *relayUserConcurrencyLease) {

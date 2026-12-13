@@ -749,8 +749,9 @@ func GetSelf(c *gin.Context) {
 	// 计算用户权限信息
 	permissions := calculateUserPermissions(userRole)
 
-	// 获取用户设置并提取sidebar_modules
+	// 获取用户设置并提取sidebar_modules；剥离管理员专属的并发与频率覆盖，避免普通用户从 /api/user/self 读到运营限额数字
 	userSetting := user.GetSetting()
+	visibleSetting := sanitizeSelfUserSetting(user.Setting, userSetting)
 	affCount, err := model.CountInviteesByInviterId(user.Id)
 	if err != nil {
 		common.ApiError(c, err)
@@ -782,7 +783,7 @@ func GetSelf(c *gin.Context) {
 		"inviter_id":        user.InviterId,
 		"register_ip":       user.RegisterIp,
 		"linux_do_id":       user.LinuxDOId,
-		"setting":           user.Setting,
+		"setting":           visibleSetting,
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,                // 新增权限字段
@@ -794,6 +795,55 @@ func GetSelf(c *gin.Context) {
 		"data":    responseData,
 	})
 	return
+}
+
+// sanitizeSelfUserSetting removes admin-only concurrency and rate-limit
+// overrides before returning users.setting to the account owner on /api/user/self.
+func sanitizeSelfUserSetting(raw string, parsed dto.UserSetting) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil {
+		// Fall back to struct marshal only if raw JSON was somehow malformed.
+		if parsed.RelayMaxConcurrent == 0 && parsed.ExternalAPIMaxConcurrent == 0 && parsed.ExternalAPIImageIPM == 0 && parsed.ExternalAPIRequestRPM == 0 {
+			return raw
+		}
+		cleaned := parsed
+		cleaned.RelayMaxConcurrent = 0
+		cleaned.ExternalAPIMaxConcurrent = 0
+		cleaned.ExternalAPIImageIPM = 0
+		cleaned.ExternalAPIRequestRPM = 0
+		out, mErr := json.Marshal(cleaned)
+		if mErr != nil {
+			return ""
+		}
+		return string(out)
+	}
+	removed := false
+	for _, key := range []string{
+		"relay_max_concurrent",
+		"external_api_max_concurrent",
+		"external_api_image_ipm",
+		"external_api_request_rpm",
+	} {
+		if _, exists := fields[key]; exists {
+			delete(fields, key)
+			removed = true
+		}
+	}
+	if !removed {
+		return raw
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 // ClaimFeedbackSurvey keeps cached clients compatible after the survey campaign
@@ -1047,6 +1097,8 @@ func parseOptionalConcurrencyField(raw map[string]json.RawMessage, key string, m
 //
 //	{ "max_concurrent": 350 }              // custom account-wide relay concurrency limit (0 or null clears)
 //	{ "external_api_max_concurrent": 20 }  // custom external manual API key concurrency limit (0 or null clears)
+//	{ "external_api_image_ipm": 60 }       // custom external manual API key images/minute limit (0 or null clears)
+//	{ "external_api_request_rpm": 120 }    // custom external manual API key requests/minute limit (0 or null clears)
 func SetUserConcurrency(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
@@ -1077,7 +1129,25 @@ func SetUserConcurrency(c *gin.Context) {
 		}
 		return
 	}
-	if !hasRelay && !hasExternal {
+	hasIPM, ipmLimit, err := parseOptionalConcurrencyField(raw, "external_api_image_ipm", operation_setting.MaxExternalAPIRateLimitPerMinute)
+	if err != nil {
+		if err.Error() == "invalid_params" {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		} else {
+			common.ApiError(c, err)
+		}
+		return
+	}
+	hasRPM, rpmLimit, err := parseOptionalConcurrencyField(raw, "external_api_request_rpm", operation_setting.MaxExternalAPIRateLimitPerMinute)
+	if err != nil {
+		if err.Error() == "invalid_params" {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		} else {
+			common.ApiError(c, err)
+		}
+		return
+	}
+	if !hasRelay && !hasExternal && !hasIPM && !hasRPM {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
@@ -1101,6 +1171,14 @@ func SetUserConcurrency(c *gin.Context) {
 		}
 		if hasExternal && current.ExternalAPIMaxConcurrent != externalLimit {
 			current.ExternalAPIMaxConcurrent = externalLimit
+			changed = true
+		}
+		if hasIPM && current.ExternalAPIImageIPM != ipmLimit {
+			current.ExternalAPIImageIPM = ipmLimit
+			changed = true
+		}
+		if hasRPM && current.ExternalAPIRequestRPM != rpmLimit {
+			current.ExternalAPIRequestRPM = rpmLimit
 			changed = true
 		}
 		return changed, nil
@@ -1128,12 +1206,44 @@ func SetUserConcurrency(c *gin.Context) {
 		effectiveExternal = defaultExternalLimit
 	}
 
+	finalIPM := max(0, updatedSettings.ExternalAPIImageIPM)
+	defaultIPM := operation_setting.GetExternalAPIImageIPMPerUser()
+	effectiveIPM := finalIPM
+	if effectiveIPM <= 0 {
+		effectiveIPM = defaultIPM
+	}
+	finalRPM := max(0, updatedSettings.ExternalAPIRequestRPM)
+	defaultRPM := operation_setting.GetExternalAPIRequestRPMPerUser()
+	effectiveRPM := finalRPM
+	if effectiveRPM <= 0 {
+		effectiveRPM = defaultRPM
+	}
+	auditUserID := c.GetInt("id")
+	if auditUserID <= 0 {
+		auditUserID = originUser.Id
+	}
+	if hasIPM {
+		logMsg := fmt.Sprintf("admin set user %s external_api_image_ipm = %d (effective=%d)", originUser.Username, finalIPM, effectiveIPM)
+		if finalIPM == 0 {
+			logMsg = fmt.Sprintf("admin cleared user %s external_api_image_ipm override (follow default=%d)", originUser.Username, defaultIPM)
+		}
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
+	if hasRPM {
+		logMsg := fmt.Sprintf("admin set user %s external_api_request_rpm = %d (effective=%d)", originUser.Username, finalRPM, effectiveRPM)
+		if finalRPM == 0 {
+			logMsg = fmt.Sprintf("admin cleared user %s external_api_request_rpm override (follow default=%d)", originUser.Username, defaultRPM)
+		}
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
 	if hasRelay {
 		logMsg := fmt.Sprintf("admin set user %s relay_max_concurrent = %d (effective=%d)", originUser.Username, finalRelayLimit, effectiveRelay)
 		if finalRelayLimit == 0 {
 			logMsg = fmt.Sprintf("admin cleared user %s relay_max_concurrent override (follow default=%d)", originUser.Username, defaultRelayLimit)
 		}
-		model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
 		common.SysLog(logMsg)
 	}
 	if hasExternal {
@@ -1141,7 +1251,7 @@ func SetUserConcurrency(c *gin.Context) {
 		if finalExternalLimit == 0 {
 			logMsg = fmt.Sprintf("admin cleared user %s external_api_max_concurrent override (follow default=%d)", originUser.Username, defaultExternalLimit)
 		}
-		model.RecordLog(originUser.Id, model.LogTypeManage, logMsg)
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
 		common.SysLog(logMsg)
 	}
 
@@ -1155,6 +1265,12 @@ func SetUserConcurrency(c *gin.Context) {
 			"external_api_max_concurrent":           finalExternalLimit,
 			"default_external_api_max_concurrent":   defaultExternalLimit,
 			"effective_external_api_max_concurrent": effectiveExternal,
+			"external_api_image_ipm":                finalIPM,
+			"default_external_api_image_ipm":        defaultIPM,
+			"effective_external_api_image_ipm":      effectiveIPM,
+			"external_api_request_rpm":              finalRPM,
+			"default_external_api_request_rpm":      defaultRPM,
+			"effective_external_api_request_rpm":    effectiveRPM,
 		},
 	})
 }

@@ -84,6 +84,21 @@ const renderUsername = (
           </Tag>
         </Tooltip>
       ) : null}
+      {Number(record.external_api_image_ipm || 0) > 0 ||
+      Number(record.external_api_request_rpm || 0) > 0 ? (
+        <Tooltip
+          content={t('该用户外部手动 API Key 独立频率上限：生图 {{ipm}}/分，请求 {{rpm}}/分（0 为跟随全站默认）', {
+            ipm: Number(record.external_api_image_ipm || 0),
+            rpm: Number(record.external_api_request_rpm || 0),
+          })}
+          position='top'
+          showArrow
+        >
+          <Tag color='blue' shape='circle' size='small'>
+            {t('API频率自定义')}
+          </Tag>
+        </Tooltip>
+      ) : null}
       {granted ? (
         <Tag color='red' shape='circle' size='small'>
           {t('永久 8 折')}

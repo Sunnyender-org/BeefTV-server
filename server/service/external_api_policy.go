@@ -51,16 +51,25 @@ func ExternalAPIGloballyBlocked(c *gin.Context) bool {
 	return IsExternalAPIKeyContext(c) && operation_setting.IsExternalAPIDisabled()
 }
 
-func loadUserExternalAPIConcurrencyOverride(userID int) (int, error) {
+// externalAPIUserOverrides returns the admin per-user external API overrides for
+// userID: the request-scoped user setting when present, else the stored one.
+// A load failure is logged and treated as "no override" (follow global defaults).
+func externalAPIUserOverrides(c *gin.Context, userID int) dto.UserSetting {
+	if c != nil {
+		if userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting); ok {
+			return userSetting
+		}
+	}
 	if userID <= 0 || model.DB == nil {
-		return 0, nil
+		return dto.UserSetting{}
 	}
 	fromDB := !common.RedisEnabled || common.RDB == nil
 	userSetting, err := model.GetUserSetting(userID, fromDB)
 	if err != nil {
-		return 0, err
+		common.SysLog(fmt.Sprintf("failed to load user %d external API overrides, falling back to global defaults: %v", userID, err))
+		return dto.UserSetting{}
 	}
-	return max(0, userSetting.ExternalAPIMaxConcurrent), nil
+	return userSetting
 }
 
 // EffectiveExternalAPIMaxConcurrent resolves the active external manual API key
@@ -68,23 +77,28 @@ func loadUserExternalAPIConcurrencyOverride(userID int) (int, error) {
 // global setting; zero falls back to token_setting.external_api_max_concurrent_per_user
 // (where 0 means no extra external-API-only concurrency cap).
 func EffectiveExternalAPIMaxConcurrent(c *gin.Context, userID int) int {
-	if c != nil {
-		if userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting); ok {
-			if override := max(0, userSetting.ExternalAPIMaxConcurrent); override > 0 {
-				return override
-			}
-			return operation_setting.GetExternalAPIMaxConcurrentPerUser()
-		}
-	}
-	if userID > 0 {
-		override, err := loadUserExternalAPIConcurrencyOverride(userID)
-		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to load user %d external API concurrency setting, falling back to global default: %v", userID, err))
-		} else if override > 0 {
-			return override
-		}
+	if override := max(0, externalAPIUserOverrides(c, userID).ExternalAPIMaxConcurrent); override > 0 {
+		return override
 	}
 	return operation_setting.GetExternalAPIMaxConcurrentPerUser()
+}
+
+// EffectiveExternalAPIImageIPM resolves the per-minute image cap for userID:
+// a positive admin per-user override wins, zero follows the global setting.
+func EffectiveExternalAPIImageIPM(c *gin.Context, userID int) int {
+	if override := max(0, externalAPIUserOverrides(c, userID).ExternalAPIImageIPM); override > 0 {
+		return override
+	}
+	return operation_setting.GetExternalAPIImageIPMPerUser()
+}
+
+// EffectiveExternalAPIRequestRPM resolves the per-minute request cap for userID:
+// a positive admin per-user override wins, zero follows the global setting.
+func EffectiveExternalAPIRequestRPM(c *gin.Context, userID int) int {
+	if override := max(0, externalAPIUserOverrides(c, userID).ExternalAPIRequestRPM); override > 0 {
+		return override
+	}
+	return operation_setting.GetExternalAPIRequestRPMPerUser()
 }
 
 // ChannelAllowsTokenID checks whether channel may serve a deferred/background
@@ -210,4 +224,14 @@ func ExternalAPIBlockedMessage(c *gin.Context, globalDisabled bool) string {
 		return "This model is currently restricted to BeefTV product usage and cannot be called with an external API key."
 	}
 	return "该模型当前仅限在 BeefTV 产品内使用，暂不支持外部 API Key 调用"
+}
+
+// ExternalAPIConcurrencyLimitMessage tells an external API key caller the
+// concurrency ceiling was hit without revealing the configured number (limits
+// are tuned per customer).
+func ExternalAPIConcurrencyLimitMessage(c *gin.Context) string {
+	if c != nil && c.Request != nil && ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+		return "External API key concurrency limit reached. Retry shortly or contact support to raise it."
+	}
+	return "外部 API Key 已达到并发上限，请稍后重试，或联系客服调整并发"
 }

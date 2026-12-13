@@ -36,6 +36,10 @@ type AdminUserView struct {
 	DefaultRelayMaxConcurrent       int                                 `json:"default_relay_max_concurrent"`
 	ExternalAPIMaxConcurrent        int                                 `json:"external_api_max_concurrent"`
 	DefaultExternalAPIMaxConcurrent int                                 `json:"default_external_api_max_concurrent"`
+	ExternalAPIImageIPM             int                                 `json:"external_api_image_ipm"`
+	DefaultExternalAPIImageIPM      int                                 `json:"default_external_api_image_ipm"`
+	ExternalAPIRequestRPM           int                                 `json:"external_api_request_rpm"`
+	DefaultExternalAPIRequestRPM    int                                 `json:"default_external_api_request_rpm"`
 	PaymentRiskExempt               bool                                `json:"payment_risk_exempt"`
 	PaymentRiskResetAt              int64                               `json:"payment_risk_reset_at"`
 	PaymentRiskPaused               bool                                `json:"payment_risk_paused"`
@@ -155,6 +159,8 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 	relayCfg := common.GetRelayIngressLimitConfig()
 	defaultRelayMaxConcurrent := max(0, relayCfg.DefaultMaxConcurrentPerUser)
 	defaultExternalAPIMaxConcurrent := operation_setting.GetExternalAPIMaxConcurrentPerUser()
+	defaultExternalAPIImageIPM := operation_setting.GetExternalAPIImageIPMPerUser()
+	defaultExternalAPIRequestRPM := operation_setting.GetExternalAPIRequestRPMPerUser()
 	for _, user := range users {
 		if user == nil {
 			continue
@@ -185,6 +191,10 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 			DefaultRelayMaxConcurrent:       defaultRelayMaxConcurrent,
 			ExternalAPIMaxConcurrent:        max(0, userSetting.ExternalAPIMaxConcurrent),
 			DefaultExternalAPIMaxConcurrent: defaultExternalAPIMaxConcurrent,
+			ExternalAPIImageIPM:             max(0, userSetting.ExternalAPIImageIPM),
+			DefaultExternalAPIImageIPM:      defaultExternalAPIImageIPM,
+			ExternalAPIRequestRPM:           max(0, userSetting.ExternalAPIRequestRPM),
+			DefaultExternalAPIRequestRPM:    defaultExternalAPIRequestRPM,
 			PaymentRiskExempt:               user.PaymentRiskExempt,
 			PaymentRiskResetAt:              user.PaymentRiskResetAt,
 		}

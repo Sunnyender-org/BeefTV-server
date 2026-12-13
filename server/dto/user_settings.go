@@ -27,6 +27,11 @@ type UserSetting struct {
 	// ExternalAPIMaxConcurrent overrides the global per-user external manual API
 	// key concurrency limit (admin-only). Zero follows the global setting.
 	ExternalAPIMaxConcurrent int `json:"external_api_max_concurrent,omitempty"`
+	// ExternalAPIImageIPM / ExternalAPIRequestRPM override the global per-user
+	// external manual API key per-minute image and request caps (admin-only).
+	// Zero follows the global setting.
+	ExternalAPIImageIPM   int `json:"external_api_image_ipm,omitempty"`
+	ExternalAPIRequestRPM int `json:"external_api_request_rpm,omitempty"`
 }
 
 var (

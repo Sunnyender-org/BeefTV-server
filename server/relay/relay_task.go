@@ -377,17 +377,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	if err := service.AdmitVideoRequest(c, info.ChannelId, requestedVideoCount); err != nil {
-		c.Header("Retry-After", "5")
 		if errors.Is(err, model.ErrExternalVideoConcurrency) {
-			c.Header("X-BeefAPI-Limit-Scope", "external-api-concurrency")
-			c.Set(service.VideoSubmissionReleaseClaimKey, true)
-			extLimit := service.EffectiveExternalAPIMaxConcurrent(c, info.UserId)
-			msg := fmt.Sprintf("外部 API Key 当前最多允许 %d 个并发任务，请稍后重试或使用 BeefTV 客户端", extLimit)
-			if service.ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
-				msg = fmt.Sprintf("External API key concurrency limit reached (max %d concurrent tasks). Retry shortly or use the BeefTV app.", extLimit)
-			}
-			return nil, service.TaskErrorWrapperLocal(errors.New(msg), "external_api_concurrency_limit_reached", http.StatusTooManyRequests)
+			return nil, ExternalAPIConcurrencyTaskError(c)
 		}
+		c.Header("Retry-After", "5")
 		if errors.Is(err, model.ErrVideoCapacity) {
 			if errors.Is(err, model.ErrVideoChannelCapacity) {
 				c.Set("video_channel_capacity_exceeded", true)
@@ -1267,4 +1260,22 @@ func sanitizeSelfHostedManagedAudioError(statusCode int, raw []byte) string {
 		return "音频服务拒绝了这次请求，请调整参数或内容后重试"
 	}
 	return normalized
+}
+
+// ExternalAPIConcurrencyTaskError builds the 429 TaskError returned when an
+// async video/task submission hits the caller's external API concurrency limit.
+// Keeping this in one helper ensures headers, claim-release flag, and
+// UserFacing stay aligned across production and regression tests.
+func ExternalAPIConcurrencyTaskError(c *gin.Context) *dto.TaskError {
+	c.Header("Retry-After", "5")
+	c.Header("X-BeefAPI-Limit-Scope", "external-api-concurrency")
+	c.Header("x-should-retry", "true")
+	c.Set(service.VideoSubmissionReleaseClaimKey, true)
+	limitErr := service.TaskErrorWrapperLocal(
+		errors.New(service.ExternalAPIConcurrencyLimitMessage(c)),
+		"external_api_concurrency_limit_reached",
+		http.StatusTooManyRequests,
+	)
+	limitErr.UserFacing = true
+	return limitErr
 }

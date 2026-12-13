@@ -1012,11 +1012,7 @@ describe('GlobalApiKeys page', () => {
           <StatusContext.Provider
             value={[
               {
-                status: {
-                  external_api_max_concurrent_per_user: 5,
-                  external_api_image_ipm_per_user: 20,
-                  external_api_request_rpm_per_user: 20,
-                },
+                status: {},
               },
               () => {},
             ]}
@@ -1179,7 +1175,7 @@ describe('GlobalApiKeys page', () => {
           body: { key: 'token_setting.external_api_max_concurrent_per_user', value: '8' },
         },
       ]);
-      expect(dispatchedStatuses.at(-1)?.external_api_max_concurrent_per_user).toBe(8);
+      expect(dispatchedStatuses.some(s => 'external_api_max_concurrent_per_user' in s)).toBe(false);
       expect(saveBtn?.disabled).toBe(true);
 
       // Toggle "禁止网页新建 Key" switch -> PUT /api/option/ + StatusContext sync

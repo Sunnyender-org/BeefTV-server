@@ -43,13 +43,11 @@ function normalizeDraftLimits(draft) {
   };
 }
 
-function readStatusLimits(status) {
-  return {
-    maxConcurrent: clampExternalApiLimit(status?.external_api_max_concurrent_per_user, MAX_CONCURRENT_LIMIT),
-    imageIPM: clampExternalApiLimit(status?.external_api_image_ipm_per_user, MAX_RATE_LIMIT),
-    requestRPM: clampExternalApiLimit(status?.external_api_request_rpm_per_user, MAX_RATE_LIMIT),
-  };
-}
+const EMPTY_LIMITS = {
+  maxConcurrent: 0,
+  imageIPM: 0,
+  requestRPM: 0,
+};
 
 export default function ExternalApiAdminBar() {
   const statusContext = useContext(StatusContext);
@@ -70,10 +68,8 @@ export default function ExternalApiAdminBar() {
   const [manualCreationDisabled, setManualCreationDisabled] = useState(() =>
     Boolean(statusState?.status?.manual_token_creation_disabled),
   );
-  const [savedLimits, setSavedLimits] = useState(() => readStatusLimits(statusState?.status));
-  const [draftLimits, setDraftLimits] = useState(() =>
-    limitsToDraft(readStatusLimits(statusState?.status)),
-  );
+  const [savedLimits, setSavedLimits] = useState(() => ({ ...EMPTY_LIMITS }));
+  const [draftLimits, setDraftLimits] = useState(() => limitsToDraft(EMPTY_LIMITS));
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
   const confirmModalRef = useRef(null);
@@ -147,20 +143,11 @@ export default function ExternalApiAdminBar() {
         const cur = statusRef.current;
         const changed =
           Boolean(cur.external_api_disabled) !== nextExternalDisabled ||
-          Boolean(cur.manual_token_creation_disabled) !== nextManualDisabled ||
-          clampExternalApiLimit(cur.external_api_max_concurrent_per_user, MAX_CONCURRENT_LIMIT) !==
-            nextLimits.maxConcurrent ||
-          clampExternalApiLimit(cur.external_api_image_ipm_per_user, MAX_RATE_LIMIT) !==
-            nextLimits.imageIPM ||
-          clampExternalApiLimit(cur.external_api_request_rpm_per_user, MAX_RATE_LIMIT) !==
-            nextLimits.requestRPM;
+          Boolean(cur.manual_token_creation_disabled) !== nextManualDisabled;
         if (changed) {
           syncStatusContext({
             external_api_disabled: nextExternalDisabled,
             manual_token_creation_disabled: nextManualDisabled,
-            external_api_max_concurrent_per_user: nextLimits.maxConcurrent,
-            external_api_image_ipm_per_user: nextLimits.imageIPM,
-            external_api_request_rpm_per_user: nextLimits.requestRPM,
           });
         }
       }
@@ -292,11 +279,6 @@ export default function ExternalApiAdminBar() {
       }
       setSavedLimits(normalizedDraft);
       setDraftLimits(limitsToDraft(normalizedDraft));
-      syncStatusContext({
-        external_api_max_concurrent_per_user: normalizedDraft.maxConcurrent,
-        external_api_image_ipm_per_user: normalizedDraft.imageIPM,
-        external_api_request_rpm_per_user: normalizedDraft.requestRPM,
-      });
       showSuccess('外部 API 限流配置已保存并立即生效');
     } finally {
       busyRef.current = false;

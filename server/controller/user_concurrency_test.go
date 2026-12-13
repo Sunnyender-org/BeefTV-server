@@ -29,7 +29,7 @@ func setupUserConcurrencyTestDB(t *testing.T) *gorm.DB {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserWallet{}, &model.Token{}, &model.Log{}, &model.AnalyticsUserAttribution{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserWallet{}, &model.AffiliateWallet{}, &model.Token{}, &model.Log{}, &model.AnalyticsUserAttribution{}))
 	model.DB = db
 	model.LOG_DB = db
 
@@ -362,4 +362,179 @@ func TestSetUserExternalAPIConcurrencyAdminOverrideAndIsolation(t *testing.T) {
 	require.Equal(t, 200, resp.Data.RelayMaxConcurrent)
 	require.Equal(t, 40, resp.Data.ExternalAPIMaxConcurrent)
 	require.Equal(t, 40, resp.Data.EffectiveExternalAPIMaxConcurrent)
+}
+
+func TestSetUserExternalAPIRateOverridesAndGlobalFollow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupUserConcurrencyTestDB(t)
+
+	prev := operation_setting.GetTokenSettingSnapshot()
+	t.Cleanup(func() {
+		require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("token_setting"), map[string]string{
+			"external_api_image_ipm_per_user":   fmt.Sprintf("%d", prev.ExternalAPIImageIPMPerUser),
+			"external_api_request_rpm_per_user": fmt.Sprintf("%d", prev.ExternalAPIRequestRPMPerUser),
+		}))
+		operation_setting.RefreshTokenSettingSnapshot()
+	})
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("token_setting"), map[string]string{
+		"external_api_image_ipm_per_user":   "20",
+		"external_api_request_rpm_per_user": "30",
+	}))
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	target := &model.User{Id: 61, Username: "rate_partner", AffCode: "rate61", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "企业"}
+	target.SetSetting(dto.UserSetting{RelayMaxConcurrent: 80, ExternalAPIMaxConcurrent: 9})
+	require.NoError(t, db.Create(target).Error)
+
+	router := gin.New()
+	router.PUT("/api/user/:id/concurrency", func(c *gin.Context) {
+		c.Set("role", common.RoleAdminUser)
+		SetUserConcurrency(c)
+	})
+	router.PUT("/api/user/setting", func(c *gin.Context) {
+		c.Set("id", target.Id)
+		UpdateUserSetting(c)
+	})
+	put := func(path, body string) (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return rec.Code, out
+	}
+
+	// 1. Setting IPM/RPM leaves the other overrides untouched and reports defaults/effective values.
+	_, out := put("/api/user/61/concurrency", `{"external_api_image_ipm":120,"external_api_request_rpm":300}`)
+	require.Equal(t, true, out["success"])
+	data := out["data"].(map[string]any)
+	require.EqualValues(t, 120, data["external_api_image_ipm"])
+	require.EqualValues(t, 20, data["default_external_api_image_ipm"])
+	require.EqualValues(t, 120, data["effective_external_api_image_ipm"])
+	require.EqualValues(t, 300, data["external_api_request_rpm"])
+	require.EqualValues(t, 30, data["default_external_api_request_rpm"])
+	require.EqualValues(t, 80, data["relay_max_concurrent"])
+	require.EqualValues(t, 9, data["external_api_max_concurrent"])
+
+	reloaded, err := model.GetUserById(61, false)
+	require.NoError(t, err)
+	views, err := model.BuildAdminUserViews([]*model.User{reloaded})
+	require.NoError(t, err)
+	require.Equal(t, 120, views[0].ExternalAPIImageIPM)
+	require.Equal(t, 20, views[0].DefaultExternalAPIImageIPM)
+	require.Equal(t, 300, views[0].ExternalAPIRequestRPM)
+	require.Equal(t, 30, views[0].DefaultExternalAPIRequestRPM)
+
+	// 2. Self-service settings can neither erase nor forge the admin overrides.
+	code, _ := put("/api/user/setting", `{"record_ip_log":true,"external_api_image_ipm":99999,"external_api_request_rpm":1}`)
+	require.Equal(t, http.StatusOK, code)
+	afterSelf, err := model.GetUserSetting(61, true)
+	require.NoError(t, err)
+	require.Equal(t, 120, afterSelf.ExternalAPIImageIPM)
+	require.Equal(t, 300, afterSelf.ExternalAPIRequestRPM)
+	require.Equal(t, 9, afterSelf.ExternalAPIMaxConcurrent)
+
+	// 3. Invalid values are rejected without touching storage.
+	for _, bad := range []string{`{"external_api_image_ipm":-1}`, `{"external_api_request_rpm":100001}`, `{"external_api_image_ipm":"abc"}`} {
+		_, badOut := put("/api/user/61/concurrency", bad)
+		require.Equal(t, false, badOut["success"], bad)
+	}
+	stillSet, err := model.GetUserSetting(61, true)
+	require.NoError(t, err)
+	require.Equal(t, 120, stillSet.ExternalAPIImageIPM)
+
+	// 4. null clears an override back to the global default; effective follows global.
+	_, clearOut := put("/api/user/61/concurrency", `{"external_api_image_ipm":null}`)
+	require.Equal(t, true, clearOut["success"])
+	clearData := clearOut["data"].(map[string]any)
+	require.EqualValues(t, 0, clearData["external_api_image_ipm"])
+	require.EqualValues(t, 20, clearData["effective_external_api_image_ipm"])
+	require.EqualValues(t, 300, clearData["external_api_request_rpm"])
+}
+
+func TestGetSelfStripsAdminLimitOverridesAndAuditLogUsesOperator(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupUserConcurrencyTestDB(t)
+
+	target := &model.User{
+		Id:       71,
+		Username: "secret_quota_user",
+		AffCode:  "sq71",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "企业",
+	}
+	target.SetSetting(dto.UserSetting{
+		RecordIpLog:              true,
+		Language:                 "zh",
+		RelayMaxConcurrent:       88,
+		ExternalAPIMaxConcurrent: 19,
+		ExternalAPIImageIPM:      66,
+		ExternalAPIRequestRPM:    144,
+	})
+	require.NoError(t, db.Create(target).Error)
+
+	// 1. Admin edits rate overrides with operator id=1; audit log attaches to admin, not target user.
+	adminRouter := gin.New()
+	adminRouter.PUT("/api/user/:id/concurrency", func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleAdminUser)
+		SetUserConcurrency(c)
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/user/71/concurrency", bytes.NewBufferString(`{"external_api_image_ipm":77,"external_api_request_rpm":155}`))
+	req.Header.Set("Content-Type", "application/json")
+	adminRouter.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var targetManageLogs int64
+	require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", target.Id, model.LogTypeManage).Count(&targetManageLogs).Error)
+	require.Zero(t, targetManageLogs, "target user manage log must not disclose admin limit overrides")
+
+	var adminManageLogs int64
+	require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", 1, model.LogTypeManage).Count(&adminManageLogs).Error)
+	require.Equal(t, int64(2), adminManageLogs)
+
+	// 2. GET /api/user/self strips all four admin-only limit fields while keeping user self settings.
+	reloaded, err := model.GetUserById(target.Id, false)
+	require.NoError(t, err)
+	sanitized := sanitizeSelfUserSetting(reloaded.Setting, reloaded.GetSetting())
+	require.NotContains(t, sanitized, "relay_max_concurrent")
+	require.NotContains(t, sanitized, "external_api_max_concurrent")
+	require.NotContains(t, sanitized, "external_api_image_ipm")
+	require.NotContains(t, sanitized, "external_api_request_rpm")
+	require.NotContains(t, sanitized, "88")
+	require.NotContains(t, sanitized, "19")
+	require.NotContains(t, sanitized, "77")
+	require.NotContains(t, sanitized, "155")
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(sanitized), &decoded))
+	require.Equal(t, true, decoded["record_ip_log"])
+	require.Equal(t, "zh", decoded["language"])
+
+	// Also verify end-to-end GetSelf response never returns admin limit keys.
+	selfRouter := gin.New()
+	selfRouter.GET("/api/user/self", func(c *gin.Context) {
+		c.Set("id", target.Id)
+		GetSelf(c)
+	})
+	selfRec := httptest.NewRecorder()
+	selfReq := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/api/user/self", nil)
+	selfRouter.ServeHTTP(selfRec, selfReq)
+	require.Equal(t, http.StatusOK, selfRec.Code)
+	var selfResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Setting string `json:"setting"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(selfRec.Body.Bytes(), &selfResp))
+	require.True(t, selfResp.Success)
+	require.NotContains(t, selfResp.Data.Setting, "external_api_image_ipm")
+	require.NotContains(t, selfResp.Data.Setting, "external_api_request_rpm")
+	require.NotContains(t, selfResp.Data.Setting, "external_api_max_concurrent")
+	require.NotContains(t, selfResp.Data.Setting, "relay_max_concurrent")
+	require.Contains(t, selfResp.Data.Setting, `"record_ip_log":true`)
 }

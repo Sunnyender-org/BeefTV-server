@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -18,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -771,7 +773,9 @@ func TestExternalAPIPerUserConcurrencyOverrideAboveBelowAndZeroGlobal(t *testing
 	r.ServeHTTP(rec4, req4)
 	require.Equal(t, http.StatusTooManyRequests, rec4.Code)
 	require.Equal(t, "external-api-concurrency", rec4.Header().Get("X-BeefAPI-Limit-Scope"))
-	require.Contains(t, rec4.Body.String(), "3 个并发")
+	// The per-user cap (3) is enforced but its number is not disclosed to the caller.
+	require.Contains(t, rec4.Body.String(), "并发上限")
+	require.NotContains(t, rec4.Body.String(), "3 个并发")
 
 	close(release)
 	wg.Wait()
@@ -842,4 +846,241 @@ func TestExternalAPIPerUserConcurrencyOverrideAboveBelowAndZeroGlobal(t *testing
 	require.NoError(t, db.Create(subDef2).Error)
 	deferredCtx.Set(service.VideoSubmissionContextKey, subDef2)
 	require.ErrorIs(t, service.AdmitVideoRequest(deferredCtx, 1, 1), model.ErrExternalVideoConcurrency)
+}
+
+func TestExternalAPIPerUserRateOverridesWinOverGlobal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Unix(1_700_000_000, 0)
+	useIsolatedExternalAPIStores(t, &now)
+	setExternalAPILimitsForTest(t, false, 0, 2, 2)
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		switch c.GetHeader("X-User") {
+		case "vip":
+			c.Set("id", 501)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{
+				ExternalAPIImageIPM:   4,
+				ExternalAPIRequestRPM: 5,
+			})
+		default:
+			c.Set("id", 502)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{})
+		}
+		c.Set("token_id", 6001)
+		c.Next()
+	}, RelayUserConcurrencyLimit())
+	r.POST("/v1/chat/completions", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	r.POST("/v1/images/generations", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+	call := func(path, user, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User", user)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Plain user follows the global RPM of 2.
+	require.Equal(t, http.StatusOK, call("/v1/chat/completions", "plain", `{"model":"gpt-4o"}`).Code)
+	require.Equal(t, http.StatusOK, call("/v1/chat/completions", "plain", `{"model":"gpt-4o"}`).Code)
+	blocked := call("/v1/chat/completions", "plain", `{"model":"gpt-4o"}`)
+	require.Equal(t, http.StatusTooManyRequests, blocked.Code)
+	require.Equal(t, "external-api-rpm", blocked.Header().Get("X-BeefAPI-Limit-Scope"))
+
+	// VIP user overrides global IPM=2 with 4 (4 single-image calls pass, 5th hits IPM before RPM=5).
+	for i := 0; i < 4; i++ {
+		require.Equal(t, http.StatusOK, call("/v1/images/generations", "vip", `{"model":"gpt-image-1","prompt":"cat","n":1}`).Code, "vip image %d", i+1)
+	}
+	vipBlockedIPM := call("/v1/images/generations", "vip", `{"model":"gpt-image-1","prompt":"cat","n":1}`)
+	require.Equal(t, http.StatusTooManyRequests, vipBlockedIPM.Code)
+	require.Equal(t, "external-api-ipm", vipBlockedIPM.Header().Get("X-BeefAPI-Limit-Scope"))
+
+	// VIP user still has 1 RPM left (5th request overall) for non-image chat, then hits RPM=5 on 6th.
+	require.Equal(t, http.StatusOK, call("/v1/chat/completions", "vip", `{"model":"gpt-4o"}`).Code)
+	vipBlockedRPM := call("/v1/chat/completions", "vip", `{"model":"gpt-4o"}`)
+	require.Equal(t, http.StatusTooManyRequests, vipBlockedRPM.Code)
+	require.Equal(t, "external-api-rpm", vipBlockedRPM.Header().Get("X-BeefAPI-Limit-Scope"))
+
+	// When global IPM=0, per-user IPM override still applies independently.
+	now = now.Add(3 * time.Minute)
+	setExternalAPILimitsForTest(t, false, 0, 0, 0)
+	for i := 0; i < 4; i++ {
+		require.Equal(t, http.StatusOK, call("/v1/images/generations", "vip", `{"model":"gpt-image-1","prompt":"cat","n":1}`).Code)
+	}
+	vipBlockedGlobalZero := call("/v1/images/generations", "vip", `{"model":"gpt-image-1","prompt":"cat","n":1}`)
+	require.Equal(t, http.StatusTooManyRequests, vipBlockedGlobalZero.Code)
+	require.Equal(t, "external-api-ipm", vipBlockedGlobalZero.Header().Get("X-BeefAPI-Limit-Scope"))
+}
+
+func TestExternalAPILimitMessagesDoNotRevealConfiguredNumbers(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+
+	decodeError := func(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		return body.Error.Code, body.Error.Message
+	}
+
+	for _, host := range []string{"beeftv.cn", "global.beefapi.com"} {
+		t.Run(host, func(t *testing.T) {
+			now := time.Unix(1_700_100_000, 0)
+			useIsolatedExternalAPIStores(t, &now)
+			// Configure distinctive non-trivial ceilings (17 / 37 / 91) and drive the real middleware to 429.
+			setExternalAPILimitsForTest(t, false, 17, 37, 91)
+
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				c.Set("id", 701)
+				c.Set("token_id", 8001)
+				c.Next()
+			}, RelayUserConcurrencyLimit())
+			r.POST("/v1/images/generations", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+			r.POST("/v1/chat/completions", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+			// 1. Oversized IPM (n=38 > cap=37): x-should-retry=false, no cap number, no bogus "60s retry".
+			overReq := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/images/generations", strings.NewReader(`{"model":"gpt-image-1","prompt":"cat","n":38}`))
+			overReq.Header.Set("Content-Type", "application/json")
+			overRec := httptest.NewRecorder()
+			r.ServeHTTP(overRec, overReq)
+			require.Equal(t, http.StatusTooManyRequests, overRec.Code)
+			require.Equal(t, "false", overRec.Header().Get("x-should-retry"))
+			code, msg := decodeError(t, overRec)
+			require.Equal(t, "external_api_ipm_limit_reached", code)
+			require.NotContains(t, msg, "37")
+			require.NotContains(t, msg, "60")
+			require.NotContains(t, msg, "额度")
+
+			// 2. Normal IPM hit (4 * 9 = 36 ok, next n=2 exceeds 37).
+			for i := 0; i < 4; i++ {
+				req := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/images/generations", strings.NewReader(`{"model":"gpt-image-1","prompt":"cat","n":9}`))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusOK, rec.Code)
+			}
+			ipmReq := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/images/generations", strings.NewReader(`{"model":"gpt-image-1","prompt":"cat","n":2}`))
+			ipmReq.Header.Set("Content-Type", "application/json")
+			ipmRec := httptest.NewRecorder()
+			r.ServeHTTP(ipmRec, ipmReq)
+			require.Equal(t, http.StatusTooManyRequests, ipmRec.Code)
+			code, msg = decodeError(t, ipmRec)
+			require.Equal(t, "external_api_ipm_limit_reached", code)
+			require.NotContains(t, msg, "37")
+			require.NotContains(t, msg, "额度")
+			if host == "global.beefapi.com" {
+				require.Contains(t, msg, "image rate limit")
+			} else {
+				require.Contains(t, msg, "生图频率已达上限")
+			}
+
+			// 3. RPM hit after 91 total calls (already 4 image calls used; next 87 chat calls pass, 92nd hits 91).
+			for i := 0; i < 87; i++ {
+				req := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o"}`))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusOK, rec.Code)
+			}
+			rpmReq := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o"}`))
+			rpmReq.Header.Set("Content-Type", "application/json")
+			rpmRec := httptest.NewRecorder()
+			r.ServeHTTP(rpmRec, rpmReq)
+			require.Equal(t, http.StatusTooManyRequests, rpmRec.Code)
+			code, msg = decodeError(t, rpmRec)
+			require.Equal(t, "external_api_rpm_limit_reached", code)
+			require.NotContains(t, msg, "91")
+			require.NotContains(t, msg, "额度")
+			if host == "global.beefapi.com" {
+				require.Contains(t, msg, "request rate limit")
+			} else {
+				require.Contains(t, msg, "调用频率已达上限")
+			}
+
+			// 4. Concurrency and account-concurrency OpenAI routes emit stable error.code, site language, and zero digits.
+			runAbort := func(abort func(*gin.Context)) (string, string) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", nil)
+				abort(c)
+				require.Equal(t, http.StatusTooManyRequests, rec.Code)
+				return decodeError(t, rec)
+			}
+
+			code, msg = runAbort(abortExternalAPIConcurrencyLimited)
+			require.Equal(t, "external_api_concurrency_limit_reached", code)
+			require.NotRegexp(t, `\d`, msg)
+			if host == "global.beefapi.com" {
+				require.Contains(t, msg, "concurrency")
+			} else {
+				require.Contains(t, msg, "并发")
+			}
+
+			code, msg = runAbort(abortRelayUserConcurrencyLimited)
+			require.Equal(t, "user_concurrency_limit_reached", code)
+			require.NotRegexp(t, `\d`, msg)
+			if host == "global.beefapi.com" {
+				require.Contains(t, msg, "Account concurrency limit")
+			} else {
+				require.Contains(t, msg, "并发上限")
+			}
+
+			// 5. IP ingress rate & concurrency limits emit stable code, site language, and zero digits.
+			prevIngressCfg := common.GetRelayIngressLimitConfig()
+			prevIngressStore := fallbackRelayIngressStore
+			t.Cleanup(func() {
+				common.SetRelayIngressLimitConfig(prevIngressCfg)
+				fallbackRelayIngressStore = prevIngressStore
+			})
+			fallbackRelayIngressStore = newMemoryRelayIngressStore()
+			common.SetRelayIngressLimitConfig(common.RelayIngressLimitConfig{
+				Enabled:            true,
+				RatePerSecond:      1,
+				Burst:              1,
+				MaxConcurrentPerIP: 23,
+			})
+			ingressRouter := gin.New()
+			ingressRouter.Use(RelayIngressLimit())
+			ingressRouter.POST("/v1/chat/completions", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+			firstIP := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", nil)
+			firstIP.RemoteAddr = "198.51.100.10:1234"
+			firstRec := httptest.NewRecorder()
+			ingressRouter.ServeHTTP(firstRec, firstIP)
+			require.Equal(t, http.StatusOK, firstRec.Code)
+
+			secondIP := httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", nil)
+			secondIP.RemoteAddr = "198.51.100.10:1234"
+			secondRec := httptest.NewRecorder()
+			ingressRouter.ServeHTTP(secondRec, secondIP)
+			require.Equal(t, http.StatusTooManyRequests, secondRec.Code)
+			code, msg = decodeError(t, secondRec)
+			require.Equal(t, "ip_rate_limit_reached", code)
+			require.NotRegexp(t, `\d`, msg)
+			if host == "global.beefapi.com" {
+				require.Contains(t, msg, "Request rate limit reached for this IP")
+			} else {
+				require.Contains(t, msg, "请求速率已达到上限")
+			}
+
+			// 6. ModelRequestRateLimit i18n copy does not reveal Max/Minutes.
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "https://"+host+"/v1/chat/completions", nil)
+			if host == "global.beefapi.com" {
+				c.Request.Header.Set("Accept-Language", "en")
+			} else {
+				c.Request.Header.Set("Accept-Language", "zh-CN")
+			}
+			require.NotRegexp(t, `\d`, i18n.T(c, i18n.MsgRateLimitReached))
+			require.NotRegexp(t, `\d`, i18n.T(c, i18n.MsgRateLimitTotalReached))
+		})
+	}
 }

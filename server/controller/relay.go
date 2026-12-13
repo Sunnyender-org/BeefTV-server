@@ -1518,6 +1518,21 @@ func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
 	taskErr.Code = string(apiErr.GetErrorCode())
 	taskErr.Message = apiErr.Error()
 	taskErr.StatusCode = apiErr.StatusCode
+	// Pre-handler /v1/media/tasks rejections that release the claim bypass
+	// writeManagedVideoProjection; emit the managed media {"error": ...} envelope
+	// directly so clients see the same schema as every other /v1/media/tasks 429.
+	if c.GetString(service.MediaTaskRefContextKey) != "" && c.GetBool(service.VideoSubmissionReleaseClaimKey) {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(taskErr.StatusCode, gin.H{
+			"error": gin.H{
+				"code":       taskErr.Code,
+				"category":   service.MediaErrorCategory(taskErr.StatusCode),
+				"message":    taskErr.Message,
+				"request_id": c.GetString(common.RequestIdKey),
+			},
+		})
+		return
+	}
 	c.JSON(taskErr.StatusCode, taskErr)
 }
 
