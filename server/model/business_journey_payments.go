@@ -37,6 +37,7 @@ func loadJourneyPayments(ids []int, market string, now int64) (map[int][]journey
 		for _, tx := range transactions {
 			txByTop[tx.TopUpID] = tx
 		}
+		topUpTradeNos := map[string]struct{}{}
 		for _, top := range tops {
 			m := top.WalletMarket()
 			p := journeyPayment{at: top.CompleteTime, order: top.TradeNo}
@@ -72,6 +73,9 @@ func loadJourneyPayments(ids []int, market string, now int64) (map[int][]journey
 				continue
 			}
 			out[top.UserId] = append(out[top.UserId], p)
+			if top.TradeNo != "" {
+				topUpTradeNos[top.TradeNo] = struct{}{}
+			}
 		}
 		// Legacy subscription orders do not carry a trustworthy market. Retain their
 		// monetary facts only in the explicitly consolidated view rather than infer
@@ -82,8 +86,29 @@ func loadJourneyPayments(ids []int, market string, now int64) (map[int][]journey
 				return nil, err
 			}
 			for _, s := range subs {
+				// CompleteSubscriptionOrder mirrors settled subscription orders into top_ups
+				// with the same trade_no; skip mirrored rows to prevent double counting.
+				if s.TradeNo != "" {
+					if _, mirrored := topUpTradeNos[s.TradeNo]; mirrored {
+						continue
+					}
+				}
 				cny, usd := splitSubscriptionAnalyticsAmount(s.PaymentMethod, s.Money)
-				out[s.UserId] = append(out[s.UserId], journeyPayment{at: s.CompleteTime, usd: usd, cny: cny})
+				out[s.UserId] = append(out[s.UserId], journeyPayment{order: s.TradeNo, at: s.CompleteTime, usd: usd, cny: cny})
+			}
+		}
+		if (market == BusinessMarketConsolidated || market == BusinessMarketEnterprise) &&
+			DB != nil && DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
+			var btOrders []BeefTVMembershipOrder
+			if err := DB.Where("user_id IN ? AND status = ? AND complete_time > 0 AND complete_time <= ?", batch, common.TopUpStatusSuccess, now).Find(&btOrders).Error; err != nil {
+				return nil, err
+			}
+			for _, o := range btOrders {
+				out[o.UserID] = append(out[o.UserID], journeyPayment{
+					order: o.TradeNo,
+					at:    o.CompleteTime,
+					cny:   float64(o.AmountFen) / 100.0,
+				})
 			}
 		}
 	}

@@ -311,3 +311,125 @@ func TestGetUserTaskStatSeparatesSettledPendingAndFailedAcrossMarkets(t *testing
 	require.EqualValues(t, 0, parsedOne.Data.ChargedQuota)
 	require.EqualValues(t, 950000, parsedOne.Data.PendingReservedQuota)
 }
+
+func TestBeefTVGetLogsStatIncludesMembershipOrders(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.Log{},
+		&model.TopUp{},
+		&model.SubscriptionPlan{},
+		&model.SubscriptionOrder{},
+		&model.BeefTVMembershipOrder{},
+	))
+
+	alice := &model.User{Username: "alice_bt_stat", Password: "hashedpassword", AffCode: "ALICEBT1"}
+	bob := &model.User{Username: "bob_bt_stat", Password: "hashedpassword", AffCode: "BOBBT1"}
+	require.NoError(t, db.Create(alice).Error)
+	require.NoError(t, db.Create(bob).Error)
+
+	// Enterprise wallet top-up for alice: ¥100
+	require.NoError(t, db.Create(&model.TopUp{
+		UserId: alice.Id, Amount: 100, Money: 100, TradeNo: "bt_topup_alice",
+		PaymentMethod: "wxpay", ProductType: model.TopUpProductTypeEnterpriseCredit,
+		CompleteTime: 1000, Status: common.TopUpStatusSuccess,
+	}).Error)
+
+	// Standalone BeefTV membership orders (never written to top_ups)
+	orders := []*model.BeefTVMembershipOrder{
+		{
+			TradeNo: "bt_order_pro_alice", UserID: alice.Id,
+			Action: model.BeefTVMembershipOrderActionSubscribe, PlanCode: model.BeefTVPlanPro, PlanName: "Pro 会员",
+			BillingCycle: model.BeefTVBillingCycleMonthly, AmountFen: 2990, Money: 29.90,
+			PaymentMethod: "wechat_native", Status: common.TopUpStatusSuccess, CompleteTime: 1010,
+		},
+		{
+			TradeNo: "bt_order_seats_bob", UserID: bob.Id,
+			Action: model.BeefTVMembershipOrderActionAddSeats, PlanCode: model.BeefTVPlanStudio, PlanName: "Studio 团队版",
+			BillingCycle: model.BeefTVBillingCycleMonthly, AddSeats: 2, AmountFen: 9900, Money: 99.00,
+			PaymentMethod: "alipay_direct", Status: common.TopUpStatusSuccess, CompleteTime: 1020,
+		},
+		// Pending and out-of-window orders must be excluded
+		{
+			TradeNo: "bt_order_pending", UserID: alice.Id,
+			Action: model.BeefTVMembershipOrderActionSubscribe, PlanCode: model.BeefTVPlanPro, PlanName: "Pro 会员",
+			BillingCycle: model.BeefTVBillingCycleMonthly, AmountFen: 2990, Money: 29.90,
+			PaymentMethod: "wechat_native", Status: common.TopUpStatusPending, CompleteTime: 0,
+		},
+		{
+			TradeNo: "bt_order_old", UserID: alice.Id,
+			Action: model.BeefTVMembershipOrderActionSubscribe, PlanCode: model.BeefTVPlanPro, PlanName: "Pro 会员",
+			BillingCycle: model.BeefTVBillingCycleMonthly, AmountFen: 2990, Money: 29.90,
+			PaymentMethod: "wechat_native", Status: common.TopUpStatusSuccess, CompleteTime: 500,
+		},
+	}
+	for _, o := range orders {
+		require.NoError(t, db.Create(o).Error)
+	}
+
+	r := gin.New()
+	r.Use(middleware.SiteContext())
+	r.GET("/api/log/stat", GetLogsStat)
+
+	query := func(path string) struct {
+		TopupCount             int64   `json:"topup_count"`
+		TopupMoneyCNY          float64 `json:"topup_money_cny"`
+		TopupError             bool    `json:"topup_error"`
+		SubscriptionCount      int64   `json:"subscription_count"`
+		SubscriptionMoneyCNY   float64 `json:"subscription_money_cny"`
+		SubscriptionPlanCounts []struct {
+			PlanTitle string `json:"plan_title"`
+			Count     int64  `json:"count"`
+		} `json:"subscription_plan_counts"`
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "beeftv.cn"
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var parsed struct {
+			Success bool `json:"success"`
+			Data    struct {
+				TopupCount             int64   `json:"topup_count"`
+				TopupMoneyCNY          float64 `json:"topup_money_cny"`
+				TopupError             bool    `json:"topup_error"`
+				SubscriptionCount      int64   `json:"subscription_count"`
+				SubscriptionMoneyCNY   float64 `json:"subscription_money_cny"`
+				SubscriptionPlanCounts []struct {
+					PlanTitle string `json:"plan_title"`
+					Count     int64  `json:"count"`
+				} `json:"subscription_plan_counts"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &parsed))
+		require.True(t, parsed.Success)
+		return parsed.Data
+	}
+
+	// Enterprise market includes ¥100 topup + ¥29.90 Pro + ¥99.00 add seats = ¥228.90 across 3 paid orders
+	ent := query("/api/log/stat?market=enterprise&start_timestamp=900&end_timestamp=1100")
+	require.False(t, ent.TopupError)
+	require.EqualValues(t, 3, ent.TopupCount)
+	require.InDelta(t, 228.90, ent.TopupMoneyCNY, 0.0001)
+	require.EqualValues(t, 2, ent.SubscriptionCount)
+	require.InDelta(t, 128.90, ent.SubscriptionMoneyCNY, 0.0001)
+	require.Len(t, ent.SubscriptionPlanCounts, 2)
+
+	// Username filter isolates alice: ¥100 topup + ¥29.90 Pro = ¥129.90
+	aliceEnt := query("/api/log/stat?username=alice_bt_stat&market=enterprise&start_timestamp=900&end_timestamp=1100")
+	require.EqualValues(t, 2, aliceEnt.TopupCount)
+	require.InDelta(t, 129.90, aliceEnt.TopupMoneyCNY, 0.0001)
+	require.EqualValues(t, 1, aliceEnt.SubscriptionCount)
+	require.InDelta(t, 29.90, aliceEnt.SubscriptionMoneyCNY, 0.0001)
+
+	// Domestic market excludes BeefTV membership orders
+	dom := query("/api/log/stat?market=domestic&start_timestamp=900&end_timestamp=1100")
+	require.Zero(t, dom.TopupCount)
+	require.Zero(t, dom.TopupMoneyCNY)
+	require.Zero(t, dom.SubscriptionCount)
+
+	// All markets (empty market) includes everything
+	all := query("/api/log/stat?start_timestamp=900&end_timestamp=1100")
+	require.EqualValues(t, 3, all.TopupCount)
+	require.InDelta(t, 228.90, all.TopupMoneyCNY, 0.0001)
+	require.EqualValues(t, 2, all.SubscriptionCount)
+}

@@ -47,6 +47,10 @@ import { IconHelpCircle } from '@douyinfe/semi-icons';
 import { CircleAlert, Route, Sparkles } from 'lucide-react';
 import { taskUsageReceiptTitle } from '../../../helpers/usage-receipt-lines';
 import { formatReconcileDeadline } from '../../../helpers/task-log-billing';
+import {
+  resolveBeefTVLogTypeBadge,
+  formatBeefTVMembershipPurchaseAmount,
+} from './usage-logs-beeftv-format';
 
 const colors = [
   'amber',
@@ -987,6 +991,14 @@ export const getLogsColumns = ({
               {t('结算退款')}
             </Tag>
           );
+        const beefTVBadge = resolveBeefTVLogTypeBadge(text, other, t);
+        if (beefTVBadge) {
+          return (
+            <Tag color={beefTVBadge.color} shape='circle'>
+              {beefTVBadge.label}
+            </Tag>
+          );
+        }
         return <>{renderType(text, t)}</>;
       },
     },
@@ -1163,6 +1175,18 @@ export const getLogsColumns = ({
       title: t('花费'),
       dataIndex: 'quota',
       render: (text, record, index) => {
+        const other = getLogOther(record.other);
+        const membershipCashAmount = formatBeefTVMembershipPurchaseAmount(
+          record,
+          other,
+        );
+        if (membershipCashAmount) {
+          return (
+            <Tag color='cyan' shape='circle'>
+              {membershipCashAmount}
+            </Tag>
+          );
+        }
         if (
           !(
             record.type === 0 ||
@@ -1173,7 +1197,6 @@ export const getLogsColumns = ({
         ) {
           return <></>;
         }
-        const other = getLogOther(record.other);
         const isSubscription = other?.billing_source === 'subscription';
         const estimatedTag = renderEstimatedChargeTag(other, t);
         if (isSubscription) {

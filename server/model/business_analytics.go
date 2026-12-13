@@ -1088,10 +1088,24 @@ func businessGlobalPaymentsBetween(start, end int64) (UserTopUpSummary, error) {
 }
 
 func businessSubscriptionsBetween(start, end int64, scope string) (SubscriptionOrdersSummary, error) {
-	if scope == BusinessMarketGlobal || scope == BusinessMarketEnterprise {
+	switch scope {
+	case BusinessMarketGlobal:
 		return SubscriptionOrdersSummary{}, nil
+	case BusinessMarketEnterprise:
+		return SumSuccessfulBeefTVMembershipOrdersBetween(start, end)
+	case BusinessMarketDomestic:
+		return SumSuccessfulSubscriptionOrdersBetween(start, end)
+	default:
+		dom, err := SumSuccessfulSubscriptionOrdersBetween(start, end)
+		if err != nil {
+			return SubscriptionOrdersSummary{}, err
+		}
+		bt, err := SumSuccessfulBeefTVMembershipOrdersBetween(start, end)
+		if err != nil {
+			return SubscriptionOrdersSummary{}, err
+		}
+		return MergeSubscriptionOrdersSummary(dom, bt), nil
 	}
-	return SumSuccessfulSubscriptionOrdersBetween(start, end)
 }
 
 // businessLegacyUSDQuota preserves the historical domestic/global projection.
@@ -1593,6 +1607,36 @@ func businessPaymentBreakdown(start, end int64, rate float64, requestedScope ...
 			AmountUSD:            usd,
 			RevenueCNYEquivalent: cny + usd*rate,
 		})
+	}
+	if (scope == BusinessMarketEnterprise || scope == BusinessMarketConsolidated) &&
+		DB != nil && DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
+		btRows := []struct {
+			PaymentMethod string
+			Count         int64
+			AmountFen     int64
+		}{}
+		btQuery := DB.Model(&BeefTVMembershipOrder{}).Where("status = ?", common.TopUpStatusSuccess)
+		if start > 0 {
+			btQuery = btQuery.Where("complete_time >= ?", start)
+		}
+		if end > 0 {
+			btQuery = btQuery.Where("complete_time <= ?", end)
+		}
+		if err := btQuery.Select("payment_method, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS amount_fen").
+			Group("payment_method").Scan(&btRows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range btRows {
+			cny := float64(row.AmountFen) / 100.0
+			key := firstNonEmptyAnalyticsString(row.PaymentMethod, "other")
+			items = append(items, BusinessBreakdownItem{
+				Key:                  "beeftv_membership:" + key,
+				Label:                "会员 · " + key,
+				Count:                row.Count,
+				AmountCNY:            cny,
+				RevenueCNYEquivalent: cny,
+			})
+		}
 	}
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].RevenueCNYEquivalent > items[j].RevenueCNYEquivalent

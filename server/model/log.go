@@ -258,10 +258,18 @@ func RecordLog(userId int, logType int, content string) {
 }
 
 func RecordLogForMarket(userId int, logType int, content, market string) {
+	RecordLogForMarketWithOther(userId, logType, content, market, nil)
+}
+
+func RecordLogForMarketWithOther(userId int, logType int, content, market string, other map[string]interface{}) {
 	if logType == LogTypeConsume && !common.LogConsumeEnabled {
 		return
 	}
 	username, _ := GetUsernameById(userId, false)
+	otherStr := ""
+	if len(other) > 0 {
+		otherStr = common.MapToJsonStr(other)
+	}
 	log := &Log{
 		Market:    normalizeWalletMarket(market),
 		UserId:    userId,
@@ -269,6 +277,7 @@ func RecordLogForMarket(userId int, logType int, content, market string) {
 		CreatedAt: common.GetTimestamp(),
 		Type:      logType,
 		Content:   content,
+		Other:     otherStr,
 	}
 	err := LOG_DB.Create(log).Error
 	if err != nil {
@@ -906,15 +915,39 @@ func excludeDeferredCursorHarnessUsage(tx *gorm.DB, includeDeferred bool) *gorm.
 	return tx.Where("(logs.other IS NULL OR logs.other NOT LIKE ?)", deferredCursorHarnessUsagePattern)
 }
 
+type logViewMode int
+
+const (
+	logViewRaw logViewMode = iota
+	logViewRequests
+	logViewOverview
+)
+
 func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
-	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, false, markets...)
+	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, logViewRaw, markets...)
 }
 
 func GetAllUsageLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
-	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, logType == LogTypeUnknown || logType == LogTypeConsume, markets...)
+	mode := logViewRaw
+	if logType == LogTypeUnknown || logType == LogTypeConsume {
+		mode = logViewRequests
+	}
+	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, mode, markets...)
 }
 
-func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, receipts bool, markets ...string) (logs []*Log, total int64, err error) {
+// GetAllConsoleLogs returns the unified console activity feed: async task
+// adjustment rows are folded just like view=requests when viewing All/Consume,
+// while top-ups, membership purchases, and management/cloud-space events stay
+// visible instead of being hidden behind a usage-only filter.
+func GetAllConsoleLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
+	mode := logViewRaw
+	if logType == LogTypeUnknown || logType == LogTypeConsume {
+		mode = logViewOverview
+	}
+	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, mode, markets...)
+}
+
+func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, mode logViewMode, markets ...string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		tx = LOG_DB
@@ -949,8 +982,11 @@ func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		tx = tx.Where("logs."+quotedLogGroupCol()+" = ?", group)
 	}
 	tx = excludeDeferredCursorHarnessUsage(tx, includeDeferred)
-	if receipts {
+	switch mode {
+	case logViewRequests:
 		tx = excludeTaskAdjustments(tx.Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund, LogTypeError}))
+	case logViewOverview:
+		tx = excludeTaskAdjustments(tx)
 	}
 	err = tx.Model(&Log{}).Count(&total).Error
 	if err != nil {
@@ -961,7 +997,7 @@ func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		return nil, 0, err
 	}
 
-	if receipts {
+	if mode == logViewRequests || mode == logViewOverview {
 		if err = projectTaskUsageLogsForAdmin(logs); err != nil {
 			return nil, 0, err
 		}
@@ -1012,18 +1048,30 @@ func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
-	return getUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, startIdx, num, group, requestId, includeDeferred, false, 0, markets...)
+	return getUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, startIdx, num, group, requestId, includeDeferred, logViewRaw, 0, markets...)
 }
 
 func GetUserUsageLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
-	return getUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, startIdx, num, group, requestId, includeDeferred, logType == LogTypeUnknown || logType == LogTypeConsume, 0, markets...)
+	mode := logViewRaw
+	if logType == LogTypeUnknown || logType == LogTypeConsume {
+		mode = logViewRequests
+	}
+	return getUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, startIdx, num, group, requestId, includeDeferred, mode, 0, markets...)
+}
+
+func GetUserConsoleLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, includeDeferred bool, markets ...string) (logs []*Log, total int64, err error) {
+	mode := logViewRaw
+	if logType == LogTypeUnknown || logType == LogTypeConsume {
+		mode = logViewOverview
+	}
+	return getUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, startIdx, num, group, requestId, includeDeferred, mode, 0, markets...)
 }
 
 func GetUserUsageLogsForToken(userID, tokenID, logType int, start, end int64, modelName string, offset, limit int, requestID, market string) ([]*Log, int64, error) {
-	return getUserLogs(userID, logType, start, end, modelName, "", offset, limit, "", requestID, false, true, tokenID, market)
+	return getUserLogs(userID, logType, start, end, modelName, "", offset, limit, "", requestID, false, logViewRequests, tokenID, market)
 }
 
-func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, includeDeferred bool, receipts bool, tokenID int, markets ...string) (logs []*Log, total int64, err error) {
+func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, includeDeferred bool, mode logViewMode, tokenID int, markets ...string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		tx = LOG_DB.Where("logs.user_id = ?", userId)
@@ -1058,8 +1106,11 @@ func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 		tx = tx.Where("logs."+quotedLogGroupCol()+" = ?", group)
 	}
 	tx = excludeDeferredCursorHarnessUsage(tx, includeDeferred)
-	if receipts {
+	switch mode {
+	case logViewRequests:
 		tx = excludeTaskAdjustmentsForUser(tx.Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund, LogTypeError}), userId)
+	case logViewOverview:
+		tx = excludeTaskAdjustmentsForUser(tx, userId)
 	}
 	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
 	if err != nil {
@@ -1072,7 +1123,7 @@ func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 		return nil, 0, errors.New("查询日志失败")
 	}
 
-	if receipts {
+	if mode == logViewRequests || mode == logViewOverview {
 		if err = projectTaskUsageLogs(logs); err != nil {
 			return nil, 0, err
 		}

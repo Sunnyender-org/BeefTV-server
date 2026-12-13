@@ -48,13 +48,6 @@ func requireBeefTVEnterpriseSite(c *gin.Context) bool {
 	return true
 }
 
-func recordEnterpriseManageLog(userID int, content string) {
-	if model.LOG_DB == nil || userID <= 0 || strings.TrimSpace(content) == "" {
-		return
-	}
-	model.RecordLogForMarket(userID, model.LogTypeManage, content, model.WalletMarketEnterprise)
-}
-
 func writeBeefTVDomainError(c *gin.Context, err error) {
 	if err == nil {
 		return
@@ -381,6 +374,15 @@ func UpdateBeefTVTeam(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("修改团队名称为「%s」（%s）", team.Name, team.PublicID),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "rename_team",
+			"team_public_id": team.PublicID,
+			"team_name":      team.Name,
+		},
+	)
 	common.ApiSuccess(c, gin.H{
 		"team": gin.H{
 			"id":     team.PublicID,
@@ -428,6 +430,30 @@ func TransferBeefTVTeamWallet(c *gin.Context) {
 		return
 	}
 	_ = model.InvalidateUserCache(userID)
+	dirLabel := "个人转入团队"
+	if strings.TrimSpace(req.Direction) == "to_personal" {
+		dirLabel = "团队转回个人"
+	}
+	transferCNY := 0.0
+	if common.QuotaPerUnit > 0 {
+		transferCNY = float64(amountQuota) / common.QuotaPerUnit
+	}
+	noteSuffix := ""
+	if trimmedNote := strings.TrimSpace(req.Note); trimmedNote != "" {
+		noteSuffix = "，备注=" + trimmedNote
+	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("团队算力划拨：%s ¥%.2f（团队「%s」%s%s）",
+			dirLabel, transferCNY, team.Name, team.PublicID, noteSuffix),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "wallet_transfer",
+			"direction":      strings.TrimSpace(req.Direction),
+			"amount_cny":     fmt.Sprintf("%.2f", transferCNY),
+			"team_public_id": team.PublicID,
+			"team_name":      team.Name,
+		},
+	)
 	var walletQuota int
 	if wallet, wErr := model.GetUserWalletForMarket(userID, model.WalletMarketEnterprise); wErr == nil {
 		walletQuota = wallet.Quota
@@ -546,6 +572,17 @@ func CreateBeefTVTeamInvite(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("创建团队邀请（%s，角色=%s，云空间上限=%s，最多可用 %d 次）",
+			publicID, invite.Role, formatCloudStorageOverrideLabel(invite.StorageLimitBytes), invite.MaxUses),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "create_invite",
+			"team_public_id": publicID,
+			"invite_id":      invite.ID,
+			"role":           invite.Role,
+		},
+	)
 	c.Header("Cache-Control", "no-store")
 	common.ApiSuccess(c, gin.H{
 		"invite":      invite,
@@ -592,6 +629,15 @@ func RevokeBeefTVTeamInvite(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("撤销团队邀请 #%d（%s）", inviteID, publicID),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "revoke_invite",
+			"team_public_id": publicID,
+			"invite_id":      inviteID,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"revoked": true})
 }
 
@@ -615,6 +661,16 @@ func AcceptBeefTVTeamInvite(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("通过邀请加入团队「%s」（%s，角色=%s）", team.Name, team.PublicID, member.Role),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "accept_invite",
+			"team_public_id": team.PublicID,
+			"team_name":      team.Name,
+			"role":           member.Role,
+		},
+	)
 	common.ApiSuccess(c, gin.H{
 		"team": gin.H{
 			"id":               team.PublicID,
@@ -673,6 +729,21 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(targetUserID,
+		fmt.Sprintf("团队管理员 #%d 调整成员 #%d 在团队 %s 的设置（角色=%s，状态=%s，消费限额模式=%s，云空间上限=%s）",
+			userID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
+		map[string]interface{}{
+			"category":            logCategoryBeefTVTeam,
+			"action":              "update_member",
+			"actor_user_id":       userID,
+			"target_user_id":      targetUserID,
+			"team_public_id":      publicID,
+			"role":                updated.Role,
+			"status":              updated.Status,
+			"limit_mode":          updated.LimitMode,
+			"storage_limit_bytes": updated.StorageLimitBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"member": updated})
 }
 
@@ -691,6 +762,16 @@ func RemoveBeefTVTeamMember(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
+	recordEnterpriseManageLogWithOther(targetUserID,
+		fmt.Sprintf("团队管理员 #%d 将成员 #%d 移出团队 %s", userID, targetUserID, publicID),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "remove_member",
+			"actor_user_id":  userID,
+			"target_user_id": targetUserID,
+			"team_public_id": publicID,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"removed": true})
 }
 
@@ -719,7 +800,19 @@ func AdminUpdateBeefTVPlan(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(actorID, fmt.Sprintf("超级管理员 #%d 调整 BeefTV 会员套餐 %s 配置", actorID, plan.Code))
+	recordEnterpriseManageLogWithOther(actorID,
+		fmt.Sprintf("超级管理员 #%d 调整 BeefTV 会员套餐 %s（月价 ¥%.2f / 年价 ¥%.2f，云空间 %s，月流量 %s，含 %d 席）",
+			actorID, plan.Code, float64(plan.MonthlyPriceFen)/100.0, float64(plan.YearlyPriceFen)/100.0,
+			formatCloudBytesHuman(plan.StorageLimitBytes), formatCloudBytesHuman(plan.MonthlyDownloadBytes), plan.IncludedSeats),
+		map[string]interface{}{
+			"category":               logCategoryBeefTVMembership,
+			"action":                 "admin_update_plan",
+			"actor_user_id":          actorID,
+			"plan_code":              plan.Code,
+			"storage_limit_bytes":    plan.StorageLimitBytes,
+			"monthly_download_bytes": plan.MonthlyDownloadBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"plan": buildBeefTVPlanViews([]model.BeefTVMembershipPlan{*plan})[0]})
 }
 
@@ -739,7 +832,31 @@ func AdminGrantBeefTVMembership(c *gin.Context) {
 	if logTarget <= 0 {
 		logTarget = actorID
 	}
-	recordEnterpriseManageLog(logTarget, fmt.Sprintf("超级管理员 #%d 手动开通 BeefTV %s（天数=%d，owner_type=%s，备注=%s）", actorID, params.PlanCode, params.DurationDays, params.OwnerType, strings.TrimSpace(params.Note)))
+	grantDetail := fmt.Sprintf("超级管理员 #%d 手动开通 BeefTV %s（天数=%d，归属=%s", actorID, params.PlanCode, params.DurationDays, params.OwnerType)
+	grantOther := map[string]interface{}{
+		"category":      logCategoryBeefTVMembership,
+		"action":        "admin_grant_membership",
+		"actor_user_id": actorID,
+		"plan_code":     params.PlanCode,
+		"duration_days": params.DurationDays,
+		"owner_type":    params.OwnerType,
+	}
+	if res != nil && res.Team != nil {
+		grantDetail += fmt.Sprintf("，团队「%s」%s", res.Team.Name, res.Team.PublicID)
+		grantOther["team_public_id"] = res.Team.PublicID
+		grantOther["team_name"] = res.Team.Name
+	}
+	if res != nil && res.Membership != nil && res.Membership.StorageLimitBytes > 0 {
+		grantDetail += fmt.Sprintf("，云空间 %s / 月流量 %s",
+			formatCloudBytesHuman(res.Membership.StorageLimitBytes),
+			formatCloudBytesHuman(res.Membership.MonthlyDownloadBytes))
+		grantOther["storage_limit_bytes"] = res.Membership.StorageLimitBytes
+	}
+	if note := strings.TrimSpace(params.Note); note != "" {
+		grantDetail += "，备注=" + note
+	}
+	grantDetail += "）"
+	recordEnterpriseManageLogWithOther(logTarget, grantDetail, grantOther)
 	common.ApiSuccess(c, gin.H{
 		"membership": res.Membership,
 		"team":       res.Team,
@@ -917,7 +1034,20 @@ func AdminAddBeefTVTeamMember(c *gin.Context) {
 		writeBeefTVAdminMemberError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(req.UserID, fmt.Sprintf("管理员 #%d 将用户 #%d 加入团队 %s（%s，角色=%s）", actorID, req.UserID, team.Name, team.PublicID, member.Role))
+	recordEnterpriseManageLogWithOther(req.UserID,
+		fmt.Sprintf("管理员 #%d 将用户 #%d 加入团队「%s」（%s，角色=%s，云空间上限=%s）",
+			actorID, req.UserID, team.Name, team.PublicID, member.Role, formatCloudStorageOverrideLabel(member.StorageLimitBytes)),
+		map[string]interface{}{
+			"category":            logCategoryBeefTVTeam,
+			"action":              "admin_add_member",
+			"actor_user_id":       actorID,
+			"target_user_id":      req.UserID,
+			"team_public_id":      team.PublicID,
+			"team_name":           team.Name,
+			"role":                member.Role,
+			"storage_limit_bytes": member.StorageLimitBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{
 		"team": gin.H{
 			"id":   team.PublicID,
@@ -957,7 +1087,21 @@ func AdminUpdateBeefTVTeamMember(c *gin.Context) {
 		writeBeefTVAdminMemberError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(targetUserID, fmt.Sprintf("管理员 #%d 调整用户 #%d 在团队 %s 的成员设置（角色=%s，状态=%s，限额模式=%s）", actorID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode))
+	recordEnterpriseManageLogWithOther(targetUserID,
+		fmt.Sprintf("管理员 #%d 调整用户 #%d 在团队 %s 的成员设置（角色=%s，状态=%s，消费限额模式=%s，云空间上限=%s）",
+			actorID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
+		map[string]interface{}{
+			"category":            logCategoryBeefTVTeam,
+			"action":              "admin_update_member",
+			"actor_user_id":       actorID,
+			"target_user_id":      targetUserID,
+			"team_public_id":      publicID,
+			"role":                updated.Role,
+			"status":              updated.Status,
+			"limit_mode":          updated.LimitMode,
+			"storage_limit_bytes": updated.StorageLimitBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"member": projectBeefTVMemberSelf(*updated, time.Now())})
 }
 
@@ -977,7 +1121,16 @@ func AdminRemoveBeefTVTeamMember(c *gin.Context) {
 		writeBeefTVAdminMemberError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(targetUserID, fmt.Sprintf("管理员 #%d 将用户 #%d 移出团队 %s", actorID, targetUserID, publicID))
+	recordEnterpriseManageLogWithOther(targetUserID,
+		fmt.Sprintf("管理员 #%d 将用户 #%d 移出团队 %s", actorID, targetUserID, publicID),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "admin_remove_member",
+			"actor_user_id":  actorID,
+			"target_user_id": targetUserID,
+			"team_public_id": publicID,
+		},
+	)
 	common.ApiSuccess(c, gin.H{"removed": true})
 }
 
@@ -1055,7 +1208,19 @@ func AdminUpdateBeefTVTeam(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(actorID, fmt.Sprintf("超级管理员 #%d 调整团队 %s（status=%s，custom_storage_bytes=%d）", actorID, updated.PublicID, updated.Status, updated.CustomStorageLimitBytes))
+	recordEnterpriseManageLogWithOther(actorID,
+		fmt.Sprintf("超级管理员 #%d 调整团队「%s」（%s，状态=%s，团队云空间覆盖=%s）",
+			actorID, updated.Name, updated.PublicID, updated.Status, formatCloudStorageOverrideLabel(updated.CustomStorageLimitBytes)),
+		map[string]interface{}{
+			"category":                   logCategoryBeefTVCloudSync,
+			"action":                     "admin_update_team_space",
+			"actor_user_id":              actorID,
+			"team_public_id":             updated.PublicID,
+			"team_name":                  updated.Name,
+			"status":                     updated.Status,
+			"custom_storage_limit_bytes": updated.CustomStorageLimitBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{
 		"team": gin.H{
 			"id":                         updated.PublicID,
@@ -1088,7 +1253,18 @@ func AdminSetUserCloudSyncOverride(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(targetUserID, fmt.Sprintf("超级管理员 #%d 调整用户 #%d 个人云空间上限覆盖为 %d 字节（备注=%s）", actorID, targetUserID, saved.CustomStorageLimitBytes, saved.Note))
+	recordEnterpriseManageLogWithOther(targetUserID,
+		fmt.Sprintf("超级管理员 #%d 调整用户 #%d 个人云空间上限覆盖为 %s（备注=%s）",
+			actorID, targetUserID, formatCloudStorageOverrideLabel(saved.CustomStorageLimitBytes), saved.Note),
+		map[string]interface{}{
+			"category":                   logCategoryBeefTVCloudSync,
+			"action":                     "admin_override_personal_space",
+			"space_type":                 "personal",
+			"actor_user_id":              actorID,
+			"target_user_id":             targetUserID,
+			"custom_storage_limit_bytes": saved.CustomStorageLimitBytes,
+		},
+	)
 	common.ApiSuccess(c, gin.H{
 		"override":   saved,
 		"cloud_sync": service.GetPersonalCloudSyncSummaryForWeb(c.Request.Context(), targetUserID),
@@ -1115,7 +1291,14 @@ func AdminUpdateCloudSyncConfig(c *gin.Context) {
 		writeBeefTVDomainError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(actorID, fmt.Sprintf("超级管理员 #%d 更新云同步运行配置", actorID))
+	recordEnterpriseManageLogWithOther(actorID,
+		fmt.Sprintf("超级管理员 #%d 更新云同步运行配置", actorID),
+		map[string]interface{}{
+			"category":      logCategoryBeefTVCloudSync,
+			"action":        "admin_update_config",
+			"actor_user_id": actorID,
+		},
+	)
 	overview, err := service.GetAdminCloudSyncOverview(c.Request.Context())
 	if err != nil {
 		common.ApiError(c, err)
@@ -1131,6 +1314,17 @@ func AdminRunCloudSyncGC(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	recordEnterpriseManageLog(actorID, fmt.Sprintf("超级管理员 #%d 手动执行全站云同步回收站清理（画布=%d，素材=%d，释放=%d 字节）", actorID, res.PurgedTrashCanvases, res.DeletedCOSBlobs, res.FreedBytes))
+	recordEnterpriseManageLogWithOther(actorID,
+		fmt.Sprintf("超级管理员 #%d 手动执行全站云同步回收站清理（清理画布 %d 个，素材 %d 个，释放 %s）",
+			actorID, res.PurgedTrashCanvases, res.DeletedCOSBlobs, formatCloudBytesHuman(res.FreedBytes)),
+		map[string]interface{}{
+			"category":        logCategoryBeefTVCloudSync,
+			"action":          "admin_gc",
+			"actor_user_id":   actorID,
+			"purged_canvases": res.PurgedTrashCanvases,
+			"freed_blobs":     res.DeletedCOSBlobs,
+			"freed_bytes":     res.FreedBytes,
+		},
+	)
 	common.ApiSuccess(c, res)
 }

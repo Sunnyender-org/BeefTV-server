@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -722,4 +723,136 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 		return nil, nil, false, err
 	}
 	return &finalOrder, finalResult, transitioned, nil
+}
+
+// SumSuccessfulBeefTVMembershipOrdersBetween returns count, paid CNY cash, and
+// plan breakdown of settled BeefTV standalone membership / seat-expansion orders
+// in [start, end] (by complete_time). These orders never write to top_ups.
+func SumSuccessfulBeefTVMembershipOrdersBetween(start, end int64) (SubscriptionOrdersSummary, error) {
+	return sumSuccessfulBeefTVMembershipOrders(nil, start, end)
+}
+
+// SumSuccessfulBeefTVMembershipOrdersForUsersBetween scopes settled BeefTV
+// membership orders to the given user IDs.
+func SumSuccessfulBeefTVMembershipOrdersForUsersBetween(userIDs []int, start, end int64) (SubscriptionOrdersSummary, error) {
+	if len(userIDs) == 0 {
+		return SubscriptionOrdersSummary{}, nil
+	}
+	return sumSuccessfulBeefTVMembershipOrders(userIDs, start, end)
+}
+
+func beefTVMembershipOrderSummaryTitle(action, planName, planCode string) string {
+	base := strings.TrimSpace(planName)
+	if base == "" {
+		base = strings.TrimSpace(planCode)
+	}
+	if strings.TrimSpace(action) == BeefTVMembershipOrderActionAddSeats {
+		if base == "" {
+			return "团队增购席位"
+		}
+		return base + " · 增购席位"
+	}
+	if base == "" {
+		return "BeefTV 会员"
+	}
+	return base
+}
+
+func sumSuccessfulBeefTVMembershipOrders(userIDs []int, start, end int64) (SubscriptionOrdersSummary, error) {
+	if DB == nil || !DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
+		return SubscriptionOrdersSummary{}, nil
+	}
+	type aggRow struct {
+		Action   string
+		PlanCode string
+		PlanName string
+		Count    int64
+		TotalFen int64
+	}
+	q := DB.Model(&BeefTVMembershipOrder{}).Where("status = ?", common.TopUpStatusSuccess)
+	if len(userIDs) > 0 {
+		q = q.Where("user_id IN ?", userIDs)
+	}
+	if start > 0 {
+		q = q.Where("complete_time >= ?", start)
+	}
+	if end > 0 {
+		q = q.Where("complete_time <= ?", end)
+	}
+	var rows []aggRow
+	if err := q.Select("action, plan_code, plan_name, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS total_fen").
+		Group("action, plan_code, plan_name").
+		Scan(&rows).Error; err != nil {
+		return SubscriptionOrdersSummary{}, err
+	}
+	var totalCount int64
+	var totalFen int64
+	byTitle := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		totalCount += r.Count
+		totalFen += r.TotalFen
+		title := beefTVMembershipOrderSummaryTitle(r.Action, r.PlanName, r.PlanCode)
+		byTitle[title] += r.Count
+	}
+	plans := make([]SubscriptionPlanSalesSummary, 0, len(byTitle))
+	for title, cnt := range byTitle {
+		plans = append(plans, SubscriptionPlanSalesSummary{
+			PlanId:    0,
+			PlanTitle: title,
+			Count:     cnt,
+		})
+	}
+	sort.Slice(plans, func(i, j int) bool {
+		if plans[i].Count != plans[j].Count {
+			return plans[i].Count > plans[j].Count
+		}
+		return plans[i].PlanTitle < plans[j].PlanTitle
+	})
+	return SubscriptionOrdersSummary{
+		Count:    totalCount,
+		MoneyCNY: float64(totalFen) / 100.0,
+		Plans:    plans,
+	}, nil
+}
+
+// MergeSubscriptionOrdersSummary combines legacy domestic subscription summaries
+// with BeefTV standalone membership order summaries without mutating inputs.
+func MergeSubscriptionOrdersSummary(a, b SubscriptionOrdersSummary) SubscriptionOrdersSummary {
+	if a.Count == 0 && a.MoneyCNY == 0 && a.MoneyUSD == 0 && len(a.Plans) == 0 {
+		return b
+	}
+	if b.Count == 0 && b.MoneyCNY == 0 && b.MoneyUSD == 0 && len(b.Plans) == 0 {
+		return a
+	}
+	type planKey struct {
+		id    int
+		title string
+	}
+	mergedMap := make(map[planKey]SubscriptionPlanSalesSummary, len(a.Plans)+len(b.Plans))
+	for _, list := range [][]SubscriptionPlanSalesSummary{a.Plans, b.Plans} {
+		for _, p := range list {
+			k := planKey{id: p.PlanId, title: p.PlanTitle}
+			existing := mergedMap[k]
+			existing.PlanId = p.PlanId
+			existing.PlanTitle = p.PlanTitle
+			existing.Count += p.Count
+			mergedMap[k] = existing
+		}
+	}
+	plans := make([]SubscriptionPlanSalesSummary, 0, len(mergedMap))
+	for _, p := range mergedMap {
+		plans = append(plans, p)
+	}
+	sort.Slice(plans, func(i, j int) bool {
+		if plans[i].Count != plans[j].Count {
+			return plans[i].Count > plans[j].Count
+		}
+		return plans[i].PlanTitle < plans[j].PlanTitle
+	})
+	return SubscriptionOrdersSummary{
+		Count:    a.Count + b.Count,
+		MoneyCNY: a.MoneyCNY + b.MoneyCNY,
+		MoneyUSD: a.MoneyUSD + b.MoneyUSD,
+		Plans:    plans,
+	}
 }

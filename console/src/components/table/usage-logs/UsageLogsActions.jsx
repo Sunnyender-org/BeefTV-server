@@ -37,7 +37,8 @@ const renderSubscriptionPlanCounts = (stat, t) => {
   return plans
     .map((plan) => {
       const title = String(plan?.plan_title || '').trim() || t('未知会员');
-      return `${title} ${Number(plan?.count || 0)} ${t('张')}`;
+      const unit = Number(plan?.plan_id || 0) > 0 ? t('张') : t('单');
+      return `${title} ${Number(plan?.count || 0)} ${unit}`;
     })
     .join(' · ');
 };

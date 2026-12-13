@@ -60,6 +60,7 @@ type CloudSyncCanvasDetail struct {
 
 type CloudSyncPutCanvasRequest struct {
 	BaseRevision         int64             `json:"base_revision"`
+	RestoreFromRevision  int64             `json:"restore_from_revision,omitempty"`
 	Title                string            `json:"title"`
 	FolderID             *string           `json:"folder_id,omitempty"`
 	FolderName           *string           `json:"folder_name,omitempty"`
@@ -73,10 +74,12 @@ type CloudSyncPutCanvasRequest struct {
 }
 
 type CloudSyncDeleteCanvasResponse struct {
-	CanvasID      string `json:"canvas_id"`
-	CloudRevision int64  `json:"cloud_revision"`
-	Deleted       bool   `json:"deleted"`
-	UpdatedAt     int64  `json:"updated_at"`
+	CanvasID       string `json:"canvas_id"`
+	Title          string `json:"title,omitempty"`
+	CloudRevision  int64  `json:"cloud_revision"`
+	Deleted        bool   `json:"deleted"`
+	AlreadyDeleted bool   `json:"already_deleted,omitempty"`
+	UpdatedAt      int64  `json:"updated_at"`
 }
 
 type CloudSyncRevisionSummary struct {
@@ -718,10 +721,12 @@ func DeleteCloudSyncCanvasForSpace(ctx context.Context, userID int, teamPublicID
 		}
 		if existing.Deleted {
 			result = &CloudSyncDeleteCanvasResponse{
-				CanvasID:      existing.CanvasID,
-				CloudRevision: existing.CloudRevision,
-				Deleted:       true,
-				UpdatedAt:     existing.UpdatedAt,
+				CanvasID:       existing.CanvasID,
+				Title:          existing.Title,
+				CloudRevision:  existing.CloudRevision,
+				Deleted:        true,
+				AlreadyDeleted: true,
+				UpdatedAt:      existing.UpdatedAt,
 			}
 			return nil
 		}
@@ -770,6 +775,7 @@ func DeleteCloudSyncCanvasForSpace(ctx context.Context, userID int, teamPublicID
 
 		result = &CloudSyncDeleteCanvasResponse{
 			CanvasID:      canvasID,
+			Title:         existing.Title,
 			CloudRevision: newRev,
 			Deleted:       true,
 			UpdatedAt:     now,

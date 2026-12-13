@@ -44,6 +44,7 @@ import {
   describeEstimatedUsageDetail,
 } from '../../helpers';
 import { usesTaskBillingProcess } from '../../helpers/task-log-billing';
+import { buildBeefTVLogExpandItems } from '../../components/table/usage-logs/usage-logs-beeftv-format';
 import { ITEMS_PER_PAGE } from '../../constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import ParamOverrideEntry from '../../components/table/usage-logs/components/ParamOverrideEntry';
@@ -829,13 +830,18 @@ export const useLogsData = () => {
           ),
         });
       }
-      if (isAdminUser && logs[i].type !== 6) {
+      const beefTVExpandItems = buildBeefTVLogExpandItems(logs[i], other, t);
+      if (beefTVExpandItems.length > 0) {
+        expandDataLocal.push(...beefTVExpandItems);
+      }
+      const isModelRequestLog = logs[i].type === 2 || logs[i].type === 5;
+      if (isAdminUser && isModelRequestLog) {
         expandDataLocal.push({
           key: t('请求转换'),
           value: requestConversionDisplayValue(other?.request_conversion),
         });
       }
-      if (isAdminUser && logs[i].type !== 6 && !other?.task_usage_state) {
+      if (isAdminUser && isModelRequestLog && !other?.task_usage_state) {
         let localCountMode = '';
         if (other?.admin_info?.local_count_tokens) {
           localCountMode = t('本地计费');
@@ -894,7 +900,7 @@ export const useLogsData = () => {
         market: market || '',
         request_id,
         include_deferred: String(include_deferred),
-        view: 'requests',
+        view: 'overview',
       });
       if (isAdminUser) {
         params.set('username', username);

@@ -29,8 +29,11 @@ func GetAllLogs(c *gin.Context) {
 	requestId := strings.TrimSpace(c.Query("request_id"))
 	includeDeferred, _ := strconv.ParseBool(c.Query("include_deferred"))
 	getLogs := model.GetAllLogs
-	if c.Query("view") == "requests" {
+	switch c.Query("view") {
+	case "requests":
 		getLogs = model.GetAllUsageLogs
+	case "overview":
+		getLogs = model.GetAllConsoleLogs
 	}
 	logs, total, err := getLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), channel, group, requestId, includeDeferred, market)
 	if err != nil {
@@ -55,8 +58,11 @@ func GetUserLogs(c *gin.Context) {
 	requestId := strings.TrimSpace(c.Query("request_id"))
 	includeDeferred, _ := strconv.ParseBool(c.Query("include_deferred"))
 	getLogs := model.GetUserLogs
-	if c.Query("view") == "requests" {
+	switch c.Query("view") {
+	case "requests":
 		getLogs = model.GetUserUsageLogs
+	case "overview":
+		getLogs = model.GetUserConsoleLogs
 	}
 	var logs []*model.Log
 	var total int64
@@ -165,6 +171,17 @@ func GetLogsStat(c *gin.Context) {
 			if sterr != nil {
 				common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersForUsersBetween failed: " + sterr.Error())
 			}
+			if market == "" || market == model.WalletMarketEnterprise {
+				btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersForUsersBetween(userIDs, startTimestamp, endTimestamp)
+				if bterr != nil {
+					topupError = true
+					common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersForUsersBetween failed: " + bterr.Error())
+				} else if btSub.Count > 0 {
+					topup.Count += btSub.Count
+					topup.MoneyCNY += btSub.MoneyCNY
+					subStat = model.MergeSubscriptionOrdersSummary(subStat, btSub)
+				}
+			}
 		}
 	} else {
 		topup, terr = model.SumAllTopUpsBetween(startTimestamp, endTimestamp, market)
@@ -172,13 +189,25 @@ func GetLogsStat(c *gin.Context) {
 			topupError = true
 			common.SysError("GetLogsStat: SumAllTopUpsBetween failed: " + terr.Error())
 		}
-		// 同窗口内全平台月卡售出汇总（成功订阅订单）。金额不再叠加到支付额度展示，
-		// 前端主要用 plan counts 渲染 "月卡售出 N 张" chip。失败不阻塞主指标。
+		// 同窗口内全平台月卡与 BeefTV 会员售出汇总（成功订阅/会员订单）。
+		// 传统月卡在支付完成时已镜像进 top_ups；BeefTV 会员独立订单不进 top_ups，
+		// 因此需把 BeefTV 会员实付金额与单量补入支付额度，并一并展示在会员售出结构 chip。
 		if market == "" || market == model.WalletMarketDomestic {
 			subStat, sterr = model.SumSuccessfulSubscriptionOrdersBetween(startTimestamp, endTimestamp)
 		}
 		if sterr != nil {
 			common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersBetween failed: " + sterr.Error())
+		}
+		if market == "" || market == model.WalletMarketEnterprise {
+			btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersBetween(startTimestamp, endTimestamp)
+			if bterr != nil {
+				topupError = true
+				common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersBetween failed: " + bterr.Error())
+			} else if btSub.Count > 0 {
+				topup.Count += btSub.Count
+				topup.MoneyCNY += btSub.MoneyCNY
+				subStat = model.MergeSubscriptionOrdersSummary(subStat, btSub)
+			}
 		}
 	}
 	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, "")

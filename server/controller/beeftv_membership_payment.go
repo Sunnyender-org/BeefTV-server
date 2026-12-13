@@ -485,8 +485,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 			}
 			if transitioned {
 				_ = model.InvalidateUserCache(order.UserID)
-				recordEnterpriseManageLog(order.UserID, fmt.Sprintf("微信支付完成会员订单 %s（%s，实付 ¥%.2f）",
-					completedOrder.TradeNo, completedOrder.PlanName, float64(completedOrder.AmountFen)/100.0))
+				recordBeefTVMembershipPurchaseLog(completedOrder, res, "微信支付")
 			}
 			payload := gin.H{
 				"status":      common.TopUpStatusSuccess,
@@ -586,8 +585,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 			}
 			if transitioned {
 				_ = model.InvalidateUserCache(order.UserID)
-				recordEnterpriseManageLog(order.UserID, fmt.Sprintf("支付宝完成会员订单 %s（%s，实付 ¥%.2f）",
-					completedOrder.TradeNo, completedOrder.PlanName, float64(completedOrder.AmountFen)/100.0))
+				recordBeefTVMembershipPurchaseLog(completedOrder, subRes, "支付宝")
 			}
 			payload := gin.H{
 				"status":      common.TopUpStatusSuccess,
@@ -686,7 +684,7 @@ func handleWeChatMembershipNotify(c *gin.Context, tx *service.WeChatPayTransacti
 		return
 	}
 
-	completed, _, transitioned, compErr := model.CompleteBeefTVMembershipOrder(tx.OutTradeNo, tx.TransactionID, tx.Amount.Total, time.Now())
+	completed, subRes, transitioned, compErr := model.CompleteBeefTVMembershipOrder(tx.OutTradeNo, tx.TransactionID, tx.Amount.Total, time.Now())
 	if compErr != nil {
 		log.Printf("wechat membership notify complete failed: trade_no=%s err=%v", tx.OutTradeNo, compErr)
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "FAIL", "message": "settlement failed"})
@@ -694,8 +692,7 @@ func handleWeChatMembershipNotify(c *gin.Context, tx *service.WeChatPayTransacti
 	}
 	if transitioned {
 		_ = model.InvalidateUserCache(completed.UserID)
-		recordEnterpriseManageLog(completed.UserID, fmt.Sprintf("微信支付回调开通会员订单 %s（%s，实付 ¥%.2f）",
-			completed.TradeNo, completed.PlanName, float64(completed.AmountFen)/100.0))
+		recordBeefTVMembershipPurchaseLog(completed, subRes, "微信支付回调")
 	}
 	common.MarkWebhookEventProcessed(dedupKey)
 	c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
@@ -734,7 +731,7 @@ func handleAlipayMembershipNotify(c *gin.Context, outTradeNo, alipayTradeNo, tot
 		return
 	}
 
-	completed, _, transitioned, compErr := model.CompleteBeefTVMembershipOrder(outTradeNo, alipayTradeNo, paidFen, time.Now())
+	completed, subRes, transitioned, compErr := model.CompleteBeefTVMembershipOrder(outTradeNo, alipayTradeNo, paidFen, time.Now())
 	if compErr != nil {
 		log.Printf("alipay membership notify complete failed: trade_no=%s err=%v", outTradeNo, compErr)
 		c.String(http.StatusInternalServerError, "failure")
@@ -742,8 +739,7 @@ func handleAlipayMembershipNotify(c *gin.Context, outTradeNo, alipayTradeNo, tot
 	}
 	if transitioned {
 		_ = model.InvalidateUserCache(completed.UserID)
-		recordEnterpriseManageLog(completed.UserID, fmt.Sprintf("支付宝回调开通会员订单 %s（%s，实付 ¥%.2f）",
-			completed.TradeNo, completed.PlanName, float64(completed.AmountFen)/100.0))
+		recordBeefTVMembershipPurchaseLog(completed, subRes, "支付宝回调")
 	}
 	common.MarkWebhookEventProcessed(dedupKey)
 	c.String(http.StatusOK, "success")

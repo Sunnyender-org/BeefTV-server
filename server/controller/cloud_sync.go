@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -62,6 +63,18 @@ func writeCloudSyncOK(c *gin.Context, data any) {
 func writeCloudSyncError(c *gin.Context, err error) {
 	var syncErr *service.CloudSyncError
 	if errors.As(err, &syncErr) {
+		if syncErr.Code == "sync_quota_exceeded" ||
+			syncErr.Code == "sync_member_storage_quota_exceeded" ||
+			syncErr.Code == "sync_download_quota_exceeded" {
+			teamID := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTeamPublicId))
+			if teamID == "" {
+				teamID = strings.TrimSpace(c.Query("team_id"))
+			}
+			if teamID == "" {
+				teamID = strings.TrimSpace(c.GetHeader(constant.HeaderBeefTVTeamID))
+			}
+			recordCloudSyncLimitLog(c.GetInt("id"), teamID, syncErr)
+		}
 		body := gin.H{
 			"success": false,
 			"code":    syncErr.Code,
@@ -268,6 +281,31 @@ func PutCloudSyncCanvas(c *gin.Context) {
 		writeCloudSyncError(c, err)
 		return
 	}
+	summary := truncateAuditTextUTF8(req.Summary, 240)
+	if req.RestoreFromRevision > 0 || strings.HasPrefix(summary, "恢复自 v") {
+		title := truncateAuditTextUTF8(resp.Title, 120)
+		if title == "" {
+			title = resp.CanvasID
+		}
+		restoreDesc := summary
+		if req.RestoreFromRevision > 0 {
+			restoreDesc = fmt.Sprintf("恢复自 v%d", req.RestoreFromRevision)
+		}
+		extra := map[string]interface{}{
+			"canvas_id":      resp.CanvasID,
+			"canvas_title":   title,
+			"cloud_revision": resp.CloudRevision,
+			"summary":        restoreDesc,
+		}
+		if req.RestoreFromRevision > 0 {
+			extra["restore_from_revision"] = req.RestoreFromRevision
+		}
+		recordCloudSyncEventLog(c.GetInt("id"), teamID, "restore_revision",
+			fmt.Sprintf("云空间恢复画布历史版本「%s」（%s，%s -> 新版本 v%d，%s）",
+				title, resp.CanvasID, restoreDesc, resp.CloudRevision, formatCloudSpaceLabel(teamID, "")),
+			extra,
+		)
+	}
 	writeCloudSyncOK(c, resp)
 }
 
@@ -297,6 +335,26 @@ func DeleteCloudSyncCanvas(c *gin.Context) {
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
+	}
+	if !resp.AlreadyDeleted {
+		title := truncateAuditTextUTF8(resp.Title, 120)
+		nameLabel := resp.CanvasID
+		if title != "" {
+			nameLabel = fmt.Sprintf("「%s」（%s）", title, resp.CanvasID)
+		}
+		extra := map[string]interface{}{
+			"canvas_id":      resp.CanvasID,
+			"cloud_revision": resp.CloudRevision,
+			"device_name":    truncateAuditTextUTF8(deviceName, 80),
+		}
+		if title != "" {
+			extra["canvas_title"] = title
+		}
+		recordCloudSyncEventLog(c.GetInt("id"), teamID, "delete_canvas",
+			fmt.Sprintf("云空间删除画布 %s（版本 v%d，已移入回收站，%s）",
+				nameLabel, resp.CloudRevision, formatCloudSpaceLabel(teamID, "")),
+			extra,
+		)
 	}
 	writeCloudSyncOK(c, resp)
 }
@@ -359,6 +417,7 @@ func PurgeCloudSyncTrash(c *gin.Context) {
 		writeCloudSyncError(c, err)
 		return
 	}
+	recordCloudSyncPurgeTrashLog(c.GetInt("id"), teamID, resp)
 	writeCloudSyncOK(c, resp)
 }
 
@@ -404,5 +463,6 @@ func PurgeCloudSyncTrashWeb(c *gin.Context) {
 		writeCloudSyncError(c, err)
 		return
 	}
+	recordCloudSyncPurgeTrashLog(c.GetInt("id"), teamID, resp)
 	writeCloudSyncOK(c, resp)
 }
