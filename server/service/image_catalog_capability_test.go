@@ -39,6 +39,7 @@ func TestImageCatalogCapabilitiesUseMappedUpstreamGroupAndDeclaredOpaqueModel(t 
 		{5, constant.ChannelTypeTencent, 1, "cooling", "member", `{"cooling":"hy-image-v3"}`, `{}`, time.Now().Add(time.Hour).Unix()},
 		{6, constant.ChannelTypeTencent, 1, "gpt-image-2.6-sunburst", "member", `{"gpt-image-2.6-sunburst":"vod/OG/image2.6_sunburst"}`, `{}`, 0},
 		{7, constant.ChannelTypeVolcEngine, 1, "dola-seedream-5-5-261028", "member", `{}`, `{}`, 0},
+		{20, constant.ChannelTypeVolcEngine, 1, "dola-seedream-5-5-261028", "member", `{}`, `{}`, 0},
 		{8, constant.ChannelTypeTencent, 1, "midjourney-v8.2", "member", `{"midjourney-v8.2":"vod/MJ/v8.2"}`, `{}`, 0},
 		{9, constant.ChannelTypeTencent, 1, "midjourney-v8.2", "member", `{"midjourney-v8.2":"vod/MJ/v8.2"}`, `{}`, 0},
 		{10, constant.ChannelTypeTencent, 1, "mj-route-ratios", "member", `{}`, string(mjRouteSettings), 0},

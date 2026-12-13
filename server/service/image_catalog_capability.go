@@ -471,7 +471,7 @@ func mergeImageCatalogCapability(out map[string]*dto.ImageCapabilityConfig, name
 	current.References.MaxImages = max(current.References.MaxImages, c.References.MaxImages)
 	current.References.PromptMaxChars = max(current.References.PromptMaxChars, c.References.PromptMaxChars)
 	current.References.MaskSupported = current.References.MaskSupported || c.References.MaskSupported
-	current.Size.Values = mergeImageCatalogStrings(current.Size.Values, c.Size.Values)
+	current.Size.Values = mergeOrderedStrings(current.Size.Values, c.Size.Values)
 	current.Size.Tiers = mergeImageSizeTiers(current.Size.Tiers, c.Size.Tiers)
 	if current.Size.Parameter == c.Size.Parameter {
 		current.Size.Presets = mergeImageCatalogPresets(current.Size.Presets, c.Size.Presets)
