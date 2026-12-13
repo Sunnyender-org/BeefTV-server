@@ -156,16 +156,20 @@ func handleTTSResponse(c *gin.Context, resp *http.Response, info *relaycommon.Re
 			)
 		}
 
-		// Determine content type - default to mp3
-		contentType := "audio/mpeg"
+		// Determine content type from the requested audio format (default mp3).
+		contentType := getContentTypeByFormat(strings.ToLower(strings.TrimSpace(c.GetString("minimax_audio_format"))))
 
 		c.Data(http.StatusOK, contentType, audioData)
 	}
 
+	promptTokens := info.GetEstimatePromptTokens()
+	if minimaxResp.ExtraInfo.UsageCharacters > 0 {
+		promptTokens = int(minimaxResp.ExtraInfo.UsageCharacters)
+	}
 	usage = &dto.Usage{
-		PromptTokens:     info.GetEstimatePromptTokens(),
+		PromptTokens:     promptTokens,
 		CompletionTokens: 0,
-		TotalTokens:      int(minimaxResp.ExtraInfo.UsageCharacters),
+		TotalTokens:      promptTokens,
 	}
 
 	return usage, nil

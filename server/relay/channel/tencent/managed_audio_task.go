@@ -154,8 +154,16 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 		if req.Speed != nil {
 			wire["speed"] = *req.Speed
 		}
-		if instr := strings.TrimSpace(req.Instructions); instr != "" {
-			wire["instructions"] = instr
+		if refAudioURL == "" {
+			if instr := strings.TrimSpace(req.Instructions); instr != "" {
+				wire["instructions"] = instr
+			}
+		}
+		if refText := extractOptionalJSONString(req.RefText, req.Metadata, "ref_text"); refText != "" {
+			wire["ref_text"] = refText
+		}
+		if lang := extractOptionalJSONString(req.Language, req.Metadata, "language"); lang != "" {
+			wire["language"] = lang
 		}
 		if refAudioURL != "" {
 			wire["metadata"] = map[string]any{
@@ -313,7 +321,83 @@ func (a *ManagedAudioTaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.Re
 	}
 	noRedirect := *client
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return noRedirect.Do(req)
+	const maxConcurrencyRetries = 3
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			req, err = http.NewRequestWithContext(c.Request.Context(), http.MethodPost, a.endpoint, bytes.NewReader(raw))
+			if err != nil {
+				return nil, service.WrapVideoSubmitPreSendError(c, errors.New("audio request unavailable"))
+			}
+			if err = a.BuildRequestHeader(c, req, info); err != nil {
+				return nil, service.WrapVideoSubmitPreSendError(c, err)
+			}
+		}
+		resp, doErr := noRedirect.Do(req)
+		if doErr != nil || resp == nil {
+			return resp, doErr
+		}
+		// TokenHub sync audio endpoints return HTTP 429 with code 429005 when
+		// concurrent slots are full and upstream queueing is disabled. Because
+		// this gateway rejection never creates a task or charges quota, bounded
+		// jittered retries safely absorb burst spikes before surfacing 429.
+		if !a.vod && !a.selfHosted && resp.StatusCode == http.StatusTooManyRequests && attempt < maxConcurrencyRetries {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			_ = resp.Body.Close()
+			if readErr == nil && isTokenHubConcurrencyLimitRejection(body) {
+				if waitErr := managedAudioRetryWait(c.Request.Context(), attempt); waitErr == nil {
+					continue
+				}
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			return resp, nil
+		}
+		return resp, nil
+	}
+}
+
+var managedAudioRetryBackoffs = []time.Duration{
+	800 * time.Millisecond,
+	1800 * time.Millisecond,
+	3500 * time.Millisecond,
+}
+
+var managedAudioRetryWait = func(ctx context.Context, attempt int) error {
+	base := managedAudioRetryBackoffs[len(managedAudioRetryBackoffs)-1]
+	if attempt >= 0 && attempt < len(managedAudioRetryBackoffs) {
+		base = managedAudioRetryBackoffs[attempt]
+	}
+	jitter := time.Duration(time.Now().UnixNano()%300) * time.Millisecond
+	timer := time.NewTimer(base + jitter)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func isTokenHubConcurrencyLimitRejection(body []byte) bool {
+	lower := strings.ToLower(strings.TrimSpace(string(body)))
+	return strings.Contains(lower, "429005") || strings.Contains(lower, "concurrency limit reached")
+}
+
+func extractOptionalJSONString(topLevel []byte, metadata []byte, key string) string {
+	if len(topLevel) > 0 && string(topLevel) != "null" {
+		var val string
+		if common.Unmarshal(topLevel, &val) == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	if len(metadata) > 0 {
+		var m map[string]any
+		if common.Unmarshal(metadata, &m) == nil {
+			if raw, ok := m[key].(string); ok && strings.TrimSpace(raw) != "" {
+				return strings.TrimSpace(raw)
+			}
+		}
+	}
+	return ""
 }
 func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (string, []byte, *dto.TaskError) {
 	fail := func(message string) (string, []byte, *dto.TaskError) {
@@ -542,7 +626,11 @@ func describeManagedAudioUpstreamRejection(upstream tokenHubAudioResponse) strin
 		return "提示词或参考素材触发安全审核拦截，请调整内容后重试"
 	case strings.Contains(lower, "429005") || strings.Contains(lower, "concurrency limit reached"):
 		return "当前语音服务并发已满，本次未扣费，请稍后重试"
-	case strings.Contains(lower, "invalid voice") || strings.Contains(lower, "invalid speaker") || strings.Contains(lower, "45002000") || strings.Contains(lower, "access to this voice_id") || strings.Contains(lower, "voice id not exist") || strings.Contains(lower, "voice_id not exist") || strings.Contains(lower, "voice does not exist") || (strings.Contains(lower, "speaker") && strings.Contains(lower, "not found")):
+	case strings.Contains(lower, "504001") || strings.Contains(lower, "codegatewaytimeout") || strings.Contains(lower, "upstream response timed out"):
+		return "语音合成上游响应超时，请稍后查询任务状态或缩短文本后重试"
+	case strings.Contains(lower, "45000030") || strings.Contains(lower, "fail to convert model to resource_id"):
+		return "音频服务暂时无法匹配当前模型资源，本次未扣费，请稍后重试或切换其他音频模型"
+	case strings.Contains(lower, "45001115") || strings.Contains(lower, "invalid voice") || strings.Contains(lower, "invalid speaker") || strings.Contains(lower, "45002000") || strings.Contains(lower, "access to this voice_id") || strings.Contains(lower, "voice id not exist") || strings.Contains(lower, "voice_id not exist") || strings.Contains(lower, "voice does not exist") || (strings.Contains(lower, "speaker") && strings.Contains(lower, "not found")):
 		return "所选音色不存在或不可用，本次未扣费，请切换其他预设音色或使用全能参考模式"
 	case strings.Contains(lower, "image") && (strings.Contains(lower, "invalid") || strings.Contains(lower, "decode") || strings.Contains(lower, "download")):
 		return "参考图片无法识别，请更换清晰的人物或角色图片后重试"
@@ -601,6 +689,49 @@ func isManagedAudioInternalUpstreamFailure(upstream tokenHubAudioResponse, lower
 		strings.Contains(lower, "internalserviceerror") ||
 		strings.Contains(lower, "service unavailable") ||
 		strings.Contains(lower, ", body: {")
+}
+
+// SanitizeManagedAudioSubmitError maps a non-200 managed audio upstream response
+// (such as TokenHub 429005 concurrency limits or 502 business rejections) into
+// caller-safe Chinese copy so raw supplier JSON never leaks to end users.
+func SanitizeManagedAudioSubmitError(statusCode int, raw []byte) (string, string, int) {
+	var upstream tokenHubAudioResponse
+	if common.Unmarshal(raw, &upstream) != nil || (!upstream.Error.isSet() && upstream.BaseResp.StatusCode == 0 && upstream.Code == 0 && strings.TrimSpace(upstream.Message) == "") {
+		var simpleErr struct {
+			Error string `json:"error"`
+		}
+		if common.Unmarshal(raw, &simpleErr) == nil && strings.TrimSpace(simpleErr.Error) != "" {
+			upstream.Error = &tokenHubUpstreamError{Message: strings.TrimSpace(simpleErr.Error)}
+		} else {
+			if statusCode == http.StatusTooManyRequests {
+				return "当前语音服务并发已满，本次未扣费，请稍后重试", "audio_rate_limited", statusCode
+			}
+			if statusCode == http.StatusGatewayTimeout {
+				return "语音合成上游响应超时，请稍后查询任务状态或缩短文本后重试", "audio_provider_error", statusCode
+			}
+			if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+				return relaycommon.ManagedAudioInternalTaskPublicMessage, "audio_provider_error", http.StatusBadGateway
+			}
+			if statusCode >= 500 {
+				return relaycommon.ManagedAudioInternalTaskPublicMessage, "audio_provider_error", statusCode
+			}
+			return managedAudioRejectedMessage, "invalid_audio_parameters", statusCode
+		}
+	}
+	msg := describeManagedAudioUpstreamRejection(upstream)
+	code := "invalid_audio_parameters"
+	callerStatus := statusCode
+	switch {
+	case statusCode == http.StatusTooManyRequests || isTokenHubConcurrencyLimitRejection(raw):
+		code = "audio_rate_limited"
+	case statusCode >= 500 && !service.ManagedAudioExplicitlyRejected(statusCode, raw):
+		code = "audio_provider_error"
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		code = "audio_provider_error"
+		callerStatus = http.StatusBadGateway
+		msg = relaycommon.ManagedAudioInternalTaskPublicMessage
+	}
+	return msg, code, callerStatus
 }
 
 func isVODInternalOrSupplierErrorCode(code string) bool {

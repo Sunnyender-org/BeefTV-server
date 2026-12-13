@@ -30,18 +30,19 @@ type PricingEstimateRequest struct {
 }
 
 type PricingEstimateTarget struct {
-	Model           string  `json:"model"`
-	Kind            string  `json:"kind"`
-	Size            string  `json:"size,omitempty"`
-	Quality         string  `json:"quality,omitempty"`
-	OutputFormat    string  `json:"outputFormat,omitempty"`
-	Layers          bool    `json:"layers,omitempty"`
-	Count           int     `json:"count,omitempty"`
-	ReferenceImages int     `json:"referenceImages,omitempty"`
-	ReferenceVideos int     `json:"referenceVideos,omitempty"`
-	Resolution      string  `json:"resolution,omitempty"`
-	Seconds         float64 `json:"seconds,omitempty"`
-	Characters      int     `json:"characters,omitempty"`
+	Model              string  `json:"model"`
+	Kind               string  `json:"kind"`
+	Size               string  `json:"size,omitempty"`
+	Quality            string  `json:"quality,omitempty"`
+	OutputFormat       string  `json:"outputFormat,omitempty"`
+	Layers             bool    `json:"layers,omitempty"`
+	Count              int     `json:"count,omitempty"`
+	ReferenceImages    int     `json:"referenceImages,omitempty"`
+	ReferenceVideos    int     `json:"referenceVideos,omitempty"`
+	Resolution         string  `json:"resolution,omitempty"`
+	Seconds            float64 `json:"seconds,omitempty"`
+	Characters         int     `json:"characters,omitempty"`
+	WeightedCharacters int     `json:"weightedCharacters,omitempty"`
 }
 
 type PricingEstimateItem struct {
@@ -136,6 +137,9 @@ func validatePricingEstimateRequest(req *PricingEstimateRequest) string {
 		}
 		if target.Characters < 0 || target.Characters > maxPricingEstimateCharacters {
 			return fmt.Sprintf("targets[%d].characters must be between 0 and %d", i, maxPricingEstimateCharacters)
+		}
+		if target.WeightedCharacters < 0 || target.WeightedCharacters > maxPricingEstimateCharacters*2 {
+			return fmt.Sprintf("targets[%d].weightedCharacters must be between 0 and %d", i, maxPricingEstimateCharacters*2)
 		}
 	}
 	return ""

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -372,6 +373,12 @@ func validateSeedAudioWAVOutputCeiling(format string, audioConfig map[string]any
 	return nil
 }
 
+var seedAudio15CanvasImageMentionPattern = regexp.MustCompile(`(?:\[\s*@(?:图片|图像|参考图)\s*\d+\s*\]|@(?:图片|图像|参考图)\s*\d+)`)
+
+func stripSeedAudio15CanvasImageMentions(value string) string {
+	return strings.TrimSpace(seedAudio15CanvasImageMentionPattern.ReplaceAllString(value, ""))
+}
+
 func buildArkSeedAudioPlan(ctx context.Context, c *gin.Context, modelName, upstreamModel string) (*arkSeedAudioPlan, float64, error) {
 	spec, ok := ratio_setting.SeedAudioForModel(modelName)
 	if !ok {
@@ -410,10 +417,14 @@ func buildArkSeedAudioPlan(ctx context.Context, c *gin.Context, modelName, upstr
 	if err != nil {
 		return nil, 0, err
 	}
+	if spec.ID == ratio_setting.SeedAudio15 {
+		prompt = stripSeedAudio15CanvasImageMentions(prompt)
+		instructions = stripSeedAudio15CanvasImageMentions(instructions)
+	}
 	if instructions != "" {
 		if prompt != "" {
 			prompt = instructions + "\n" + prompt
-		} else {
+		} else if spec.ID == ratio_setting.SeedAudio15StemSeparation {
 			prompt = instructions
 		}
 	}

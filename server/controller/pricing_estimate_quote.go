@@ -419,11 +419,20 @@ func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, c
 				fmt.Sprintf("按实际音频 Token 结算（%s/百万 Token）", pricingYuan(per)),
 			)
 		}
-		if target.Characters <= 0 {
+		isMiniMaxSpeech := strings.HasPrefix(strings.ToLower(strings.TrimSpace(target.Model)), "minimax-speech")
+		billedChars := target.Characters
+		if isMiniMaxSpeech && target.WeightedCharacters > billedChars {
+			billedChars = target.WeightedCharacters
+		}
+		if billedChars <= 0 {
 			return pricingUnknown("台词为空，暂无价格")
 		}
-		basis := pricingWithCount(fmt.Sprintf("%d 字 × %s/百万字", target.Characters, pricingYuan(per)), count)
-		return pricingKnown(per/1e6*float64(target.Characters)*float64(count), true, basis)
+		if isMiniMaxSpeech && target.WeightedCharacters > target.Characters {
+			basis := pricingWithCount(fmt.Sprintf("%d 计费字符（中文按 2 字符计）× %s/百万字符", billedChars, pricingYuan(per)), count)
+			return pricingKnown(per/1e6*float64(billedChars)*float64(count), true, basis)
+		}
+		basis := pricingWithCount(fmt.Sprintf("%d 字 × %s/百万字", billedChars, pricingYuan(per)), count)
+		return pricingKnown(per/1e6*float64(billedChars)*float64(count), true, basis)
 	}
 	if table.PerRequest != nil && *table.PerRequest > 0 {
 		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/次 × %d 次", pricingYuan(*table.PerRequest), count))
@@ -434,7 +443,32 @@ func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, c
 func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
 	rate := *table.PerRequest
 	modelName := strings.TrimSpace(target.Model)
-	if spec, ok := ratio_setting.SeedAudioForModel(modelName); ok && spec.ID == ratio_setting.SeedAudio15StemSeparation {
+	spec, isSeedAudio := ratio_setting.SeedAudioForModel(modelName)
+	attachSeedAudioReserve := func(item PricingEstimateItem) PricingEstimateItem {
+		if !isSeedAudio {
+			return item
+		}
+		reservePerCall, err := ratio_setting.EstimateSeedAudioReserveCNYForInput(spec.ID, rate, ratio_setting.SeedAudioReserveInput{
+			MediaDurationSeconds: target.Seconds,
+		})
+		if err != nil || reservePerCall <= 0 {
+			return item
+		}
+		reserve := pricingRound(reservePerCall * float64(count))
+		if !pricingFinite(reserve) || reserve <= 0 {
+			return item
+		}
+		item.Reserve = &reserve
+		reserveNote := fmt.Sprintf("提交时预冻结上限 %s（按实际时长结算，多退少不补）", pricingTotal(reserve))
+		if item.Basis != "" {
+			item.Basis += "；" + reserveNote
+		}
+		if item.Text != "" {
+			item.Text += "；" + reserveNote
+		}
+		return item
+	}
+	if isSeedAudio && spec.ID == ratio_setting.SeedAudio15StemSeparation {
 		label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
 		if target.Seconds > 0 {
 			perTrack := pricingRound(rate * (target.Seconds / 60.0))
@@ -442,17 +476,17 @@ func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarge
 				return pricingUnknown("参数超出范围，暂无价格")
 			}
 			reason := fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟；当前素材 %s 秒，每条音轨约 %s）", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds)), pricingTotal(perTrack))
-			return pricingVariableUnknown(label, reason)
+			return attachSeedAudioReserve(pricingVariableUnknown(label, reason))
 		}
-		return pricingVariableUnknown(label, fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟）", pricingYuan(rate)))
+		return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟）", pricingYuan(rate))))
 	}
 	if target.Seconds > 0 {
 		amount := rate * (target.Seconds / 60.0) * float64(count)
 		basis := pricingWithCount(fmt.Sprintf("%s/分钟 × %s 秒，按实际输出时长结算", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds))), count)
-		return pricingKnown(amount, true, basis)
+		return attachSeedAudioReserve(pricingKnown(amount, true, basis))
 	}
 	label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
-	return pricingVariableUnknown(label, fmt.Sprintf("按实际输出时长结算（%s/分钟）", pricingYuan(rate)))
+	return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf("按实际输出时长结算（%s/分钟）", pricingYuan(rate))))
 }
 
 func pricingImageQuality(image *pricingImageTable, quality string) string {

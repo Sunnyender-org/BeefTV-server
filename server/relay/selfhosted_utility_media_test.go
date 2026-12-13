@@ -145,11 +145,13 @@ func TestSelfHostedBiRefNetAndQwen3TTSEndpointsAndGuards(t *testing.T) {
 		})
 		require.Error(t, errBadTopRef)
 
-		// Valid request normalizes default voice to vivian and allowlists wire fields (no raw ref_audio passthrough)
+		// Valid request normalizes default voice to auto when ref_audio is present, allowlists wire fields,
+		// and omits instructions so the Base zero-shot cloning model never rejects or stalls on ref_audio+instructions.
 		r, err := adaptor.ConvertAudioRequest(c, info, dto.AudioRequest{
-			Model:    service.SelfHostedQwen3TTSModel,
-			Input:    "你好世界",
-			RefAudio: []byte(`"https://media.example.com/ref.wav"`),
+			Model:        service.SelfHostedQwen3TTSModel,
+			Input:        "你好世界",
+			Instructions: "温柔自然",
+			RefAudio:     []byte(`"https://media.example.com/ref.wav"`),
 		})
 		require.NoError(t, err)
 		bodyBytes, _ := io.ReadAll(r)
@@ -157,6 +159,7 @@ func TestSelfHostedBiRefNetAndQwen3TTSEndpointsAndGuards(t *testing.T) {
 		require.NoError(t, common.Unmarshal(bodyBytes, &wire))
 		require.Equal(t, "auto", wire["voice"])
 		require.NotContains(t, wire, "ref_audio")
+		require.NotContains(t, wire, "instructions")
 		require.Contains(t, wire, "metadata")
 
 		// Reject SSE stream_format so clients cannot corrupt MP3 output or bypass character-only billing.

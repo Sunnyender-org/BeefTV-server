@@ -434,8 +434,10 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 			if request.Speed != nil {
 				wire["speed"] = *request.Speed
 			}
-			if instr := strings.TrimSpace(request.Instructions); instr != "" {
-				wire["instructions"] = instr
+			if refAudioURL == "" {
+				if instr := strings.TrimSpace(request.Instructions); instr != "" {
+					wire["instructions"] = instr
+				}
 			}
 			if len(request.Language) > 0 && string(request.Language) != "null" {
 				var lang string

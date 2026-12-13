@@ -894,4 +894,37 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.InDelta(t, 0.314, *qOtherSVG.Amount, 1e-4)
 		require.NotContains(t, qOtherSVG.Basis, "分层 SVG")
 	})
+
+	t.Run("MiniMax speech weighted characters and Seed Audio 1.5 reserve disclosure", func(t *testing.T) {
+		mmRate := 350.0
+		mmTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName: "minimax-speech-2.8-hd",
+			Mode:      "tokens",
+			Unit:      "characters",
+			Input:     &mmRate,
+		})
+		require.True(t, ok)
+		weighted := quotePricingTarget(mmTable, PricingEstimateTarget{
+			Model:              "minimax-speech-2.8-hd",
+			Kind:               "audio",
+			Characters:         100,
+			WeightedCharacters: 200,
+		})
+		require.NotNil(t, weighted.Amount)
+		require.InDelta(t, 0.07, *weighted.Amount, 1e-6)
+		require.Contains(t, weighted.Basis, "200 计费字符")
+
+		saRate := 1.0172
+		saTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  ratio_setting.SeedAudio15,
+			Mode:       "per_request",
+			Unit:       "minute",
+			PerRequest: &saRate,
+		})
+		require.True(t, ok)
+		saEst := quotePricingTarget(saTable, PricingEstimateTarget{Model: ratio_setting.SeedAudio15, Kind: "audio"})
+		require.NotNil(t, saEst.Reserve)
+		require.InDelta(t, 6.1032, *saEst.Reserve, 1e-3)
+		require.Contains(t, saEst.Basis, "预冻结上限")
+	})
 }

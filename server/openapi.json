@@ -6004,6 +6004,12 @@
             "minimum": 0,
             "maximum": 10000000,
             "description": "语音合成字符数。"
+          },
+          "weightedCharacters": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000000,
+            "description": "可选：按 MiniMax 规则加权后的计费字符数（中文/非 ASCII 按 2 字符计、ASCII 按 1 字符计）。"
           }
         }
       },
@@ -7452,7 +7458,11 @@
           "ref_text": {
             "type": "string",
             "maxLength": 500,
-            "description": "可选参考音频文字抄写（最长 500 字符，仅 `/v1/audio/speech` 支持，配合 `ref_audio` 提升 `qwen3-tts-beeftv` 克隆准确度）。"
+            "description": "可选参考音频文字抄写（最长 500 字符，配合 `ref_audio` 提升 `qwen3-tts-beeftv` 克隆准确度；同时支持 `/v1/audio/speech` 顶层与 `/v1/media/tasks` 的 `options.ref_text`）。"
+          },
+          "language": {
+            "type": "string",
+            "description": "可选目标语种（适用于 `qwen3-tts-beeftv`，支持 10 语种：`Chinese`、`English`、`Japanese`、`Korean`、`German`、`French`、`Russian`、`Portuguese`、`Spanish`、`Italian`；同时支持 `/v1/audio/speech` 顶层与 `/v1/media/tasks` 的 `options.language`）。"
           },
           "metadata": {
             "type": "object",
@@ -7461,7 +7471,7 @@
             "properties": {
               "emotion": {
                 "type": "string",
-                "description": "情绪控制（如 `happy`、`calm`、`whisper`，按型号支持）。"
+                "description": "情绪控制（`minimax-speech-2.8-*` 支持 7 档：`happy`、`sad`、`angry`、`fearful`、`disgusted`、`surprised`、`calm`；`fluent` / `whisper` 仅限 `speech-2.6-*`）。"
               },
               "lyrics": {
                 "type": "string",

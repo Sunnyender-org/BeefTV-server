@@ -51,8 +51,8 @@ const (
 )
 
 const (
-	seedAudioTextTooLongMessage                 = "文字太长了，超出了单次上限。单次生成的音频最长约 2 分钟，请删减或分成几段生成"
-	seedAudioTextWithInstructionsTooLongMessage = "台词和声音指令加起来太长了，超出了单次上限。单次生成的音频最长约 2 分钟，请删减或分成几段生成"
+	seedAudioTextTooLongMessage                 = "文字太长了，超出了单次上限（约 2000 字节 / 650 个中文字，音频最长约 2 分钟），请删减或分成几段生成"
+	seedAudioTextWithInstructionsTooLongMessage = "台词和声音指令加起来太长了，超出了单次上限（约 2000 字节 / 650 个中文字，音频最长约 2 分钟），请删减或分成几段生成"
 )
 
 func isTokenHubSpeechModel(model string) bool {
@@ -251,6 +251,17 @@ func buildTokenHubSpeechRequest(info *relaycommon.RelayInfo, request dto.AudioRe
 	if len(request.Metadata) > 0 {
 		if err := common.Unmarshal(request.Metadata, out); err != nil {
 			return nil, fmt.Errorf("metadata must be a JSON object matching the TokenHub speech body: %w", err)
+		}
+		// Never allow metadata to override the billed model or bypass input text validation.
+		out.Model = model
+		if strings.TrimSpace(out.Text) == "" {
+			return nil, errors.New("input text is required")
+		}
+		if len([]rune(out.Text)) > tokenHubMaxTTSChars {
+			return nil, fmt.Errorf("input text must be shorter than %d characters", tokenHubMaxTTSChars)
+		}
+		if strings.TrimSpace(out.VoiceSetting.VoiceID) == "" {
+			return nil, errors.New("voice is required for TokenHub speech synthesis")
 		}
 		if out.VoiceSetting.Emotion == "" {
 			var topLevel struct {
@@ -492,14 +503,17 @@ func normaliseTokenHubSeedAudioSpeaker(speaker string) string {
 	case "", "auto", "default", "none", "自动", "全能参考":
 		return ""
 	case "alloy", "coral", "ballad", "sage", "marin",
-		"female-yujie", "female-chengshu", "presenter_female", "audiobook_female_1", "audiobook_female_2":
+		"female-yujie", "female-chengshu", "presenter_female", "audiobook_female_1", "audiobook_female_2",
+		"serena", "sohee":
 		return "zh_female_cancan_uranus_bigtts"
 	case "nova", "shimmer",
-		"female-shaonv", "female-tianmei", "chinese (mandarin)_soft_girl", "cute_boy":
+		"female-shaonv", "female-tianmei", "chinese (mandarin)_soft_girl", "cute_boy",
+		"vivian", "ono_anna":
 		return "zh_female_vv_uranus_bigtts"
 	case "echo", "onyx", "fable", "ash", "verse", "cedar",
 		"male-qn-qingse", "male-qn-jingying", "male-qn-badao", "male-qn-daxuesheng",
-		"presenter_male", "audiobook_male_1", "audiobook_male_2", "chinese (mandarin)_gentleman":
+		"presenter_male", "audiobook_male_1", "audiobook_male_2", "chinese (mandarin)_gentleman",
+		"uncle_fu", "dylan", "eric", "ryan", "aiden":
 		return "zh_male_m191_uranus_bigtts"
 	default:
 		return trimmed
@@ -540,6 +554,7 @@ func buildTokenHubMusicRequest(info *relaycommon.RelayInfo, request dto.AudioReq
 		if err := common.Unmarshal(request.Metadata, out); err != nil {
 			return nil, fmt.Errorf("metadata must be a JSON object matching the TokenHub music body: %w", err)
 		}
+		out.Model = model
 	}
 	if out.IsInstrumental && strings.TrimSpace(out.Prompt) == "" {
 		return nil, errors.New("input (prompt) is required when is_instrumental is true")
@@ -771,7 +786,7 @@ func tokenHubSpeechRequestBody(c *gin.Context, info *relaycommon.RelayInfo, requ
 	default:
 		speech, buildErr := buildTokenHubSpeechRequest(info, request)
 		if buildErr != nil {
-			return nil, buildErr
+			return nil, types.NewErrorWithStatusCode(buildErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		payload = speech
 		if speech.AudioSetting != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -36,43 +37,68 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	if info.RelayMode != constant.RelayModeAudioSpeech {
 		return nil, errors.New("unsupported audio relay mode")
 	}
+	if strings.TrimSpace(request.Input) == "" {
+		return nil, types.NewErrorWithStatusCode(
+			errors.New("input text is required"),
+			types.ErrorCodeInvalidRequest,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
 
 	voiceID := request.Voice
 	speed := lo.FromPtrOr(request.Speed, 0.0)
-	outputFormat := request.ResponseFormat
+	audioFormat := strings.ToLower(strings.TrimSpace(request.ResponseFormat))
+	if audioFormat == "" {
+		audioFormat = "mp3"
+	}
+	modelName := info.UpstreamModelName
+	if modelName == "" {
+		modelName = info.OriginModelName
+	}
 
 	minimaxRequest := MiniMaxTTSRequest{
-		Model: info.OriginModelName,
+		Model: modelName,
 		Text:  request.Input,
 		VoiceSetting: VoiceSetting{
 			VoiceID: voiceID,
 			Speed:   speed,
 		},
 		AudioSetting: &AudioSetting{
-			Format: outputFormat,
+			Format: audioFormat,
 		},
-		OutputFormat: outputFormat,
+		OutputFormat: "hex",
 	}
 
 	// 同步扩展字段的厂商自定义metadata
 	if len(request.Metadata) > 0 {
 		if err := json.Unmarshal(request.Metadata, &minimaxRequest); err != nil {
-			return nil, fmt.Errorf("error unmarshalling metadata to minimax request: %w", err)
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("error unmarshalling metadata to minimax request: %w", err),
+				types.ErrorCodeInvalidRequest,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
 		}
+		// Never allow metadata to override the billed model or request text.
+		minimaxRequest.Model = modelName
+		minimaxRequest.Text = request.Input
+	}
+	if minimaxRequest.OutputFormat != "hex" && minimaxRequest.OutputFormat != "url" {
+		minimaxRequest.OutputFormat = "hex"
+	}
+	finalFormat := audioFormat
+	if minimaxRequest.AudioSetting != nil && strings.TrimSpace(minimaxRequest.AudioSetting.Format) != "" {
+		finalFormat = strings.ToLower(strings.TrimSpace(minimaxRequest.AudioSetting.Format))
 	}
 
 	jsonData, err := json.Marshal(minimaxRequest)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling minimax request: %w", err)
 	}
-	if outputFormat != "hex" {
-		outputFormat = "url"
-	}
 
-	c.Set("response_format", outputFormat)
-
-	// Debug: log the request structure
-	// fmt.Printf("MiniMax TTS Request: %s\n", string(jsonData))
+	c.Set("response_format", minimaxRequest.OutputFormat)
+	c.Set("minimax_audio_format", finalFormat)
 
 	return bytes.NewReader(jsonData), nil
 }

@@ -119,7 +119,8 @@ func TestManagedAudioDeferredDispatchAndRestartNeverCreatesTwice(t *testing.T) {
 				require.Equal(t, model.TaskStatus(model.TaskStatusFailure), after.Status)
 				require.Equal(t, model.TaskBillingRefunded, after.PrivateData.BillingState)
 				if scenario == "rejected-502" {
-					require.Contains(t, after.FailReason, "you don't have access to this voice_id")
+					require.Equal(t, "所选音色不存在或不可用，本次未扣费，请切换其他预设音色或使用全能参考模式", after.FailReason)
+					require.Contains(t, after.PrivateData.VideoSubmissionDiagnostic, "you don't have access to this voice_id")
 					require.Equal(t, http.StatusBadGateway, after.PrivateData.VideoSubmissionHTTPStatus)
 				}
 			default:
@@ -153,6 +154,111 @@ func TestManagedAudioDeferredDispatchAndRestartNeverCreatesTwice(t *testing.T) {
 			if scenario == "tokenhub" || scenario == "seed-audio" || scenario == "rejected" || scenario == "rejected-502" {
 				require.Zero(t, polls.Load())
 			}
+		})
+	}
+}
+
+func TestSelfHostedManagedAudioNon200FailsFastAndRefunds(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{name: "plain-text-502", statusCode: http.StatusBadGateway, body: "<html>502 Bad Gateway</html>"},
+		{name: "gateway-504", statusCode: http.StatusGatewayTimeout, body: "upstream gateway timeout"},
+		{name: "upstream-401", statusCode: http.StatusUnauthorized, body: `{"error":{"message":"invalid upstream key"}}`},
+		{name: "upstream-403", statusCode: http.StatusForbidden, body: `{"error":{"message":"forbidden upstream"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupVideoBatchDispatchDB(t)
+			require.NoError(t, db.AutoMigrate(&model.UserWallet{}, &model.VideoPoll{}, &model.VideoDelivery{}))
+			require.NoError(t, db.Create(&model.UserWallet{UserID: 1, Market: model.WalletMarketEnterprise, Quota: 5000}).Error)
+			require.NoError(t, db.Model(&model.Token{}).Where("id = ?", 2).Update("site_scope", model.WalletMarketEnterprise).Error)
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.statusCode)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			require.NoError(t, db.Create(&model.Channel{
+				Id:      446,
+				Type:    constant.ChannelTypeOpenAI,
+				Name:    "qwen3-self-hosted",
+				Key:     "synthetic-key",
+				BaseURL: &server.URL,
+				Status:  1,
+				Models:  service.SelfHostedQwen3TTSModel,
+				Group:   "enterprise-source",
+			}).Error)
+
+			claim := &model.VideoSubmission{
+				ID:           "qwen-attempt-" + tc.name,
+				RequestHash:  "qwen-hash-" + tc.name,
+				UserID:       1,
+				TokenID:      2,
+				Market:       model.WalletMarketEnterprise,
+				PublicTaskID: "task-qwen-" + tc.name,
+			}
+			owned, err := model.ClaimVideoSubmission(context.Background(), claim)
+			require.NoError(t, err)
+			require.True(t, owned)
+			require.NoError(t, model.AdmitVideoBatchSubmission(context.Background(), claim, 446, 1, 0, 0))
+
+			payload := `{"model":"qwen3-tts-beeftv","input":"你好","voice":"vivian","response_format":"mp3"}`
+			task := &model.Task{
+				TaskID:     claim.PublicTaskID,
+				UserId:     1,
+				ChannelId:  446,
+				Platform:   constant.TaskPlatformManagedAudio,
+				Action:     "audio_generate",
+				Quota:      1000,
+				SubmitTime: time.Now().Unix(),
+				Properties: model.Properties{
+					OriginModelName:   service.SelfHostedQwen3TTSModel,
+					UpstreamModelName: service.SelfHostedQwen3TTSModel,
+				},
+				PrivateData: model.TaskPrivateData{
+					MediaProtocol: service.ManagedMediaProtocolV1,
+					TokenId:       2,
+					WalletMarket:  model.WalletMarketEnterprise,
+					BillingContext: &model.TaskBillingContext{
+						PricebookID:     "fixture",
+						BillingCurrency: "CNY",
+						ModelRatio:      1,
+						GroupRatio:      1,
+						OriginModelName: service.SelfHostedQwen3TTSModel,
+					},
+				},
+			}
+			plan := &model.VideoSubmitPlan{
+				SubmissionID:      claim.ID,
+				UserID:            1,
+				TokenID:           2,
+				Market:            claim.Market,
+				ChannelID:         446,
+				Platform:          string(constant.TaskPlatformManagedAudio),
+				RoutingGroup:      "enterprise-source",
+				ModelName:         service.SelfHostedQwen3TTSModel,
+				UpstreamModelName: service.SelfHostedQwen3TTSModel,
+				ContentType:       "application/json",
+				RequestMethod:     "POST",
+				RequestPath:       "/v1/audio/speech",
+				Payload:           []byte(payload),
+			}
+			require.NoError(t, model.ReserveVideoTaskWithPlan(context.Background(), claim.ID, task, "wallet_only", "", plan))
+
+			DispatchReservedVideoSubmit(context.Background(), task.ID)
+
+			var after model.Task
+			require.NoError(t, db.First(&after, task.ID).Error)
+			require.Equal(t, model.TaskStatus(model.TaskStatusFailure), after.Status)
+			require.Equal(t, model.TaskBillingRefunded, after.PrivateData.BillingState)
+			require.Contains(t, after.PrivateData.VideoSubmissionDiagnostic, tc.body)
+
+			wallet, err := model.GetUserWalletForMarket(1, model.WalletMarketEnterprise)
+			require.NoError(t, err)
+			require.Equal(t, 5000, wallet.Quota)
 		})
 	}
 }

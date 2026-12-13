@@ -536,3 +536,39 @@ func TestArkSeedAudioSynthesizeKeepsMaxOutputCeiling(t *testing.T) {
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, reserved+1e-9, maxSettlement)
 }
+
+func TestArkSeedAudioRejectsInstructionsOnlyEmptyPromptAndStripsImageMentions(t *testing.T) {
+	prevFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 6.7814
+	defer func() { operation_setting.USDExchangeRate = prevFX }()
+
+	cEmpty, infoEmpty := newSeedAudioTestContext(t, ratio_setting.SeedAudio15, `{
+		"model": "seed-audio-1.5",
+		"operation": "synthesize",
+		"input": "",
+		"instructions": "温柔女声"
+	}`)
+	aEmpty := &SeedAudioAdaptor{}
+	aEmpty.Init(infoEmpty)
+	require.NotNil(t, aEmpty.ValidateRequestAndSetAction(cEmpty, infoEmpty))
+
+	cMention, infoMention := newSeedAudioTestContext(t, ratio_setting.SeedAudio15, `{
+		"model": "seed-audio-1.5",
+		"operation": "synthesize",
+		"input": "@图片1 你好世界"
+	}`)
+	aMention := &SeedAudioAdaptor{}
+	aMention.Init(infoMention)
+	require.Nil(t, aMention.ValidateRequestAndSetAction(cMention, infoMention))
+	reader, err := aMention.BuildRequestBody(cMention, infoMention)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	content := payload["content"].([]any)
+	require.Equal(t, "你好世界", content[0].(map[string]any)["text"])
+
+	require.Contains(t, service.DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"The input video does not contain a valid audio stream."}}`)), "不包含有效音轨")
+	require.Contains(t, service.DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"No speech was detected in the input audio."}}`)), "未检测到清晰人声")
+}

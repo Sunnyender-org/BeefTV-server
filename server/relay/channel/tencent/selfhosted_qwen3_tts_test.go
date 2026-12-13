@@ -99,7 +99,8 @@ func TestSelfHostedQwen3TTSManagedAudioAndHostGuards(t *testing.T) {
 		require.Equal(t, "url", wire["output_format"])
 		require.Equal(t, "mp3", wire["response_format"])
 		require.Equal(t, "vivian", wire["voice"])
-		require.Equal(t, "自然亲切", wire["instructions"])
+		_, hasInstrWithRef := wire["instructions"]
+		require.False(t, hasInstrWithRef)
 		require.InDelta(t, 1.2, wire["speed"], 1e-9)
 	})
 

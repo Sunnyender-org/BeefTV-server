@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	tasktokenhub "github.com/QuantumNous/new-api/relay/channel/task/tokenhub"
+	tencentchannel "github.com/QuantumNous/new-api/relay/channel/tencent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -596,11 +597,21 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 
 func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor, platform constant.TaskPlatform, requestBody io.Reader) (*TaskSubmitResult, *dto.TaskError) {
 	c.Set("video_submission_rejected", false)
+	isSelfHostedManagedAudio := platform == constant.TaskPlatformManagedAudio && info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != ""
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		var preSend *service.VideoSubmitPreSendError
 		if errors.As(err, &preSend) {
 			c.Set("video_submission_rejected", true)
+		} else if isSelfHostedManagedAudio {
+			// Self-hosted utility speech is a synchronous in-house GPU endpoint with
+			// no asynchronous callback or third-party vendor charge on timeout.
+			c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(err.Error()))
+			c.Set("video_submission_rejected", true)
+			if errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") {
+				return nil, service.TaskErrorWrapper(errors.New("语音合成推理超时，本次未扣费，请缩短文本或稍后重试"), "audio_provider_timeout", http.StatusGatewayTimeout)
+			}
+			return nil, service.TaskErrorWrapper(errors.New("语音服务暂时连接失败，本次未扣费，请稍后重试"), "audio_provider_error", http.StatusBadGateway)
 		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
@@ -620,7 +631,8 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(responseBody)))
 		c.Set(service.VideoProviderStatusKey, resp.StatusCode)
 		if service.VideoProviderExplicitlyUnavailable(info.ChannelBaseUrl, resp.StatusCode, responseBody) ||
-			(platform == constant.TaskPlatformManagedAudio && service.ManagedAudioExplicitlyRejected(resp.StatusCode, responseBody)) {
+			(platform == constant.TaskPlatformManagedAudio && service.ManagedAudioExplicitlyRejected(resp.StatusCode, responseBody)) ||
+			isSelfHostedManagedAudio {
 			c.Set("video_submission_rejected", true)
 		}
 		if platform == constant.TaskPlatformArkSeedAudio {
@@ -666,13 +678,21 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 			msg, code, status := tasktokenhub.SanitizeMagiSubmitError(resp.StatusCode, responseBody)
 			return nil, service.TaskErrorWrapper(errors.New(msg), code, status)
 		}
-		if platform == constant.TaskPlatformManagedAudio && info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" {
+		if isSelfHostedManagedAudio {
 			msg := sanitizeSelfHostedManagedAudioError(resp.StatusCode, responseBody)
 			code := "invalid_audio_parameters"
+			callerStatus := resp.StatusCode
 			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				code = "audio_provider_error"
+				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+					callerStatus = http.StatusBadGateway
+				}
 			}
-			return nil, service.TaskErrorWrapper(errors.New(msg), code, resp.StatusCode)
+			return nil, service.TaskErrorWrapper(errors.New(msg), code, callerStatus)
+		}
+		if platform == constant.TaskPlatformManagedAudio {
+			msg, code, status := tencentchannel.SanitizeManagedAudioSubmitError(resp.StatusCode, responseBody)
+			return nil, service.TaskErrorWrapper(errors.New(msg), code, status)
 		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}

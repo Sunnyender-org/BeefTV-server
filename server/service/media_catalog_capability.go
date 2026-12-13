@@ -31,6 +31,19 @@ var qwen3TTSVoiceOptions = []mediaLabeledOption{
 	{Value: "sohee", Label: "Sohee（韩语女声）"},
 }
 
+var qwen3TTSLanguageOptions = []mediaLabeledOption{
+	{Value: "Chinese", Label: "中文"},
+	{Value: "English", Label: "英语"},
+	{Value: "Japanese", Label: "日语"},
+	{Value: "Korean", Label: "韩语"},
+	{Value: "German", Label: "德语"},
+	{Value: "French", Label: "法语"},
+	{Value: "Russian", Label: "俄语"},
+	{Value: "Portuguese", Label: "葡萄牙语"},
+	{Value: "Spanish", Label: "西班牙语"},
+	{Value: "Italian", Label: "意大利语"},
+}
+
 // SelfHostedQwen3TTSSpeakers is derived from qwen3TTSVoiceOptions so validation,
 // catalog enums, labels, and voice preview URLs share one single source of truth.
 var SelfHostedQwen3TTSSpeakers = mediaLabeledOptionValues(qwen3TTSVoiceOptions)
@@ -144,6 +157,8 @@ func ValidateSelfHostedQwen3TTSRequest(req dto.AudioRequest) (input string, voic
 	}
 	if len(req.Metadata) > 0 {
 		var parsedMeta struct {
+			RefText    string `json:"ref_text"`
+			Language   string `json:"language"`
 			References []struct {
 				ImageURL string `json:"image_url"`
 				AudioURL string `json:"audio_url"`
@@ -153,6 +168,9 @@ func ValidateSelfHostedQwen3TTSRequest(req dto.AudioRequest) (input string, voic
 		}
 		if common.Unmarshal(req.Metadata, &parsedMeta) != nil {
 			return "", "", "", 0, fmt.Errorf("invalid audio metadata")
+		}
+		if len([]rune(strings.TrimSpace(parsedMeta.RefText))) > 500 {
+			return "", "", "", 0, fmt.Errorf("ref_text exceeds 500 character limit")
 		}
 		if len(parsedMeta.References) > 1 {
 			return "", "", "", 0, fmt.Errorf("qwen3-tts-beeftv accepts at most 1 reference audio")
@@ -285,7 +303,7 @@ var minimaxSpeechVoiceOptions = []mediaLabeledOption{
 	{Value: "audiobook_female_2", Label: "女有声书 2"},
 }
 
-var minimaxSpeechEmotionOptions = []mediaLabeledOption{
+var minimaxSpeech28EmotionOptions = []mediaLabeledOption{
 	{Value: "happy", Label: "开心"},
 	{Value: "sad", Label: "难过"},
 	{Value: "angry", Label: "生气"},
@@ -293,9 +311,13 @@ var minimaxSpeechEmotionOptions = []mediaLabeledOption{
 	{Value: "disgusted", Label: "厌恶"},
 	{Value: "surprised", Label: "惊讶"},
 	{Value: "calm", Label: "平静"},
-	{Value: "fluent", Label: "流畅"},
-	{Value: "whisper", Label: "轻声"},
 }
+
+var minimaxSpeechEmotionOptions = append(
+	append([]mediaLabeledOption(nil), minimaxSpeech28EmotionOptions...),
+	mediaLabeledOption{Value: "fluent", Label: "流畅"},
+	mediaLabeledOption{Value: "whisper", Label: "轻声"},
+)
 
 var seedAudio10VoiceOptions = []mediaLabeledOption{
 	{Value: "auto", Label: "自动（全能参考）"},
@@ -365,9 +387,10 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 		return dto.MediaTaskControl{Type: "number", Min: &minVal, Max: &maxVal, Default: def}
 	}
 	if channelType == constant.ChannelTypeOpenAI && IsSelfHostedQwen3TTSModel(upstream) {
+		maxAudioRefs := 1.0
 		return &dto.MediaTaskCapability{
 			Operations:     []string{"synthesize"},
-			Options:        []string{"voice", "speed", "instructions"},
+			Options:        []string{"voice", "speed", "instructions", "ref_text", "language"},
 			ReferenceKinds: []string{"audio"},
 			MaxOutputs:     1,
 			OutputFormats:  []string{"mp3"},
@@ -375,7 +398,10 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 			Controls: map[string]dto.MediaTaskControl{
 				"voice":        voicePreviewControl(apiBase, VoicePreviewFamilyQwen3TTS, qwen3TTSVoiceOptions, "vivian", false),
 				"speed":        num(0.5, 2.0, 1.0),
-				"instructions": {Type: "string"},
+				"instructions": {Type: "string", MaxChars: 500},
+				"ref_text":     {Type: "string", MaxChars: 500},
+				"language":     labeledStringControl(qwen3TTSLanguageOptions, "", false),
+				"audio_urls":   {Type: "array", Max: &maxAudioRefs},
 			},
 		}
 	}
@@ -389,14 +415,19 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 		capability.Operations = []string{"synthesize"}
 		capability.Options = []string{"voice", "speed", "pitch", "volume", "emotion"}
 		capability.PromptMaxChars = 10000
+		emotions := minimaxSpeechEmotionOptions
+		if strings.HasPrefix(upstream, "minimax-speech-2.8") {
+			emotions = minimaxSpeech28EmotionOptions
+		}
 		capability.Controls = map[string]dto.MediaTaskControl{
 			"voice":   voicePreviewControl(apiBase, VoicePreviewFamilyMinimaxSpeech, minimaxSpeechVoiceOptions, "male-qn-qingse", true),
 			"speed":   num(0.5, 2.0, 1.0),
 			"pitch":   num(-12, 12, 0),
 			"volume":  num(0.1, 10.0, 1.0),
-			"emotion": labeledStringControl(minimaxSpeechEmotionOptions, "", false),
+			"emotion": labeledStringControl(emotions, "", false),
 		}
 	case upstream == "custom-model-sa-1.0", upstream == "seed-audio-1.0":
+		maxAudioRefs := 3.0
 		capability.Operations = []string{"synthesize"}
 		capability.Options = []string{"voice", "speed", "pitch", "volume", "instructions"}
 		capability.ReferenceKinds = []string{"image", "audio"}
@@ -409,6 +440,7 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 			"pitch":        num(-12, 12, 0),
 			"volume":       num(0.5, 2.0, 1.0),
 			"instructions": {Type: "string"},
+			"audio_urls":   {Type: "array", Max: &maxAudioRefs},
 		}
 	case strings.HasPrefix(upstream, "minimax-music-"):
 		capability.Operations = []string{"generate"}
@@ -545,11 +577,13 @@ func ManagedSeedAudioCapability(spec ratio_setting.SeedAudioModel) dto.MediaTask
 	}
 	switch spec.ID {
 	case ratio_setting.SeedAudio15:
+		maxAudioRefs := float64(ratio_setting.SeedAudioMaxRefAudios)
 		controls := commonControls()
 		controls["speed"] = num(0.5, 2.0, 1.0)
 		controls["pitch"] = num(-12, 12, 0)
 		controls["volume"] = num(0.5, 2.0, 1.0)
 		controls["instructions"] = dto.MediaTaskControl{Type: "string"}
+		controls["audio_urls"] = dto.MediaTaskControl{Type: "array", Max: &maxAudioRefs}
 		return dto.MediaTaskCapability{
 			Operations:     []string{"synthesize"},
 			Options:        []string{"output_format", "sample_rate", "speed", "pitch", "volume", "instructions"},
@@ -570,10 +604,12 @@ func ManagedSeedAudioCapability(spec ratio_setting.SeedAudioModel) dto.MediaTask
 			Controls:       commonControls(),
 		}
 	case ratio_setting.SeedAudio15VideoDubbing:
+		maxAudioRefs := float64(ratio_setting.SeedAudioMaxRefAudios)
 		controls := commonControls()
 		controls["speed"] = num(0.5, 2.0, 1.0)
 		controls["pitch"] = num(-12, 12, 0)
 		controls["volume"] = num(0.5, 2.0, 1.0)
+		controls["audio_urls"] = dto.MediaTaskControl{Type: "array", Max: &maxAudioRefs}
 		return dto.MediaTaskCapability{
 			Operations:     []string{"video_dubbing"},
 			Options:        []string{"output_format", "sample_rate", "speed", "pitch", "volume"},

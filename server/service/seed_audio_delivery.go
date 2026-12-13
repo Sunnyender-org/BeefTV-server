@@ -563,6 +563,12 @@ func DescribeArkSeedAudioError(statusCode int, body []byte) string {
 		return "参考素材下载超时或不可访问，请重新上传素材后重试"
 	case strings.Contains(lower, "subtitle") || strings.Contains(lower, "srt"):
 		return "外部 SRT 字幕格式或时间轴不符合要求（需 UTF-8 编码、顺序不重叠、单句 ≤15 秒），请检查后重试"
+	case strings.Contains(lower, "valid audio stream") || strings.Contains(lower, "no audio stream"):
+		return "输入视频不包含有效音轨，无法进行音视频译配，请更换带声音的视频后重试"
+	case strings.Contains(lower, "no speech was detected") || strings.Contains(lower, "audible speech track"):
+		return "输入音视频中未检测到清晰人声，请更换包含说话人声的素材后重试"
+	case strings.Contains(lower, "does not support content generation"):
+		return "当前接口参数或模型配置与所选音频操作不匹配，请稍后重试"
 	case strings.Contains(lower, "could not be read") || strings.Contains(lower, "decoded") || strings.Contains(lower, "supported format"):
 		return "输入音视频无法读取或解码，请确认文件未损坏且为受支持格式（音频 MP3/WAV、视频 MP4/MOV）后重试"
 	case strings.Contains(lower, "resolution") || strings.Contains(lower, "pixel") || strings.Contains(lower, "aspect ratio") || strings.Contains(lower, "fps"):

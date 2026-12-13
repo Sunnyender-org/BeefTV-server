@@ -47,7 +47,7 @@ type musicValidationTransport func(*http.Request) (*http.Response, error)
 
 func (f musicValidationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestNonMusicAudioConvertErrorKeepsExistingServerStatus(t *testing.T) {
+func TestNonMusicAudioConvertErrorReturns400BeforeUpstream(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil)
 	c.Set(string(constant.ContextKeyChannelType), constant.ChannelTypeTencent)
@@ -57,7 +57,8 @@ func TestNonMusicAudioConvertErrorKeepsExistingServerStatus(t *testing.T) {
 	info := &relaycommon.RelayInfo{OriginModelName: request.Model, RelayMode: relayconstant.RelayModeAudioSpeech, Request: &request}
 	apiErr := AudioHelper(c, info)
 	require.NotNil(t, apiErr)
-	require.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.True(t, types.IsSkipRetryError(apiErr))
 }
 
 func TestVODMusicSubmissionFailureStopsAudioRelayRetries(t *testing.T) {

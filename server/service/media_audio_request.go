@@ -145,6 +145,16 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 				return fail("invalid audio emotion")
 			}
 			metadata[key] = value
+		case "ref_text", "language":
+			if req.Operation != "synthesize" || isSeedAudio15 {
+				return fail("speech controls require synthesize")
+			}
+			var textVal string
+			if common.Unmarshal(value, &textVal) != nil {
+				return fail(fmt.Sprintf("invalid audio %s", key))
+			}
+			out[key] = value
+			metadata[key] = value
 		case "output_format":
 			if !isSeedAudio15 {
 				return fail(fmt.Sprintf("unsupported audio option %s", key))
