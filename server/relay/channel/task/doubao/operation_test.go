@@ -46,3 +46,33 @@ func TestCanonicalSeedanceOperationsKeepRolesAndBusinessControlsOnWire(t *testin
 		require.Error(t, err)
 	}
 }
+
+func TestSeedance20FastEditOperationReachesWireWithAdaptiveRatio(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+	fast := seedance20Spec()
+	fast.ID = "seedance-2.0-fast"
+	fast.Label = "Seedance 2.0 Fast"
+	fast.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	fast.FrameRatioAdaptive = false
+	saveSeedanceCatalog(t, fast)
+
+	videoRef := map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": "https://example.invalid/v.mp4"}}
+	for _, op := range []string{"edit", "inpaint"} {
+		got, _ := seedanceRecordedSubmit(t, map[string]any{
+			"model": fast.ID, "prompt": "change sky to sunset", "seconds": "-1", "aspect_ratio": "16:9",
+			"operation": op, "content": []any{videoRef},
+		}, &rc.RelayInfo{OriginModelName: fast.ID, UsingGroup: "seedance"})
+		require.Equal(t, "edit", got.OmniReferenceTaskType, op)
+		require.Equal(t, "adaptive", got.Ratio, op)
+		require.EqualValues(t, -1, *got.Duration, op)
+	}
+	// First-frame i2v keeps explicit portrait ratio when FrameRatioAdaptive is false.
+	imgRef := map[string]any{"type": "image_url", "role": "first_frame", "image_url": map[string]any{"url": "https://example.invalid/first.png"}}
+	got, _ := seedanceRecordedSubmit(t, map[string]any{
+		"model": fast.ID, "prompt": "animate", "seconds": "5", "aspect_ratio": "9:16",
+		"operation": "image_to_video", "content": []any{imgRef},
+	}, &rc.RelayInfo{OriginModelName: fast.ID, UsingGroup: "seedance"})
+	require.Equal(t, "9:16", got.Ratio)
+	require.Empty(t, got.OmniReferenceTaskType)
+}

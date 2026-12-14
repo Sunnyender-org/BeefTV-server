@@ -27,7 +27,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		return fail("requested operation is not supported by this model")
 	}
 	switch req.Operation {
-	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase", "video_translation", "depth_capture":
+	case "text_to_video", "image_to_video", "reference_to_video", "audio_to_video", "edit", "inpaint", "replace_element", "style_transfer", "extend", "draft_to_final", "subtitle_erase", "watermark_erase", "privacy_protect", "smart_erase", "video_translation", "depth_capture":
 	default:
 		return fail("unsupported video operation")
 	}
@@ -47,6 +47,10 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "dynamic_range", "watermark", "draft", "draft_task_id", "return_last_frame", "reference_task_type", "seed", "enhance_prompt", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
 		case "elements", "voices":
 			if !constant.IsKlingV4VideoModel(req.Model) {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
+		case "omni_reference_task_type":
+			if !isManagedSeedanceVideoModel(req.Model) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
@@ -274,4 +278,18 @@ func isManagedVideoOutputFormatSupported(modelName string) bool {
 	}
 	lower := strings.ToLower(trimmed)
 	return strings.Contains(lower, "seedance-2.5") || strings.Contains(lower, "seedance-2-5")
+}
+
+func isManagedSeedanceVideoModel(modelName string) bool {
+	trimmed := strings.TrimSpace(modelName)
+	if trimmed == "" {
+		return false
+	}
+	if spec, ok := ratio_setting.ConfiguredVideoModel(trimmed); ok && spec.Payload == "seedance" {
+		return true
+	}
+	if spec, ok := ratio_setting.ResolveEnterpriseVideoModel(trimmed); ok && spec.Payload == "seedance" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(trimmed), "seedance")
 }

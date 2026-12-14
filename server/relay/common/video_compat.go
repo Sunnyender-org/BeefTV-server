@@ -1,6 +1,11 @@
 package common
 
-import "strings"
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
 
 // VideoCompatDecorations are request fields callers send because other video
 // APIs document them, but that carry no pricing, media or task-shape meaning for
@@ -71,4 +76,81 @@ func FirstVideoField(raw, meta map[string]any, key string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+var standardVideoAspectRatios = []struct {
+	label string
+	ratio float64
+}{
+	{"21:9", 21.0 / 9.0},
+	{"16:9", 16.0 / 9.0},
+	{"3:2", 3.0 / 2.0},
+	{"4:3", 4.0 / 3.0},
+	{"1:1", 1.0},
+	{"3:4", 3.0 / 4.0},
+	{"2:3", 2.0 / 3.0},
+	{"9:16", 9.0 / 16.0},
+	{"9:21", 9.0 / 21.0},
+}
+
+// ParsePixelDimensions parses "WxH" (also accepting 'X', '×', or '*') pixel strings.
+func ParsePixelDimensions(size string) (int, int, bool) {
+	s := strings.TrimSpace(size)
+	if s == "" {
+		return 0, 0, false
+	}
+	s = strings.ReplaceAll(s, "×", "x")
+	s = strings.ReplaceAll(s, "*", "x")
+	s = strings.ToLower(s)
+	parts := strings.Split(s, "x")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+// AspectRatioFromVideoSize derives a canonical aspect ratio string (e.g. "9:16")
+// from an OpenAI-style video size field carrying either a ratio literal ("9:16")
+// or WxH pixel dimensions ("720x1280", "1080x1920", "480x854", "1024x1792").
+// Resolution tiers such as "720p" or "1080p" return "".
+func AspectRatioFromVideoSize(size string) string {
+	s := strings.TrimSpace(size)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, ":") {
+		parts := strings.Split(s, ":")
+		if len(parts) != 2 {
+			return ""
+		}
+		w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		h, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil || w <= 0 || h <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("%d:%d", w, h)
+	}
+	w, h, ok := ParsePixelDimensions(s)
+	if !ok {
+		return ""
+	}
+	actual := float64(w) / float64(h)
+	best := ""
+	bestDiff := math.MaxFloat64
+	for _, candidate := range standardVideoAspectRatios {
+		diff := math.Abs(actual-candidate.ratio) / candidate.ratio
+		if diff < bestDiff {
+			bestDiff = diff
+			best = candidate.label
+		}
+	}
+	if bestDiff <= 0.05 {
+		return best
+	}
+	return ""
 }

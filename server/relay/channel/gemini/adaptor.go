@@ -2,9 +2,11 @@ package gemini
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,6 +67,48 @@ func shouldUseGeminiAsyncImageTaskAPI(info *relaycommon.RelayInfo) bool {
 	return !isGoogleNativeGeminiBaseURL(info.ChannelBaseUrl)
 }
 
+var geminiImageAspectRatios = []struct {
+	label string
+	ratio float64
+}{
+	{"1:1", 1.0},
+	{"3:2", 3.0 / 2.0},
+	{"2:3", 2.0 / 3.0},
+	{"4:3", 4.0 / 3.0},
+	{"3:4", 3.0 / 4.0},
+	{"4:5", 4.0 / 5.0},
+	{"5:4", 5.0 / 4.0},
+	{"16:9", 16.0 / 9.0},
+	{"9:16", 9.0 / 16.0},
+	{"21:9", 21.0 / 9.0},
+	{"4:1", 4.0},
+	{"1:4", 1.0 / 4.0},
+	{"8:1", 8.0},
+	{"1:8", 1.0 / 8.0},
+}
+
+func imageRequestExtraAspectRatio(extra map[string]json.RawMessage) string {
+	if extra == nil {
+		return ""
+	}
+	raw, ok := extra["aspect_ratio"]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var val string
+	if err := common.Unmarshal(raw, &val); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+func imageRequestAspectRatio(request dto.ImageRequest) string {
+	if ratio := imageRequestExtraAspectRatio(request.Extra); ratio != "" {
+		return ratio
+	}
+	return imageRequestSizeToGeminiAspectRatio(request.Size)
+}
+
 func imageRequestSizeToGeminiAspectRatio(size string) string {
 	aspectRatio := "1:1"
 	size = strings.TrimSpace(size)
@@ -74,20 +118,22 @@ func imageRequestSizeToGeminiAspectRatio(size string) string {
 	if strings.Contains(size, ":") {
 		return size
 	}
-	switch size {
-	case "256x256", "512x512", "1024x1024":
-		return "1:1"
-	case "1536x1024":
-		return "3:2"
-	case "1024x1536":
-		return "2:3"
-	case "1024x1792":
-		return "9:16"
-	case "1792x1024":
-		return "16:9"
-	default:
-		return aspectRatio
+	if w, h, ok := relaycommon.ParsePixelDimensions(size); ok {
+		actual := float64(w) / float64(h)
+		best := ""
+		bestDiff := math.MaxFloat64
+		for _, candidate := range geminiImageAspectRatios {
+			diff := math.Abs(actual-candidate.ratio) / candidate.ratio
+			if diff < bestDiff {
+				bestDiff = diff
+				best = candidate.label
+			}
+		}
+		if best != "" && bestDiff <= 0.05 {
+			return best
+		}
 	}
+	return aspectRatio
 }
 
 func imageRequestQualityToGeminiImageSize(quality string) string {
@@ -134,6 +180,11 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	if isGeminiNativeImageGenerationModel(info.UpstreamModelName) {
 		if shouldUseGeminiAsyncImageTaskAPI(info) {
 			request.Model = info.UpstreamModelName
+			if strings.TrimSpace(request.Size) == "" {
+				if ratio := imageRequestExtraAspectRatio(request.Extra); ratio != "" {
+					request.Size = ratio
+				}
+			}
 			return request, nil
 		}
 
@@ -156,7 +207,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		}
 
 		geminiImageConfig := map[string]interface{}{
-			"aspect_ratio": imageRequestSizeToGeminiAspectRatio(request.Size),
+			"aspect_ratio": imageRequestAspectRatio(request),
 		}
 		if request.Quality != "" {
 			geminiImageConfig["image_size"] = imageRequestQualityToGeminiImageSize(request.Quality)
@@ -197,7 +248,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		},
 		Parameters: dto.GeminiImageParameters{
 			SampleCount:      int(lo.FromPtrOr(request.N, uint(1))),
-			AspectRatio:      imageRequestSizeToGeminiAspectRatio(request.Size),
+			AspectRatio:      imageRequestAspectRatio(request),
 			PersonGeneration: "allow_adult", // default allow adult
 		},
 	}

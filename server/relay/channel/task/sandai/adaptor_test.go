@@ -54,6 +54,31 @@ func magi2RequestContext(body, baseURL string) (*gin.Context, *relaycommon.Relay
 	return c, info
 }
 
+func TestSandAIMagi2DerivesAspectRatioFromSize(t *testing.T) {
+	installSandAIMagi2Catalog(t)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"size ratio literal", `{"model":"magi-2","prompt":"portrait","size":"9:16"}`, "9:16"},
+		{"size pixel portrait", `{"model":"magi-2","prompt":"portrait","size":"720x1280"}`, "9:16"},
+		{"size 1080x1920", `{"model":"magi-2","prompt":"portrait","size":"1080x1920"}`, "9:16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := magi2RequestContext(tc.body, "https://api.sand.ai")
+			a := &TaskAdaptor{}
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			reader, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			data, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(data, &wire))
+			require.Equal(t, tc.want, wire["ratio"])
+		})
+	}
+}
+
 func TestSandAIMagi2SubmitMappingStrictArkSchemaAndCNYPrice(t *testing.T) {
 	installSandAIMagi2Catalog(t)
 	allowedTopKeys := map[string]bool{

@@ -82,3 +82,29 @@ func TestParseSeedanceReferenceAliasesHonorMetadataAndTopLevelPrecedence(t *test
 	_, err := ParseSeedanceEffective(map[string]any{"metadata": map[string]any{"video_urls": []any{}, "reference_videos": []any{}}})
 	require.ErrorContains(t, err, "cannot be combined")
 }
+
+func TestParseSeedanceEffectiveDerivesRatioFromSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+		want string
+	}{
+		{"size ratio literal", map[string]any{"size": "9:16"}, "9:16"},
+		{"size pixel 720x1280", map[string]any{"size": "720x1280"}, "9:16"},
+		{"size pixel 1080x1920", map[string]any{"size": "1080x1920"}, "9:16"},
+		{"size pixel 480x854", map[string]any{"size": "480x854"}, "9:16"},
+		{"explicit ratio beats size", map[string]any{"ratio": "16:9", "size": "720x1280"}, "16:9"},
+		{"resolution tier size ignored", map[string]any{"size": "720p"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eff, err := ParseSeedanceEffective(tc.raw)
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.Nil(t, eff.Ratio)
+			} else {
+				require.NotNil(t, eff.Ratio)
+				require.Equal(t, tc.want, *eff.Ratio)
+			}
+		})
+	}
+}

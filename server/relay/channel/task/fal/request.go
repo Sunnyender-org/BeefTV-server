@@ -405,6 +405,10 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 				return nil, fmt.Errorf("aspect_ratio must be a string")
 			}
 			p.Request.AspectRatio = s
+		} else if sizeVal, ok := value("size").(string); ok {
+			if derived := relaycommon.AspectRatioFromVideoSize(sizeVal); derived != "" {
+				p.Request.AspectRatio = derived
+			}
 		}
 		if !common.StringsContains(spec.Ratios, p.Request.AspectRatio) {
 			return nil, fmt.Errorf("unsupported fal H3 aspect ratio")

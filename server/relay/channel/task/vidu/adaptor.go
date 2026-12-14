@@ -34,6 +34,7 @@ type requestPayload struct {
 	Duration          int      `json:"duration,omitempty"`
 	Seed              int      `json:"seed,omitempty"`
 	Resolution        string   `json:"resolution,omitempty"`
+	AspectRatio       string   `json:"aspect_ratio,omitempty"`
 	MovementAmplitude string   `json:"movement_amplitude,omitempty"`
 	Bgm               bool     `json:"bgm,omitempty"`
 	Payload           string   `json:"payload,omitempty"`
@@ -230,20 +231,55 @@ func (a *TaskAdaptor) GetChannelName() string {
 // ============================
 
 func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, info *relaycommon.RelayInfo) (*requestPayload, error) {
+	sizeRatio := relaycommon.AspectRatioFromVideoSize(req.Size)
+	w, h, hasPixels := relaycommon.ParsePixelDimensions(req.Size)
+	resolution := "1080p"
+	if hasPixels {
+		switch min(w, h) {
+		case 360:
+			resolution = "360p"
+		case 540:
+			resolution = "540p"
+		case 720:
+			resolution = "720p"
+		case 1080:
+			resolution = "1080p"
+		}
+	} else if sizeRatio == "" && strings.TrimSpace(req.Size) != "" {
+		resolution = strings.TrimSpace(req.Size)
+	}
 	r := requestPayload{
 		Model:             taskcommon.DefaultString(info.UpstreamModelName, "viduq1"),
 		Images:            req.Images,
 		Prompt:            req.Prompt,
 		Duration:          taskcommon.DefaultInt(req.Duration, 5),
-		Resolution:        taskcommon.DefaultString(req.Size, "1080p"),
+		Resolution:        resolution,
 		MovementAmplitude: "auto",
 		Bgm:               false,
 	}
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, &r); err != nil {
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
 	}
-	if req.Resolution != nil && req.Size == "" {
-		r.Resolution = strings.ToLower(*req.Resolution)
+	if req.Resolution != nil && strings.TrimSpace(*req.Resolution) != "" && (strings.TrimSpace(req.Size) == "" || sizeRatio != "" || hasPixels) {
+		r.Resolution = strings.ToLower(strings.TrimSpace(*req.Resolution))
+	}
+	if strings.TrimSpace(r.AspectRatio) == "" && req.Metadata != nil {
+		if metaRatio, ok := req.Metadata["ratio"].(string); ok && strings.TrimSpace(metaRatio) != "" {
+			r.AspectRatio = strings.TrimSpace(metaRatio)
+		}
+	}
+	if req.AspectRatio != nil && strings.TrimSpace(*req.AspectRatio) != "" {
+		r.AspectRatio = strings.TrimSpace(*req.AspectRatio)
+	} else if req.Ratio != nil && strings.TrimSpace(*req.Ratio) != "" {
+		r.AspectRatio = strings.TrimSpace(*req.Ratio)
+	} else if strings.TrimSpace(r.AspectRatio) == "" && sizeRatio != "" {
+		r.AspectRatio = sizeRatio
+	}
+	// Vidu img2video and start-end2video derive frame aspect ratio from the
+	// input keyframes and do not accept aspect_ratio.
+	if info != nil && info.TaskRelayInfo != nil &&
+		(info.Action == constant.TaskActionGenerate || info.Action == constant.TaskActionFirstTailGenerate) {
+		r.AspectRatio = ""
 	}
 	return &r, nil
 }
@@ -317,4 +353,3 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 
 	return common.Marshal(openAIVideo)
 }
-

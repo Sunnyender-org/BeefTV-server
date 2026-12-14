@@ -212,3 +212,33 @@ func TestLegacyMiniCapabilityDoesNotBecomeStoredPrice(t *testing.T) {
 	_, ok = ResolveVideoCapability(s.ID, "seedance")
 	require.False(t, ok, "stored scope cannot be bypassed by legacy fallback")
 }
+
+func TestSeedance20FastAndMiniDefaultSpecsDeclareEditTaskTypes(t *testing.T) {
+	raw, err := os.ReadFile("testdata/seedance-catalog-patch-example.json")
+	require.NoError(t, err)
+	rows, err := ParseVideoCatalog(string(raw))
+	require.NoError(t, err)
+	want := []string{"auto", "reference", "edit", "extend"}
+	require.Equal(t, want, rows["seedance-2.0-fast"].TaskTypes)
+
+	oldCatalog, oldBook := VideoCatalogJSON(), EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, UpdateVideoCatalog(oldCatalog))
+		require.NoError(t, UpdateEnterpriseCNYPricebook(oldBook))
+	})
+	require.NoError(t, UpdateVideoCatalog("{}"))
+	mini, ok := ResolveVideoCapability(WhatsTokenSeedanceMiniModel, "seedance")
+	require.True(t, ok)
+	require.Equal(t, want, mini.TaskTypes)
+
+	require.NoError(t, UpdateEnterpriseCNYPricebook(`{
+		"seedance-2.0-fast":{"video_pricing":{"mode":"tokens","rates":{"480p":{"output":30,"reference_video":18},"720p":{"output":30,"reference_video":18}}}},
+		"seedance-2.0-mini":{"video_pricing":{"mode":"tokens","rates":{"480p":{"output":20,"reference_video":12},"720p":{"output":20,"reference_video":12}}}}
+	}`))
+	fast, ok := ResolveEnterpriseVideoModel("seedance-2.0-fast")
+	require.True(t, ok)
+	require.Equal(t, want, fast.TaskTypes)
+	miniEnt, ok := ResolveEnterpriseVideoModel("seedance-2.0-mini")
+	require.True(t, ok)
+	require.Equal(t, want, miniEnt.TaskTypes)
+}

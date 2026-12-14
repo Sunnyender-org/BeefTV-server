@@ -132,6 +132,9 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 	spec, ok := EffectiveVideoCatalog()[name]
 	if !ok {
 		switch name {
+		case Seedance20FastModel:
+			spec = seedanceFastVideoSpec()
+			ok = true
 		case WhatsTokenSeedanceMiniModel:
 			spec = seedanceMiniVideoSpec()
 			ok = true

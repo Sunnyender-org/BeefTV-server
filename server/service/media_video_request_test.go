@@ -149,3 +149,29 @@ func TestManagedSeedAudio15VideoTranslationEnvelope(t *testing.T) {
 	}`))
 	require.Error(t, err)
 }
+
+func TestManagedSeedance20FastEditEnvelope(t *testing.T) {
+	_, raw, path, err := DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"s20f-edit",
+		"media_type":"video",
+		"model":"seedance-2.0-fast",
+		"operation":"edit",
+		"input":{"prompt":"change background to sunset","references":[{"kind":"video","role":"reference","url":"https://media.example.invalid/clip.mp4"}]},
+		"options":{"duration":-1,"ratio":"adaptive","omni_reference_task_type":"edit"}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/videos", path)
+	require.Equal(t, "edit", gjson.GetBytes(raw, "operation").String())
+	require.Equal(t, "edit", gjson.GetBytes(raw, "omni_reference_task_type").String())
+
+	// Non-Seedance models still reject omni_reference_task_type.
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"kling-bad-omni",
+		"media_type":"video",
+		"model":"kling-4.0",
+		"operation":"reference_to_video",
+		"input":{"prompt":"hi","references":[{"kind":"video","role":"reference","url":"https://media.example.invalid/clip.mp4"}]},
+		"options":{"omni_reference_task_type":"edit"}
+	}`))
+	require.Error(t, err)
+}

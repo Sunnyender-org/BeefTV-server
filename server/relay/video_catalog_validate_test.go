@@ -237,3 +237,31 @@ func TestValidateVideoReferenceCountsPreservesImageMinAndChecksVideoAudioMin(t *
 	noImages := ratio_setting.VideoModelSpec{Images: ratio_setting.VideoReferenceLimits{Max: 0}}
 	require.EqualError(t, validateMaxReferenceCount("images", 1, noImages.Images), "reference images are not supported by this model")
 }
+
+func TestSeedance20FastAcceptsEditAndExtendWithoutForcingFrameRatioAdaptive(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+	fast := ratio_setting.VideoTemplate("seedance")
+	fast.ID, fast.Label = "seedance-2.0-fast", "Seedance 2.0 Fast"
+	fast.Resolutions = []string{"480p", "720p"}
+	fast.Ratios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
+	fast.Seconds = &ratio_setting.VideoSeconds{Min: 4, Max: 15, Default: 4, Auto: true}
+	fast.Audios = ratio_setting.VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
+	fast.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	fast.FrameRatioAdaptive = false
+	fast.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"480p": {Output: 30, Input: 18}, "720p": {Output: 30, Input: 18}}}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{fast.ID: fast})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	info := &relaycommon.RelayInfo{OriginModelName: fast.ID, UsingGroup: "seedance"}
+	refVideo := `[{"type":"video_url","video_url":{"url":"https://example.invalid/v.mp4"},"role":"reference_video"}]`
+	for _, op := range []string{"edit", "inpaint", "replace_element", "style_transfer"} {
+		require.NoError(t, catalogVideoRequest(t, info, `{"seconds":"-1","aspect_ratio":"16:9","operation":"`+op+`","content":`+refVideo+`}`), op)
+		require.NoError(t, catalogVideoRequest(t, info, `{"seconds":"-1","operation":"`+op+`","content":`+refVideo+`}`), op+" omitted ratio")
+	}
+	require.NoError(t, catalogVideoRequest(t, info, `{"seconds":"5","aspect_ratio":"16:9","operation":"extend","content":`+refVideo+`}`))
+	require.NoError(t, catalogVideoRequest(t, info, `{"duration":-1,"ratio":"adaptive","omni_reference_task_type":"edit","content":`+refVideo+`}`))
+	// First-frame i2v on 2.0-fast still allows explicit fixed portrait ratio.
+	require.NoError(t, catalogVideoRequest(t, info, `{"duration":5,"ratio":"9:16","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/a.png"},"role":"first_frame"}]}`))
+}

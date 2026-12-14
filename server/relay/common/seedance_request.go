@@ -78,6 +78,13 @@ func ParseSeedanceEffective(raw map[string]any) (SeedanceEffective, error) {
 	}
 	eff.Resolution = optionalString(firstPresent(raw, meta, "resolution"))
 	eff.Ratio = optionalString(FirstVideoField(raw, meta, "ratio"))
+	if eff.Ratio == nil {
+		if rawSize := optionalString(firstPresent(raw, meta, "size")); rawSize != nil {
+			if derived := AspectRatioFromVideoSize(*rawSize); derived != "" {
+				eff.Ratio = &derived
+			}
+		}
+	}
 	eff.OmniReferenceTaskType = optionalString(firstPresent(raw, meta, "omni_reference_task_type"))
 	eff.OutputFormat = optionalString(firstPresent(raw, meta, "output_format"))
 	eff.CallbackURL = optionalString(firstPresent(raw, meta, "callback_url"))
@@ -235,6 +242,15 @@ func SeedanceRawFromSubmit(req TaskSubmitReq) map[string]any {
 	}
 	if req.Resolution != nil {
 		raw["resolution"] = *req.Resolution
+	}
+	if req.Ratio != nil {
+		raw["ratio"] = *req.Ratio
+	}
+	if req.AspectRatio != nil {
+		raw["aspect_ratio"] = *req.AspectRatio
+	}
+	if req.Size != "" {
+		raw["size"] = req.Size
 	}
 	if req.DraftTaskID != "" {
 		raw["draft_task_id"] = req.DraftTaskID

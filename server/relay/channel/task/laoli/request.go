@@ -103,6 +103,9 @@ func Prepare(ctx context.Context, raw map[string]any, spec ratio_setting.VideoMo
 	if rate.Input != 0 || spec.Pricing.ReferenceImage != 0 {
 		return nil, fmt.Errorf("Laoli reference inputs must not carry an extra charge")
 	}
+	if eff.OmniReferenceTaskType != nil && *eff.OmniReferenceTaskType != "auto" && *eff.OmniReferenceTaskType != "reference" {
+		return nil, fmt.Errorf("this model supports reference generation, not editing or extension")
+	}
 	if eff.Ratio != nil {
 		p.Request.AspectRatio = *eff.Ratio
 	}
@@ -114,9 +117,6 @@ func Prepare(ctx context.Context, raw map[string]any, spec ratio_setting.VideoMo
 	}
 	if eff.Watermark != nil && *eff.Watermark {
 		return nil, fmt.Errorf("this model does not support enabling a watermark")
-	}
-	if eff.OmniReferenceTaskType != nil && *eff.OmniReferenceTaskType != "auto" && *eff.OmniReferenceTaskType != "reference" {
-		return nil, fmt.Errorf("this model supports reference generation, not editing or extension")
 	}
 	counts := map[string]int{}
 	maxTotal := 12
@@ -207,11 +207,17 @@ func (p *Plan) Body(upstreamModel string) ([]byte, error) {
 }
 
 func validateFields(raw map[string]any) error {
-	allowed := map[string]bool{"model": true, "prompt": true, "seconds": true, "duration": true, "resolution": true, "ratio": true, "aspect_ratio": true, "content": true, "metadata": true, "image": true, "images": true, "reference_images": true, "reference_image_urls": true, "input_references": true, "reference_videos": true, "reference_audios": true, "generate_audio": true, "watermark": true, "omni_reference_task_type": true, "n": true}
-	metaAllowed := map[string]bool{"duration": true, "resolution": true, "ratio": true, "aspect_ratio": true, "content": true, "generate_audio": true, "watermark": true, "omni_reference_task_type": true}
+	allowed := map[string]bool{"model": true, "prompt": true, "seconds": true, "duration": true, "resolution": true, "ratio": true, "aspect_ratio": true, "size": true, "content": true, "metadata": true, "image": true, "images": true, "reference_images": true, "reference_image_urls": true, "input_references": true, "reference_videos": true, "reference_audios": true, "generate_audio": true, "watermark": true, "omni_reference_task_type": true, "n": true}
+	metaAllowed := map[string]bool{"duration": true, "resolution": true, "ratio": true, "aspect_ratio": true, "size": true, "content": true, "generate_audio": true, "watermark": true, "omni_reference_task_type": true}
 	for key := range raw {
 		if !allowed[relaycommon.NormalizeVideoAlias(key)] && key != "image_urls" && !relaycommon.IsVideoCompatDecoration(key) {
 			return fmt.Errorf("unsupported Laoli parameter %s", key)
+		}
+	}
+	if rawSize, exists := raw["size"]; exists && rawSize != nil {
+		s, ok := rawSize.(string)
+		if !ok || relaycommon.AspectRatioFromVideoSize(s) == "" {
+			return fmt.Errorf("unsupported Laoli parameter size")
 		}
 	}
 	if n, ok := raw["n"]; ok {
@@ -230,6 +236,12 @@ func validateFields(raw map[string]any) error {
 		for key := range meta {
 			if !metaAllowed[key] && !relaycommon.IsVideoCompatDecoration(key) {
 				return fmt.Errorf("unsupported Laoli metadata %s", key)
+			}
+		}
+		if metaSize, exists := meta["size"]; exists && metaSize != nil {
+			s, ok := metaSize.(string)
+			if !ok || relaycommon.AspectRatioFromVideoSize(s) == "" {
+				return fmt.Errorf("unsupported Laoli metadata size")
 			}
 		}
 	}

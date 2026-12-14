@@ -12,6 +12,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTokenBoxDerivesRatioFromSize(t *testing.T) {
+	price, _ := ratio_setting.ResolveTokenBoxVideoPrice(ratio_setting.TokenBoxVideoModel, ratio_setting.TokenBoxVideoGroup)
+	for _, tc := range []struct {
+		name, size, wantRes, wantRatio string
+	}{
+		{"pixel 720x1280", "720x1280", "720p", "9:16"},
+		{"pixel 1080x1920", "1080x1920", "1080p", "9:16"},
+		{"ratio literal 9:16", "9:16", "720p", "9:16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := map[string]any{"model": ratio_setting.TokenBoxVideoModel, "prompt": "portrait", "seconds": "4", "size": tc.size}
+			p, err := prepareTokenBoxRequest(context.Background(), raw, price, nil)
+			require.NoError(t, err)
+			var out map[string]any
+			require.NoError(t, common.Unmarshal(p.body, &out))
+			require.Equal(t, tc.wantRes, out["resolution"])
+			meta := out["metadata"].(map[string]any)
+			require.Equal(t, tc.wantRatio, meta["ratio"])
+		})
+	}
+}
+
 func TestTokenBoxPriceAndForwardedPayload(t *testing.T) {
 	price, _ := ratio_setting.ResolveTokenBoxVideoPrice(ratio_setting.TokenBoxVideoModel, ratio_setting.TokenBoxVideoGroup)
 	for _, tc := range []struct {

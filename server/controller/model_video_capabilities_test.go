@@ -466,3 +466,27 @@ func TestSeedance25FlashCapabilitiesAndVODDiscovery(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, "seedance-2.5-flash", rows[0].ID)
 }
+
+func TestSeedance20FastAndMiniProjectEditOperations(t *testing.T) {
+	oldCatalog, oldBook := ratio_setting.VideoCatalogJSON(), ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+	})
+	require.NoError(t, ratio_setting.UpdateVideoCatalog("{}"))
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"seedance-2.0-fast":{"video_pricing":{"mode":"tokens","rates":{"480p":{"output":30,"reference_video":18},"720p":{"output":30,"reference_video":18}}}},
+		"seedance-2.0-mini":{"video_pricing":{"mode":"tokens","rates":{"480p":{"output":20,"reference_video":12},"720p":{"output":20,"reference_video":12}}}}
+	}`))
+	for _, id := range []string{"seedance-2.0-fast", "seedance-2.0-mini"} {
+		entry := dto.OpenAIModels{Id: id}
+		applyEnterpriseVideoModelCapabilities(&entry)
+		require.NotNil(t, entry.VideoCapabilities, id)
+		require.Equal(t, true, entry.VideoCapabilities["taskTypeConstraints"], id)
+		ops := entry.VideoCapabilities["operations"].([]string)
+		require.Contains(t, ops, "inpaint", id)
+		require.Contains(t, ops, "replace_element", id)
+		require.Contains(t, ops, "style_transfer", id)
+		require.Contains(t, ops, "extend", id)
+	}
+}

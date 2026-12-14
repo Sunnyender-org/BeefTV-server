@@ -271,7 +271,7 @@ func (a *TaskAdaptor) buildPlan(c *gin.Context, info *relaycommon.RelayInfo, req
 		if plan.AspectRatio == "" {
 			plan.AspectRatio = DefaultAspectRatio
 		}
-		if ratio := aspectRatioFromSize(req.Size); ratio != "" && explicitRatio == "" {
+		if ratio := relaycommon.AspectRatioFromVideoSize(req.Size); ratio != "" && explicitRatio == "" {
 			plan.AspectRatio = ratio
 		}
 	} else {
@@ -619,20 +619,6 @@ func firstNonEmpty(values ...string) string {
 		if strings.TrimSpace(value) != "" {
 			return value
 		}
-	}
-	return ""
-}
-
-// aspectRatioFromSize keeps the classic OpenAI video clients working: they send
-// a pixel size instead of an aspect ratio.
-func aspectRatioFromSize(size string) string {
-	switch strings.TrimSpace(size) {
-	case "1280x720", "1920x1080", "3840x2160":
-		return "16:9"
-	case "720x1280", "1080x1920", "2160x3840":
-		return "9:16"
-	case "1024x1024", "512x512":
-		return "1:1"
 	}
 	return ""
 }

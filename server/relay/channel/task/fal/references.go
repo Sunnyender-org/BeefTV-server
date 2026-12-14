@@ -342,6 +342,10 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 			return fmt.Errorf("invalid aspect ratio")
 		}
 		p.Request.AspectRatio = ratio
+	} else if sizeVal, ok := value("size").(string); ok {
+		if derived := relaycommon.AspectRatioFromVideoSize(sizeVal); derived != "" {
+			p.Request.AspectRatio = derived
+		}
 	}
 	if !common.StringsContains(spec.Ratios, p.Request.AspectRatio) {
 		return fmt.Errorf("unsupported reference aspect ratio")

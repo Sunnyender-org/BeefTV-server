@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	rc "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,4 +47,26 @@ func TestJimengParseTaskResultAndOpenAIVideoProjection(t *testing.T) {
 	errObj, _ := video["error"].(map[string]any)
 	require.Equal(t, "upstream video submission reconciliation timed out", errObj["message"])
 	require.Equal(t, "failed", errObj["code"])
+}
+
+func TestJimengMapsTopLevelAspectRatioRatioAndSize(t *testing.T) {
+	a := &TaskAdaptor{}
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"top-level aspect_ratio", `{"model":"jimeng_v30","prompt":"portrait","aspect_ratio":"9:16"}`, "9:16"},
+		{"top-level ratio", `{"model":"jimeng_v30","prompt":"portrait","ratio":"9:16"}`, "9:16"},
+		{"metadata ratio", `{"model":"jimeng_v30","prompt":"portrait","metadata":{"ratio":"9:16"}}`, "9:16"},
+		{"size ratio literal", `{"model":"jimeng_v30","prompt":"portrait","size":"9:16"}`, "9:16"},
+		{"size pixel portrait", `{"model":"jimeng_v30","prompt":"portrait","size":"720x1280"}`, "9:16"},
+		{"top-level beats metadata", `{"model":"jimeng_v30","prompt":"portrait","aspect_ratio":"9:16","metadata":{"aspect_ratio":"16:9"}}`, "9:16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req rc.TaskSubmitReq
+			require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
+			payload, err := a.convertToRequestPayload(&req, &rc.RelayInfo{ChannelMeta: &rc.ChannelMeta{UpstreamModelName: "jimeng_v30"}})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, payload.AspectRatio)
+		})
+	}
 }

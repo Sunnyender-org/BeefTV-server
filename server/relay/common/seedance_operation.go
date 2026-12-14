@@ -46,7 +46,7 @@ func NormalizeSeedanceOperation(spec ratio_setting.VideoModelSpec, raw map[strin
 		if core.StringsContains(spec.TaskTypes, "reference") {
 			taskType = "reference"
 		}
-	case "inpaint", "replace_element", "style_transfer":
+	case "edit", "inpaint", "replace_element", "style_transfer":
 		taskType = "edit"
 	case "extend":
 		taskType = "extend"
@@ -82,7 +82,7 @@ func NormalizeSeedanceOperation(spec ratio_setting.VideoModelSpec, raw map[strin
 		}
 		raw["omni_reference_task_type"] = taskType
 	}
-	if spec.FrameRatioAdaptive && (first || last || taskType == "edit" || taskType == "extend") {
+	if (spec.FrameRatioAdaptive && (first || last)) || taskType == "edit" || taskType == "extend" {
 		raw["ratio"] = "adaptive"
 	}
 	delete(raw, "operation")

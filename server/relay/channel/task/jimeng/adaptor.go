@@ -40,7 +40,7 @@ type requestPayload struct {
 	ImageUrls        []string `json:"image_urls,omitempty"`
 	Prompt           string   `json:"prompt,omitempty"`
 	Seed             int64    `json:"seed"`
-	AspectRatio      string   `json:"aspect_ratio"`
+	AspectRatio      string   `json:"aspect_ratio,omitempty"`
 	Frames           int      `json:"frames,omitempty"`
 }
 
@@ -408,6 +408,20 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	}
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, &r); err != nil {
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
+	}
+	if strings.TrimSpace(r.AspectRatio) == "" && req.Metadata != nil {
+		if metaRatio, ok := req.Metadata["ratio"].(string); ok && strings.TrimSpace(metaRatio) != "" {
+			r.AspectRatio = strings.TrimSpace(metaRatio)
+		}
+	}
+	if req.AspectRatio != nil && strings.TrimSpace(*req.AspectRatio) != "" {
+		r.AspectRatio = strings.TrimSpace(*req.AspectRatio)
+	} else if req.Ratio != nil && strings.TrimSpace(*req.Ratio) != "" {
+		r.AspectRatio = strings.TrimSpace(*req.Ratio)
+	} else if strings.TrimSpace(r.AspectRatio) == "" {
+		if derived := relaycommon.AspectRatioFromVideoSize(req.Size); derived != "" {
+			r.AspectRatio = derived
+		}
 	}
 
 	// 即梦视频3.0 ReqKey转换

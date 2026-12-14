@@ -243,21 +243,37 @@ func prepareTokenBoxRequest(ctx context.Context, raw map[string]any, price ratio
 		if !ok {
 			return nil, fmt.Errorf("size must be a string")
 		}
-		parts := strings.Split(s, "x")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("size must contain width x height")
+		if strings.Contains(s, ":") {
+			ratio := relaycommon.AspectRatioFromVideoSize(s)
+			if ratio == "" {
+				return nil, fmt.Errorf("size must contain width x height")
+			}
+			if _, explicit := meta["ratio"]; !explicit {
+				meta["ratio"] = ratio
+			}
+			delete(raw, "size")
+		} else {
+			parts := strings.Split(strings.ToLower(strings.TrimSpace(s)), "x")
+			if len(parts) != 2 {
+				return nil, fmt.Errorf("size must contain width x height")
+			}
+			w, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+			h, e2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+			shortest := min(w, h)
+			if e1 != nil || e2 != nil || w <= 0 || h <= 0 || (shortest != 720 && shortest != 1080) {
+				return nil, fmt.Errorf("size must have a 720 or 1080 pixel short side")
+			}
+			r := strconv.Itoa(shortest) + "p"
+			if resolution != "" && resolution != r {
+				return nil, fmt.Errorf("size and resolution disagree")
+			}
+			resolution = r
+			if ratio := relaycommon.AspectRatioFromVideoSize(s); ratio != "" {
+				if _, explicit := meta["ratio"]; !explicit {
+					meta["ratio"] = ratio
+				}
+			}
 		}
-		w, e1 := strconv.Atoi(parts[0])
-		h, e2 := strconv.Atoi(parts[1])
-		shortest := min(w, h)
-		if e1 != nil || e2 != nil || w <= 0 || h <= 0 || (shortest != 720 && shortest != 1080) {
-			return nil, fmt.Errorf("size must have a 720 or 1080 pixel short side")
-		}
-		r := strconv.Itoa(shortest) + "p"
-		if resolution != "" && resolution != r {
-			return nil, fmt.Errorf("size and resolution disagree")
-		}
-		resolution = r
 	}
 	if resolution == "" {
 		resolution = "720p"

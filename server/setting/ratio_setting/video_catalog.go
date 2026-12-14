@@ -901,12 +901,14 @@ func IsVODMagiRoute(channelType int, apiKey, group string, names ...string) bool
 	return common.IsVODMagiUpstreamModel(names...) || IsTokenHubMagiModel(group, names...)
 }
 
+const Seedance20FastModel = "seedance-2.0-fast"
+
 // Capability defaults are shared by the legacy catalog and enterprise pricing.
 // They must not disappear when the independent WorkBuddy pricebook is empty.
-func seedanceMiniVideoSpec() VideoModelSpec {
+func seedance20TokenVideoSpec(id, label string) VideoModelSpec {
 	s := VideoTemplate("seedance")
-	s.ID = WhatsTokenSeedanceMiniModel
-	s.Label = "Seedance 2.0 Mini"
+	s.ID = id
+	s.Label = label
 	s.Resolutions = []string{"480p", "720p"}
 	s.Ratios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
 	s.Seconds = &VideoSeconds{Min: 4, Max: 15, Default: 4, Auto: true}
@@ -914,8 +916,17 @@ func seedanceMiniVideoSpec() VideoModelSpec {
 	s.Videos = VideoReferenceLimits{Max: 3, MaxBytes: 200 * 1024 * 1024, MaxTotalSeconds: 15}
 	// WhatsToken Mini accepts reference_audio items; TokenBox only forwards image_url/video_url.
 	s.Audios = VideoReferenceLimits{Max: 3, MaxBytes: 15 * 1024 * 1024, MaxTotalSeconds: 15}
+	s.TaskTypes = []string{"auto", "reference", "edit", "extend"}
 	s.Unsupported = []string{"seed", "camera_fixed", "frames"}
 	s.WebSearch = true
 	s.Pricing = VideoPricing{Mode: "tokens", Rates: map[string]VideoRate{}}
 	return s
+}
+
+func seedanceFastVideoSpec() VideoModelSpec {
+	return seedance20TokenVideoSpec(Seedance20FastModel, "Seedance 2.0 Fast")
+}
+
+func seedanceMiniVideoSpec() VideoModelSpec {
+	return seedance20TokenVideoSpec(WhatsTokenSeedanceMiniModel, "Seedance 2.0 Mini")
 }

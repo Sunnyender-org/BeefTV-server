@@ -3,6 +3,7 @@ package fal
 import (
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"math"
 	"strings"
@@ -111,12 +112,25 @@ func buildStylePlan(raw, meta map[string]any, spec ratio_setting.VideoModelSpec,
 		}
 	}
 	p.Request.AspectRatio = "16:9"
-	if v := value("aspect_ratio"); v != nil {
-		s, ok := v.(string)
-		if !ok {
-			return nil, fmt.Errorf("invalid aspect ratio")
+	explicitRatio := ""
+	for _, key := range []string{"aspect_ratio", "ratio"} {
+		if v := value(key); v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid aspect ratio")
+			}
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				explicitRatio = trimmed
+				break
+			}
 		}
-		p.Request.AspectRatio = s
+	}
+	if explicitRatio != "" {
+		p.Request.AspectRatio = explicitRatio
+	} else if sizeVal, ok := value("size").(string); ok {
+		if derived := relaycommon.AspectRatioFromVideoSize(sizeVal); derived != "" {
+			p.Request.AspectRatio = derived
+		}
 	}
 	if !common.StringsContains(spec.Ratios, p.Request.AspectRatio) {
 		return nil, fmt.Errorf("unsupported style aspect ratio")

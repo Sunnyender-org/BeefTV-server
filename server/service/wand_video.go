@@ -32,7 +32,7 @@ func wandVideoAllowsRequest(c *gin.Context, name string, ch *model.Channel) (han
 	meta, _ := raw["metadata"].(map[string]any)
 	if rc.IsWandSeedanceVersion(version) {
 		if !rc.IsWandSeedance25Version(version) {
-			if op, err := rc.VideoOperation(raw); err != nil || op == "inpaint" || op == "replace_element" || op == "style_transfer" || op == "extend" || op == "draft_to_final" {
+			if op, err := rc.VideoOperation(raw); err != nil || op == "edit" || op == "inpaint" || op == "replace_element" || op == "style_transfer" || op == "extend" || op == "draft_to_final" {
 				return true, false
 			}
 		} else if rc.IsWandSeedance25FlashVersion(version) {

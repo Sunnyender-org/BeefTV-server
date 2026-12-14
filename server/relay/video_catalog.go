@@ -172,6 +172,9 @@ func validateTokenHubKlingCatalogRequest(c *gin.Context, spec ratio_setting.Vide
 			}
 		}
 	}
+	if ratio == "" && req.Size != "" {
+		ratio = relaycommon.AspectRatioFromVideoSize(req.Size)
+	}
 	if ratio != "" && len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, ratio) {
 		return fmt.Errorf("video ratio is not supported")
 	}

@@ -65,6 +65,30 @@ func magi2RequestContext(body string) (*gin.Context, *relaycommon.RelayInfo) {
 	return c, info
 }
 
+func TestHiggsfieldMagi2DerivesAspectRatioFromSize(t *testing.T) {
+	installMagi2Catalog(t)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"size ratio literal", `{"model":"magi-2","prompt":"portrait","size":"9:16"}`, "9:16"},
+		{"size pixel portrait", `{"model":"magi-2","prompt":"portrait","size":"720x1280"}`, "9:16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := magi2RequestContext(tc.body)
+			a := &TaskAdaptor{}
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			reader, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			data, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(data, &wire))
+			require.Equal(t, tc.want, wire["aspect_ratio"])
+		})
+	}
+}
+
 func TestMagi2SubmitMappingStrictSchemaAndCNYPrice(t *testing.T) {
 	installMagi2Catalog(t)
 	allowedKeysByPath := map[string]map[string]bool{

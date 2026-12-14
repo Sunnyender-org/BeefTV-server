@@ -203,3 +203,45 @@ func TestDirectImageOverrideCannotChangeSupplierWire(t *testing.T) {
 	r := &dto.ImageRequest{Prompt: "cat"}
 	require.NotNil(t, prepareDirectImageRoute(c, info, &openai.Adaptor{}, r))
 }
+
+func TestCopyImageRequestForRoutePreservesKlingAndGeminiExtraOnDirectEndpoint(t *testing.T) {
+	t.Run("kling-image-4.0 direct generations preserves aspect_ratio resolution and elements while filtering unknown extra", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"kling-image-4.0","prompt":"portrait hero","aspect_ratio":"9:16","resolution":"4K","result_type":"series","series_amount":2,"elements":[{"element_id":"9001","id":"hero"}],"unknown_transport":"forbidden"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		orig, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		require.NoError(t, err)
+		cloned, err := copyImageRequestForRoute(c, orig)
+		require.NoError(t, err)
+		require.Equal(t, `"9:16"`, string(cloned.Extra["aspect_ratio"]))
+		require.Equal(t, `"4K"`, string(cloned.Extra["resolution"]))
+		require.Equal(t, `"series"`, string(cloned.Extra["result_type"]))
+		require.Equal(t, `2`, string(cloned.Extra["series_amount"]))
+		require.Contains(t, string(cloned.Extra["elements"]), `"element_id":"9001"`)
+		require.NotContains(t, cloned.Extra, "unknown_transport")
+	})
+	t.Run("kling-long-image-4.0 direct generations preserves skill and length while filtering unknown extra", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"kling-long-image-4.0","prompt":"poster","skill":"ecommerce","length":"long","resolution":"4K","unknown_transport":"forbidden"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		orig, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		require.NoError(t, err)
+		cloned, err := copyImageRequestForRoute(c, orig)
+		require.NoError(t, err)
+		require.Equal(t, `"ecommerce"`, string(cloned.Extra["skill"]))
+		require.Equal(t, `"long"`, string(cloned.Extra["length"]))
+		require.Equal(t, `"4K"`, string(cloned.Extra["resolution"]))
+		require.NotContains(t, cloned.Extra, "unknown_transport")
+	})
+	t.Run("gemini image direct generations preserves aspect_ratio and image_config", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"gemini-3-pro-image-preview","prompt":"portrait","aspect_ratio":"9:16","image_config":{"image_size":"2K"}}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		orig, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		require.NoError(t, err)
+		cloned, err := copyImageRequestForRoute(c, orig)
+		require.NoError(t, err)
+		require.Equal(t, `"9:16"`, string(cloned.Extra["aspect_ratio"]))
+		require.JSONEq(t, `{"image_size":"2K"}`, string(cloned.Extra["image_config"]))
+	})
+}

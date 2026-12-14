@@ -135,3 +135,38 @@ func TestCanonicalLaoliOperationKeepsExistingReferenceOnlyContract(t *testing.T)
 		}
 	}
 }
+
+func TestLaoliDerivesAspectRatioFromSizeAndRejectsEdit(t *testing.T) {
+	for _, size := range []string{"9:16", "720x1280", "1080x1920"} {
+		raw := map[string]any{"prompt": "portrait", "seconds": "4", "size": size}
+		p, err := Prepare(context.Background(), raw, fixtureSpec(t, "seedance-2.0"), nil)
+		require.NoError(t, err, size)
+		require.Equal(t, "9:16", p.Request.AspectRatio, size)
+	}
+	spec := fixtureSpec(t, "seedance-2.5")
+	spec.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+	for _, op := range []string{"edit", "inpaint", "extend"} {
+		raw := map[string]any{
+			"prompt":    "edit clip",
+			"seconds":   "-1",
+			"operation": op,
+			"content":   []any{map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": "https://example.test/v.mp4"}}},
+		}
+		_, err := Prepare(context.Background(), raw, spec, func(context.Context, string, string) (MediaFacts, error) {
+			return MediaFacts{DurationSeconds: 5, SizeBytes: 100}, nil
+		})
+		require.Error(t, err, op)
+	}
+	// Normalized edit task type with adaptive ratio must surface the edit-rejection message rather than ratio error.
+	editRaw := map[string]any{
+		"prompt":                   "edit clip",
+		"seconds":                  "4",
+		"ratio":                    "adaptive",
+		"omni_reference_task_type": "edit",
+		"content":                  []any{map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": "https://example.test/v.mp4"}}},
+	}
+	_, err := Prepare(context.Background(), editRaw, spec, func(context.Context, string, string) (MediaFacts, error) {
+		return MediaFacts{DurationSeconds: 5, SizeBytes: 100}, nil
+	})
+	require.ErrorContains(t, err, "not editing or extension")
+}

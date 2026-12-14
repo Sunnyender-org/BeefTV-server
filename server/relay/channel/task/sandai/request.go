@@ -289,6 +289,7 @@ func BuildMagi2Plan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOption
 	if len(spec.Ratios) > 0 {
 		aspectRatio = spec.Ratios[0]
 	}
+	explicitRatio := false
 	for _, key := range []string{"aspect_ratio", "ratio"} {
 		if v := value(key); v != nil {
 			s, ok := v.(string)
@@ -296,7 +297,15 @@ func BuildMagi2Plan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOption
 				return nil, fmt.Errorf("%s must be a string", key)
 			}
 			aspectRatio = strings.TrimSpace(s)
+			explicitRatio = true
 			break
+		}
+	}
+	if !explicitRatio {
+		if sizeVal, ok := value("size").(string); ok {
+			if derived := relaycommon.AspectRatioFromVideoSize(sizeVal); derived != "" {
+				aspectRatio = derived
+			}
 		}
 	}
 	if !common.StringsContains(AllowedAspectRatios, aspectRatio) || (len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, aspectRatio)) {

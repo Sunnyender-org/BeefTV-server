@@ -13,6 +13,7 @@
     "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"],
     "sizes": [],
     "audio": true,
+    "taskTypes": ["auto", "reference", "edit", "extend"],
     "webSearch": true,
     "unsupported": ["seed", "camera_fixed", "frames"],
     "pricing": {

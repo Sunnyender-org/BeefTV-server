@@ -109,9 +109,11 @@ func TestValidateBuildsImagePlanFromFirstFrame(t *testing.T) {
 }
 
 func TestValidateKeepsSizeDerivedAspectRatioForTextVideo(t *testing.T) {
-	a, _, _, taskErr := validate(t, `{"model":"kling-video-v3","prompt":"a cat","size":"720x1280"}`, DefaultModel)
-	require.Nil(t, taskErr)
-	require.Equal(t, "9:16", a.plan.AspectRatio)
+	for _, size := range []string{"720x1280", "1080x1920", "9:16", "1024x1792"} {
+		a, _, _, taskErr := validate(t, `{"model":"kling-video-v3","prompt":"a cat","size":"`+size+`"}`, DefaultModel)
+		require.Nil(t, taskErr, size)
+		require.Equal(t, "9:16", a.plan.AspectRatio, size)
+	}
 }
 
 func TestImageVideoPreservesExplicitAudioSelection(t *testing.T) {

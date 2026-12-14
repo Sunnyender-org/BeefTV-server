@@ -98,7 +98,19 @@ func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.
 		return request, err
 	}
 	if !service.DirectImageMedia(c) {
-		if constant.IsNanoBanana3Model(original.Model) && len(original.Extra) > 0 {
+		if constant.IsKlingV4ImageModel(original.Model) && len(original.Extra) > 0 {
+			request.Extra = map[string]json.RawMessage{}
+			for _, key := range managedImageExtraKeys {
+				if value, exists := original.Extra[key]; exists {
+					request.Extra[key] = append(json.RawMessage(nil), value...)
+				}
+			}
+			for _, key := range managedKlingExtraKeys {
+				if value, exists := original.Extra[key]; exists {
+					request.Extra[key] = append(json.RawMessage(nil), value...)
+				}
+			}
+		} else if constant.IsNanoBanana3Model(original.Model) && len(original.Extra) > 0 {
 			request.Extra = map[string]json.RawMessage{}
 			for _, key := range managedNanoBanana3ExtraKeys {
 				if value, exists := original.Extra[key]; exists {
