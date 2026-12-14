@@ -39,9 +39,13 @@ func MediaReferenceUploadEligibility() gin.HandlerFunc {
 		}
 		if common.GetContextKeyInt(c, constant.ContextKeyUserQuota) <= 0 {
 			c.Header("Cache-Control", "no-store")
+			message := "账户余额不足，请充值后再上传参考素材"
+			if common.GetContextKeyInt(c, constant.ContextKeyTeamId) > 0 {
+				message = "当前团队共享余额不足或已达到个人团队消费限额，请联系团队管理员或切回个人空间"
+			}
 			c.AbortWithStatusJSON(http.StatusPaymentRequired, gin.H{
 				"error": gin.H{
-					"message": "账户余额不足，请充值后再上传参考素材",
+					"message": message,
 					"type":    "insufficient_quota",
 					"code":    string(types.ErrorCodeInsufficientUserQuota),
 				},

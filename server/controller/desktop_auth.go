@@ -515,6 +515,9 @@ func writeDesktopAuthTokenResponse(c *gin.Context, profile desktopAuthClientProf
 		payload["token_id"] = token.Id
 		payload["group"] = service.EnterpriseUserGroup
 		appendBeefTVWalletFields(payload, user.Id)
+		if teams, err := listProjectedUserBeefTVTeams(user.Id, time.Now()); err == nil {
+			payload["teams"] = teams
+		}
 	}
 	c.JSON(http.StatusOK, payload)
 }

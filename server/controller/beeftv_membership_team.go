@@ -161,9 +161,50 @@ func buildBeefTVPlanViews(plans []model.BeefTVMembershipPlan) []gin.H {
 	return out
 }
 
+func formatBeefTVQuotaCNY(quota int64) string {
+	if common.QuotaPerUnit <= 0 {
+		return ""
+	}
+	return decimal.NewFromInt(quota).
+		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
+		StringFixed(2)
+}
+
+func isActiveBeefTVTeamManager(m model.BeefTVTeamMember) bool {
+	return m.Status == model.BeefTVTeamMemberStatusActive &&
+		(m.Role == model.BeefTVTeamRoleOwner || m.Role == model.BeefTVTeamRoleAdmin)
+}
+
+// buildBeefTVTeamPayload is the single role-scoped team view builder shared by
+// /v1/beeftv/connection, OAuth token delivery, and /api/beeftv/teams/:id so
+// regular members and frozen admins never receive exact team cash balance fields.
+func buildBeefTVTeamPayload(team model.BeefTVTeam, includeFinancials bool, seatUsed *int64) gin.H {
+	teamPayload := gin.H{
+		"id":               team.PublicID,
+		"name":             team.Name,
+		"status":           team.Status,
+		"pool_has_balance": team.Quota > 0,
+		"created_at":       team.CreatedAt,
+	}
+	if includeFinancials {
+		teamPayload["owner_user_id"] = team.OwnerUserID
+		teamPayload["quota"] = team.Quota
+		teamPayload["used_quota"] = team.UsedQuota
+		teamPayload["request_count"] = team.RequestCount
+		if seatUsed != nil {
+			teamPayload["seat_used"] = *seatUsed
+		}
+		if cny := formatBeefTVQuotaCNY(team.Quota); cny != "" {
+			teamPayload["balance_cny"] = cny
+		}
+	}
+	return teamPayload
+}
+
 func projectBeefTVMemberSelf(m model.BeefTVTeamMember, now time.Time) gin.H {
 	rem, hasLimit := m.EffectiveRemainingLimit(now)
-	return gin.H{
+	monthUsed := m.EffectiveMonthUsed(now)
+	out := gin.H{
 		"user_id":               m.UserID,
 		"role":                  m.Role,
 		"status":                m.Status,
@@ -171,36 +212,30 @@ func projectBeefTVMemberSelf(m model.BeefTVTeamMember, now time.Time) gin.H {
 		"spend_limit_quota":     m.SpendLimitQuota,
 		"storage_limit_bytes":   m.StorageLimitBytes,
 		"total_used_quota":      m.TotalUsedQuota,
-		"month_used_quota":      m.EffectiveMonthUsed(now),
+		"month_used_quota":      monthUsed,
 		"usage_month":           model.BeefTVBillingMonthCST(now),
 		"has_limit":             hasLimit,
 		"remaining_limit_quota": rem,
 		"request_count":         m.RequestCount,
 		"joined_at":             m.JoinedAt,
 	}
+	if common.QuotaPerUnit > 0 {
+		out["month_used_cny"] = formatBeefTVQuotaCNY(monthUsed)
+		out["total_used_cny"] = formatBeefTVQuotaCNY(m.TotalUsedQuota)
+		if hasLimit {
+			out["spend_limit_cny"] = formatBeefTVQuotaCNY(m.SpendLimitQuota)
+			out["remaining_limit_cny"] = formatBeefTVQuotaCNY(rem)
+		}
+	}
+	return out
 }
 
 // projectBeefTVTeamSummary enforces strict role-based data visibility:
 // regular members and frozen admins NEVER receive the exact team cash balance or other members' data.
 func projectBeefTVTeamSummary(s model.BeefTVTeamSummary, now time.Time) gin.H {
-	isManager := s.Member.Status == model.BeefTVTeamMemberStatusActive &&
-		(s.Member.Role == model.BeefTVTeamRoleOwner || s.Member.Role == model.BeefTVTeamRoleAdmin)
-	teamPayload := gin.H{
-		"id":               s.Team.PublicID,
-		"name":             s.Team.Name,
-		"status":           s.Team.Status,
-		"pool_has_balance": s.Team.Quota > 0,
-		"created_at":       s.Team.CreatedAt,
-	}
-	if isManager {
-		teamPayload["owner_user_id"] = s.Team.OwnerUserID
-		teamPayload["quota"] = s.Team.Quota
-		teamPayload["used_quota"] = s.Team.UsedQuota
-		teamPayload["request_count"] = s.Team.RequestCount
-		teamPayload["seat_used"] = s.SeatUsed
-	}
+	seatUsed := s.SeatUsed
 	return gin.H{
-		"team":       teamPayload,
+		"team":       buildBeefTVTeamPayload(s.Team, isActiveBeefTVTeamManager(s.Member), &seatUsed),
 		"my_role":    s.Member.Role,
 		"my_member":  projectBeefTVMemberSelf(s.Member, now),
 		"membership": s.Membership,
@@ -312,15 +347,8 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 		return
 	}
 
-	isManager := member.Status == model.BeefTVTeamMemberStatusActive &&
-		(member.Role == model.BeefTVTeamRoleOwner || member.Role == model.BeefTVTeamRoleAdmin)
-	teamPayload := gin.H{
-		"id":               team.PublicID,
-		"name":             team.Name,
-		"status":           team.Status,
-		"pool_has_balance": team.Quota > 0,
-		"created_at":       team.CreatedAt,
-	}
+	isManager := isActiveBeefTVTeamManager(*member)
+	teamPayload := buildBeefTVTeamPayload(*team, isManager, nil)
 	resp := gin.H{
 		"team":           teamPayload,
 		"my_role":        member.Role,
@@ -333,10 +361,6 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 	}
 
 	if isManager {
-		teamPayload["owner_user_id"] = team.OwnerUserID
-		teamPayload["quota"] = team.Quota
-		teamPayload["used_quota"] = team.UsedQuota
-		teamPayload["request_count"] = team.RequestCount
 		members, mErr := model.ListBeefTVTeamMemberViews(team.ID, now)
 		if mErr != nil {
 			common.ApiError(c, mErr)
@@ -954,6 +978,9 @@ func AdminGetUserBeefTVOverview(c *gin.Context) {
 		if canManage {
 			teamObj["quota"] = s.Team.Quota
 			teamObj["used_quota"] = s.Team.UsedQuota
+			if cny := formatBeefTVQuotaCNY(s.Team.Quota); cny != "" {
+				teamObj["balance_cny"] = cny
+			}
 		}
 		teams = append(teams, gin.H{
 			"team":       teamObj,
