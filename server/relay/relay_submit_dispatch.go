@@ -20,6 +20,7 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -176,7 +177,9 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	applyVideoSubmitPlanToRelayInfo(info, plan, task)
 	adaptor.Init(info)
 	result, taskErr := SendReservedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
-	if taskErr != nil && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+	isVODRateLimitFailover := ratio_setting.IsVODKlingRoute(channel.Type, key, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName) ||
+		ratio_setting.IsVODMagiRoute(channel.Type, key, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName)
+	if taskErr != nil && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isVODRateLimitFailover) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
 		result, taskErr = tryVideoSubmitRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
 	}
 	if taskErr != nil {
@@ -260,6 +263,8 @@ func tryVideoSubmitRateLimitFailover(
 func collectVideoSubmitFailoverTargets(ctx context.Context, plan *model.VideoSubmitPlan, initialChannel *model.Channel, initialKey string) []videoSubmitFailoverTarget {
 	channelType := initialChannel.Type
 	requiresDomesticWatermark := channelType == constant.ChannelTypeSandAI && bytes.Contains(plan.Payload, []byte(`"watermark":true`))
+	isVODRoute := ratio_setting.IsVODKlingRoute(channelType, initialKey, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName) ||
+		ratio_setting.IsVODMagiRoute(channelType, initialKey, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName)
 	seenFingerprints := map[string]bool{}
 	if fp := model.ChannelCredentialFingerprint(initialKey); fp != "" {
 		seenFingerprints[fp] = true
@@ -275,10 +280,19 @@ func collectVideoSubmitFailoverTargets(ctx context.Context, plan *model.VideoSub
 		if requiresDomesticWatermark && !service.IsDomesticSandAIEndpoint(ch.GetBaseURL()) {
 			return
 		}
+		if isVODRoute && ch.Id != initialChannel.Id {
+			mapped, ok := relaycommon.ResolveModelMappingChain(plan.ModelName, ch.GetModelMapping())
+			if !ok || !strings.EqualFold(strings.TrimSpace(mapped), strings.TrimSpace(plan.UpstreamModelName)) {
+				return
+			}
+		}
 		statusList := ch.ChannelInfo.MultiKeyStatusList
 		for idx, rawKey := range ch.GetKeys() {
 			k := strings.TrimSpace(rawKey)
 			if k == "" {
+				continue
+			}
+			if isVODRoute && !strings.HasPrefix(k, "vod|") {
 				continue
 			}
 			if ch.ChannelInfo.IsMultiKey && statusList != nil {

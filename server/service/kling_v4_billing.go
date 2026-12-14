@@ -50,17 +50,29 @@ func klingV4FinalQuota(task *model.Task, result *rc.TaskInfo) (int, map[string]a
 		return 0, nil, fmt.Errorf("unexpected Kling 4.0 billing mode %q", mode)
 	}
 
-	outSec, _ := klingBillingFloat64(sb["output_seconds"])
+	frozenOutSec, _ := klingBillingFloat64(sb["output_seconds"])
+	smartDuration, _ := sb["smart_duration"].(bool)
+	outSec := frozenOutSec
 	inSec, _ := klingBillingFloat64(sb["input_video_seconds"])
+	if smartDuration && (result == nil || result.BillableOutputSeconds == nil || *result.BillableOutputSeconds <= 0) {
+		return 0, nil, fmt.Errorf("missing actual output duration for Kling 4.0 smart-duration task")
+	}
 	if result != nil && result.BillableOutputSeconds != nil && *result.BillableOutputSeconds > 0 {
 		outSec = *result.BillableOutputSeconds
 	}
 	if result != nil && result.BillableInputSeconds != nil && *result.BillableInputSeconds > 0 {
 		inSec = *result.BillableInputSeconds
 	}
+	isVODKling := common.IsVODKlingUpstreamModel(task.Properties.UpstreamModelName)
 	maxOut := klingV4MaxOutputSeconds
-	if ratio_setting.IsKlingV4FlashModel(bc.OriginModelName) {
+	if ratio_setting.IsKlingV4FlashModel(bc.OriginModelName) && !isVODKling {
 		maxOut = 20.0
+	}
+	// On keyframe-only Tencent VOD Kling routes (no video-edit duration override),
+	// cap provider-reported duration against the frozen requested duration so an
+	// omitted or malformed upstream echo can never bill above the pre-reserved cap.
+	if isVODKling && !smartDuration && frozenOutSec > 0 && frozenOutSec < maxOut {
+		maxOut = frozenOutSec
 	}
 	if outSec <= 0 || outSec > maxOut+0.05 || math.IsNaN(outSec) || math.IsInf(outSec, 0) {
 		return 0, nil, fmt.Errorf("invalid Kling 4.0 output duration %.2f", outSec)

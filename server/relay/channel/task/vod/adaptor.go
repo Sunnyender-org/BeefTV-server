@@ -36,6 +36,7 @@ type TaskAdaptor struct {
 	plan          *ali.AliVideoRequest
 	vega          *vegaPlan
 	magi          *tasksandai.SubmitPlan
+	kling         *vodKlingPlan
 	upstream      string
 	action        string
 	materialOwner string
@@ -54,6 +55,9 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	if isVODMagi2Request(c, info) {
 		return a.validateMagi2(c, info)
+	}
+	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName)) {
+		return a.validateVODKling(c, info)
 	}
 	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {
 		return err
@@ -112,6 +116,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	if a.magi != nil {
 		return a.estimateMagi2(c, info)
 	}
+	if a.kling != nil {
+		return a.estimateVODKling(c, info)
+	}
 	if a.plan == nil {
 		return nil
 	}
@@ -155,6 +162,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	}
 	if a.magi != nil || isVODMagi2Request(c, info) {
 		return a.buildMagi2Body(c, info)
+	}
+	if a.kling != nil || isVODKlingRequest(c, info) {
+		return a.buildVODKlingBody(c, info)
 	}
 	if a.plan == nil {
 		req, err := relaycommon.GetTaskRequest(c)
@@ -403,7 +413,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 			return "", body, service.TaskErrorWrapperLocal(
 				errors.New(i18n.TForSite(c, i18n.MsgRelayVideoCreateRejected, map[string]any{"Code": code})),
 				"vod_create_error", http.StatusBadRequest)
-		case vodRateLimitRejection(code) && (a.magi != nil || isVODMagi2Request(c, info)):
+		case vodRateLimitRejection(code) && (a.magi != nil || isVODMagi2Request(c, info) || a.kling != nil || isVODKlingRequest(c, info)):
 			c.Set("video_submission_rejected", true)
 			cleanupMaterials(a.baseURL, a.key, info.ChannelSetting.Proxy, a.materialOwner)
 			return "", body, service.TaskErrorWrapper(errors.New("Video generation service is temporarily busy; please retry shortly"), "upstream_crowded", http.StatusTooManyRequests)
@@ -509,6 +519,9 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 		}
 		if isVODMagi2Upstream(a.upstream) || (strings.EqualFold(strings.TrimSpace(t.Input.ModelName), "MAGI") && strings.TrimSpace(t.Input.ModelVersion) == "2.0") {
 			return parseMagi2Result(t)
+		}
+		if isVODKlingUpstream(a.upstream) || isVODKlingTaskModel(t.Input.ModelName, t.Input.ModelVersion) {
+			return parseVODKlingResult(t, a.upstream)
 		}
 		return parseWan3Result(t, a.action)
 	default:

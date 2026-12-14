@@ -216,6 +216,127 @@ func hasActiveSandAIFallbackForRequest(c *gin.Context, group, modelName string, 
 	return false
 }
 
+// hasActiveKlingV4DirectFallbackForRequest reports whether group and modelName
+// have at least one active official Kling Direct (ChannelTypeKlingV4) channel
+// eligible for the caller in c.
+func hasActiveKlingV4DirectFallbackForRequest(c *gin.Context, group, modelName string) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	excluded := map[int]bool{}
+	for _, id := range GetExcludedChannelsForRequest(c) {
+		excluded[id] = true
+	}
+	for _, ability := range abilities {
+		if ability.ChannelType != constant.ChannelTypeKlingV4 || excluded[ability.ChannelId] {
+			continue
+		}
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId)
+		if ch == nil || loadErr != nil {
+			continue
+		}
+		if !ChannelAllowsCaller(c, ch) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, modelName, ch.GetGroups()) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hasActiveVODKlingFallbackForRequest reports whether group and modelName have
+// at least one active Tencent Cloud VOD channel explicitly mapped to
+// vod/Kling/4.0 or vod/Kling/4.0-flash eligible for the caller in c.
+func hasActiveVODKlingFallbackForRequest(c *gin.Context, group, modelName string) bool {
+	if model.DB == nil || group == "" || group == "auto" || modelName == "" {
+		return false
+	}
+	abilities, err := model.GetActiveAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return false
+	}
+	excluded := map[int]bool{}
+	for _, id := range GetExcludedChannelsForRequest(c) {
+		excluded[id] = true
+	}
+	for _, ability := range abilities {
+		if ability.ChannelType != constant.ChannelTypeTencent || excluded[ability.ChannelId] {
+			continue
+		}
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId)
+		if ch == nil || loadErr != nil {
+			continue
+		}
+		if _, ok := isVODKlingChannelForModel(ch, modelName); !ok {
+			continue
+		}
+		if !ChannelAllowsCaller(c, ch) || !ratio_setting.WorkBuddyRouteAllowsChannel(group, modelName, ch.GetGroups()) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// KlingV4EnabledRouteTypes reports which enabled channel backends can serve
+// modelName in group: official Kling Direct (ChannelTypeKlingV4) and/or
+// Tencent Cloud VOD (ChannelTypeTencent with vod| key and vod/Kling/* mapping).
+// When model.DB is nil, group is empty, or no enabled abilities exist, it falls
+// back to (hasDirect=true, hasVOD=false, hasAny=false) for standalone callers.
+// For the virtual "auto" group, it returns (false, false, true) so capability
+// projection stays conservative.
+func KlingV4EnabledRouteTypes(group, modelName string) (hasDirect, hasVOD, hasAny bool) {
+	if model.DB == nil || group == "" || modelName == "" {
+		return true, false, false
+	}
+	if group == "auto" {
+		return false, false, true
+	}
+	abilities, err := model.GetEnabledAbilitiesWithChannels(group, modelName)
+	if err != nil || len(abilities) == 0 {
+		return true, false, false
+	}
+	seen := map[int]bool{}
+	for _, ability := range abilities {
+		if seen[ability.ChannelId] {
+			continue
+		}
+		seen[ability.ChannelId] = true
+		if !ratio_setting.VideoCatalogAllowsChannel(group, modelName, ability.ChannelType) {
+			continue
+		}
+		switch ability.ChannelType {
+		case constant.ChannelTypeKlingV4:
+			if ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId); ch != nil && loadErr == nil {
+				hasDirect = true
+			}
+		case constant.ChannelTypeTencent:
+			ch, loadErr := loadActiveChannelForVideoGate(ability.ChannelId)
+			if ch != nil && loadErr == nil {
+				if _, ok := isVODKlingChannelForModel(ch, modelName); ok {
+					hasVOD = true
+				}
+			}
+		}
+	}
+	if !hasDirect && !hasVOD {
+		// Abilities exist for this group/model, but none resolved to an active
+		// Direct or mapped VOD Kling channel; stay conservative instead of
+		// advertising Direct-only capabilities.
+		return false, false, true
+	}
+	return hasDirect, hasVOD, true
+}
+
 // HasActiveDomesticSandAIRoute reports whether at least one active (enabled,
 // non-cooling) domestic Sand AI channel (e.g. https://api.sandai.cn) is
 // available for group and model.

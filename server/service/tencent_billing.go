@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/tencenttc3"
 )
 
@@ -585,21 +586,27 @@ func callTencentBillingAction(
 // ResourceId codes (e.g. "<appid>_aigc_video_vega15pro_480_daily") to canonical
 // BeefTV model keys. Both ClassifyTencentBillRow and CanonicalTencentModelKey use it.
 var tencentVODCodeToModel = map[string]string{
-	"vega15pro":    "seedance-2.5",
-	"vega15flash":  "seedance-2.5-flash",
-	"sv25flash":    "seedance-2.5-flash",
-	"vega1pro":     "seedance-2.0",
-	"vega1lite":    "minimax-h3",
-	"wan3":         "wan3.0-video",
-	"ogimage25":    "gpt-image-2.5",
-	"ogimage26":    "gpt-image-2.6",
-	"ogimage2":     "gpt-image-2",
-	"mjv82":        "midjourney-v8.2",
-	"minimax26":    "minimax-music-v2.6",
-	"murekav8":     "mureka-music-v8",
-	"vegavl1flash": "wand-vega-vl-1.0-flash",
-	"vegavl1pro":   "wand-vega-vl-1.0-pro",
-	"vegavl1lite":  "wand-vega-vl-1.0-lite",
+	"vega15pro":      "seedance-2.5",
+	"vega15flash":    "seedance-2.5-flash",
+	"sv25flash":      "seedance-2.5-flash",
+	"vega1pro":       "seedance-2.0",
+	"vega1lite":      "minimax-h3",
+	"wan3":           "wan3.0-video",
+	"ogimage25":      "gpt-image-2.5",
+	"ogimage26":      "gpt-image-2.6",
+	"ogimage2":       "gpt-image-2",
+	"mjv82":          "midjourney-v8.2",
+	"minimax26":      "minimax-music-v2.6",
+	"murekav8":       "mureka-music-v8",
+	"vegavl1flash":   "wand-vega-vl-1.0-flash",
+	"vegavl1pro":     "wand-vega-vl-1.0-pro",
+	"vegavl1lite":    "wand-vega-vl-1.0-lite",
+	"kling40":        "kling-4.0",
+	"kling4":         "kling-4.0",
+	"kling4.0":       "kling-4.0",
+	"kling40flash":   "kling-4.0-flash",
+	"kling4flash":    "kling-4.0-flash",
+	"kling4.0-flash": "kling-4.0-flash",
 }
 
 // ClassifyTencentBillRow maps a Tencent Cloud DescribeBillDetail row into a
@@ -635,6 +642,13 @@ func ClassifyTencentBillRow(businessCode, resourceID, priceInfo, itemCodeName st
 				label = code + " · " + tail
 			}
 			if mapped, ok := tencentVODCodeToModel[code]; ok {
+				media := strings.ToLower(parts[aigcIdx+1])
+				if media == "image" && constant.IsKlingV4VideoModel(mapped) {
+					if mapped == constant.KlingV4VideoModel {
+						return constant.KlingImage40Model, code, label
+					}
+					return "vod:image:" + code, code, label
+				}
 				return mapped, code, label
 			}
 			return "vod:" + code, code, label

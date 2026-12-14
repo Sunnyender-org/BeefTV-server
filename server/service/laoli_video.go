@@ -59,6 +59,12 @@ func videoChannelSupportsRequest(c *gin.Context, group, name string, channel *mo
 	if handled, allowed := tokenHubMagi2AllowsRequest(c, group, name, channel); handled {
 		return allowed
 	}
+	if handled, allowed := vodKlingAllowsRequest(c, group, name, channel); handled {
+		return allowed
+	}
+	if handled, allowed := klingV4DirectAllowsRequest(c, group, name, channel); handled {
+		return allowed
+	}
 	if !whatsTokenVideoAllowsRequest(c, group, name, channel) {
 		return false
 	}

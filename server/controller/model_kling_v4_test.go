@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,7 +13,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestKlingV4VideoCapabilitiesAndPricingProjection(t *testing.T) {
@@ -172,6 +175,203 @@ func TestKlingV4ShouldRetryGuard(t *testing.T) {
 	c429.Set("channel_type", constant.ChannelTypeKlingV4)
 	c429.Set("video_submission_rejected", true)
 	require.True(t, shouldRetryTaskRelay(c429, 1, &dto.TaskError{StatusCode: http.StatusTooManyRequests, Error: errors.New("code 1303")}, 2))
+
+	// Tencent VOD Kling 4.0 shares the same non-idempotent guard:
+	cVOD500, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cVOD500.Set("channel_type", constant.ChannelTypeTencent)
+	cVOD500.Set(string(constant.ContextKeyChannelKey), "vod|1500044236|id|sec")
+	cVOD500.Set(string(constant.ContextKeyUsingGroup), "企业")
+	cVOD500.Set(string(constant.ContextKeyOriginalModel), constant.KlingV4VideoModel)
+	cVOD500.Set("task_upstream_model", common.VODKling40UpstreamModel)
+	require.False(t, shouldRetryTaskRelay(cVOD500, 1, &dto.TaskError{StatusCode: http.StatusInternalServerError, Error: errors.New("boom")}, 2))
+
+	cVOD429, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cVOD429.Set("channel_type", constant.ChannelTypeTencent)
+	cVOD429.Set(string(constant.ContextKeyChannelKey), "vod|1500044236|id|sec")
+	cVOD429.Set(string(constant.ContextKeyUsingGroup), "企业")
+	cVOD429.Set(string(constant.ContextKeyOriginalModel), constant.KlingV4VideoModel)
+	cVOD429.Set("task_upstream_model", common.VODKling40UpstreamModel)
+	cVOD429.Set("video_submission_rejected", true)
+	require.True(t, shouldRetryTaskRelay(cVOD429, 1, &dto.TaskError{StatusCode: http.StatusTooManyRequests, Error: errors.New("RequestLimitExceeded")}, 2))
+}
+
+func TestKlingV4CapabilitiesGatedByEnabledChannelRoutes(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+
+	oldDB := model.DB
+	oldCache := common.MemoryCacheEnabled
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	model.DB = db
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.MemoryCacheEnabled = oldCache
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+	})
+
+	v4 := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+	v4.ID = constant.KlingV4VideoModel
+	v4.Resolutions = []string{"1080p", "720p", "2k", "4k"}
+	v4.Seconds = &ratio_setting.VideoSeconds{Min: 3, Max: 30, Default: 5, Auto: true}
+	v4.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"720p":  {Output: 1.0, Input: 0.6},
+			"1080p": {Output: 1.5, Input: 0.9, HDR: 0.3},
+			"2k":    {Output: 1.8},
+			"4k":    {Output: 3.0, Input: 2.1, HDR: 0.5},
+		},
+	}
+	flash := ratio_setting.KlingV4FlashTemplate()
+	flash.ID = constant.KlingV4FlashVideoModel
+	flash.Resolutions = []string{"720p", "1080p", "2k", "4k"}
+	flash.Seconds = &ratio_setting.VideoSeconds{Min: 3, Max: 30, Default: 5, Auto: true}
+	flash.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"720p":  {Output: 0.6, Input: 0.4},
+			"1080p": {Output: 0.9},
+			"2k":    {Output: 1.08},
+			"4k":    {Output: 1.296},
+		},
+	}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{v4.ID: v4, flash.ID: flash})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+	require.True(t, ratio_setting.VideoSpecAllowsChannel(v4, constant.ChannelTypeTencent))
+
+	addChannel := func(ch model.Channel) {
+		require.NoError(t, db.Create(&ch).Error)
+		prio := int64(50)
+		for _, m := range strings.Split(ch.Models, ",") {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
+			for _, g := range strings.Split(ch.Group, ",") {
+				g = strings.TrimSpace(g)
+				if g == "" {
+					continue
+				}
+				p := prio
+				require.NoError(t, db.Create(&model.Ability{
+					Group:     g,
+					Model:     m,
+					ChannelId: ch.Id,
+					Enabled:   true,
+					Priority:  &p,
+					Weight:    1,
+				}).Error)
+			}
+		}
+	}
+
+	vodMapping := `{"kling-4.0":"vod/Kling/4.0","kling-4.0-flash":"vod/Kling/4.0-flash"}`
+	klingBase := "https://api-beijing.klingai.com"
+	addChannel(model.Channel{
+		Id: 801, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled,
+		Key: "vod|1500044236|id|secret", Group: "vod_only,mixed", Models: "kling-4.0,kling-4.0-flash",
+		ModelMapping: &vodMapping,
+	})
+	addChannel(model.Channel{
+		Id: 802, Type: constant.ChannelTypeKlingV4, Status: common.ChannelStatusEnabled,
+		Key: "ak|sk", BaseURL: &klingBase, Group: "direct_only,mixed", Models: "kling-4.0,kling-4.0-flash",
+	})
+
+	// 1. VOD-only kling-4.0: no HDR/elements/voices/reference_to_video; always outputs native audio (generateAudio.supported=false); exposes 2k, -1/3..30 enum, middleFrame, lastFrameOnly.
+	vod40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(vod40, v4, "vod_only")
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, vod40.VideoCapabilities["operations"])
+	require.Equal(t, []string{"1080p", "720p", "2k", "4k"}, vod40.VideoCapabilities["resolutions"])
+	require.Equal(t, true, vod40.VideoCapabilities["middleFrame"])
+	require.Equal(t, true, vod40.VideoCapabilities["lastFrameOnly"])
+	require.Equal(t, map[string]any{"supported": false, "default": true}, vod40.VideoCapabilities["generateAudio"])
+	require.Equal(t, map[string]any{"supported": false, "default": false}, vod40.VideoCapabilities["watermark"])
+	require.NotContains(t, vod40.VideoCapabilities, "controls")
+	durVOD := vod40.VideoCapabilities["duration"].(map[string]any)
+	require.Equal(t, "enum", durVOD["selection"])
+	durVals := durVOD["values"].([]int)
+	require.Len(t, durVals, 29)
+	require.Equal(t, -1, durVals[0])
+	require.Equal(t, 3, durVals[1])
+	require.Equal(t, 30, durVals[len(durVals)-1])
+
+	// 2. VOD-only kling-4.0-flash: no middleFrame, no lastFrameOnly, maxImages=2, watermark supported (LogoAdd), exposes 720p/1080p/2k/4k.
+	vodFlash := &dto.OpenAIModels{Id: constant.KlingV4FlashVideoModel}
+	projectVideoModelCapabilitiesForGroup(vodFlash, flash, "vod_only")
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, vodFlash.VideoCapabilities["operations"])
+	require.Equal(t, []string{"720p", "1080p", "2k", "4k"}, vodFlash.VideoCapabilities["resolutions"])
+	require.Equal(t, false, vodFlash.VideoCapabilities["middleFrame"])
+	require.NotContains(t, vodFlash.VideoCapabilities, "lastFrameOnly")
+	require.Equal(t, map[string]any{"supported": true, "default": false}, vodFlash.VideoCapabilities["watermark"])
+	require.Equal(t, map[string]any{"supported": false, "default": true}, vodFlash.VideoCapabilities["generateAudio"])
+	require.NotContains(t, vodFlash.VideoCapabilities, "controls")
+	flashOpRefs := vodFlash.VideoCapabilities["operationReferences"].(map[string]any)
+	require.Equal(t, 2, flashOpRefs["image_to_video"].(map[string]any)["maxImages"])
+
+	// 3. Direct-only kling-4.0: advertises HDR + omni controls, excludes 2k and generateAudio=false.
+	direct40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(direct40, v4, "direct_only")
+	require.Equal(t, []string{"text_to_video", "image_to_video", "reference_to_video"}, direct40.VideoCapabilities["operations"])
+	require.Equal(t, []string{"1080p", "720p", "4k"}, direct40.VideoCapabilities["resolutions"])
+	require.Equal(t, map[string]any{"supported": false, "default": true}, direct40.VideoCapabilities["generateAudio"])
+	require.Equal(t, map[string]any{"supported": true, "default": false}, direct40.VideoCapabilities["watermark"])
+	directControls := direct40.VideoCapabilities["controls"].(map[string]any)
+	require.Equal(t, []string{"sdr", "hdr"}, directControls["dynamicRange"])
+	require.Equal(t, 7, directControls["maxElements"])
+	require.Equal(t, 3, directControls["maxVoices"])
+
+	// 4. Mixed group keeps Direct capabilities while staying conservative on VOD-only options.
+	mixed40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(mixed40, v4, "mixed")
+	require.Equal(t, []string{"text_to_video", "image_to_video", "reference_to_video"}, mixed40.VideoCapabilities["operations"])
+	require.Equal(t, []string{"1080p", "720p", "4k"}, mixed40.VideoCapabilities["resolutions"])
+	require.Equal(t, map[string]any{"supported": false, "default": true}, mixed40.VideoCapabilities["generateAudio"])
+	require.Equal(t, []string{"sdr", "hdr"}, mixed40.VideoCapabilities["controls"].(map[string]any)["dynamicRange"])
+
+	// 5. Virtual "auto" group stays conservative.
+	auto40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(auto40, v4, "auto")
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, auto40.VideoCapabilities["operations"])
+	require.NotContains(t, auto40.VideoCapabilities, "controls")
+	require.Equal(t, map[string]any{"supported": false, "default": true}, auto40.VideoCapabilities["generateAudio"])
+	require.Equal(t, map[string]any{"supported": false, "default": false}, auto40.VideoCapabilities["watermark"])
+
+	// 6. Disabled Direct channel with stale enabled ability must NOT pollute VOD-only capabilities.
+	disabledDirect := model.Channel{
+		Id: 803, Type: constant.ChannelTypeKlingV4, Status: common.ChannelStatusManuallyDisabled,
+		Key: "ak|sk", BaseURL: &klingBase, Group: "stale_direct", Models: "kling-4.0",
+	}
+	require.NoError(t, db.Create(&disabledDirect).Error)
+	prio50 := int64(50)
+	require.NoError(t, db.Create(&model.Ability{
+		Group: "stale_direct", Model: constant.KlingV4VideoModel, ChannelId: 803, Enabled: true, Priority: &prio50, Weight: 1,
+	}).Error)
+	addChannel(model.Channel{
+		Id: 804, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled,
+		Key: "vod|1500044236|id|secret", Group: "stale_direct", Models: "kling-4.0", ModelMapping: &vodMapping,
+	})
+	staleDirect40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(staleDirect40, v4, "stale_direct")
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, staleDirect40.VideoCapabilities["operations"])
+	require.Equal(t, []string{"1080p", "720p", "2k", "4k"}, staleDirect40.VideoCapabilities["resolutions"])
+	require.Equal(t, true, staleDirect40.VideoCapabilities["lastFrameOnly"])
+	require.NotContains(t, staleDirect40.VideoCapabilities, "controls")
+	require.Equal(t, map[string]any{"supported": false, "default": true}, staleDirect40.VideoCapabilities["generateAudio"])
+
+	// 7. Group containing only an unmapped Tencent channel stays conservative (does NOT falsely advertise Direct HDR).
+	addChannel(model.Channel{
+		Id: 805, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled,
+		Key: "vod|1500044236|id|secret", Group: "invalid_only", Models: "kling-4.0",
+	})
+	invalidOnly40 := &dto.OpenAIModels{Id: constant.KlingV4VideoModel}
+	projectVideoModelCapabilitiesForGroup(invalidOnly40, v4, "invalid_only")
+	require.Equal(t, []string{"text_to_video", "image_to_video"}, invalidOnly40.VideoCapabilities["operations"])
+	require.NotContains(t, invalidOnly40.VideoCapabilities, "controls")
+	require.Equal(t, map[string]any{"supported": false, "default": true}, invalidOnly40.VideoCapabilities["generateAudio"])
+	require.Equal(t, map[string]any{"supported": false, "default": false}, invalidOnly40.VideoCapabilities["watermark"])
 }
 
 func TestKlingV4VideoSecondBillingSanitizerPreservesFields(t *testing.T) {

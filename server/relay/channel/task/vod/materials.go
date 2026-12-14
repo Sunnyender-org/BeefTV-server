@@ -279,8 +279,13 @@ func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reade
 			return nil, errors.New("missing material owner")
 		}
 		refreshVODTaskSessionFields(body, info)
-	} else if isVODMagi2Request(c, info) {
+	} else if isVODMagi2Request(c, info) || isVODKlingRequest(c, info) {
 		refreshVODTaskSessionFields(body, info)
+		if _, hasSubApp := body["SubAppId"]; hasSubApp && strings.TrimSpace(a.key) != "" {
+			if app, _, _, parseErr := tencent.ParseVODCredential(a.key); parseErr == nil {
+				body["SubAppId"] = app
+			}
+		}
 	}
 	reqCtx := context.Background()
 	if c != nil && c.Request != nil {
@@ -290,16 +295,20 @@ func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reade
 	for _, item := range files {
 		file, _ := item.(map[string]any)
 		source, _ := file["Url"].(string)
-		if !strings.HasPrefix(source, "data:") {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(source)), "data:") {
 			continue
+		}
+		trimmedSource := strings.TrimSpace(source)
+		if header, encoded, ok := strings.Cut(trimmedSource, ","); ok {
+			trimmedSource = strings.ToLower(header) + "," + encoded
 		}
 		category, _ := file["Category"].(string)
 		var hosted string
 		var err error
 		if category == "Image" {
-			hosted, err = service.HostVideoReferenceImage(reqCtx, source)
+			hosted, err = service.HostVideoReferenceImage(reqCtx, trimmedSource)
 		} else {
-			hosted, err = service.HostVideoReferenceMedia(reqCtx, source, strings.ToLower(category))
+			hosted, err = service.HostVideoReferenceMedia(reqCtx, trimmedSource, strings.ToLower(category))
 		}
 		if err != nil {
 			return nil, errors.New("reference media storage unavailable")

@@ -608,3 +608,174 @@ func TestSendDispatchedVideoTaskBodyDelegatesKlingNon200ToAdaptor(t *testing.T) 
 		})
 	}
 }
+
+func TestVODKling40DeferredDispatchAnd429FailoverRefreshesSubAppId(t *testing.T) {
+	db := setupVideoBatchDispatchDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.VideoPoll{}, &model.VideoPollChannel{}))
+
+	type seenCall struct {
+		action   string
+		subAppID float64
+		session  string
+	}
+	var mu sync.Mutex
+	var calls []seenCall
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		require.NoError(t, common.DecodeJson(r.Body, &body))
+		subApp, _ := body["SubAppId"].(float64)
+		sess, _ := body["SessionId"].(string)
+		mu.Lock()
+		calls = append(calls, seenCall{
+			action:   r.Header.Get("X-TC-Action"),
+			subAppID: subApp,
+			session:  sess,
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if subApp == 1500011111 {
+			_, _ = w.Write([]byte(`{"Response":{"Error":{"Code":"RequestLimitExceeded","Message":"max concurrency"},"RequestId":"req-vod-1"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Response":{"TaskId":"1500022222-AigcVideoTask-ok","RequestId":"req-vod-2"}}`))
+	}))
+	defer srv.Close()
+
+	baseURL := srv.URL
+	mapping40 := `{"kling-4.0":"vod/Kling/4.0"}`
+	mappingFlash := `{"kling-4.0":"vod/Kling/4.0-flash"}`
+
+	primaryCh := &model.Channel{
+		Id:           151,
+		Type:         constant.ChannelTypeTencent,
+		Status:       common.ChannelStatusEnabled,
+		Name:         "vod-kling-primary",
+		Key:          "vod|1500011111|id1|sec1\nvod|1500022222|id2|sec2",
+		BaseURL:      &baseURL,
+		Models:       constant.KlingV4VideoModel,
+		Group:        "企业",
+		ModelMapping: &mapping40,
+		ChannelInfo:  model.ChannelInfo{IsMultiKey: true},
+	}
+	// Sibling channel with mismatched tier mapping and non-VOD TokenHub channel must be skipped.
+	mismatchedCh := &model.Channel{
+		Id:           152,
+		Type:         constant.ChannelTypeTencent,
+		Status:       common.ChannelStatusEnabled,
+		Name:         "vod-kling-mismatched",
+		Key:          "vod|1500033333|id3|sec3",
+		BaseURL:      &baseURL,
+		Models:       constant.KlingV4VideoModel,
+		Group:        "企业",
+		ModelMapping: &mappingFlash,
+	}
+	tokenHubCh := &model.Channel{
+		Id:      153,
+		Type:    constant.ChannelTypeTencent,
+		Status:  common.ChannelStatusEnabled,
+		Name:    "tokenhub-non-vod",
+		Key:     "sk-tokenhub-plain",
+		BaseURL: &baseURL,
+		Models:  constant.KlingV4VideoModel,
+		Group:   "企业",
+	}
+	require.NoError(t, db.Create(primaryCh).Error)
+	require.NoError(t, db.Create(mismatchedCh).Error)
+	require.NoError(t, db.Create(tokenHubCh).Error)
+	for _, cid := range []int{151, 152, 153} {
+		require.NoError(t, db.Create(&model.Ability{
+			Group: "企业", Model: constant.KlingV4VideoModel, ChannelId: cid, Enabled: true, Weight: 1,
+		}).Error)
+	}
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 1000000).Error)
+
+	task := &model.Task{
+		TaskID:    "task_vod_kling_deferred_1",
+		UserId:    1,
+		ChannelId: primaryCh.Id,
+		Platform:  constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeTencent)),
+		Action:    constant.TaskActionText2Video,
+		Status:    model.TaskStatusSubmitting,
+		Quota:     500000,
+		PrivateData: model.TaskPrivateData{
+			Key:                   "vod|1500011111|id1|sec1",
+			CredentialFingerprint: model.ChannelCredentialFingerprint("vod|1500011111|id1|sec1"),
+			VideoSubmissionID:     "sub_vod_kling_1",
+			VideoSubmitAttempt:    1,
+			WalletMarket:          model.WalletMarketEnterprise,
+			OriginalReservedQuota: 500000,
+		},
+		Properties: model.Properties{
+			OriginModelName:   constant.KlingV4VideoModel,
+			UpstreamModelName: common.VODKling40UpstreamModel,
+		},
+	}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID:        "sub_vod_kling_1",
+		UserID:    1,
+		ChannelID: primaryCh.Id,
+		TaskID:    task.ID,
+	}).Error)
+	plan := &model.VideoSubmitPlan{
+		TaskID:                task.ID,
+		SubmissionID:          "sub_vod_kling_1",
+		Platform:              strconv.Itoa(constant.ChannelTypeTencent),
+		UserID:                1,
+		ChannelID:             primaryCh.Id,
+		ChannelKeyIndex:       0,
+		CredentialFingerprint: model.ChannelCredentialFingerprint("vod|1500011111|id1|sec1"),
+		ModelName:             constant.KlingV4VideoModel,
+		UpstreamModelName:     common.VODKling40UpstreamModel,
+		IsModelMapped:         true,
+		RoutingGroup:          "企业",
+		Market:                model.WalletMarketEnterprise,
+		RequestID:             "req_vod_kling_def_1",
+		RequestPath:           "/v1/videos",
+		RequestMethod:         http.MethodPost,
+		ContentType:           "application/json",
+		Payload:               []byte(`{"SubAppId":1500011111,"ModelName":"Kling","ModelVersion":"4.0","Prompt":"sunset","OutputConfig":{"StorageMode":"Temporary","Duration":3,"Resolution":"720P","AspectRatio":"16:9","AudioGeneration":"Enabled"}}`),
+	}
+	require.NoError(t, db.Create(plan).Error)
+
+	// Verify collectVideoSubmitFailoverTargets excludes mismatched & non-VOD channels.
+	targets := collectVideoSubmitFailoverTargets(context.Background(), plan, primaryCh, "vod|1500011111|id1|sec1")
+	require.Len(t, targets, 1)
+	require.Equal(t, primaryCh.Id, targets[0].channel.Id)
+	require.Equal(t, "vod|1500022222|id2|sec2", targets[0].key)
+
+	dispatchReservedVideoSubmit(context.Background(), plan, task)
+
+	mu.Lock()
+	gotCalls := append([]seenCall(nil), calls...)
+	mu.Unlock()
+	require.Len(t, gotCalls, 2)
+	require.Equal(t, seenCall{action: "CreateAigcVideoTask", subAppID: 1500011111, session: "task_vod_kling_deferred_1"}, gotCalls[0])
+	require.Equal(t, seenCall{action: "CreateAigcVideoTask", subAppID: 1500022222, session: "task_vod_kling_deferred_1"}, gotCalls[1])
+
+	var reloaded model.Task
+	require.NoError(t, db.First(&reloaded, task.ID).Error)
+	require.Equal(t, "1500022222-AigcVideoTask-ok", reloaded.PrivateData.UpstreamTaskID)
+	require.Equal(t, "vod|1500022222|id2|sec2", reloaded.PrivateData.Key)
+}
+
+func TestHostInlineVideoSubmitPayloadMediaNormalizesUppercaseDataURI(t *testing.T) {
+	prevReady := videoInlineStorageReady
+	prevImg := videoInlineImageHoster
+	t.Cleanup(func() {
+		videoInlineStorageReady = prevReady
+		videoInlineImageHoster = prevImg
+	})
+	videoInlineStorageReady = func() bool { return true }
+	var received string
+	videoInlineImageHoster = func(_ context.Context, value string) (string, error) {
+		received = value
+		return "https://bucket.cos.ap-guangzhou.myqcloud.com/transient/image/hosted.png", nil
+	}
+	payload := []byte(`{"FileInfos":[{"Type":"Url","Category":"Image","Url":"DATA:IMAGE/PNG;BASE64,iVBORw0KGgo="}]}`)
+	out, err := hostInlineVideoSubmitPayloadMedia(context.Background(), payload)
+	require.NoError(t, err)
+	require.Equal(t, "data:image/png;base64,iVBORw0KGgo=", received)
+	require.Contains(t, string(out), "https://bucket.cos.ap-guangzhou.myqcloud.com/transient/image/hosted.png")
+	require.NotContains(t, string(out), "DATA:")
+}

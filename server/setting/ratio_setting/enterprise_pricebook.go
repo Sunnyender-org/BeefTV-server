@@ -129,7 +129,8 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 	if p.VideoPricing == nil {
 		return VideoModelSpec{}, false
 	}
-	spec, ok := EffectiveVideoCatalog()[name]
+	spec, inCatalog := EffectiveVideoCatalog()[name]
+	ok := inCatalog
 	if !ok {
 		switch name {
 		case Seedance20FastModel:
@@ -158,6 +159,13 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 	for _, resolution := range spec.Resolutions {
 		if _, ok := p.VideoPricing.Rates[resolution]; !ok {
 			return VideoModelSpec{}, false
+		}
+	}
+	if !inCatalog && IsKlingV4Payload(spec.Payload) {
+		for _, extra := range []string{"720p", "1080p", "2k", "4k"} {
+			if _, priced := p.VideoPricing.Rates[extra]; priced && !common.StringsContains(spec.Resolutions, extra) {
+				spec.Resolutions = append(spec.Resolutions, extra)
+			}
 		}
 	}
 	spec.Pricing = *p.VideoPricing

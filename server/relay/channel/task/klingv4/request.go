@@ -56,16 +56,6 @@ var (
 	AllowedT2VRatios  = []string{"21:9", "16:9", "9:16", "1:1", "4:3", "3:4"}
 	AllowedOmniRatios = []string{"21:9", "16:9", "9:16", "1:1", "4:3", "3:4", "adaptive"}
 
-	firstFrameFields = []string{
-		"image", "image_url", "input_image", "input_reference",
-		"first_frame", "first_frame_url", "first_frame_image", "firstFrameUrl",
-	}
-	endFrameFields = []string{
-		"end_image_url", "last_frame", "last_frame_url", "last_frame_image", "lastFrameUrl", "image_tail",
-	}
-	referenceImageArrayFields = []string{"image_urls", "reference_image_urls", "reference_images", "images"}
-	referenceVideoArrayFields = []string{"video_urls", "reference_video_urls", "reference_videos"}
-
 	allowedImageDataMIMEs = map[string]bool{
 		"image/jpeg": true,
 		"image/jpg":  true,
@@ -132,39 +122,58 @@ type omniRequest struct {
 	Options  *taskOptions  `json:"options,omitempty"`
 }
 
-type mediaInput struct {
+type MediaInput struct {
 	Kind string // "image" or "video"
 	Role string // "first_frame", "middle_frame", "refer_image", "last_frame", "feature_video", "base_video"
 	URL  string
 	ID   string
 }
 
-type elementInput struct {
+type ElementInput struct {
 	ElementID string
 	ID        string
 }
 
-type voiceInput struct {
+type VoiceInput struct {
 	VoiceID string
 	ID      string
 }
 
-type submitPlan struct {
+// PlanOptions configures route-specific protocol boundaries shared by official
+// Kling Direct (ChannelTypeKlingV4) and Tencent Cloud VOD (vod/Kling/*).
+type PlanOptions struct {
+	AllowEmptyPromptWithImages                 bool
+	AllowSmartDuration                         bool
+	MinDurationSeconds                         int
+	MaxFlashDurationSeconds                    int
+	AllowedResolutions                         []string
+	AllowFlashLastFrame                        bool
+	AllowHDR                                   bool
+	DisallowOmniReferences                     bool
+	DisallowWatermarkTrue                      bool
+	AllowAllRatios                             bool
+	AllowSingleUntypedContentImageAsFirstFrame bool
+	ResolveUpstream                            func(publicModel, upstreamModel string) (upstream string, isFlash bool, err error)
+}
+
+type SubmitPlan struct {
 	PublicModel       string
 	UpstreamModel     string
 	IsFlash           bool
 	Mode              string
 	Prompt            string
 	Duration          int
+	ReserveDuration   int
 	Resolution        string
 	DynamicRange      string // "sdr" or "hdr"
 	Audio             string // "native" or "original"
 	AspectRatio       string
 	Watermark         bool
-	Images            []mediaInput
-	Videos            []mediaInput
-	Elements          []elementInput
-	Voices            []voiceInput
+	WatermarkSet      bool
+	Images            []MediaInput
+	Videos            []MediaInput
+	Elements          []ElementInput
+	Voices            []VoiceInput
 	InputVideoSeconds float64
 	OutputRateCNY     float64
 	VideoInputRateCNY float64
@@ -172,11 +181,11 @@ type submitPlan struct {
 	Cost              float64
 }
 
-func (p *submitPlan) isOmni() bool {
+func (p *SubmitPlan) isOmni() bool {
 	return len(p.Images) > 0 || len(p.Videos) > 0 || len(p.Elements) > 0 || len(p.Voices) > 0
 }
 
-func (p *submitPlan) isPureI2V() bool {
+func (p *SubmitPlan) isPureI2V() bool {
 	if len(p.Videos) > 0 || len(p.Elements) > 0 || len(p.Voices) > 0 || len(p.Images) == 0 {
 		return false
 	}
@@ -197,7 +206,7 @@ func (p *submitPlan) isPureI2V() bool {
 	return true
 }
 
-func (p *submitPlan) requestPath() string {
+func (p *SubmitPlan) requestPath() string {
 	modelSlug := p.UpstreamModel
 	if modelSlug == "" {
 		modelSlug = Model
@@ -211,7 +220,7 @@ func (p *submitPlan) requestPath() string {
 	return "/omni-video/" + modelSlug
 }
 
-func (p *submitPlan) requestBody() any {
+func (p *SubmitPlan) requestBody() any {
 	opts := &taskOptions{WatermarkInfo: &watermarkInfo{Enabled: p.Watermark}}
 	if !p.isOmni() {
 		ratio := p.AspectRatio
@@ -358,8 +367,11 @@ func resolveKlingV4UpstreamModel(publicModel, upstreamModel string) (string, boo
 	return "", false, fmt.Errorf("unsupported Kling 4.0 video model: %s", publicModel)
 }
 
-func validatePromptLength(prompt string) error {
+func validatePromptLength(prompt string, allowEmpty bool) error {
 	if strings.TrimSpace(prompt) == "" {
+		if allowEmpty {
+			return nil
+		}
 		return fmt.Errorf("prompt is required")
 	}
 	var asciiCount, nonASCIICount int
@@ -395,11 +407,30 @@ func resolveVideoSpecForRequest(info *relaycommon.RelayInfo) (ratio_setting.Vide
 	return ratio_setting.VideoModelSpec{}, false
 }
 
-func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error) {
+func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*SubmitPlan, error) {
+	return BuildPlan(c, info, PlanOptions{
+		MinDurationSeconds:      MinDurationSeconds,
+		MaxFlashDurationSeconds: MaxFlashDurationSeconds,
+		AllowHDR:                true,
+	})
+}
+
+// BuildPlan parses, validates, and prices a Kling 4.0 / 4.0-flash video
+// submission according to opts (official Kling Direct or Tencent Cloud VOD).
+func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*SubmitPlan, error) {
 	if info == nil {
 		return nil, fmt.Errorf("missing relay context")
 	}
-	upstreamModel, isFlash, err := resolveKlingV4UpstreamModel(info.OriginModelName, info.UpstreamModelName)
+	var (
+		upstreamModel string
+		isFlash       bool
+		err           error
+	)
+	if opts.ResolveUpstream != nil {
+		upstreamModel, isFlash, err = opts.ResolveUpstream(info.OriginModelName, info.UpstreamModelName)
+	} else {
+		upstreamModel, isFlash, err = resolveKlingV4UpstreamModel(info.OriginModelName, info.UpstreamModelName)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -428,13 +459,21 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 	prompt, _ := value("prompt").(string)
 	operation, _ := value("operation").(string)
 	operation = strings.ToLower(strings.TrimSpace(operation))
-	switch operation {
-	case "", modeTextToVideo, modeImageToVideo, modeReferenceToVideo, "extend", "replace_element", "style_transfer", "inpaint":
-	default:
-		return nil, fmt.Errorf("unsupported Kling 4.0 operation: %s", operation)
+	if opts.DisallowOmniReferences {
+		switch operation {
+		case "", modeTextToVideo, modeImageToVideo:
+		default:
+			return nil, fmt.Errorf("Tencent VOD Kling 4.0 only supports text_to_video and image_to_video (got %q)", operation)
+		}
+	} else {
+		switch operation {
+		case "", modeTextToVideo, modeImageToVideo, modeReferenceToVideo, "extend", "replace_element", "style_transfer", "inpaint":
+		default:
+			return nil, fmt.Errorf("unsupported Kling 4.0 operation: %s", operation)
+		}
 	}
 
-	p := &submitPlan{
+	p := &SubmitPlan{
 		PublicModel:   info.OriginModelName,
 		UpstreamModel: upstreamModel,
 		IsFlash:       isFlash,
@@ -444,21 +483,36 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 	}
 
 	// Parse media inputs from content[] or direct fields.
-	if err := populateMediaInputs(raw, meta, value, operation, p); err != nil {
+	if err := populateMediaInputs(raw, meta, value, operation, opts, p); err != nil {
 		return nil, err
 	}
-	if err := validatePromptLength(p.Prompt); err != nil {
+	if err := validatePromptLength(p.Prompt, opts.AllowEmptyPromptWithImages && len(p.Images) > 0); err != nil {
 		return nil, err
 	}
-	if err := validateMediaConstraints(c, info, spec, p); err != nil {
+	if err := validateMediaConstraints(c, info, spec, opts, p); err != nil {
 		return nil, err
 	}
 
 	// Duration
-	minSec := max(spec.Seconds.Min, MinDurationSeconds)
+	minSec := opts.MinDurationSeconds
+	if minSec <= 0 {
+		minSec = MinDurationSeconds
+	}
+	if !opts.AllowSmartDuration && spec.Seconds.Min > minSec {
+		minSec = spec.Seconds.Min
+	}
+	maxFlash := opts.MaxFlashDurationSeconds
+	if maxFlash <= 0 {
+		maxFlash = MaxFlashDurationSeconds
+	}
 	maxSec := spec.Seconds.Max
-	if isFlash && maxSec > MaxFlashDurationSeconds {
-		maxSec = MaxFlashDurationSeconds
+	if opts.AllowSmartDuration {
+		maxSec = MaxDurationSeconds
+		if isFlash && maxFlash < maxSec {
+			maxSec = maxFlash
+		}
+	} else if isFlash && maxSec > maxFlash {
+		maxSec = maxFlash
 	} else if !isFlash && maxSec > MaxDurationSeconds {
 		maxSec = MaxDurationSeconds
 	}
@@ -467,36 +521,80 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 		duration = DefaultDurationSeconds
 	}
 	if v := firstPresent(value("duration"), value("seconds")); v != nil {
-		parsed, err := parseStrictInt(v)
+		parsed, err := relaycommon.ParseStrictInt(v)
 		if err != nil {
 			return nil, fmt.Errorf("duration must be an integer between %d and %d seconds", minSec, maxSec)
 		}
 		duration = parsed
 	}
-	if duration < minSec || duration > maxSec {
-		return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, upstreamModel)
+	if duration == -1 {
+		if !opts.AllowSmartDuration {
+			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, upstreamModel)
+		}
+		p.Duration = -1
+		p.ReserveDuration = maxSec
+	} else {
+		if duration < minSec || duration > maxSec {
+			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, upstreamModel)
+		}
+		p.Duration = duration
+		p.ReserveDuration = duration
 	}
-	p.Duration = duration
 
-	// Resolution
-	resolution := strings.ToLower(strings.TrimSpace(spec.DefaultResolution()))
+	// Resolution: intersect catalog spec.Resolutions with the current route's
+	// supported resolutions so VOD-first catalog entries (e.g. "2k" or Flash "1080p")
+	// never break Direct callers who omit resolution or leak unsupported values in errors.
+	routeResolutions := make([]string, 0, len(spec.Resolutions))
+	for _, r := range spec.Resolutions {
+		norm := strings.ToLower(strings.TrimSpace(r))
+		if norm == "" || common.StringsContains(routeResolutions, norm) {
+			continue
+		}
+		switch {
+		case len(opts.AllowedResolutions) > 0:
+			if common.StringsContains(opts.AllowedResolutions, norm) {
+				routeResolutions = append(routeResolutions, norm)
+			}
+		case isFlash:
+			if norm == "720p" {
+				routeResolutions = append(routeResolutions, norm)
+			}
+		default:
+			if norm != "2k" {
+				routeResolutions = append(routeResolutions, norm)
+			}
+		}
+	}
+	var explicitResolution string
 	if v := firstPresent(value("resolution"), value("vquality")); v != nil {
 		s, ok := v.(string)
 		if !ok {
 			return nil, fmt.Errorf("resolution must be a string")
 		}
-		if trimmed := strings.ToLower(strings.TrimSpace(s)); trimmed != "" {
-			resolution = trimmed
+		explicitResolution = strings.ToLower(strings.TrimSpace(s))
+	}
+	resolution := explicitResolution
+	if resolution == "" {
+		if len(routeResolutions) > 0 {
+			resolution = routeResolutions[0]
+		} else if isFlash && len(opts.AllowedResolutions) == 0 {
+			resolution = "720p"
+		} else {
+			resolution = strings.ToLower(strings.TrimSpace(spec.DefaultResolution()))
 		}
 	}
-	if isFlash {
+	if len(opts.AllowedResolutions) > 0 {
+		if !common.StringsContains(routeResolutions, resolution) {
+			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, upstreamModel, strings.Join(routeResolutions, ", "))
+		}
+	} else if isFlash {
 		if resolution != "" && resolution != "720p" {
 			return nil, fmt.Errorf("Kling 4.0 Flash only supports 720p resolution")
 		}
 		resolution = "720p"
 	} else {
-		if !common.StringsContains(spec.Resolutions, resolution) {
-			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, upstreamModel, strings.Join(spec.Resolutions, ", "))
+		if !common.StringsContains(routeResolutions, resolution) {
+			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, upstreamModel, strings.Join(routeResolutions, ", "))
 		}
 	}
 	p.Resolution = resolution
@@ -516,12 +614,16 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 		}
 	}
 	if p.DynamicRange == "hdr" {
+		if !opts.AllowHDR {
+			return nil, fmt.Errorf("HDR output is only supported on direct Kling 4.0 channels")
+		}
 		if isFlash || (p.Resolution != "1080p" && p.Resolution != "4k") {
 			return nil, fmt.Errorf("HDR output is only supported on kling-4.0 at 1080p or 4k")
 		}
 	}
 
-	// Audio mode
+	// Audio mode: both Direct and Tencent VOD Kling 4.0 always output audio
+	// (no mute switch); reject generate_audio=false / audio=false / audio=off up front.
 	if v := value("generate_audio"); v != nil {
 		b, ok := v.(bool)
 		if !ok {
@@ -535,6 +637,9 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 		switch typed := v.(type) {
 		case string:
 			mode := strings.ToLower(strings.TrimSpace(typed))
+			if mode == "original" && opts.DisallowOmniReferences {
+				return nil, fmt.Errorf("Tencent VOD Kling 4.0 does not support audio=original")
+			}
 			if mode != "" && mode != "native" && mode != "original" {
 				return nil, fmt.Errorf("audio must be native or original")
 			}
@@ -558,7 +663,7 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 
 	// Aspect ratio
 	allowedRatios := AllowedT2VRatios
-	if p.isOmni() {
+	if opts.AllowAllRatios || p.isOmni() {
 		allowedRatios = AllowedOmniRatios
 	}
 	if v := firstPresent(value("aspect_ratio"), value("ratio"), value("size")); v != nil {
@@ -576,7 +681,13 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 	}
 
 	// Finalize mode after aspect_ratio & audio so stateless BuildRequestURL matches requestPath().
-	if !p.isOmni() {
+	if opts.DisallowOmniReferences {
+		if len(p.Images) == 0 {
+			p.Mode = modeTextToVideo
+		} else {
+			p.Mode = modeImageToVideo
+		}
+	} else if !p.isOmni() {
 		p.Mode = modeTextToVideo
 	} else if p.isPureI2V() {
 		p.Mode = modeImageToVideo
@@ -590,10 +701,14 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 		if !ok {
 			return nil, fmt.Errorf("watermark must be a boolean")
 		}
+		if b && opts.DisallowWatermarkTrue {
+			return nil, fmt.Errorf("Tencent VOD Kling 4.0 does not support watermark=true")
+		}
 		p.Watermark = b
+		p.WatermarkSet = true
 	}
 
-	// Pricing calculation
+	// Pricing calculation (reserves ReserveDuration seconds; smart duration -1 reserves maxSec)
 	rate, hasRate := spec.Pricing.Rates[p.Resolution]
 	if !hasRate {
 		return nil, fmt.Errorf("unpriced resolution %s for %s", p.Resolution, p.PublicModel)
@@ -601,7 +716,7 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 	if len(p.Elements) > 0 && rate.Input <= 0 {
 		return nil, fmt.Errorf("video input rate must be configured for %s when referencing elements", p.PublicModel)
 	}
-	cost, err := spec.Pricing.CostSecondsWithHDR(p.Resolution, float64(p.Duration), p.InputVideoSeconds, len(p.Images), p.DynamicRange == "hdr")
+	cost, err := spec.Pricing.CostSecondsWithHDR(p.Resolution, float64(p.ReserveDuration), p.InputVideoSeconds, len(p.Images), p.DynamicRange == "hdr")
 	if err != nil {
 		return nil, err
 	}
@@ -614,47 +729,59 @@ func buildPlan(c *gin.Context, info *relaycommon.RelayInfo) (*submitPlan, error)
 	return p, nil
 }
 
-func populateMediaInputs(raw, meta map[string]any, value func(string) any, operation string, p *submitPlan) error {
-	contentItems, contentPresent, contentElems, contentVoices, err := parseKlingVideoContent(raw, operation)
+func populateMediaInputs(raw, meta map[string]any, value func(string) any, operation string, opts PlanOptions, p *SubmitPlan) error {
+	contentItems, contentPresent, contentTexts, contentElems, contentVoices, err := parseKlingVideoContent(raw, operation)
 	if err != nil {
 		return err
+	}
+	if p.Prompt == "" && len(contentTexts) > 0 {
+		p.Prompt = strings.TrimSpace(strings.Join(contentTexts, "\n"))
 	}
 	hasDirect := hasAnyDirectMediaField(raw, meta)
 	if contentPresent && hasDirect {
 		return fmt.Errorf("supply video references either via content[] or direct fields, not both")
 	}
 	if contentPresent {
+		imageItems := 0
+		for _, item := range contentItems {
+			if item.Kind == "image_url" {
+				imageItems++
+			}
+		}
 		for _, item := range contentItems {
 			switch item.Kind {
 			case "audio_url":
 				return fmt.Errorf("Kling 4.0 does not accept raw reference audio URLs")
 			case "image_url":
 				role := normalizeImageRole(item.Role)
-				p.Images = append(p.Images, mediaInput{Kind: "image", Role: role, URL: strings.TrimSpace(item.URL), ID: item.ID})
+				if opts.AllowSingleUntypedContentImageAsFirstFrame && item.Role == "" && imageItems == 1 && operation != modeReferenceToVideo {
+					role = "first_frame"
+				}
+				p.Images = append(p.Images, MediaInput{Kind: "image", Role: role, URL: strings.TrimSpace(item.URL), ID: item.ID})
 			case "video_url":
 				role := normalizeVideoRole(item.Role, operation)
-				p.Videos = append(p.Videos, mediaInput{Kind: "video", Role: role, URL: strings.TrimSpace(item.URL), ID: item.ID})
+				p.Videos = append(p.Videos, MediaInput{Kind: "video", Role: role, URL: strings.TrimSpace(item.URL), ID: item.ID})
 			}
 		}
 	} else {
-		if u, err := firstStringField(value, firstFrameFields...); err != nil {
+		if u, err := firstStringField(value, relaycommon.KlingV4FirstFrameFields...); err != nil {
 			return err
 		} else if u != "" {
-			p.Images = append(p.Images, mediaInput{Kind: "image", Role: "first_frame", URL: u})
+			p.Images = append(p.Images, MediaInput{Kind: "image", Role: "first_frame", URL: u})
 		}
-		if u, err := firstStringField(value, endFrameFields...); err != nil {
+		if u, err := firstStringField(value, relaycommon.KlingV4EndFrameFields...); err != nil {
 			return err
 		} else if u != "" {
-			p.Images = append(p.Images, mediaInput{Kind: "image", Role: "last_frame", URL: u})
+			p.Images = append(p.Images, MediaInput{Kind: "image", Role: "last_frame", URL: u})
 		}
-		for _, key := range referenceImageArrayFields {
+		for _, key := range relaycommon.KlingV4ReferenceImageArrayFields {
 			if rawVal := value(key); rawVal != nil {
 				urls, err := parseStringArray(rawVal, key)
 				if err != nil {
 					return err
 				}
 				for _, u := range urls {
-					p.Images = append(p.Images, mediaInput{Kind: "image", Role: "refer_image", URL: u})
+					p.Images = append(p.Images, MediaInput{Kind: "image", Role: "refer_image", URL: u})
 				}
 				break
 			}
@@ -666,16 +793,16 @@ func populateMediaInputs(raw, meta map[string]any, value func(string) any, opera
 			if operation == "inpaint" || operation == "replace_element" || operation == "style_transfer" || value("base_video_url") != nil {
 				role = "base_video"
 			}
-			p.Videos = append(p.Videos, mediaInput{Kind: "video", Role: role, URL: u})
+			p.Videos = append(p.Videos, MediaInput{Kind: "video", Role: role, URL: u})
 		}
-		for _, key := range referenceVideoArrayFields {
+		for _, key := range relaycommon.KlingV4ReferenceVideoArrayFields {
 			if rawVal := value(key); rawVal != nil {
 				urls, err := parseStringArray(rawVal, key)
 				if err != nil {
 					return err
 				}
 				for _, u := range urls {
-					p.Videos = append(p.Videos, mediaInput{Kind: "video", Role: "feature_video", URL: u})
+					p.Videos = append(p.Videos, MediaInput{Kind: "video", Role: "feature_video", URL: u})
 				}
 				break
 			}
@@ -738,37 +865,41 @@ type parsedVideoContentItem struct {
 	ID   string
 }
 
-func parseKlingVideoContent(raw map[string]any, operation string) ([]parsedVideoContentItem, bool, []elementInput, []voiceInput, error) {
+func parseKlingVideoContent(raw map[string]any, operation string) ([]parsedVideoContentItem, bool, []string, []ElementInput, []VoiceInput, error) {
 	meta, _ := raw["metadata"].(map[string]any)
 	value, present := raw["content"]
 	if !present && meta != nil {
 		value, present = meta["content"]
 	}
 	if !present || value == nil {
-		return nil, present, nil, nil, nil
+		return nil, present, nil, nil, nil, nil
 	}
 	items, ok := value.([]any)
 	if !ok {
-		return nil, true, nil, nil, fmt.Errorf("video content must be an array")
+		return nil, true, nil, nil, nil, fmt.Errorf("video content must be an array")
 	}
 	out := make([]parsedVideoContentItem, 0, len(items))
-	var elems []elementInput
-	var voices []voiceInput
+	var texts []string
+	var elems []ElementInput
+	var voices []VoiceInput
 	for _, rawItem := range items {
 		item, ok := rawItem.(map[string]any)
 		if !ok {
-			return nil, true, nil, nil, fmt.Errorf("invalid video content item")
+			return nil, true, nil, nil, nil, fmt.Errorf("invalid video content item")
 		}
 		kind, _ := item["type"].(string)
 		kind = strings.ToLower(strings.TrimSpace(kind))
 		if kind == "text" || kind == "prompt" {
+			if txt, ok := item["text"].(string); ok && strings.TrimSpace(txt) != "" {
+				texts = append(texts, strings.TrimSpace(txt))
+			}
 			continue
 		}
 		var customID string
 		if idVal, exists := item["id"]; exists && idVal != nil {
 			s, ok := idVal.(string)
 			if !ok {
-				return nil, true, nil, nil, fmt.Errorf("video content id must be a string")
+				return nil, true, nil, nil, nil, fmt.Errorf("video content id must be a string")
 			}
 			customID = strings.TrimSpace(s)
 		}
@@ -776,21 +907,21 @@ func parseKlingVideoContent(raw map[string]any, operation string) ([]parsedVideo
 		case "element":
 			elemID := scalarIDFromAny(item["element_id"])
 			if elemID == "" {
-				return nil, true, nil, nil, fmt.Errorf("element content item requires element_id")
+				return nil, true, nil, nil, nil, fmt.Errorf("element content item requires element_id")
 			}
-			elems = append(elems, elementInput{ElementID: elemID, ID: customID})
+			elems = append(elems, ElementInput{ElementID: elemID, ID: customID})
 			continue
 		case "voice":
 			voiceID := scalarIDFromAny(item["voice_id"])
 			if voiceID == "" {
-				return nil, true, nil, nil, fmt.Errorf("voice content item requires voice_id")
+				return nil, true, nil, nil, nil, fmt.Errorf("voice content item requires voice_id")
 			}
-			voices = append(voices, voiceInput{VoiceID: voiceID, ID: customID})
+			voices = append(voices, VoiceInput{VoiceID: voiceID, ID: customID})
 			continue
 		}
 		role, validRole := item["role"].(string)
 		if v, exists := item["role"]; exists && v != nil && !validRole {
-			return nil, true, nil, nil, fmt.Errorf("video content role must be a string")
+			return nil, true, nil, nil, nil, fmt.Errorf("video content role must be a string")
 		}
 		role = strings.ToLower(strings.TrimSpace(role))
 		switch kind {
@@ -800,21 +931,21 @@ func parseKlingVideoContent(raw map[string]any, operation string) ([]parsedVideo
 			role, kind = kind, "video_url"
 		case "image_url", "video_url", "audio_url":
 		default:
-			return nil, true, nil, nil, fmt.Errorf("unsupported video content type %q", kind)
+			return nil, true, nil, nil, nil, fmt.Errorf("unsupported video content type %q", kind)
 		}
 		switch role {
-		case "", "reference_image", "refer_image", "reference_video", "feature_video", "base_video", "source", "edit_video", "reference_audio", "first_frame", "last_frame", "middle_frame":
+		case "", "reference_image", "refer_image", "reference_video", "feature_video", "base_video", "source", "edit_video", "reference_audio", "first_frame", "last_frame", "middle_frame", "middle_image":
 		default:
-			return nil, true, nil, nil, fmt.Errorf("unsupported video content role %q", role)
+			return nil, true, nil, nil, nil, fmt.Errorf("unsupported video content role %q", role)
 		}
 		if (role == "reference_video" || role == "feature_video" || role == "base_video" || role == "source" || role == "edit_video") && kind != "video_url" {
-			return nil, true, nil, nil, fmt.Errorf("video reference kind and role disagree")
+			return nil, true, nil, nil, nil, fmt.Errorf("video reference kind and role disagree")
 		}
 		if role == "reference_audio" && kind != "audio_url" {
-			return nil, true, nil, nil, fmt.Errorf("video reference kind and role disagree")
+			return nil, true, nil, nil, nil, fmt.Errorf("video reference kind and role disagree")
 		}
-		if (role == "reference_image" || role == "refer_image" || role == "first_frame" || role == "last_frame" || role == "middle_frame") && kind != "image_url" {
-			return nil, true, nil, nil, fmt.Errorf("video reference kind and role disagree")
+		if (role == "reference_image" || role == "refer_image" || role == "first_frame" || role == "last_frame" || role == "middle_frame" || role == "middle_image") && kind != "image_url" {
+			return nil, true, nil, nil, nil, fmt.Errorf("video reference kind and role disagree")
 		}
 		if kind == "audio_url" {
 			out = append(out, parsedVideoContentItem{Kind: "audio_url"})
@@ -826,12 +957,12 @@ func parseKlingVideoContent(raw map[string]any, operation string) ([]parsedVideo
 		}
 		mediaURL := extractMediaURL(source)
 		if mediaURL == "" {
-			return nil, true, nil, nil, fmt.Errorf("video content requires a media URL")
+			return nil, true, nil, nil, nil, fmt.Errorf("video content requires a media URL")
 		}
 		_ = operation
 		out = append(out, parsedVideoContentItem{Kind: kind, Role: role, URL: mediaURL, ID: customID})
 	}
-	return out, true, elems, voices, nil
+	return out, true, texts, elems, voices, nil
 }
 
 func extractMediaURL(source any) string {
@@ -874,12 +1005,12 @@ func scalarIDFromAny(v any) string {
 	return ""
 }
 
-func parseElementInputs(v any) ([]elementInput, error) {
+func parseElementInputs(v any) ([]ElementInput, error) {
 	slice, ok := v.([]any)
 	if !ok {
 		return nil, fmt.Errorf("elements must be an array")
 	}
-	out := make([]elementInput, 0, len(slice))
+	out := make([]ElementInput, 0, len(slice))
 	for i, item := range slice {
 		var elemID, refID string
 		switch typed := item.(type) {
@@ -900,17 +1031,17 @@ func parseElementInputs(v any) ([]elementInput, error) {
 		if elemID == "" {
 			return nil, fmt.Errorf("elements[%d].element_id is required", i)
 		}
-		out = append(out, elementInput{ElementID: elemID, ID: refID})
+		out = append(out, ElementInput{ElementID: elemID, ID: refID})
 	}
 	return out, nil
 }
 
-func parseVoiceInputs(v any) ([]voiceInput, error) {
+func parseVoiceInputs(v any) ([]VoiceInput, error) {
 	slice, ok := v.([]any)
 	if !ok {
 		return nil, fmt.Errorf("voices must be an array")
 	}
-	out := make([]voiceInput, 0, len(slice))
+	out := make([]VoiceInput, 0, len(slice))
 	for i, item := range slice {
 		var voiceID, refID string
 		switch typed := item.(type) {
@@ -931,7 +1062,7 @@ func parseVoiceInputs(v any) ([]voiceInput, error) {
 		if voiceID == "" {
 			return nil, fmt.Errorf("voices[%d].voice_id is required", i)
 		}
-		out = append(out, voiceInput{VoiceID: voiceID, ID: refID})
+		out = append(out, VoiceInput{VoiceID: voiceID, ID: refID})
 	}
 	return out, nil
 }
@@ -940,7 +1071,7 @@ func normalizeImageRole(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "first_frame", "firstframe", "start_frame":
 		return "first_frame"
-	case "middle_frame", "middleframe":
+	case "middle_frame", "middleframe", "middle_image":
 		return "middle_frame"
 	case "last_frame", "lastframe", "end_frame":
 		return "last_frame"
@@ -963,7 +1094,7 @@ func normalizeVideoRole(raw, operation string) string {
 	}
 }
 
-func allKeyframesOnly(images []mediaInput) bool {
+func allKeyframesOnly(images []MediaInput) bool {
 	if len(images) == 0 {
 		return false
 	}
@@ -975,7 +1106,18 @@ func allKeyframesOnly(images []mediaInput) bool {
 	return true
 }
 
-func validateMediaConstraints(c *gin.Context, info *relaycommon.RelayInfo, spec ratio_setting.VideoModelSpec, p *submitPlan) error {
+func validateMediaConstraints(c *gin.Context, info *relaycommon.RelayInfo, spec ratio_setting.VideoModelSpec, opts PlanOptions, p *SubmitPlan) error {
+	if opts.DisallowOmniReferences {
+		if len(p.Videos) > 0 {
+			return fmt.Errorf("Tencent VOD Kling 4.0 does not support video references or video editing")
+		}
+		if len(p.Elements) > 0 {
+			return fmt.Errorf("Tencent VOD Kling 4.0 does not support element references")
+		}
+		if len(p.Voices) > 0 {
+			return fmt.Errorf("Tencent VOD Kling 4.0 does not support voice references")
+		}
+	}
 	maxImg := min(spec.Images.Max, MaxImages)
 	if len(p.Images) > maxImg {
 		return fmt.Errorf("at most %d images are supported", maxImg)
@@ -1011,8 +1153,14 @@ func validateMediaConstraints(c *gin.Context, info *relaycommon.RelayInfo, spec 
 
 	var firstCount, middleCount, referCount, lastCount int
 	for i, img := range p.Images {
-		if p.IsFlash && (img.Role == "middle_frame" || img.Role == "last_frame") {
-			return fmt.Errorf("Kling 4.0 Flash does not support %s; use kling-4.0 instead", img.Role)
+		if opts.DisallowOmniReferences && img.Role == "refer_image" {
+			return fmt.Errorf("Tencent VOD Kling 4.0 only supports keyframe images (first_frame, middle_frame, last_frame)")
+		}
+		if p.IsFlash && img.Role == "middle_frame" {
+			return fmt.Errorf("Kling 4.0 Flash does not support middle_frame; use kling-4.0 instead")
+		}
+		if p.IsFlash && img.Role == "last_frame" && !opts.AllowFlashLastFrame {
+			return fmt.Errorf("Kling 4.0 Flash does not support last_frame; use kling-4.0 instead")
 		}
 		var defaultID string
 		switch img.Role {
@@ -1045,6 +1193,9 @@ func validateMediaConstraints(c *gin.Context, info *relaycommon.RelayInfo, spec 
 	}
 	if lastCount > 1 {
 		return fmt.Errorf("at most one last_frame image is allowed")
+	}
+	if p.IsFlash && lastCount > 0 && firstCount == 0 {
+		return fmt.Errorf("Kling 4.0 Flash requires first_frame when last_frame is provided")
 	}
 
 	for i, elem := range p.Elements {
@@ -1165,11 +1316,17 @@ func validateImageInput(raw string, idx int) error {
 		return fmt.Errorf("image[%d] url is required", idx)
 	}
 	if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		if !strings.HasPrefix(trimmed, "data:") {
+			return fmt.Errorf("image[%d] data URL must use lowercase data:image/<type>;base64,... format", idx)
+		}
 		semi := strings.Index(trimmed, ";base64,")
 		if semi < 5 {
 			return fmt.Errorf("image[%d] data URL must be base64-encoded jpg/png", idx)
 		}
-		mime := strings.ToLower(strings.TrimSpace(trimmed[5:semi]))
+		mime := strings.TrimSpace(trimmed[5:semi])
+		if mime != strings.ToLower(mime) {
+			return fmt.Errorf("image[%d] data URL must use lowercase data:image/<type>;base64,... format", idx)
+		}
 		if !allowedImageDataMIMEs[mime] {
 			return fmt.Errorf("image[%d] format %q is unsupported by Kling 4.0 (use jpg or png)", idx, mime)
 		}
@@ -1188,19 +1345,35 @@ func validateHTTPSURL(raw, label string) error {
 	if trimmed == "" || len(trimmed) > MaxURLChars {
 		return fmt.Errorf("%s URL is empty or too long", label)
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Host) == "" {
+	if strings.ContainsAny(trimmed, " \t\r\n") {
 		return fmt.Errorf("%s must be a valid HTTPS URL", label)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Host) == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("%s must be a valid HTTPS URL", label)
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" || host == "localhost" || host == "localhost.localdomain" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("%s must be a public HTTPS URL", label)
+	}
+	ipHost, _, _ := strings.Cut(host, "%")
+	if ip := common.ParseIP(ipHost); ip != nil {
+		if !(&common.SSRFProtection{}).IsIPAccessAllowed(ip) {
+			return fmt.Errorf("%s must be a public HTTPS URL", label)
+		}
+		if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return fmt.Errorf("%s must be a public HTTPS URL", label)
+		}
 	}
 	return nil
 }
 
 func hasAnyDirectMediaField(raw, meta map[string]any) bool {
-	allKeys := make([]string, 0, len(firstFrameFields)+len(endFrameFields)+len(referenceImageArrayFields)+len(referenceVideoArrayFields)+4)
-	allKeys = append(allKeys, firstFrameFields...)
-	allKeys = append(allKeys, endFrameFields...)
-	allKeys = append(allKeys, referenceImageArrayFields...)
-	allKeys = append(allKeys, referenceVideoArrayFields...)
+	allKeys := make([]string, 0, len(relaycommon.KlingV4FirstFrameFields)+len(relaycommon.KlingV4EndFrameFields)+len(relaycommon.KlingV4ReferenceImageArrayFields)+len(relaycommon.KlingV4ReferenceVideoArrayFields)+5)
+	allKeys = append(allKeys, relaycommon.KlingV4FirstFrameFields...)
+	allKeys = append(allKeys, relaycommon.KlingV4EndFrameFields...)
+	allKeys = append(allKeys, relaycommon.KlingV4ReferenceImageArrayFields...)
+	allKeys = append(allKeys, relaycommon.KlingV4ReferenceVideoArrayFields...)
 	allKeys = append(allKeys, "video_url", "base_video_url", "audio_urls", "reference_audio_urls", "target_audio_url")
 	for _, m := range []map[string]any{raw, meta} {
 		for _, k := range allKeys {
@@ -1254,26 +1427,4 @@ func parseStringArray(v any, field string) ([]string, error) {
 		}
 	}
 	return out, nil
-}
-
-func parseStrictInt(v any) (int, error) {
-	switch typed := v.(type) {
-	case float64:
-		if math.IsNaN(typed) || math.IsInf(typed, 0) || math.Trunc(typed) != typed {
-			return 0, fmt.Errorf("not an integer")
-		}
-		return int(typed), nil
-	case int:
-		return typed, nil
-	case int64:
-		return int(typed), nil
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(typed))
-		if err != nil {
-			return 0, err
-		}
-		return n, nil
-	default:
-		return 0, fmt.Errorf("not an integer")
-	}
 }

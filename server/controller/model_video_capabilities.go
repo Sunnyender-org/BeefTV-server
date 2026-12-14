@@ -300,10 +300,25 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			}
 		}
 		isFlash := ratio_setting.IsKlingV4FlashModel(spec.ID)
-		operations := []string{"text_to_video", "image_to_video", "reference_to_video"}
+		// Capability projection policy:
+		//   - Both Direct and VOD Kling 4.0 always output native audio (generateAudio: {supported: false, default: true}).
+		//   - VOD-only: expose VOD-native options (2k, -1/3..30s, 4.0 lastFrameOnly,
+		//     flash maxImages=2 & watermark) and withhold Direct-only controls (HDR/omni/elements/voices).
+		//   - Direct-only & mixed (Direct+VOD): advertise Direct-routed capabilities (the channel gate
+		//     redirects Direct-only requests to Direct) and stay conservative on VOD-only options so no
+		//     impossible cross-route combination (e.g. HDR + 2k) is advertised.
+		hasDirect, hasVOD, hasAny := service.KlingV4EnabledRouteTypes(group, spec.ID)
+		vodOnly := !hasDirect && hasVOD
+		conservativeAuto := !hasDirect && !hasVOD && hasAny
+
+		operations := []string{"text_to_video", "image_to_video"}
 		maxI2VImages := 10
 		if isFlash {
-			maxI2VImages = 1
+			if vodOnly {
+				maxI2VImages = 2
+			} else {
+				maxI2VImages = 1
+			}
 		}
 		operationReferences := map[string]any{
 			"image_to_video": map[string]any{
@@ -311,29 +326,45 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 				"maxVideos": 0,
 				"maxAudios": 0,
 			},
-			"reference_to_video": map[string]any{
+		}
+		if hasDirect {
+			operations = append(operations, "reference_to_video")
+			operationReferences["reference_to_video"] = map[string]any{
 				"maxImages": spec.Images.Max,
 				"maxVideos": spec.Videos.Max,
 				"maxAudios": 0,
-			},
+			}
 		}
 		defaultRatio := "16:9"
 		if len(spec.Ratios) > 0 {
 			defaultRatio = spec.Ratios[0]
 		}
+		maxImages := spec.Images.Max
+		maxVideos := spec.Videos.Max
+		maxVideoBytes := spec.Videos.MaxBytes
+		minVideoSec := int(taskklingv4.MinVideoDurationSeconds)
 		videoTotalMax := int(spec.Videos.MaxTotalSeconds)
 		if videoTotalMax <= 0 {
 			videoTotalMax = int(taskklingv4.MaxVideoDurationSeconds)
 		}
+		maxVideoDur := min(int(taskklingv4.MaxVideoDurationSeconds), videoTotalMax)
+		if !hasDirect {
+			maxImages = min(spec.Images.Max, maxI2VImages)
+			maxVideos = 0
+			maxVideoBytes = 0
+			minVideoSec = 0
+			maxVideoDur = 0
+			videoTotalMax = 0
+		}
 		refs := map[string]any{
 			"promptMaxChars":               taskklingv4.MaxPromptWeightedChars,
 			"minImages":                    spec.Images.Min,
-			"maxImages":                    spec.Images.Max,
+			"maxImages":                    maxImages,
 			"maxImageBytes":                spec.Images.MaxBytes,
-			"maxVideos":                    spec.Videos.Max,
-			"maxVideoBytes":                spec.Videos.MaxBytes,
-			"minVideoDurationSeconds":      int(taskklingv4.MinVideoDurationSeconds),
-			"maxVideoDurationSeconds":      min(int(taskklingv4.MaxVideoDurationSeconds), videoTotalMax),
+			"maxVideos":                    maxVideos,
+			"maxVideoBytes":                maxVideoBytes,
+			"minVideoDurationSeconds":      minVideoSec,
+			"maxVideoDurationSeconds":      maxVideoDur,
 			"maxVideoTotalDurationSeconds": videoTotalMax,
 			"maxAudios":                    0,
 			"maxAudioBytes":                0,
@@ -342,31 +373,90 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"maxAudioTotalDurationSeconds": 0,
 		}
 		applyVideoImageDimensionCapabilities(refs, spec)
-		controls := map[string]any{
-			"audio":       []string{"native", "original"},
-			"maxElements": taskklingv4.MaxElements,
+
+		resolutions := make([]string, 0, len(spec.Resolutions))
+		for _, res := range spec.Resolutions {
+			norm := strings.ToLower(strings.TrimSpace(res))
+			if vodOnly {
+				if norm == "720p" || norm == "1080p" || norm == "2k" || norm == "4k" {
+					resolutions = append(resolutions, norm)
+				}
+			} else if isFlash {
+				if norm == "720p" {
+					resolutions = append(resolutions, norm)
+				}
+			} else if norm == "720p" || norm == "1080p" || norm == "4k" {
+				resolutions = append(resolutions, norm)
+			}
 		}
-		if !isFlash {
-			controls["maxVoices"] = taskklingv4.MaxVoices
+		if len(resolutions) == 0 {
+			resolutions = append(resolutions, spec.Resolutions...)
 		}
-		if !isFlash && hasConfiguredKlingV4HDRRate(spec, klingPricing) {
-			controls["dynamicRange"] = []string{"sdr", "hdr"}
+		defaultResolution := spec.DefaultResolution()
+		if len(resolutions) > 0 && !common.StringsContains(resolutions, defaultResolution) {
+			defaultResolution = resolutions[0]
 		}
+
+		var duration map[string]any
+		if vodOnly {
+			const vodMinSec, vodMaxSec = 3, 30
+			defSec := spec.Seconds.Default
+			if defSec < vodMinSec || defSec > vodMaxSec {
+				defSec = taskklingv4.DefaultDurationSeconds
+			}
+			values := make([]int, 0, vodMaxSec-vodMinSec+2)
+			values = append(values, -1)
+			for sec := vodMinSec; sec <= vodMaxSec; sec++ {
+				values = append(values, sec)
+			}
+			duration = map[string]any{"selection": "enum", "values": values, "default": defSec}
+		} else {
+			minSec := max(spec.Seconds.Min, taskklingv4.MinDurationSeconds)
+			maxSec := spec.Seconds.Max
+			if isFlash && maxSec > taskklingv4.MaxFlashDurationSeconds {
+				maxSec = taskklingv4.MaxFlashDurationSeconds
+			} else if !isFlash && maxSec > taskklingv4.MaxDurationSeconds {
+				maxSec = taskklingv4.MaxDurationSeconds
+			}
+			defSec := min(max(spec.Seconds.Default, minSec), maxSec)
+			duration = map[string]any{"selection": "range", "min": minSec, "max": maxSec, "step": 1, "default": defSec}
+		}
+
+		watermarkSupported := hasDirect || (vodOnly && isFlash)
+		if conservativeAuto {
+			watermarkSupported = false
+		}
+
 		capability := map[string]any{
 			"references":          refs,
-			"duration":            map[string]any{"selection": "range", "min": spec.Seconds.Min, "max": spec.Seconds.Max, "step": 1, "default": spec.Seconds.Default},
+			"duration":            duration,
 			"ratios":              spec.Ratios,
 			"defaultRatio":        defaultRatio,
-			"resolutions":         spec.Resolutions,
-			"defaultResolution":   spec.DefaultResolution(),
+			"resolutions":         resolutions,
+			"defaultResolution":   defaultResolution,
 			"generateAudio":       map[string]any{"supported": false, "default": true},
-			"watermark":           map[string]any{"supported": true, "default": false},
+			"watermark":           map[string]any{"supported": watermarkSupported, "default": false},
 			"operations":          operations,
 			"defaultOperation":    "text_to_video",
 			"middleFrame":         !isFlash,
-			"referenceOrder":      true,
+			"referenceOrder":      hasDirect,
 			"operationReferences": operationReferences,
-			"controls":            controls,
+		}
+		if vodOnly && !isFlash {
+			capability["lastFrameOnly"] = true
+		}
+		if hasDirect {
+			controls := map[string]any{
+				"audio":       []string{"native", "original"},
+				"maxElements": taskklingv4.MaxElements,
+			}
+			if !isFlash {
+				controls["maxVoices"] = taskklingv4.MaxVoices
+			}
+			if !isFlash && hasConfiguredKlingV4HDRRate(spec, klingPricing) {
+				controls["dynamicRange"] = []string{"sdr", "hdr"}
+			}
+			capability["controls"] = controls
 		}
 		setVideoModelCapabilities(entry, capability)
 		return

@@ -55,7 +55,7 @@ type TaskAdaptor struct {
 	taskcommon.BaseBilling
 	baseURL string
 	apiKey  string
-	plan    *submitPlan
+	plan    *SubmitPlan
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -117,7 +117,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	return nil
 }
 
-func hasLastFrame(images []mediaInput) bool {
+func hasLastFrame(images []MediaInput) bool {
 	for _, img := range images {
 		if img.Role == "last_frame" {
 			return true

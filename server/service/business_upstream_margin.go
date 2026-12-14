@@ -208,6 +208,10 @@ func CanonicalTencentModelKey(modelName string) (key, label, fallbackLine, fallb
 		return "minimax-h3", "minimax-h3", "p_vod", "点播VOD"
 	case name == "wan3.0-video":
 		return "wan3.0-video", "wan3.0-video", "p_vod", "点播VOD"
+	case name == "kling-4.0":
+		return "kling-4.0", "kling-4.0", "p_vod", "点播VOD"
+	case name == "kling-4.0-flash":
+		return "kling-4.0-flash", "kling-4.0-flash", "p_vod", "点播VOD"
 	case name == "midjourney-v8.2":
 		return "midjourney-v8.2", "midjourney-v8.2", "p_vod", "点播VOD"
 	case name == "minimax-music-v2.6":

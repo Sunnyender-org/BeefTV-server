@@ -347,12 +347,8 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 	case PayloadKlingV4:
 		flash := IsKlingV4FlashModel(s.ID)
 		maxSec := 30
-		allowedRes := []string{"720p", "1080p", "4k"}
-		if flash {
-			maxSec = 20
-			allowedRes = []string{"720p"}
-		}
-		if s.Seconds == nil || s.Seconds.Min < 3 || s.Seconds.Max > maxSec || s.Seconds.Auto || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
+		allowedRes := []string{"720p", "1080p", "2k", "4k"}
+		if s.Seconds == nil || s.Seconds.Min < 3 || s.Seconds.Max > maxSec || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
 			return fmt.Errorf("invalid Kling 4.0 duration configuration")
 		}
 		if s.Pricing.Mode != "kling_v4_seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
@@ -437,7 +433,8 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		if !common.StringsContains([]string{"480p", "720p", "768p", "1080p", "2k", "4k"}, resolution) || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) || !validVideoPrice(rate.HDR, false) {
 			return fmt.Errorf("invalid video price for %s/%s", id, resolution)
 		}
-		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && !IsMagi2Payload(s.Payload) {
+		vodOnlyKlingTier := IsKlingV4Payload(s.Payload) && (resolution == "2k" || (IsKlingV4FlashModel(s.ID) && resolution != "720p"))
+		if s.Videos.Max > 0 && rate.Input <= 0 && s.Payload != PayloadFalH3 && !IsMagi2Payload(s.Payload) && !vodOnlyKlingTier {
 			return fmt.Errorf("reference video price is required")
 		}
 	}
@@ -481,7 +478,8 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 func validateSeedanceCapabilityFields(s VideoModelSpec, tokenSeedance bool) error {
 	if !tokenSeedance {
 		audioOnlyAllowed := IsMagi2Payload(s.Payload)
-		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || s.FrameRatioAdaptive || s.Seconds != nil && s.Seconds.Auto || len(s.TaskTypes) > 0 || len(s.OutputFormats) > 0 || len(s.Unsupported) > 0 {
+		autoDurationAllowed := IsKlingV4Payload(s.Payload)
+		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || s.FrameRatioAdaptive || (s.Seconds != nil && s.Seconds.Auto && !autoDurationAllowed) || len(s.TaskTypes) > 0 || len(s.OutputFormats) > 0 || len(s.Unsupported) > 0 {
 			return fmt.Errorf("extended Seedance token capabilities are not valid for this protocol")
 		}
 		if s.AudioOnly && s.Audios.Max <= 0 {
@@ -854,7 +852,7 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 	case PayloadSandAIMagi2:
 		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
 	case PayloadKlingV4:
-		return channelType == constant.ChannelTypeKlingV4
+		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
 	}
 	return false
 }
@@ -902,6 +900,39 @@ func IsVODMagiRoute(channelType int, apiKey, group string, names ...string) bool
 }
 
 const Seedance20FastModel = "seedance-2.0-fast"
+
+// IsKlingV4CatalogModel reports whether any supplied model name targets Kling 4.0
+// or 4.0 Flash (either by canonical constant or a catalog entry using PayloadKlingV4).
+func IsKlingV4CatalogModel(group string, names ...string) bool {
+	for _, raw := range names {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if constant.IsKlingV4VideoModel(m) || common.IsVODKlingUpstreamModel(m) {
+			return true
+		}
+		if group != "" {
+			if spec, ok := ResolveVideoCapability(m, group); ok && IsKlingV4Payload(spec.Payload) {
+				return true
+			}
+		}
+		if spec, ok := ConfiguredVideoModel(m); ok && IsKlingV4Payload(spec.Payload) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsVODKlingRoute reports whether a request or task targets Tencent Cloud VOD's
+// native Kling 4.0 / 4.0-flash CreateAigcVideoTask API on ChannelTypeTencent
+// with a "vod|" key.
+func IsVODKlingRoute(channelType int, apiKey, group string, names ...string) bool {
+	if channelType != constant.ChannelTypeTencent || !strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
+		return false
+	}
+	return common.IsVODKlingUpstreamModel(names...) || IsKlingV4CatalogModel(group, names...)
+}
 
 // Capability defaults are shared by the legacy catalog and enterprise pricing.
 // They must not disappear when the independent WorkBuddy pricebook is empty.

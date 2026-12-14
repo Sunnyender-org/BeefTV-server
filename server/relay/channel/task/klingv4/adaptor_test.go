@@ -554,12 +554,12 @@ func TestKlingV4ElementReservationWorstCaseCeiling(t *testing.T) {
 
 	// 2. 3s output + 3s reference video + 1 element -> worst-case 3+8=11s input: max(6, 14)*0.90 = 12.60
 	a2 := &TaskAdaptor{
-		plan: &submitPlan{
+		plan: &SubmitPlan{
 			PublicModel:       Model,
 			Resolution:        "1080p",
 			DynamicRange:      "sdr",
 			Duration:          3,
-			Elements:          []elementInput{{ElementID: "1001", ID: "hero"}},
+			Elements:          []ElementInput{{ElementID: "1001", ID: "hero"}},
 			InputVideoSeconds: 3.0,
 			OutputRateCNY:     1.5,
 			VideoInputRateCNY: 0.9,
@@ -574,13 +574,13 @@ func TestKlingV4ElementReservationWorstCaseCeiling(t *testing.T) {
 
 	// 3. 5s output + 7 elements on Flash (720p inRate=0.40) -> capped at 20s total input: max(10, 25)*0.40 = 10.00
 	a3 := &TaskAdaptor{
-		plan: &submitPlan{
+		plan: &SubmitPlan{
 			PublicModel:       FlashModel,
 			IsFlash:           true,
 			Resolution:        "720p",
 			DynamicRange:      "sdr",
 			Duration:          5,
-			Elements:          make([]elementInput, 7),
+			Elements:          make([]ElementInput, 7),
 			InputVideoSeconds: 0,
 			OutputRateCNY:     0.6,
 			VideoInputRateCNY: 0.4,
@@ -595,4 +595,59 @@ func TestKlingV4ElementReservationWorstCaseCeiling(t *testing.T) {
 func mustMarshal(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+func TestKlingV4DirectDefaultResolutionAndErrorExcludeVODOnlyResolutions(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+
+	// Put VOD-only resolutions ("2k" for 4.0, "1080p" for 4.0-flash) FIRST in catalog.
+	v4 := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+	v4.ID = Model
+	v4.Resolutions = []string{"2k", "1080p", "720p", "4k"}
+	v4.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"2k":    {Output: 1.8},
+			"1080p": {Output: 1.5, Input: 0.9, HDR: 0.3},
+			"720p":  {Output: 1.0, Input: 0.6},
+			"4k":    {Output: 3.5, Input: 2.1, HDR: 0.5},
+		},
+	}
+	flash := ratio_setting.KlingV4FlashTemplate()
+	flash.ID = FlashModel
+	flash.Resolutions = []string{"1080p", "720p"}
+	flash.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"1080p": {Output: 0.9},
+			"720p":  {Output: 0.6, Input: 0.4},
+		},
+	}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{Model: v4, FlashModel: flash})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	// Direct 4.0 caller omitting resolution picks "1080p" (first Direct-valid resolution), NOT "2k".
+	c1, info1 := makeKlingVideoContext(t, Model, `{"model":"kling-4.0","prompt":"ocean waves","duration":5}`)
+	a1 := &TaskAdaptor{}
+	a1.Init(info1)
+	require.Nil(t, a1.ValidateRequestAndSetAction(c1, info1))
+	require.Equal(t, "1080p", a1.plan.Resolution)
+
+	// Direct 4.0 caller explicitly requesting "2k" gets an error listing only Direct resolutions (no "2k").
+	c2, info2 := makeKlingVideoContext(t, Model, `{"model":"kling-4.0","prompt":"ocean waves","resolution":"2k","duration":5}`)
+	a2 := &TaskAdaptor{}
+	a2.Init(info2)
+	taskErr := a2.ValidateRequestAndSetAction(c2, info2)
+	require.NotNil(t, taskErr)
+	require.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+	require.Contains(t, taskErr.Message, "supported: 1080p, 720p, 4k")
+
+	// Direct 4.0-flash caller omitting resolution picks "720p", NOT "1080p".
+	c3, info3 := makeKlingVideoContext(t, FlashModel, `{"model":"kling-4.0-flash","prompt":"ocean waves","duration":5}`)
+	a3 := &TaskAdaptor{}
+	a3.Init(info3)
+	require.Nil(t, a3.ValidateRequestAndSetAction(c3, info3))
+	require.Equal(t, "720p", a3.plan.Resolution)
 }

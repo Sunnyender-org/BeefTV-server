@@ -145,7 +145,7 @@ type TaskPrivateData struct {
 	ReferenceVideoObjectKeys      []string              `json:"reference_video_object_keys,omitempty"`
 	ReferenceMediaKinds           []string              `json:"reference_media_kinds,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
-	BillingSource           string `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
+	BillingSource           string `json:"billing_source,omitempty"` // "wallet" 或 "subscription"
 	ImageCompositeFunding   bool   `json:"image_composite_funding,omitempty"`
 	SubscriptionId          int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
 	SubscriptionPreConsumed int64  `json:"subscription_pre_consumed,omitempty"`
@@ -679,6 +679,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeKlingV4 ||
 			ratio_setting.IsTokenHubMagiRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
 			ratio_setting.IsVODMagiRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
+			ratio_setting.IsVODKlingRoute(relayInfo.ChannelMeta.ChannelType, relayInfo.ChannelMeta.ApiKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
 			constant.IsMPSTaskPlatform(platform) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}

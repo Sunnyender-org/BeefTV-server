@@ -79,6 +79,7 @@ func (a *DispatchAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error)
 	upstreamLower := strings.ToLower(strings.TrimSpace(task.Properties.UpstreamModelName))
 	if strings.HasPrefix(upstreamLower, "vod/") ||
 		task.Properties.OriginModelName == ratio_setting.Wan3VideoModel ||
+		constant.IsKlingV4VideoModel(task.Properties.OriginModelName) ||
 		relaycommon.IsVODVegaUpstream(task.Properties.UpstreamModelName) {
 		return (&vod.TaskAdaptor{}).ConvertToOpenAIVideo(task)
 	}

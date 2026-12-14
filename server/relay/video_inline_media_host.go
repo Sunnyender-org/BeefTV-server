@@ -41,7 +41,7 @@ var nonMediaJSONFields = map[string]struct{}{
 }
 
 func inlineReferenceMediaKind(value string) string {
-	s := strings.TrimSpace(value)
+	s := strings.ToLower(strings.TrimSpace(value))
 	if !strings.Contains(s, ";base64,") {
 		return ""
 	}
@@ -57,6 +57,30 @@ func inlineReferenceMediaKind(value string) string {
 	}
 }
 
+func bytesContainsASCIIFold(haystack []byte, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(haystack) < n {
+		return false
+	}
+	for i := 0; i <= len(haystack)-n; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			b := haystack[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 // hostInlineVideoSubmitPayloadMedia normalizes any inline base64 image/video/audio
 // data URIs in a serialized JSON video submit body into signed COS HTTPS URLs
 // before the payload is persisted to video_submit_plans / video_batches or sent
@@ -64,7 +88,7 @@ func inlineReferenceMediaKind(value string) string {
 // transport flags, leaving non-JSON payloads (such as multipart/form-data) and
 // already-URL payloads untouched on a zero-allocation fast path.
 func hostInlineVideoSubmitPayloadMedia(ctx context.Context, payload []byte) ([]byte, error) {
-	if !videoInlineStorageReady() || len(payload) == 0 || !bytes.Contains(payload, []byte("data:")) {
+	if !videoInlineStorageReady() || len(payload) == 0 || !bytesContainsASCIIFold(payload, "data:") {
 		return payload, nil
 	}
 	trimmed := bytes.TrimSpace(payload)
@@ -115,6 +139,9 @@ func hostInlineVideoSubmitPayloadMedia(ctx context.Context, payload []byte) ([]b
 				return v, nil
 			}
 			trimmedVal := strings.TrimSpace(v)
+			if header, encoded, ok := strings.Cut(trimmedVal, ","); ok {
+				trimmedVal = strings.ToLower(header) + "," + encoded
+			}
 			cacheKey := kind + "\x00" + trimmedVal
 			if cached, ok := hosted[cacheKey]; ok {
 				changed = true

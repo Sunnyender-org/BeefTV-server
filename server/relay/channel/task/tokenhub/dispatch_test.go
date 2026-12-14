@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	taskvod "github.com/QuantumNous/new-api/relay/channel/task/vod"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/stretchr/testify/require"
@@ -171,4 +174,83 @@ func TestDispatchRoutesMagi2IndependentlyFromKlingAndVOD(t *testing.T) {
 	require.Contains(t, string(projectedVS), `"model":"seedance-2.5-flash"`)
 	require.Contains(t, string(projectedVS), `"url":"https://example.com/vs.mp4"`)
 	require.NotContains(t, string(projectedVS), `"draft":true`)
+}
+
+func TestDispatchRoutesVODKling40ToVODAdaptorAndKeepsTokenHubKlingV3Intact(t *testing.T) {
+	service.InitHttpClient()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Header.Get("X-TC-Action") == "DescribeTaskDetail" {
+			_, _ = io.WriteString(w, `{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-k4","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Kling","ModelVersion":"4.0","OutputConfig":{"Duration":5,"Resolution":"1080P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/kling4.mp4"}],"Usage":{"OutputSeconds":5,"TotalSeconds":5}}}}}`)
+			return
+		}
+		require.Equal(t, "Bearer legacy-tokenhub-key", r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"code":0,"data":[{"id":"legacy-kling-v3","status":"processing"}]}`)
+	}))
+	defer server.Close()
+
+	a := NewDispatchAdaptor()
+	a.Init(&relaycommon.RelayInfo{
+		OriginModelName: constant.KlingV4VideoModel,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ApiKey:            "vod|1500044236|id|secret",
+			UpstreamModelName: common.VODKling40UpstreamModel,
+		},
+	})
+	_, isVOD := a.TaskAdaptor.(*taskvod.TaskAdaptor)
+	require.True(t, isVOD)
+
+	// Poll VOD Kling 4.0 via TC3 DescribeTaskDetail
+	resp, err := a.FetchTaskWithContext(context.Background(), server.URL, "vod|1500044236|id|secret", map[string]any{
+		"task_id":      "1500044236-AigcVideoTask-k4",
+		"model":        common.VODKling40UpstreamModel,
+		"origin_model": constant.KlingV4VideoModel,
+	}, "")
+	require.NoError(t, err)
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	parsed, err := a.ParseTaskResult(raw)
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusSuccess, parsed.Status)
+	require.Equal(t, "https://store.vod-qcloud.com/kling4.mp4", parsed.Url)
+	require.NotNil(t, parsed.BillableOutputSeconds)
+	require.InDelta(t, 5.0, *parsed.BillableOutputSeconds, 1e-9)
+
+	// Legacy TokenHub kling-video-v3 remains routed to TokenHub adaptor
+	respLegacy, err := a.FetchTaskWithContext(context.Background(), server.URL, "legacy-tokenhub-key", map[string]any{
+		"task_id":      "legacy-kling-v3",
+		"model":        "kling-video-v3",
+		"origin_model": "kling-video-v3",
+	}, "")
+	require.NoError(t, err)
+	rawLegacy, err := io.ReadAll(respLegacy.Body)
+	respLegacy.Body.Close()
+	require.NoError(t, err)
+	parsedLegacy, err := a.ParseTaskResult(rawLegacy)
+	require.NoError(t, err)
+	require.Equal(t, "legacy-kling-v3", parsedLegacy.TaskID)
+	require.Equal(t, model.TaskStatusInProgress, parsedLegacy.Status)
+
+	// ConvertToOpenAIVideo routes VOD Kling 4.0 / 4.0-flash (including case variants) through vod.TaskAdaptor
+	rawFlash := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-k4f","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Kling","ModelVersion":"4.0-flash","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/kling4.mp4"}],"Usage":{"OutputSeconds":5,"TotalSeconds":5}}}}}`)
+	for _, tc := range []struct {
+		origin   string
+		upstream string
+		data     []byte
+	}{
+		{constant.KlingV4VideoModel, common.VODKling40UpstreamModel, raw},
+		{constant.KlingV4VideoModel, "VOD/Kling/4.0", raw},
+		{constant.KlingV4FlashVideoModel, common.VODKling40FlashUpstreamModel, rawFlash},
+	} {
+		projected, err := a.ConvertToOpenAIVideo(&model.Task{
+			TaskID:     "task_vod_k4_proj",
+			Status:     model.TaskStatusSuccess,
+			Progress:   "100%",
+			Data:       tc.data,
+			Properties: model.Properties{OriginModelName: tc.origin, UpstreamModelName: tc.upstream},
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(projected), `"url":"https://store.vod-qcloud.com/kling4.mp4"`)
+		require.Contains(t, string(projected), `"model":"`+tc.origin+`"`)
+	}
 }

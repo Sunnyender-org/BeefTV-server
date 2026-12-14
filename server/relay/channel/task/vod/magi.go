@@ -33,7 +33,7 @@ func isVODMagi2Upstream(upstream string) bool {
 	return strings.EqualFold(strings.TrimSpace(upstream), Magi2UpstreamModel)
 }
 
-func resolveVODMagi2Upstream(c *gin.Context, info *relaycommon.RelayInfo) string {
+func resolveVODUpstream(c *gin.Context, info *relaycommon.RelayInfo) string {
 	if info == nil {
 		return ""
 	}
@@ -47,7 +47,7 @@ func resolveVODMagi2Upstream(c *gin.Context, info *relaycommon.RelayInfo) string
 }
 
 func isVODMagi2Request(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	return isVODMagi2Upstream(resolveVODMagi2Upstream(c, info))
+	return isVODMagi2Upstream(resolveVODUpstream(c, info))
 }
 
 func (a *TaskAdaptor) buildMagi2Plan(c *gin.Context, info *relaycommon.RelayInfo) (*tasksandai.SubmitPlan, error) {

@@ -71,6 +71,41 @@ const (
 	VODMagi2UpstreamModel      = "vod/MAGI/2.0"
 )
 
+// VODKlingUpstreamModelPrefix, VODKling40UpstreamModel and
+// VODKling40FlashUpstreamModel identify Tencent Cloud VOD's native
+// CreateAigcVideoTask Kling 4.0 / 4.0-flash upstream mappings.
+const (
+	VODKlingUpstreamModelPrefix  = "vod/kling/"
+	VODKling40UpstreamModel      = "vod/Kling/4.0"
+	VODKling40FlashUpstreamModel = "vod/Kling/4.0-flash"
+)
+
+// ParseVODKlingUpstream parses an explicit Tencent Cloud VOD Kling 4.0
+// upstream mapping (vod/Kling/4.0 or vod/Kling/4.0-flash) into its canonical
+// CreateAigcVideoTask ModelName and ModelVersion pair.
+func ParseVODKlingUpstream(upstream string) (modelName, modelVersion string, isFlash, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(upstream)) {
+	case "vod/kling/4.0":
+		return "Kling", "4.0", false, true
+	case "vod/kling/4.0-flash":
+		return "Kling", "4.0-flash", true, true
+	default:
+		return "", "", false, false
+	}
+}
+
+// IsVODKlingUpstreamModel reports whether any supplied model name explicitly
+// targets Tencent Cloud VOD's Kling 4.0 video family (vod/Kling/4.0 or
+// vod/Kling/4.0-flash).
+func IsVODKlingUpstreamModel(names ...string) bool {
+	for _, raw := range names {
+		if _, _, _, ok := ParseVODKlingUpstream(raw); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // IsVODMagiUpstreamModel reports whether any supplied model name explicitly
 // targets Tencent Cloud VOD's MAGI video family (e.g. vod/MAGI/2.0).
 func IsVODMagiUpstreamModel(names ...string) bool {
@@ -118,6 +153,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 	}
 	if strings.HasPrefix(name, "vod/wan/") ||
 		strings.HasPrefix(name, VODMagiUpstreamModelPrefix) ||
+		strings.HasPrefix(name, VODKlingUpstreamModelPrefix) ||
 		strings.HasPrefix(name, "kling-video-") ||
 		strings.Contains(name, "seedance") ||
 		strings.HasPrefix(name, "minimax-h3") ||
