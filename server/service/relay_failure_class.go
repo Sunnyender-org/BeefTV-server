@@ -75,7 +75,7 @@ func ClassifyRelayFailure(c *gin.Context, err *types.NewAPIError) RelayFailureCl
 		return RelayFailureClassification{Class: "media_preparation", Stage: "reference_upload"}
 	}
 
-	kind := relayTransportKind(err.RawError())
+	kind := relayTransportKind(err.RawError() + " " + types.UnwrappedErrorText(err))
 	switch err.GetErrorCode() {
 	case types.ErrorCodeGetChannelFailed, types.ErrorCodeNoAvailableChannel, types.ErrorCodeChannelNoAvailableKey:
 		return RelayFailureClassification{Class: "channel_selection", Stage: "selection"}

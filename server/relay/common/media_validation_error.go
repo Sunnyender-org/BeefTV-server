@@ -24,16 +24,16 @@ var (
 	wan3ImageResAtMostPattern        = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+most\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
 	wan3MediaFormatPattern           = regexp.MustCompile(`(?i)\b(image|video|audio)\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
 
-	seedreamPixelAtMostPattern         = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	seedreamPixelAtLeastPattern        = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	arkImageDimAtMostPattern           = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+most\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	arkImageDimAtLeastPattern          = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+least\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	arkImageAspectRatioBetweenPattern  = regexp.MustCompile(`(?i)expected\s+the\s+aspect\s+ratio\s+to\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*,\s*but\s+received\s+image\s+with\s+aspect\s+ratio\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	seedreamImageSizeLimitPattern      = regexp.MustCompile(`(?i)size\s+of\s+the\s+input\s+image\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)\s+exceeds\s+the\s+limit\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)`)
-	downloadHTTP5xxPattern        = regexp.MustCompile(`(?i)error\s+while\s+downloading\b[^\n]*?\bstatus\s+code\s*:\s*(5\d{2})\b`)
-	zhImageSlotAnchorPattern      = regexp.MustCompile(`^第\s*(\d+)\s*张参考图（@图片\d+）`)
-	enImageSlotAnchorPattern      = regexp.MustCompile(`(?i)^Reference\s+image\s+#(\d+)\s*\(@image\d+\)`)
-	maskSlotAnchorPattern         = regexp.MustCompile(`(?i)^(?:遮罩图（mask）|Mask\s+image\b)`)
+	seedreamPixelAtMostPattern        = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	seedreamPixelAtLeastPattern       = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageDimAtMostPattern          = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+most\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageDimAtLeastPattern         = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+least\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageAspectRatioBetweenPattern = regexp.MustCompile(`(?i)expected\s+the\s+aspect\s+ratio\s+to\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*,\s*but\s+received\s+image\s+with\s+aspect\s+ratio\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	seedreamImageSizeLimitPattern     = regexp.MustCompile(`(?i)size\s+of\s+the\s+input\s+image\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)\s+exceeds\s+the\s+limit\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)`)
+	downloadHTTP5xxPattern            = regexp.MustCompile(`(?i)error\s+while\s+downloading\b[^\n]*?\bstatus\s+code\s*:\s*(5\d{2})\b`)
+	zhImageSlotAnchorPattern          = regexp.MustCompile(`^第\s*(\d+)\s*张参考图（@图片\d+）`)
+	enImageSlotAnchorPattern          = regexp.MustCompile(`(?i)^Reference\s+image\s+#(\d+)\s*\(@image\d+\)`)
+	maskSlotAnchorPattern             = regexp.MustCompile(`(?i)^(?:遮罩图（mask）|Mask\s+image\b)`)
 
 	localWan3DurationPattern       = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?wan3\.0-video\s+duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
 	localWan3TooManyPattern        = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?too\s+many\s+wan\s*3\s+([a-z_]+)\s+items\b`)
@@ -577,6 +577,13 @@ func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool)
 		return "Generated image did not pass content safety checks; no charge was incurred, please adjust your prompt or reference media and retry", "content_policy_violation", true
 	}
 
+	if hasExplicitImageFormatOrDecodeMarker(lower) {
+		if zh {
+			return fmt.Sprintf("%s格式不受支持或图片文件已损坏，本次未扣费，请重新导出（推荐 PNG/JPG/WebP）后重试", subject), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s has an unsupported format or corrupted image data; no charge was incurred, please re-export as PNG/JPG/WebP and retry", subject), "InvalidParameter", true
+	}
+
 	if !blamesOutputDelivery(lower) {
 		if m := downloadHTTP5xxPattern.FindStringSubmatch(trimmed); len(m) == 2 {
 			if zh {
@@ -587,6 +594,82 @@ func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool)
 	}
 
 	return "", "", false
+}
+
+var unambiguousImageFormatMarkers = []string{
+	"unsupported_file_mimetype",
+	"unsupported mimetype",
+	"unsupported image",
+	"unsupported color profile",
+	"supported file formats are",
+	"invalid image format",
+}
+
+var contextualImageDecodeMarkers = []string{
+	"unsupported media format",
+	"format not supported",
+	"corrupted",
+	"cannot decode",
+	"failed to decode",
+}
+
+func hasAudioContextWithoutImage(lower string) bool {
+	hasAudio := strings.Contains(lower, "audio") || strings.Contains(lower, "mp3") ||
+		strings.Contains(lower, ".wav") || strings.Contains(lower, "wav ") ||
+		strings.Contains(lower, "pcm") || strings.Contains(lower, "aac") ||
+		strings.Contains(lower, "flac") || strings.Contains(lower, "ogg") ||
+		strings.Contains(lower, "tts") || strings.Contains(lower, "speech") ||
+		strings.Contains(lower, "voice")
+	return hasAudio && !hasImageContextMarker(lower)
+}
+
+func hasImageContextMarker(lower string) bool {
+	for _, kw := range []string{
+		"image", "img", "picture", "photo", "avatar",
+		"image frame", "reference frame", "first_frame", "last_frame", "first/last frame",
+		"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "heic", "heif",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGeneratedOutputMessage(lower string) bool {
+	if blamesOutputDelivery(lower) {
+		return true
+	}
+	for _, kw := range []string{
+		"generated image", "generated video", "generated output", "generated result",
+		"output image", "output video", "output file", "output media",
+		"生成图片", "生成视频", "生成结果",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitImageFormatOrDecodeMarker(lower string) bool {
+	if isGeneratedOutputMessage(lower) || hasAudioContextWithoutImage(lower) {
+		return false
+	}
+	for _, marker := range unambiguousImageFormatMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	if !hasImageContextMarker(lower) {
+		return false
+	}
+	for _, marker := range contextualImageDecodeMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasExplicitImageConstraintError reports whether raw carries a concrete,
@@ -614,22 +697,12 @@ func HasExplicitImageConstraintError(raw string) bool {
 		"transparent background requires a png input",
 		"could not be processed for layer decomposition",
 		"generated image hit security rule",
-		"unsupported_file_mimetype",
-		"unsupported mimetype",
-		"unsupported image",
-		"unsupported media format",
-		"unsupported color profile",
-		"invalid image format",
-		"format not supported",
-		"corrupted",
-		"cannot decode",
-		"failed to decode",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	return false
+	return hasExplicitImageFormatOrDecodeMarker(lower)
 }
 
 // NormalizeProviderOrLifecycleTaskError translates provider runtime, managed

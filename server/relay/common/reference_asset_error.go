@@ -1101,7 +1101,9 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 	}
 	if strings.HasPrefix(trimmed, "{") ||
 		ContainsTaskPublicRequestID(trimmed) ||
-		IsUpstreamMediaPolicyError(errCode, trimmed) {
+		IsUpstreamMediaPolicyError(errCode, trimmed) ||
+		IsTokenHubBusinessPolicyRejection(trimmed) ||
+		HasExplicitImageConstraintError(trimmed) {
 		return true
 	}
 	if trimmed == CrowdedTaskPublicMessage ||
@@ -1195,7 +1197,8 @@ func NormalizeTaskPublicErrorWithMediaKinds(rawReason, fallbackCode string, medi
 // into Chinese (zh=true) or English (zh=false) while preserving exact reference
 // slot attribution when mediaKinds is provided.
 func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds []string, zh bool) (string, string) {
-	msg, envelopeCode, _ := unwrapUpstreamErrorEnvelope(rawReason)
+	env := UnwrapUpstreamEnvelope(rawReason)
+	msg, envelopeCode := env.PrimaryMessage, env.Code
 	strippedMsg, wrapperCode, hadStatusWrapper := stripTaskFailureWrappers(msg)
 	msg = strippedMsg
 	code := strings.TrimSpace(fallbackCode)
@@ -1214,6 +1217,10 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 	}
 	if msg == NeutralInternalTaskPublicMessage {
 		return NeutralInternalTaskPublicMessage, "upstream_error"
+	}
+	if policyDetail, ok := ParseTokenHubBusinessPolicy(rawReason); ok {
+		k := mediaPolicyKey{direction: policyDetail.Direction, media: policyDetail.Media, cause: policyDetail.Cause}
+		return formatMediaPolicyMessage(k, zh), canonicalMediaPolicyCode(k)
 	}
 	if msg == CrowdedTaskPublicMessage || strings.Contains(msg, "当前余额较低") || strings.Contains(msg, "请充值") ||
 		strings.Contains(lowerCode, "requestlimitexceeded") ||
@@ -1242,11 +1249,7 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 		}
 		return CrowdedTaskPublicMessage, "upstream_crowded"
 	}
-	if msg == InternalTaskPublicMessage ||
-		strings.EqualFold(code, "InternalServiceError") ||
-		strings.Contains(lowerMsg, "internalserviceerror") ||
-		strings.Contains(lowerMsg, "unexpected internal error") ||
-		isBareSupplierFailureReason(lowerMsg) {
+	if msg == InternalTaskPublicMessage || isBareSupplierFailureReason(lowerMsg) {
 		if !zh {
 			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
 		}
@@ -1302,6 +1305,13 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 	}
 	if provMsg, provCode, ok := NormalizeProviderOrLifecycleTaskError(msg, code, zh); ok {
 		return provMsg, provCode
+	}
+	// Specific business/policy/constraint matchers always win over generic InternalServiceError wrappers.
+	if strings.EqualFold(code, "InternalServiceError") || strings.Contains(lowerMsg, "internalserviceerror") || strings.Contains(lowerMsg, "unexpected internal error") {
+		if !zh {
+			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+		}
+		return InternalTaskPublicMessage, "upstream_error"
 	}
 	if !blamesOutputDelivery(lowerMsg) && (strings.Contains(lowerMsg, "failed to download media") || strings.Contains(lowerCode, "downloadfailed") || strings.Contains(lowerMsg, "timeout while downloading")) &&
 		(strings.Contains(lowerMsg, "context deadline exceeded") || strings.Contains(lowerMsg, "timeout")) {

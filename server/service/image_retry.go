@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
@@ -208,10 +209,26 @@ func NormalizeImageRejectionStatus(err *types.NewAPIError, responseStatus int) i
 		return responseStatus
 	}
 	raw := err.RawError()
-	lower := strings.ToLower(raw)
-	if strings.Contains(lower, "type:business") && (strings.Contains(lower, "violates policy") || strings.Contains(lower, "policy violation") || strings.Contains(lower, "content moderation") || strings.Contains(lower, "sensitive content") || strings.Contains(lower, "sensitive_content")) {
+	if canonical := err.CanonicalError(); canonical != nil && canonical.Kind == types.ErrKindContentPolicy && canonical.Certainty == types.CertaintyDefiniteRejection {
 		err.StatusCode = http.StatusBadRequest
-		err.SetErrorCode("InputTextSensitiveContentDetected")
+		if canonical.PublicCode != "" {
+			err.SetErrorCode(types.ErrorCode(canonical.PublicCode))
+		}
+		types.MarkSkipRetryError(err)
+		return http.StatusBadRequest
+	}
+	if _, ok := relaycommon.ParseTokenHubBusinessPolicy(raw); ok {
+		canonical := relaycommon.ClassifyCanonicalError(relaycommon.CanonicalClassifyInput{
+			Provider:   "tokenhub",
+			HTTPStatus: responseStatus,
+			Code:       string(err.GetErrorCode()),
+			RawMessage: raw,
+		})
+		err.SetCanonicalError(canonical)
+		err.StatusCode = http.StatusBadRequest
+		if canonical.PublicCode != "" {
+			err.SetErrorCode(types.ErrorCode(canonical.PublicCode))
+		}
 		types.MarkSkipRetryError(err)
 		return http.StatusBadRequest
 	}

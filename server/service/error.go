@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 )
 
@@ -101,6 +102,11 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	}
 
 	err = common.Unmarshal(responseBody, &errResponse)
+	canonical := relaycommon.ClassifyCanonicalError(relaycommon.CanonicalClassifyInput{
+		HTTPStatus:         resp.StatusCode,
+		RawMessage:         string(responseBody),
+		InFlightDispatched: resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout,
+	})
 	if err != nil {
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")
@@ -108,6 +114,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			logger.LogError(ctx, fmt.Sprintf("bad response status code %d, body: %s", resp.StatusCode, string(responseBody)))
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
+		newApiErr.SetCanonicalError(canonical)
 		return
 	}
 
@@ -125,6 +132,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}
+			newApiErr.SetCanonicalError(canonical)
 			sanitizeRelayErrorMessage(ctx, newApiErr)
 			return
 		}
@@ -133,6 +141,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	if showBodyWhenFail {
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}
+	newApiErr.SetCanonicalError(canonical)
 	sanitizeRelayErrorMessage(ctx, newApiErr)
 	return
 }

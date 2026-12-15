@@ -62,7 +62,7 @@ func seedanceBalanceRejectionCode(body []byte, allowVidu bool) string {
 	if common.Unmarshal(body, &response) != nil || response.ID != "" || response.TaskID != "" {
 		return ""
 	}
-	arkCode := videoProviderCodeString(response.Error.Code)
+	arkCode := relaycommon.EnvelopeCodeString(response.Error.Code)
 	if arkCode == model.SeedanceInsufficientBalanceCode {
 		return arkCode
 	}
@@ -71,7 +71,7 @@ func seedanceBalanceRejectionCode(body []byte, allowVidu bool) string {
 	}
 	// Vidu documents its own envelope (code/reason/message) and also serves an
 	// Ark-compatible one, so accept the business code from either shape.
-	for _, candidate := range []string{arkCode, videoProviderCodeString(response.Code), videoProviderCodeString(response.Reason), videoProviderCodeString(response.ErrCode)} {
+	for _, candidate := range []string{arkCode, relaycommon.EnvelopeCodeString(response.Code), relaycommon.EnvelopeCodeString(response.Reason), relaycommon.EnvelopeCodeString(response.ErrCode)} {
 		if candidate == seedanceViduCreditRejectionCode {
 			return model.SeedanceInsufficientBalanceCode
 		}

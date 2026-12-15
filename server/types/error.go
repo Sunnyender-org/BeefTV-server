@@ -165,6 +165,32 @@ type NewAPIError struct {
 	errorCode         ErrorCode
 	StatusCode        int
 	Metadata          json.RawMessage
+	canonical         *CanonicalError
+}
+
+func (e *NewAPIError) CanonicalError() *CanonicalError {
+	if e == nil {
+		return nil
+	}
+	if e.canonical != nil {
+		return e.canonical
+	}
+	for _, wrapped := range []error{e.Err, e.OriginalErr} {
+		var inner *NewAPIError
+		if wrapped != nil && errors.As(wrapped, &inner) && inner != e {
+			if c := inner.CanonicalError(); c != nil {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+func (e *NewAPIError) SetCanonicalError(c *CanonicalError) {
+	if e == nil {
+		return
+	}
+	e.canonical = c
 }
 
 // IsUserFacingMessage reports whether the message was authored by BeefAPI
@@ -320,6 +346,7 @@ func (e *NewAPIError) Clone() *NewAPIError {
 		return nil
 	}
 	copied := *e
+	copied.canonical = e.canonical.Clone()
 	return &copied
 }
 
@@ -578,6 +605,12 @@ func ErrOptionWithStatusCode(statusCode int) NewAPIErrorOptions {
 func ErrOptionWithMetadata(metadata json.RawMessage) NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.Metadata = metadata
+	}
+}
+
+func ErrOptionWithCanonical(c *CanonicalError) NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.canonical = c
 	}
 }
 

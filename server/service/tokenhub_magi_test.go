@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -413,11 +414,11 @@ func TestTokenHubMagi2RoutingCapabilityGate(t *testing.T) {
 func TestTokenHubTencentMaasDomesticSourceAndNumericProviderError(t *testing.T) {
 	require.True(t, isDomesticMediaSourceURL("https://files.tokenhub.tencentmaas.com/magi/out.mp4?sig=1"))
 
-	code, msg := videoProviderErrorFields(`{"code":1300,"message":"Trigger the platform strategy","request_id":"req_1"}`)
-	require.Equal(t, "1300", code)
-	require.Equal(t, "Trigger the platform strategy", msg)
+	env1 := relaycommon.UnwrapUpstreamEnvelope(`{"code":1300,"message":"Trigger the platform strategy","request_id":"req_1"}`)
+	require.Equal(t, "1300", env1.Code)
+	require.Equal(t, "Trigger the platform strategy", env1.PrimaryMessage)
 
-	code, msg = videoProviderErrorFields(`{"error":{"code":1201,"message":"Invalid parameters"}}`)
-	require.Equal(t, "1201", code)
-	require.Equal(t, "Invalid parameters", msg)
+	env2 := relaycommon.UnwrapUpstreamEnvelope(`{"error":{"code":1201,"message":"Invalid parameters"}}`)
+	require.Equal(t, "1201", env2.Code)
+	require.Equal(t, "Invalid parameters", env2.PrimaryMessage)
 }

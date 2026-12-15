@@ -1,6 +1,12 @@
 package tencent
 
-import "strings"
+import (
+	"net/http"
+	"strings"
+
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
+)
 
 // tokenHubUpstreamError is the gateway envelope TokenHub returns when it rejects
 // a request itself (bad key, unopened postpaid, transient backend failure).
@@ -43,17 +49,36 @@ func (e *tokenHubUpstreamError) text() string {
 	}
 }
 
-func (e *tokenHubUpstreamError) isBusinessPolicyViolation() bool {
+func (e *tokenHubUpstreamError) businessPolicyAPIError(requestID string) (*types.NewAPIError, bool) {
 	if e == nil {
-		return false
+		return nil, false
 	}
-	lowerMsg := strings.ToLower(strings.TrimSpace(e.Message + " " + e.MessageZH))
-	if !strings.Contains(lowerMsg, "type:business") {
-		return false
+	raw := strings.TrimSpace(e.Message + " " + e.MessageZH)
+	if !relaycommon.IsTokenHubBusinessPolicyRejection(raw) {
+		return nil, false
 	}
-	return strings.Contains(lowerMsg, "violates policy") ||
-		strings.Contains(lowerMsg, "policy violation") ||
-		strings.Contains(lowerMsg, "content moderation") ||
-		strings.Contains(lowerMsg, "sensitive content") ||
-		strings.Contains(lowerMsg, "sensitive_content")
+	reqID := strings.TrimSpace(requestID)
+	if reqID == "" {
+		reqID = strings.TrimSpace(e.RequestID)
+	}
+	canonical := relaycommon.ClassifyCanonicalError(relaycommon.CanonicalClassifyInput{
+		Provider:          "tokenhub",
+		HTTPStatus:        http.StatusOK,
+		Code:              e.Code,
+		RawMessage:        raw,
+		UpstreamRequestID: reqID,
+	})
+	code := "InputTextSensitiveContentDetected"
+	if canonical != nil && canonical.PublicCode != "" {
+		code = canonical.PublicCode
+	}
+	msg := e.text()
+	if reqID != "" {
+		msg += " (request_id: " + reqID + ")"
+	}
+	return types.WithOpenAIError(types.OpenAIError{
+		Code:    code,
+		Type:    "invalid_request_error",
+		Message: msg,
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithCanonical(canonical)), true
 }

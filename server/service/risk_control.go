@@ -364,7 +364,7 @@ func NormalizeRiskSignalUserError(err *types.NewAPIError) *types.NewAPIError {
 	}
 	// Gateway-authored moderation copy already has a safe message and stable
 	// client code. Keep its diagnostic cause and image-specific instructions.
-	if err.IsUserFacingMessage() && err.GetErrorCode() == types.ErrorCode("content_policy_violation") {
+	if err.IsUserFacingMessage() && (err.GetErrorCode() == types.ErrorCode("content_policy_violation") || (err.CanonicalError() != nil && err.CanonicalError().Kind == types.ErrKindContentPolicy)) {
 		return err
 	}
 	classification, ok := ClassifyRiskSignal(err)

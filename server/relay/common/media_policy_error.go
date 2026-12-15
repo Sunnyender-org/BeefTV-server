@@ -11,13 +11,13 @@ var (
 	policySensitiveCodePattern    = regexp.MustCompile(`(?i)^(input|output)(text|image|video|audio|media)sensitivecontent$`)
 	policySubjectPattern          = regexp.MustCompile(`(?i)\b(input|output|reference)\s+(text|prompt|image|video|audio|media)\b`)
 	policyRealPersonPattern       = regexp.MustCompile(`(?i)\bmay contain (?:a\s+)?real persons?\b`)
-	policySignalPattern           = regexp.MustCompile(`(?i)may contain sensitive information|includes sensitive content|content (?:safety|policy)|safety policy|copyright restrictions|may contain (?:a\s+)?real persons?|counterfeit documents or credentials|violat(?:es?|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?policy|policy\s+violation|content\s+violat(?:ed|ion)`)
-	policyGenericSubjectPattern   = regexp.MustCompile(`(?i)\b(?:the\s+)?(input|output)\s+(?:may\s+(?:contain|be\s+related\s+to)|includes\s+sensitive\s+content|violat(?:es?|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?policy)`)
+	policySignalPattern           = regexp.MustCompile(`(?i)may contain sensitive information|includes sensitive content|content (?:safety|policy)|safety policy|copyright restrictions|may contain (?:a\s+)?real persons?|counterfeit documents or credentials|violat(?:es?|ed|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?(?:moderation|policy)|policy\s+violation|content\s+violat(?:ed|ion)`)
+	policyGenericSubjectPattern   = regexp.MustCompile(`(?i)\b(?:the\s+)?(input|output)\s+(?:content\s+)?(?:may\s+(?:contain|be\s+related\s+to)|includes\s+sensitive\s+content|violat(?:es?|ed|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?(?:moderation|policy))`)
 	policyAmbiguousSubjectPattern = regexp.MustCompile(`(?i)(?:prompt\s+or\s+(?:reference|input)\s+|(?:input|request)\s+or\s+(?:generated\s+)?output\b)`)
-	policyAuditBlockPattern             = regexp.MustCompile(`(?i)\baudit\s+block(?:\s+([a-z][a-z0-9_-]*))?(?:\s*[:：]\s*(.*))?`)
-	policyCopyrightLabelPattern         = regexp.MustCompile(`(?i)\b(?:copyright|infringement|ip_?infringement|intellectual[_\s]+property)\b`)
-	policyPrivacyLabelPattern           = regexp.MustCompile(`(?i)\b(?:privacy|real[_\s]+person|portrait)\b`)
-	policyDeepFakeLabelPattern          = regexp.MustCompile(`(?i)\bdeep[_\s-]?fake\b`)
+	policyAuditBlockPattern       = regexp.MustCompile(`(?i)\baudit\s+block(?:\s+([a-z][a-z0-9_-]*))?(?:\s*[:：]\s*(.*))?`)
+	policyCopyrightLabelPattern   = regexp.MustCompile(`(?i)\b(?:copyright|infringement|ip_?infringement|intellectual[_\s]+property)\b`)
+	policyPrivacyLabelPattern     = regexp.MustCompile(`(?i)\b(?:privacy|real[_\s]+person|portrait)\b`)
+	policyDeepFakeLabelPattern    = regexp.MustCompile(`(?i)\bdeep[_\s-]?fake\b`)
 )
 
 type mediaPolicyKey struct {
@@ -83,12 +83,13 @@ func TranslateUpstreamMediaPolicyErrorWithCode(errCode, raw string, zh bool) (st
 	effectiveRaw := strings.TrimSpace(raw)
 	codeKey, codeOK := parseMediaPolicyCode(errCode)
 	if strings.HasPrefix(effectiveRaw, "{") {
-		if unwrappedMsg, envCode, _ := unwrapUpstreamErrorEnvelope(effectiveRaw); unwrappedMsg != "" || envCode != "" {
-			if !codeOK && envCode != "" {
-				codeKey, codeOK = parseMediaPolicyCode(envCode)
+		env := UnwrapUpstreamEnvelope(effectiveRaw)
+		if env.PrimaryMessage != "" || env.Code != "" {
+			if !codeOK && env.Code != "" {
+				codeKey, codeOK = parseMediaPolicyCode(env.Code)
 			}
-			if unwrappedMsg != "" {
-				effectiveRaw = unwrappedMsg
+			if env.PrimaryMessage != "" {
+				effectiveRaw = env.PrimaryMessage
 			}
 		}
 	}

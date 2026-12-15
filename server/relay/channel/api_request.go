@@ -665,13 +665,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if imageRequestSurface {
 		c.Set(service.ImageHeadersWrittenKey, false)
 	}
-	traceImageSend := imageRequestSurface && !c.GetBool("online_experience_worker")
-	var wroteImageHeaders atomic.Bool
-	if imageRequestSurface {
-		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wroteImageHeaders.Store(true) }}))
-	}
+	onlineWorker := c != nil && c.GetBool("online_experience_worker")
+	traceImageSend := imageRequestSurface && !onlineWorker
+	var wroteHeaders atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}))
 	resp, err := client.Do(req) // #nosec G704 -- admin-configured relay upstreams must support private/self-hosted providers.
-	if imageRequestSurface && wroteImageHeaders.Load() {
+	if imageRequestSurface && wroteHeaders.Load() {
 		c.Set(service.ImageHeadersWrittenKey, true)
 	}
 	if err != nil {
@@ -682,15 +681,28 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		if preOutputTimeout {
 			return nil, types.NewOpenAIError(ErrOpenAIPreOutputTimeout, types.ErrorCodeEmptyResponse, http.StatusBadGateway)
 		}
-		if c != nil && c.GetBool("online_experience_worker") {
+		if onlineWorker {
 			logger.LogError(c, "online image upstream transport failed")
 		} else {
 			logger.LogError(c, "do request failed: "+err.Error())
 		}
-		if traceImageSend && !wroteImageHeaders.Load() && service.ImageTransportWasNotSent(err) {
-			err = &service.OnlineExperienceSafeChannelRetryError{Cause: err}
+		certainty := types.CertaintyAmbiguousInFlight
+		retryable := false
+		if !wroteHeaders.Load() && service.ImageTransportWasNotSent(err) {
+			certainty = types.CertaintyPreSend
+			retryable = !onlineWorker
+			if traceImageSend {
+				err = &service.OnlineExperienceSafeChannelRetryError{Cause: err}
+			}
 		}
-		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
+		canonical := &types.CanonicalError{
+			Kind:            types.ErrKindUpstreamTransport,
+			Certainty:       certainty,
+			Retryable:       retryable,
+			UpstreamMessage: err.Error(),
+			PublicCode:      string(types.ErrorCodeDoRequestFailed),
+		}
+		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"), types.ErrOptionWithCanonical(canonical))
 	}
 	if resp == nil {
 		if releasePreOutput != nil {

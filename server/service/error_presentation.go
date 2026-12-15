@@ -116,6 +116,25 @@ func referenceKindZh(plural string) string {
 //
 // Matching stays narrow on purpose: only known media constraints are
 // rewritten, so unrelated upstream request errors keep their raw text.
+func canonicalErrorPresentation(c *gin.Context, apiErr *types.NewAPIError) (string, string, bool, bool) {
+	if apiErr == nil || apiErr.IsUserFacingMessage() {
+		return "", "", false, false
+	}
+	canonical := apiErr.CanonicalError()
+	if canonical == nil {
+		return "", "", false, false
+	}
+	switch canonical.Kind {
+	case types.ErrKindContentPolicy, types.ErrKindMediaConstraint, types.ErrKindInvalidVoice,
+		types.ErrKindMediaDownload, types.ErrKindMediaDownloadTime:
+	default:
+		return "", "", false, false
+	}
+	isEn := strings.HasPrefix(strings.ToLower(i18n.GetLangFromContext(c)), "en")
+	msg, code, generic, ok := relaycommon.FormatCanonicalError(canonical, !isEn)
+	return msg, code, generic, ok
+}
+
 func upstreamMediaValidationCopy(c *gin.Context, apiErr *types.NewAPIError) (string, bool) {
 	if apiErr == nil || apiErr.IsUserFacingMessage() {
 		return "", false
@@ -320,6 +339,16 @@ func presentRelayError(c *gin.Context, apiErr *types.NewAPIError, keepCodeAndSta
 		// The caller can fix this by changing the source media, so the status
 		// and code stay as the upstream sent them; only the copy is ours.
 		apiErr.SetMessage(message)
+	} else if msg, normCode, _, ok := canonicalErrorPresentation(c, apiErr); ok {
+		apiErr.SetMessage(msg)
+		existingCode := string(apiErr.GetErrorCode())
+		if normCode != "" && (apiErr.GetErrorCode() == types.ErrorCodeBadResponseStatusCode ||
+			apiErr.GetErrorCode() == types.ErrorCodeBadResponse ||
+			apiErr.GetErrorCode() == "internal_server_error" ||
+			apiErr.GetErrorCode() == "unknown_error" ||
+			isBareHTTPStatusString(existingCode)) {
+			apiErr.SetErrorCode(types.ErrorCode(normCode))
+		}
 	} else if !isUserActionableRelayError(apiErr) {
 		raw := apiErr.MaskSensitiveRawErrorWithStatusCode()
 		message, code, status := neutralUpstreamPresentation(c, apiErr)
@@ -513,4 +542,9 @@ func openAIServiceFailurePresentation(c *gin.Context, apiErr *types.NewAPIError,
 		return i18n.TForSite(c, i18n.MsgRelayOpenAIUnstable)
 	}
 	return fallback
+}
+
+func isBareHTTPStatusString(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) == 3 && trimmed[0] >= '1' && trimmed[0] <= '5' && trimmed[1] >= '0' && trimmed[1] <= '9' && trimmed[2] >= '0' && trimmed[2] <= '9'
 }

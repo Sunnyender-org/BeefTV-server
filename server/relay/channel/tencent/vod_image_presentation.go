@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strings"
 
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 )
 
@@ -116,14 +116,8 @@ func vodImageErrorKey(stage, code string) string {
 
 func vodImageTaskErrorKey(code, message string) string {
 	key := vodImageErrorKey("task", code)
-	if key == "task_failed" {
-		lower := strings.ToLower(message)
-		if strings.Contains(lower, "unsupported_file_mimetype") ||
-			strings.Contains(lower, "unsupported mimetype") ||
-			strings.Contains(lower, "unsupported image format") ||
-			strings.Contains(lower, "supported file formats are") {
-			return "invalid_media"
-		}
+	if key == "task_failed" && relaycommon.HasExplicitImageConstraintError(message) {
+		return "invalid_media"
 	}
 	return key
 }
@@ -142,10 +136,27 @@ func vodImagePresentationError(key, code, message, taskID, requestID string, sta
 	if status == 0 {
 		status = http.StatusBadRequest
 	}
+	terminalNoOutput := false
+	switch key {
+	case "capacity", "rate", "channel_auth", "channel_config", "input_missing",
+		"invalid_params", "invalid_media", "moderation", "results_missing",
+		"cancelled", "task_failed", "task_internal":
+		terminalNoOutput = true
+	}
+	canonical := relaycommon.ClassifyCanonicalError(relaycommon.CanonicalClassifyInput{
+		Provider:          "tencent_vod",
+		HTTPStatus:        status,
+		Code:              code,
+		RawMessage:        message,
+		TerminalNoOutput:  terminalNoOutput,
+		UpstreamTaskID:    taskID,
+		UpstreamRequestID: requestID,
+	})
+	canonical.PublicCode = publicCode
 	err := types.WithOpenAIError(types.OpenAIError{
 		Code: publicCode, Type: "invalid_request_error",
 		Message: copy.reason + "。" + copy.action + "。",
-	}, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage())
+	}, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage(), types.ErrOptionWithCanonical(canonical))
 	if vodImageDebugID.MatchString(taskID) {
 		err.SetMessage(err.Error() + " (upstream_task_id: " + taskID + ")")
 	}

@@ -134,11 +134,11 @@ func TestNormalizeTaskPublicErrorCovers14DayProductionSamples(t *testing.T) {
 			wantCode:     "InvalidParameter",
 		},
 		{
-			name:         "hy_image_security_rule",
-			raw:          "generated image hit security rule",
-			wantZH:       "生成图片未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试",
-			wantEN:       "Generated image did not pass content safety checks; no charge was incurred, please adjust your prompt or reference media and retry",
-			wantCode:     "content_policy_violation",
+			name:     "hy_image_security_rule",
+			raw:      "generated image hit security rule",
+			wantZH:   "生成图片未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试",
+			wantEN:   "Generated image did not pass content safety checks; no charge was incurred, please adjust your prompt or reference media and retry",
+			wantCode: "content_policy_violation",
 		},
 		{
 			name:         "stored_seedream_502_download",

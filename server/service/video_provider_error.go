@@ -10,6 +10,7 @@ import (
 
 	core "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -140,10 +141,10 @@ func VideoProviderErrorContextFor(model string) VideoProviderErrorContext {
 func VideoProviderErrorMessage(c *gin.Context, body []byte, limits VideoProviderErrorContext) (message string, translated bool) {
 	raw := strings.TrimSpace(string(body))
 	code := ""
-	if parsedCode, parsedMsg := videoProviderErrorFields(raw); parsedCode != "" || parsedMsg != "" {
-		code = parsedCode
-		if parsedMsg != "" {
-			raw = parsedMsg
+	if env := relaycommon.UnwrapUpstreamEnvelope(raw); env.Code != "" || env.PrimaryMessage != "" {
+		code = env.Code
+		if env.PrimaryMessage != "" {
+			raw = env.PrimaryMessage
 		}
 	}
 	if message, ok := mediaValidationCopy(c, code, raw); ok {
@@ -162,94 +163,6 @@ func VideoProviderErrorMessage(c *gin.Context, body []byte, limits VideoProvider
 		}
 	}
 	return strings.TrimSpace(string(body)), false
-}
-
-// videoProviderErrorFields extracts the provider's code and message so the
-// returned text is not a whole JSON envelope. Supports OpenAI/Ark `error`,
-// top-level `message`, and FastAPI/Higgsfield `detail` (string, object, or list).
-func videoProviderErrorFields(body string) (code, message string) {
-	if body == "" || body[0] != '{' {
-		return "", ""
-	}
-	var envelope struct {
-		Error struct {
-			Code    any    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-		Code    any    `json:"code"`
-		Message string `json:"message"`
-		Detail  any    `json:"detail"`
-	}
-	if err := core.UnmarshalJsonStr(body, &envelope); err != nil {
-		return "", ""
-	}
-	code = videoProviderCodeString(envelope.Error.Code)
-	if code == "" {
-		code = videoProviderCodeString(envelope.Code)
-	}
-	message = strings.TrimSpace(envelope.Error.Message)
-	if message == "" {
-		message = strings.TrimSpace(envelope.Message)
-	}
-	if message == "" && envelope.Detail != nil {
-		switch d := envelope.Detail.(type) {
-		case string:
-			message = strings.TrimSpace(d)
-		case map[string]any:
-			if code == "" {
-				if c, ok := d["code"].(string); ok {
-					code = strings.TrimSpace(c)
-				}
-			}
-			if m, ok := d["message"].(string); ok && strings.TrimSpace(m) != "" {
-				message = strings.TrimSpace(m)
-			} else if m, ok := d["msg"].(string); ok {
-				message = strings.TrimSpace(m)
-			}
-		case []any:
-			parts := make([]string, 0, len(d))
-			for _, item := range d {
-				obj, ok := item.(map[string]any)
-				if !ok {
-					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-						parts = append(parts, strings.TrimSpace(s))
-					}
-					continue
-				}
-				msg, _ := obj["msg"].(string)
-				msg = strings.TrimSpace(msg)
-				if msg == "" {
-					msg, _ = obj["message"].(string)
-					msg = strings.TrimSpace(msg)
-				}
-				if msg != "" {
-					parts = append(parts, msg)
-				}
-			}
-			message = strings.Join(parts, "; ")
-		}
-	}
-	return code, message
-}
-
-func videoProviderCodeString(raw any) string {
-	switch v := raw.(type) {
-	case string:
-		return strings.TrimSpace(v)
-	case float64:
-		if v != 0 && v == float64(int64(v)) {
-			return strconv.FormatInt(int64(v), 10)
-		}
-	case int:
-		if v != 0 {
-			return strconv.Itoa(v)
-		}
-	case int64:
-		if v != 0 {
-			return strconv.FormatInt(v, 10)
-		}
-	}
-	return ""
 }
 
 // videoProviderMessage is either a localized key with arguments or literal copy for

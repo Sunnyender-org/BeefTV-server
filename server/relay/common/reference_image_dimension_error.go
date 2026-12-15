@@ -3,18 +3,7 @@ package common
 import (
 	"strconv"
 	"strings"
-
-	appcommon "github.com/QuantumNous/new-api/common"
 )
-
-type upstreamErrorCandidate struct {
-	Text          string
-	LocIsImage    bool
-	LocIsExcluded bool
-	LocField      string
-	LocSlot       int
-	LocFromArray  bool
-}
 
 // ReferenceImageDimensionError describes a parsed upstream reference-image
 // dimension/aspect rejection.
@@ -74,93 +63,6 @@ func classifyFastAPILoc(rawLoc any) (isImage, isExcluded bool, field string, slo
 		}
 	}
 	return isImage, false, field, slot, fromArray
-}
-
-func unwrapUpstreamErrorEnvelope(raw string) (primaryMsg, envelopeCode string, candidates []upstreamErrorCandidate) {
-	msg := strings.TrimSpace(raw)
-	if msg == "" {
-		return "", "", nil
-	}
-	if !strings.HasPrefix(msg, "{") {
-		return msg, "", []upstreamErrorCandidate{{Text: msg}}
-	}
-	var envelope struct {
-		Error struct {
-			Code      string `json:"code"`
-			Message   string `json:"message"`
-			MessageZH string `json:"message_zh"`
-		} `json:"error"`
-		BaseResp struct {
-			StatusMsg string `json:"status_msg"`
-		} `json:"base_resp"`
-		Response struct {
-			Error struct {
-				Code    string `json:"Code"`
-				Message string `json:"Message"`
-			} `json:"Error"`
-		} `json:"Response"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Detail  any    `json:"detail"`
-	}
-	if appcommon.UnmarshalJsonStr(msg, &envelope) != nil {
-		return msg, "", []upstreamErrorCandidate{{Text: msg}}
-	}
-	for _, c := range []string{envelope.Error.Code, envelope.Code, envelope.Response.Error.Code} {
-		if trimmed := strings.TrimSpace(c); trimmed != "" {
-			envelopeCode = trimmed
-			break
-		}
-	}
-	var detailStr string
-	switch d := envelope.Detail.(type) {
-	case string:
-		detailStr = strings.TrimSpace(d)
-	case []any:
-		for _, item := range d {
-			if m, ok := item.(map[string]any); ok {
-				if s, _ := m["msg"].(string); strings.TrimSpace(s) != "" {
-					isImg, isExcl, field, slot, fromArr := classifyFastAPILoc(m["loc"])
-					candidates = append(candidates, upstreamErrorCandidate{
-						Text:          strings.TrimSpace(s),
-						LocIsImage:    isImg,
-						LocIsExcluded: isExcl,
-						LocField:      field,
-						LocSlot:       slot,
-						LocFromArray:  fromArr,
-					})
-				}
-			} else if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				candidates = append(candidates, upstreamErrorCandidate{Text: strings.TrimSpace(s)})
-			}
-		}
-	}
-	for _, field := range []string{
-		envelope.Error.Message,
-		envelope.Error.MessageZH,
-		envelope.Message,
-		detailStr,
-		envelope.BaseResp.StatusMsg,
-		envelope.Response.Error.Message,
-	} {
-		if trimmed := strings.TrimSpace(field); trimmed != "" {
-			if primaryMsg == "" {
-				primaryMsg = trimmed
-			}
-			candidates = append(candidates, upstreamErrorCandidate{Text: trimmed})
-		}
-	}
-	if primaryMsg == "" {
-		if len(candidates) > 0 {
-			primaryMsg = candidates[0].Text
-		} else {
-			primaryMsg = msg
-		}
-	}
-	if len(candidates) == 0 {
-		candidates = []upstreamErrorCandidate{{Text: msg}}
-	}
-	return primaryMsg, envelopeCode, candidates
 }
 
 func isNonRefImageMediaText(msg string) bool {
@@ -267,7 +169,7 @@ func parseDimensionBounds(msg string, allowMaxResolution bool) (ReferenceImageBo
 // or aspect-ratio rejection. Every pattern requires either an image field loc,
 // an explicit image slot/cue, or a generic reference-media cue (e.g. "素材").
 func ParseReferenceImageDimensionError(raw string) (ReferenceImageDimensionError, bool) {
-	_, _, candidates := unwrapUpstreamErrorEnvelope(raw)
+	candidates := UnwrapUpstreamEnvelope(raw).Candidates
 	for _, cand := range candidates {
 		if cand.LocIsExcluded {
 			continue

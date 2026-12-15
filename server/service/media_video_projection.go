@@ -616,12 +616,23 @@ func extractJSONErrorCodes(raw string, paths ...string) []string {
 
 // extractTaskJSONErrorCode returns a sanitized string or provider numeric error
 // code from a JSON payload while ignoring 0 and HTTP status numbers (100-599).
+// Uses gjson prefix extraction first so truncated (>8KB) diagnostics still
+// yield their code, falling back to UnwrapUpstreamEnvelope for non-standard shapes.
 func extractTaskJSONErrorCode(raw string) string {
-	codes := extractJSONErrorCodes(raw, "error.code", "code", "Response.Error.Code")
-	if len(codes) == 0 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
 		return ""
 	}
-	return codes[0]
+	if codes := extractJSONErrorCodes(trimmed, "error.code", "error.upstream_code", "code", "err_code", "Response.Error.Code", "base_resp.status_code", "detail.code", "detail.type"); len(codes) > 0 {
+		return codes[0]
+	}
+	env := relaycommon.UnwrapUpstreamEnvelope(trimmed)
+	for _, candidate := range []string{env.Code, env.SubCode} {
+		if code := sanitizePublicTaskErrorCode(candidate); code != "" {
+			return code
+		}
+	}
+	return ""
 }
 
 // ResolvedTaskFailureCode is the single source of truth for a failed task's

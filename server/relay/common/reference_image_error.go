@@ -266,12 +266,12 @@ func ClassifyUpstreamReferenceDownload(code, raw string, slots []ReferenceMediaS
 	msg = statusCodeLeadPattern.ReplaceAllString(msg, "")
 	effCode := strings.TrimSpace(code)
 	if strings.HasPrefix(msg, "{") {
-		unwrappedMsg, envCode, _ := unwrapUpstreamErrorEnvelope(msg)
-		if unwrappedMsg != "" {
-			msg = unwrappedMsg
+		env := UnwrapUpstreamEnvelope(msg)
+		if env.PrimaryMessage != "" {
+			msg = env.PrimaryMessage
 		}
-		if effCode == "" && envCode != "" {
-			effCode = envCode
+		if effCode == "" && env.Code != "" {
+			effCode = env.Code
 		}
 	}
 	msg = strings.TrimSpace(StripUpstreamRequestID(msg))

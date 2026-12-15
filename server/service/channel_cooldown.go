@@ -89,7 +89,7 @@ func IsTransportLayerError(err *types.NewAPIError) bool {
 	if err == nil || err.GetErrorCode() != types.ErrorCodeDoRequestFailed {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
+	msg := strings.ToLower(types.UnwrappedErrorText(err))
 	for _, kw := range transportErrorKeywords {
 		if strings.Contains(msg, kw) {
 			return true
@@ -197,8 +197,9 @@ func classifyChannelCooldown(err *types.NewAPIError) (channelCooldownKind, time.
 	// we don't want a generic 500 body that happens to contain "i/o timeout"
 	// in its text to trigger the wrong cooldown bucket.
 	if err.GetErrorCode() == types.ErrorCodeDoRequestFailed {
+		transportText := strings.ToLower(err.RawError() + " " + types.UnwrappedErrorText(err))
 		for _, kw := range transportErrorKeywords {
-			if strings.Contains(msg, kw) {
+			if strings.Contains(transportText, kw) {
 				return channelCooldownTransport, TransportErrorCooldownDuration
 			}
 		}
