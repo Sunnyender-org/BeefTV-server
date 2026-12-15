@@ -126,6 +126,7 @@ type CloudSyncStatusResponse struct {
 	MonthlyDownloadLimitBytes int64                   `json:"monthly_download_limit_bytes"`
 	MonthlyDownloadUsedBytes  int64                   `json:"monthly_download_used_bytes"`
 	UsageMonth                string                  `json:"usage_month"`
+	CloudSyncSeatAssigned     bool                    `json:"cloud_sync_seat_assigned"`
 	CanWrite                  bool                    `json:"can_write"`
 	CanPurgeTrash             bool                    `json:"can_purge_trash"`
 	MaxBlobBytes              int64                   `json:"max_blob_bytes"`
@@ -496,38 +497,41 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 	if model.DB == nil {
 		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "数据库服务暂不可用")
 	}
-	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	space, err := resolveCloudSyncSpaceForStatus(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
 	}
 	db := model.DB.WithContext(ctx)
-	usedBytes, blobCount, err := sumCloudSyncSpaceReadyBytes(db, space.TeamID, space.OwnerUserID)
-	if err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
-	}
-	pendingBytes, err := sumCloudSyncSpaceActivePendingBytes(db, space.TeamID, space.OwnerUserID, now-cloudSyncPendingWindowSeconds, nil)
-	if err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
-	}
-	var memberUsedBytes int64
-	if space.TeamID > 0 && space.MemberStorageLimitBytes > 0 {
-		memberUsedBytes, _ = sumCloudSyncMemberTeamReadyBytes(db, space.TeamID, userID)
-	}
-	dlUsedBytes, _, err := getCloudSyncMonthlyDownloadUsage(db, space.ScopeType, space.ScopeID, space.UsageMonth)
-	if err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
-	}
-	var canvasCount int64
-	if err := db.Model(&model.CloudSyncCanvas{}).
-		Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, false).
-		Count(&canvasCount).Error; err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
-	}
-	var trashCanvasCount int64
-	if err := db.Model(&model.CloudSyncCanvas{}).
-		Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, true).
-		Count(&trashCanvasCount).Error; err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+	var usedBytes, blobCount, pendingBytes, memberUsedBytes, dlUsedBytes, canvasCount, trashCanvasCount int64
+	canReadSpaceStats := space.TeamID <= 0 ||
+		(space.PlanStatus != model.BeefTVMembershipStatusNone &&
+			(space.CloudSyncSeatAssigned || space.Role == model.BeefTVTeamRoleOwner || space.Role == model.BeefTVTeamRoleAdmin))
+	if canReadSpaceStats {
+		usedBytes, blobCount, err = sumCloudSyncSpaceReadyBytes(db, space.TeamID, space.OwnerUserID)
+		if err != nil {
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+		}
+		pendingBytes, err = sumCloudSyncSpaceActivePendingBytes(db, space.TeamID, space.OwnerUserID, now-cloudSyncPendingWindowSeconds, nil)
+		if err != nil {
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+		}
+		if space.TeamID > 0 && space.MemberStorageLimitBytes > 0 {
+			memberUsedBytes, _ = sumCloudSyncMemberTeamReadyBytes(db, space.TeamID, userID)
+		}
+		dlUsedBytes, _, err = getCloudSyncMonthlyDownloadUsage(db, space.ScopeType, space.ScopeID, space.UsageMonth)
+		if err != nil {
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+		}
+		if err := db.Model(&model.CloudSyncCanvas{}).
+			Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, false).
+			Count(&canvasCount).Error; err != nil {
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+		}
+		if err := db.Model(&model.CloudSyncCanvas{}).
+			Where("team_id = ? AND user_id = ? AND deleted = ?", space.TeamID, space.OwnerUserID, true).
+			Count(&trashCanvasCount).Error; err != nil {
+			return nil, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询云同步状态失败")
+		}
 	}
 	remaining := space.StorageLimitBytes - usedBytes - pendingBytes
 	if remaining < 0 {
@@ -563,6 +567,7 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 		MonthlyDownloadLimitBytes: space.MonthlyDownloadLimitBytes,
 		MonthlyDownloadUsedBytes:  dlUsedBytes,
 		UsageMonth:                space.UsageMonth,
+		CloudSyncSeatAssigned:     space.CloudSyncSeatAssigned,
 		CanWrite:                  space.CanWrite,
 		CanPurgeTrash:             space.CanPurgeTrash,
 		MaxBlobBytes:              cfg.MaxBlobBytes,

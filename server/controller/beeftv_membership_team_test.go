@@ -103,12 +103,14 @@ func setupBeefTVMembershipControllerTest(t *testing.T) (*gin.Engine, *model.User
 		g.POST("/membership/orders/checkout", CreateBeefTVMembershipCheckout)
 		g.POST("/membership/orders/reconcile", ReconcileBeefTVMembershipOrder)
 		g.GET("/teams", ListBeefTVTeams)
+		g.POST("/teams", CreateBeefTVTeam)
 		g.POST("/teams/invites/accept", AcceptBeefTVTeamInvite)
 		g.GET("/teams/:public_id", GetBeefTVTeamDetail)
 		g.PUT("/teams/:public_id", UpdateBeefTVTeam)
 		g.POST("/teams/:public_id/wallet/transfer", TransferBeefTVTeamWallet)
 		g.POST("/teams/:public_id/seats", AddBeefTVTeamSeats)
 		g.GET("/teams/:public_id/ledger", ListBeefTVTeamLedger)
+		g.GET("/teams/:public_id/usage-logs", GetBeefTVTeamUsageLogs)
 		g.GET("/teams/:public_id/invites", ListBeefTVTeamInvites)
 		g.POST("/teams/:public_id/invites", CreateBeefTVTeamInvite)
 		g.DELETE("/teams/:public_id/invites/:invite_id", RevokeBeefTVTeamInvite)
@@ -564,4 +566,141 @@ func TestAdminUserBeefTVTeamEndpointsAndRBAC(t *testing.T) {
 
 	wGC := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/admin/cloud-sync/gc", rootUser, nil)
 	require.Equal(t, http.StatusOK, wGC.Code, wGC.Body.String())
+}
+
+func TestBeefTVFreeTeamCreateSeatToggleAndUsageLogsHTTP(t *testing.T) {
+	r, owner, admin, member := setupBeefTVMembershipControllerTest(t)
+
+	// 1. Free team creation via POST /api/beeftv/teams works for any signed-in user without Studio.
+	wCreate := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams", owner, map[string]any{
+		"name": "免费算力协作组",
+	})
+	require.Equal(t, http.StatusOK, wCreate.Code, wCreate.Body.String())
+	createData := decodeBodyMap(t, wCreate)["data"].(map[string]any)
+	teamID := createData["team"].(map[string]any)["id"].(string)
+	require.Equal(t, model.BeefTVMembershipStatusNone, createData["membership"].(map[string]any)["status"])
+
+	// 2. Invite & accept member + admin on the free team (no Studio required).
+	wInv := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams/"+teamID+"/invites", owner, map[string]any{
+		"role":          "member",
+		"limit_mode":    "unlimited",
+		"max_uses":      5,
+		"expires_hours": 24,
+	})
+	require.Equal(t, http.StatusOK, wInv.Code, wInv.Body.String())
+	code := decodeBodyMap(t, wInv)["data"].(map[string]any)["invite_code"].(string)
+
+	wJoinM := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams/invites/accept", member, map[string]any{
+		"invite_code": code,
+	})
+	require.Equal(t, http.StatusOK, wJoinM.Code, wJoinM.Body.String())
+	require.Equal(t, false, decodeBodyMap(t, wJoinM)["data"].(map[string]any)["my_member"].(map[string]any)["cloud_sync_enabled"])
+
+	// Attempting to enable a cloud-sync seat on a free team returns 402 Payment Required.
+	wSeatDenied := doJSONReq(t, r, "beeftv.cn", http.MethodPut, fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamID, member.Id), owner, map[string]any{
+		"cloud_sync_enabled": true,
+	})
+	require.Equal(t, http.StatusPaymentRequired, wSeatDenied.Code, wSeatDenied.Body.String())
+
+	// 3. Seed team-billed consume & refund logs (both via other["team_id"] and explicit TeamId) + a personal log.
+	teamRow, err := model.GetBeefTVTeamByPublicID(teamID)
+	require.NoError(t, err)
+	nowUnix := time.Now().Unix()
+	require.NoError(t, model.DB.Create(&model.Log{
+		UserId:    owner.Id,
+		TeamId:    teamRow.ID,
+		Username:  owner.Username,
+		CreatedAt: nowUnix - 100,
+		Type:      model.LogTypeConsume,
+		ModelName: "seedream-4-5",
+		Quota:     200000, // ¥0.40
+		Content:   "Owner 团队生图",
+		Market:    model.WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.Log{
+		UserId:    member.Id,
+		TeamId:    teamRow.ID,
+		Username:  member.Username,
+		CreatedAt: nowUnix - 60,
+		Type:      model.LogTypeConsume,
+		ModelName: "seedance-2-0",
+		Quota:     500000, // ¥1.00
+		Content:   "Member 团队生视频",
+		Market:    model.WalletMarketEnterprise,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.Log{
+		UserId:    member.Id,
+		TeamId:    teamRow.ID,
+		Username:  member.Username,
+		CreatedAt: nowUnix - 30,
+		Type:      model.LogTypeRefund,
+		ModelName: "seedance-2-0",
+		Quota:     100000, // -¥0.20 refund
+		Content:   "Member 失败退费",
+		Market:    model.WalletMarketEnterprise,
+	}).Error)
+	// Personal log (team_id=0) must never appear in team usage logs.
+	require.NoError(t, model.DB.Create(&model.Log{
+		UserId:    member.Id,
+		TeamId:    0,
+		Username:  member.Username,
+		CreatedAt: nowUnix - 10,
+		Type:      model.LogTypeConsume,
+		ModelName: "personal-only-model",
+		Quota:     999000,
+		Market:    model.WalletMarketEnterprise,
+	}).Error)
+
+	// 4. Owner views all team usage logs -> 3 records, net_quota = 200000 + 500000 - 100000 = 600000 (¥1.20).
+	wOwnerLogs := doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/teams/"+teamID+"/usage-logs", owner, nil)
+	require.Equal(t, http.StatusOK, wOwnerLogs.Code, wOwnerLogs.Body.String())
+	ownerLogsData := decodeBodyMap(t, wOwnerLogs)["data"].(map[string]any)
+	require.Equal(t, true, ownerLogsData["can_view_all_members"])
+	require.EqualValues(t, 3, ownerLogsData["total"])
+	require.EqualValues(t, 600000, ownerLogsData["net_quota"])
+	require.Equal(t, "1.20", ownerLogsData["net_cny"])
+	require.NotContains(t, wOwnerLogs.Body.String(), "personal-only-model")
+
+	// Owner filters by member_user_id + model_name.
+	wFiltered := doJSONReq(t, r, "beeftv.cn", http.MethodGet, fmt.Sprintf("/api/beeftv/teams/%s/usage-logs?member_user_id=%d&model_name=seedance", teamID, member.Id), owner, nil)
+	require.Equal(t, http.StatusOK, wFiltered.Code, wFiltered.Body.String())
+	filteredData := decodeBodyMap(t, wFiltered)["data"].(map[string]any)
+	require.EqualValues(t, 2, filteredData["total"])
+	require.EqualValues(t, 400000, filteredData["net_quota"])
+
+	// 5. Regular member attempts to peek at owner via ?member_user_id=owner.Id -> STRICTLY scoped to member's own logs!
+	wMemberLogs := doJSONReq(t, r, "beeftv.cn", http.MethodGet, fmt.Sprintf("/api/beeftv/teams/%s/usage-logs?member_user_id=%d", teamID, owner.Id), member, nil)
+	require.Equal(t, http.StatusOK, wMemberLogs.Code, wMemberLogs.Body.String())
+	memberLogsData := decodeBodyMap(t, wMemberLogs)["data"].(map[string]any)
+	require.Equal(t, false, memberLogsData["can_view_all_members"])
+	require.EqualValues(t, 2, memberLogsData["total"])
+	require.EqualValues(t, 400000, memberLogsData["net_quota"])
+	require.NotContains(t, wMemberLogs.Body.String(), "seedream-4-5")
+
+	// 6. Outsider (admin, not in team) gets 403.
+	wOutsiderLogs := doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/teams/"+teamID+"/usage-logs", admin, nil)
+	require.Equal(t, http.StatusForbidden, wOutsiderLogs.Code)
+
+	// 7. Grant Studio to this free team -> Owner can now toggle member's cloud_sync_enabled ON & OFF!
+	wGrant := doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/admin/membership/grant", owner, map[string]any{
+		"owner_type":     "team",
+		"team_public_id": teamID,
+		"plan_code":      "studio",
+		"duration_days":  30,
+	})
+	require.Equal(t, http.StatusOK, wGrant.Code, wGrant.Body.String())
+
+	wSeatOn := doJSONReq(t, r, "beeftv.cn", http.MethodPut, fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamID, member.Id), owner, map[string]any{
+		"cloud_sync_enabled": true,
+	})
+	require.Equal(t, http.StatusOK, wSeatOn.Code, wSeatOn.Body.String())
+	require.Equal(t, true, decodeBodyMap(t, wSeatOn)["data"].(map[string]any)["member"].(map[string]any)["cloud_sync_enabled"])
+
+	// Team detail reports member_count=2 and seat_used=2 (owner + member).
+	wDet := doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/teams/"+teamID, owner, nil)
+	require.Equal(t, http.StatusOK, wDet.Code, wDet.Body.String())
+	detTeam := decodeBodyMap(t, wDet)["data"].(map[string]any)["team"].(map[string]any)
+	require.EqualValues(t, 2, detTeam["member_count"])
+	require.EqualValues(t, 2, detTeam["seat_used"])
+	require.EqualValues(t, 2, detTeam["cloud_sync_seat_used"])
 }

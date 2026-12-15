@@ -38,20 +38,27 @@ const (
 	BeefTVLedgerTransferOut = "transfer_out"
 	BeefTVLedgerAdminAdjust = "admin_adjust"
 
-	BeefTVMaxSingleTransferQuota = int64(1_000_000) * 500_000 // ¥1,000,000 cap per single transfer
+	BeefTVMaxSingleTransferQuota             = int64(1_000_000) * 500_000 // ¥1,000,000 cap per single transfer
+	BeefTVTeamMaxMembers                     = 100
+	BeefTVUserMaxOwnedTeams                  = 5
+	beefTVTeamCloudSyncSeatsBackfillOptionKey = "beeftv_team_cloud_sync_seats_backfilled_v1"
 )
 
 var (
 	beefTVCSTZone = time.FixedZone("Asia/Shanghai", 8*3600)
 
-	ErrBeefTVTeamNotFound            = errors.New("团队空间不存在")
-	ErrBeefTVTeamInactive            = errors.New("团队空间已停用")
+	ErrBeefTVTeamNotFound            = errors.New("团队不存在")
+	ErrBeefTVTeamInactive            = errors.New("团队已停用")
 	ErrBeefTVTeamPermissionDenied    = errors.New("无权执行此团队操作")
 	ErrBeefTVTeamMemberNotFound      = errors.New("你不是该团队的有效成员")
 	ErrBeefTVTeamMemberFrozen        = errors.New("你的团队成员权限已被冻结，请联系团队管理员")
 	ErrBeefTVTeamQuotaInsufficient   = errors.New("团队共享余额不足，请联系团队管理员充值")
 	ErrBeefTVTeamMemberLimitExceeded = errors.New("已达到个人在当前团队的消费限额，请联系团队管理员调额")
-	ErrBeefTVTeamSeatFull            = errors.New("团队席位已满，请先增购席位或移除闲置成员")
+	ErrBeefTVTeamSeatFull            = errors.New("团队云同步席位已满，请先回收其他成员席位或增购云同步席位")
+	ErrBeefTVTeamCloudSyncSeatFull   = ErrBeefTVTeamSeatFull
+	ErrBeefTVTeamCloudSyncRequired   = errors.New("该团队尚未开通团队云空间（Studio），无法分配云同步席位")
+	ErrBeefTVTeamMemberCapReached    = errors.New("团队成员数量已达上限（最多 100 人）")
+	ErrBeefTVUserOwnedTeamCapReached = errors.New("每个账号最多创建 5 个团队")
 	ErrBeefTVTeamAlreadyMember       = errors.New("你已经是该团队成员")
 	ErrBeefTVTeamInviteInvalid       = errors.New("团队邀请链接无效、已撤销或已过期")
 	ErrBeefTVTeamCannotModifyOwner   = errors.New("不能移除、冻结或降级团队负责人")
@@ -97,6 +104,7 @@ type BeefTVTeamMember struct {
 	LimitMode         string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
 	SpendLimitQuota   int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
 	StorageLimitBytes int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	CloudSyncEnabled  bool   `json:"cloud_sync_enabled" gorm:"not null;default:false"`
 	TotalUsedQuota    int64  `json:"total_used_quota" gorm:"not null;default:0"`
 	MonthUsedQuota    int64  `json:"month_used_quota" gorm:"not null;default:0"`
 	UsageMonth        string `json:"usage_month" gorm:"type:varchar(7);not null;default:''"`
@@ -152,6 +160,7 @@ type BeefTVTeamInvite struct {
 	LimitMode         string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
 	SpendLimitQuota   int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
 	StorageLimitBytes int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	CloudSyncEnabled  bool   `json:"cloud_sync_enabled" gorm:"not null;default:false"`
 	TokenHash         string `json:"-" gorm:"type:varchar(64);uniqueIndex;not null"`
 	TokenPrefix       string `json:"token_prefix" gorm:"type:varchar(24);not null;default:''"`
 	MaxUses           int    `json:"max_uses" gorm:"not null;default:1"`
@@ -223,6 +232,198 @@ func validateBeefTVLimit(mode string, limitQuota int64) (string, int64, error) {
 	default:
 		return "", 0, ErrBeefTVTeamInvalidLimit
 	}
+}
+
+func countTeamCloudSyncSeatsWithDB(db *gorm.DB, teamID int) (int64, error) {
+	var seatUsed int64
+	err := db.Model(&BeefTVTeamMember{}).
+		Where("team_id = ? AND status IN ? AND cloud_sync_enabled = ?", teamID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}, true).
+		Count(&seatUsed).Error
+	return seatUsed, err
+}
+
+func countTeamMembersWithDB(db *gorm.DB, teamID int) (int64, error) {
+	var memberCount int64
+	err := db.Model(&BeefTVTeamMember{}).
+		Where("team_id = ? AND status IN ?", teamID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
+		Count(&memberCount).Error
+	return memberCount, err
+}
+
+func ensureTeamCloudSyncOwnerSeatWithDB(tx *gorm.DB, teamID int, nowUnix int64) error {
+	seatUsed, err := countTeamCloudSyncSeatsWithDB(tx, teamID)
+	if err != nil {
+		return err
+	}
+	if seatUsed > 0 {
+		return nil
+	}
+	return tx.Model(&BeefTVTeamMember{}).
+		Where("team_id = ? AND role = ? AND status = ?", teamID, BeefTVTeamRoleOwner, BeefTVTeamMemberStatusActive).
+		Updates(map[string]any{
+			"cloud_sync_enabled": true,
+			"updated_at":         nowUnix,
+		}).Error
+}
+
+func EffectiveTeamMemberCap(effPlan *EffectiveBeefTVMembership) int {
+	capLimit := BeefTVTeamMaxMembers
+	if effPlan != nil && effPlan.Status == BeefTVMembershipStatusActive && effPlan.SeatLimit > capLimit {
+		capLimit = effPlan.SeatLimit
+	}
+	return capLimit
+}
+
+func countUserOwnedActiveTeamsWithDB(db *gorm.DB, ownerUserID int) (int64, error) {
+	var ownedCount int64
+	err := db.Model(&BeefTVTeam{}).
+		Where("owner_user_id = ? AND status = ?", ownerUserID, BeefTVTeamStatusActive).
+		Count(&ownedCount).Error
+	return ownedCount, err
+}
+
+func verifyTeamCloudSyncSeatAssignableTx(tx *gorm.DB, teamID int, effPlan *EffectiveBeefTVMembership, nowUnix int64) error {
+	if effPlan == nil {
+		var pErr error
+		effPlan, pErr = ResolveEffectiveTeamMembershipWithDB(tx, teamID, nowUnix)
+		if pErr != nil {
+			return pErr
+		}
+	}
+	if effPlan.Status != BeefTVMembershipStatusActive {
+		return ErrBeefTVTeamCloudSyncRequired
+	}
+	seatUsed, sErr := countTeamCloudSyncSeatsWithDB(tx, teamID)
+	if sErr != nil {
+		return sErr
+	}
+	if int(seatUsed) >= effPlan.SeatLimit {
+		return ErrBeefTVTeamCloudSyncSeatFull
+	}
+	return nil
+}
+
+// BackfillExistingStudioTeamCloudSyncSeats runs strictly once (guarded by an options sentinel)
+// to preserve cloud-sync access for pre-existing Studio teams after introducing explicit
+// per-member cloud_sync_enabled seat assignment.
+func BackfillExistingStudioTeamCloudSyncSeats(db *gorm.DB) error {
+	if db == nil || !db.Migrator().HasTable(&BeefTVTeam{}) || !db.Migrator().HasTable(&BeefTVTeamMember{}) || !db.Migrator().HasTable(&BeefTVMembership{}) {
+		return nil
+	}
+	hasOptions := db.Migrator().HasTable(&Option{})
+	if hasOptions {
+		var done Option
+		err := db.Where(&Option{Key: beefTVTeamCloudSyncSeatsBackfillOptionKey}).First(&done).Error
+		if err == nil && done.Value == "true" {
+			return nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	var teamIDs []int
+	if err := db.Model(&BeefTVMembership{}).
+		Where("owner_type = ? AND status NOT IN ?", BeefTVMembershipOwnerTeam, []string{BeefTVMembershipStatusCanceled, BeefTVMembershipStatusSuperseded}).
+		Distinct("owner_id").
+		Pluck("owner_id", &teamIDs).Error; err != nil {
+		return err
+	}
+	nowUnix := time.Now().Unix()
+	for _, teamID := range teamIDs {
+		if teamID <= 0 {
+			continue
+		}
+		seatUsed, err := countTeamCloudSyncSeatsWithDB(db, teamID)
+		if err != nil || seatUsed > 0 {
+			continue
+		}
+		effPlan, pErr := ResolveEffectiveTeamMembershipWithDB(db, teamID, nowUnix)
+		limit := 5
+		if pErr == nil && effPlan != nil && effPlan.SeatLimit > 0 {
+			limit = effPlan.SeatLimit
+		}
+		var members []BeefTVTeamMember
+		if err := db.Where("team_id = ? AND status = ?", teamID, BeefTVTeamMemberStatusActive).
+			Order("CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC, id ASC").
+			Limit(limit).
+			Find(&members).Error; err != nil {
+			continue
+		}
+		ids := make([]int, 0, len(members))
+		for _, m := range members {
+			ids = append(ids, m.ID)
+		}
+		if len(ids) > 0 {
+			if err := db.Model(&BeefTVTeamMember{}).Where("id IN ?", ids).Updates(map[string]any{
+				"cloud_sync_enabled": true,
+				"updated_at":         nowUnix,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		// Preserve legacy pending invites created before per-member seat assignment
+		// when the existing Studio team still has an active/grace cloud-space plan.
+		if pErr == nil && effPlan != nil &&
+			(effPlan.Status == BeefTVMembershipStatusActive || effPlan.Status == BeefTVMembershipStatusGrace) &&
+			db.Migrator().HasTable(&BeefTVTeamInvite{}) {
+			if err := db.Model(&BeefTVTeamInvite{}).
+				Where("team_id = ? AND status = ? AND cloud_sync_enabled = ?", teamID, BeefTVInviteStatusActive, false).
+				Updates(map[string]any{
+					"cloud_sync_enabled": true,
+					"updated_at":         nowUnix,
+				}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if hasOptions {
+		if err := db.Save(&Option{
+			Key:   beefTVTeamCloudSyncSeatsBackfillOptionKey,
+			Value: "true",
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateBeefTVTeamForUser lets any signed-in user freely create a shared-wallet compute team
+// (up to BeefTVUserMaxOwnedTeams active teams per owner; team cloud space is purchased separately).
+func CreateBeefTVTeamForUser(ownerUserID int, name string, now time.Time) (*BeefTVTeam, error) {
+	if ownerUserID <= 0 {
+		return nil, ErrBeefTVTeamPermissionDenied
+	}
+	if _, err := validateBeefTVTeamName(name); err != nil {
+		return nil, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUnix := now.Unix()
+	var created *BeefTVTeam
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var u User
+		if err := forUpdateTx(tx).Select("id").First(&u, ownerUserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrBeefTVTeamPermissionDenied
+			}
+			return err
+		}
+		ownedCount, err := countUserOwnedActiveTeamsWithDB(tx, ownerUserID)
+		if err != nil {
+			return err
+		}
+		if int(ownedCount) >= BeefTVUserMaxOwnedTeams {
+			return ErrBeefTVUserOwnedTeamCapReached
+		}
+		t, err := createBeefTVTeamWithDB(tx, ownerUserID, name, nowUnix)
+		if err != nil {
+			return err
+		}
+		created = t
+		return nil
+	})
+	return created, err
 }
 
 func createBeefTVTeamWithDB(tx *gorm.DB, ownerUserID int, name string, nowUnix int64) (*BeefTVTeam, error) {
@@ -312,6 +513,9 @@ func CreateBeefTVTeamForAdmin(ownerUserID int, name string, seatLimit int, durat
 			UpdatedAt:            nowUnix,
 		}
 		if err := tx.Create(&m).Error; err != nil {
+			return err
+		}
+		if err := ensureTeamCloudSyncOwnerSeatWithDB(tx, t.ID, nowUnix); err != nil {
 			return err
 		}
 		team = t
@@ -423,10 +627,12 @@ func GetBeefTVTeamBillingState(teamID, userID int, now time.Time) (*BeefTVTeamBi
 
 // BeefTVTeamSummary combines team metadata, membership plan, and caller's own member state.
 type BeefTVTeamSummary struct {
-	Team       BeefTVTeam                 `json:"team"`
-	Member     BeefTVTeamMember           `json:"my_member"`
-	Membership *EffectiveBeefTVMembership `json:"membership"`
-	SeatUsed   int64                      `json:"seat_used"`
+	Team              BeefTVTeam                 `json:"team"`
+	Member            BeefTVTeamMember           `json:"my_member"`
+	Membership        *EffectiveBeefTVMembership `json:"membership"`
+	SeatUsed          int64                      `json:"seat_used"`
+	MemberCount       int64                      `json:"member_count"`
+	CloudSyncSeatUsed int64                      `json:"cloud_sync_seat_used"`
 }
 
 func ListUserBeefTVTeams(userID int, now time.Time) ([]BeefTVTeamSummary, error) {
@@ -463,19 +669,19 @@ func ListUserBeefTVTeams(userID int, now time.Time) ([]BeefTVTeamSummary, error)
 		if !ok {
 			continue
 		}
-		var seatUsed int64
-		_ = DB.Model(&BeefTVTeamMember{}).
-			Where("team_id = ? AND status IN ?", t.ID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-			Count(&seatUsed).Error
+		memberCount, _ := countTeamMembersWithDB(DB, t.ID)
+		cloudSyncSeatUsed, _ := countTeamCloudSyncSeatsWithDB(DB, t.ID)
 		effPlan, _ := ResolveEffectiveTeamMembership(t.ID, now.Unix())
 		mCopy := m
 		mCopy.MonthUsedQuota = mCopy.EffectiveMonthUsed(now)
 		mCopy.UsageMonth = BeefTVBillingMonthCST(now)
 		out = append(out, BeefTVTeamSummary{
-			Team:       t,
-			Member:     mCopy,
-			Membership: effPlan,
-			SeatUsed:   seatUsed,
+			Team:              t,
+			Member:            mCopy,
+			Membership:        effPlan,
+			SeatUsed:          cloudSyncSeatUsed,
+			MemberCount:       memberCount,
+			CloudSyncSeatUsed: cloudSyncSeatUsed,
 		})
 	}
 	return out, nil
@@ -672,6 +878,7 @@ type BeefTVCreateInviteParams struct {
 	LimitMode         string
 	SpendLimitQuota   int64
 	StorageLimitBytes int64
+	CloudSyncEnabled  bool
 	MaxUses           int
 	ExpiresHours      int
 	Note              string
@@ -750,17 +957,17 @@ func CreateBeefTVTeamInvite(params BeefTVCreateInviteParams, now time.Time) (*Be
 		if pErr != nil {
 			return pErr
 		}
-		if effPlan.Status != BeefTVMembershipStatusActive {
-			return ErrBeefTVStudioRequired
+		memberCount, mErr := countTeamMembersWithDB(tx, team.ID)
+		if mErr != nil {
+			return mErr
 		}
-		var seatUsed int64
-		if err := tx.Model(&BeefTVTeamMember{}).
-			Where("team_id = ? AND status IN ?", team.ID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-			Count(&seatUsed).Error; err != nil {
-			return err
+		if int(memberCount) >= EffectiveTeamMemberCap(effPlan) {
+			return ErrBeefTVTeamMemberCapReached
 		}
-		if int(seatUsed) >= effPlan.SeatLimit {
-			return ErrBeefTVTeamSeatFull
+		if params.CloudSyncEnabled {
+			if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, effPlan, nowUnix); err != nil {
+				return err
+			}
 		}
 
 		invite = BeefTVTeamInvite{
@@ -770,6 +977,7 @@ func CreateBeefTVTeamInvite(params BeefTVCreateInviteParams, now time.Time) (*Be
 			LimitMode:         limitMode,
 			SpendLimitQuota:   spendLimit,
 			StorageLimitBytes: params.StorageLimitBytes,
+			CloudSyncEnabled:  params.CloudSyncEnabled,
 			TokenHash:         tokenHash,
 			TokenPrefix:       tokenPrefix,
 			MaxUses:           maxUses,
@@ -833,15 +1041,6 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			return ErrBeefTVTeamInviteInvalid
 		}
 
-		// Verify active Studio subscription and seat limit.
-		effPlan, pErr := ResolveEffectiveTeamMembershipWithDB(tx, team.ID, nowUnix)
-		if pErr != nil {
-			return pErr
-		}
-		if effPlan.Status != BeefTVMembershipStatusActive {
-			return ErrBeefTVStudioRequired
-		}
-
 		var existingMember BeefTVTeamMember
 		hasExisting := false
 		if err := tx.Where("team_id = ? AND user_id = ?", team.ID, userID).First(&existingMember).Error; err == nil {
@@ -858,14 +1057,29 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			return err
 		}
 
-		var seatUsed int64
-		if err := tx.Model(&BeefTVTeamMember{}).
-			Where("team_id = ? AND status IN ?", team.ID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-			Count(&seatUsed).Error; err != nil {
-			return err
+		effPlan, pErr := ResolveEffectiveTeamMembershipWithDB(tx, team.ID, nowUnix)
+		if pErr != nil {
+			return pErr
 		}
-		if int(seatUsed) >= effPlan.SeatLimit {
-			return ErrBeefTVTeamSeatFull
+		memberCount, mErr := countTeamMembersWithDB(tx, team.ID)
+		if mErr != nil {
+			return mErr
+		}
+		if int(memberCount) >= EffectiveTeamMemberCap(effPlan) {
+			return ErrBeefTVTeamMemberCapReached
+		}
+
+		grantCloudSync := false
+		if invite.CloudSyncEnabled {
+			if effPlan != nil && effPlan.Status == BeefTVMembershipStatusActive {
+				seatUsed, sErr := countTeamCloudSyncSeatsWithDB(tx, team.ID)
+				if sErr != nil {
+					return sErr
+				}
+				if int(seatUsed) < effPlan.SeatLimit {
+					grantCloudSync = true
+				}
+			}
 		}
 
 		// Conditionally consume one invite use (SQLite + PG/MySQL safe).
@@ -894,6 +1108,7 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			existingMember.LimitMode = invite.LimitMode
 			existingMember.SpendLimitQuota = invite.SpendLimitQuota
 			existingMember.StorageLimitBytes = invite.StorageLimitBytes
+			existingMember.CloudSyncEnabled = grantCloudSync
 			// Preserve historical TotalUsedQuota, RequestCount, and same-month MonthUsedQuota
 			// so leaving and re-joining can never wipe audit history or reset spend caps.
 			if existingMember.UsageMonth != currentMonth {
@@ -915,6 +1130,7 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 				LimitMode:         invite.LimitMode,
 				SpendLimitQuota:   invite.SpendLimitQuota,
 				StorageLimitBytes: invite.StorageLimitBytes,
+				CloudSyncEnabled:  grantCloudSync,
 				UsageMonth:        currentMonth,
 				JoinedAt:          nowUnix,
 				UpdatedAt:         nowUnix,
@@ -971,9 +1187,11 @@ type BeefTVUpdateMemberParams struct {
 	LimitMode         *string
 	SpendLimitQuota   *int64
 	StorageLimitBytes *int64
+	CloudSyncEnabled  *bool
 }
 
 func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember, error) {
+	nowUnix := time.Now().Unix()
 	var updated BeefTVTeamMember
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var team BeefTVTeam
@@ -982,6 +1200,12 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 				return ErrBeefTVTeamNotFound
 			}
 			return err
+		}
+		// Touch team row to serialize SQLite concurrent cloud-sync seat grants.
+		if params.CloudSyncEnabled != nil && *params.CloudSyncEnabled {
+			if err := tx.Model(&BeefTVTeam{}).Where("id = ?", team.ID).Update("updated_at", nowUnix).Error; err != nil {
+				return err
+			}
 		}
 		var actor BeefTVTeamMember
 		if err := tx.Where("team_id = ? AND user_id = ? AND status = ?", team.ID, params.ActorUserID, BeefTVTeamMemberStatusActive).First(&actor).Error; err != nil {
@@ -1051,8 +1275,32 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 			target.StorageLimitBytes = *params.StorageLimitBytes
 		}
 
-		target.UpdatedAt = time.Now().Unix()
-		if err := tx.Save(&target).Error; err != nil {
+		if params.CloudSyncEnabled != nil {
+			wantSeat := *params.CloudSyncEnabled
+			if wantSeat && !target.CloudSyncEnabled {
+				if team.Status != BeefTVTeamStatusActive {
+					return ErrBeefTVTeamInactive
+				}
+				if target.Status != BeefTVTeamMemberStatusActive {
+					return fmt.Errorf("%w: 冻结状态的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
+				}
+				if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, nil, nowUnix); err != nil {
+					return err
+				}
+			}
+			target.CloudSyncEnabled = wantSeat
+		}
+
+		target.UpdatedAt = nowUnix
+		if err := tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
+			"role":                target.Role,
+			"status":              target.Status,
+			"limit_mode":          target.LimitMode,
+			"spend_limit_quota":   target.SpendLimitQuota,
+			"storage_limit_bytes": target.StorageLimitBytes,
+			"cloud_sync_enabled":  target.CloudSyncEnabled,
+			"updated_at":          target.UpdatedAt,
+		}).Error; err != nil {
 			return err
 		}
 		updated = target
@@ -1103,9 +1351,11 @@ func RemoveBeefTVTeamMember(teamPublicID string, actorUserID int, targetUserID i
 				return ErrBeefTVTeamPermissionDenied
 			}
 		}
-		target.Status = BeefTVTeamMemberStatusRemoved
-		target.UpdatedAt = time.Now().Unix()
-		return tx.Save(&target).Error
+		return tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
+			"status":             BeefTVTeamMemberStatusRemoved,
+			"cloud_sync_enabled": false,
+			"updated_at":         time.Now().Unix(),
+		}).Error
 	})
 }
 
@@ -1366,6 +1616,7 @@ type BeefTVTeamMemberView struct {
 	SpendLimitQuota   int64  `json:"spend_limit_quota"`
 	StorageLimitBytes int64  `json:"storage_limit_bytes"`
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
+	CloudSyncEnabled  bool   `json:"cloud_sync_enabled"`
 	TotalUsedQuota    int64  `json:"total_used_quota"`
 	MonthUsedQuota    int64  `json:"month_used_quota"`
 	UsageMonth        string `json:"usage_month"`
@@ -1429,6 +1680,7 @@ func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberVie
 			SpendLimitQuota:   m.SpendLimitQuota,
 			StorageLimitBytes: m.StorageLimitBytes,
 			StorageUsedBytes:  storageUsedByUser[m.UserID],
+			CloudSyncEnabled:  m.CloudSyncEnabled,
 			TotalUsedQuota:    m.TotalUsedQuota,
 			MonthUsedQuota:    m.EffectiveMonthUsed(now),
 			UsageMonth:        currentMonth,
@@ -1477,6 +1729,8 @@ type BeefTVAdminTeamItem struct {
 	OwnerEmail                string `json:"owner_email"`
 	Quota                     int64  `json:"quota"`
 	UsedQuota                 int64  `json:"used_quota"`
+	MemberCount               int    `json:"member_count"`
+	MemberCap                 int    `json:"member_cap"`
 	SeatUsed                  int    `json:"seat_used"`
 	SeatLimit                 int    `json:"seat_limit"`
 	PlanCode                  string `json:"plan_code"`
@@ -1596,10 +1850,22 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 		TeamID int
 		Cnt    int
 	}
-	var seatRows []seatCountRow
+	var memberRows []seatCountRow
 	if err := DB.Model(&BeefTVTeamMember{}).
 		Select("team_id, COUNT(*) AS cnt").
 		Where("team_id IN ? AND status IN ?", teamIDs, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
+		Group("team_id").
+		Scan(&memberRows).Error; err != nil {
+		return nil, 0, err
+	}
+	memberMap := make(map[int]int, len(memberRows))
+	for _, r := range memberRows {
+		memberMap[r.TeamID] = r.Cnt
+	}
+	var seatRows []seatCountRow
+	if err := DB.Model(&BeefTVTeamMember{}).
+		Select("team_id, COUNT(*) AS cnt").
+		Where("team_id IN ? AND status IN ? AND cloud_sync_enabled = ?", teamIDs, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}, true).
 		Group("team_id").
 		Scan(&seatRows).Error; err != nil {
 		return nil, 0, err
@@ -1631,13 +1897,9 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 		}
 	}
 
-	defaultStudioSeats := 5
 	defaultStudioStorage := int64(200) * beefTVGiB
 	defaultStudioDownload := int64(1) * beefTVTiB
 	if studioPlan, pErr := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio); pErr == nil && studioPlan != nil {
-		if studioPlan.IncludedSeats > 0 {
-			defaultStudioSeats = studioPlan.IncludedSeats
-		}
 		if studioPlan.StorageLimitBytes > 0 {
 			defaultStudioStorage = studioPlan.StorageLimitBytes
 		}
@@ -1698,25 +1960,31 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 	out := make([]BeefTVAdminTeamItem, 0, len(teams))
 	for _, t := range teams {
 		u := ownerMap[t.OwnerUserID]
-		seatLimit := defaultStudioSeats
+		seatLimit := 0
 		planCode := BeefTVPlanStudio
-		planStatus := BeefTVMembershipStatusExpired
-		storageLimit := defaultStudioStorage
-		downloadLimit := defaultStudioDownload
+		planStatus := BeefTVMembershipStatusNone
+		storageLimit := int64(0)
+		downloadLimit := int64(0)
 		var periodEnd int64
+		memberCap := BeefTVTeamMaxMembers
 		if best := memByTeam[t.ID]; best != nil {
 			seatLimit = best.SeatLimit
 			planCode = best.PlanCode
 			planStatus = effectiveMembershipStatus(best, nowUnix)
 			periodEnd = best.CurrentPeriodEnd
-			if storageLimit <= 0 && best.StorageLimitBytes > 0 {
-				storageLimit = best.StorageLimitBytes
+			if planStatus == BeefTVMembershipStatusActive && seatLimit > memberCap {
+				memberCap = seatLimit
 			}
-			if downloadLimit <= 0 && best.MonthlyDownloadBytes > 0 {
-				downloadLimit = best.MonthlyDownloadBytes
+			storageLimit = best.StorageLimitBytes
+			if storageLimit <= 0 {
+				storageLimit = defaultStudioStorage
+			}
+			downloadLimit = best.MonthlyDownloadBytes
+			if downloadLimit <= 0 {
+				downloadLimit = defaultStudioDownload
 			}
 		}
-		if t.CustomStorageLimitBytes > 0 {
+		if planStatus != BeefTVMembershipStatusNone && t.CustomStorageLimitBytes > 0 {
 			storageLimit = t.CustomStorageLimitBytes
 		}
 		out = append(out, BeefTVAdminTeamItem{
@@ -1728,6 +1996,8 @@ func ListAllBeefTVTeamsForAdmin(actorRole int, keyword string, page, pageSize in
 			OwnerEmail:                u.Email,
 			Quota:                     t.Quota,
 			UsedQuota:                 t.UsedQuota,
+			MemberCount:               memberMap[t.ID],
+			MemberCap:                 memberCap,
 			SeatUsed:                  seatMap[t.ID],
 			SeatLimit:                 seatLimit,
 			PlanCode:                  planCode,
@@ -1753,6 +2023,7 @@ type AdminAddBeefTVTeamMemberParams struct {
 	LimitMode         string
 	SpendLimitQuota   int64
 	StorageLimitBytes int64
+	CloudSyncEnabled  bool
 }
 
 // AdminAddBeefTVTeamMember lets an authorized site admin directly add a user into a BeefTV team
@@ -1808,14 +2079,6 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 			return ErrBeefTVTeamPermissionDenied
 		}
 
-		effPlan, pErr := ResolveEffectiveTeamMembershipWithDB(tx, team.ID, nowUnix)
-		if pErr != nil {
-			return pErr
-		}
-		if effPlan.Status != BeefTVMembershipStatusActive {
-			return ErrBeefTVStudioRequired
-		}
-
 		var existing BeefTVTeamMember
 		hasExisting := false
 		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ?", team.ID, params.TargetUserID).First(&existing).Error; err == nil {
@@ -1827,14 +2090,21 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 			return err
 		}
 
-		var seatUsed int64
-		if err := tx.Model(&BeefTVTeamMember{}).
-			Where("team_id = ? AND status IN ?", team.ID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-			Count(&seatUsed).Error; err != nil {
-			return err
+		effPlan, pErr := ResolveEffectiveTeamMembershipWithDB(tx, team.ID, nowUnix)
+		if pErr != nil {
+			return pErr
 		}
-		if int(seatUsed) >= effPlan.SeatLimit {
-			return ErrBeefTVTeamSeatFull
+		memberCount, mErr := countTeamMembersWithDB(tx, team.ID)
+		if mErr != nil {
+			return mErr
+		}
+		if int(memberCount) >= EffectiveTeamMemberCap(effPlan) {
+			return ErrBeefTVTeamMemberCapReached
+		}
+		if params.CloudSyncEnabled {
+			if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, effPlan, nowUnix); err != nil {
+				return err
+			}
 		}
 
 		if hasExisting {
@@ -1844,6 +2114,7 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 				"limit_mode":          limitMode,
 				"spend_limit_quota":   spendLimit,
 				"storage_limit_bytes": params.StorageLimitBytes,
+				"cloud_sync_enabled":  params.CloudSyncEnabled,
 				"joined_at":           nowUnix,
 				"updated_at":          nowUnix,
 			}
@@ -1861,6 +2132,7 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 			existing.LimitMode = limitMode
 			existing.SpendLimitQuota = spendLimit
 			existing.StorageLimitBytes = params.StorageLimitBytes
+			existing.CloudSyncEnabled = params.CloudSyncEnabled
 			existing.JoinedAt = nowUnix
 			existing.UpdatedAt = nowUnix
 			joinedMember = existing
@@ -1873,6 +2145,7 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 				LimitMode:         limitMode,
 				SpendLimitQuota:   spendLimit,
 				StorageLimitBytes: params.StorageLimitBytes,
+				CloudSyncEnabled:  params.CloudSyncEnabled,
 				UsageMonth:        currentMonth,
 				JoinedAt:          nowUnix,
 				UpdatedAt:         nowUnix,
@@ -1898,6 +2171,11 @@ func AdminUpdateBeefTVTeamMember(actorRole int, teamPublicID string, targetUserI
 
 // AdminUpdateBeefTVTeamMemberWithStorage lets an authorized site admin adjust a member's role, status, spend limit, and per-member storage cap.
 func AdminUpdateBeefTVTeamMemberWithStorage(actorRole int, teamPublicID string, targetUserID int, role, status, limitMode *string, spendLimitQuota *int64, storageLimitBytes *int64) (*BeefTVTeamMember, error) {
+	return AdminUpdateBeefTVTeamMemberFull(actorRole, teamPublicID, targetUserID, role, status, limitMode, spendLimitQuota, storageLimitBytes, nil)
+}
+
+// AdminUpdateBeefTVTeamMemberFull lets an authorized site admin adjust a member's role, status, spend limit, per-member storage cap, and cloud-sync seat assignment.
+func AdminUpdateBeefTVTeamMemberFull(actorRole int, teamPublicID string, targetUserID int, role, status, limitMode *string, spendLimitQuota *int64, storageLimitBytes *int64, cloudSyncEnabled *bool) (*BeefTVTeamMember, error) {
 	if targetUserID <= 0 {
 		return nil, fmt.Errorf("%w: 无效的目标用户 ID", ErrBeefTVInvalidInput)
 	}
@@ -1973,6 +2251,21 @@ func AdminUpdateBeefTVTeamMemberWithStorage(actorRole int, teamPublicID string, 
 		if storageLimitBytes != nil {
 			target.StorageLimitBytes = *storageLimitBytes
 		}
+		if cloudSyncEnabled != nil {
+			wantSeat := *cloudSyncEnabled
+			if wantSeat && !target.CloudSyncEnabled {
+				if team.Status != BeefTVTeamStatusActive {
+					return ErrBeefTVTeamInactive
+				}
+				if target.Status != BeefTVTeamMemberStatusActive {
+					return fmt.Errorf("%w: 冻结状态的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
+				}
+				if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, nil, nowUnix); err != nil {
+					return err
+				}
+			}
+			target.CloudSyncEnabled = wantSeat
+		}
 		target.UpdatedAt = nowUnix
 		// Targeted column update avoids overwriting concurrent billing counters.
 		if err := tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
@@ -1981,6 +2274,7 @@ func AdminUpdateBeefTVTeamMemberWithStorage(actorRole int, teamPublicID string, 
 			"limit_mode":          target.LimitMode,
 			"spend_limit_quota":   target.SpendLimitQuota,
 			"storage_limit_bytes": target.StorageLimitBytes,
+			"cloud_sync_enabled":  target.CloudSyncEnabled,
 			"updated_at":          target.UpdatedAt,
 		}).Error; err != nil {
 			return err
@@ -2082,8 +2376,9 @@ func AdminRemoveBeefTVTeamMember(actorRole int, teamPublicID string, targetUserI
 			return ErrBeefTVTeamCannotModifyOwner
 		}
 		return tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
-			"status":     BeefTVTeamMemberStatusRemoved,
-			"updated_at": nowUnix,
+			"status":             BeefTVTeamMemberStatusRemoved,
+			"cloud_sync_enabled": false,
+			"updated_at":         nowUnix,
 		}).Error
 	})
 }

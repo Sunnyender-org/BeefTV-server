@@ -50,6 +50,16 @@ const Keys = lazy(() => import('./Overseas/GlobalApiKeys'));
 const Usage = lazy(() => import('./Overseas/GlobalUsage'));
 const Billing = lazy(() => import('./Overseas/GlobalTopUp'));
 const Membership = lazy(() => import('./Overseas/GlobalMembershipTeam'));
+
+function LegacyMembershipRedirect() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search || '');
+  const tab = params.get('tab');
+  params.delete('tab');
+  const nextSearch = params.toString();
+  const targetPath = tab === 'team' ? '/console/team' : '/console/cloud-space';
+  return <Navigate to={{ pathname: targetPath, search: nextSearch ? `?${nextSearch}` : '' }} replace />;
+}
 const Invitation = lazy(() => import('./Overseas/GlobalInvitation'));
 const Pricing = lazy(() => import('./Overseas/GlobalPricing'));
 const Task = lazy(() => import('./Overseas/GlobalTask'));
@@ -383,8 +393,12 @@ export default function EnterpriseApp() {
                     element={<Navigate to='/console/compute' replace />}
                   />
                   <Route path='/console/topup' element={gated(<Billing />)} />
-                  <Route path='/console/membership' element={gated(<Membership />)} />
-                  <Route path='/membership' element={gated(<Membership />)} />
+                  <Route path='/console/cloud-space' element={gated(<Membership pageMode='cloud_space' />)} />
+                  <Route path='/cloud-space' element={gated(<Membership pageMode='cloud_space' />)} />
+                  <Route path='/console/team' element={gated(<Membership pageMode='team' />)} />
+                  <Route path='/team' element={gated(<Membership pageMode='team' />)} />
+                  <Route path='/console/membership' element={gated(<LegacyMembershipRedirect />)} />
+                  <Route path='/membership' element={gated(<LegacyMembershipRedirect />)} />
                   <Route
                     path='/console/invitation'
                     element={gated(<Invitation />)}

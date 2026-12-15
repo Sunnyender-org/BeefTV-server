@@ -198,6 +198,7 @@ func TestCloudSyncPersonalVsTeamSpaceIsolationAndCollaboration(t *testing.T) {
 		Role:              model.BeefTVTeamRoleMember,
 		LimitMode:         model.BeefTVLimitModeUnlimited,
 		StorageLimitBytes: 1000,
+		CloudSyncEnabled:  true,
 	}, now)
 	require.NoError(t, err)
 
@@ -506,6 +507,7 @@ func TestCloudSyncSpacesQuotaDownloadStress(t *testing.T) {
 		Role:              model.BeefTVTeamRoleMember,
 		LimitMode:         model.BeefTVLimitModeUnlimited,
 		StorageLimitBytes: 800,
+		CloudSyncEnabled:  true,
 	}, now)
 	require.NoError(t, err)
 	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
@@ -515,6 +517,7 @@ func TestCloudSyncSpacesQuotaDownloadStress(t *testing.T) {
 		Role:              model.BeefTVTeamRoleMember,
 		LimitMode:         model.BeefTVLimitModeUnlimited,
 		StorageLimitBytes: 0,
+		CloudSyncEnabled:  true,
 	}, now)
 	require.NoError(t, err)
 
@@ -767,4 +770,93 @@ func TestCloudSyncRevisionHistoryDaysEnforcementAndGC(t *testing.T) {
 	require.NoError(t, model.DB.Where("team_id = ? AND canvas_id = ?", team.ID, "team-hist-1").Find(&remainingTeamRevs).Error)
 	require.Len(t, remainingTeamRevs, 1)
 	require.Equal(t, int64(2), remainingTeamRevs[0].CloudRevision)
+}
+
+func TestCloudSyncFreeTeamAndUnassignedSeatAccessEnforcement(t *testing.T) {
+	setupCloudSyncSpacesTestDB(t)
+	require.NoError(t, model.DB.Create(&model.User{Id: 1, Username: "owner", DisplayName: "Owner", AffCode: "aff_owner", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, model.DB.Create(&model.User{Id: 2, Username: "member", DisplayName: "Member", AffCode: "aff_member", Status: common.UserStatusEnabled}).Error)
+
+	mockStore := newMockCloudSyncBlobStore()
+	restoreStore := SetCloudSyncStoreForTest(mockStore, &CloudSyncConfig{
+		AccessMode:            CloudSyncAccessModeOpen,
+		DefaultQuotaBytes:     1 << 30,
+		MaxBlobBytes:          500 << 20,
+		MaxCanvasesPerUser:    200,
+		MaxCanvasJSONBytes:    256 << 20,
+		TrashRetentionSeconds: 86400,
+	})
+	defer restoreStore()
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	restoreNow := SetCloudSyncNowForTest(func() time.Time { return now })
+	defer restoreNow()
+
+	// 1. Free team (no Studio membership): /status returns plan_status="none", data access fails with sync_team_cloud_not_activated.
+	freeTeam, err := model.CreateBeefTVTeamForUser(1, "免费算力协作队", now)
+	require.NoError(t, err)
+	stFree, err := GetCloudSyncStatusForSpace(context.Background(), 1, freeTeam.PublicID)
+	require.NoError(t, err)
+	require.Equal(t, model.BeefTVMembershipStatusNone, stFree.PlanStatus)
+	require.False(t, stFree.CanWrite)
+	require.False(t, stFree.CloudSyncSeatAssigned)
+	require.Zero(t, stFree.QuotaBytes)
+
+	_, err = ListCloudSyncCanvasesForSpace(context.Background(), 1, freeTeam.PublicID, false, 0, "", 20)
+	var syncErr *CloudSyncError
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusForbidden, syncErr.HTTPStatus)
+	require.Equal(t, "sync_team_cloud_not_activated", syncErr.Code)
+
+	// 2. Studio team: owner uploads a canvas, unseated member gets status with cloud_sync_seat_assigned=false & hidden stats,
+	//    and data access fails with 403 sync_team_seat_unassigned.
+	studioTeam, _, err := model.CreateBeefTVTeamForAdmin(1, "Studio协作队", 5, 30, now)
+	require.NoError(t, err)
+	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
+		ActorRole:        common.RoleRootUser,
+		TeamPublicID:     studioTeam.PublicID,
+		TargetUserID:     2,
+		Role:             model.BeefTVTeamRoleMember,
+		CloudSyncEnabled: false,
+	}, now)
+	require.NoError(t, err)
+
+	_, err = PutCloudSyncCanvasForSpace(context.Background(), 1, studioTeam.PublicID, "ep_studio_1", CloudSyncPutCanvasRequest{
+		BaseRevision: 0,
+		Title:        "机密团队分镜",
+		PayloadJSON:  `{"nodes":[]}`,
+	})
+	require.NoError(t, err)
+
+	stUnseated, err := GetCloudSyncStatusForSpace(context.Background(), 2, studioTeam.PublicID)
+	require.NoError(t, err)
+	require.Equal(t, model.BeefTVMembershipStatusActive, stUnseated.PlanStatus)
+	require.False(t, stUnseated.CloudSyncSeatAssigned)
+	require.False(t, stUnseated.CanWrite)
+	require.Zero(t, stUnseated.CanvasCount, "unseated regular member must not see team canvas count")
+
+	_, err = ListCloudSyncCanvasesForSpace(context.Background(), 2, studioTeam.PublicID, false, 0, "", 20)
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusForbidden, syncErr.HTTPStatus)
+	require.Equal(t, "sync_team_seat_unassigned", syncErr.Code)
+
+	// 3. Assign cloud-sync seat to member 2 -> immediately gains full read/write access!
+	seatOn := true
+	_, err = model.UpdateBeefTVTeamMember(model.BeefTVUpdateMemberParams{
+		TeamPublicID:     studioTeam.PublicID,
+		ActorUserID:      1,
+		TargetUserID:     2,
+		CloudSyncEnabled: &seatOn,
+	})
+	require.NoError(t, err)
+
+	stSeated, err := GetCloudSyncStatusForSpace(context.Background(), 2, studioTeam.PublicID)
+	require.NoError(t, err)
+	require.True(t, stSeated.CloudSyncSeatAssigned)
+	require.True(t, stSeated.CanWrite)
+	require.EqualValues(t, 1, stSeated.CanvasCount)
+
+	listSeated, err := ListCloudSyncCanvasesForSpace(context.Background(), 2, studioTeam.PublicID, false, 0, "", 20)
+	require.NoError(t, err)
+	require.Len(t, listSeated.Items, 1)
 }

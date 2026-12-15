@@ -255,12 +255,12 @@ func TestBeefTVMembershipDirectAlipayStudioSeatsNotifyReturnAndReconcile(t *test
 	require.Equal(t, http.StatusOK, wEmbed.Code)
 	require.Contains(t, wEmbed.Body.String(), "会员状态正在自动同步")
 
-	// Full return redirects to /console/membership?order_id=...
+	// Full return redirects to /console/cloud-space?order_id=...
 	wFullRet := httptest.NewRecorder()
 	reqFullRet := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/api/payments/alipay/return?"+embedQuery.Encode(), nil)
 	r.ServeHTTP(wFullRet, reqFullRet)
 	require.Equal(t, http.StatusFound, wFullRet.Code)
-	require.Contains(t, wFullRet.Header().Get("Location"), "/console/membership?")
+	require.Contains(t, wFullRet.Header().Get("Location"), "/console/cloud-space?")
 	require.Contains(t, wFullRet.Header().Get("Location"), checkoutResp.Data.TradeNo)
 
 	// 3. Alipay async notify settles the Studio team creation.

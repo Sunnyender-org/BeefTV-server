@@ -153,17 +153,19 @@ func setupWebAuthHTTPTest(t *testing.T) *webAuthTestEnv {
 	team, _, err := model.CreateBeefTVTeamForAdmin(teamOwner.Id, "Studio Web", 5, 30, now)
 	require.NoError(t, err)
 	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleRootUser,
-		TeamPublicID: team.PublicID,
-		TargetUserID: teamMember.Id,
-		Role:         model.BeefTVTeamRoleMember,
+		ActorRole:        common.RoleRootUser,
+		TeamPublicID:     team.PublicID,
+		TargetUserID:     teamMember.Id,
+		Role:             model.BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
 	}, now)
 	require.NoError(t, err)
 	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleRootUser,
-		TeamPublicID: team.PublicID,
-		TargetUserID: frozenMember.Id,
-		Role:         model.BeefTVTeamRoleMember,
+		ActorRole:        common.RoleRootUser,
+		TeamPublicID:     team.PublicID,
+		TargetUserID:     frozenMember.Id,
+		Role:             model.BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
 	}, now)
 	require.NoError(t, err)
 	frozenStatus := model.BeefTVTeamMemberStatusFrozen

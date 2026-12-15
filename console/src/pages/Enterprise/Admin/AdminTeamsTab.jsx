@@ -78,6 +78,7 @@ export default function AdminTeamsTab() {
     limitMode: 'unlimited',
     spendLimitCNY: '',
     storageLimitGB: '',
+    cloudSyncEnabled: false,
   });
 
   const loadTeams = useCallback(async (kw = '', targetPage = 1) => {
@@ -238,6 +239,7 @@ export default function AdminTeamsTab() {
           ? ''
           : quotaUnitsToCNYInput(m.spend_limit_quota || 0, quotaPerUnit),
       storageLimitGB: bytesToGBInput(m.storage_limit_bytes || 0),
+      cloudSyncEnabled: Boolean(m.cloud_sync_enabled),
     });
   };
 
@@ -264,6 +266,7 @@ export default function AdminTeamsTab() {
       const payload = {
         limit_mode: memberForm.limitMode,
         storage_limit_bytes: parsedStorage.bytes,
+        cloud_sync_enabled: Boolean(memberForm.cloudSyncEnabled),
       };
       if (editMember.role !== 'owner') {
         payload.role = memberForm.role;
@@ -313,7 +316,7 @@ export default function AdminTeamsTab() {
         </div>
         <Space>
           <Text type='tertiary' size='small'>
-            共 {total} 个 Studio 团队
+            共 {total} 个团队
           </Text>
           <Button size='small' theme='outline' icon={<IconRefresh />} onClick={() => loadTeams(keyword, page)}>
             刷新
@@ -333,7 +336,7 @@ export default function AdminTeamsTab() {
                 <tr>
                   <th>团队名称 / ID</th>
                   <th>负责人</th>
-                  <th>席位</th>
+                  <th>成员 / 云同步席位</th>
                   <th>共享算力池</th>
                   <th>云空间占用 / 上限</th>
                   <th>本月下载流量</th>
@@ -368,7 +371,12 @@ export default function AdminTeamsTab() {
                         </div>
                       </td>
                       <td className='tabular-nums'>
-                        {t.seat_used} / {t.seat_limit}
+                        <div>{t.member_count ?? 0} / {t.member_cap || 100} 人</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--global-soft, var(--semi-color-text-2))' }}>
+                          {t.plan_status === 'none'
+                            ? '未开通云空间'
+                            : `云同步 ${t.seat_used} / ${t.seat_limit} 席`}
+                        </div>
                       </td>
                       <td className='tabular-nums'>
                         <div style={{ fontWeight: 500 }}>{fmtQuota(t.quota)}</div>
@@ -413,10 +421,12 @@ export default function AdminTeamsTab() {
                           size='small'
                         >
                           {t.plan_status === 'active'
-                            ? '生效中'
+                            ? 'Studio 生效'
                             : t.plan_status === 'grace'
                               ? '宽限期'
-                              : '已到期'}
+                              : t.plan_status === 'none'
+                                ? '免费团队'
+                                : '已到期'}
                         </Tag>
                         <div style={{ fontSize: 12, color: 'var(--global-soft, var(--semi-color-text-2))', marginTop: 4 }}>
                           {t.current_period_end ? formatDateShort(t.current_period_end) : '—'}
@@ -470,10 +480,10 @@ export default function AdminTeamsTab() {
                     {fmtQuota(detail.team?.quota)}
                   </div>
                   <Text size='small' type='tertiary'>
-                    席位 {detail.team?.seat_used} / {detail.membership?.seat_limit} ·{' '}
+                    成员 {detail.team?.member_count ?? (detail.members || []).length} 人 · 云同步席位 {detail.team?.seat_used || 0} / {detail.membership?.seat_limit || 0} ·{' '}
                     {detail.membership?.current_period_end
                       ? `${formatDateShort(detail.membership.current_period_end)} 到期`
-                      : '未到期设置'}
+                      : '免费算力团队'}
                   </Text>
                 </div>
                 <div className='btv-admin-card' style={{ padding: 14 }}>
@@ -552,7 +562,7 @@ export default function AdminTeamsTab() {
                         <th>成员</th>
                         <th>角色 / 状态</th>
                         <th>算力限额</th>
-                        <th>云空间占用 / 上限</th>
+                        <th>云同步席位 / 存储</th>
                         <th>操作</th>
                       </tr>
                     </thead>
@@ -578,7 +588,16 @@ export default function AdminTeamsTab() {
                             </Space>
                           </td>
                           <td>{formatMemberLimitSummary(m, fmtQuota)}</td>
-                          <td className='tabular-nums'>{formatMemberStorageSummary(m)}</td>
+                          <td className='tabular-nums'>
+                            <div>
+                              <Tag size='small' color={m.cloud_sync_enabled ? 'green' : 'grey'}>
+                                {m.cloud_sync_enabled ? '已分配席位' : '未分配'}
+                              </Tag>
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--global-soft, var(--semi-color-text-2))', marginTop: 2 }}>
+                              {formatMemberStorageSummary(m)}
+                            </div>
+                          </td>
                           <td>
                             <Button size='small' theme='outline' onClick={() => openEditMember(m)}>
                               调整
@@ -658,6 +677,18 @@ export default function AdminTeamsTab() {
                 />
               </div>
             )}
+            <div className='btv-admin-field'>
+              <label>团队云同步席位</label>
+              <Select
+                style={{ width: '100%' }}
+                value={memberForm.cloudSyncEnabled ? 'yes' : 'no'}
+                onChange={(v) => setMemberForm((prev) => ({ ...prev, cloudSyncEnabled: v === 'yes' }))}
+                optionList={[
+                  { value: 'yes', label: '已分配云同步席位（需团队 Studio 生效且有空余席位）' },
+                  { value: 'no', label: '不分配（仅使用团队共享算力池）' },
+                ]}
+              />
+            </div>
             <div className='btv-admin-field'>
               <label>团队云空间个人上限（GB，留空或 0 表示共用团队池）</label>
               <Input

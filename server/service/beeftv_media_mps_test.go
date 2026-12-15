@@ -152,9 +152,10 @@ func setupBeefTVMediaTestEnv(t *testing.T) (*mediaMockSyncStore, *fakeMPSServerS
 	team, _, err := model.CreateBeefTVTeamForAdmin(3, "Studio Media Team", 5, 30, now)
 	require.NoError(t, err)
 	_, code, err := model.CreateBeefTVTeamInvite(model.BeefTVCreateInviteParams{
-		TeamPublicID: team.PublicID,
-		ActorUserID:  3,
-		Role:         model.BeefTVTeamRoleMember,
+		TeamPublicID:     team.PublicID,
+		ActorUserID:      3,
+		Role:             model.BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
 	}, now)
 	require.NoError(t, err)
 	_, _, err = model.AcceptBeefTVTeamInvite(code, 4, now)

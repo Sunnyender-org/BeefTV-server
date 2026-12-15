@@ -25,6 +25,7 @@ const (
 	BeefTVMembershipOwnerUser = "user"
 	BeefTVMembershipOwnerTeam = "team"
 
+	BeefTVMembershipStatusNone       = "none"
 	BeefTVMembershipStatusActive     = "active"
 	BeefTVMembershipStatusGrace      = "grace"
 	BeefTVMembershipStatusExpired    = "expired"
@@ -47,7 +48,7 @@ var (
 	ErrBeefTVInvalidBillingCycle = errors.New("不支持的计费周期，仅支持按月或按年")
 	ErrBeefTVInvalidSeatCount    = errors.New("席位数量不合法")
 	ErrBeefTVInvalidInput        = errors.New("参数不合法")
-	ErrBeefTVStudioRequired      = errors.New("创建团队空间需要先开通 Studio 团队版会员")
+	ErrBeefTVStudioRequired      = errors.New("该操作需要先开通团队云空间（Studio）套餐")
 )
 
 func validateBeefTVRequestID(raw string) (string, error) {
@@ -267,8 +268,8 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 		},
 		{
 			Code:                      BeefTVPlanStudio,
-			Name:                      "Studio 团队版",
-			Description:               "团队共享算力余额池、成员额度调控与共享云空间",
+			Name:                      "Studio 团队云空间",
+			Description:               "团队共享云同步空间与多人云同步席位（团队共享算力池免费开放）",
 			Scope:                     BeefTVMembershipScopeTeam,
 			MonthlyPriceFen:           29900,
 			YearlyPriceFen:            298000,
@@ -283,10 +284,10 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			WebAccessEnabled:          studioSpec.WebAccessEnabled,
 			MonthlyCloudExportMinutes: studioSpec.MonthlyCloudExportMinutes,
 			FeaturesJSON: encode([]string{
-				"含 5 个成员席位（可按需增购额外席位）",
-				"团队共享算力余额池与个人消费限额（总额 / 每月重置）",
-				"成员冻结与移除、团队专属 API Key 隔离计费",
+				"含 5 个可分配的团队云同步席位（超出可按需增购）",
 				"200 GB 团队共享云空间（每月 1 TB 云端下载流量，90 天历史版本）",
+				"云同步席位成员享 Web 版访问与团队画布多人协作",
+				"团队共享算力余额池、成员限额与消费明细本身免费不限席位",
 			}),
 			Enabled:   true,
 			SortOrder: 30,
@@ -336,7 +337,47 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 			return err
 		}
 	}
-	return backfillBeefTVWebEntitlementDefaultsOnce(tx, plans)
+	if err := backfillBeefTVWebEntitlementDefaultsOnce(tx, plans); err != nil {
+		return err
+	}
+	return backfillBeefTVStudioPlanCopyOnce(tx, plans)
+}
+
+const beefTVStudioPlanCopyV2OptionKey = "beeftv_studio_plan_copy_v2"
+
+func backfillBeefTVStudioPlanCopyOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
+	if tx == nil || !tx.Migrator().HasTable(&Option{}) {
+		return nil
+	}
+	var done Option
+	err := tx.Where(&Option{Key: beefTVStudioPlanCopyV2OptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.Code != BeefTVPlanStudio {
+			continue
+		}
+		// Only refresh rows still carrying the previous built-in default title so
+		// custom operator edits are preserved.
+		if err := tx.Model(&BeefTVMembershipPlan{}).
+			Where("code = ? AND name = ?", BeefTVPlanStudio, "Studio 团队版").
+			Updates(map[string]any{
+				"name":          plan.Name,
+				"description":   plan.Description,
+				"features_json": plan.FeaturesJSON,
+				"updated_at":    plan.UpdatedAt,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Save(&Option{
+		Key:   beefTVStudioPlanCopyV2OptionKey,
+		Value: "true",
+	}).Error
 }
 
 func backfillBeefTVWebEntitlementDefaultsOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
@@ -598,28 +639,17 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 			MembershipID:              best.ID,
 		}, nil
 	}
-	seatLimit := 5
-	storageLimit := int64(200) * beefTVGiB
-	dlLimit := int64(1) * beefTVTiB
-	historyDays := 90
-	planName := "Studio 团队版"
-	if studioPlan != nil {
-		seatLimit = studioPlan.IncludedSeats
-		storageLimit = studioPlan.StorageLimitBytes
-		dlLimit = studioPlan.MonthlyDownloadBytes
-		historyDays = studioPlan.VersionHistoryDays
-		planName = studioPlan.Name
-	}
+	_ = studioPlan
 	return &EffectiveBeefTVMembership{
 		PlanCode:                  BeefTVPlanStudio,
-		PlanName:                  planName,
+		PlanName:                  "未开通团队云空间",
 		Scope:                     BeefTVMembershipScopeTeam,
-		Status:                    BeefTVMembershipStatusExpired,
-		BillingCycle:              BeefTVBillingCycleManual,
-		SeatLimit:                 seatLimit,
-		StorageLimitBytes:         storageLimit,
-		MonthlyDownloadBytes:      dlLimit,
-		VersionHistoryDays:        historyDays,
+		Status:                    BeefTVMembershipStatusNone,
+		BillingCycle:              "",
+		SeatLimit:                 0,
+		StorageLimitBytes:         0,
+		MonthlyDownloadBytes:      0,
+		VersionHistoryDays:        0,
 		WebAccessEnabled:          false,
 		MonthlyCloudExportMinutes: 0,
 	}, nil
@@ -660,7 +690,7 @@ func HasUserWebEditionAccessWithDB(tx *gorm.DB, userID int, now int64) (bool, st
 		tx.Migrator().HasTable(&BeefTVMembership{}) && tx.Migrator().HasTable(&BeefTVMembershipPlan{}) {
 		var teamIDs []int
 		if err := tx.Model(&BeefTVTeamMember{}).
-			Where("user_id = ? AND status = ?", userID, BeefTVTeamMemberStatusActive).
+			Where("user_id = ? AND status = ? AND cloud_sync_enabled = ?", userID, BeefTVTeamMemberStatusActive, true).
 			Order("joined_at ASC, id ASC").
 			Pluck("team_id", &teamIDs).Error; err != nil {
 			return false, "", err
@@ -706,7 +736,7 @@ func HasWebTokenSpaceAccess(ctx context.Context, userID int, teamID int) (bool, 
 		}
 		var memberCount int64
 		if err := db.Model(&BeefTVTeamMember{}).
-			Where("team_id = ? AND user_id = ? AND status = ?", teamID, userID, BeefTVTeamMemberStatusActive).
+			Where("team_id = ? AND user_id = ? AND status = ? AND cloud_sync_enabled = ?", teamID, userID, BeefTVTeamMemberStatusActive, true).
 			Count(&memberCount).Error; err != nil {
 			return false, err
 		}
@@ -1051,14 +1081,12 @@ func AdminGrantBeefTVMembership(params BeefTVAdminGrantParams, now time.Time) (*
 			return ErrBeefTVInvalidSeatCount
 		}
 		if ownerType == BeefTVMembershipOwnerTeam {
-			var seatUsed int64
-			if err := tx.Model(&BeefTVTeamMember{}).
-				Where("team_id = ? AND status IN ?", ownerID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-				Count(&seatUsed).Error; err != nil {
-				return err
+			seatUsed, sErr := countTeamCloudSyncSeatsWithDB(tx, ownerID)
+			if sErr != nil {
+				return sErr
 			}
 			if seatLimit < int(seatUsed) {
-				return fmt.Errorf("%w：当前已有 %d 位成员，套餐席位数不能少于现有成员数", ErrBeefTVTeamSeatFull, seatUsed)
+				return fmt.Errorf("%w：当前已有 %d 位成员分配了云同步席位，总席位不能少于已分配席位数", ErrBeefTVTeamCloudSyncSeatFull, seatUsed)
 			}
 		}
 
@@ -1116,6 +1144,11 @@ func AdminGrantBeefTVMembership(params BeefTVAdminGrantParams, now time.Time) (*
 		}
 		if err := tx.Create(&created).Error; err != nil {
 			return err
+		}
+		if ownerType == BeefTVMembershipOwnerTeam {
+			if err := ensureTeamCloudSyncOwnerSeatWithDB(tx, ownerID, nowUnix); err != nil {
+				return err
+			}
 		}
 		out.Membership = &created
 		out.Team = team

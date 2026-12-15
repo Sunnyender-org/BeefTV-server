@@ -62,6 +62,9 @@ export function seoPolicyForPath(pathname) {
     normalized === '/risk' ||
     normalized.startsWith('/risk/') ||
     normalized === '/subscription' ||
+    normalized === '/membership' ||
+    normalized === '/cloud-space' ||
+    normalized === '/team' ||
     normalized === '/setting' ||
     normalized === '/task' ||
     normalized === '/compute' ||

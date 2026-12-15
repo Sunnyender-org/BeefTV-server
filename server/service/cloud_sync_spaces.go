@@ -56,6 +56,7 @@ type cloudSyncSpaceContext struct {
 	MonthlyDownloadLimitBytes int64
 	VersionHistoryDays        int
 	UsageMonth                string
+	CloudSyncSeatAssigned     bool
 	CanWrite                  bool
 	CanPurgeTrash             bool
 }
@@ -72,15 +73,31 @@ func (s cloudSyncSpaceContext) buildObjectKey(sha256Hex string) (string, error) 
 	return BuildCloudSyncBlobObjectKeyForSpace(s.TeamID, s.OwnerUserID, sha256Hex)
 }
 
+func (s cloudSyncSpaceContext) requireReadAccess() error {
+	if s.TeamID <= 0 {
+		return nil
+	}
+	if s.PlanStatus == model.BeefTVMembershipStatusNone {
+		return newCloudSyncError(http.StatusForbidden, "sync_team_cloud_not_activated", "该团队暂未开通团队云空间（Studio），不影响团队共享算力池使用")
+	}
+	if !s.CloudSyncSeatAssigned {
+		return newCloudSyncError(http.StatusForbidden, "sync_team_seat_unassigned", "你尚未获分配该团队的云同步席位，请联系团队管理员在「团队」页分配席位")
+	}
+	return nil
+}
+
 func (s cloudSyncSpaceContext) requireWriteAccess() error {
+	if err := s.requireReadAccess(); err != nil {
+		return err
+	}
 	if s.CanWrite {
 		return nil
 	}
 	if s.TeamID > 0 {
 		if s.PlanStatus == model.BeefTVMembershipStatusGrace {
-			return newCloudSyncError(http.StatusPaymentRequired, "sync_membership_expired", "团队 Studio 会员已进入宽限期，当前仅支持拉取备份，请续费后再上传新内容")
+			return newCloudSyncError(http.StatusPaymentRequired, "sync_membership_expired", "团队云空间套餐已进入宽限期，当前仅支持拉取备份，请续费后再上传新内容")
 		}
-		return newCloudSyncError(http.StatusPaymentRequired, "sync_membership_expired", "团队 Studio 会员已到期，当前仅支持拉取备份，请续费后再上传新内容")
+		return newCloudSyncError(http.StatusPaymentRequired, "sync_membership_expired", "团队云空间套餐已到期，当前仅支持拉取备份，请续费后再上传新内容")
 	}
 	return newCloudSyncError(http.StatusPaymentRequired, "sync_membership_expired", "当前套餐暂不支持写入云端，请续费后再试")
 }
@@ -104,6 +121,7 @@ type CloudSyncSpaceSummary struct {
 	MonthlyDownloadLimitBytes int64  `json:"monthly_download_limit_bytes"`
 	MonthlyDownloadUsedBytes  int64  `json:"monthly_download_used_bytes"`
 	CanvasCount               int64  `json:"canvas_count"`
+	CloudSyncSeatAssigned     bool   `json:"cloud_sync_seat_assigned"`
 	CanWrite                  bool   `json:"can_write"`
 	CanPurgeTrash             bool   `json:"can_purge_trash"`
 }
@@ -218,6 +236,7 @@ func resolvePersonalSpaceContext(db *gorm.DB, userID int, nowTime time.Time, cfg
 		MonthlyDownloadLimitBytes: cfg.DefaultMonthlyDownloadBytes,
 		VersionHistoryDays:        7,
 		UsageMonth:                usageMonth,
+		CloudSyncSeatAssigned:     true,
 		CanWrite:                  true,
 		CanPurgeTrash:             true,
 	}
@@ -304,14 +323,14 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 
 	effPlan, err := model.ResolveEffectiveTeamMembershipWithDB(db, team.ID, nowTime.Unix())
 	if err != nil {
-		return cloudSyncSpaceContext{}, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询团队会员套餐失败")
+		return cloudSyncSpaceContext{}, newCloudSyncError(http.StatusInternalServerError, "sync_internal_error", "查询团队云空间套餐失败")
 	}
-	storageLimit := int64(200) << 30
-	dlLimit := int64(1) << 40
-	versionHistoryDays := 90
+	storageLimit := int64(0)
+	dlLimit := int64(0)
+	versionHistoryDays := 0
 	planCode := model.BeefTVPlanStudio
-	planName := "Studio 团队版"
-	planStatus := model.BeefTVMembershipStatusExpired
+	planName := "未开通团队云空间"
+	planStatus := model.BeefTVMembershipStatusNone
 	webAccessEnabled := false
 	monthlyCloudExportMinutes := 0
 	var periodEnd int64
@@ -320,27 +339,25 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 		planName = effPlan.PlanName
 		planStatus = effPlan.Status
 		periodEnd = effPlan.CurrentPeriodEnd
-		webAccessEnabled = model.IsWebEditionEntitled(effPlan)
-		if webAccessEnabled {
-			monthlyCloudExportMinutes = effPlan.MonthlyCloudExportMinutes
-		}
-		if effPlan.StorageLimitBytes > 0 {
+		if planStatus != model.BeefTVMembershipStatusNone {
 			storageLimit = effPlan.StorageLimitBytes
-		}
-		if effPlan.MonthlyDownloadBytes > 0 {
 			dlLimit = effPlan.MonthlyDownloadBytes
-		}
-		if effPlan.VersionHistoryDays > 0 {
 			versionHistoryDays = effPlan.VersionHistoryDays
+			if member.CloudSyncEnabled {
+				webAccessEnabled = model.IsWebEditionEntitled(effPlan)
+				if webAccessEnabled {
+					monthlyCloudExportMinutes = effPlan.MonthlyCloudExportMinutes
+				}
+			}
 		}
 	}
 	hasOverride := false
-	if team.CustomStorageLimitBytes > 0 {
+	if team.CustomStorageLimitBytes > 0 && planStatus != model.BeefTVMembershipStatusNone {
 		storageLimit = team.CustomStorageLimitBytes
 		hasOverride = true
 	}
 
-	canPurge := member.Role == model.BeefTVTeamRoleOwner || member.Role == model.BeefTVTeamRoleAdmin
+	canPurge := planStatus != model.BeefTVMembershipStatusNone && (member.Role == model.BeefTVTeamRoleOwner || member.Role == model.BeefTVTeamRoleAdmin)
 	return cloudSyncSpaceContext{
 		TeamID:                    team.ID,
 		TeamPublicID:              team.PublicID,
@@ -363,12 +380,13 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 		MonthlyDownloadLimitBytes: dlLimit,
 		VersionHistoryDays:        versionHistoryDays,
 		UsageMonth:                model.BeefTVBillingMonthCST(nowTime),
-		CanWrite:                  planStatus == model.BeefTVMembershipStatusActive,
+		CloudSyncSeatAssigned:     member.CloudSyncEnabled,
+		CanWrite:                  planStatus == model.BeefTVMembershipStatusActive && member.CloudSyncEnabled,
 		CanPurgeTrash:             canPurge,
 	}, nil
 }
 
-func resolveCloudSyncSpace(ctx context.Context, userID int, teamPublicID string, cfg CloudSyncConfig) (cloudSyncSpaceContext, error) {
+func resolveCloudSyncSpaceForStatus(ctx context.Context, userID int, teamPublicID string, cfg CloudSyncConfig) (cloudSyncSpaceContext, error) {
 	db := model.DB.WithContext(ctx)
 	nowTime := cloudSyncNow()
 	trimmedTeam := strings.TrimSpace(teamPublicID)
@@ -376,6 +394,17 @@ func resolveCloudSyncSpace(ctx context.Context, userID int, teamPublicID string,
 		return resolvePersonalSpaceContext(db, userID, nowTime, cfg)
 	}
 	return resolveTeamSpaceContext(db, userID, trimmedTeam, nowTime)
+}
+
+func resolveCloudSyncSpace(ctx context.Context, userID int, teamPublicID string, cfg CloudSyncConfig) (cloudSyncSpaceContext, error) {
+	space, err := resolveCloudSyncSpaceForStatus(ctx, userID, teamPublicID, cfg)
+	if err != nil {
+		return cloudSyncSpaceContext{}, err
+	}
+	if err := space.requireReadAccess(); err != nil {
+		return cloudSyncSpaceContext{}, err
+	}
+	return space, nil
 }
 
 func sumCloudSyncSpaceReadyBytes(db *gorm.DB, teamID, ownerUserID int) (int64, int64, error) {
@@ -568,6 +597,7 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			MonthlyDownloadLimitBytes: personalCtx.MonthlyDownloadLimitBytes,
 			MonthlyDownloadUsedBytes:  personalDlUsed,
 			CanvasCount:               personalCanvasCount,
+			CloudSyncSeatAssigned:     true,
 			CanWrite:                  personalCtx.CanWrite,
 			CanPurgeTrash:             true,
 		},
@@ -604,17 +634,22 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			continue
 		}
 		var tUsed int64
-		if db.Migrator().HasTable(&model.CloudSyncBlob{}) {
-			tUsed, _, _ = sumCloudSyncSpaceReadyBytes(db, t.ID, 0)
-		}
-		tDlUsed, _, _ := getCloudSyncMonthlyDownloadUsage(db, model.CloudSyncScopeTypeTeam, t.ID, usageMonth)
+		var tDlUsed int64
 		var tCanvasCount int64
-		if db.Migrator().HasTable(&model.CloudSyncCanvas{}) {
-			_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = ? AND user_id = 0 AND deleted = ?", t.ID, false).Count(&tCanvasCount).Error
-		}
 		var mUsed int64
-		if m.StorageLimitBytes > 0 && db.Migrator().HasTable(&model.CloudSyncBlob{}) {
-			mUsed, _ = sumCloudSyncMemberTeamReadyBytes(db, t.ID, userID)
+		canSeeTeamCloudStats := tCtx.PlanStatus != model.BeefTVMembershipStatusNone &&
+			(tCtx.CloudSyncSeatAssigned || tCtx.Role == model.BeefTVTeamRoleOwner || tCtx.Role == model.BeefTVTeamRoleAdmin)
+		if canSeeTeamCloudStats {
+			if db.Migrator().HasTable(&model.CloudSyncBlob{}) {
+				tUsed, _, _ = sumCloudSyncSpaceReadyBytes(db, t.ID, 0)
+			}
+			tDlUsed, _, _ = getCloudSyncMonthlyDownloadUsage(db, model.CloudSyncScopeTypeTeam, t.ID, usageMonth)
+			if db.Migrator().HasTable(&model.CloudSyncCanvas{}) {
+				_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = ? AND user_id = 0 AND deleted = ?", t.ID, false).Count(&tCanvasCount).Error
+			}
+			if m.StorageLimitBytes > 0 && db.Migrator().HasTable(&model.CloudSyncBlob{}) {
+				mUsed, _ = sumCloudSyncMemberTeamReadyBytes(db, t.ID, userID)
+			}
 		}
 		spaces = append(spaces, CloudSyncSpaceSummary{
 			SpaceType:                 CloudSyncSpaceTypeTeam,
@@ -633,6 +668,7 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			MonthlyDownloadLimitBytes: tCtx.MonthlyDownloadLimitBytes,
 			MonthlyDownloadUsedBytes:  tDlUsed,
 			CanvasCount:               tCanvasCount,
+			CloudSyncSeatAssigned:     tCtx.CloudSyncSeatAssigned,
 			CanWrite:                  tCtx.CanWrite,
 			CanPurgeTrash:             tCtx.CanPurgeTrash,
 		})
@@ -711,19 +747,16 @@ func GetTeamCloudSyncSummaryForWeb(ctx context.Context, team *model.BeefTVTeam, 
 	if trashHours <= 0 {
 		trashHours = 24
 	}
-	storageLimit := int64(200) << 30
-	dlLimit := int64(1) << 40
-	if effPlan != nil {
-		if effPlan.StorageLimitBytes > 0 {
-			storageLimit = effPlan.StorageLimitBytes
-		}
-		if effPlan.MonthlyDownloadBytes > 0 {
-			dlLimit = effPlan.MonthlyDownloadBytes
-		}
+	activated := effPlan != nil && effPlan.Status != model.BeefTVMembershipStatusNone
+	storageLimit := int64(0)
+	dlLimit := int64(0)
+	if activated {
+		storageLimit = effPlan.StorageLimitBytes
+		dlLimit = effPlan.MonthlyDownloadBytes
 	}
 	hasOverride := false
 	customBytes := int64(0)
-	if team != nil && team.CustomStorageLimitBytes > 0 {
+	if team != nil && team.CustomStorageLimitBytes > 0 && activated {
 		storageLimit = team.CustomStorageLimitBytes
 		hasOverride = true
 		customBytes = team.CustomStorageLimitBytes

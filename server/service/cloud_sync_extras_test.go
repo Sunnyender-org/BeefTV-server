@@ -141,11 +141,12 @@ func TestCloudSyncCanvasSessionsPrivacyCapAndTrashGC(t *testing.T) {
 	team, _, err := model.CreateBeefTVTeamForAdmin(1, "Drama Studio", 5, 30, now)
 	require.NoError(t, err)
 	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleRootUser,
-		TeamPublicID: team.PublicID,
-		TargetUserID: 2,
-		Role:         model.BeefTVTeamRoleMember,
-		LimitMode:    model.BeefTVLimitModeUnlimited,
+		ActorRole:        common.RoleRootUser,
+		TeamPublicID:     team.PublicID,
+		TargetUserID:     2,
+		Role:             model.BeefTVTeamRoleMember,
+		LimitMode:        model.BeefTVLimitModeUnlimited,
+		CloudSyncEnabled: true,
 	}, now)
 	require.NoError(t, err)
 

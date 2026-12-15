@@ -1030,11 +1030,12 @@ func TestCloudSyncPreferencesAndSessionsHTTP(t *testing.T) {
 	team, _, err := model.CreateBeefTVTeamForAdmin(env.userA.Id, "Studio Alpha", 5, 30, time.Now())
 	require.NoError(t, err)
 	_, _, err = model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleRootUser,
-		TeamPublicID: team.PublicID,
-		TargetUserID: env.userB.Id,
-		Role:         model.BeefTVTeamRoleMember,
-		LimitMode:    model.BeefTVLimitModeUnlimited,
+		ActorRole:        common.RoleRootUser,
+		TeamPublicID:     team.PublicID,
+		TargetUserID:     env.userB.Id,
+		Role:             model.BeefTVTeamRoleMember,
+		LimitMode:        model.BeefTVLimitModeUnlimited,
+		CloudSyncEnabled: true,
 	}, time.Now())
 	require.NoError(t, err)
 

@@ -66,9 +66,12 @@ func writeBeefTVDomainError(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrInsufficientWalletQuota),
 		errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient),
 		errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded),
-		errors.Is(err, model.ErrBeefTVStudioRequired):
+		errors.Is(err, model.ErrBeefTVStudioRequired),
+		errors.Is(err, model.ErrBeefTVTeamCloudSyncRequired):
 		status = http.StatusPaymentRequired
 	case errors.Is(err, model.ErrBeefTVTeamSeatFull),
+		errors.Is(err, model.ErrBeefTVTeamMemberCapReached),
+		errors.Is(err, model.ErrBeefTVUserOwnedTeamCapReached),
 		errors.Is(err, model.ErrBeefTVTeamAlreadyMember),
 		errors.Is(err, model.ErrBeefTVMembershipOrderConflict):
 		status = http.StatusConflict
@@ -180,7 +183,7 @@ func isActiveBeefTVTeamManager(m model.BeefTVTeamMember) bool {
 // buildBeefTVTeamPayload is the single role-scoped team view builder shared by
 // /v1/beeftv/connection, OAuth token delivery, and /api/beeftv/teams/:id so
 // regular members and frozen admins never receive exact team cash balance fields.
-func buildBeefTVTeamPayload(team model.BeefTVTeam, includeFinancials bool, seatUsed *int64) gin.H {
+func buildBeefTVTeamPayload(team model.BeefTVTeam, includeFinancials bool, seatUsed *int64, memberCount *int64) gin.H {
 	teamPayload := gin.H{
 		"id":               team.PublicID,
 		"name":             team.Name,
@@ -195,6 +198,10 @@ func buildBeefTVTeamPayload(team model.BeefTVTeam, includeFinancials bool, seatU
 		teamPayload["request_count"] = team.RequestCount
 		if seatUsed != nil {
 			teamPayload["seat_used"] = *seatUsed
+			teamPayload["cloud_sync_seat_used"] = *seatUsed
+		}
+		if memberCount != nil {
+			teamPayload["member_count"] = *memberCount
 		}
 		if cny := formatBeefTVQuotaCNY(team.Quota); cny != "" {
 			teamPayload["balance_cny"] = cny
@@ -213,6 +220,7 @@ func projectBeefTVMemberSelf(m model.BeefTVTeamMember, now time.Time) gin.H {
 		"limit_mode":            m.LimitMode,
 		"spend_limit_quota":     m.SpendLimitQuota,
 		"storage_limit_bytes":   m.StorageLimitBytes,
+		"cloud_sync_enabled":    m.CloudSyncEnabled,
 		"total_used_quota":      m.TotalUsedQuota,
 		"month_used_quota":      monthUsed,
 		"usage_month":           model.BeefTVBillingMonthCST(now),
@@ -235,9 +243,12 @@ func projectBeefTVMemberSelf(m model.BeefTVTeamMember, now time.Time) gin.H {
 // projectBeefTVTeamSummary enforces strict role-based data visibility:
 // regular members and frozen admins NEVER receive the exact team cash balance or other members' data.
 func projectBeefTVTeamSummary(s model.BeefTVTeamSummary, now time.Time) gin.H {
-	seatUsed := s.SeatUsed
+	seatUsed := s.CloudSyncSeatUsed
+	memberCount := s.MemberCount
+	teamPayload := buildBeefTVTeamPayload(s.Team, isActiveBeefTVTeamManager(s.Member), &seatUsed, &memberCount)
+	teamPayload["member_cap"] = model.EffectiveTeamMemberCap(s.Membership)
 	return gin.H{
-		"team":       buildBeefTVTeamPayload(s.Team, isActiveBeefTVTeamManager(s.Member), &seatUsed),
+		"team":       teamPayload,
 		"my_role":    s.Member.Role,
 		"my_member":  projectBeefTVMemberSelf(s.Member, now),
 		"membership": s.Membership,
@@ -325,6 +336,60 @@ func ListBeefTVTeams(c *gin.Context) {
 	})
 }
 
+type beefTVCreateTeamRequest struct {
+	Name string `json:"name"`
+}
+
+// CreateBeefTVTeam lets any signed-in user freely create a shared-wallet team
+// (up to 5 owned teams per account, up to 100 members per team; team cloud space is optional).
+func CreateBeefTVTeam(c *gin.Context) {
+	if !requireBeefTVEnterpriseSite(c) {
+		return
+	}
+	userID := c.GetInt("id")
+	var req beefTVCreateTeamRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		return
+	}
+	now := time.Now()
+	team, err := model.CreateBeefTVTeamForUser(userID, req.Name, now)
+	if err != nil {
+		writeBeefTVDomainError(c, err)
+		return
+	}
+	member, mErr := model.GetBeefTVTeamMember(team.ID, userID)
+	if mErr != nil {
+		common.ApiError(c, mErr)
+		return
+	}
+	effPlan, pErr := model.ResolveEffectiveTeamMembership(team.ID, now.Unix())
+	if pErr != nil {
+		common.ApiError(c, pErr)
+		return
+	}
+	recordEnterpriseManageLogWithOther(userID,
+		fmt.Sprintf("免费创建团队「%s」（%s）", team.Name, team.PublicID),
+		map[string]interface{}{
+			"category":       logCategoryBeefTVTeam,
+			"action":         "create_team",
+			"team_public_id": team.PublicID,
+			"team_name":      team.Name,
+		},
+	)
+	seatUsed := int64(0)
+	memberCount := int64(1)
+	teamPayload := buildBeefTVTeamPayload(*team, true, &seatUsed, &memberCount)
+	teamPayload["member_cap"] = model.EffectiveTeamMemberCap(effPlan)
+	common.ApiSuccess(c, gin.H{
+		"team":           teamPayload,
+		"my_role":        member.Role,
+		"my_member":      projectBeefTVMemberSelf(*member, now),
+		"membership":     effPlan,
+		"quota_per_unit": common.QuotaPerUnit,
+	})
+}
+
 func GetBeefTVTeamDetail(c *gin.Context) {
 	if !requireBeefTVEnterpriseSite(c) {
 		return
@@ -350,13 +415,23 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 	}
 
 	isManager := isActiveBeefTVTeamManager(*member)
-	teamPayload := buildBeefTVTeamPayload(*team, isManager, nil)
+	teamPayload := buildBeefTVTeamPayload(*team, isManager, nil, nil)
+	teamPayload["member_cap"] = model.EffectiveTeamMemberCap(effPlan)
+	cloudSyncSummary := service.GetTeamCloudSyncSummaryForWeb(c.Request.Context(), team, effPlan)
+	hasActiveSeat := member.Status == model.BeefTVTeamMemberStatusActive && member.CloudSyncEnabled
+	if !isManager && !hasActiveSeat {
+		cloudSyncSummary.StorageUsedBytes = 0
+		cloudSyncSummary.BlobCount = 0
+		cloudSyncSummary.CanvasCount = 0
+		cloudSyncSummary.TrashCanvasCount = 0
+		cloudSyncSummary.MonthlyDownloadUsedBytes = 0
+	}
 	resp := gin.H{
 		"team":           teamPayload,
 		"my_role":        member.Role,
 		"my_member":      projectBeefTVMemberSelf(*member, now),
 		"membership":     effPlan,
-		"cloud_sync":     service.GetTeamCloudSyncSummaryForWeb(c.Request.Context(), team, effPlan),
+		"cloud_sync":     cloudSyncSummary,
 		"quota_per_unit": common.QuotaPerUnit,
 		"currency":       "CNY",
 		"billing_month":  model.BeefTVBillingMonthCST(now),
@@ -373,11 +448,136 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 			common.ApiError(c, iErr)
 			return
 		}
-		teamPayload["seat_used"] = len(members)
+		var cloudSyncSeatUsed int64
+		for _, mv := range members {
+			if mv.CloudSyncEnabled {
+				cloudSyncSeatUsed++
+			}
+		}
+		teamPayload["member_count"] = len(members)
+		teamPayload["seat_used"] = cloudSyncSeatUsed
+		teamPayload["cloud_sync_seat_used"] = cloudSyncSeatUsed
 		resp["members"] = members
 		resp["invites"] = invites
 	}
 	common.ApiSuccess(c, resp)
+}
+
+// GetBeefTVTeamUsageLogs returns role-scoped team-billed model usage logs:
+// active Owner/Admin can view all members or filter by member_user_id;
+// regular members (and frozen admins) only ever see their own calls in this team.
+func GetBeefTVTeamUsageLogs(c *gin.Context) {
+	if !requireBeefTVEnterpriseSite(c) {
+		return
+	}
+	userID := c.GetInt("id")
+	publicID := strings.TrimSpace(c.Param("public_id"))
+	team, err := model.GetBeefTVTeamByPublicID(publicID)
+	if err != nil {
+		writeBeefTVDomainError(c, err)
+		return
+	}
+	member, err := model.GetBeefTVTeamMember(team.ID, userID)
+	if err != nil || member.Status == model.BeefTVTeamMemberStatusRemoved {
+		writeBeefTVDomainError(c, model.ErrBeefTVTeamMemberNotFound)
+		return
+	}
+	canViewAll := isActiveBeefTVTeamManager(*member)
+	filterUserID := userID
+	if canViewAll {
+		filterUserID = 0
+		if rawUID := strings.TrimSpace(c.Query("member_user_id")); rawUID != "" {
+			parsedUID, parseErr := strconv.Atoi(rawUID)
+			if parseErr != nil || parsedUID <= 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的成员筛选 ID"})
+				return
+			}
+			filterUserID = parsedUID
+		}
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("p", "1"))
+	if page < 1 {
+		page = 1
+	}
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	modelName := strings.TrimSpace(c.Query("model_name"))
+	startTS, _ := strconv.ParseInt(strings.TrimSpace(c.Query("start_timestamp")), 10, 64)
+	endTS, _ := strconv.ParseInt(strings.TrimSpace(c.Query("end_timestamp")), 10, 64)
+
+	logs, total, netQuota, err := model.ListBeefTVTeamUsageLogs(team.ID, filterUserID, modelName, startTS, endTS, page, pageSize)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	userIDSet := make(map[int]struct{}, len(logs))
+	userIDs := make([]int, 0, len(logs))
+	for _, entry := range logs {
+		if entry != nil && entry.UserId > 0 {
+			if _, seen := userIDSet[entry.UserId]; !seen {
+				userIDSet[entry.UserId] = struct{}{}
+				userIDs = append(userIDs, entry.UserId)
+			}
+		}
+	}
+	displayByID := make(map[int]string, len(userIDs))
+	if len(userIDs) > 0 {
+		var users []model.User
+		if uErr := model.DB.Select("id", "username", "display_name").Where("id IN ?", userIDs).Find(&users).Error; uErr == nil {
+			for _, u := range users {
+				name := strings.TrimSpace(u.DisplayName)
+				if name == "" {
+					name = strings.TrimSpace(u.Username)
+				}
+				displayByID[u.Id] = name
+			}
+		}
+	}
+
+	items := make([]gin.H, 0, len(logs))
+	for _, entry := range logs {
+		if entry == nil {
+			continue
+		}
+		displayName := displayByID[entry.UserId]
+		if displayName == "" {
+			displayName = entry.Username
+		}
+		items = append(items, gin.H{
+			"id":                entry.Id,
+			"user_id":           entry.UserId,
+			"username":          entry.Username,
+			"display_name":      displayName,
+			"created_at":        entry.CreatedAt,
+			"type":              entry.Type,
+			"model_name":        entry.ModelName,
+			"quota":             entry.Quota,
+			"amount_cny":        formatBeefTVQuotaCNY(int64(entry.Quota)),
+			"prompt_tokens":     entry.PromptTokens,
+			"completion_tokens": entry.CompletionTokens,
+			"use_time":          entry.UseTime,
+			"content":           entry.Content,
+			"token_name":        entry.TokenName,
+			"request_id":        entry.RequestId,
+		})
+	}
+	common.ApiSuccess(c, gin.H{
+		"items":                items,
+		"total":                total,
+		"page":                 page,
+		"page_size":            pageSize,
+		"net_quota":            netQuota,
+		"net_cny":              formatBeefTVQuotaCNY(netQuota),
+		"can_view_all_members": canViewAll,
+		"quota_per_unit":       common.QuotaPerUnit,
+		"currency":             "CNY",
+	})
 }
 
 type beefTVUpdateTeamRequest struct {
@@ -554,6 +754,7 @@ type beefTVCreateInviteRequest struct {
 	SpendLimitCNY     json.RawMessage `json:"spend_limit_cny"`
 	SpendLimitQuota   *int64          `json:"spend_limit_quota"`
 	StorageLimitBytes *int64          `json:"storage_limit_bytes"`
+	CloudSyncEnabled  bool            `json:"cloud_sync_enabled"`
 	MaxUses           int             `json:"max_uses"`
 	ExpiresHours      int             `json:"expires_hours"`
 	Note              string          `json:"note"`
@@ -590,6 +791,7 @@ func CreateBeefTVTeamInvite(c *gin.Context) {
 		LimitMode:         req.LimitMode,
 		SpendLimitQuota:   limitQuota,
 		StorageLimitBytes: storageLimitBytes,
+		CloudSyncEnabled:  req.CloudSyncEnabled,
 		MaxUses:           req.MaxUses,
 		ExpiresHours:      req.ExpiresHours,
 		Note:              req.Note,
@@ -599,14 +801,15 @@ func CreateBeefTVTeamInvite(c *gin.Context) {
 		return
 	}
 	recordEnterpriseManageLogWithOther(userID,
-		fmt.Sprintf("创建团队邀请（%s，角色=%s，云空间上限=%s，最多可用 %d 次）",
-			publicID, invite.Role, formatCloudStorageOverrideLabel(invite.StorageLimitBytes), invite.MaxUses),
+		fmt.Sprintf("创建团队邀请（%s，角色=%s，云同步席位=%v，云空间上限=%s，最多可用 %d 次）",
+			publicID, invite.Role, invite.CloudSyncEnabled, formatCloudStorageOverrideLabel(invite.StorageLimitBytes), invite.MaxUses),
 		map[string]interface{}{
-			"category":       logCategoryBeefTVTeam,
-			"action":         "create_invite",
-			"team_public_id": publicID,
-			"invite_id":      invite.ID,
-			"role":           invite.Role,
+			"category":           logCategoryBeefTVTeam,
+			"action":             "create_invite",
+			"team_public_id":     publicID,
+			"invite_id":          invite.ID,
+			"role":               invite.Role,
+			"cloud_sync_enabled": invite.CloudSyncEnabled,
 		},
 	)
 	c.Header("Cache-Control", "no-store")
@@ -704,7 +907,8 @@ func AcceptBeefTVTeamInvite(c *gin.Context) {
 			"status":           team.Status,
 			"pool_has_balance": team.Quota > 0,
 		},
-		"my_member": projectBeefTVMemberSelf(*member, now),
+		"seat_assigned": member.CloudSyncEnabled,
+		"my_member":     projectBeefTVMemberSelf(*member, now),
 	})
 }
 
@@ -715,6 +919,7 @@ type beefTVUpdateMemberRequest struct {
 	SpendLimitCNY     json.RawMessage `json:"spend_limit_cny"`
 	SpendLimitQuota   *int64          `json:"spend_limit_quota"`
 	StorageLimitBytes *int64          `json:"storage_limit_bytes"`
+	CloudSyncEnabled  *bool           `json:"cloud_sync_enabled"`
 }
 
 func UpdateBeefTVTeamMember(c *gin.Context) {
@@ -750,14 +955,15 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 		LimitMode:         req.LimitMode,
 		SpendLimitQuota:   spendLimitQuota,
 		StorageLimitBytes: req.StorageLimitBytes,
+		CloudSyncEnabled:  req.CloudSyncEnabled,
 	})
 	if err != nil {
 		writeBeefTVDomainError(c, err)
 		return
 	}
 	recordEnterpriseManageLogWithOther(targetUserID,
-		fmt.Sprintf("团队管理员 #%d 调整成员 #%d 在团队 %s 的设置（角色=%s，状态=%s，消费限额模式=%s，云空间上限=%s）",
-			userID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
+		fmt.Sprintf("团队管理员 #%d 调整成员 #%d 在团队 %s 的设置（角色=%s，状态=%s，消费限额模式=%s，云同步席位=%v，云空间上限=%s）",
+			userID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, updated.CloudSyncEnabled, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
 		map[string]interface{}{
 			"category":            logCategoryBeefTVTeam,
 			"action":              "update_member",
@@ -767,6 +973,7 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 			"role":                updated.Role,
 			"status":              updated.Status,
 			"limit_mode":          updated.LimitMode,
+			"cloud_sync_enabled":  updated.CloudSyncEnabled,
 			"storage_limit_bytes": updated.StorageLimitBytes,
 		},
 	)
@@ -970,12 +1177,14 @@ func AdminGetUserBeefTVOverview(c *gin.Context) {
 			}
 		}
 		teamObj := gin.H{
-			"id":            s.Team.PublicID,
-			"name":          s.Team.Name,
-			"status":        s.Team.Status,
-			"owner_user_id": s.Team.OwnerUserID,
-			"seat_used":     s.SeatUsed,
-			"created_at":    s.Team.CreatedAt,
+			"id":                   s.Team.PublicID,
+			"name":                 s.Team.Name,
+			"status":               s.Team.Status,
+			"owner_user_id":        s.Team.OwnerUserID,
+			"member_count":         s.MemberCount,
+			"seat_used":            s.CloudSyncSeatUsed,
+			"cloud_sync_seat_used": s.CloudSyncSeatUsed,
+			"created_at":           s.Team.CreatedAt,
 		}
 		if canManage {
 			teamObj["quota"] = s.Team.Quota
@@ -1010,6 +1219,7 @@ type beefTVAdminAddMemberRequest struct {
 	SpendLimitCNY     json.RawMessage `json:"spend_limit_cny"`
 	SpendLimitQuota   *int64          `json:"spend_limit_quota"`
 	StorageLimitBytes *int64          `json:"storage_limit_bytes"`
+	CloudSyncEnabled  bool            `json:"cloud_sync_enabled"`
 }
 
 func writeBeefTVAdminMemberError(c *gin.Context, err error) {
@@ -1018,8 +1228,8 @@ func writeBeefTVAdminMemberError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "该用户不是该团队的有效成员"})
 	case errors.Is(err, model.ErrBeefTVTeamAlreadyMember):
 		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "该用户已经是该团队成员"})
-	case errors.Is(err, model.ErrBeefTVStudioRequired):
-		c.JSON(http.StatusPaymentRequired, gin.H{"success": false, "message": "目标团队的 Studio 会员尚未生效或已过期，暂无法加入成员"})
+	case errors.Is(err, model.ErrBeefTVStudioRequired), errors.Is(err, model.ErrBeefTVTeamCloudSyncRequired):
+		c.JSON(http.StatusPaymentRequired, gin.H{"success": false, "message": "目标团队尚未开通团队云空间（Studio）或已过期，暂无法分配云同步席位"})
 	default:
 		writeBeefTVDomainError(c, err)
 	}
@@ -1058,14 +1268,15 @@ func AdminAddBeefTVTeamMember(c *gin.Context) {
 		LimitMode:         req.LimitMode,
 		SpendLimitQuota:   limitQuota,
 		StorageLimitBytes: storageLimitBytes,
+		CloudSyncEnabled:  req.CloudSyncEnabled,
 	}, time.Now())
 	if err != nil {
 		writeBeefTVAdminMemberError(c, err)
 		return
 	}
 	recordEnterpriseManageLogWithOther(req.UserID,
-		fmt.Sprintf("管理员 #%d 将用户 #%d 加入团队「%s」（%s，角色=%s，云空间上限=%s）",
-			actorID, req.UserID, team.Name, team.PublicID, member.Role, formatCloudStorageOverrideLabel(member.StorageLimitBytes)),
+		fmt.Sprintf("管理员 #%d 将用户 #%d 加入团队「%s」（%s，角色=%s，云同步席位=%v，云空间上限=%s）",
+			actorID, req.UserID, team.Name, team.PublicID, member.Role, member.CloudSyncEnabled, formatCloudStorageOverrideLabel(member.StorageLimitBytes)),
 		map[string]interface{}{
 			"category":            logCategoryBeefTVTeam,
 			"action":              "admin_add_member",
@@ -1074,6 +1285,7 @@ func AdminAddBeefTVTeamMember(c *gin.Context) {
 			"team_public_id":      team.PublicID,
 			"team_name":           team.Name,
 			"role":                member.Role,
+			"cloud_sync_enabled":  member.CloudSyncEnabled,
 			"storage_limit_bytes": member.StorageLimitBytes,
 		},
 	)
@@ -1111,14 +1323,14 @@ func AdminUpdateBeefTVTeamMember(c *gin.Context) {
 		v := parsed
 		spendLimitQuota = &v
 	}
-	updated, err := model.AdminUpdateBeefTVTeamMemberWithStorage(actorRole, publicID, targetUserID, req.Role, req.Status, req.LimitMode, spendLimitQuota, req.StorageLimitBytes)
+	updated, err := model.AdminUpdateBeefTVTeamMemberFull(actorRole, publicID, targetUserID, req.Role, req.Status, req.LimitMode, spendLimitQuota, req.StorageLimitBytes, req.CloudSyncEnabled)
 	if err != nil {
 		writeBeefTVAdminMemberError(c, err)
 		return
 	}
 	recordEnterpriseManageLogWithOther(targetUserID,
-		fmt.Sprintf("管理员 #%d 调整用户 #%d 在团队 %s 的成员设置（角色=%s，状态=%s，消费限额模式=%s，云空间上限=%s）",
-			actorID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
+		fmt.Sprintf("管理员 #%d 调整用户 #%d 在团队 %s 的成员设置（角色=%s，状态=%s，消费限额模式=%s，云同步席位=%v，云空间上限=%s）",
+			actorID, targetUserID, publicID, updated.Role, updated.Status, updated.LimitMode, updated.CloudSyncEnabled, formatCloudStorageOverrideLabel(updated.StorageLimitBytes)),
 		map[string]interface{}{
 			"category":            logCategoryBeefTVTeam,
 			"action":              "admin_update_member",
@@ -1128,6 +1340,7 @@ func AdminUpdateBeefTVTeamMember(c *gin.Context) {
 			"role":                updated.Role,
 			"status":              updated.Status,
 			"limit_mode":          updated.LimitMode,
+			"cloud_sync_enabled":  updated.CloudSyncEnabled,
 			"storage_limit_bytes": updated.StorageLimitBytes,
 		},
 	)
@@ -1195,6 +1408,12 @@ func AdminGetBeefTVTeamDetail(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	var cloudSyncSeatUsed int64
+	for _, mv := range members {
+		if mv.CloudSyncEnabled {
+			cloudSyncSeatUsed++
+		}
+	}
 	common.ApiSuccess(c, gin.H{
 		"team": gin.H{
 			"id":                         team.PublicID,
@@ -1205,7 +1424,9 @@ func AdminGetBeefTVTeamDetail(c *gin.Context) {
 			"used_quota":                 team.UsedQuota,
 			"request_count":              team.RequestCount,
 			"custom_storage_limit_bytes": team.CustomStorageLimitBytes,
-			"seat_used":                  len(members),
+			"member_count":               len(members),
+			"seat_used":                  cloudSyncSeatUsed,
+			"cloud_sync_seat_used":       cloudSyncSeatUsed,
 			"created_at":                 team.CreatedAt,
 		},
 		"membership":     effPlan,

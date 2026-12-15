@@ -26,11 +26,7 @@ var (
 const beefTVMembershipOrderPendingGraceSec int64 = 60
 
 func countTeamOccupiedSeatsWithDB(db *gorm.DB, teamID int) (int64, error) {
-	var seatUsed int64
-	err := db.Model(&BeefTVTeamMember{}).
-		Where("team_id = ? AND status IN ?", teamID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
-		Count(&seatUsed).Error
-	return seatUsed, err
+	return countTeamCloudSyncSeatsWithDB(db, teamID)
 }
 
 func hasConflictingPendingTeamOrderWithDB(db *gorm.DB, teamPublicID, action string, nowUnix int64) (bool, error) {
@@ -179,6 +175,13 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 				if teamName != "" && len([]rune(teamName)) > 60 {
 					return nil, ErrBeefTVTeamInvalidName
 				}
+				ownedCount, cErr := countUserOwnedActiveTeamsWithDB(DB, params.UserID)
+				if cErr != nil {
+					return nil, cErr
+				}
+				if int(ownedCount) >= BeefTVUserMaxOwnedTeams {
+					return nil, ErrBeefTVUserOwnedTeamCapReached
+				}
 			}
 		} else {
 			ownerType = BeefTVMembershipOwnerUser
@@ -224,7 +227,7 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 					return nil, sErr
 				}
 				if plan.IncludedSeats+extraSeats < int(seatUsed) {
-					return nil, fmt.Errorf("%w：当前团队已有 %d 名成员，总席位不能低于现有成员数", ErrBeefTVTeamSeatFull, seatUsed)
+					return nil, fmt.Errorf("%w：当前团队已分配 %d 个云同步席位，总席位不能低于已分配席位数", ErrBeefTVTeamSeatFull, seatUsed)
 				}
 				conflict, cErr := hasConflictingPendingTeamOrderWithDB(DB, teamPublicID, BeefTVMembershipOrderActionSubscribe, nowUnix)
 				if cErr != nil {
@@ -569,7 +572,7 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 						return sErr
 					}
 					if plan.IncludedSeats+extraSeats < int(seatUsed) {
-						return fmt.Errorf("%w：当前团队已有 %d 名成员，总席位不能低于现有成员数", ErrBeefTVTeamSeatFull, seatUsed)
+						return fmt.Errorf("%w：当前团队已分配 %d 个云同步席位，总席位不能低于已分配席位数", ErrBeefTVTeamSeatFull, seatUsed)
 					}
 				}
 			}
@@ -614,6 +617,11 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 			}
 			if err := tx.Create(&saved).Error; err != nil {
 				return err
+			}
+			if ownerType == BeefTVMembershipOwnerTeam {
+				if err := ensureTeamCloudSyncOwnerSeatWithDB(tx, ownerID, nowUnix); err != nil {
+					return err
+				}
 			}
 
 			order.MembershipID = saved.ID

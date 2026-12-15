@@ -39,6 +39,8 @@ mock.module('../../../helpers/utils.jsx', () => ({
 const { default: GlobalMembershipTeam } = await import('./GlobalMembershipTeam');
 const { MembershipCheckoutQRPanel } = await import('./MembershipModals');
 const { default: GlobalApiKeys } = await import('./GlobalApiKeys');
+const { default: TeamUsageLogsPanel } = await import('./TeamUsageLogsPanel');
+const { default: TeamControlTab } = await import('./TeamControlTab');
 
 const GB = 1024 ** 3;
 const TB = 1024 ** 4;
@@ -346,15 +348,77 @@ describe('GlobalMembershipTeam SSR rendering', () => {
         </UserContext.Provider>
       </MemoryRouter>,
     );
-    expect(html).toContain('会员独立支付');
-    expect(html).toContain('微信 / 支付宝续费 Pro');
-    expect(html).toContain('微信 / 支付宝开通 Studio');
+    expect(html).toContain('云空间独立扫码结算');
+    expect(html).toContain('续费 Pro 个人云空间');
+    expect(html).toContain('开通 Studio 团队云空间');
     expect(html).toContain('不扣减算力余额、不做自动扣费');
-    expect(html).toContain('会员独立订单记录');
+    expect(html).toContain('云空间独立订单记录');
     expect(html).toContain('WXM9A7K2P8L5M3N1Q6R4');
     expect(html).toContain('¥29.00');
     expect(html).toContain('已开通');
     expect(html).not.toContain('¥¥');
+  });
+
+  it('renders dedicated cloud_space and team page modes cleanly without cross-page clutter', () => {
+    const cloudHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/cloud-space']}>
+        <UserContext.Provider value={[{ user: { id: 1 } }, () => {}]}>
+          <StatusContext.Provider value={[{ status: { quota_per_unit: 500000 } }, () => {}]}>
+            <GlobalMembershipTeam
+              pageMode='cloud_space'
+              initialData={{
+                plans: SAMPLE_PLANS,
+                personal_membership: {
+                  plan_code: 'free',
+                  plan_name: '免费版',
+                  storage_limit_bytes: 1 * GB,
+                  current_period_end: 0,
+                  status: 'active',
+                },
+                teams: [],
+                wallet_quota: 500 * 500000,
+                quota_per_unit: 500000,
+                billing_month: '2026-12',
+              }}
+            />
+          </StatusContext.Provider>
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(cloudHtml).toContain('>云空间<');
+    expect(cloudHtml).toContain('管理团队');
+    expect(cloudHtml).toContain('含 5 个可分配云同步席位');
+
+    const teamHtml = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/team']}>
+        <UserContext.Provider value={[{ user: { id: 1 } }, () => {}]}>
+          <StatusContext.Provider value={[{ status: { quota_per_unit: 500000 } }, () => {}]}>
+            <GlobalMembershipTeam
+              pageMode='team'
+              initialData={{
+                plans: SAMPLE_PLANS,
+                personal_membership: {
+                  plan_code: 'free',
+                  plan_name: '免费版',
+                  storage_limit_bytes: 1 * GB,
+                  current_period_end: 0,
+                  status: 'active',
+                },
+                teams: [],
+                wallet_quota: 500 * 500000,
+                quota_per_unit: 500000,
+                billing_month: '2026-12',
+              }}
+            />
+          </StatusContext.Provider>
+        </UserContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(teamHtml).toContain('>团队<');
+    expect(teamHtml).toContain('免费创建团队');
+    expect(teamHtml).toContain('输入邀请码加入');
+    expect(teamHtml).toContain('最多 100 名成员');
+    expect(teamHtml).not.toContain('云空间套餐方案');
   });
 
   it('submits embedded Alipay QR form strictly once across repeated countdown re-renders', async () => {
@@ -464,5 +528,145 @@ describe('API Key team scope integration', () => {
       </MemoryRouter>,
     );
     expect(html).toContain('团队：后期剪辑团队');
+  });
+});
+
+describe('Decoupled Team Usage Logs & Expired Studio Controls', () => {
+  it('renders type 6 as refund (+¥) and type 2 as consume (-¥) in TeamUsageLogsPanel', () => {
+    const html = renderToStaticMarkup(
+      <TeamUsageLogsPanel
+        teamId='team_demo_1'
+        canViewAllMembers={true}
+        fmtQuota={(q) => `¥${(Number(q || 0) / 500000).toFixed(2)}`}
+        initialData={{
+          items: [
+            {
+              id: 1,
+              created_at: 1797336000,
+              username: 'alice',
+              model_name: 'seedance-2-0',
+              type: 2,
+              quota: 1000000,
+              content: '生成视频',
+            },
+            {
+              id: 2,
+              created_at: 1797336100,
+              username: 'alice',
+              model_name: 'seedance-2-0',
+              type: 6,
+              quota: 250000,
+              content: '任务失败退费',
+            },
+          ],
+          total: 2,
+          net_quota: 750000,
+          net_cny: '1.50',
+          can_view_all: true,
+        }}
+      />,
+    );
+    expect(html).toContain('扣费');
+    expect(html).toContain('-¥2.00');
+    expect(html).toContain('退费');
+    expect(html).toContain('+¥0.50');
+    expect(html).toContain('¥1.50');
+  });
+
+  it('shows expired Studio cloud-space state and keeps seat revocation accessible in TeamControlTab', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/console/team']}>
+        <TeamControlTab
+          teams={[
+          {
+            team: { id: 'team_exp', name: '到期工作室', status: 'active' },
+            my_role: 'owner',
+            membership: { status: 'expired', seat_limit: 5 },
+          },
+        ]}
+        effectiveTeamId='team_exp'
+        activeTeamDetail={{
+          team: {
+            id: 'team_exp',
+            name: '到期工作室',
+            status: 'active',
+            quota: 5000000,
+            used_quota: 500000,
+            member_count: 2,
+            member_cap: 100,
+            cloud_sync_seat_used: 2,
+          },
+          my_role: 'owner',
+          my_member: { user_id: 1, role: 'owner', status: 'active', cloud_sync_enabled: true },
+          membership: {
+            plan_code: 'studio',
+            plan_name: 'Studio 团队云空间',
+            status: 'expired',
+            seat_limit: 5,
+            current_period_end: 1790000000,
+            storage_limit_bytes: 200 * GB,
+            monthly_download_bytes: TB,
+          },
+          cloud_sync: {
+            storage_used_bytes: 10 * GB,
+            storage_limit_bytes: 200 * GB,
+            monthly_download_used_bytes: 0,
+            monthly_download_limit_bytes: TB,
+            canvas_count: 3,
+            trash_canvas_count: 1,
+          },
+          members: [
+            {
+              user_id: 1,
+              username: 'owner_u',
+              role: 'owner',
+              status: 'active',
+              limit_mode: 'unlimited',
+              cloud_sync_enabled: true,
+            },
+            {
+              user_id: 2,
+              username: 'editor_u',
+              role: 'member',
+              status: 'active',
+              limit_mode: 'monthly',
+              spend_limit_quota: 1000000,
+              cloud_sync_enabled: true,
+            },
+          ],
+          invites: [],
+        }}
+        detailLoading={false}
+        activeTeamSubTab='members'
+        setActiveTeamSubTab={() => {}}
+        teamLedger={{ items: [], total: 0, page: 1, loading: false }}
+        isTeamManager={true}
+        isTeamOwner={true}
+        studioPlan={{ code: 'studio', name: 'Studio 团队云空间' }}
+        walletQuota={0}
+        busy={false}
+        nowSeconds={1797336200}
+        fmtQuota={(q) => `¥${(Number(q || 0) / 500000).toFixed(2)}`}
+        onSelectTeam={() => {}}
+        onOpenCreateTeam={() => {}}
+        onOpenRenameTeam={() => {}}
+        onOpenTransfer={() => {}}
+        onOpenCreateInvite={() => {}}
+        onOpenJoinTeam={() => {}}
+        onOpenExpandSeats={() => {}}
+        onOpenSubscribeStudio={() => {}}
+        onOpenEditMember={() => {}}
+        onToggleMemberCloudSyncSeat={() => {}}
+        onSetRemoveTarget={() => {}}
+        onRevokeInvite={() => {}}
+          onPurgeTrash={() => {}}
+          onLoadLedger={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    expect(html).toContain('云空间已到期');
+    expect(html).toContain('/ 5 席');
+    expect(html).not.toContain('/ 0 席');
+    expect(html).toContain('>回收<');
   });
 });

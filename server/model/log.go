@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,7 +23,8 @@ import (
 type Log struct {
 	Id               int     `json:"id" gorm:"index:idx_created_at_id,priority:1;index:idx_user_id_id,priority:2"`
 	UserId           int     `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_uid_type_cat,priority:1"`
-	CreatedAt        int64   `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:2;index:idx_created_at_type;index:idx_uid_type_cat,priority:3"`
+	TeamId           int     `json:"team_id,omitempty" gorm:"default:0;index:idx_logs_team_created,priority:1"`
+	CreatedAt        int64   `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:2;index:idx_created_at_type;index:idx_uid_type_cat,priority:3;index:idx_logs_team_created,priority:2"`
 	Type             int     `json:"type" gorm:"index:idx_created_at_type;index:idx_uid_type_cat,priority:2"`
 	Content          string  `json:"content"`
 	Username         string  `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
@@ -261,6 +263,25 @@ func RecordLogForMarket(userId int, logType int, content, market string) {
 	RecordLogForMarketWithOther(userId, logType, content, market, nil)
 }
 
+func resolveLogTeamID(explicit int, other map[string]interface{}, c *gin.Context) int {
+	if explicit > 0 {
+		return explicit
+	}
+	if other != nil {
+		if raw, ok := other["team_id"]; ok && raw != nil {
+			if id := int(int64FromInterface(raw, 0)); id > 0 {
+				return id
+			}
+		}
+	}
+	if c != nil {
+		if id := c.GetInt("beeftv_team_id"); id > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
 func RecordLogForMarketWithOther(userId int, logType int, content, market string, other map[string]interface{}) {
 	if logType == LogTypeConsume && !common.LogConsumeEnabled {
 		return
@@ -273,6 +294,7 @@ func RecordLogForMarketWithOther(userId int, logType int, content, market string
 	log := &Log{
 		Market:    normalizeWalletMarket(market),
 		UserId:    userId,
+		TeamId:    resolveLogTeamID(0, other, nil),
 		Username:  username,
 		CreatedAt: common.GetTimestamp(),
 		Type:      logType,
@@ -310,6 +332,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	}
 	log := &Log{
 		UserId:           userId,
+		TeamId:           resolveLogTeamID(0, other, c),
 		Username:         username,
 		CreatedAt:        now,
 		Type:             LogTypeError,
@@ -414,6 +437,7 @@ func aggregateDuplicateErrorLog(userId int, channelId int, modelName string, tok
 
 type RecordConsumeLogParams struct {
 	ChannelId        int                    `json:"channel_id"`
+	TeamId           int                    `json:"team_id,omitempty"`
 	PromptTokens     int                    `json:"prompt_tokens"`
 	CompletionTokens int                    `json:"completion_tokens"`
 	ModelName        string                 `json:"model_name"`
@@ -516,7 +540,7 @@ func UpsertUsageReceiptConsumeLog(c *gin.Context, userId int, billingKey string,
 				ip = c.ClientIP()
 			}
 			log := &Log{
-				UserId: userId, Username: username, CreatedAt: common.GetTimestamp(), Type: LogTypeConsume,
+				UserId: userId, TeamId: resolveLogTeamID(params.TeamId, params.Other, c), Username: username, CreatedAt: common.GetTimestamp(), Type: LogTypeConsume,
 				Content: params.Content, PromptTokens: params.PromptTokens, CompletionTokens: params.CompletionTokens,
 				TokenName: params.TokenName, ModelName: params.ModelName, Quota: params.Quota,
 				ChannelId: params.ChannelId, TokenId: params.TokenId, UseTime: params.UseTimeSeconds,
@@ -581,6 +605,9 @@ func UpsertUsageReceiptConsumeLog(c *gin.Context, userId int, billingKey string,
 				updates[column] = value
 			}
 		}
+		if tid := resolveLogTeamID(params.TeamId, params.Other, c); tid > 0 {
+			updates["team_id"] = tid
+		}
 		if err := LOG_DB.Model(&Log{}).Where("id = ?", existing.Id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -636,6 +663,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	}
 	log := &Log{
 		UserId:           userId,
+		TeamId:           resolveLogTeamID(params.TeamId, params.Other, c),
 		Username:         username,
 		CreatedAt:        common.GetTimestamp(),
 		Type:             LogTypeConsume,
@@ -679,6 +707,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 
 type RecordTaskBillingLogParams struct {
 	UserId      int
+	TeamId      int
 	LogType     int
 	Content     string
 	ChannelId   int
@@ -867,6 +896,7 @@ func recordTaskBillingLog(params RecordTaskBillingLogParams, billingKey string) 
 	}
 	log := &Log{
 		UserId:         params.UserId,
+		TeamId:         resolveLogTeamID(params.TeamId, params.Other, nil),
 		Username:       username,
 		CreatedAt:      common.GetTimestamp(),
 		Type:           params.LogType,
@@ -1130,6 +1160,138 @@ func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	}
 	formatUserLogs(logs, startIdx)
 	return logs, total, err
+}
+
+// ListBeefTVTeamUsageLogs returns paginated team-billed model usage logs (consume & refund)
+// for a BeefTV team. Callers MUST enforce role scoping before calling (regular members pass
+// filterUserID = callerUserID; owner/admin may pass 0 for all members or a specific member ID).
+func ListBeefTVTeamUsageLogs(teamID int, filterUserID int, modelName string, startTimestamp, endTimestamp int64, page, pageSize int) ([]*Log, int64, int64, error) {
+	if teamID <= 0 || LOG_DB == nil {
+		return []*Log{}, 0, 0, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 20
+	}
+	baseTx := LOG_DB.Model(&Log{}).Where("logs.team_id = ? AND logs.type IN ?", teamID, []int{LogTypeConsume, LogTypeRefund})
+	if filterUserID > 0 {
+		baseTx = baseTx.Where("logs.user_id = ?", filterUserID)
+	}
+	if trimmedModel := strings.TrimSpace(modelName); trimmedModel != "" {
+		escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(trimmedModel)
+		baseTx = baseTx.Where("logs.model_name LIKE ? ESCAPE '!'", "%"+escaped+"%")
+	}
+	if startTimestamp > 0 {
+		baseTx = baseTx.Where("logs.created_at >= ?", startTimestamp)
+	}
+	if endTimestamp > 0 {
+		baseTx = baseTx.Where("logs.created_at <= ?", endTimestamp)
+	}
+	baseTx = excludeDeferredCursorHarnessUsage(baseTx, false)
+
+	// Aggregate exact net quota across matching rows (including task adjustments before projection).
+	var netAgg struct {
+		NetQuota int64 `gorm:"column:net_quota"`
+	}
+	if err := baseTx.Session(&gorm.Session{}).
+		Select(fmt.Sprintf("COALESCE(SUM(CASE WHEN logs.type = %d THEN logs.quota WHEN logs.type = %d THEN -logs.quota ELSE 0 END), 0) AS net_quota", LogTypeConsume, LogTypeRefund)).
+		Scan(&netAgg).Error; err != nil {
+		return nil, 0, 0, errors.New("统计团队消耗失败")
+	}
+
+	visibleTx := excludeTaskAdjustments(baseTx.Session(&gorm.Session{}))
+	var total int64
+	if err := visibleTx.Limit(logSearchCountLimit).Count(&total).Error; err != nil {
+		return nil, 0, 0, errors.New("查询团队消耗日志失败")
+	}
+	startIdx := (page - 1) * pageSize
+	var logs []*Log
+	if err := visibleTx.Order("logs.created_at DESC, logs.id DESC").Limit(pageSize).Offset(startIdx).Find(&logs).Error; err != nil {
+		return nil, 0, 0, errors.New("查询团队消耗日志失败")
+	}
+	if err := projectTaskUsageLogs(logs); err != nil {
+		return nil, 0, 0, err
+	}
+	formatUserLogs(logs, startIdx)
+	return logs, total, netAgg.NetQuota, nil
+}
+
+const beefTVLogsTeamIDBackfillOptionKey = "beeftv_logs_team_id_backfilled_v1"
+
+// BackfillBeefTVTeamLogIDsOnce populates logs.team_id from historical other JSON
+// for team-billed consume/refund rows created before logs.team_id was introduced.
+// Runs strictly once (guarded by options sentinel) and scopes to created_at >=
+// earliest beeftv_teams.created_at so startup stays fast even on large log tables.
+func BackfillBeefTVTeamLogIDsOnce(mainDB, logDB *gorm.DB) error {
+	if mainDB == nil || logDB == nil {
+		return nil
+	}
+	if !mainDB.Migrator().HasTable(&Option{}) || !mainDB.Migrator().HasTable(&BeefTVTeam{}) || !logDB.Migrator().HasTable(&Log{}) {
+		return nil
+	}
+	var done Option
+	err := mainDB.Where(&Option{Key: beefTVLogsTeamIDBackfillOptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+
+	var minCreated struct {
+		MinCreatedAt int64 `gorm:"column:min_created_at"`
+	}
+	if err := mainDB.Model(&BeefTVTeam{}).Select("COALESCE(MIN(created_at), 0) AS min_created_at").Scan(&minCreated).Error; err != nil {
+		return err
+	}
+	if minCreated.MinCreatedAt > 0 {
+		cutoff := minCreated.MinCreatedAt - 3600
+		if cutoff < 0 {
+			cutoff = 0
+		}
+		lastID := 0
+		const batchSize = 500
+		for {
+			var rows []struct {
+				Id    int    `gorm:"column:id"`
+				Other string `gorm:"column:other"`
+			}
+			if err := logDB.Model(&Log{}).
+				Select("id, other").
+				Where("id > ? AND created_at >= ? AND team_id = 0 AND type IN ?", lastID, cutoff, []int{LogTypeConsume, LogTypeRefund}).
+				Order("id ASC").
+				Limit(batchSize).
+				Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, r := range rows {
+				lastID = r.Id
+				if r.Other == "" || !strings.Contains(r.Other, "\"team_id\"") {
+					continue
+				}
+				var parsed struct {
+					TeamID int `json:"team_id"`
+				}
+				if jsonErr := json.Unmarshal([]byte(r.Other), &parsed); jsonErr == nil && parsed.TeamID > 0 {
+					if uErr := logDB.Model(&Log{}).Where("id = ? AND team_id = 0", r.Id).Update("team_id", parsed.TeamID).Error; uErr != nil {
+						return uErr
+					}
+				}
+			}
+			if len(rows) < batchSize {
+				break
+			}
+		}
+	}
+	return mainDB.Save(&Option{
+		Key:   beefTVLogsTeamIDBackfillOptionKey,
+		Value: "true",
+	}).Error
 }
 
 // ListAffiliateRewardLogs 返回某用户名下的返佣 / 邀请奖励日志（分页，按 id 倒序）。

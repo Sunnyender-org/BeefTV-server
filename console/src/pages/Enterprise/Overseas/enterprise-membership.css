@@ -1152,3 +1152,143 @@ body.beeftv-workspace-active .enterprise-membership-dialog .semi-modal .semi-mod
 .enterprise-order-muted {
   color: var(--global-soft);
 }
+
+.enterprise-plans-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--global-ink);
+}
+
+.enterprise-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--global-ink);
+}
+
+.enterprise-checkbox-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--global-ink);
+}
+
+.enterprise-seat-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.enterprise-seat-storage-meta {
+  display: block;
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--global-dim);
+}
+
+.enterprise-team-usage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.enterprise-team-usage-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.enterprise-team-usage-filters select,
+.enterprise-team-usage-search input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--global-line-strong);
+  border-radius: var(--workspace-radius-control, 8px);
+  background: var(--global-card);
+  color: var(--global-ink);
+  font-size: 13px;
+}
+
+.enterprise-team-usage-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 34px;
+  border: 1px solid var(--global-line-strong);
+  border-radius: var(--workspace-radius-control, 8px);
+  background: var(--global-card);
+  color: var(--global-soft);
+}
+
+.enterprise-team-usage-search input {
+  border: 0;
+  padding: 0;
+  height: 100%;
+  min-width: 150px;
+  outline: none;
+  background: transparent;
+}
+
+.enterprise-team-usage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: var(--workspace-radius-control, 8px);
+  background: var(--global-surface);
+  font-size: 13px;
+  color: var(--global-soft);
+}
+
+.enterprise-team-usage-summary strong {
+  color: var(--global-ink);
+  font-weight: 600;
+}
+
+.enterprise-team-usage-scope-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--global-dim);
+}
+
+.enterprise-usage-model-code {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--global-surface);
+  color: var(--global-ink);
+}
+
+.enterprise-usage-detail-cell {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--global-soft);
+}
+
+.enterprise-member-usage-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--global-line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.enterprise-member-usage-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--global-ink);
+}

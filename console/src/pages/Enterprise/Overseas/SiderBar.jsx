@@ -54,6 +54,8 @@ const routerMap = {
   redemption: '/console/redemption',
   topup: '/console/topup',
   membership: '/console/membership',
+  cloud_space: '/console/cloud-space',
+  team: '/console/team',
   user: '/console/user',
   subscription: '/console/subscription',
   business: '/console/business',
@@ -83,6 +85,8 @@ const analyticsEntryMap = {
   log: 'usage_logs',
   topup: 'topup',
   membership: 'membership',
+  cloud_space: 'cloud_space',
+  team: 'team',
   invitation: 'invitation',
   subscription: 'subscription_admin',
   business: 'business_review',
@@ -107,6 +111,8 @@ const GLOBAL_SIDEBAR_COPY = {
   accountMenu: '账号菜单',
   billing: '余额充值',
   membership: '会员与团队',
+  cloudSpace: '云空间',
+  team: '团队',
   invite: '邀请',
   pricing: '模型与价格',
   docs: '开发文档',
@@ -120,6 +126,8 @@ const GLOBAL_SIDEBAR_COPY = {
 const GLOBAL_CONSOLE_ROUTES = {
   topup: '/console/topup',
   membership: '/console/membership',
+  cloudSpace: '/console/cloud-space',
+  team: '/console/team',
   invitation: '/console/invitation',
   pricing: '/console/pricing',
   compute: '/console/compute',
@@ -127,7 +135,7 @@ const GLOBAL_CONSOLE_ROUTES = {
 };
 
 const BEEFTV_WORKSPACE_ORDER = [
-  'detail', 'topup', 'membership', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
+  'detail', 'topup', 'cloud_space', 'team', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
 ];
 
 const GLOBAL_AVATAR_COLORS = [
@@ -187,11 +195,26 @@ const SiderBar = ({ onNavigate = () => {} }) => {
               itemKey: 'topup',
               to: GLOBAL_CONSOLE_ROUTES.topup,
             },
-            {
-              text: GLOBAL_SIDEBAR_COPY.membership,
-              itemKey: 'membership',
-              to: GLOBAL_CONSOLE_ROUTES.membership,
-            },
+            ...(fixedExpanded
+              ? [
+                  {
+                    text: GLOBAL_SIDEBAR_COPY.cloudSpace,
+                    itemKey: 'cloud_space',
+                    to: GLOBAL_CONSOLE_ROUTES.cloudSpace,
+                  },
+                  {
+                    text: GLOBAL_SIDEBAR_COPY.team,
+                    itemKey: 'team',
+                    to: GLOBAL_CONSOLE_ROUTES.team,
+                  },
+                ]
+              : [
+                  {
+                    text: GLOBAL_SIDEBAR_COPY.membership,
+                    itemKey: 'membership',
+                    to: GLOBAL_CONSOLE_ROUTES.membership,
+                  },
+                ]),
             {
               text: fixedExpanded ? '邀请有礼' : GLOBAL_SIDEBAR_COPY.invite,
               itemKey: 'invitation',
@@ -227,6 +250,8 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         (item.itemKey === 'token' ||
           item.itemKey === 'topup' ||
           item.itemKey === 'membership' ||
+          item.itemKey === 'cloud_space' ||
+          item.itemKey === 'team' ||
           item.itemKey === 'invitation' ||
           item.itemKey === 'task' ||
           item.itemKey === 'compute')
@@ -464,8 +489,11 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     if (!matchingKey && currentPath === '/task') {
       matchingKey = 'task';
     }
-    if (!matchingKey && currentPath === '/membership') {
-      matchingKey = 'membership';
+    if (!matchingKey && (currentPath === '/membership' || currentPath === '/cloud-space')) {
+      matchingKey = fixedExpanded ? 'cloud_space' : 'membership';
+    }
+    if (!matchingKey && currentPath === '/team') {
+      matchingKey = 'team';
     }
     if (!matchingKey && currentPath === GLOBAL_CONSOLE_ROUTES.pricing) {
       matchingKey = 'pricing';

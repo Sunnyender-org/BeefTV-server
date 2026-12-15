@@ -45,6 +45,8 @@ import {
   Receipt,
   PieChart,
   Cpu,
+  Cloud,
+  Users,
 } from 'lucide-react';
 
 // 获取侧边栏Lucide图标组件
@@ -81,6 +83,10 @@ export function getLucideIcon(key, selected = false) {
       return <CreditCard {...commonProps} color={iconColor} />;
     case 'membership':
       return <Sparkles {...commonProps} color={iconColor} />;
+    case 'cloud_space':
+      return <Cloud {...commonProps} color={iconColor} />;
+    case 'team':
+      return <Users {...commonProps} color={iconColor} />;
     case 'invitation':
       return <HandHeart {...commonProps} color={iconColor} />;
     case 'channel':

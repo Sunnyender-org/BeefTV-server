@@ -799,7 +799,7 @@ func handleAlipayMembershipReturn(c *gin.Context, outTradeNo string, queryValues
 	if strings.TrimSpace(origin) == "" {
 		origin = "https://beeftv.cn"
 	}
-	target, pErr := url.Parse(strings.TrimRight(origin, "/") + "/console/membership")
+	target, pErr := url.Parse(strings.TrimRight(origin, "/") + "/console/cloud-space")
 	if pErr != nil {
 		c.String(http.StatusInternalServerError, "无法打开会员页面，请返回原付款页面查看支付结果。")
 		return

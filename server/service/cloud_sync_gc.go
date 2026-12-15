@@ -371,9 +371,12 @@ func PurgeCloudSyncTrashForSpace(ctx context.Context, userID int, teamPublicID s
 	if err != nil {
 		return nil, err
 	}
-	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
+	space, err := resolveCloudSyncSpaceForStatus(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
+	}
+	if space.TeamID > 0 && space.PlanStatus == model.BeefTVMembershipStatusNone {
+		return nil, newCloudSyncError(http.StatusForbidden, "sync_team_cloud_not_activated", "该团队暂未开通团队云空间")
 	}
 	if !space.CanPurgeTrash {
 		return nil, newCloudSyncError(http.StatusForbidden, "sync_team_permission_denied", "仅团队所有者或管理员可清理团队回收站")

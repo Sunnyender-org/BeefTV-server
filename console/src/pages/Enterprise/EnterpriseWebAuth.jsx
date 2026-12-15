@@ -164,8 +164,8 @@ export function EnterpriseWebConsentBody({
           )}
         </div>
         <div className='enterprise-consent-actions'>
-          <Link className='global-button' to='/console/membership'>
-            {t('前往升级 Pro / Studio 会员')}
+          <Link className='global-button' to='/console/cloud-space'>
+            {t('前往升级 Pro / Studio 云空间')}
           </Link>
           <Button
             theme='outline'

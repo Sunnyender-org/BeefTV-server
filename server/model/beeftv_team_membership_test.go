@@ -348,15 +348,16 @@ func TestBeefTVMembershipDirectOrderSubscribeRenewSeatsAndTOCTOU(t *testing.T) {
 	require.Equal(t, 3, renewKeepSeats.Membership.ExtraSeats)
 	require.EqualValues(t, 29900+3*4900, renewKeepSeats.PaidFen)
 
-	// Add 5 extra members (total 6 members: owner + 5) then let membership expire:
-	// renewing with extra_seats=0 (5 seats < 6 occupied) MUST be rejected at quote AND settlement!
+	// Add 5 extra members WITH cloud-sync seats (total 6 seated: owner + 5) then let membership expire:
+	// renewing with extra_seats=0 (5 seats < 6 occupied cloud-sync seats) MUST be rejected at quote AND settlement!
 	for i := 0; i < 5; i++ {
 		m := createEnterpriseTestUser(t, 0, 0)
 		_, _, addErr := AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
-			ActorRole:    common.RoleRootUser,
-			TeamPublicID: studioRes.Team.PublicID,
-			TargetUserID: m.Id,
-			Role:         BeefTVTeamRoleMember,
+			ActorRole:        common.RoleRootUser,
+			TeamPublicID:     studioRes.Team.PublicID,
+			TargetUserID:     m.Id,
+			Role:             BeefTVTeamRoleMember,
+			CloudSyncEnabled: true,
 		}, halfTime)
 		require.NoError(t, addErr)
 	}
@@ -442,13 +443,14 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	_, _, err = TransferBeefTVTeamWallet(team.PublicID, admin.Id, "to_team", 10*500000, "", "tx_bad", now)
 	require.ErrorIs(t, err, ErrBeefTVTeamPermissionDenied)
 
-	// Invite admin (code stored as SHA-256 hash only).
+	// Invite admin (code stored as SHA-256 hash only) WITH cloud-sync seat.
 	invAdmin, codeAdmin, err := CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
-		TeamPublicID: team.PublicID,
-		ActorUserID:  owner.Id,
-		Role:         BeefTVTeamRoleAdmin,
-		MaxUses:      1,
-		ExpiresHours: 24,
+		TeamPublicID:     team.PublicID,
+		ActorUserID:      owner.Id,
+		Role:             BeefTVTeamRoleAdmin,
+		CloudSyncEnabled: true,
+		MaxUses:          1,
+		ExpiresHours:     24,
 	}, now)
 	require.NoError(t, err)
 	require.NotEqual(t, codeAdmin, invAdmin.TokenHash)
@@ -457,6 +459,7 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	_, mAdmin, err := AcceptBeefTVTeamInvite(codeAdmin, admin.Id, now)
 	require.NoError(t, err)
 	require.Equal(t, BeefTVTeamRoleAdmin, mAdmin.Role)
+	require.True(t, mAdmin.CloudSyncEnabled)
 
 	// Re-using exhausted invite fails.
 	_, _, err = AcceptBeefTVTeamInvite(codeAdmin, member.Id, now)
@@ -473,13 +476,14 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	require.ErrorIs(t, err, ErrBeefTVTeamPermissionDenied)
 
 	_, codeMember, err := CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
-		TeamPublicID:    team.PublicID,
-		ActorUserID:     admin.Id,
-		Role:            BeefTVTeamRoleMember,
-		LimitMode:       BeefTVLimitModeMonthly,
-		SpendLimitQuota: 30 * 500000,
-		MaxUses:         5,
-		ExpiresHours:    24,
+		TeamPublicID:     team.PublicID,
+		ActorUserID:      admin.Id,
+		Role:             BeefTVTeamRoleMember,
+		LimitMode:        BeefTVLimitModeMonthly,
+		SpendLimitQuota:  30 * 500000,
+		CloudSyncEnabled: true,
+		MaxUses:          5,
+		ExpiresHours:     24,
 	}, now)
 	require.NoError(t, err)
 
@@ -487,9 +491,20 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, BeefTVLimitModeMonthly, mMember.LimitMode)
 	require.EqualValues(t, 30*500000, mMember.SpendLimitQuota)
+	require.True(t, mMember.CloudSyncEnabled)
 
-	// Seat cap is 3 (owner + admin + member = 3): 4th user must be blocked with ErrBeefTVTeamSeatFull.
-	_, _, err = AcceptBeefTVTeamInvite(codeMember, extra.Id, now)
+	// Cloud-sync seat cap is 3 (owner + admin + member = 3): 4th user STILL joins compute team freely
+	// (with CloudSyncEnabled=false), and trying to assign them a 4th cloud-sync seat fails with ErrBeefTVTeamSeatFull!
+	_, mExtra, err := AcceptBeefTVTeamInvite(codeMember, extra.Id, now)
+	require.NoError(t, err)
+	require.False(t, mExtra.CloudSyncEnabled)
+	enableSeat := true
+	_, err = UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     team.PublicID,
+		ActorUserID:      admin.Id,
+		TargetUserID:     extra.Id,
+		CloudSyncEnabled: &enableSeat,
+	})
 	require.ErrorIs(t, err, ErrBeefTVTeamSeatFull)
 
 	// Admin freezes member.
@@ -502,16 +517,22 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Frozen member can still voluntarily leave the team, freeing 1 seat!
+	// Frozen member can still voluntarily leave the team, freeing 1 cloud-sync seat!
 	require.NoError(t, RemoveBeefTVTeamMember(team.PublicID, member.Id, member.Id))
 
 	// Frozen/removed member MUST NOT self-rejoin using an old invite issued before they left!
 	_, _, err = AcceptBeefTVTeamInvite(codeMember, member.Id, now.Add(time.Minute))
 	require.ErrorIs(t, err, ErrBeefTVTeamInviteInvalid)
 
-	// Now extra user can join using the freed seat!
-	_, _, err = AcceptBeefTVTeamInvite(codeMember, extra.Id, now)
+	// Now extra user can be granted the freed cloud-sync seat!
+	mExtraUpdated, err := UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     team.PublicID,
+		ActorUserID:      admin.Id,
+		TargetUserID:     extra.Id,
+		CloudSyncEnabled: &enableSeat,
+	})
 	require.NoError(t, err)
+	require.True(t, mExtraUpdated.CloudSyncEnabled)
 
 	// Extra user spends 20*500000, leaves, and is re-invited with a FRESH invite: spend history MUST be preserved!
 	_, err = DecreaseTeamQuotaStrict(team.ID, extra.Id, 20*500000, now)
@@ -844,14 +865,15 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	require.EqualValues(t, 1, byIDTotal)
 	require.Equal(t, team2.PublicID, byIDItems[0].ID)
 
-	// 2. Admin adds u1 directly into team1 with monthly limit ¥100.
+	// 2. Admin adds u1 directly into team1 with monthly limit ¥100 and a cloud-sync seat.
 	joinedTeam, joinedMember, err := AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
-		ActorRole:       common.RoleAdminUser,
-		TeamPublicID:    team1.PublicID,
-		TargetUserID:    u1.Id,
-		Role:            BeefTVTeamRoleMember,
-		LimitMode:       BeefTVLimitModeMonthly,
-		SpendLimitQuota: 100 * 500000,
+		ActorRole:        common.RoleAdminUser,
+		TeamPublicID:     team1.PublicID,
+		TargetUserID:     u1.Id,
+		Role:             BeefTVTeamRoleMember,
+		LimitMode:        BeefTVLimitModeMonthly,
+		SpendLimitQuota:  100 * 500000,
+		CloudSyncEnabled: true,
 	}, now)
 	require.NoError(t, err)
 	require.Equal(t, team1.PublicID, joinedTeam.PublicID)
@@ -876,21 +898,23 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	}, now)
 	require.ErrorIs(t, err, ErrBeefTVInvalidInput)
 
-	// 3. Fill remaining seats (u2, u3, u4 -> 5/5 seats used), then u5 hits seat cap!
+	// 3. Fill remaining cloud-sync seats (u2, u3, u4 -> 5/5 seats used), then u5 requesting a seat hits seat cap!
 	for _, u := range []*User{u2, u3, u4} {
 		_, _, err = AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
-			ActorRole:    common.RoleAdminUser,
-			TeamPublicID: team1.PublicID,
-			TargetUserID: u.Id,
-			Role:         BeefTVTeamRoleMember,
+			ActorRole:        common.RoleAdminUser,
+			TeamPublicID:     team1.PublicID,
+			TargetUserID:     u.Id,
+			Role:             BeefTVTeamRoleMember,
+			CloudSyncEnabled: true,
 		}, now)
 		require.NoError(t, err)
 	}
 	_, _, err = AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleAdminUser,
-		TeamPublicID: team1.PublicID,
-		TargetUserID: u5.Id,
-		Role:         BeefTVTeamRoleMember,
+		ActorRole:        common.RoleAdminUser,
+		TeamPublicID:     team1.PublicID,
+		TargetUserID:     u5.Id,
+		Role:             BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
 	}, now)
 	require.ErrorIs(t, err, ErrBeefTVTeamSeatFull)
 
@@ -954,15 +978,17 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	require.EqualValues(t, 20*500000, restoredU1.MonthUsedQuota)
 	require.EqualValues(t, 7, restoredU1.RequestCount)
 
-	// 7. Adding to an expired Studio team is rejected with ErrBeefTVStudioRequired.
+	// 7. Assigning a cloud-sync seat on an expired Studio team is rejected with ErrBeefTVTeamCloudSyncRequired
+	//    (while adding a compute-only member without cloud_sync_enabled is still allowed).
 	futureAfterExpiry := now.Add(45 * 24 * time.Hour)
 	_, _, err = AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
-		ActorRole:    common.RoleAdminUser,
-		TeamPublicID: team2.PublicID,
-		TargetUserID: u5.Id,
-		Role:         BeefTVTeamRoleMember,
+		ActorRole:        common.RoleAdminUser,
+		TeamPublicID:     team2.PublicID,
+		TargetUserID:     u5.Id,
+		Role:             BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
 	}, futureAfterExpiry)
-	require.ErrorIs(t, err, ErrBeefTVStudioRequired)
+	require.ErrorIs(t, err, ErrBeefTVTeamCloudSyncRequired)
 
 	// 8. SiteAdmin (role=10) cannot view or mutate a Root-owned team!
 	rootOwner := createEnterpriseTestUser(t, 0, 2000*500000)
@@ -1137,7 +1163,7 @@ func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
 	require.False(t, allowed)
 	require.Equal(t, BeefTVPlanFree, planCode)
 
-	// Studio team active member allowed.
+	// Studio team active member WITHOUT cloud-sync seat must NOT inherit Studio Web Edition.
 	team, _, err := CreateBeefTVTeamForAdmin(teamOwner.Id, "Studio Web Team", 5, 30, now)
 	require.NoError(t, err)
 	_, _, err = AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
@@ -1146,6 +1172,15 @@ func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
 		TargetUserID: teamMember.Id,
 		Role:         BeefTVTeamRoleMember,
 	}, now)
+	require.NoError(t, err)
+
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Once assigned a Studio cloud-sync seat, active team member IS allowed.
+	seatOn := true
+	_, err = AdminUpdateBeefTVTeamMemberFull(common.RoleRootUser, team.PublicID, teamMember.Id, nil, nil, nil, nil, nil, &seatOn)
 	require.NoError(t, err)
 
 	allowed, planCode, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
@@ -1199,4 +1234,252 @@ func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
 	isWeb, webErr := IsBeefTVWebAuthTokenID(123)
 	require.Error(t, webErr)
 	require.False(t, isWeb)
+}
+
+func TestBeefTVFreeTeamCreationCloudSyncSeatsAndBackfill(t *testing.T) {
+	setupBeefTVTeamTestTables(t)
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+	owner := createEnterpriseTestUser(t, 0, 1000*500000)
+	// 1. Free user can create up to BeefTVUserMaxOwnedTeams (5) free teams; 6th rejected.
+	var teams []*BeefTVTeam
+	for i := 1; i <= BeefTVUserMaxOwnedTeams; i++ {
+		tm, err := CreateBeefTVTeamForUser(owner.Id, fmt.Sprintf("免费协作团队 %d", i), now)
+		require.NoError(t, err)
+		require.NotNil(t, tm)
+		teams = append(teams, tm)
+	}
+	_, err := CreateBeefTVTeamForUser(owner.Id, "超出上限团队 6", now)
+	require.ErrorIs(t, err, ErrBeefTVUserOwnedTeamCapReached)
+
+	freeTeam := teams[0]
+	effNone, err := ResolveEffectiveTeamMembership(freeTeam.ID, now.Unix())
+	require.NoError(t, err)
+	require.Equal(t, BeefTVMembershipStatusNone, effNone.Status)
+	require.Equal(t, 0, effNone.SeatLimit)
+	require.EqualValues(t, 0, effNone.StorageLimitBytes)
+
+	// 2. Free team supports shared wallet + inviting/joining 6 members WITHOUT Studio.
+	_, _, err = TransferBeefTVTeamWallet(freeTeam.PublicID, owner.Id, "to_team", 300*500000, "免费团队预算", "free_tx_1", now)
+	require.NoError(t, err)
+
+	// Trying to create an invite WITH cloud_sync_enabled=true on a free team must fail cleanly.
+	_, _, err = CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		Role:             BeefTVTeamRoleMember,
+		CloudSyncEnabled: true,
+		MaxUses:          1,
+		ExpiresHours:     24,
+	}, now)
+	require.ErrorIs(t, err, ErrBeefTVTeamCloudSyncRequired)
+
+	_, code, err := CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
+		TeamPublicID: freeTeam.PublicID,
+		ActorUserID:  owner.Id,
+		Role:         BeefTVTeamRoleMember,
+		MaxUses:      10,
+		ExpiresHours: 24,
+	}, now)
+	require.NoError(t, err)
+
+	members := make([]*User, 0, 6)
+	for i := 0; i < 6; i++ {
+		u := createEnterpriseTestUser(t, 0, 0)
+		_, m, jErr := AcceptBeefTVTeamInvite(code, u.Id, now)
+		require.NoError(t, jErr)
+		require.False(t, m.CloudSyncEnabled)
+		members = append(members, u)
+	}
+
+	// Free team member can consume shared compute pool normally.
+	_, err = DecreaseTeamQuotaStrict(freeTeam.ID, members[0].Id, 10*500000, now)
+	require.NoError(t, err)
+
+	// 3. Free team with 7 total members (0 cloud-sync seats assigned) can activate Studio 5-seat cloud space!
+	// Owner automatically receives cloud-sync seat #1 on activation.
+	zeroExtra := 0
+	quote, err := PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanStudio,
+		BillingCycle: BeefTVBillingCycleMonthly,
+		TeamPublicID: freeTeam.PublicID,
+		ExtraSeats:   &zeroExtra,
+	}, now)
+	require.NoError(t, err)
+	require.Equal(t, 0, quote.ExtraSeats)
+	require.EqualValues(t, 29900, quote.AmountFen)
+
+	order := &BeefTVMembershipOrder{
+		TradeNo:       "WXMFREETEAM00001",
+		UserID:        owner.Id,
+		Action:        BeefTVMembershipOrderActionSubscribe,
+		PlanCode:      BeefTVPlanStudio,
+		PlanName:      quote.PlanName,
+		BillingCycle:  BeefTVBillingCycleMonthly,
+		TeamPublicID:  freeTeam.PublicID,
+		TeamName:      freeTeam.Name,
+		ExtraSeats:    0,
+		AmountFen:     quote.AmountFen,
+		Money:         299,
+		PaymentMethod: "wechat_native",
+		Status:        common.TopUpStatusPending,
+		ExpiresAt:     now.Add(10 * time.Minute).Unix(),
+		CreateTime:    now.Unix(),
+		UpdatedAt:     now.Unix(),
+	}
+	require.NoError(t, CreateBeefTVMembershipOrder(order))
+	_, _, _, err = CompleteBeefTVMembershipOrder(order.TradeNo, "wx_free_1", quote.AmountFen, now.Add(time.Minute))
+	require.NoError(t, err)
+
+	ownerRow, err := GetBeefTVTeamMember(freeTeam.ID, owner.Id)
+	require.NoError(t, err)
+	require.True(t, ownerRow.CloudSyncEnabled, "owner should auto-receive cloud-sync seat #1 on Studio activation")
+
+	// 4. Assign 4 more seats (total 5/5); 5th member fails with ErrBeefTVTeamCloudSyncSeatFull!
+	seatOn := true
+	seatOff := false
+	for i := 0; i < 4; i++ {
+		upd, uErr := UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+			TeamPublicID:     freeTeam.PublicID,
+			ActorUserID:      owner.Id,
+			TargetUserID:     members[i].Id,
+			CloudSyncEnabled: &seatOn,
+		})
+		require.NoError(t, uErr)
+		require.True(t, upd.CloudSyncEnabled)
+	}
+	_, err = UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		TargetUserID:     members[4].Id,
+		CloudSyncEnabled: &seatOn,
+	})
+	require.ErrorIs(t, err, ErrBeefTVTeamCloudSyncSeatFull)
+
+	// Releasing seat from members[0] lets members[4] take it cleanly.
+	_, err = UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		TargetUserID:     members[0].Id,
+		CloudSyncEnabled: &seatOff,
+	})
+	require.NoError(t, err)
+	upd4, err := UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		TargetUserID:     members[4].Id,
+		CloudSyncEnabled: &seatOn,
+	})
+	require.NoError(t, err)
+	require.True(t, upd4.CloudSyncEnabled)
+
+	// 5. BackfillExistingStudioTeamCloudSyncSeats runs strictly once via options sentinel:
+	//    first run restores up to SeatLimit seats for legacy Studio teams with 0 assigned;
+	//    second run after owner intentionally clears seats MUST be a no-op!
+	require.NoError(t, DB.Where(&Option{Key: beefTVTeamCloudSyncSeatsBackfillOptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, DB.Model(&BeefTVTeamMember{}).Where("team_id = ?", freeTeam.ID).Update("cloud_sync_enabled", false).Error)
+	require.NoError(t, BackfillExistingStudioTeamCloudSyncSeats(DB))
+	usedAfterBackfill, err := countTeamCloudSyncSeatsWithDB(DB, freeTeam.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, usedAfterBackfill)
+	ownerAfterBackfill, err := GetBeefTVTeamMember(freeTeam.ID, owner.Id)
+	require.NoError(t, err)
+	require.True(t, ownerAfterBackfill.CloudSyncEnabled)
+
+	// Owner intentionally clears all seats -> subsequent restart backfill MUST NOT re-grant seats!
+	require.NoError(t, DB.Model(&BeefTVTeamMember{}).Where("team_id = ?", freeTeam.ID).Update("cloud_sync_enabled", false).Error)
+	require.NoError(t, BackfillExistingStudioTeamCloudSyncSeats(DB))
+	usedAfterSecondRestart, err := countTeamCloudSyncSeatsWithDB(DB, freeTeam.ID)
+	require.NoError(t, err)
+	require.Zero(t, usedAfterSecondRestart)
+
+	// 6. Paid Studio new-team checkout quote MUST also enforce the 5-owned-team cap!
+	_, err = PrepareBeefTVMembershipOrderQuote(BeefTVMembershipOrderQuoteParams{
+		UserID:       owner.Id,
+		Action:       BeefTVMembershipOrderActionSubscribe,
+		PlanCode:     BeefTVPlanStudio,
+		BillingCycle: BeefTVBillingCycleMonthly,
+		TeamName:     "Paid 6th Team",
+	}, now)
+	require.ErrorIs(t, err, ErrBeefTVUserOwnedTeamCapReached)
+
+	// 7. Frozen member MUST NOT be assigned a new cloud-sync seat until restored active.
+	frozenStatus := BeefTVTeamMemberStatusFrozen
+	_, err = UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID: freeTeam.PublicID,
+		ActorUserID:  owner.Id,
+		TargetUserID: members[1].Id,
+		Status:       &frozenStatus,
+	})
+	require.NoError(t, err)
+	_, err = UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		TargetUserID:     members[1].Id,
+		CloudSyncEnabled: &seatOn,
+	})
+	require.ErrorIs(t, err, ErrBeefTVInvalidInput)
+
+	// 8. Legacy pending invite backfill & Studio copy v2 migration (preserving custom operator edits).
+	require.NoError(t, DB.Where(&Option{Key: beefTVTeamCloudSyncSeatsBackfillOptionKey}).Delete(&Option{}).Error)
+	legacyInv, _, err := CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
+		TeamPublicID:     freeTeam.PublicID,
+		ActorUserID:      owner.Id,
+		Role:             BeefTVTeamRoleMember,
+		LimitMode:        BeefTVLimitModeUnlimited,
+		CloudSyncEnabled: false,
+		MaxUses:          5,
+		ExpiresHours:     24,
+	}, now)
+	require.NoError(t, err)
+	require.False(t, legacyInv.CloudSyncEnabled)
+	require.NoError(t, BackfillExistingStudioTeamCloudSyncSeats(DB))
+	var reloadedInv BeefTVTeamInvite
+	require.NoError(t, DB.First(&reloadedInv, legacyInv.ID).Error)
+	require.True(t, reloadedInv.CloudSyncEnabled, "active invite on legacy Studio team should be backfilled once")
+
+	require.NoError(t, DB.Where(&Option{Key: beefTVStudioPlanCopyV2OptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).Where("code = ?", BeefTVPlanStudio).Update("name", "Studio 团队版").Error)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+	studioAfterCopy, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
+	require.NoError(t, err)
+	require.Equal(t, "Studio 团队云空间", studioAfterCopy.Name)
+
+	// 9. Historical logs.team_id one-time backfill from other JSON.
+	require.NoError(t, DB.AutoMigrate(&Log{}))
+	prevLogDB := LOG_DB
+	LOG_DB = DB
+	defer func() { LOG_DB = prevLogDB }()
+	legacyLog := Log{
+		UserId:    owner.Id,
+		TeamId:    0,
+		CreatedAt: now.Unix() + 10,
+		Type:      LogTypeConsume,
+		ModelName: "seedance-legacy",
+		Quota:     250000,
+		Other:     fmt.Sprintf(`{"team_id":%d,"billing_source":"team"}`, freeTeam.ID),
+	}
+	require.NoError(t, DB.Create(&legacyLog).Error)
+	require.NoError(t, DB.Where(&Option{Key: beefTVLogsTeamIDBackfillOptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, BackfillBeefTVTeamLogIDsOnce(DB, DB))
+	var backfilledLog Log
+	require.NoError(t, DB.First(&backfilledLog, legacyLog.Id).Error)
+	require.Equal(t, freeTeam.ID, backfilledLog.TeamId)
+	items, total, netQuota, err := ListBeefTVTeamUsageLogs(freeTeam.ID, 0, "seedance", 0, 0, 1, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, items, 1)
+	require.EqualValues(t, 250000, netQuota)
+
+	// 10. Admin team list exposes member_cap and respects non-default plan StorageLimitBytes while gating custom storage on plan activation.
+	require.NoError(t, DB.Model(&BeefTVMembership{}).
+		Where("owner_type = ? AND owner_id = ?", BeefTVMembershipOwnerTeam, freeTeam.ID).
+		Updates(map[string]any{"storage_limit_bytes": int64(500 * beefTVGiB), "seat_limit": 120}).Error)
+	adminTeams, _, err := ListAllBeefTVTeamsForAdmin(common.RoleRootUser, freeTeam.PublicID, 1, 20, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, adminTeams, 1)
+	require.Equal(t, 120, adminTeams[0].MemberCap)
+	require.Equal(t, int64(500*beefTVGiB), adminTeams[0].StorageLimitBytes)
 }

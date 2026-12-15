@@ -82,10 +82,10 @@ describe('EnterpriseWebAuth', () => {
         />
       </MemoryRouter>,
     );
-    expect(upgradeHtml).toContain('前往升级 Pro / Studio 会员');
+    expect(upgradeHtml).toContain('前往升级 Pro / Studio 云空间');
     expect(upgradeHtml).toContain('Pro 个人版');
     expect(upgradeHtml).toContain('Studio 团队版');
-    expect(upgradeHtml).toContain('/console/membership');
+    expect(upgradeHtml).toContain('/console/cloud-space');
     expect(upgradeHtml).not.toContain('授权登录 BeefTV 网页版');
   });
 
@@ -222,7 +222,7 @@ describe('EnterpriseWebAuth', () => {
         findApproveButton().click();
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(dom.window.document.body.textContent).toContain('前往升级 Pro / Studio 会员');
+      expect(dom.window.document.body.textContent).toContain('前往升级 Pro / Studio 云空间');
       expect(dom.window.document.body.textContent).toContain('Pro 个人版');
     } finally {
       if (root) {

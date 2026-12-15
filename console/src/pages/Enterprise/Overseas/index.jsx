@@ -375,11 +375,16 @@ const GlobalConsole = () => {
                     )}
                   </span>
                   {(membershipSummary.teams || []).length > 0 && (
-                    <span>· 已加入 {membershipSummary.teams.length} 个团队</span>
+                    <span>
+                      ·{' '}
+                      <Link className='enterprise-membership-inline-link' to='/console/team'>
+                        已加入 {membershipSummary.teams.length} 个团队
+                      </Link>
+                    </span>
                   )}
                 </div>
-                <Link className='enterprise-membership-inline-link' to='/console/membership'>
-                  管理会员与云空间
+                <Link className='enterprise-membership-inline-link' to='/console/cloud-space'>
+                  管理云空间
                 </Link>
               </div>
             )}

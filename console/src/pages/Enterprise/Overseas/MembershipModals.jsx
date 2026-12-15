@@ -228,6 +228,12 @@ export default function MembershipModals({
   subscribeCostFen,
   subscribeSeatsLocked,
   onSubmitSubscribe,
+  // Create free team modal
+  createTeamModalOpen = false,
+  setCreateTeamModalOpen,
+  createTeamName = '',
+  setCreateTeamName,
+  onSubmitCreateTeam,
   // Join modal
   joinModalOpen,
   setJoinModalOpen,
@@ -265,6 +271,15 @@ export default function MembershipModals({
 }) {
   const hasPayMethod = paymentMethods.length > 0;
   const payMethodLabel = (method) => (method === 'alipay_direct' ? '支付宝' : '微信');
+  const teamStudioStatus = teamDetail?.membership?.status || 'none';
+  const teamStudioActive = teamStudioStatus === 'active';
+  const teamStudioExpired = teamStudioStatus === 'expired' || teamStudioStatus === 'grace';
+  const teamSeatLimit = Number(teamDetail?.membership?.seat_limit || 0);
+  const teamSeatUsed = Number(
+    teamDetail?.team?.cloud_sync_seat_used ?? teamDetail?.team?.seat_used ?? 0,
+  );
+  const teamHasFreeSeat = teamStudioActive && teamSeatUsed < teamSeatLimit;
+  const ownedTeamCapReached = ownedTeams.length >= 5;
 
   return (
     <>
@@ -340,12 +355,21 @@ export default function MembershipModals({
                         }));
                       }}
                     >
-                      {ownedTeams.map((t) => (
-                        <option key={t.team.id} value={t.team.id}>
-                          续费已有团队：{t.team.name}
-                        </option>
-                      ))}
-                      <option value='__new__'>创建新团队</option>
+                      {ownedTeams.map((t) => {
+                        const isFreeTeam = !t.membership || t.membership.status === 'none';
+                        return (
+                          <option key={t.team.id} value={t.team.id}>
+                            {isFreeTeam
+                              ? `为已有团队开通云空间：${t.team.name}`
+                              : `续费已有团队云空间：${t.team.name}`}
+                          </option>
+                        );
+                      })}
+                      <option value='__new__' disabled={ownedTeamCapReached}>
+                        {ownedTeamCapReached
+                          ? '新建团队并开通云空间（已达 5 个上限）'
+                          : '新建团队并开通云空间'}
+                      </option>
                     </select>
                   </div>
                 )}
@@ -440,6 +464,58 @@ export default function MembershipModals({
             </div>
           </form>
         ) : null}
+      </Modal>
+
+      {/* Modal 1b: Create Free Team */}
+      <Modal
+        centered
+        className='enterprise-membership-dialog'
+        title='免费创建团队'
+        visible={Boolean(createTeamModalOpen)}
+        onCancel={() => !busy && setCreateTeamModalOpen?.(false)}
+        footer={null}
+        width={440}
+        style={{ maxWidth: 'calc(100vw - 32px)' }}
+      >
+        <form className='enterprise-membership-form' onSubmit={onSubmitCreateTeam}>
+          <div className='enterprise-membership-field'>
+            <label htmlFor='team-create-name'>团队名称</label>
+            <input
+              id='team-create-name'
+              autoFocus
+              maxLength={60}
+              required
+              value={createTeamName}
+              placeholder='例如：某某影视后期工作室'
+              disabled={busy}
+              onChange={(e) => {
+                setCreateTeamName?.(e.target.value);
+                setModalError('');
+              }}
+            />
+            <p className='enterprise-membership-field-hint'>
+              创建团队与共享算力池完全免费（单账号最多创建 5 个团队，单团队最多 100 名成员）。需要云端同步画布时，可随时按需开通 Studio 云空间并分配席位。
+            </p>
+          </div>
+          {modalError && (
+            <p className='enterprise-membership-field-error' role='alert'>
+              {modalError}
+            </p>
+          )}
+          <div className='enterprise-modal-actions'>
+            <button
+              type='button'
+              className='global-button secondary'
+              disabled={busy}
+              onClick={() => setCreateTeamModalOpen?.(false)}
+            >
+              取消
+            </button>
+            <button type='submit' className='global-button' disabled={busy || !createTeamName.trim()}>
+              {busy ? '创建中…' : '立即创建'}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       {/* Modal 2: Join Team via Invite Code */}
@@ -814,19 +890,45 @@ export default function MembershipModals({
               </div>
             )}
             <div className='enterprise-membership-field'>
-              <label htmlFor='invite-storage-gb'>成员预设云空间上限（GB，留空表示共用团队池）</label>
-              <input
-                id='invite-storage-gb'
-                inputMode='decimal'
-                value={inviteModal.storageLimitGB}
-                placeholder='留空 = 不设单独上限，共用团队云空间'
-                disabled={busy}
-                onChange={(e) => {
-                  setInviteModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
-                  setModalError('');
-                }}
-              />
+              <label className='enterprise-checkbox-row' htmlFor='invite-cloud-sync'>
+                <input
+                  id='invite-cloud-sync'
+                  type='checkbox'
+                  checked={Boolean(inviteModal.cloudSyncEnabled)}
+                  disabled={busy || !teamHasFreeSeat}
+                  onChange={(e) => {
+                    setInviteModal((prev) => ({ ...prev, cloudSyncEnabled: e.target.checked }));
+                    setModalError('');
+                  }}
+                />
+                <span>成员加入时自动分配 1 个云同步席位</span>
+              </label>
+              <p className='enterprise-membership-field-hint'>
+                {teamStudioExpired
+                  ? '当前团队云空间已进入宽限期或已到期，续费生效后才能为新邀请自动分配云同步席位；成员加入后仍可正常使用共享算力池。'
+                  : !teamStudioActive
+                    ? '当前团队尚未开通 Studio 云空间，成员加入后可正常使用团队共享算力池。'
+                    : teamHasFreeSeat
+                      ? `当前可用云同步席位：${teamSeatLimit - teamSeatUsed} / ${teamSeatLimit}（勾选后若接受时席位已满，成员仍可正常加入算力池）`
+                      : `当前云同步席位已用完（${teamSeatUsed} / ${teamSeatLimit}），成员仍可免费加入共享算力池，稍后可回收或增购席位。`}
+              </p>
             </div>
+            {inviteModal.cloudSyncEnabled && (
+              <div className='enterprise-membership-field'>
+                <label htmlFor='invite-storage-gb'>成员预设云空间上限（GB，留空表示共用团队池）</label>
+                <input
+                  id='invite-storage-gb'
+                  inputMode='decimal'
+                  value={inviteModal.storageLimitGB}
+                  placeholder='留空 = 不设单独上限，共用团队云空间'
+                  disabled={busy}
+                  onChange={(e) => {
+                    setInviteModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
+                    setModalError('');
+                  }}
+                />
+              </div>
+            )}
             <div className='enterprise-membership-field-row'>
               <div className='enterprise-membership-field'>
                 <label htmlFor='invite-max-uses'>最多可用人数（1–50）</label>
@@ -973,22 +1075,58 @@ export default function MembershipModals({
               </div>
             )}
             <div className='enterprise-membership-field'>
-              <label htmlFor='member-edit-storage-gb'>云空间个人上限（GB，留空或填 0 表示共用团队池）</label>
-              <input
-                id='member-edit-storage-gb'
-                inputMode='decimal'
-                value={memberModal.storageLimitGB}
-                placeholder='留空 = 不设单独上限，共用团队云空间'
-                disabled={busy}
-                onChange={(e) => {
-                  setMemberModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
-                  setModalError('');
-                }}
-              />
+              <label className='enterprise-checkbox-row' htmlFor='member-edit-cloud-sync'>
+                <input
+                  id='member-edit-cloud-sync'
+                  type='checkbox'
+                  checked={Boolean(memberModal.cloudSyncEnabled)}
+                  disabled={
+                    busy ||
+                    (!memberModal.cloudSyncEnabled &&
+                      (!teamStudioActive || !teamHasFreeSeat || memberModal.status === 'frozen'))
+                  }
+                  onChange={(e) => {
+                    setMemberModal((prev) => ({ ...prev, cloudSyncEnabled: e.target.checked }));
+                    setModalError('');
+                  }}
+                />
+                <span>分配团队云同步席位（同时开启团队云空间与网页版权限）</span>
+              </label>
               <p className='enterprise-membership-field-hint'>
-                该成员当前在团队云空间已上传：{formatBytes(memberModal.member?.storage_used_bytes || 0)}
+                {teamStudioExpired
+                  ? memberModal.cloudSyncEnabled
+                    ? `当前团队云空间已到期或处于宽限期（已占 ${teamSeatUsed} / ${teamSeatLimit} 席）；可取消勾选回收席位以便按更低席位数续费。`
+                    : '当前团队云空间已到期或处于宽限期，续费生效后才可新分配云同步席位。'
+                  : !teamStudioActive
+                    ? '该团队暂未开通 Studio 云空间；关闭席位不影响该成员使用团队共享算力池。'
+                    : memberModal.status === 'frozen' && !memberModal.cloudSyncEnabled
+                      ? '冻结状态的成员无法新分配云同步席位，请先将状态恢复为正常。'
+                      : memberModal.cloudSyncEnabled
+                        ? `当前团队已分配 ${teamSeatUsed} / ${teamSeatLimit} 个云同步席位；取消勾选将立即回收席位。`
+                        : teamHasFreeSeat
+                          ? `当前团队剩余 ${teamSeatLimit - teamSeatUsed} 个云同步席位可分配。`
+                          : `当前团队云同步席位已满（${teamSeatUsed} / ${teamSeatLimit}），请先回收其他成员席位或增购。`}
               </p>
             </div>
+            {teamStudioActive && (
+              <div className='enterprise-membership-field'>
+                <label htmlFor='member-edit-storage-gb'>云空间个人上限（GB，留空或填 0 表示共用团队池）</label>
+                <input
+                  id='member-edit-storage-gb'
+                  inputMode='decimal'
+                  value={memberModal.storageLimitGB}
+                  placeholder='留空 = 不设单独上限，共用团队云空间'
+                  disabled={busy}
+                  onChange={(e) => {
+                    setMemberModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
+                    setModalError('');
+                  }}
+                />
+                <p className='enterprise-membership-field-hint'>
+                  该成员当前在团队云空间已上传：{formatBytes(memberModal.member?.storage_used_bytes || 0)}
+                </p>
+              </div>
+            )}
             {modalError && (
               <p className='enterprise-membership-field-error' role='alert'>
                 {modalError}

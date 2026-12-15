@@ -227,7 +227,10 @@ func InitLogDB() (err error) {
 	if os.Getenv("LOG_SQL_DSN") == "" {
 		LOG_DB = DB
 		if common.IsMasterNode {
-			return BackfillChannelUsedQuotaGlobal()
+			if err := BackfillChannelUsedQuotaGlobal(); err != nil {
+				return err
+			}
+			return BackfillBeefTVTeamLogIDsOnce(DB, LOG_DB)
 		}
 		return
 	}
@@ -258,7 +261,10 @@ func InitLogDB() (err error) {
 		if err = migrateLOGDB(); err != nil {
 			return err
 		}
-		return BackfillChannelUsedQuotaGlobal()
+		if err := BackfillChannelUsedQuotaGlobal(); err != nil {
+			return err
+		}
+		return BackfillBeefTVTeamLogIDsOnce(DB, LOG_DB)
 	} else {
 		common.FatalLog(err)
 	}
@@ -295,6 +301,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
+		return err
+	}
+	if err := BackfillExistingStudioTeamCloudSyncSeats(DB); err != nil {
 		return err
 	}
 	if common.UsingSQLite {
@@ -366,6 +375,9 @@ func migrateDBFast() error {
 		return err
 	}
 	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
+		return err
+	}
+	if err := BackfillExistingStudioTeamCloudSyncSeats(DB); err != nil {
 		return err
 	}
 	if common.UsingSQLite {

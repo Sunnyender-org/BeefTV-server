@@ -67,6 +67,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     limitMode: 'unlimited',
     spendLimitCNY: '',
     storageLimitGB: '',
+    cloudSyncEnabled: false,
   });
 
   // Edit membership modal
@@ -77,6 +78,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     limitMode: 'unlimited',
     spendLimitCNY: '',
     storageLimitGB: '',
+    cloudSyncEnabled: false,
   });
 
   // Root personal storage override modal
@@ -234,17 +236,20 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
     return merged
       .filter((item) => item?.status === 'active' && !joinedTeamIds.has(item.id))
       .map((item) => {
-        const planInactive = item.plan_status && item.plan_status !== 'active';
-        const seatFull = item.seat_limit > 0 && item.seat_used >= item.seat_limit;
-        const statusNote = planInactive
-          ? ' · Studio 未生效'
-          : seatFull
-            ? ' · 席位已满'
-            : '';
+        const memberCap = Number(item.member_cap || 100);
+        const memberFull = Number(item.member_count || 0) >= memberCap;
+        const cloudNote =
+          item.plan_status === 'active'
+            ? `云同步 ${item.seat_used}/${item.seat_limit} 席`
+            : item.plan_status === 'grace'
+              ? `云空间宽限期 (${item.seat_used}/${item.seat_limit} 席)`
+              : item.plan_status === 'expired'
+                ? `云空间已到期 (${item.seat_used}/${item.seat_limit} 席)`
+                : '免费算力团队';
         return {
           value: item.id,
-          label: `${item.name} · 席位 ${item.seat_used}/${item.seat_limit} · 池余额 ${fmtQuota(item.quota)}${statusNote}`,
-          disabled: planInactive || seatFull,
+          label: `${item.name} · 成员 ${item.member_count ?? 0}/${memberCap} · ${cloudNote} · 池余额 ${fmtQuota(item.quota)}${memberFull ? ' · 成员已满' : ''}`,
+          disabled: memberFull,
         };
       });
   }, [allTeams, selectedTeamCache, joinedTeamIds, fmtQuota]);
@@ -257,6 +262,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
       limitMode: 'unlimited',
       spendLimitCNY: '',
       storageLimitGB: '',
+      cloudSyncEnabled: false,
     });
     setAddOpen(true);
     loadTeams();
@@ -291,6 +297,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
         role: addForm.role,
         limit_mode: addForm.limitMode,
         storage_limit_bytes: parsedStorage.bytes,
+        cloud_sync_enabled: Boolean(addForm.cloudSyncEnabled),
       };
       if (addForm.limitMode !== 'unlimited') {
         payload.spend_limit_cny = String(addForm.spendLimitCNY).trim();
@@ -332,6 +339,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
           ? ''
           : quotaUnitsToCNYInput(member.spend_limit_quota || 0, quotaPerUnit),
       storageLimitGB: bytesToGBInput(member.storage_limit_bytes || 0),
+      cloudSyncEnabled: Boolean(member.cloud_sync_enabled),
     });
   };
 
@@ -360,6 +368,7 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
       const payload = {
         limit_mode: editForm.limitMode,
         storage_limit_bytes: parsedStorage.bytes,
+        cloud_sync_enabled: Boolean(editForm.cloudSyncEnabled),
       };
       if (!isOwner) {
         payload.role = editForm.role;
@@ -833,6 +842,20 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
             </div>
           )}
           <div>
+            <div className='mb-1 text-xs font-medium'>团队云同步席位</div>
+            <Select
+              style={{ width: '100%' }}
+              value={addForm.cloudSyncEnabled ? 'yes' : 'no'}
+              onChange={(val) =>
+                setAddForm((prev) => ({ ...prev, cloudSyncEnabled: val === 'yes' }))
+              }
+              optionList={[
+                { value: 'no', label: '暂不分配（仅共享团队算力池）' },
+                { value: 'yes', label: '同步分配云同步席位（需目标团队已开通 Studio 且有空余席位）' },
+              ]}
+            />
+          </div>
+          <div>
             <div className='mb-1 text-xs font-medium'>团队云空间个人上限（GB，留空表示共用团队池）</div>
             <Input
               value={addForm.storageLimitGB}
@@ -920,6 +943,20 @@ const UserBeefTVTeamModal = ({ visible, onCancel, user, onSuccess, t }) => {
                 />
               </div>
             )}
+            <div>
+              <div className='mb-1 text-xs font-medium'>团队云同步席位</div>
+              <Select
+                style={{ width: '100%' }}
+                value={editForm.cloudSyncEnabled ? 'yes' : 'no'}
+                onChange={(val) =>
+                  setEditForm((prev) => ({ ...prev, cloudSyncEnabled: val === 'yes' }))
+                }
+                optionList={[
+                  { value: 'yes', label: '已分配云同步席位（需团队 Studio 生效且有空余席位）' },
+                  { value: 'no', label: '不分配（仅共享团队算力池）' },
+                ]}
+              />
+            </div>
             <div>
               <div className='mb-1 text-xs font-medium'>团队云空间个人上限（GB，留空或 0 表示共用团队池）</div>
               <Input
