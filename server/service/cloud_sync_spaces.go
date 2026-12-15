@@ -47,6 +47,8 @@ type cloudSyncSpaceContext struct {
 	PlanCode                  string
 	PlanName                  string
 	PlanStatus                string
+	WebAccessEnabled          bool
+	MonthlyCloudExportMinutes int
 	PeriodEnd                 int64
 	StorageLimitBytes         int64
 	HasCustomStorageOverride  bool
@@ -93,6 +95,8 @@ type CloudSyncSpaceSummary struct {
 	PlanCode                  string `json:"plan_code"`
 	PlanName                  string `json:"plan_name"`
 	PlanStatus                string `json:"plan_status"`
+	WebAccessEnabled          bool   `json:"web_access_enabled"`
+	MonthlyCloudExportMinutes int    `json:"monthly_cloud_export_minutes"`
 	QuotaBytes                int64  `json:"quota_bytes"`
 	UsedBytes                 int64  `json:"used_bytes"`
 	MemberStorageLimitBytes   int64  `json:"member_storage_limit_bytes,omitempty"`
@@ -238,6 +242,10 @@ func resolvePersonalSpaceContext(db *gorm.DB, userID int, nowTime time.Time, cfg
 				space.PlanName = eff.PlanName
 				space.PlanStatus = eff.Status
 				space.PeriodEnd = eff.CurrentPeriodEnd
+				space.WebAccessEnabled = model.IsWebEditionEntitled(eff)
+				if space.WebAccessEnabled {
+					space.MonthlyCloudExportMinutes = eff.MonthlyCloudExportMinutes
+				}
 				if eff.StorageLimitBytes > 0 {
 					space.StorageLimitBytes = eff.StorageLimitBytes
 				}
@@ -304,12 +312,18 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 	planCode := model.BeefTVPlanStudio
 	planName := "Studio 团队版"
 	planStatus := model.BeefTVMembershipStatusExpired
+	webAccessEnabled := false
+	monthlyCloudExportMinutes := 0
 	var periodEnd int64
 	if effPlan != nil {
 		planCode = effPlan.PlanCode
 		planName = effPlan.PlanName
 		planStatus = effPlan.Status
 		periodEnd = effPlan.CurrentPeriodEnd
+		webAccessEnabled = model.IsWebEditionEntitled(effPlan)
+		if webAccessEnabled {
+			monthlyCloudExportMinutes = effPlan.MonthlyCloudExportMinutes
+		}
 		if effPlan.StorageLimitBytes > 0 {
 			storageLimit = effPlan.StorageLimitBytes
 		}
@@ -340,6 +354,8 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 		PlanCode:                  planCode,
 		PlanName:                  planName,
 		PlanStatus:                planStatus,
+		WebAccessEnabled:          webAccessEnabled,
+		MonthlyCloudExportMinutes: monthlyCloudExportMinutes,
 		PeriodEnd:                 periodEnd,
 		StorageLimitBytes:         storageLimit,
 		HasCustomStorageOverride:  hasOverride,
@@ -508,6 +524,15 @@ func reserveCloudSyncDownloadBytesTx(ctx context.Context, space cloudSyncSpaceCo
 	return afterBytes, err
 }
 
+// ListCloudSyncUserSpaces returns the user's personal and active Studio team
+// cloud sync spaces without requiring cloud sync storage to be active.
+func ListCloudSyncUserSpaces(ctx context.Context, userID int) ([]CloudSyncSpaceSummary, error) {
+	if userID <= 0 || model.DB == nil {
+		return []CloudSyncSpaceSummary{}, nil
+	}
+	return listCloudSyncUserSpaces(ctx, userID, GetCloudSyncConfig())
+}
+
 func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfig) ([]CloudSyncSpaceSummary, error) {
 	db := model.DB.WithContext(ctx)
 	nowTime := cloudSyncNow()
@@ -517,10 +542,15 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 	if err != nil {
 		return nil, err
 	}
-	personalUsed, _, _ := sumCloudSyncSpaceReadyBytes(db, 0, userID)
+	var personalUsed int64
+	if db.Migrator().HasTable(&model.CloudSyncBlob{}) {
+		personalUsed, _, _ = sumCloudSyncSpaceReadyBytes(db, 0, userID)
+	}
 	personalDlUsed, _, _ := getCloudSyncMonthlyDownloadUsage(db, model.CloudSyncScopeTypeUser, userID, usageMonth)
 	var personalCanvasCount int64
-	_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = 0 AND user_id = ? AND deleted = ?", userID, false).Count(&personalCanvasCount).Error
+	if db.Migrator().HasTable(&model.CloudSyncCanvas{}) {
+		_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = 0 AND user_id = ? AND deleted = ?", userID, false).Count(&personalCanvasCount).Error
+	}
 
 	spaces := []CloudSyncSpaceSummary{
 		{
@@ -531,6 +561,8 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			PlanCode:                  personalCtx.PlanCode,
 			PlanName:                  personalCtx.PlanName,
 			PlanStatus:                personalCtx.PlanStatus,
+			WebAccessEnabled:          personalCtx.WebAccessEnabled,
+			MonthlyCloudExportMinutes: personalCtx.MonthlyCloudExportMinutes,
 			QuotaBytes:                personalCtx.StorageLimitBytes,
 			UsedBytes:                 personalUsed,
 			MonthlyDownloadLimitBytes: personalCtx.MonthlyDownloadLimitBytes,
@@ -571,12 +603,17 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 		if tErr != nil {
 			continue
 		}
-		tUsed, _, _ := sumCloudSyncSpaceReadyBytes(db, t.ID, 0)
+		var tUsed int64
+		if db.Migrator().HasTable(&model.CloudSyncBlob{}) {
+			tUsed, _, _ = sumCloudSyncSpaceReadyBytes(db, t.ID, 0)
+		}
 		tDlUsed, _, _ := getCloudSyncMonthlyDownloadUsage(db, model.CloudSyncScopeTypeTeam, t.ID, usageMonth)
 		var tCanvasCount int64
-		_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = ? AND user_id = 0 AND deleted = ?", t.ID, false).Count(&tCanvasCount).Error
+		if db.Migrator().HasTable(&model.CloudSyncCanvas{}) {
+			_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = ? AND user_id = 0 AND deleted = ?", t.ID, false).Count(&tCanvasCount).Error
+		}
 		var mUsed int64
-		if m.StorageLimitBytes > 0 {
+		if m.StorageLimitBytes > 0 && db.Migrator().HasTable(&model.CloudSyncBlob{}) {
 			mUsed, _ = sumCloudSyncMemberTeamReadyBytes(db, t.ID, userID)
 		}
 		spaces = append(spaces, CloudSyncSpaceSummary{
@@ -587,6 +624,8 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			PlanCode:                  tCtx.PlanCode,
 			PlanName:                  tCtx.PlanName,
 			PlanStatus:                tCtx.PlanStatus,
+			WebAccessEnabled:          tCtx.WebAccessEnabled,
+			MonthlyCloudExportMinutes: tCtx.MonthlyCloudExportMinutes,
 			QuotaBytes:                tCtx.StorageLimitBytes,
 			UsedBytes:                 tUsed,
 			MemberStorageLimitBytes:   m.StorageLimitBytes,
@@ -723,13 +762,13 @@ type AdminCloudSyncAllowlistUser struct {
 }
 
 type AdminCloudSyncConfigView struct {
-	StorageConfigured    bool                          `json:"storage_configured"`
-	AccessMode           string                        `json:"access_mode"`
-	AllowlistUserIDs     []int                         `json:"allowlist_user_ids"`
-	AllowlistUsers       []AdminCloudSyncAllowlistUser `json:"allowlist_users"`
-	TrashRetentionDays   int                           `json:"trash_retention_days"`
-	MaxBlobMB            int                           `json:"max_blob_mb"`
-	MaxCanvasesPerUser   int64                         `json:"max_canvases_per_user"`
+	StorageConfigured  bool                          `json:"storage_configured"`
+	AccessMode         string                        `json:"access_mode"`
+	AllowlistUserIDs   []int                         `json:"allowlist_user_ids"`
+	AllowlistUsers     []AdminCloudSyncAllowlistUser `json:"allowlist_users"`
+	TrashRetentionDays int                           `json:"trash_retention_days"`
+	MaxBlobMB          int                           `json:"max_blob_mb"`
+	MaxCanvasesPerUser int64                         `json:"max_canvases_per_user"`
 }
 
 type AdminCloudSyncTopConsumer struct {

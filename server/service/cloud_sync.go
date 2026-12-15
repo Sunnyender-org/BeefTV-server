@@ -115,6 +115,8 @@ type CloudSyncStatusResponse struct {
 	PlanCode                  string                  `json:"plan_code"`
 	PlanName                  string                  `json:"plan_name"`
 	PlanStatus                string                  `json:"plan_status"`
+	WebAccessEnabled          bool                    `json:"web_access_enabled"`
+	MonthlyCloudExportMinutes int                     `json:"monthly_cloud_export_minutes"`
 	QuotaBytes                int64                   `json:"quota_bytes"`
 	UsedBytes                 int64                   `json:"used_bytes"`
 	PendingBytes              int64                   `json:"pending_bytes"`
@@ -471,6 +473,8 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 			PlanCode:                  model.BeefTVPlanFree,
 			PlanName:                  "Free 免费版",
 			PlanStatus:                model.BeefTVMembershipStatusActive,
+			WebAccessEnabled:          false,
+			MonthlyCloudExportMinutes: 0,
 			QuotaBytes:                cfg.DefaultQuotaBytes,
 			UsedBytes:                 0,
 			PendingBytes:              0,
@@ -548,6 +552,8 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 		PlanCode:                  space.PlanCode,
 		PlanName:                  space.PlanName,
 		PlanStatus:                space.PlanStatus,
+		WebAccessEnabled:          space.WebAccessEnabled,
+		MonthlyCloudExportMinutes: space.MonthlyCloudExportMinutes,
 		QuotaBytes:                space.StorageLimitBytes,
 		UsedBytes:                 usedBytes,
 		PendingBytes:              pendingBytes,

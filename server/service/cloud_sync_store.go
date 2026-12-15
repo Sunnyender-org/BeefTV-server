@@ -25,13 +25,13 @@ import (
 )
 
 const (
-	DefaultCloudSyncQuotaBytes            int64 = 1073741824      // 1 GiB
-	DefaultCloudSyncMonthlyDownloadBytes  int64 = 5 * 1073741824  // 5 GiB
-	DefaultCloudSyncMaxBlobBytes          int64 = 524288000       // 500 MiB
-	CloudSyncHardMaxBlobBytes             int64 = 2048 << 20      // 2 GiB runtime ceiling
+	DefaultCloudSyncQuotaBytes            int64 = 1073741824     // 1 GiB
+	DefaultCloudSyncMonthlyDownloadBytes  int64 = 5 * 1073741824 // 5 GiB
+	DefaultCloudSyncMaxBlobBytes          int64 = 524288000      // 500 MiB
+	CloudSyncHardMaxBlobBytes             int64 = 2048 << 20     // 2 GiB runtime ceiling
 	DefaultCloudSyncMaxCanvasesPerUser    int64 = 200
-	DefaultCloudSyncMaxCanvasJSONBytes    int64 = 256 << 20       // 256 MiB
-	DefaultCloudSyncTrashRetentionSeconds int64 = 24 * 3600       // 1 day
+	DefaultCloudSyncMaxCanvasJSONBytes    int64 = 256 << 20 // 256 MiB
+	DefaultCloudSyncTrashRetentionSeconds int64 = 24 * 3600 // 1 day
 
 	CloudSyncAccessModeOpen      = "open"
 	CloudSyncAccessModeAllowlist = "allowlist"
@@ -151,6 +151,13 @@ func parseUserIDAllowlistCSV(raw string) (map[int]struct{}, error) {
 	return allowed, nil
 }
 
+// CloudSyncPresignGetOptions controls client download disposition and optional
+// Tencent Cloud Infinite (CI) image processing on presigned GET URLs.
+type CloudSyncPresignGetOptions struct {
+	Disposition  string
+	ImageProcess string
+}
+
 // CloudSyncBlobStore abstracts dedicated object storage operations for cloud
 // sync blobs. Media bytes never traverse the Go API process: only presigned
 // URLs and metadata checks are issued here.
@@ -158,7 +165,9 @@ type CloudSyncBlobStore interface {
 	PresignPut(ctx context.Context, objectKey, mimeType string, sizeBytes int64, ttl time.Duration) (url string, headers map[string]string, err error)
 	HeadObject(ctx context.Context, objectKey string) (exists bool, sizeBytes int64, err error)
 	PresignGet(ctx context.Context, objectKey string, ttl time.Duration) (url string, err error)
+	PresignGetWithOptions(ctx context.Context, objectKey string, ttl time.Duration, opts CloudSyncPresignGetOptions) (url string, err error)
 	DeleteObject(ctx context.Context, objectKey string) error
+	CIEnabled() bool
 }
 
 type cloudSyncS3API interface {
@@ -178,6 +187,8 @@ type COSCloudSyncStore struct {
 	presigner    cloudSyncS3Presigner
 	bucket       string
 	maxBlobBytes int64
+	cdn          *cosCDNSigner
+	ciEnabled    bool
 }
 
 var (
@@ -259,6 +270,19 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		return nil
 	}
 
+	ciEnabled := false
+	if rawCI := strings.TrimSpace(os.Getenv("SYNC_COS_CI_ENABLED")); rawCI != "" {
+		parsedCI, ciErr := strconv.ParseBool(rawCI)
+		if ciErr != nil {
+			return fmt.Errorf("SYNC_COS_CI_ENABLED must be a boolean")
+		}
+		ciEnabled = parsedCI
+	}
+	syncCDN, err := loadSyncCOSCDNSignerFromEnv()
+	if err != nil {
+		return err
+	}
+
 	region := strings.TrimSpace(os.Getenv("SYNC_COS_REGION"))
 	if !cosVideoBucket.MatchString(bucket) || !cosMainlandRegion.MatchString(region) {
 		return fmt.Errorf("SYNC_COS_BUCKET and SYNC_COS_REGION require a valid private bucket and mainland region")
@@ -295,11 +319,13 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		storeCeiling = CloudSyncHardMaxBlobBytes
 	}
 	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, storeCeiling)
+	store.cdn = syncCDN
+	store.ciEnabled = ciEnabled
 	cloudSyncStoreMu.Lock()
 	cloudSyncStore = store
 	cloudSyncCfg = cfg
 	cloudSyncStoreMu.Unlock()
-	common.SysLog(fmt.Sprintf("cloud sync COS storage enabled region=%s default_quota_bytes=%d max_blob_bytes=%d allowlist_count=%d", region, quotaBytes, maxBlobBytes, len(allowedUserIDs)))
+	common.SysLog(fmt.Sprintf("cloud sync COS storage enabled region=%s default_quota_bytes=%d max_blob_bytes=%d allowlist_count=%d cdn_enabled=%t ci_enabled=%t", region, quotaBytes, maxBlobBytes, len(allowedUserIDs), syncCDN != nil, ciEnabled))
 	return nil
 }
 
@@ -543,7 +569,15 @@ func (s *COSCloudSyncStore) HeadObject(ctx context.Context, objectKey string) (b
 	return true, size, nil
 }
 
+func (s *COSCloudSyncStore) CIEnabled() bool {
+	return s != nil && s.ciEnabled
+}
+
 func (s *COSCloudSyncStore) PresignGet(ctx context.Context, objectKey string, ttl time.Duration) (string, error) {
+	return s.PresignGetWithOptions(ctx, objectKey, ttl, CloudSyncPresignGetOptions{Disposition: "attachment"})
+}
+
+func (s *COSCloudSyncStore) PresignGetWithOptions(ctx context.Context, objectKey string, ttl time.Duration, opts CloudSyncPresignGetOptions) (string, error) {
 	if s == nil || s.presigner == nil || s.bucket == "" {
 		return "", errors.New("cloud sync storage is not configured")
 	}
@@ -559,12 +593,61 @@ func (s *COSCloudSyncStore) PresignGet(ctx context.Context, objectKey string, tt
 	if ttl > cloudSyncMaxPresignTTL {
 		return "", fmt.Errorf("cloud sync presign ttl exceeds limit")
 	}
-	req, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{
-		Bucket:                     aws.String(s.bucket),
-		Key:                        aws.String(objectKey),
-		ResponseContentDisposition: aws.String("attachment"),
-	}, func(o *s3.PresignOptions) {
+	disposition := strings.ToLower(strings.TrimSpace(opts.Disposition))
+	switch disposition {
+	case "", "attachment", "inline":
+	default:
+		return "", fmt.Errorf("invalid cloud sync disposition")
+	}
+	imageProcess := strings.TrimSpace(opts.ImageProcess)
+	if imageProcess != "" {
+		if strings.ContainsAny(imageProcess, "\r\n?#&\x00 ") {
+			return "", fmt.Errorf("invalid cloud sync image process")
+		}
+		if !s.ciEnabled {
+			imageProcess = ""
+		}
+	}
+
+	// Keep attachment downloads on direct COS SigV4 so response-content-disposition
+	// is enforced by COS without conflicting with CDN query-param stripping.
+	allowCDN := disposition == "" || disposition == "inline"
+	if allowCDN && s.cdn != nil {
+		if cdnURL, matched, err := s.cdn.Sign(objectKey, ttl); matched {
+			if err != nil {
+				return "", classifyObjectStoreError(err)
+			}
+			if imageProcess != "" {
+				return cdnURL + "&" + imageProcess, nil
+			}
+			return cdnURL, nil
+		}
+	}
+
+	input := &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
+	}
+	if disposition != "" {
+		input.ResponseContentDisposition = aws.String(disposition)
+	}
+	req, err := s.presigner.PresignGetObject(ctx, input, func(o *s3.PresignOptions) {
 		o.Expires = ttl
+		if imageProcess != "" {
+			o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
+				options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
+					return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSImageProcessQuery", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
+						httpReq := in.Request.(*smithyhttp.Request)
+						if httpReq.URL.RawQuery == "" {
+							httpReq.URL.RawQuery = imageProcess
+						} else {
+							httpReq.URL.RawQuery = httpReq.URL.RawQuery + "&" + imageProcess
+						}
+						return next.HandleBuild(ctx, in)
+					}), awsmiddleware.After)
+				})
+			})
+		}
 	})
 	if err != nil {
 		return "", classifyObjectStoreError(err)

@@ -71,6 +71,7 @@ export function seoPolicyForPath(pathname) {
     normalized === '/reset' ||
     normalized === '/user/reset' ||
     normalized === '/oauth/google' ||
+    normalized === '/oauth/web/authorize' ||
     normalized === '/desktop-auth' ||
     normalized === '/status' ||
     normalized === '/docs' ||

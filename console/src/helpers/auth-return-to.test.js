@@ -25,6 +25,7 @@ import {
   consumeAuthReturnTo,
   consumePostAuthDestination,
   isDesktopAuthReturnTo,
+  isWebAuthReturnTo,
   preserveDesktopAuthReturnTo,
   readAuthReturnTo,
   resolvePostAuthDestination,
@@ -127,6 +128,16 @@ describe('auth return-to contract', () => {
       }),
     ).toBe(true);
     expect(readAuthReturnTo(storage)).toBe('/desktop-auth?code=TV01-CODE');
+    expect(isWebAuthReturnTo('/oauth/web/authorize?client_id=beeftv-web')).toBe(true);
+    expect(isWebAuthReturnTo('/console')).toBe(false);
+    expect(
+      preserveDesktopAuthReturnTo(storage, {
+        pathname: '/oauth/web/authorize',
+        search: '?client_id=beeftv-web&state=s1',
+        hash: '',
+      }),
+    ).toBe(true);
+    expect(readAuthReturnTo(storage)).toBe('/oauth/web/authorize?client_id=beeftv-web&state=s1');
     expect(
       preserveDesktopAuthReturnTo(storage, {
         pathname: '/console',
@@ -134,7 +145,6 @@ describe('auth return-to contract', () => {
         hash: '',
       }),
     ).toBe(false);
-    expect(readAuthReturnTo(storage)).toBe('/desktop-auth?code=TV01-CODE');
   });
 
   test('unifies post-auth destination resolution without prematurely clearing unconsumed targets', () => {

@@ -23,6 +23,7 @@ func setupBeefTVTeamTestTables(t *testing.T) {
 		&BeefTVTeamMember{},
 		&BeefTVTeamInvite{},
 		&BeefTVTeamWalletLedger{},
+		&Option{},
 		&Task{},
 		&Token{},
 		&VideoSubmission{},
@@ -47,6 +48,7 @@ func setupBeefTVTeamTestTables(t *testing.T) {
 	} {
 		require.NoError(t, DB.Exec("DELETE FROM "+tbl).Error)
 	}
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).Delete(&Option{}).Error)
 	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
 }
 
@@ -998,4 +1000,203 @@ func TestAdminBeefTVTeamMemberGovernance(t *testing.T) {
 	_, err = AdminUpdateBeefTVTeamMember(common.RoleAdminUser, rootSub.Team.PublicID, u5.Id, &newRole, nil, nil, nil)
 	require.ErrorIs(t, err, ErrBeefTVTeamPermissionDenied)
 	require.ErrorIs(t, AdminRemoveBeefTVTeamMember(common.RoleAdminUser, rootSub.Team.PublicID, u5.Id), ErrBeefTVTeamPermissionDenied)
+}
+
+func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
+	setupBeefTVTeamTestTables(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
+
+	// 1. Seeded plan defaults: free(false,0), pro(true,60), studio(true,300).
+	freePlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
+	require.NoError(t, err)
+	require.False(t, freePlan.WebAccessEnabled)
+	require.Zero(t, freePlan.MonthlyCloudExportMinutes)
+
+	proPlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanPro)
+	require.NoError(t, err)
+	require.True(t, proPlan.WebAccessEnabled)
+	require.Equal(t, 60, proPlan.MonthlyCloudExportMinutes)
+
+	studioPlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
+	require.NoError(t, err)
+	require.True(t, studioPlan.WebAccessEnabled)
+	require.Equal(t, 300, studioPlan.MonthlyCloudExportMinutes)
+
+	// 2. One-time backfill: simulate pre-migration pro/studio rows at (false, 0) without backfill marker ->
+	// EnsureDefaultBeefTVMembershipPlans backfills once and sets persistent Option marker.
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).
+		Where("code IN ?", []string{BeefTVPlanPro, BeefTVPlanStudio}).
+		Updates(map[string]any{"web_access_enabled": false, "monthly_cloud_export_minutes": 0}).Error)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+
+	proBackfilled, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanPro)
+	require.NoError(t, err)
+	require.True(t, proBackfilled.WebAccessEnabled)
+	require.Equal(t, 60, proBackfilled.MonthlyCloudExportMinutes)
+
+	studioBackfilled, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
+	require.NoError(t, err)
+	require.True(t, studioBackfilled.WebAccessEnabled)
+	require.Equal(t, 300, studioBackfilled.MonthlyCloudExportMinutes)
+
+	var backfillOpt Option
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).First(&backfillOpt).Error)
+	require.Equal(t, "true", backfillOpt.Value)
+
+	// 3. Intentionally setting Pro to (false, 0) (or any admin customization) MUST survive restarts / re-seeding.
+	customWeb := false
+	zeroMinutes := 0
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanPro, BeefTVPlanUpdateInput{
+		WebAccessEnabled:          &customWeb,
+		MonthlyCloudExportMinutes: &zeroMinutes,
+	})
+	require.NoError(t, err)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+	proCustom, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanPro)
+	require.NoError(t, err)
+	require.False(t, proCustom.WebAccessEnabled)
+	require.Zero(t, proCustom.MonthlyCloudExportMinutes)
+
+	// 3b. Canonical IsWebEditionEntitled predicate edge cases (driven by admin-configurable WebAccessEnabled).
+	require.False(t, IsWebEditionEntitled(nil))
+	require.False(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanFree, Status: BeefTVMembershipStatusActive, WebAccessEnabled: false}))
+	require.True(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanFree, Status: BeefTVMembershipStatusActive, WebAccessEnabled: true}))
+	require.False(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanPro, Status: BeefTVMembershipStatusActive, WebAccessEnabled: false}))
+	require.False(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanPro, Status: BeefTVMembershipStatusExpired, WebAccessEnabled: true}))
+	require.True(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanPro, Status: BeefTVMembershipStatusActive, WebAccessEnabled: true}))
+	require.True(t, IsWebEditionEntitled(&EffectiveBeefTVMembership{PlanCode: BeefTVPlanStudio, Status: BeefTVMembershipStatusGrace, WebAccessEnabled: true}))
+
+	// 3c. Enabling Free Web Edition dynamically via UpdateBeefTVMembershipPlan grants access & minutes.
+	enableFreeWeb := true
+	freeMinutes := 15
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanFree, BeefTVPlanUpdateInput{
+		WebAccessEnabled:          &enableFreeWeb,
+		MonthlyCloudExportMinutes: &freeMinutes,
+	})
+	require.NoError(t, err)
+	freeEnabledUser := createEnterpriseTestUser(t, 0, 0)
+	freeEff, err := ResolveEffectiveUserMembership(freeEnabledUser.Id, now.Unix())
+	require.NoError(t, err)
+	require.True(t, freeEff.WebAccessEnabled)
+	require.Equal(t, 15, freeEff.MonthlyCloudExportMinutes)
+	freeAllowed, freePlanCode, err := HasUserWebEditionAccessWithDB(DB, freeEnabledUser.Id, now.Unix())
+	require.NoError(t, err)
+	require.True(t, freeAllowed)
+	require.Equal(t, BeefTVPlanFree, freePlanCode)
+
+	disableFreeWeb := false
+	zeroFreeMinutes := 0
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanFree, BeefTVPlanUpdateInput{
+		WebAccessEnabled:          &disableFreeWeb,
+		MonthlyCloudExportMinutes: &zeroFreeMinutes,
+	})
+	require.NoError(t, err)
+
+	// Restore Pro defaults for entitlement checks.
+	restoreWeb := true
+	restoreMinutes := 60
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanPro, BeefTVPlanUpdateInput{
+		WebAccessEnabled:          &restoreWeb,
+		MonthlyCloudExportMinutes: &restoreMinutes,
+	})
+	require.NoError(t, err)
+
+	// 4. HasUserWebEditionAccess checks: Free, Pro (active/grace/expired), Studio (active/frozen/removed/expired team).
+	freeUser := createEnterpriseTestUser(t, 0, 0)
+	proUser := createEnterpriseTestUser(t, 0, 0)
+	teamOwner := createEnterpriseTestUser(t, 0, 0)
+	teamMember := createEnterpriseTestUser(t, 0, 0)
+
+	allowed, planCode, err := HasUserWebEditionAccess(context.Background(), freeUser.Id)
+	require.NoError(t, err)
+	require.False(t, allowed)
+	require.Equal(t, BeefTVPlanFree, planCode)
+
+	_, err = AdminGrantBeefTVMembership(BeefTVAdminGrantParams{
+		OwnerType:    BeefTVMembershipOwnerUser,
+		UserID:       proUser.Id,
+		PlanCode:     BeefTVPlanPro,
+		DurationDays: 30,
+	}, now)
+	require.NoError(t, err)
+	allowed, planCode, err = HasUserWebEditionAccessWithDB(DB, proUser.Id, now.Unix())
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.Equal(t, BeefTVPlanPro, planCode)
+
+	// Pro in grace period (+35 days, within 14-day grace) still allowed.
+	allowed, planCode, err = HasUserWebEditionAccessWithDB(DB, proUser.Id, now.Add(35*24*time.Hour).Unix())
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.Equal(t, BeefTVPlanPro, planCode)
+
+	// Pro expired (+60 days) denied.
+	allowed, planCode, err = HasUserWebEditionAccessWithDB(DB, proUser.Id, now.Add(60*24*time.Hour).Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+	require.Equal(t, BeefTVPlanFree, planCode)
+
+	// Studio team active member allowed.
+	team, _, err := CreateBeefTVTeamForAdmin(teamOwner.Id, "Studio Web Team", 5, 30, now)
+	require.NoError(t, err)
+	_, _, err = AdminAddBeefTVTeamMember(AdminAddBeefTVTeamMemberParams{
+		ActorRole:    common.RoleRootUser,
+		TeamPublicID: team.PublicID,
+		TargetUserID: teamMember.Id,
+		Role:         BeefTVTeamRoleMember,
+	}, now)
+	require.NoError(t, err)
+
+	allowed, planCode, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.Equal(t, BeefTVPlanStudio, planCode)
+
+	// Studio team expired (+60 days) denied.
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Add(60*24*time.Hour).Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Frozen Studio team member denied.
+	frozenStatus := BeefTVTeamMemberStatusFrozen
+	_, err = AdminUpdateBeefTVTeamMember(common.RoleRootUser, team.PublicID, teamMember.Id, nil, &frozenStatus, nil, nil)
+	require.NoError(t, err)
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Unfrozen back to active -> allowed; removed -> denied.
+	activeStatus := BeefTVTeamMemberStatusActive
+	_, err = AdminUpdateBeefTVTeamMember(common.RoleRootUser, team.PublicID, teamMember.Id, nil, &activeStatus, nil, nil)
+	require.NoError(t, err)
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	require.NoError(t, AdminRemoveBeefTVTeamMember(common.RoleRootUser, team.PublicID, teamMember.Id))
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, teamMember.Id, now.Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	// Plan lookup & web-token provenance database failures must fail closed cleanly,
+	// and shared test schema is restored in cleanup.
+	t.Cleanup(func() {
+		_ = DB.Exec("DROP TABLE IF EXISTS beeftv_web_auth_codes").Error
+		_ = DB.AutoMigrate(&BeefTVMembershipPlan{}, &WebAuthCode{})
+		_ = EnsureDefaultBeefTVMembershipPlans()
+	})
+	require.NoError(t, DB.Exec("DROP TABLE beeftv_membership_plans").Error)
+	eff, err := ResolveEffectiveUserMembership(proUser.Id, now.Unix())
+	require.Error(t, err)
+	require.Nil(t, eff)
+	allowed, _, err = HasUserWebEditionAccessWithDB(DB, proUser.Id, now.Unix())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	require.NoError(t, DB.Exec("DROP TABLE IF EXISTS beeftv_web_auth_codes").Error)
+	require.NoError(t, DB.Exec("CREATE TABLE beeftv_web_auth_codes (bad_col INTEGER)").Error)
+	isWeb, webErr := IsBeefTVWebAuthTokenID(123)
+	require.Error(t, webErr)
+	require.False(t, isWeb)
 }

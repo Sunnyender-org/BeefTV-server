@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"sort"
 	"strings"
@@ -53,6 +54,7 @@ type CloudSyncBlobConfirmResponse struct {
 
 type CloudSyncBlobPresignDownloadRequest struct {
 	SHA256s []string `json:"sha256s"`
+	Mode    string   `json:"mode,omitempty"`
 }
 
 type CloudSyncBlobPresignDownloadItemResponse struct {
@@ -660,6 +662,21 @@ func ConfirmCloudSyncBlobsForSpace(ctx context.Context, userID int, teamPublicID
 	return resp, nil
 }
 
+const cloudSyncPreviewImageProcess = "imageMogr2/thumbnail/1280x>/format/webp/quality/82"
+
+func isCloudSyncPreviewRasterMimeType(raw string) bool {
+	mediaType := strings.ToLower(strings.TrimSpace(raw))
+	if parsed, _, err := mime.ParseMediaType(mediaType); err == nil && parsed != "" {
+		mediaType = strings.ToLower(strings.TrimSpace(parsed))
+	}
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp":
+		return true
+	default:
+		return false
+	}
+}
+
 func PresignCloudSyncBlobDownload(ctx context.Context, userID int, req CloudSyncBlobPresignDownloadRequest) (*CloudSyncBlobPresignDownloadResponse, error) {
 	return PresignCloudSyncBlobDownloadForSpace(ctx, userID, "", req)
 }
@@ -672,6 +689,15 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	switch mode {
+	case "", "attachment", "inline", "preview":
+	default:
+		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "mode 仅支持 attachment、inline 或 preview")
+	}
+	if mode == "preview" && !store.CIEnabled() {
+		return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
 	}
 	shas, err := normalizeCloudSyncSHA256List(req.SHA256s)
 	if err != nil {
@@ -697,7 +723,9 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	missing := make([]string, 0)
 	items := make([]CloudSyncBlobPresignDownloadItemResponse, 0, len(rows))
 	var batchBytes int64
+	countQuota := mode != "preview"
 
+	readyRows := make([]model.CloudSyncBlob, 0, len(shas))
 	for _, sha := range shas {
 		row, ok := rowBySHA[sha]
 		if !ok {
@@ -707,7 +735,23 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 		if !strings.HasPrefix(row.ObjectKey, expectedPrefix) {
 			return nil, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
 		}
-		downloadURL, signErr := store.PresignGet(ctx, row.ObjectKey, cloudSyncDefaultPresignTTL)
+		if mode == "preview" && !isCloudSyncPreviewRasterMimeType(row.MimeType) {
+			return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "仅支持常见光栅图片使用 preview 预览模式")
+		}
+		readyRows = append(readyRows, row)
+	}
+
+	for _, row := range readyRows {
+		opts := CloudSyncPresignGetOptions{
+			Disposition: "attachment",
+		}
+		if mode == "inline" {
+			opts.Disposition = "inline"
+		} else if mode == "preview" {
+			opts.Disposition = "inline"
+			opts.ImageProcess = cloudSyncPreviewImageProcess
+		}
+		downloadURL, signErr := store.PresignGetWithOptions(ctx, row.ObjectKey, cloudSyncDefaultPresignTTL, opts)
 		if signErr != nil {
 			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "生成云端下载凭证失败，请稍后重试")
 		}
@@ -719,11 +763,13 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 			DownloadURL: downloadURL,
 			ExpiresAt:   expiresAt,
 		})
-		batchBytes += row.SizeBytes
+		if countQuota {
+			batchBytes += row.SizeBytes
+		}
 	}
 
 	var dlUsedAfter int64
-	if batchBytes > 0 {
+	if countQuota && batchBytes > 0 {
 		dlUsedAfter, err = reserveCloudSyncDownloadBytesTx(ctx, space, batchBytes, int64(len(items)), nowTime.Unix())
 		if err != nil {
 			var syncErr *CloudSyncError

@@ -26,12 +26,19 @@ import (
 )
 
 type controllerMockSyncStore struct {
-	mu      sync.Mutex
-	objects map[string]int64
+	mu        sync.Mutex
+	objects   map[string]int64
+	ciEnabled bool
 }
 
 func newControllerMockSyncStore() *controllerMockSyncStore {
 	return &controllerMockSyncStore{objects: map[string]int64{}}
+}
+
+func (m *controllerMockSyncStore) CIEnabled() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ciEnabled
 }
 
 func (m *controllerMockSyncStore) PutObject(key string, size int64) {
@@ -55,8 +62,23 @@ func (m *controllerMockSyncStore) HeadObject(_ context.Context, objectKey string
 	return ok, size, nil
 }
 
-func (m *controllerMockSyncStore) PresignGet(_ context.Context, objectKey string, _ time.Duration) (string, error) {
-	return "https://sync.example.invalid/download/" + objectKey, nil
+func (m *controllerMockSyncStore) PresignGet(ctx context.Context, objectKey string, ttl time.Duration) (string, error) {
+	return m.PresignGetWithOptions(ctx, objectKey, ttl, service.CloudSyncPresignGetOptions{Disposition: "attachment"})
+}
+
+func (m *controllerMockSyncStore) PresignGetWithOptions(_ context.Context, objectKey string, _ time.Duration, opts service.CloudSyncPresignGetOptions) (string, error) {
+	u := "https://sync.example.invalid/download/" + objectKey
+	var q []string
+	if opts.Disposition != "" {
+		q = append(q, "disposition="+url.QueryEscape(opts.Disposition))
+	}
+	if opts.ImageProcess != "" {
+		q = append(q, opts.ImageProcess)
+	}
+	if len(q) > 0 {
+		u += "?" + strings.Join(q, "&")
+	}
+	return u, nil
 }
 
 func (m *controllerMockSyncStore) DeleteObject(_ context.Context, objectKey string) error {

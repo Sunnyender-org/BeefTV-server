@@ -66,6 +66,47 @@ func abortExternalAPIBlocked(c *gin.Context, globalDisabled bool) {
 	abortWithOpenAiMessage(c, http.StatusForbidden, service.ExternalAPIBlockedMessage(c, globalDisabled), types.ErrorCodeAccessDenied)
 }
 
+// enforceWebTokenEntitlement prevents Free or downgraded beeftv-web tokens from
+// invoking paid generation or write-side endpoints while keeping read-only
+// locked-workspace metadata and membership/topup upgrade routes accessible.
+func enforceWebTokenEntitlement(c *gin.Context) bool {
+	if c == nil || !common.GetContextKeyBool(c, constant.ContextKeyTokenWebManaged) {
+		return true
+	}
+	isWebSocket := strings.EqualFold(c.GetHeader("Upgrade"), "websocket")
+	if !isWebSocket && c.Request != nil {
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			return true
+		}
+		path := c.Request.URL.Path
+		if strings.HasPrefix(path, "/v1/beeftv/membership") || strings.HasPrefix(path, "/v1/beeftv/topup") {
+			return true
+		}
+	}
+	userID := c.GetInt("id")
+	teamID := common.GetContextKeyInt(c, constant.ContextKeyTeamId)
+	allowed, err := model.HasWebTokenSpaceAccess(c.Request.Context(), userID, teamID)
+	if err != nil {
+		common.SysError("enforceWebTokenEntitlement failed: " + err.Error())
+		c.Set(service.VideoSubmissionReleaseClaimKey, true)
+		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "网页版权限校验暂时不可用，请稍后重试", types.ErrorCodeQueryDataError)
+		return false
+	}
+	if !allowed {
+		c.Set(service.VideoSubmissionReleaseClaimKey, true)
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"error": gin.H{
+				"message": "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐",
+				"type":    types.ErrorCodeAccessDenied,
+				"code":    "web_membership_required",
+			},
+		})
+		return false
+	}
+	return true
+}
+
 // BlockExternalAPIWhenGloballyDisabled rejects external manual API key calls on
 // non-Distribute write/compute endpoints (such as /v1/tools/* and reference
 // uploads) when the global external API pause switch is enabled.

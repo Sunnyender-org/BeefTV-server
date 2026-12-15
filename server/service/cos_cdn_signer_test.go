@@ -409,3 +409,203 @@ func TestCOSInitLoadsAndRollsBackCDNConfig(t *testing.T) {
 	require.NoError(t, initCOSVideoStore(context.Background()))
 	require.Nil(t, cosVideoStore.cdn)
 }
+
+func TestSyncCOSCDNEnvValidationAndDualTrackPresignWithCI(t *testing.T) {
+	clearSyncEnv := func() {
+		for _, k := range []string{
+			"SYNC_COS_BUCKET",
+			"SYNC_COS_REGION",
+			"SYNC_COS_SECRET_ID",
+			"SYNC_COS_SECRET_ID_FILE",
+			"SYNC_COS_SECRET_KEY",
+			"SYNC_COS_SECRET_KEY_FILE",
+			"SYNC_COS_CDN_BASE_URL",
+			"SYNC_COS_CDN_SIGNING_KEY",
+			"SYNC_COS_CDN_SIGNING_KEY_FILE",
+			"SYNC_COS_CDN_KEY_PREFIXES",
+			"SYNC_COS_CDN_VALID_DURATION_SECONDS",
+			"SYNC_COS_CI_ENABLED",
+			"COS_CDN_BASE_URL",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+	clearSyncEnv()
+	t.Cleanup(SetCloudSyncStoreForTest(nil, nil))
+
+	// 1. Verify server/.env.example leaves all SYNC_COS_CDN_*, SYNC_COS_CI_ENABLED, and BEEFTV_WEB_* empty.
+	envExample, err := os.ReadFile(filepath.Join("..", ".env.example"))
+	require.NoError(t, err)
+	seenKeys := map[string]bool{}
+	for _, line := range strings.Split(string(envExample), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "SYNC_COS_CDN_") || trimmed == "SYNC_COS_CI_ENABLED=" || strings.HasPrefix(trimmed, "BEEFTV_WEB_") {
+			parts := strings.SplitN(trimmed, "=", 2)
+			require.Len(t, parts, 2)
+			require.Empty(t, strings.TrimSpace(parts[1]), "expected empty default in .env.example for %s", parts[0])
+			seenKeys[parts[0]] = true
+		}
+	}
+	for _, requiredKey := range []string{
+		"SYNC_COS_CDN_BASE_URL",
+		"SYNC_COS_CDN_SIGNING_KEY_FILE",
+		"SYNC_COS_CDN_KEY_PREFIXES",
+		"SYNC_COS_CDN_VALID_DURATION_SECONDS",
+		"SYNC_COS_CI_ENABLED",
+		"BEEFTV_WEB_ALLOWED_REDIRECT_URIS",
+		"BEEFTV_WEB_CLIENT_SECRET_FILE",
+	} {
+		require.True(t, seenKeys[requiredKey], "missing %s in server/.env.example", requiredKey)
+	}
+
+	// 2. Empty SYNC_COS_BUCKET disables cleanly even if stale SYNC_COS_CI_ENABLED or SYNC_COS_CDN_* env vars are present.
+	t.Setenv("SYNC_COS_CI_ENABLED", "not-a-bool")
+	t.Setenv("SYNC_COS_CDN_BASE_URL", "https://stale-cdn.beeftv.cn")
+	t.Setenv("SYNC_COS_CDN_SIGNING_KEY", "stale-plaintext-secret-ignored-when-disabled")
+	require.NoError(t, InitCloudSyncStorage(context.Background()))
+	require.False(t, IsCloudSyncEnabled())
+
+	// 3. When SYNC_COS_BUCKET is configured, plaintext SYNC_COS_CDN_SIGNING_KEY, invalid SYNC_COS_CI_ENABLED, and host conflicts fail closed.
+	dir := t.TempDir()
+	idFile := filepath.Join(dir, "sync_id")
+	keyFile := filepath.Join(dir, "sync_key")
+	cdnKeyFile := filepath.Join(dir, "sync_cdn_key")
+	require.NoError(t, os.WriteFile(idFile, []byte(strings.Repeat("i", 36)), 0600))
+	require.NoError(t, os.WriteFile(keyFile, []byte(strings.Repeat("k", 32)), 0600))
+	require.NoError(t, os.WriteFile(cdnKeyFile, []byte("SyncCDNKey2026ForTencentTypeD012"), 0600))
+
+	setBaseBucketEnv := func() {
+		clearSyncEnv()
+		t.Setenv("SYNC_COS_BUCKET", "sync-test-1234567890")
+		t.Setenv("SYNC_COS_REGION", "ap-guangzhou")
+		t.Setenv("SYNC_COS_SECRET_ID_FILE", idFile)
+		t.Setenv("SYNC_COS_SECRET_KEY_FILE", keyFile)
+	}
+
+	setBaseBucketEnv()
+	t.Setenv("SYNC_COS_CI_ENABLED", "not-a-bool")
+	require.Error(t, InitCloudSyncStorage(context.Background()))
+
+	setBaseBucketEnv()
+	t.Setenv("SYNC_COS_CDN_BASE_URL", "https://cdn-sync.beeftv.cn")
+	t.Setenv("SYNC_COS_CDN_SIGNING_KEY", "plaintext-sync-cdn-secret-should-not-leak")
+	t.Setenv("SYNC_COS_CDN_VALID_DURATION_SECONDS", "1800")
+	err = InitCloudSyncStorage(context.Background())
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "plaintext-sync-cdn-secret-should-not-leak")
+
+	setBaseBucketEnv()
+	t.Setenv("COS_CDN_BASE_URL", "https://cdn-sync.beeftv.cn")
+	t.Setenv("SYNC_COS_CDN_BASE_URL", "https://cdn-sync.beeftv.cn")
+	t.Setenv("SYNC_COS_CDN_SIGNING_KEY_FILE", cdnKeyFile)
+	t.Setenv("SYNC_COS_CDN_VALID_DURATION_SECONDS", "1800")
+	require.Error(t, InitCloudSyncStorage(context.Background()))
+
+	// 4. Full InitCloudSyncStorage loads CDN + CI and registers sync CDN host in isOwnCOSCDNHost.
+	clearSyncEnv()
+	t.Setenv("SYNC_COS_BUCKET", "sync-test-1234567890")
+	t.Setenv("SYNC_COS_REGION", "ap-guangzhou")
+	t.Setenv("SYNC_COS_SECRET_ID_FILE", idFile)
+	t.Setenv("SYNC_COS_SECRET_KEY_FILE", keyFile)
+	t.Setenv("SYNC_COS_CDN_BASE_URL", "https://cdn-sync.beeftv.cn")
+	t.Setenv("SYNC_COS_CDN_SIGNING_KEY_FILE", cdnKeyFile)
+	t.Setenv("SYNC_COS_CDN_KEY_PREFIXES", "sync/blobs/v1/u1/")
+	t.Setenv("SYNC_COS_CDN_VALID_DURATION_SECONDS", "1800")
+	t.Setenv("SYNC_COS_CI_ENABLED", "true")
+	require.NoError(t, InitCloudSyncStorage(context.Background()))
+	require.True(t, isOwnCOSCDNHost("cdn-sync.beeftv.cn"))
+	require.False(t, isOwnCOSCDNHost("other.example.com"))
+
+	// 5. Real SigV4 + CDN dual-track presign tests.
+	s3Client := s3.New(s3.Options{
+		BaseEndpoint:               aws.String("https://cos.ap-guangzhou.myqcloud.com"),
+		Region:                     "ap-guangzhou",
+		UsePathStyle:               false,
+		AuthSchemePreference:       []string{"sigv4"},
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+		Credentials:                credentials.NewStaticCredentialsProvider("test-ak", "test-sk", ""),
+	})
+	store := NewCOSCloudSyncStoreWithClients(s3Client, s3.NewPresignClient(s3Client), "sync-test-1234567890", 10<<20)
+	cdnSigner, err := newCOSCDNSigner("https://cdn-sync.beeftv.cn", "SyncCDNKey2026ForTencentTypeD012", []string{"sync/blobs/v1/u1/"}, 1800)
+	require.NoError(t, err)
+	cdnSigner.now = func() time.Time { return time.Unix(1700000000, 0) }
+	store.cdn = cdnSigner
+	store.ciEnabled = true
+
+	matchedKey, err := BuildCloudSyncBlobObjectKey(1, strings.Repeat("a", 64))
+	require.NoError(t, err)
+	unmatchedKey, err := BuildCloudSyncBlobObjectKey(2, strings.Repeat("b", 64))
+	require.NoError(t, err)
+
+	// 5a) Matched prefix + preview CI -> CDN Type D URL with &imageMogr2/... (path-only Type D signature stays valid).
+	cdnPreviewURL, err := store.PresignGetWithOptions(context.Background(), matchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition:  "inline",
+		ImageProcess: cloudSyncPreviewImageProcess,
+	})
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(cdnPreviewURL, "https://cdn-sync.beeftv.cn/"+matchedKey+"?sign="), cdnPreviewURL)
+	require.True(t, strings.HasSuffix(cdnPreviewURL, "&"+cloudSyncPreviewImageProcess), cdnPreviewURL)
+	baseCDNOnly, matched, err := cdnSigner.Sign(matchedKey, 15*time.Minute)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, baseCDNOnly+"&"+cloudSyncPreviewImageProcess, cdnPreviewURL)
+
+	// 5b) Matched prefix + inline (video/audio) -> CDN Type D URL without imageMogr2.
+	cdnInlineURL, err := store.PresignGetWithOptions(context.Background(), matchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "inline",
+	})
+	require.NoError(t, err)
+	require.Equal(t, baseCDNOnly, cdnInlineURL)
+
+	// 5c) Attachment disposition ALWAYS stays on direct COS SigV4 even when CDN prefix matches.
+	attachURL, err := store.PresignGetWithOptions(context.Background(), matchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "attachment",
+	})
+	require.NoError(t, err)
+	parsedAttach, err := url.Parse(attachURL)
+	require.NoError(t, err)
+	require.Contains(t, parsedAttach.Host, "sync-test-1234567890.cos.ap-guangzhou.myqcloud.com")
+	require.Equal(t, "attachment", parsedAttach.Query().Get("response-content-disposition"))
+	require.NotEmpty(t, parsedAttach.Query().Get("X-Amz-Signature"))
+
+	// 5d) Unmatched prefix falls back to direct COS SigV4; with ciEnabled=true, imageMogr2 is signed INSIDE SigV4 (never mutated post-signing).
+	directCIURL, err := store.PresignGetWithOptions(context.Background(), unmatchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition:  "inline",
+		ImageProcess: cloudSyncPreviewImageProcess,
+	})
+	require.NoError(t, err)
+	parsedDirectCI, err := url.Parse(directCIURL)
+	require.NoError(t, err)
+	require.Contains(t, parsedDirectCI.Host, "sync-test-1234567890.cos.ap-guangzhou.myqcloud.com")
+	require.Equal(t, "inline", parsedDirectCI.Query().Get("response-content-disposition"))
+	require.NotEmpty(t, parsedDirectCI.Query().Get("X-Amz-Signature"))
+	require.True(t, parsedDirectCI.Query().Has(cloudSyncPreviewImageProcess), "expected CI param in signed query: %s", parsedDirectCI.RawQuery)
+
+	// Compare against a control SigV4 URL without imageMogr2: signatures MUST differ, proving SigV4 covers the CI query param!
+	directNoCIParamURL, err := store.PresignGetWithOptions(context.Background(), unmatchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "inline",
+	})
+	require.NoError(t, err)
+	parsedDirectNoCIParam, err := url.Parse(directNoCIParamURL)
+	require.NoError(t, err)
+	require.NotEqual(t, parsedDirectNoCIParam.Query().Get("X-Amz-Signature"), parsedDirectCI.Query().Get("X-Amz-Signature"))
+
+	// 5e) With ciEnabled=false (no CDN or fallback), imageMogr2 is omitted cleanly and a valid inline SigV4 URL is returned.
+	store.cdn = nil
+	store.ciEnabled = false
+	directCIDisabledURL, err := store.PresignGetWithOptions(context.Background(), unmatchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition:  "inline",
+		ImageProcess: cloudSyncPreviewImageProcess,
+	})
+	require.NoError(t, err)
+	parsedDisabled, err := url.Parse(directCIDisabledURL)
+	require.NoError(t, err)
+	require.Equal(t, "inline", parsedDisabled.Query().Get("response-content-disposition"))
+	require.NotEmpty(t, parsedDisabled.Query().Get("X-Amz-Signature"))
+	require.False(t, parsedDisabled.Query().Has(cloudSyncPreviewImageProcess))
+	require.NotContains(t, directCIDisabledURL, "imageMogr2")
+}

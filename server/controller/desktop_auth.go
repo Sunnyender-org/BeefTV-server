@@ -472,11 +472,19 @@ func loadBeefTVConnection(c *gin.Context) (*model.DesktopAuthDevice, *model.Toke
 	device, err := model.GetDesktopAuthDeviceForConnection(tokenId, userId, desktopAuthBeefTVClientID, service.SiteMarketEnterprise)
 	if err != nil {
 		if errors.Is(err, model.ErrDesktopAuthConnectionDenied) {
-			desktopAuthError(c, http.StatusForbidden, "desktop_token_required")
+			isWebToken, webErr := model.HasWebAuthTokenForConnection(tokenId, userId, webAuthClientID)
+			if webErr != nil {
+				desktopAuthError(c, http.StatusInternalServerError, "internal")
+				return nil, nil, nil, false
+			}
+			if !isWebToken {
+				desktopAuthError(c, http.StatusForbidden, "desktop_token_required")
+				return nil, nil, nil, false
+			}
+		} else {
+			desktopAuthError(c, http.StatusInternalServerError, "internal")
 			return nil, nil, nil, false
 		}
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
-		return nil, nil, nil, false
 	}
 	token, err := model.GetTokenById(tokenId)
 	if err != nil || token.UserId != userId || token.EffectiveSiteScope() != model.WalletMarketEnterprise {

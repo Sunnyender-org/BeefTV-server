@@ -170,12 +170,15 @@ const LoginForm = () => {
     const from = location.state?.from;
     return authReturnToFromLocation(from);
   }, [location.state]);
-  const isDesktopAuthLogin = useMemo(
-    () =>
+  const isDesktopAuthLogin = useMemo(() => {
+    const saved = readAuthReturnTo(window.sessionStorage);
+    return (
       postLoginPath.startsWith('/desktop-auth') ||
-      readAuthReturnTo(window.sessionStorage).startsWith('/desktop-auth'),
-    [postLoginPath],
-  );
+      postLoginPath.startsWith('/oauth/web/authorize') ||
+      saved.startsWith('/desktop-auth') ||
+      saved.startsWith('/oauth/web/authorize')
+    );
+  }, [postLoginPath]);
   const displaySystemName = isDesktopAuthLogin ? siteBrand().name : systemName;
   const loginTitle = globalSite
     ? '登录'

@@ -59,12 +59,33 @@ type DesktopAuthDevice struct {
 	DeletedAt      gorm.DeletedAt `gorm:"index"`
 }
 
-// Managed credentials are delivered only by the device authorization protocol.
-// Include historical/revoked records so a general token UI cannot reveal them.
+// Managed credentials are delivered only by the device or web authorization protocol.
+// Include historical/revoked records so a general token UI cannot reveal or rename them.
 func IsBeefTVManagedToken(tokenID, userID int) (bool, error) {
+	if tokenID <= 0 || userID <= 0 || DB == nil {
+		return false, nil
+	}
 	var count int64
-	err := DB.Unscoped().Model(&DesktopAuthDevice{}).Where("token_id = ? AND user_id = ? AND client_id = ?", tokenID, userID, DesktopAuthBeefTVClientID).Count(&count).Error
-	return count > 0, err
+	if err := DB.Unscoped().Model(&DesktopAuthDevice{}).
+		Where("token_id = ? AND user_id = ? AND client_id = ?", tokenID, userID, DesktopAuthBeefTVClientID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if DB.Migrator().HasTable(&WebAuthCode{}) {
+		var webCount int64
+		if err := DB.Unscoped().Model(&WebAuthCode{}).
+			Where("token_id = ? AND user_id = ?", tokenID, userID).
+			Count(&webCount).Error; err != nil {
+			return false, err
+		}
+		if webCount > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func GetBeefTVManagedTokenIDs(userID int, tokenIDs []int) (map[int]bool, error) {
@@ -82,6 +103,18 @@ func GetBeefTVManagedTokenIDs(userID int, tokenIDs []int) (map[int]bool, error) 
 	}
 	for _, id := range matched {
 		out[id] = true
+	}
+	if DB.Migrator().HasTable(&WebAuthCode{}) {
+		var webMatched []int
+		if err := DB.Unscoped().Model(&WebAuthCode{}).
+			Where("user_id = ? AND token_id IN ?", userID, tokenIDs).
+			Distinct("token_id").
+			Pluck("token_id", &webMatched).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range webMatched {
+			out[id] = true
+		}
 	}
 	return out, nil
 }

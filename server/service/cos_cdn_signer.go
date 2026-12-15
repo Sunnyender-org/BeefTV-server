@@ -36,15 +36,29 @@ type cosCDNSigner struct {
 }
 
 func loadCOSCDNSignerFromEnv() (*cosCDNSigner, error) {
-	rawBase := strings.TrimSpace(os.Getenv("COS_CDN_BASE_URL"))
-	rawKeyPlain := strings.TrimSpace(os.Getenv("COS_CDN_SIGNING_KEY"))
-	rawKeyFile := strings.TrimSpace(os.Getenv("COS_CDN_SIGNING_KEY_FILE"))
-	rawPrefixes := strings.TrimSpace(os.Getenv("COS_CDN_KEY_PREFIXES"))
-	rawValidSec := strings.TrimSpace(os.Getenv("COS_CDN_VALID_DURATION_SECONDS"))
+	return loadCOSCDNSignerFromEnvWithPrefix("COS_CDN")
+}
+
+func loadSyncCOSCDNSignerFromEnv() (*cosCDNSigner, error) {
+	return loadCOSCDNSignerFromEnvWithPrefix("SYNC_COS_CDN")
+}
+
+func loadCOSCDNSignerFromEnvWithPrefix(prefix string) (*cosCDNSigner, error) {
+	baseEnv := prefix + "_BASE_URL"
+	keyEnv := prefix + "_SIGNING_KEY"
+	keyFileEnv := prefix + "_SIGNING_KEY_FILE"
+	prefixesEnv := prefix + "_KEY_PREFIXES"
+	validSecEnv := prefix + "_VALID_DURATION_SECONDS"
+
+	rawBase := strings.TrimSpace(os.Getenv(baseEnv))
+	rawKeyPlain := strings.TrimSpace(os.Getenv(keyEnv))
+	rawKeyFile := strings.TrimSpace(os.Getenv(keyFileEnv))
+	rawPrefixes := strings.TrimSpace(os.Getenv(prefixesEnv))
+	rawValidSec := strings.TrimSpace(os.Getenv(validSecEnv))
 
 	if rawBase == "" {
 		if rawKeyPlain != "" || rawKeyFile != "" || rawPrefixes != "" || rawValidSec != "" {
-			return nil, fmt.Errorf("COS_CDN_BASE_URL is required when other COS_CDN_* settings are configured")
+			return nil, fmt.Errorf("%s is required when other %s_* settings are configured", baseEnv, prefix)
 		}
 		return nil, nil
 	}
@@ -56,12 +70,25 @@ func loadCOSCDNSignerFromEnv() (*cosCDNSigner, error) {
 	if err := validateCOSCDNHostEnvConflicts(host); err != nil {
 		return nil, err
 	}
-	objBucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET"))
-	vidBucket := strings.TrimSpace(os.Getenv("COS_VIDEO_BUCKET"))
-	if objBucket != "" && vidBucket != "" && objBucket != vidBucket {
-		return nil, fmt.Errorf("COS_CDN_BASE_URL requires COS_OBJECT_BUCKET and COS_VIDEO_BUCKET to match when both are configured")
+	if prefix == "COS_CDN" {
+		objBucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET"))
+		vidBucket := strings.TrimSpace(os.Getenv("COS_VIDEO_BUCKET"))
+		if objBucket != "" && vidBucket != "" && objBucket != vidBucket {
+			return nil, fmt.Errorf("COS_CDN_BASE_URL requires COS_OBJECT_BUCKET and COS_VIDEO_BUCKET to match when both are configured")
+		}
+		if syncBase := strings.TrimSpace(os.Getenv("SYNC_COS_CDN_BASE_URL")); syncBase != "" {
+			if parsed, pErr := url.Parse(syncBase); pErr == nil && parsed.Hostname() != "" && strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), host) {
+				return nil, fmt.Errorf("COS_CDN_BASE_URL must not share a host with SYNC_COS_CDN_BASE_URL")
+			}
+		}
+	} else if prefix == "SYNC_COS_CDN" {
+		if cosBase := strings.TrimSpace(os.Getenv("COS_CDN_BASE_URL")); cosBase != "" {
+			if parsed, pErr := url.Parse(cosBase); pErr == nil && parsed.Hostname() != "" && strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), host) {
+				return nil, fmt.Errorf("SYNC_COS_CDN_BASE_URL must not share a host with COS_CDN_BASE_URL")
+			}
+		}
 	}
-	signingKey, err := common.ReadRestrictedSingleLineSecretFile("COS_CDN_SIGNING_KEY", "COS_CDN_SIGNING_KEY_FILE")
+	signingKey, err := common.ReadRestrictedSingleLineSecretFile(keyEnv, keyFileEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +100,7 @@ func loadCOSCDNSignerFromEnv() (*cosCDNSigner, error) {
 		return nil, err
 	}
 	if rawValidSec == "" {
-		return nil, fmt.Errorf("COS_CDN_VALID_DURATION_SECONDS is required when COS_CDN_BASE_URL is configured (must match Tencent Cloud CDN Type D console setting)")
+		return nil, fmt.Errorf("%s is required when %s is configured (must match Tencent Cloud CDN Type D console setting)", validSecEnv, baseEnv)
 	}
 	validSec, err := parseCOSCDNValidDurationSeconds(rawValidSec)
 	if err != nil {
@@ -167,6 +194,16 @@ func isOwnCOSCDNHost(host string) bool {
 		return true
 	}
 	if cosVideoStore != nil && cosVideoStore.cdn != nil && cosVideoStore.cdn.host == normalized {
+		return true
+	}
+	cloudSyncStoreMu.RLock()
+	syncStore, _ := cloudSyncStore.(*COSCloudSyncStore)
+	var syncCDN *cosCDNSigner
+	if syncStore != nil {
+		syncCDN = syncStore.cdn
+	}
+	cloudSyncStoreMu.RUnlock()
+	if syncCDN != nil && syncCDN.host == normalized {
 		return true
 	}
 	return false

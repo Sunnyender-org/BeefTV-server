@@ -524,10 +524,20 @@ export function BeefTVGettingStarted() {
         <li>
           <span className='beeftv-connection-step-number' aria-hidden='true'>01</span>
           <div className='beeftv-connection-step-content'>
-            <h3>{t('下载并打开客户端')}</h3>
-            <a className='global-button beeftv-connection-primary' href='/#download'>
-              {t('下载 BeefTV')}
-            </a>
+            <h3>{t('打开网页版或下载客户端')}</h3>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <a
+                className='global-button beeftv-connection-primary'
+                href='https://web.beeftv.cn'
+                target='_blank'
+                rel='noopener noreferrer'
+              >
+                {t('打开网页版')}
+              </a>
+              <a className='global-button secondary' href='/#download'>
+                {t('下载 BeefTV')}
+              </a>
+            </div>
           </div>
         </li>
         <li>

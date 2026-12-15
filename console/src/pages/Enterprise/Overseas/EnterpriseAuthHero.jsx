@@ -145,7 +145,7 @@ const RINGS = [
   },
 ];
 
-const EnterpriseAuthHero = () => {
+const EnterpriseAuthHero = ({ variant = 'default' }) => {
   const { t } = useTranslation();
   const heroRef = useRef(null);
   const markRef = useRef(null);
@@ -276,6 +276,35 @@ const EnterpriseAuthHero = () => {
       window.clearInterval(interval);
     };
   }, []);
+
+  if (isBeefTVSite() && variant === 'web')
+    return (
+      <aside
+        className='enterprise-auth-hero beeftv-auth-hero beeftv-auth-hero--web'
+        aria-hidden='true'
+      >
+        <div className='beeftv-web-hero-backdrop' />
+        <div className='beeftv-web-hero-inner'>
+          <div className='beeftv-web-hero-pills'>
+            <span>{t('AI 导演画布')}</span>
+            <span>{t('云空间实时同源')}</span>
+            <span>{t('云端极速成片')}</span>
+          </div>
+          <div className='beeftv-web-hero-frame'>
+            <img
+              src='/account-ui/beeftv/beeftv-web-showcase.webp'
+              alt=''
+              width='1280'
+              height='720'
+            />
+          </div>
+        </div>
+        <div className='enterprise-auth-hero-copy beeftv-web-hero-copy'>
+          <p>{t('BeefTV 网页工作台。')}</p>
+          <span>{t('打开浏览器，与桌面端云空间无缝接力创作。')}</span>
+        </div>
+      </aside>
+    );
 
   if (isBeefTVSite())
     return (

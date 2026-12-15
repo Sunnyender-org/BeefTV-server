@@ -113,6 +113,20 @@ export default function MembershipPlansTab({
                       : '个人独立云空间（与团队空间隔离）'}
                   </span>
                 </li>
+                {plan.web_access_enabled && (
+                  <li>
+                    <Check aria-hidden='true' />
+                    <span>支持 BeefTV 网页版在线创作</span>
+                  </li>
+                )}
+                {Number(plan.monthly_cloud_export_minutes) > 0 && (
+                  <li>
+                    <Check aria-hidden='true' />
+                    <span>
+                      每月赠送 {plan.monthly_cloud_export_minutes} 分钟云端影音处理
+                    </span>
+                  </li>
+                )}
                 {isStudio && (
                   <li>
                     <Check aria-hidden='true' />

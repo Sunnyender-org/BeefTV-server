@@ -20,6 +20,8 @@ function planToDraft(p) {
     versionHistoryDays: Number(p.version_history_days || 7),
     includedSeats: Number(p.included_seats || 1),
     maxSeats: Number(p.max_seats || 1),
+    webAccessEnabled: Boolean(p.web_access_enabled),
+    monthlyCloudExportMinutes: Math.max(0, Number(p.monthly_cloud_export_minutes || 0)),
     enabled: Boolean(p.enabled),
   };
 }
@@ -79,6 +81,8 @@ export default function AdminPlansTab() {
         version_history_days: Math.max(1, Math.round(Number(d.versionHistoryDays || 7))),
         included_seats: Math.max(1, Math.round(Number(d.includedSeats || 1))),
         max_seats: Math.max(1, Math.round(Number(d.maxSeats || 1))),
+        web_access_enabled: Boolean(d.webAccessEnabled),
+        monthly_cloud_export_minutes: Math.max(0, Math.round(Number(d.monthlyCloudExportMinutes || 0))),
         enabled: Boolean(d.enabled),
       };
       const res = await API.put(
@@ -261,6 +265,35 @@ export default function AdminPlansTab() {
                 )}
               </div>
 
+              <div className='btv-admin-field-grid'>
+                <div className='btv-admin-field'>
+                  <label>网页版在线创作</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32 }}>
+                    <Switch
+                      size='small'
+                      checked={Boolean(d.webAccessEnabled)}
+                      disabled={!rootUser}
+                      onChange={(checked) => updateField(plan.code, 'webAccessEnabled', checked)}
+                    />
+                    <Text size='small' type={d.webAccessEnabled ? 'primary' : 'tertiary'}>
+                      {d.webAccessEnabled ? '已开放网页版' : '仅限桌面端'}
+                    </Text>
+                  </div>
+                </div>
+                <div className='btv-admin-field'>
+                  <label>月赠云端影音处理（分钟）</label>
+                  <InputNumber
+                    min={0}
+                    max={100000}
+                    precision={0}
+                    style={{ width: '100%' }}
+                    value={d.monthlyCloudExportMinutes}
+                    disabled={!rootUser}
+                    onChange={(v) => updateField(plan.code, 'monthlyCloudExportMinutes', v)}
+                  />
+                </div>
+              </div>
+
               <div className='btv-admin-plan-footer'>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Switch
@@ -290,7 +323,7 @@ export default function AdminPlansTab() {
         })}
       </div>
       <p style={{ marginTop: 14, fontSize: 12.5, color: 'var(--global-soft, var(--semi-color-text-2))' }}>
-        修改后立即生效，无需重启服务。存储空间、月下载流量与历史版本天数会实时同步至对应套餐账号；价格与席位调整影响新开通及后续续费订单。
+        修改后立即生效，无需重启服务。存储空间、月下载流量、历史版本天数、网页版权限与月赠云端影音处理分钟数会实时同步至对应套餐账号；价格与席位调整影响新开通及后续续费订单。
       </p>
     </Spin>
   );

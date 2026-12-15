@@ -76,6 +76,7 @@ const UserAgreement = lazy(() => import('../UserAgreement'));
 const PrivacyPolicy = lazy(() => import('../PrivacyPolicy'));
 const Account = lazy(() => import('./Overseas/PersonalSetting'));
 const EnterpriseDesktopAuth = lazy(() => import('./EnterpriseDesktopAuth'));
+const EnterpriseWebAuth = lazy(() => import('./EnterpriseWebAuth'));
 const SkillHub = lazy(() => import('../SkillHub/SkillHub'));
 
 function PageLoading() {
@@ -310,12 +311,15 @@ export default function EnterpriseApp() {
       </Shell>
     </RootRoute>
   );
+  const hideCampaignBanner =
+    location.pathname === '/oauth/web/authorize' ||
+    location.pathname === '/desktop-auth';
   return (
     <LocaleProvider locale={zh_CN}>
       <UserContext.Provider value={[userState, userDispatch]}>
         <StatusContext.Provider value={[statusState, statusDispatch]}>
           <div className='enterprise-app'>
-            {isBeefTVSite() && <CampaignBanner />}
+            {isBeefTVSite() && !hideCampaignBanner && <CampaignBanner />}
             {error && !userState.user && !location.pathname.startsWith('/skills') && <p role='alert'>{error}</p>}
             {brandRedirect ? (
               <BrandRedirect to={brandRedirect} />
@@ -345,6 +349,10 @@ export default function EnterpriseApp() {
                   <Route
                     path='/desktop-auth'
                     element={<EnterpriseDesktopAuth />}
+                  />
+                  <Route
+                    path='/oauth/web/authorize'
+                    element={<EnterpriseWebAuth />}
                   />
                   <Route
                     path='/oauth/google'

@@ -117,13 +117,27 @@ func (p *fakeCloudSyncPresigner) PresignGetObject(_ context.Context, in *s3.GetO
 }
 
 type mockCloudSyncBlobStore struct {
-	mu      sync.Mutex
-	objects map[string]int64
-	deleted []string
+	mu           sync.Mutex
+	objects      map[string]int64
+	deleted      []string
+	presignCalls []CloudSyncPresignGetOptions
+	ciEnabled    bool
 }
 
 func newMockCloudSyncBlobStore() *mockCloudSyncBlobStore {
 	return &mockCloudSyncBlobStore{objects: map[string]int64{}}
+}
+
+func (m *mockCloudSyncBlobStore) SetCIEnabled(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ciEnabled = enabled
+}
+
+func (m *mockCloudSyncBlobStore) CIEnabled() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ciEnabled
 }
 
 func (m *mockCloudSyncBlobStore) SetObject(key string, size int64) {
@@ -147,6 +161,14 @@ func (m *mockCloudSyncBlobStore) DeletedKeys() []string {
 	return out
 }
 
+func (m *mockCloudSyncBlobStore) PresignCalls() []CloudSyncPresignGetOptions {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]CloudSyncPresignGetOptions, len(m.presignCalls))
+	copy(out, m.presignCalls)
+	return out
+}
+
 func (m *mockCloudSyncBlobStore) PresignPut(_ context.Context, objectKey, mimeType string, sizeBytes int64, _ time.Duration) (string, map[string]string, error) {
 	return "https://sync.example.invalid/put/" + objectKey, map[string]string{
 		"Content-Type":           mimeType,
@@ -162,8 +184,26 @@ func (m *mockCloudSyncBlobStore) HeadObject(_ context.Context, objectKey string)
 	return ok, size, nil
 }
 
-func (m *mockCloudSyncBlobStore) PresignGet(_ context.Context, objectKey string, _ time.Duration) (string, error) {
-	return "https://sync.example.invalid/get/" + objectKey, nil
+func (m *mockCloudSyncBlobStore) PresignGet(ctx context.Context, objectKey string, ttl time.Duration) (string, error) {
+	return m.PresignGetWithOptions(ctx, objectKey, ttl, CloudSyncPresignGetOptions{Disposition: "attachment"})
+}
+
+func (m *mockCloudSyncBlobStore) PresignGetWithOptions(_ context.Context, objectKey string, _ time.Duration, opts CloudSyncPresignGetOptions) (string, error) {
+	m.mu.Lock()
+	m.presignCalls = append(m.presignCalls, opts)
+	m.mu.Unlock()
+	u := "https://sync.example.invalid/get/" + objectKey
+	var q []string
+	if opts.Disposition != "" {
+		q = append(q, "disposition="+url.QueryEscape(opts.Disposition))
+	}
+	if opts.ImageProcess != "" {
+		q = append(q, opts.ImageProcess)
+	}
+	if len(q) > 0 {
+		u += "?" + strings.Join(q, "&")
+	}
+	return u, nil
 }
 
 func (m *mockCloudSyncBlobStore) DeleteObject(_ context.Context, objectKey string) error {
@@ -986,4 +1026,157 @@ func TestCloudSyncCanvasProjectFolderPersistenceLifecycle(t *testing.T) {
 		}
 	}
 	require.True(t, foundRevived)
+}
+
+func TestCloudSyncPresignDownloadModesQuotaAndWebEntitlement(t *testing.T) {
+	db := setupCloudSyncServiceTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.CloudSyncDownloadUsage{},
+		&model.CloudSyncUserOverride{},
+		&model.BeefTVMembershipPlan{},
+		&model.BeefTVMembership{},
+		&model.BeefTVTeam{},
+		&model.BeefTVTeamMember{},
+	))
+	require.NoError(t, model.EnsureDefaultBeefTVMembershipPlans())
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "alice", DisplayName: "Alice", Status: common.UserStatusEnabled}).Error)
+
+	mockStore := newMockCloudSyncBlobStore()
+	restoreStore := SetCloudSyncStoreForTest(mockStore, &CloudSyncConfig{
+		AccessMode:                  CloudSyncAccessModeOpen,
+		DefaultQuotaBytes:           10 << 20,
+		DefaultMonthlyDownloadBytes: 1000,
+		MaxBlobBytes:                5 << 20,
+		MaxCanvasesPerUser:          200,
+		MaxCanvasJSONBytes:          16 << 20,
+		TrashRetentionSeconds:       86400,
+	})
+	t.Cleanup(restoreStore)
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	t.Cleanup(SetCloudSyncNowForTest(func() time.Time { return now }))
+
+	// Adjust Free plan download limit to 1000 bytes for quota testing.
+	dlLimit := int64(1000)
+	_, err := model.UpdateBeefTVMembershipPlan(model.BeefTVPlanFree, model.BeefTVPlanUpdateInput{
+		MonthlyDownloadBytes: &dlLimit,
+	})
+	require.NoError(t, err)
+
+	// Upload + confirm a raster image (600 bytes), a video (400 bytes), and an unsupported raster-like MIME (image/svg+xml, 200 bytes).
+	imgSHA := strings.Repeat("1", 64)
+	vidSHA := strings.Repeat("2", 64)
+	svgSHA := strings.Repeat("3", 64)
+	upResp, err := PresignCloudSyncBlobUpload(context.Background(), 1, CloudSyncBlobPresignUploadRequest{
+		Items: []CloudSyncBlobPresignUploadItemRequest{
+			{SHA256: imgSHA, SizeBytes: 600, MimeType: "image/png"},
+			{SHA256: vidSHA, SizeBytes: 400, MimeType: "video/mp4"},
+			{SHA256: svgSHA, SizeBytes: 200, MimeType: "image/svg+xml"},
+		},
+	})
+	require.NoError(t, err)
+	for _, item := range upResp.Items {
+		mockStore.SetObject(item.ObjectKey, item.SizeBytes)
+	}
+	_, err = ConfirmCloudSyncBlobs(context.Background(), 1, CloudSyncBlobConfirmRequest{SHA256s: []string{imgSHA, vidSHA, svgSHA}})
+	require.NoError(t, err)
+
+	// 1. Free user status exposes web_access_enabled=false and monthly_cloud_export_minutes=0.
+	stFree, err := GetCloudSyncStatus(context.Background(), 1)
+	require.NoError(t, err)
+	require.False(t, stFree.WebAccessEnabled)
+	require.Zero(t, stFree.MonthlyCloudExportMinutes)
+
+	// 2. Invalid mode returns 400 invalid_request.
+	_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+		Mode:    "unknown_mode",
+	})
+	var syncErr *CloudSyncError
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+	require.Equal(t, "invalid_request", syncErr.Code)
+
+	// 2b. mode=preview rejects with 400 preview_not_supported when store CI is disabled (even for raster image).
+	_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+		Mode:    "preview",
+	})
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+	require.Equal(t, "preview_not_supported", syncErr.Code)
+
+	// Enable CI thumbnail support on the mock store for remaining preview tests.
+	mockStore.SetCIEnabled(true)
+
+	// 2c. mode=preview rejects non-raster (video/mp4), unsupported image MIME (image/svg+xml),
+	// and mixed batches without charging download quota.
+	for _, badBatch := range [][]string{{vidSHA}, {svgSHA}, {imgSHA, vidSHA}} {
+		_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+			SHA256s: badBatch,
+			Mode:    "preview",
+		})
+		require.ErrorAs(t, err, &syncErr)
+		require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+		require.Equal(t, "preview_not_supported", syncErr.Code)
+	}
+
+	// 3. Default / attachment mode uses disposition=attachment and charges monthly download quota (600 bytes).
+	dlAttach, err := PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(600), dlAttach.MonthlyDownloadUsedBytes)
+	require.Equal(t, int64(1000), dlAttach.MonthlyDownloadLimitBytes)
+	calls := mockStore.PresignCalls()
+	require.Len(t, calls, 1)
+	require.Equal(t, "attachment", calls[0].Disposition)
+	require.Empty(t, calls[0].ImageProcess)
+
+	// 4. Inline mode uses disposition=inline and STILL charges monthly download quota (600 + 400 = 1000 bytes).
+	dlInline, err := PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{vidSHA},
+		Mode:    "inline",
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), dlInline.MonthlyDownloadUsedBytes)
+	calls = mockStore.PresignCalls()
+	require.Len(t, calls, 2)
+	require.Equal(t, "inline", calls[1].Disposition)
+	require.Empty(t, calls[1].ImageProcess)
+
+	// 5. Inline / attachment at quota ceiling fails with 429, while mode="preview" for raster images
+	// MUST NOT reserve quota and succeeds with CI thumbnail transform!
+	_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+		Mode:    "inline",
+	})
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusTooManyRequests, syncErr.HTTPStatus)
+	require.Equal(t, "sync_download_quota_exceeded", syncErr.Code)
+
+	dlPreview, err := PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+		Mode:    "preview",
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), dlPreview.MonthlyDownloadUsedBytes)
+	require.Equal(t, int64(1000), dlPreview.MonthlyDownloadLimitBytes)
+	calls = mockStore.PresignCalls()
+	require.Len(t, calls, 4)
+	require.Equal(t, "inline", calls[3].Disposition)
+	require.Equal(t, cloudSyncPreviewImageProcess, calls[3].ImageProcess)
+
+	// 6. Grant Pro -> status exposes web_access_enabled=true and monthly_cloud_export_minutes=60.
+	_, err = model.AdminGrantBeefTVMembership(model.BeefTVAdminGrantParams{
+		OwnerType:    model.BeefTVMembershipOwnerUser,
+		UserID:       1,
+		PlanCode:     model.BeefTVPlanPro,
+		DurationDays: 30,
+	}, now)
+	require.NoError(t, err)
+	stPro, err := GetCloudSyncStatus(context.Background(), 1)
+	require.NoError(t, err)
+	require.True(t, stPro.WebAccessEnabled)
+	require.Equal(t, 60, stPro.MonthlyCloudExportMinutes)
 }

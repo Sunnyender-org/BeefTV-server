@@ -79,6 +79,12 @@ const normalizeAuthPath = (value) => {
 export const isDesktopAuthReturnTo = (value) =>
   normalizeAuthPath(value) === '/desktop-auth';
 
+export const isWebAuthReturnTo = (value) =>
+  normalizeAuthPath(value) === '/oauth/web/authorize';
+
+export const isConsentReturnTo = (value) =>
+  isDesktopAuthReturnTo(value) || isWebAuthReturnTo(value);
+
 export const isAuthEntryPath = (value) => {
   const path = normalizeAuthPath(value);
   return path === '/login' || path === '/register';
@@ -96,7 +102,7 @@ export const resolvePostAuthDestination = ({
   const savedIsDisposable =
     Boolean(savedTarget) &&
     (isAuthEntryPath(savedTarget) ||
-      (!allowStoredDesktopAuth && isDesktopAuthReturnTo(savedTarget)));
+      (!allowStoredDesktopAuth && isConsentReturnTo(savedTarget)));
 
   if (fromTarget && !isAuthEntryPath(fromTarget)) {
     if (consume && (savedTarget === fromTarget || savedIsDisposable)) {
@@ -128,7 +134,7 @@ export const consumePostAuthDestination = (options = {}) =>
 
 export const preserveDesktopAuthReturnTo = (storage, location) => {
   const target = authReturnToFromLocation(location);
-  if (!isDesktopAuthReturnTo(target)) {
+  if (!isConsentReturnTo(target)) {
     return false;
   }
   return saveAuthReturnTo(storage, target);

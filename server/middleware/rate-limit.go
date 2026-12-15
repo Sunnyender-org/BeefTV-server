@@ -233,14 +233,14 @@ func CriticalRateLimit() func(c *gin.Context) {
 }
 
 const (
-	desktopAuthSessionRateLimitNum            = 20
-	desktopAuthSessionRateLimitDuration       = 60
-	desktopAuthLifecycleRateLimitNum          = 60
-	desktopAuthLifecycleRateLimitDuration     = 60
-	enterpriseTopUpLaunchStatusRateLimitNum   = 120
-	enterpriseTopUpLaunchStatusRateLimitDur   = 60
-	desktopTopUpStatusRateLimitNum            = 60
-	desktopTopUpStatusRateLimitDuration       = 60
+	desktopAuthSessionRateLimitNum          = 20
+	desktopAuthSessionRateLimitDuration     = 60
+	desktopAuthLifecycleRateLimitNum        = 60
+	desktopAuthLifecycleRateLimitDuration   = 60
+	enterpriseTopUpLaunchStatusRateLimitNum = 120
+	enterpriseTopUpLaunchStatusRateLimitDur = 60
+	desktopTopUpStatusRateLimitNum          = 60
+	desktopTopUpStatusRateLimitDuration     = 60
 )
 
 // DesktopAuthCodeRateLimit bounds anonymous device-code creation per client IP
@@ -346,6 +346,16 @@ func BeefTVCloudSyncReadRateLimit() gin.HandlerFunc {
 
 func BeefTVCloudSyncWriteRateLimit() gin.HandlerFunc {
 	return operationUserRateLimit(120, 60, "beeftv-cloud-sync-write")
+}
+
+func WebAuthAuthorizeRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(30, 60, "beeftv-web-auth-authorize")
+}
+
+func WebAuthServerRateLimit() gin.HandlerFunc {
+	return keyedRateLimitFactoryWithPolicy(300, 60, "beeftv-web-auth-server", func(c *gin.Context) string {
+		return "BWAS" + requestClientIP(c)
+	})
 }
 
 func AuthenticatedCriticalRateLimit() func(c *gin.Context) {

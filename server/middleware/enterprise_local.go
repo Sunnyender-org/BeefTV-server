@@ -38,7 +38,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 			enterpriseVoicePreviewRoute(c.Request.Method, path) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
-			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
+			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseWebAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/api/payments/enterprise/topup-launch/status" || path == "/api/payments/alipay/return" || path == "/api/payments/alipay/return/embed" || path == "/v1/beeftv/topup/info" || path == "/v1/beeftv/topup/status" || path == "/v1/beeftv/membership" || path == "/v1/beeftv/membership/orders/status" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
@@ -128,6 +128,20 @@ func enterpriseDesktopAuthRoute(method, path string) bool {
 		return method == http.MethodPost
 	case "/v1/beeftv/connection":
 		return method == http.MethodGet || method == http.MethodDelete
+	}
+	return false
+}
+
+func enterpriseWebAuthRoute(method, path string) bool {
+	if method == http.MethodGet && path == "/api/oauth/web/methods" {
+		return true
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/api/oauth/web/authorize", "/api/oauth/web/token", "/api/oauth/web/revoke", "/api/oauth/web/direct-login":
+		return true
 	}
 	return false
 }

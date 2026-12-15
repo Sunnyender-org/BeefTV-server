@@ -49,7 +49,8 @@ func MediaTaskCallerFromContext(c *gin.Context) MediaTaskCaller {
 		UserID:         c.GetInt("id"),
 		TokenID:        c.GetInt("token_id"),
 		Market:         market,
-		DesktopManaged: common.GetContextKeyBool(c, constant.ContextKeyTokenDesktopManaged),
+		DesktopManaged: common.GetContextKeyBool(c, constant.ContextKeyTokenDesktopManaged) ||
+			common.GetContextKeyBool(c, constant.ContextKeyTokenWebManaged),
 		Lang:           i18n.GetLangFromContext(c),
 		ModelLimited:   limited,
 		AllowedModels:  allowed,

@@ -37,6 +37,22 @@ func SetApiRouter(router *gin.Engine) {
 	// polling never starves GlobalAPIRateLimit or desktop device-auth buckets.
 	apiRouter.GET("/payments/enterprise/topup-launch/status", middleware.EnterpriseTopUpLaunchStatusRateLimit(), controller.GetEnterpriseTopUpLaunchStatus)
 
+	// Unauthenticated / BFF endpoints that read a request body get a hard body
+	// cap so a single request cannot drive unbounded memory/disk use (GHSA-v828-m3pf-vq9q).
+	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
+
+	// Server-to-server Web OAuth token exchange/revocation from the BeefTV Web BFF
+	// shares a single BFF egress IP, so it uses its own isolated WebAuthServerRateLimit
+	// before GlobalAPIRateLimit attaches below.
+	webOAuthServerRoute := apiRouter.Group("/oauth/web")
+	webOAuthServerRoute.Use(middleware.RequireEnterpriseSite(), middleware.DisableCache(), middleware.WebAuthServerRateLimit())
+	{
+		webOAuthServerRoute.GET("/methods", controller.GetWebAuthMethods)
+		webOAuthServerRoute.POST("/direct-login", anonymousRequestBodyLimit, controller.DirectLoginWebOAuth)
+		webOAuthServerRoute.POST("/token", anonymousRequestBodyLimit, controller.ExchangeWebOAuthToken)
+		webOAuthServerRoute.POST("/revoke", anonymousRequestBodyLimit, controller.RevokeWebOAuthToken)
+	}
+
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	SetSkillHubRouter(apiRouter)
 
@@ -45,11 +61,6 @@ func SetApiRouter(router *gin.Engine) {
 	analyticsMCPRoute := apiRouter.Group("/admin/analytics")
 	analyticsMCPRoute.Use(middleware.AdminAnalyticsMCPAuth())
 	analyticsMCPRoute.Match([]string{"POST", "GET", "DELETE"}, "/mcp", gin.WrapH(controller.NewAdminAnalyticsMCPHandler()))
-	// Unauthenticated endpoints that read a request body (payment callbacks,
-	// register/login, the email/OAuth bind handshakes, setup) get a hard body
-	// cap so a single anonymous request cannot drive unbounded memory/disk use
-	// (GHSA-v828-m3pf-vq9q).
-	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	apiRouter.GET("/support/wechat/callback", controller.WeComKFCallback)
 	apiRouter.POST("/support/wechat/callback", anonymousRequestBodyLimit, controller.WeComKFCallback)
 	apiRouter.GET("/support/wechat/feedback", controller.WeComKFFeedback)
@@ -150,6 +161,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/oauth/device/session", middleware.UserAuth(), controller.GetDesktopAuthSession)
 		apiRouter.POST("/oauth/device/session", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.ApproveDesktopAuth)
 		apiRouter.POST("/oauth/device/session/deny", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.DenyDesktopAuth)
+		// BeefTV Web Edition OAuth browser authorize endpoint (behind GlobalAPIRateLimit + UserAuth)
+		apiRouter.POST("/oauth/web/authorize", middleware.RequireEnterpriseSite(), middleware.DisableCache(), middleware.UserAuth(), middleware.WebAuthAuthorizeRateLimit(), anonymousRequestBodyLimit, controller.AuthorizeWebOAuth)
 		// Non-standard OAuth (WeChat, Telegram) - keep original routes
 		apiRouter.GET("/oauth/wechat", middleware.CriticalRateLimit(), controller.WeChatAuth)
 		apiRouter.POST("/oauth/wechat/bind", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.AccountSecurityRateLimit(), anonymousRequestBodyLimit, controller.WeChatBind)

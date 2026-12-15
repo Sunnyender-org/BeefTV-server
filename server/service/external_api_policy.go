@@ -14,12 +14,18 @@ import (
 )
 
 // IsExternalAPIKeyTokenID reports whether tokenID belongs to a manual external
-// API key rather than a BeefTV desktop-managed lease or non-token session.
+// API key rather than a BeefTV first-party managed (desktop/web) credential or non-token session.
 func IsExternalAPIKeyTokenID(tokenID int) bool {
 	if tokenID <= 0 {
 		return false
 	}
-	return !model.IsBeefTVDesktopManagedTokenID(tokenID)
+	if model.IsBeefTVDesktopManagedTokenID(tokenID) {
+		return false
+	}
+	if isWeb, err := model.IsBeefTVWebAuthTokenID(tokenID); err == nil && isWeb {
+		return false
+	}
+	return true
 }
 
 // ApplyTokenCallerContext populates synthetic/deferred Gin contexts with the
@@ -30,7 +36,15 @@ func ApplyTokenCallerContext(c *gin.Context, tokenID int) {
 	}
 	c.Set("token_id", tokenID)
 	common.SetContextKey(c, constant.ContextKeyTokenId, tokenID)
-	common.SetContextKey(c, constant.ContextKeyTokenDesktopManaged, model.IsBeefTVDesktopManagedTokenID(tokenID))
+	desktopManaged := model.IsBeefTVDesktopManagedTokenID(tokenID)
+	common.SetContextKey(c, constant.ContextKeyTokenDesktopManaged, desktopManaged)
+	webManaged := false
+	if !desktopManaged {
+		if isWeb, err := model.IsBeefTVWebAuthTokenID(tokenID); err == nil {
+			webManaged = isWeb
+		}
+	}
+	common.SetContextKey(c, constant.ContextKeyTokenWebManaged, webManaged)
 }
 
 // IsExternalAPIKeyContext reports whether c is authenticated by a manual
@@ -42,7 +56,8 @@ func IsExternalAPIKeyContext(c *gin.Context) bool {
 	if c.GetInt("token_id") <= 0 {
 		return false
 	}
-	return !common.GetContextKeyBool(c, constant.ContextKeyTokenDesktopManaged)
+	return !common.GetContextKeyBool(c, constant.ContextKeyTokenDesktopManaged) &&
+		!common.GetContextKeyBool(c, constant.ContextKeyTokenWebManaged)
 }
 
 // ExternalAPIGloballyBlocked reports whether external manual API key calls are

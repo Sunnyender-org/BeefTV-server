@@ -49,7 +49,7 @@ const COPY = {
   },
 };
 
-function AccountLines({ account }) {
+export function AccountLines({ account }) {
   const cached = account ? {} : readCachedUser() || {};
   if (isBeefTVSite()) return <span>{accountLabel(account || cached)}</span>;
   const displayName =

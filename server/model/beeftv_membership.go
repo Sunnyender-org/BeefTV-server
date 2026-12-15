@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,26 +73,28 @@ func truncateBeefTVRunes(s string, maxRunes int) string {
 // BeefTVMembershipPlan stores configurable BeefTV membership tiers.
 // All prices are stored in integer CNY fen (100 fen = ¥1.00) to avoid floating-point drift.
 type BeefTVMembershipPlan struct {
-	ID                   int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Code                 string `json:"code" gorm:"type:varchar(32);uniqueIndex;not null"`
-	Name                 string `json:"name" gorm:"type:varchar(64);not null"`
-	Description          string `json:"description" gorm:"type:varchar(255);default:''"`
-	Scope                string `json:"scope" gorm:"type:varchar(16);not null;default:'personal'"`
-	MonthlyPriceFen      int64  `json:"monthly_price_fen" gorm:"not null;default:0"`
-	YearlyPriceFen       int64  `json:"yearly_price_fen" gorm:"not null;default:0"`
-	ExtraSeatMonthlyFen  int64  `json:"extra_seat_monthly_fen" gorm:"not null;default:0"`
-	ExtraSeatYearlyFen   int64  `json:"extra_seat_yearly_fen" gorm:"not null;default:0"`
-	StorageLimitBytes    int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
-	MonthlyDownloadBytes int64  `json:"monthly_download_bytes" gorm:"not null;default:0"`
-	VersionHistoryDays   int    `json:"version_history_days" gorm:"not null;default:7"`
-	IncludedSeats        int    `json:"included_seats" gorm:"not null;default:1"`
-	MaxSeats             int    `json:"max_seats" gorm:"not null;default:1"`
-	MonthlyBonusQuota    int    `json:"monthly_bonus_quota" gorm:"not null;default:0"`
-	FeaturesJSON         string `json:"-" gorm:"type:text"`
-	Enabled              bool   `json:"enabled" gorm:"not null;default:true"`
-	SortOrder            int    `json:"sort_order" gorm:"not null;default:0"`
-	CreatedAt            int64  `json:"created_at" gorm:"bigint;not null;default:0"`
-	UpdatedAt            int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
+	ID                        int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Code                      string `json:"code" gorm:"type:varchar(32);uniqueIndex;not null"`
+	Name                      string `json:"name" gorm:"type:varchar(64);not null"`
+	Description               string `json:"description" gorm:"type:varchar(255);default:''"`
+	Scope                     string `json:"scope" gorm:"type:varchar(16);not null;default:'personal'"`
+	MonthlyPriceFen           int64  `json:"monthly_price_fen" gorm:"not null;default:0"`
+	YearlyPriceFen            int64  `json:"yearly_price_fen" gorm:"not null;default:0"`
+	ExtraSeatMonthlyFen       int64  `json:"extra_seat_monthly_fen" gorm:"not null;default:0"`
+	ExtraSeatYearlyFen        int64  `json:"extra_seat_yearly_fen" gorm:"not null;default:0"`
+	StorageLimitBytes         int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	MonthlyDownloadBytes      int64  `json:"monthly_download_bytes" gorm:"not null;default:0"`
+	VersionHistoryDays        int    `json:"version_history_days" gorm:"not null;default:7"`
+	IncludedSeats             int    `json:"included_seats" gorm:"not null;default:1"`
+	MaxSeats                  int    `json:"max_seats" gorm:"not null;default:1"`
+	MonthlyBonusQuota         int    `json:"monthly_bonus_quota" gorm:"not null;default:0"`
+	WebAccessEnabled          bool   `json:"web_access_enabled" gorm:"not null;default:false"`
+	MonthlyCloudExportMinutes int    `json:"monthly_cloud_export_minutes" gorm:"not null;default:0"`
+	FeaturesJSON              string `json:"-" gorm:"type:text"`
+	Enabled                   bool   `json:"enabled" gorm:"not null;default:true"`
+	SortOrder                 int    `json:"sort_order" gorm:"not null;default:0"`
+	CreatedAt                 int64  `json:"created_at" gorm:"bigint;not null;default:0"`
+	UpdatedAt                 int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
 }
 
 func (BeefTVMembershipPlan) TableName() string {
@@ -141,21 +144,62 @@ func (BeefTVMembership) TableName() string {
 
 // EffectiveBeefTVMembership is the resolved runtime view for a user or team.
 type EffectiveBeefTVMembership struct {
-	PlanCode             string `json:"plan_code"`
-	PlanName             string `json:"plan_name"`
-	Scope                string `json:"scope"`
-	Status               string `json:"status"`
-	BillingCycle         string `json:"billing_cycle"`
-	SeatLimit            int    `json:"seat_limit"`
-	ExtraSeats           int    `json:"extra_seats"`
-	StorageLimitBytes    int64  `json:"storage_limit_bytes"`
-	MonthlyDownloadBytes int64  `json:"monthly_download_bytes"`
-	VersionHistoryDays   int    `json:"version_history_days"`
-	MonthlyBonusQuota    int    `json:"monthly_bonus_quota"`
-	CurrentPeriodStart   int64  `json:"current_period_start"`
-	CurrentPeriodEnd     int64  `json:"current_period_end"`
-	GraceUntil           int64  `json:"grace_until"`
-	MembershipID         int    `json:"membership_id,omitempty"`
+	PlanCode                  string `json:"plan_code"`
+	PlanName                  string `json:"plan_name"`
+	Scope                     string `json:"scope"`
+	Status                    string `json:"status"`
+	BillingCycle              string `json:"billing_cycle"`
+	SeatLimit                 int    `json:"seat_limit"`
+	ExtraSeats                int    `json:"extra_seats"`
+	StorageLimitBytes         int64  `json:"storage_limit_bytes"`
+	MonthlyDownloadBytes      int64  `json:"monthly_download_bytes"`
+	VersionHistoryDays        int    `json:"version_history_days"`
+	MonthlyBonusQuota         int    `json:"monthly_bonus_quota"`
+	WebAccessEnabled          bool   `json:"web_access_enabled"`
+	MonthlyCloudExportMinutes int    `json:"monthly_cloud_export_minutes"`
+	CurrentPeriodStart        int64  `json:"current_period_start"`
+	CurrentPeriodEnd          int64  `json:"current_period_end"`
+	GraceUntil                int64  `json:"grace_until"`
+	MembershipID              int    `json:"membership_id,omitempty"`
+}
+
+const beefTVWebEntitlementBackfillOptionKey = "beeftv_web_entitlement_backfilled_v1"
+
+// BeefTVMembershipPlanSpec holds canonical default web entitlements for a BeefTV plan code.
+type BeefTVMembershipPlanSpec struct {
+	WebAccessEnabled          bool
+	MonthlyCloudExportMinutes int
+}
+
+// DefaultBeefTVMembershipPlanSpec returns the canonical seeded web entitlement defaults for a plan code.
+func DefaultBeefTVMembershipPlanSpec(planCode string) BeefTVMembershipPlanSpec {
+	switch strings.TrimSpace(strings.ToLower(planCode)) {
+	case BeefTVPlanPro:
+		return BeefTVMembershipPlanSpec{
+			WebAccessEnabled:          true,
+			MonthlyCloudExportMinutes: 60,
+		}
+	case BeefTVPlanStudio:
+		return BeefTVMembershipPlanSpec{
+			WebAccessEnabled:          true,
+			MonthlyCloudExportMinutes: 300,
+		}
+	default:
+		return BeefTVMembershipPlanSpec{
+			WebAccessEnabled:          false,
+			MonthlyCloudExportMinutes: 0,
+		}
+	}
+}
+
+// IsWebEditionEntitled is the single canonical predicate determining whether an
+// effective membership grants access to BeefTV Web Edition based on admin-configured
+// plan entitlements (`web_access_enabled`) and active/grace standing.
+func IsWebEditionEntitled(eff *EffectiveBeefTVMembership) bool {
+	if eff == nil || !eff.WebAccessEnabled {
+		return false
+	}
+	return eff.Status == BeefTVMembershipStatusActive || eff.Status == BeefTVMembershipStatusGrace
 }
 
 func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
@@ -163,22 +207,27 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 		b, _ := json.Marshal(items)
 		return string(b)
 	}
+	freeSpec := DefaultBeefTVMembershipPlanSpec(BeefTVPlanFree)
+	proSpec := DefaultBeefTVMembershipPlanSpec(BeefTVPlanPro)
+	studioSpec := DefaultBeefTVMembershipPlanSpec(BeefTVPlanStudio)
 	return []BeefTVMembershipPlan{
 		{
-			Code:                 BeefTVPlanFree,
-			Name:                 "Free 免费版",
-			Description:          "默认纯本地创作，适合个人体验云同步",
-			Scope:                BeefTVMembershipScopePersonal,
-			MonthlyPriceFen:      0,
-			YearlyPriceFen:       0,
-			ExtraSeatMonthlyFen:  0,
-			ExtraSeatYearlyFen:   0,
-			StorageLimitBytes:    1 * beefTVGiB,
-			MonthlyDownloadBytes: 5 * beefTVGiB,
-			VersionHistoryDays:   7,
-			IncludedSeats:        1,
-			MaxSeats:             1,
-			MonthlyBonusQuota:    0,
+			Code:                      BeefTVPlanFree,
+			Name:                      "Free 免费版",
+			Description:               "默认纯本地创作，适合个人体验云同步",
+			Scope:                     BeefTVMembershipScopePersonal,
+			MonthlyPriceFen:           0,
+			YearlyPriceFen:            0,
+			ExtraSeatMonthlyFen:       0,
+			ExtraSeatYearlyFen:        0,
+			StorageLimitBytes:         1 * beefTVGiB,
+			MonthlyDownloadBytes:      5 * beefTVGiB,
+			VersionHistoryDays:        7,
+			IncludedSeats:             1,
+			MaxSeats:                  1,
+			MonthlyBonusQuota:         0,
+			WebAccessEnabled:          freeSpec.WebAccessEnabled,
+			MonthlyCloudExportMinutes: freeSpec.MonthlyCloudExportMinutes,
 			FeaturesJSON: encode([]string{
 				"1 GB 个人云空间（按项目手动开启云同步）",
 				"7 天版本历史记录",
@@ -190,20 +239,22 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			UpdatedAt: now,
 		},
 		{
-			Code:                 BeefTVPlanPro,
-			Name:                 "Pro 个人版",
-			Description:          "多设备同步与高频个人创作",
-			Scope:                BeefTVMembershipScopePersonal,
-			MonthlyPriceFen:      2900,
-			YearlyPriceFen:       29900,
-			ExtraSeatMonthlyFen:  0,
-			ExtraSeatYearlyFen:   0,
-			StorageLimitBytes:    50 * beefTVGiB,
-			MonthlyDownloadBytes: 100 * beefTVGiB,
-			VersionHistoryDays:   30,
-			IncludedSeats:        1,
-			MaxSeats:             1,
-			MonthlyBonusQuota:    0,
+			Code:                      BeefTVPlanPro,
+			Name:                      "Pro 个人版",
+			Description:               "多设备同步与高频个人创作",
+			Scope:                     BeefTVMembershipScopePersonal,
+			MonthlyPriceFen:           2900,
+			YearlyPriceFen:            29900,
+			ExtraSeatMonthlyFen:       0,
+			ExtraSeatYearlyFen:        0,
+			StorageLimitBytes:         50 * beefTVGiB,
+			MonthlyDownloadBytes:      100 * beefTVGiB,
+			VersionHistoryDays:        30,
+			IncludedSeats:             1,
+			MaxSeats:                  1,
+			MonthlyBonusQuota:         0,
+			WebAccessEnabled:          proSpec.WebAccessEnabled,
+			MonthlyCloudExportMinutes: proSpec.MonthlyCloudExportMinutes,
 			FeaturesJSON: encode([]string{
 				"50 GB 个人云空间（每月 100 GB 云端下载流量）",
 				"30 天版本历史记录与一键恢复",
@@ -215,20 +266,22 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			UpdatedAt: now,
 		},
 		{
-			Code:                 BeefTVPlanStudio,
-			Name:                 "Studio 团队版",
-			Description:          "团队共享算力余额池、成员额度调控与共享云空间",
-			Scope:                BeefTVMembershipScopeTeam,
-			MonthlyPriceFen:      29900,
-			YearlyPriceFen:       298000,
-			ExtraSeatMonthlyFen:  4900,
-			ExtraSeatYearlyFen:   49000,
-			StorageLimitBytes:    200 * beefTVGiB,
-			MonthlyDownloadBytes: 1 * beefTVTiB,
-			VersionHistoryDays:   90,
-			IncludedSeats:        5,
-			MaxSeats:             200,
-			MonthlyBonusQuota:    0,
+			Code:                      BeefTVPlanStudio,
+			Name:                      "Studio 团队版",
+			Description:               "团队共享算力余额池、成员额度调控与共享云空间",
+			Scope:                     BeefTVMembershipScopeTeam,
+			MonthlyPriceFen:           29900,
+			YearlyPriceFen:            298000,
+			ExtraSeatMonthlyFen:       4900,
+			ExtraSeatYearlyFen:        49000,
+			StorageLimitBytes:         200 * beefTVGiB,
+			MonthlyDownloadBytes:      1 * beefTVTiB,
+			VersionHistoryDays:        90,
+			IncludedSeats:             5,
+			MaxSeats:                  200,
+			MonthlyBonusQuota:         0,
+			WebAccessEnabled:          studioSpec.WebAccessEnabled,
+			MonthlyCloudExportMinutes: studioSpec.MonthlyCloudExportMinutes,
 			FeaturesJSON: encode([]string{
 				"含 5 个成员席位（可按需增购额外席位）",
 				"团队共享算力余额池与个人消费限额（总额 / 每月重置）",
@@ -246,17 +299,19 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 func defaultFreeEffectiveMembership() *EffectiveBeefTVMembership {
 	free := defaultBeefTVMembershipPlans(0)[0]
 	return &EffectiveBeefTVMembership{
-		PlanCode:             free.Code,
-		PlanName:             free.Name,
-		Scope:                free.Scope,
-		Status:               BeefTVMembershipStatusActive,
-		BillingCycle:         BeefTVBillingCycleManual,
-		SeatLimit:            free.IncludedSeats,
-		ExtraSeats:           0,
-		StorageLimitBytes:    free.StorageLimitBytes,
-		MonthlyDownloadBytes: free.MonthlyDownloadBytes,
-		VersionHistoryDays:   free.VersionHistoryDays,
-		MonthlyBonusQuota:    0,
+		PlanCode:                  free.Code,
+		PlanName:                  free.Name,
+		Scope:                     free.Scope,
+		Status:                    BeefTVMembershipStatusActive,
+		BillingCycle:              BeefTVBillingCycleManual,
+		SeatLimit:                 free.IncludedSeats,
+		ExtraSeats:                0,
+		StorageLimitBytes:         free.StorageLimitBytes,
+		MonthlyDownloadBytes:      free.MonthlyDownloadBytes,
+		VersionHistoryDays:        free.VersionHistoryDays,
+		MonthlyBonusQuota:         0,
+		WebAccessEnabled:          free.WebAccessEnabled,
+		MonthlyCloudExportMinutes: free.MonthlyCloudExportMinutes,
 	}
 }
 
@@ -271,7 +326,8 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 		return errors.New("database is nil")
 	}
 	now := time.Now().Unix()
-	for _, plan := range defaultBeefTVMembershipPlans(now) {
+	plans := defaultBeefTVMembershipPlans(now)
+	for _, plan := range plans {
 		p := plan
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "code"}},
@@ -280,7 +336,38 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 			return err
 		}
 	}
-	return nil
+	return backfillBeefTVWebEntitlementDefaultsOnce(tx, plans)
+}
+
+func backfillBeefTVWebEntitlementDefaultsOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
+	if tx == nil || !tx.Migrator().HasTable(&Option{}) {
+		return nil
+	}
+	var done Option
+	err := tx.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	for _, plan := range plans {
+		if !plan.WebAccessEnabled && plan.MonthlyCloudExportMinutes <= 0 {
+			continue
+		}
+		if err := tx.Model(&BeefTVMembershipPlan{}).
+			Where("code = ? AND web_access_enabled = ? AND monthly_cloud_export_minutes = ?", plan.Code, false, 0).
+			Updates(map[string]any{
+				"web_access_enabled":           plan.WebAccessEnabled,
+				"monthly_cloud_export_minutes": plan.MonthlyCloudExportMinutes,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Save(&Option{
+		Key:   beefTVWebEntitlementBackfillOptionKey,
+		Value: "true",
+	}).Error
 }
 
 // ListBeefTVMembershipPlans is strictly read-only (no INSERT side effects).
@@ -363,11 +450,17 @@ func ResolveEffectiveUserMembershipWithDB(tx *gorm.DB, userID int, now int64) (*
 		effStatus := effectiveMembershipStatus(m, now)
 		if effStatus == BeefTVMembershipStatusActive || effStatus == BeefTVMembershipStatusGrace {
 			plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, m.PlanCode)
+			if pErr != nil && !errors.Is(pErr, ErrBeefTVPlanNotFound) {
+				return nil, pErr
+			}
 			planName := m.PlanCode
 			scope := BeefTVMembershipScopePersonal
 			storageLimit := m.StorageLimitBytes
 			dlLimit := m.MonthlyDownloadBytes
 			historyDays := m.VersionHistoryDays
+			spec := DefaultBeefTVMembershipPlanSpec(m.PlanCode)
+			webAccessEnabled := spec.WebAccessEnabled
+			exportMinutes := spec.MonthlyCloudExportMinutes
 			if pErr == nil && plan != nil {
 				planName = plan.Name
 				scope = plan.Scope
@@ -380,23 +473,27 @@ func ResolveEffectiveUserMembershipWithDB(tx *gorm.DB, userID int, now int64) (*
 				if plan.VersionHistoryDays > 0 {
 					historyDays = plan.VersionHistoryDays
 				}
+				webAccessEnabled = plan.WebAccessEnabled
+				exportMinutes = plan.MonthlyCloudExportMinutes
 			}
 			return &EffectiveBeefTVMembership{
-				PlanCode:             m.PlanCode,
-				PlanName:             planName,
-				Scope:                scope,
-				Status:               effStatus,
-				BillingCycle:         m.BillingCycle,
-				SeatLimit:            m.SeatLimit,
-				ExtraSeats:           m.ExtraSeats,
-				StorageLimitBytes:    storageLimit,
-				MonthlyDownloadBytes: dlLimit,
-				VersionHistoryDays:   historyDays,
-				MonthlyBonusQuota:    0,
-				CurrentPeriodStart:   m.CurrentPeriodStart,
-				CurrentPeriodEnd:     m.CurrentPeriodEnd,
-				GraceUntil:           m.GraceUntil,
-				MembershipID:         m.ID,
+				PlanCode:                  m.PlanCode,
+				PlanName:                  planName,
+				Scope:                     scope,
+				Status:                    effStatus,
+				BillingCycle:              m.BillingCycle,
+				SeatLimit:                 m.SeatLimit,
+				ExtraSeats:                m.ExtraSeats,
+				StorageLimitBytes:         storageLimit,
+				MonthlyDownloadBytes:      dlLimit,
+				VersionHistoryDays:        historyDays,
+				MonthlyBonusQuota:         0,
+				WebAccessEnabled:          webAccessEnabled,
+				MonthlyCloudExportMinutes: exportMinutes,
+				CurrentPeriodStart:        m.CurrentPeriodStart,
+				CurrentPeriodEnd:          m.CurrentPeriodEnd,
+				GraceUntil:                m.GraceUntil,
+				MembershipID:              m.ID,
 			}, nil
 		}
 	}
@@ -408,17 +505,19 @@ func ResolveEffectiveUserMembershipWithDB(tx *gorm.DB, userID int, now int64) (*
 		return nil, err
 	}
 	return &EffectiveBeefTVMembership{
-		PlanCode:             freePlan.Code,
-		PlanName:             freePlan.Name,
-		Scope:                freePlan.Scope,
-		Status:               BeefTVMembershipStatusActive,
-		BillingCycle:         BeefTVBillingCycleManual,
-		SeatLimit:            freePlan.IncludedSeats,
-		ExtraSeats:           0,
-		StorageLimitBytes:    freePlan.StorageLimitBytes,
-		MonthlyDownloadBytes: freePlan.MonthlyDownloadBytes,
-		VersionHistoryDays:   freePlan.VersionHistoryDays,
-		MonthlyBonusQuota:    0,
+		PlanCode:                  freePlan.Code,
+		PlanName:                  freePlan.Name,
+		Scope:                     freePlan.Scope,
+		Status:                    BeefTVMembershipStatusActive,
+		BillingCycle:              BeefTVBillingCycleManual,
+		SeatLimit:                 freePlan.IncludedSeats,
+		ExtraSeats:                0,
+		StorageLimitBytes:         freePlan.StorageLimitBytes,
+		MonthlyDownloadBytes:      freePlan.MonthlyDownloadBytes,
+		VersionHistoryDays:        freePlan.VersionHistoryDays,
+		MonthlyBonusQuota:         0,
+		WebAccessEnabled:          freePlan.WebAccessEnabled,
+		MonthlyCloudExportMinutes: freePlan.MonthlyCloudExportMinutes,
 	}, nil
 }
 
@@ -454,7 +553,14 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 		storageLimit := best.StorageLimitBytes
 		dlLimit := best.MonthlyDownloadBytes
 		historyDays := best.VersionHistoryDays
-		if plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, best.PlanCode); pErr == nil && plan != nil {
+		spec := DefaultBeefTVMembershipPlanSpec(best.PlanCode)
+		webAccessEnabled := spec.WebAccessEnabled
+		exportMinutes := spec.MonthlyCloudExportMinutes
+		plan, pErr := GetBeefTVMembershipPlanByCodeWithDB(tx, best.PlanCode)
+		if pErr != nil && !errors.Is(pErr, ErrBeefTVPlanNotFound) {
+			return nil, pErr
+		}
+		if pErr == nil && plan != nil {
 			planName = plan.Name
 			if plan.StorageLimitBytes > 0 {
 				storageLimit = plan.StorageLimitBytes
@@ -465,23 +571,31 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 			if plan.VersionHistoryDays > 0 {
 				historyDays = plan.VersionHistoryDays
 			}
+			webAccessEnabled = plan.WebAccessEnabled
+			exportMinutes = plan.MonthlyCloudExportMinutes
+		}
+		if effStatus != BeefTVMembershipStatusActive && effStatus != BeefTVMembershipStatusGrace {
+			webAccessEnabled = false
+			exportMinutes = 0
 		}
 		return &EffectiveBeefTVMembership{
-			PlanCode:             best.PlanCode,
-			PlanName:             planName,
-			Scope:                BeefTVMembershipScopeTeam,
-			Status:               effStatus,
-			BillingCycle:         best.BillingCycle,
-			SeatLimit:            best.SeatLimit,
-			ExtraSeats:           best.ExtraSeats,
-			StorageLimitBytes:    storageLimit,
-			MonthlyDownloadBytes: dlLimit,
-			VersionHistoryDays:   historyDays,
-			MonthlyBonusQuota:    0,
-			CurrentPeriodStart:   best.CurrentPeriodStart,
-			CurrentPeriodEnd:     best.CurrentPeriodEnd,
-			GraceUntil:           best.GraceUntil,
-			MembershipID:         best.ID,
+			PlanCode:                  best.PlanCode,
+			PlanName:                  planName,
+			Scope:                     BeefTVMembershipScopeTeam,
+			Status:                    effStatus,
+			BillingCycle:              best.BillingCycle,
+			SeatLimit:                 best.SeatLimit,
+			ExtraSeats:                best.ExtraSeats,
+			StorageLimitBytes:         storageLimit,
+			MonthlyDownloadBytes:      dlLimit,
+			VersionHistoryDays:        historyDays,
+			MonthlyBonusQuota:         0,
+			WebAccessEnabled:          webAccessEnabled,
+			MonthlyCloudExportMinutes: exportMinutes,
+			CurrentPeriodStart:        best.CurrentPeriodStart,
+			CurrentPeriodEnd:          best.CurrentPeriodEnd,
+			GraceUntil:                best.GraceUntil,
+			MembershipID:              best.ID,
 		}, nil
 	}
 	seatLimit := 5
@@ -497,16 +611,129 @@ func ResolveEffectiveTeamMembershipWithDB(tx *gorm.DB, teamID int, now int64) (*
 		planName = studioPlan.Name
 	}
 	return &EffectiveBeefTVMembership{
-		PlanCode:             BeefTVPlanStudio,
-		PlanName:             planName,
-		Scope:                BeefTVMembershipScopeTeam,
-		Status:               BeefTVMembershipStatusExpired,
-		BillingCycle:         BeefTVBillingCycleManual,
-		SeatLimit:            seatLimit,
-		StorageLimitBytes:    storageLimit,
-		MonthlyDownloadBytes: dlLimit,
-		VersionHistoryDays:   historyDays,
+		PlanCode:                  BeefTVPlanStudio,
+		PlanName:                  planName,
+		Scope:                     BeefTVMembershipScopeTeam,
+		Status:                    BeefTVMembershipStatusExpired,
+		BillingCycle:              BeefTVBillingCycleManual,
+		SeatLimit:                 seatLimit,
+		StorageLimitBytes:         storageLimit,
+		MonthlyDownloadBytes:      dlLimit,
+		VersionHistoryDays:        historyDays,
+		WebAccessEnabled:          false,
+		MonthlyCloudExportMinutes: 0,
 	}, nil
+}
+
+// HasUserWebEditionAccess checks whether userID is entitled to access BeefTV Web Edition
+// via an active/grace personal Pro plan or an active (non-frozen) Studio team membership.
+func HasUserWebEditionAccess(ctx context.Context, userID int) (bool, string, error) {
+	if DB == nil {
+		return false, "", errors.New("database is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return HasUserWebEditionAccessWithDB(DB.WithContext(ctx), userID, time.Now().Unix())
+}
+
+func HasUserWebEditionAccessWithDB(tx *gorm.DB, userID int, now int64) (bool, string, error) {
+	if tx == nil {
+		return false, "", errors.New("database is nil")
+	}
+	if userID <= 0 {
+		return false, "", nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	if tx.Migrator().HasTable(&BeefTVMembership{}) && tx.Migrator().HasTable(&BeefTVMembershipPlan{}) {
+		eff, err := ResolveEffectiveUserMembershipWithDB(tx, userID, now)
+		if err != nil {
+			return false, "", err
+		}
+		if IsWebEditionEntitled(eff) {
+			return true, eff.PlanCode, nil
+		}
+	}
+	if tx.Migrator().HasTable(&BeefTVTeamMember{}) && tx.Migrator().HasTable(&BeefTVTeam{}) &&
+		tx.Migrator().HasTable(&BeefTVMembership{}) && tx.Migrator().HasTable(&BeefTVMembershipPlan{}) {
+		var teamIDs []int
+		if err := tx.Model(&BeefTVTeamMember{}).
+			Where("user_id = ? AND status = ?", userID, BeefTVTeamMemberStatusActive).
+			Order("joined_at ASC, id ASC").
+			Pluck("team_id", &teamIDs).Error; err != nil {
+			return false, "", err
+		}
+		if len(teamIDs) > 0 {
+			var activeTeams []BeefTVTeam
+			if err := tx.Where("id IN ? AND status = ?", teamIDs, BeefTVTeamStatusActive).Find(&activeTeams).Error; err != nil {
+				return false, "", err
+			}
+			for _, t := range activeTeams {
+				teamEff, err := ResolveEffectiveTeamMembershipWithDB(tx, t.ID, now)
+				if err != nil {
+					return false, "", err
+				}
+				if IsWebEditionEntitled(teamEff) {
+					return true, teamEff.PlanCode, nil
+				}
+			}
+		}
+	}
+	return false, BeefTVPlanFree, nil
+}
+
+// HasWebTokenSpaceAccess enforces live per-request Web Edition entitlement for
+// a minted beeftv-web token scoped either to a personal space (teamID == 0) or
+// an active Studio team space (teamID > 0).
+func HasWebTokenSpaceAccess(ctx context.Context, userID int, teamID int) (bool, error) {
+	if DB == nil {
+		return false, errors.New("database is nil")
+	}
+	if userID <= 0 {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	db := DB.WithContext(ctx)
+	now := time.Now().Unix()
+	if teamID > 0 {
+		if !db.Migrator().HasTable(&BeefTVTeamMember{}) || !db.Migrator().HasTable(&BeefTVTeam{}) ||
+			!db.Migrator().HasTable(&BeefTVMembership{}) || !db.Migrator().HasTable(&BeefTVMembershipPlan{}) {
+			return false, nil
+		}
+		var memberCount int64
+		if err := db.Model(&BeefTVTeamMember{}).
+			Where("team_id = ? AND user_id = ? AND status = ?", teamID, userID, BeefTVTeamMemberStatusActive).
+			Count(&memberCount).Error; err != nil {
+			return false, err
+		}
+		if memberCount == 0 {
+			return false, nil
+		}
+		var team BeefTVTeam
+		if err := db.Where("id = ? AND status = ?", teamID, BeefTVTeamStatusActive).First(&team).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		eff, err := ResolveEffectiveTeamMembershipWithDB(db, team.ID, now)
+		if err != nil {
+			return false, err
+		}
+		return IsWebEditionEntitled(eff), nil
+	}
+	if !db.Migrator().HasTable(&BeefTVMembership{}) || !db.Migrator().HasTable(&BeefTVMembershipPlan{}) {
+		return false, nil
+	}
+	eff, err := ResolveEffectiveUserMembershipWithDB(db, userID, now)
+	if err != nil {
+		return false, err
+	}
+	return IsWebEditionEntitled(eff), nil
 }
 
 type BeefTVSubscribeResult struct {
@@ -589,20 +816,22 @@ func ComputeSeatExpansionPriceFen(plan *BeefTVMembershipPlan, billingCycle strin
 
 // UpdateBeefTVMembershipPlan lets root admins live-tune pricing, storage, download limits, or seats.
 type BeefTVPlanUpdateInput struct {
-	Name                 *string  `json:"name"`
-	Description          *string  `json:"description"`
-	MonthlyPriceFen      *int64   `json:"monthly_price_fen"`
-	YearlyPriceFen       *int64   `json:"yearly_price_fen"`
-	ExtraSeatMonthlyFen  *int64   `json:"extra_seat_monthly_fen"`
-	ExtraSeatYearlyFen   *int64   `json:"extra_seat_yearly_fen"`
-	StorageLimitBytes    *int64   `json:"storage_limit_bytes"`
-	MonthlyDownloadBytes *int64   `json:"monthly_download_bytes"`
-	VersionHistoryDays   *int     `json:"version_history_days"`
-	IncludedSeats        *int     `json:"included_seats"`
-	MaxSeats             *int     `json:"max_seats"`
-	MonthlyBonusQuota    *int     `json:"monthly_bonus_quota"`
-	Features             []string `json:"features"`
-	Enabled              *bool    `json:"enabled"`
+	Name                      *string  `json:"name"`
+	Description               *string  `json:"description"`
+	MonthlyPriceFen           *int64   `json:"monthly_price_fen"`
+	YearlyPriceFen            *int64   `json:"yearly_price_fen"`
+	ExtraSeatMonthlyFen       *int64   `json:"extra_seat_monthly_fen"`
+	ExtraSeatYearlyFen        *int64   `json:"extra_seat_yearly_fen"`
+	StorageLimitBytes         *int64   `json:"storage_limit_bytes"`
+	MonthlyDownloadBytes      *int64   `json:"monthly_download_bytes"`
+	VersionHistoryDays        *int     `json:"version_history_days"`
+	IncludedSeats             *int     `json:"included_seats"`
+	MaxSeats                  *int     `json:"max_seats"`
+	MonthlyBonusQuota         *int     `json:"monthly_bonus_quota"`
+	WebAccessEnabled          *bool    `json:"web_access_enabled"`
+	MonthlyCloudExportMinutes *int     `json:"monthly_cloud_export_minutes"`
+	Features                  []string `json:"features"`
+	Enabled                   *bool    `json:"enabled"`
 }
 
 func UpdateBeefTVMembershipPlan(code string, input BeefTVPlanUpdateInput) (*BeefTVMembershipPlan, error) {
@@ -688,6 +917,15 @@ func UpdateBeefTVMembershipPlan(code string, input BeefTVPlanUpdateInput) (*Beef
 				return fmt.Errorf("%w: 每月赠送算力额度将在后续版本开放，当前请保持为 0", ErrBeefTVInvalidInput)
 			}
 			plan.MonthlyBonusQuota = 0
+		}
+		if input.WebAccessEnabled != nil {
+			plan.WebAccessEnabled = *input.WebAccessEnabled
+		}
+		if input.MonthlyCloudExportMinutes != nil {
+			if *input.MonthlyCloudExportMinutes < 0 {
+				return fmt.Errorf("%w: 每月云端导出时长不能为负", ErrBeefTVInvalidInput)
+			}
+			plan.MonthlyCloudExportMinutes = *input.MonthlyCloudExportMinutes
 		}
 		if input.Features != nil {
 			b, _ := json.Marshal(input.Features)

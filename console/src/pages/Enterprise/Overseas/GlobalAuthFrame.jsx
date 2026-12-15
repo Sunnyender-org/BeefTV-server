@@ -26,7 +26,13 @@ const CONTENT = {
   },
 };
 
-const GlobalAuthFrame = ({ mode = 'login', title, body, children }) => {
+const GlobalAuthFrame = ({
+  mode = 'login',
+  title,
+  body,
+  heroVariant = 'default',
+  children,
+}) => {
   const tvContent = {
     login: { title: '登录 BeefTV' },
     register: {
@@ -46,8 +52,12 @@ const GlobalAuthFrame = ({ mode = 'login', title, body, children }) => {
   const lead = body === undefined ? content.body : body;
 
   return (
-    <div className='enterprise-auth'>
-      <EnterpriseAuthHero />
+    <div
+      className={`enterprise-auth${
+        heroVariant === 'web' ? ' is-web-oauth' : ''
+      }`}
+    >
+      <EnterpriseAuthHero variant={heroVariant} />
       <section
         className='enterprise-auth-panel'
         aria-labelledby='enterprise-auth-title'

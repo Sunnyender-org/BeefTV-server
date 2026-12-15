@@ -486,6 +486,7 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&SubscriptionRenewalCycle{}, "SubscriptionRenewalCycle"},
 		namedMigrationModel{&SubscriptionRenewalAction{}, "SubscriptionRenewalAction"},
 		namedMigrationModel{&DesktopAuthDevice{}, "DesktopAuthDevice"},
+		namedMigrationModel{&WebAuthCode{}, "WebAuthCode"},
 		namedMigrationModel{&SkillHubAuthorization{}, "SkillHubAuthorization"},
 		namedMigrationModel{&SkillHubSubmission{}, "SkillHubSubmission"},
 		namedMigrationModel{&SkillHubRelease{}, "SkillHubRelease"},

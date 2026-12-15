@@ -35,6 +35,7 @@ type Token struct {
 	TeamName             string         `json:"team_name,omitempty" gorm:"-"`
 	Managed              bool           `json:"managed,omitempty" gorm:"-"`
 	BeefTVDesktopManaged bool           `json:"-" gorm:"-"`
+	BeefTVWebManaged     bool           `json:"-" gorm:"-"`
 	CanEnable            bool           `json:"can_enable" gorm:"-"`
 	DeletedAt            gorm.DeletedAt `gorm:"index"`
 }
@@ -288,6 +289,16 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			return token, ErrTokenInvalid
 		}
 		token.BeefTVDesktopManaged = authoritative
+		if !authoritative && token.EffectiveSiteScope() == WalletMarketEnterprise {
+			isWebManaged, webErr := IsBeefTVWebAuthTokenID(token.Id)
+			if webErr != nil {
+				common.SysError("validate web auth token provenance failed: " + webErr.Error())
+				return nil, errors.New("令牌权限校验暂时不可用，请稍后重试")
+			}
+			token.BeefTVWebManaged = isWebManaged
+		} else {
+			token.BeefTVWebManaged = false
+		}
 		switch token.EffectiveStatus(common.GetTimestamp()) {
 		case common.TokenStatusEnabled:
 			return token, nil
