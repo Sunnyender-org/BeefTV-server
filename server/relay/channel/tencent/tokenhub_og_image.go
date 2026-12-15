@@ -244,6 +244,13 @@ func normalizeTokenHubOGResponse(c *gin.Context, resp *http.Response, info *rela
 		return nil, types.NewOpenAIError(errors.New("cannot preserve Tencent image request identity"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	if envelope.Error.isSet() {
+		if envelope.Error.isBusinessPolicyViolation() {
+			return nil, types.WithOpenAIError(types.OpenAIError{
+				Code:    "InputTextSensitiveContentDetected",
+				Type:    "invalid_request_error",
+				Message: envelope.Error.text() + " (request_id: " + envelope.RequestID + ")",
+			}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		status := http.StatusBadGateway
 		if envelope.Error.Type == "image_generation_user_error" {
 			status = http.StatusBadRequest

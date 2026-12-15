@@ -42,3 +42,18 @@ func (e *tokenHubUpstreamError) text() string {
 		return "TokenHub gateway error"
 	}
 }
+
+func (e *tokenHubUpstreamError) isBusinessPolicyViolation() bool {
+	if e == nil {
+		return false
+	}
+	lowerMsg := strings.ToLower(strings.TrimSpace(e.Message + " " + e.MessageZH))
+	if !strings.Contains(lowerMsg, "type:business") {
+		return false
+	}
+	return strings.Contains(lowerMsg, "violates policy") ||
+		strings.Contains(lowerMsg, "policy violation") ||
+		strings.Contains(lowerMsg, "content moderation") ||
+		strings.Contains(lowerMsg, "sensitive content") ||
+		strings.Contains(lowerMsg, "sensitive_content")
+}

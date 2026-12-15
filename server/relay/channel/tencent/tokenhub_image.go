@@ -243,6 +243,13 @@ func handleTokenHubImageV3Response(c *gin.Context, resp *http.Response, info *re
 			types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if upstream.Error.isSet() {
+		if upstream.Error.isBusinessPolicyViolation() {
+			return nil, types.WithOpenAIError(types.OpenAIError{
+				Code:    "InputTextSensitiveContentDetected",
+				Type:    "invalid_request_error",
+				Message: upstream.Error.text(),
+			}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		return nil, types.NewOpenAIError(errors.New(upstream.Error.text()),
 			types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}

@@ -15,6 +15,7 @@ import (
 
 // ImageResultUnknownKey survives channel retries until an image is delivered.
 const ImageResultUnknownKey = "image_result_unknown"
+const ImageHeadersWrittenKey = "image_headers_written"
 const ImageNoRetryKey = "image_no_retry"
 const ImagePollingTimeoutKey = "image_polling_timeout"
 
@@ -184,22 +185,37 @@ func isImagePollingTimeout(err *types.NewAPIError, responseStatus int) bool {
 		strings.TrimSpace(strings.TrimPrefix(raw, timeout+"；最近查询错误：")) != "")
 }
 
-// Only a failed dial proves no HTTP generation request reached the provider.
+// Only a failed dial or pre-HTTP TLS handshake timeout proves no HTTP generation request reached the provider.
 func ImageTransportWasNotSent(err error) bool {
+	if err == nil {
+		return false
+	}
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	var timeout net.Error
+	return errors.As(err, &timeout) && timeout.Timeout() && strings.Contains(timeout.Error(), "TLS handshake timeout")
 }
 
 // NormalizeImageRejectionStatus handles the legacy terminal-failure envelope
-// used by OpenAI-compatible image providers. A nested 429 alone is insufficient:
-// polling errors and unfinished tasks must remain unknown and must not replay.
+// used by OpenAI-compatible image providers and TokenHub's 502-wrapped business
+// policy rejection. A nested 429 alone is insufficient: polling errors and
+// unfinished tasks must remain unknown and must not replay.
 // Keep this scoped to image submission responses, before retry policy/mapping.
 func NormalizeImageRejectionStatus(err *types.NewAPIError, responseStatus int) int {
 	if err == nil || responseStatus != http.StatusBadGateway || types.IsSkipRetryError(err) {
 		return responseStatus
 	}
-	const prefix = "provider request failed: 上游任务已明确失败: custom upstream temporary error: 429 "
 	raw := err.RawError()
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "type:business") && (strings.Contains(lower, "violates policy") || strings.Contains(lower, "policy violation") || strings.Contains(lower, "content moderation") || strings.Contains(lower, "sensitive content") || strings.Contains(lower, "sensitive_content")) {
+		err.StatusCode = http.StatusBadRequest
+		err.SetErrorCode("InputTextSensitiveContentDetected")
+		types.MarkSkipRetryError(err)
+		return http.StatusBadRequest
+	}
+	const prefix = "provider request failed: 上游任务已明确失败: custom upstream temporary error: 429 "
 	if !strings.HasPrefix(raw, prefix) {
 		return responseStatus
 	}

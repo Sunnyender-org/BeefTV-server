@@ -30,20 +30,125 @@ const (
 )
 
 var (
-	vodMaterialRPCTimeout     = 15 * time.Second
-	vodMaterialPollTimeout    = 120 * time.Second
-	vodMaterialPollInterval   = time.Second
-	vodMaterialCacheCapacity  = 128
-	vodMaterialNow            = time.Now
-	globalVODMaterialRegistry = rc.NewProviderAssetRegistryWithGrace(vodMaterialCacheTTL, defaultVODMaterialCleanGrace)
-	vodMaterialCleanupSem     = make(chan struct{}, 4)
-	vodMaterialCleanupWG      sync.WaitGroup
+	vodMaterialRPCTimeout          = 15 * time.Second
+	vodMaterialPollTimeout         = 120 * time.Second
+	vodMaterialPollInterval        = time.Second
+	vodMaterialCacheCapacity       = 128
+	vodMaterialCreateBurst         = 4
+	vodMaterialCreateInterval      = time.Second / 15
+	vodMaterialRateLimitMaxRetries = 4
+	vodMaterialRateLimitBackoff    = 250 * time.Millisecond
+	vodMaterialNow                 = time.Now
+	globalVODMaterialRegistry      = rc.NewProviderAssetRegistryWithGrace(vodMaterialCacheTTL, defaultVODMaterialCleanGrace)
+	vodMaterialCreatePacersMu      sync.Mutex
+	vodMaterialCreatePacers        = map[string]*vodMaterialTokenBucket{}
+	vodMaterialCleanupSem          = make(chan struct{}, 4)
+	vodMaterialCleanupWG           sync.WaitGroup
 )
+
+type vodMaterialTokenBucket struct {
+	mu         sync.Mutex
+	tokens     float64
+	lastRefill time.Time
+}
+
+func waitVODMaterialCreateTurn(ctx context.Context, base, key string) error {
+	if vodMaterialCreateInterval <= 0 {
+		return nil
+	}
+	scope, err := vodMaterialScopeKey(base, key)
+	if err != nil {
+		scope = strings.TrimRight(strings.TrimSpace(base), "/")
+	}
+	vodMaterialCreatePacersMu.Lock()
+	bucket, ok := vodMaterialCreatePacers[scope]
+	if !ok {
+		bucket = &vodMaterialTokenBucket{
+			tokens:     float64(max(1, vodMaterialCreateBurst)),
+			lastRefill: time.Now(),
+		}
+		vodMaterialCreatePacers[scope] = bucket
+	}
+	vodMaterialCreatePacersMu.Unlock()
+
+	burst := float64(max(1, vodMaterialCreateBurst))
+	interval := vodMaterialCreateInterval
+	for {
+		bucket.mu.Lock()
+		now := time.Now()
+		if !now.Before(bucket.lastRefill) {
+			elapsed := now.Sub(bucket.lastRefill)
+			bucket.tokens += float64(elapsed) / float64(interval)
+			if bucket.tokens > burst {
+				bucket.tokens = burst
+			}
+			bucket.lastRefill = now
+		}
+		if bucket.tokens >= 1 {
+			bucket.tokens -= 1
+			bucket.mu.Unlock()
+			return nil
+		}
+		wait := time.Duration((1 - bucket.tokens) * float64(interval))
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		bucket.mu.Unlock()
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func isVODMaterialRateLimitError(err error) bool {
+	var apiErr *vodMaterialAPIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return false
+	}
+	code := strings.TrimSpace(apiErr.Code)
+	return code == "RequestLimitExceeded" || strings.HasPrefix(code, "RequestLimitExceeded.")
+}
+
+func callCreateAigcMaterial(ctx context.Context, base, key, proxy string, params map[string]any) (*materialResponse, error) {
+	var lastErr error
+	for attempt := 0; attempt <= vodMaterialRateLimitMaxRetries; attempt++ {
+		if err := waitVODMaterialCreateTurn(ctx, base, key); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		res, err := callMaterialAPI(ctx, base, key, proxy, "CreateAigcMaterial", params)
+		if err == nil || !isVODMaterialRateLimitError(err) || attempt == vodMaterialRateLimitMaxRetries {
+			return res, err
+		}
+		lastErr = err
+		backoff := vodMaterialRateLimitBackoff << attempt
+		if backoff > 0 {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, lastErr
+			case <-timer.C:
+			}
+		}
+	}
+	return nil, lastErr
+}
 
 func resetVODMaterialRegistryForTest() {
 	waitVODMaterialCleanupsForTest()
 	globalVODMaterialRegistry.Reset()
 	globalVODMaterialRegistry.SetCleanupGrace(defaultVODMaterialCleanGrace)
+	vodMaterialCreatePacersMu.Lock()
+	vodMaterialCreatePacers = map[string]*vodMaterialTokenBucket{}
+	vodMaterialCreatePacersMu.Unlock()
 }
 
 func waitVODMaterialCleanupsForTest() {
@@ -67,8 +172,9 @@ func vodMaterialScopeKey(baseURL, key string) (string, error) {
 
 type materialResponse struct {
 	Response struct {
-		TaskID string `json:"TaskId"`
-		Status string `json:"Status"`
+		RequestID string `json:"RequestId"`
+		TaskID    string `json:"TaskId"`
+		Status    string `json:"Status"`
 		Error  *struct {
 			Code    string `json:"Code"`
 			Message string `json:"Message"`
@@ -87,15 +193,22 @@ type materialResponse struct {
 }
 
 type vodMaterialAPIError struct {
-	Code    string
-	Message string
+	Code      string
+	Message   string
+	RequestID string
 }
 
 func (e *vodMaterialAPIError) Error() string {
-	if msg := strings.TrimSpace(e.Message); msg != "" {
-		return fmt.Sprintf("material API rejected: (%s) %s", e.Code, msg)
+	var msg string
+	if m := strings.TrimSpace(e.Message); m != "" {
+		msg = fmt.Sprintf("material API rejected: (%s) %s", e.Code, m)
+	} else {
+		msg = fmt.Sprintf("material API rejected: %s", e.Code)
 	}
-	return fmt.Sprintf("material API rejected: %s", e.Code)
+	if reqID := strings.TrimSpace(e.RequestID); reqID != "" {
+		return msg + " (request_id: " + reqID + ")"
+	}
+	return msg
 }
 
 func (e *vodMaterialAPIError) isUserActionable() bool {
@@ -223,8 +336,9 @@ func callMaterialAPI(ctx context.Context, base, key, proxy, action string, param
 	}
 	if result.Response.Error != nil {
 		return nil, &vodMaterialAPIError{
-			Code:    result.Response.Error.Code,
-			Message: result.Response.Error.Message,
+			Code:      result.Response.Error.Code,
+			Message:   result.Response.Error.Message,
+			RequestID: strings.TrimSpace(result.Response.RequestID),
 		}
 	}
 	return &result, nil
@@ -381,7 +495,7 @@ func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reade
 			createCtx, cancel := context.WithTimeout(reqCtx, vodMaterialPollTimeout)
 			// Tencent Pro guide section 4.1 documents False for the domestic
 			// no-liveness allowlist. No moderation or liveness is bypassed.
-			result, err := callMaterialAPI(createCtx, a.baseURL, a.key, proxy, "CreateAigcMaterial", map[string]any{
+			result, err := callCreateAigcMaterial(createCtx, a.baseURL, a.key, proxy, map[string]any{
 				"FileInfo":     map[string]string{"Type": "Url", "Url": slot.source},
 				"AssetType":    slot.category,
 				"GroupId":      taskGroup,
@@ -508,7 +622,7 @@ func (a *TaskAdaptor) resolveMaterialSlot(parentCtx context.Context, info *rc.Re
 	var taskErr *vodMaterialTaskError
 	if slotCtx.Err() == nil && errors.As(err, &taskErr) && !isDeterministicVODMaterialFailure(err) {
 		session := fmt.Sprintf("%s-%d-1", taskGroup, slot.slotIndex)
-		retryRes, createErr := callMaterialAPI(slotCtx, a.baseURL, a.key, proxy, "CreateAigcMaterial", map[string]any{
+		retryRes, createErr := callCreateAigcMaterial(slotCtx, a.baseURL, a.key, proxy, map[string]any{
 			"FileInfo":     map[string]string{"Type": "Url", "Url": slot.source},
 			"AssetType":    slot.category,
 			"GroupId":      taskGroup,
@@ -572,7 +686,7 @@ func (a *TaskAdaptor) resolveCachedCOSMaterial(ctx context.Context, info *rc.Rel
 
 		for attempt := 0; attempt < 2; attempt++ {
 			session := fmt.Sprintf("%s-%d", cmatGroup, attempt)
-			result, createErr := callMaterialAPI(flightCtx, a.baseURL, a.key, proxy, "CreateAigcMaterial", map[string]any{
+			result, createErr := callCreateAigcMaterial(flightCtx, a.baseURL, a.key, proxy, map[string]any{
 				"FileInfo":     map[string]string{"Type": "Url", "Url": slot.source},
 				"AssetType":    slot.category,
 				"GroupId":      cmatGroup,

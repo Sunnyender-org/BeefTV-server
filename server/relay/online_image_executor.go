@@ -124,7 +124,7 @@ func executeOnlineExperienceImage(
 			return
 		}
 		var safe *service.OnlineExperienceSafeChannelRetryError
-		if errors.As(executionErr, &safe) || service.ImageTransportWasNotSent(executionErr) {
+		if errors.As(executionErr, &safe) || (!ginContext.GetBool(service.ImageHeadersWrittenKey) && service.ImageTransportWasNotSent(executionErr)) {
 			return
 		}
 		unknown := service.NewOnlineImageResultUnknownError(service.GetSyncImageUpstreamIdentity(ginContext), executionErr)

@@ -2,9 +2,11 @@ package tencent
 
 import (
 	"fmt"
-	"github.com/QuantumNous/new-api/types"
 	"net/http"
 	"regexp"
+	"strings"
+
+	"github.com/QuantumNous/new-api/types"
 )
 
 type vodImageCopy struct{ reason, action string }
@@ -110,6 +112,20 @@ func vodImageErrorKey(stage, code string) string {
 	default:
 		return "create_unknown"
 	}
+}
+
+func vodImageTaskErrorKey(code, message string) string {
+	key := vodImageErrorKey("task", code)
+	if key == "task_failed" {
+		lower := strings.ToLower(message)
+		if strings.Contains(lower, "unsupported_file_mimetype") ||
+			strings.Contains(lower, "unsupported mimetype") ||
+			strings.Contains(lower, "unsupported image format") ||
+			strings.Contains(lower, "supported file formats are") {
+			return "invalid_media"
+		}
+	}
+	return key
 }
 
 // All copy is gateway-authored. Preserve upstream diagnostics only internally.

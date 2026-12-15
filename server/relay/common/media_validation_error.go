@@ -24,9 +24,12 @@ var (
 	wan3ImageResAtMostPattern   = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+most\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
 	wan3MediaFormatPattern      = regexp.MustCompile(`(?i)\b(image|video|audio)\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
 
-	seedreamPixelAtMostPattern    = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	seedreamPixelAtLeastPattern   = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
-	seedreamImageSizeLimitPattern = regexp.MustCompile(`(?i)size\s+of\s+the\s+input\s+image\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)\s+exceeds\s+the\s+limit\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)`)
+	seedreamPixelAtMostPattern         = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	seedreamPixelAtLeastPattern        = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageDimAtMostPattern           = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+most\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageDimAtLeastPattern          = regexp.MustCompile(`(?i)expected\s+the\s+(width|height)\s+to\s+be\s+at\s+least\s+(\d{1,6})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
+	arkImageAspectRatioBetweenPattern  = regexp.MustCompile(`(?i)expected\s+the\s+aspect\s+ratio\s+to\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*,\s*but\s+received\s+image\s+with\s+aspect\s+ratio\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	seedreamImageSizeLimitPattern      = regexp.MustCompile(`(?i)size\s+of\s+the\s+input\s+image\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)\s+exceeds\s+the\s+limit\s*\(([0-9]{1,6}(?:\.[0-9]{1,3})?\s*(?:[KMGT]i?B|B|bytes?))\)`)
 	downloadHTTP5xxPattern        = regexp.MustCompile(`(?i)error\s+while\s+downloading\b[^\n]*?\bstatus\s+code\s*:\s*(5\d{2})\b`)
 	zhImageSlotAnchorPattern      = regexp.MustCompile(`^第\s*(\d+)\s*张参考图（@图片\d+）`)
 	enImageSlotAnchorPattern      = regexp.MustCompile(`(?i)^Reference\s+image\s+#(\d+)\s*\(@image\d+\)`)
@@ -510,6 +513,35 @@ func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool)
 		return fmt.Sprintf("%s resolution is too low (current %sx%s, min %s); no charge was incurred, please use a higher-resolution image and retry", subject, m[2], m[3], bound), "InvalidParameter", true
 	}
 
+	if m := arkImageDimAtMostPattern.FindStringSubmatch(trimmed); len(m) == 5 {
+		dimZh, dimEn := "宽度", "width"
+		if strings.EqualFold(m[1], "height") {
+			dimZh, dimEn = "高度", "height"
+		}
+		if zh {
+			return fmt.Sprintf("%s%s超出上限（当前 %s×%s 像素，%s最大支持 %s 像素），本次未扣费，请缩小图片尺寸后重试", subject, dimZh, m[3], m[4], dimZh, m[2]), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s %s exceeds the limit (current %sx%s px, max %s %s px); no charge was incurred, please resize and retry", subject, dimEn, m[3], m[4], dimEn, m[2]), "InvalidParameter", true
+	}
+
+	if m := arkImageDimAtLeastPattern.FindStringSubmatch(trimmed); len(m) == 5 {
+		dimZh, dimEn := "宽度", "width"
+		if strings.EqualFold(m[1], "height") {
+			dimZh, dimEn = "高度", "height"
+		}
+		if zh {
+			return fmt.Sprintf("%s%s过小（当前 %s×%s 像素，%s至少需 %s 像素），本次未扣费，请更换更高分辨率的图片后重试", subject, dimZh, m[3], m[4], dimZh, m[2]), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s %s is too small (current %sx%s px, min %s %s px); no charge was incurred, please use a higher-resolution image and retry", subject, dimEn, m[3], m[4], dimEn, m[2]), "InvalidParameter", true
+	}
+
+	if m := arkImageAspectRatioBetweenPattern.FindStringSubmatch(trimmed); len(m) == 4 {
+		if zh {
+			return fmt.Sprintf("%s宽高比不符合要求（当前 %s，需在 %s–%s 之间），本次未扣费，请裁剪或更换该图片后重试", subject, m[3], m[1], m[2]), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s aspect ratio (%s) must be between %s and %s; no charge was incurred, please crop or replace it and retry", subject, m[3], m[1], m[2]), "InvalidParameter", true
+	}
+
 	if strings.Contains(lower, "transparent background requires a png input with at least one transparent pixel") {
 		if zh {
 			return "透明背景生成要求 PNG 参考图包含透明区域（当前图片不含透明像素），本次未扣费，请更换带透明通道的 PNG 图片后重试", "InvalidParameter", true
@@ -555,6 +587,49 @@ func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool)
 	}
 
 	return "", "", false
+}
+
+// HasExplicitImageConstraintError reports whether raw carries a concrete,
+// non-download image/format/safety constraint rejection (e.g. Ark wrapping
+// width/aspect-ratio limits inside "Error while downloading image, error: ...").
+// Download HTTP 5xx and transport failures deliberately return false so true
+// fetch failures still route through download/timeout recovery and messaging.
+func HasExplicitImageConstraintError(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if seedreamPixelAtMostPattern.MatchString(trimmed) ||
+		seedreamPixelAtLeastPattern.MatchString(trimmed) ||
+		arkImageDimAtMostPattern.MatchString(trimmed) ||
+		arkImageDimAtLeastPattern.MatchString(trimmed) ||
+		arkImageAspectRatioBetweenPattern.MatchString(trimmed) ||
+		seedreamImageSizeLimitPattern.MatchString(trimmed) ||
+		refDimensionRangePattern.MatchString(trimmed) ||
+		refAspectRatioRangePattern.MatchString(trimmed) {
+		return true
+	}
+	for _, marker := range []string{
+		"transparent background requires a png input",
+		"could not be processed for layer decomposition",
+		"generated image hit security rule",
+		"unsupported_file_mimetype",
+		"unsupported mimetype",
+		"unsupported image",
+		"unsupported media format",
+		"unsupported color profile",
+		"invalid image format",
+		"format not supported",
+		"corrupted",
+		"cannot decode",
+		"failed to decode",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeProviderOrLifecycleTaskError translates provider runtime, managed
@@ -677,6 +752,9 @@ func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
 	if seedreamPixelAtMostPattern.MatchString(trimmed) ||
 		seedreamPixelAtLeastPattern.MatchString(trimmed) ||
 		seedreamImageSizeLimitPattern.MatchString(trimmed) ||
+		arkImageDimAtMostPattern.MatchString(trimmed) ||
+		arkImageDimAtLeastPattern.MatchString(trimmed) ||
+		arkImageAspectRatioBetweenPattern.MatchString(trimmed) ||
 		downloadHTTP5xxPattern.MatchString(trimmed) {
 		return true
 	}

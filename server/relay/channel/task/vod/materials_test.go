@@ -799,3 +799,78 @@ func TestMaterialRPCTimeoutRecoversHungDescribeTaskDetail(t *testing.T) {
 	require.Equal(t, int32(2), calls.Load())
 	require.Less(t, time.Since(start), 600*time.Millisecond)
 }
+
+func TestCreateAigcMaterialRetriesRequestLimitExceededAndDoesNotRetryInvalidParam(t *testing.T) {
+	service.InitHttpClient()
+	resetVODMaterialRegistryForTest()
+	t.Cleanup(resetVODMaterialRegistryForTest)
+	oldInterval := vodMaterialCreateInterval
+	oldBackoff := vodMaterialRateLimitBackoff
+	vodMaterialCreateInterval = time.Millisecond
+	vodMaterialRateLimitBackoff = 5 * time.Millisecond
+	t.Cleanup(func() {
+		vodMaterialCreateInterval = oldInterval
+		vodMaterialRateLimitBackoff = oldBackoff
+	})
+
+	t.Run("retries RequestLimitExceeded with same SessionId and succeeds", func(t *testing.T) {
+		var calls atomic.Int32
+		var sessions []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			if s, ok := body["SessionId"].(string); ok {
+				sessions = append(sessions, s)
+			}
+			n := calls.Add(1)
+			if n <= 2 {
+				_, _ = io.WriteString(w, `{"Response":{"Error":{"Code":"RequestLimitExceeded","Message":"Your current request times equals to 21 in a second"}}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"Response":{"TaskId":"mat-after-retry"}}`)
+		}))
+		defer server.Close()
+
+		res, err := callCreateAigcMaterial(context.Background(), server.URL, "vod|123|synthetic-id|synthetic-secret", "", map[string]any{
+			"SessionId": "same-session-1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "mat-after-retry", res.Response.TaskID)
+		require.Equal(t, int32(3), calls.Load())
+		require.Equal(t, []string{"same-session-1", "same-session-1", "same-session-1"}, sessions)
+	})
+
+	t.Run("does not retry non-rate-limit InvalidParameterValue", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, _ = io.WriteString(w, `{"Response":{"RequestId":"vod-req-456","Error":{"Code":"InvalidParameterValue","Message":"bad image"}}}`)
+		}))
+		defer server.Close()
+
+		_, err := callCreateAigcMaterial(context.Background(), server.URL, "vod|123|synthetic-id|synthetic-secret", "", map[string]any{
+			"SessionId": "same-session-2",
+		})
+		require.Error(t, err)
+		require.Equal(t, int32(1), calls.Load())
+		require.Contains(t, err.Error(), "vod-req-456")
+	})
+
+	t.Run("aborts backoff immediately when context is canceled", func(t *testing.T) {
+		vodMaterialRateLimitBackoff = time.Second
+		defer func() { vodMaterialRateLimitBackoff = 5 * time.Millisecond }()
+		ctx, cancel := context.WithCancel(context.Background())
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cancel()
+			_, _ = io.WriteString(w, `{"Response":{"Error":{"Code":"RequestLimitExceeded","Message":"rate limit"}}}`)
+		}))
+		defer server.Close()
+
+		start := time.Now()
+		_, err := callCreateAigcMaterial(ctx, server.URL, "vod|123|synthetic-id|synthetic-secret", "", map[string]any{
+			"SessionId": "same-session-3",
+		})
+		require.Error(t, err)
+		require.Less(t, time.Since(start), 300*time.Millisecond)
+	})
+}

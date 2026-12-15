@@ -74,7 +74,7 @@ func durableSyncImage(c *gin.Context, info *relaycommon.RelayInfo, adaptor chann
 	responseValue, requestErr := adaptor.DoRequest(c, info, requestBody)
 	if requestErr != nil {
 		var safe *service.OnlineExperienceSafeChannelRetryError
-		if errors.As(requestErr, &safe) || service.ImageTransportWasNotSent(requestErr) {
+		if errors.As(requestErr, &safe) || (!c.GetBool(service.ImageHeadersWrittenKey) && service.ImageTransportWasNotSent(requestErr)) {
 			failure := types.NewErrorWithStatusCode(errors.New("图片未能提交，请稍后重试。"), types.ErrorCodeDoRequestFailed, 503, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage())
 			if err = service.FailSyncImage(ctx, task, failure); err != nil {
 				service.WriteDurableImagePending(c, task)
@@ -181,7 +181,7 @@ func tryKlingImageRateLimitFailover(
 		respVal, reqErr := adaptor.DoRequest(c, info, bytes.NewReader(payload))
 		if reqErr != nil {
 			var safe *service.OnlineExperienceSafeChannelRetryError
-			if errors.As(reqErr, &safe) || service.ImageTransportWasNotSent(reqErr) {
+			if errors.As(reqErr, &safe) || (!c.GetBool(service.ImageHeadersWrittenKey) && service.ImageTransportWasNotSent(reqErr)) {
 				failure := types.NewErrorWithStatusCode(errors.New("图片未能提交，请稍后重试。"), types.ErrorCodeDoRequestFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage())
 				return nil, true, failure
 			}

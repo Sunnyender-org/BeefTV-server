@@ -661,12 +661,19 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// service/download, web_search, webhook, and user_notify, where the Fetch
 	// SSRF policy is enforced before issuing requests.
 	// Do not certify a dial error after a prior redirect wrote the POST.
-	traceImageSend := c != nil && c.Request != nil && !c.GetBool("online_experience_worker") && strings.HasPrefix(c.Request.URL.Path, "/v1/images/")
+	imageRequestSurface := c != nil && c.Request != nil && (strings.HasPrefix(c.Request.URL.Path, "/v1/images/") || c.GetBool(service.ManagedMediaDispatchedContextKey))
+	if imageRequestSurface {
+		c.Set(service.ImageHeadersWrittenKey, false)
+	}
+	traceImageSend := imageRequestSurface && !c.GetBool("online_experience_worker")
 	var wroteImageHeaders atomic.Bool
-	if traceImageSend {
+	if imageRequestSurface {
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wroteImageHeaders.Store(true) }}))
 	}
 	resp, err := client.Do(req) // #nosec G704 -- admin-configured relay upstreams must support private/self-hosted providers.
+	if imageRequestSurface && wroteImageHeaders.Load() {
+		c.Set(service.ImageHeadersWrittenKey, true)
+	}
 	if err != nil {
 		preOutputTimeout := errors.Is(context.Cause(req.Context()), ErrOpenAIPreOutputTimeout)
 		if releasePreOutput != nil {

@@ -200,6 +200,17 @@ func (e *NewAPIError) GetErrorCode() ErrorCode {
 	return e.errorCode
 }
 
+func (e *NewAPIError) SetErrorCode(code ErrorCode) {
+	if e == nil {
+		return
+	}
+	e.errorCode = code
+	if v, ok := e.RelayError.(OpenAIError); ok {
+		v.Code = code
+		e.RelayError = v
+	}
+}
+
 func (e *NewAPIError) GetErrorType() ErrorType {
 	if e == nil {
 		return ""

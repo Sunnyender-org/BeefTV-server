@@ -94,4 +94,46 @@ func TestFormatUpstreamImageReferenceErrorAttributesExactSlotAndRedactsURLs(t *t
 	require.Equal(t, "media_download_failed", code502)
 	require.Equal(t, "第 1 张参考图（@图片1）无法被上游读取或链接已失效，本次未扣费，请重新上传该图片后重试", msg502)
 	require.NotContains(t, msg502, "media.beeftv.app")
+
+	// 9. Ark Seedance wraps image dimension / aspect-ratio rejections inside
+	// "Error while downloading image, error: expected ..."; must NOT be
+	// misclassified as a download failure.
+	singleSlot := []ReferenceMediaSlot{{Kind: "image", Ordinal: 1, URLs: []string{cos1}}}
+	for _, tc := range []struct {
+		name     string
+		raw      string
+		wantSub  string
+		wantCode string
+	}{
+		{
+			name:     "ark width at most",
+			raw:      "Error while downloading image, error: expected the width to be at most 6000px, but received a 8190x3510px image instead Request id: 0217973",
+			wantSub:  "宽度超出上限（当前 8190×3510 像素，宽度最大支持 6000 像素）",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "ark width at least",
+			raw:      "Error while downloading image, error: expected the width to be at least 300px, but received a 257x324px image instead Request id: 0217973",
+			wantSub:  "宽度过小（当前 257×324 像素，宽度至少需 300 像素）",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "ark aspect ratio between",
+			raw:      "Error while downloading image, error: expected the aspect ratio to be between 0.39 and 2.50, but received image with aspect ratio: 3.00 instead Request id: 0217972",
+			wantSub:  "宽高比不符合要求（当前 3.00，需在 0.39–2.50 之间）",
+			wantCode: "InvalidParameter",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cls := ClassifyUpstreamReferenceDownload("InvalidParameter", tc.raw, singleSlot)
+			require.False(t, cls.IsDownloadFailure)
+			require.False(t, cls.IsDownloadTimeout)
+			require.True(t, ShouldNormalizeTaskPublicError("InvalidParameter", tc.raw))
+			gotMsg, gotCode, ok := FormatUpstreamImageReferenceError("InvalidParameter", tc.raw, singleSlot, true)
+			require.True(t, ok)
+			require.Equal(t, tc.wantCode, gotCode)
+			require.Contains(t, gotMsg, "第 1 张参考图（@图片1）")
+			require.Contains(t, gotMsg, tc.wantSub)
+		})
+	}
 }

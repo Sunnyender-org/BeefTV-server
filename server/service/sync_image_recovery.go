@@ -419,6 +419,15 @@ func FailSyncImageWithInfo(ctx context.Context, task *model.Task, info *relaycom
 	if failCode != "" {
 		current.PrivateData.FailureErrorCode = failCode
 	}
+	if failure != nil && failure.OriginalErr != nil {
+		detail := strings.TrimSpace(relaycommon.SanitizePollFailureReason(failure.OriginalErr.Error()))
+		if runes := []rune(detail); len(runes) > 400 {
+			detail = string(runes[:400]) + "…"
+		}
+		if detail != "" {
+			common.SysLog(fmt.Sprintf("sync_image_failed task=%s channel=%d code=%s detail=%s", current.TaskID, current.ChannelId, failCode, detail))
+		}
+	}
 	won, err := FinalizeTaskBilling(ctx, &current, from, 0, "图片生成失败，退还原预扣")
 	if err != nil {
 		return err

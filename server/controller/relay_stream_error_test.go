@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -128,4 +129,16 @@ func TestNewEstimateRequestTokenErrorMapsUnsupportedAudioFormatTo400(t *testing.
 	other := newEstimateRequestTokenError(otherErr)
 	require.Equal(t, http.StatusInternalServerError, other.StatusCode)
 	require.Equal(t, types.ErrorCodeCountTokenFailed, other.GetErrorCode())
+}
+
+func TestRelayChatValidationMissingMessagesReturns400Not500(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4.1"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(common.RequestIdKey, "req-test-400")
+	Relay(c, types.RelayFormatOpenAI)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "field messages is required")
 }

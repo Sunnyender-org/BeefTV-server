@@ -652,3 +652,21 @@ func TestDecodeSyncImagePayloadHandlesB64SVGWithCOS(t *testing.T) {
 	require.NotEmpty(t, payload.managedKey)
 	require.Equal(t, "image/svg+xml", payload.contentType)
 }
+
+func TestFailSyncImageWithInfoPersistsVODTaskFailedCleanly(t *testing.T) {
+	task := seedRecoverableImage(t, model.WalletMarketEnterprise)
+	failure := types.WithOpenAIError(types.OpenAIError{
+		Code:    "vod_image_task_failed",
+		Type:    "invalid_request_error",
+		Message: "模型未能完成这次图片生成。请保留排查信息并联系支持核对原因，再决定是否重新生成。 (upstream_task_id: task-vod-1)",
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithUserFacingMessage())
+	failure.OriginalErr = errors.New("VOD image failure [ModelGenerateFailed]: task failed with status: FAIL, message: NO_IMAGE (VOD task_id: task-vod-1, request_id: req-1)")
+
+	require.NoError(t, FailSyncImageWithInfo(context.Background(), task, nil, failure))
+	settled := readTask(t, task.ID)
+	require.EqualValues(t, model.TaskStatusFailure, settled.Status)
+	require.Equal(t, model.TaskBillingRefunded, settled.PrivateData.BillingState)
+	require.Equal(t, "vod_image_task_failed", settled.PrivateData.FailureErrorCode)
+	require.Contains(t, settled.FailReason, "模型未能完成这次图片生成")
+	require.NotContains(t, settled.FailReason, "NO_IMAGE")
+}

@@ -139,3 +139,29 @@ func TestVODFinishedErrorRequiresAnImageAddressForPartialCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestVODTaskUnsupportedMimeMapsToInvalidMediaAndPreservesNOImageDiagnostic(t *testing.T) {
+	t.Run("unsupported_file_mimetype inside ModelGenerateFailed maps to invalid_media", func(t *testing.T) {
+		var result vodImageEnvelope
+		raw := `{"Response":{"RequestId":"req-gif","AigcImageTask":{"Status":"FINISH","ErrCode":70000,"ErrCodeExt":"ModelGenerateFailed","Message":"task failed with status: FAIL, message: recv from gpt image edit api failed. http_code:400, message:Invalid file 'image[0]': unsupported mimetype ('image/gif'). Supported file formats are 'image/jpeg', 'image/png', and 'image/webp'., code:unsupported_file_mimetype, type:invalid_request_error","Output":{"FileInfos":[]}}}}`
+		require.NoError(t, common.UnmarshalJsonStr(raw, &result))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		_, apiErr := (&VODImageAdaptor{}).NormalizeImageResponse(c, vodImageResult(result, "task-vod-gif", false), nil)
+		require.NotNil(t, apiErr)
+		require.Equal(t, types.ErrorCode("vod_image_invalid_media"), apiErr.GetErrorCode())
+		require.Contains(t, apiErr.Error(), vodImageCopies["invalid_media"].reason)
+		require.Contains(t, apiErr.RawError(), "unsupported_file_mimetype")
+	})
+
+	t.Run("NO_IMAGE inside ModelGenerateFailed stays vod_image_task_failed with OriginalErr", func(t *testing.T) {
+		var result vodImageEnvelope
+		raw := `{"Response":{"RequestId":"req-noimg","AigcImageTask":{"Status":"FINISH","ErrCode":70000,"ErrCodeExt":"ModelGenerateFailed","Message":"task failed with status: FAIL, message: NO_IMAGE","Output":{"FileInfos":[]}}}}`
+		require.NoError(t, common.UnmarshalJsonStr(raw, &result))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		_, apiErr := (&VODImageAdaptor{}).NormalizeImageResponse(c, vodImageResult(result, "task-vod-noimg", false), nil)
+		require.NotNil(t, apiErr)
+		require.Equal(t, types.ErrorCode("vod_image_task_failed"), apiErr.GetErrorCode())
+		require.Contains(t, apiErr.Error(), vodImageCopies["task_failed"].reason)
+		require.Contains(t, apiErr.RawError(), "NO_IMAGE")
+	})
+}

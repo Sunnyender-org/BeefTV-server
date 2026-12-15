@@ -11,9 +11,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -234,6 +236,56 @@ func TestHandleTokenHubImageV3ResponseSurfacesGatewayError(t *testing.T) {
 	require.NotNil(t, apiErr)
 	require.Contains(t, apiErr.Error(), "401007")
 	require.Contains(t, apiErr.Error(), "未开启后付费")
+}
+
+func TestHandleTokenHubImageV3ResponsePolicyViolationReturns400NoRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	i18n.SetSiteLangResolver(service.SiteLocaleForHost)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest("POST", "/v1/media/tasks", nil)
+	c.Request.Host = "beeftv.cn"
+	c.Set(common.RequestIdKey, "req-test-th-1")
+	info := tokenHubImageTestInfo("hy-image-v3")
+	body := `{"error":{"code":"internal_server_error","message":"type:business, code:1002, msg:Input Prompt violates policy"}}`
+
+	usageAny, apiErr := handleTokenHubImageV3Response(c, &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, info)
+	require.Nil(t, usageAny)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.True(t, types.IsSkipRetryError(apiErr))
+
+	service.ApplyImageRetryPolicy(c, apiErr, apiErr.StatusCode)
+	require.False(t, c.GetBool(service.ImageResultUnknownKey))
+	service.PresentRelayErrorForUser(c, apiErr)
+	require.Contains(t, apiErr.Error(), "输入文本未通过内容安全审核")
+
+	t.Run("TokenHub OG policy violation returns 400 without unknown", func(t *testing.T) {
+		ogRec := httptest.NewRecorder()
+		ogC, _ := gin.CreateTestContext(ogRec)
+		ogC.Request = httptest.NewRequest("POST", "/v1/media/tasks", nil)
+		ogC.Request.Host = "beeftv.cn"
+		ogC.Set(common.RequestIdKey, "req-test-og-1")
+		ogBody := `{"error":{"code":"internal_server_error","message":"type:business, code:1002, msg:sensitive content detected"},"request_id":"up-og-1"}`
+		_, ogErr := normalizeTokenHubOGResponse(ogC, &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(ogBody)),
+		}, info)
+		require.NotNil(t, ogErr)
+		require.Equal(t, http.StatusBadRequest, ogErr.StatusCode)
+		require.True(t, types.IsSkipRetryError(ogErr))
+		service.ApplyImageRetryPolicy(ogC, ogErr, ogErr.StatusCode)
+		require.False(t, ogC.GetBool(service.ImageResultUnknownKey))
+		service.PresentRelayErrorForUser(ogC, ogErr)
+		require.Contains(t, ogErr.Error(), "输入文本未通过内容安全审核")
+		require.NotContains(t, ogErr.Error(), "type:business")
+	})
 }
 
 func TestHyDirectImageUsesURLDeliveryAndRejectsUnsupportedMask(t *testing.T) {

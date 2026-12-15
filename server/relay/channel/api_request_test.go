@@ -14,6 +14,8 @@ import (
 	appconstant "github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -438,4 +440,62 @@ func TestImagePreSendDialFailureAcrossProviderTransports(t *testing.T) {
 		var safe *service.OnlineExperienceSafeChannelRetryError
 		require.True(t, errors.As(err, &safe), "channel %d: %v", channelType, err)
 	}
+}
+
+func TestManagedImageRedirectBeforeDialOrTLSFailureMarksUnknownNotSafe(t *testing.T) {
+	service.InitHttpClient()
+	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := deadListener.Addr().String()
+	require.NoError(t, deadListener.Close())
+
+	t.Run("managed media tasks dial failure before headers certifies safe not-unknown", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(`{}`))
+		c.Set(service.ManagedMediaDispatchedContextKey, true)
+		req, err := http.NewRequest(http.MethodPost, "https://"+deadAddr, strings.NewReader(`{}`))
+		require.NoError(t, err)
+		_, err = doRequest(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: appconstant.ChannelTypeOpenAI}})
+		var safe *service.OnlineExperienceSafeChannelRetryError
+		require.True(t, errors.As(err, &safe), "expected safe pre-send error, got %v", err)
+		require.False(t, c.GetBool(service.ImageHeadersWrittenKey))
+
+		var apiErr *types.NewAPIError
+		require.True(t, errors.As(err, &apiErr))
+		service.ApplyImageRetryPolicy(c, apiErr, 0)
+		require.False(t, c.GetBool(service.ImageResultUnknownKey))
+		require.True(t, c.GetBool(service.ImageNoRetryKey))
+	})
+
+	t.Run("307 redirect after writing POST headers keeps ImageResultUnknownKey true", func(t *testing.T) {
+		fetch := system_setting.GetFetchSetting()
+		oldFetch := *fetch
+		fetch.EnableSSRFProtection = false
+		fetch.AllowPrivateIp = true
+		fetch.AllowedPorts = []string{"1-65535"}
+		t.Cleanup(func() { *fetch = oldFetch })
+
+		redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://"+deadAddr+"/v1/images/generations", http.StatusTemporaryRedirect)
+		}))
+		defer redirectSrv.Close()
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", strings.NewReader(`{}`))
+		c.Set(service.ManagedMediaDispatchedContextKey, true)
+		req, err := http.NewRequest(http.MethodPost, redirectSrv.URL+"/v1/images/generations", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		_, err = doRequest(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: appconstant.ChannelTypeOpenAI}})
+		require.True(t, service.ImageTransportWasNotSent(err), "redirect target should actually attempt dial after 307: %v", err)
+		var safe *service.OnlineExperienceSafeChannelRetryError
+		require.False(t, errors.As(err, &safe), "redirected request must not be certified as not-sent: %v", err)
+		require.True(t, c.GetBool(service.ImageHeadersWrittenKey))
+
+		var apiErr *types.NewAPIError
+		require.True(t, errors.As(err, &apiErr))
+		service.ApplyImageRetryPolicy(c, apiErr, 0)
+		require.True(t, c.GetBool(service.ImageResultUnknownKey))
+		require.True(t, c.GetBool(service.ImageNoRetryKey))
+		require.True(t, types.IsSkipRetryError(apiErr))
+	})
 }

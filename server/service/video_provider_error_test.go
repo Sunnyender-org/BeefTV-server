@@ -86,6 +86,16 @@ func TestVideoProviderErrorMessageTranslatesObservedRejections(t *testing.T) {
 			body: `{"code":400,"message":"The request failed because the input image may be related to copyright restrictions"}`,
 			want: "Reference image triggered copyright or portrait restrictions. Please replace the reference image and try again",
 		},
+		{
+			name: "ark wrapped width limit is not misclassified as download failure",
+			body: `{"error":{"code":"InvalidParameter","message":"Error while downloading image, error: expected the width to be at most 6000px, but received a 8190x3510px image instead Request id: 0217973"}}`,
+			want: "Reference image width exceeds the limit (current 8190x3510 px, max width 6000 px); no charge was incurred, please resize and retry",
+		},
+		{
+			name: "ark wrapped aspect ratio limit is not misclassified as download failure",
+			body: `{"error":{"code":"InvalidParameter","message":"Error while downloading image, error: expected the aspect ratio to be between 0.39 and 2.50, but received image with aspect ratio: 3.00 instead Request id: 0217972"}}`,
+			want: "Reference image aspect ratio (3.00) must be between 0.39 and 2.50; no charge was incurred, please crop or replace it and retry",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

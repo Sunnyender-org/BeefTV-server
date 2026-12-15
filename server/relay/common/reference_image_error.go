@@ -318,6 +318,9 @@ func ClassifyUpstreamReferenceDownload(code, raw string, slots []ReferenceMediaS
 	if blamesOutputDelivery(lower) {
 		return out
 	}
+	if HasExplicitImageConstraintError(normalized) {
+		return out
+	}
 	hasDownloadSignal := strings.Contains(lower, "failed to download") ||
 		strings.Contains(lower, "download failed") ||
 		strings.Contains(lower, "downloadfailed") ||

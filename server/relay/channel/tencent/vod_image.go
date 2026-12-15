@@ -650,7 +650,7 @@ func (a *VODImageAdaptor) NormalizeImageResponse(c *gin.Context, resp *http.Resp
 		if !durableSync && task.Status == "FINISH" && len(task.Output.Files) == 0 && vodImageCapacityFailure(task.ErrCodeExt, task.Message) {
 			return nil, vodImageRetryError(task.ErrCodeExt, task.Message, payload.TaskID, result.RequestID, types.ImageRejectionCapacity)
 		}
-		return nil, vodImagePresentationError(vodImageErrorKey("task", task.ErrCodeExt), task.ErrCodeExt, task.Message, payload.TaskID, result.RequestID, http.StatusBadRequest)
+		return nil, vodImagePresentationError(vodImageTaskErrorKey(task.ErrCodeExt, task.Message), task.ErrCodeExt, task.Message, payload.TaskID, result.RequestID, http.StatusBadRequest)
 	}
 	if a.modelName == "MJ" && len(task.Output.Files) != 4 {
 		return nil, vodImagePresentationError("partial", "", "Midjourney did not return all four images; retain the original task", payload.TaskID, result.RequestID, http.StatusBadGateway)

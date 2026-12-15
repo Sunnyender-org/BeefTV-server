@@ -11,7 +11,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -391,4 +393,71 @@ func TestImageAdmissionRejectionPreservesAutoDisableSignal(t *testing.T) {
 	require.False(t, c.GetBool(ImageResultUnknownKey))
 	require.False(t, types.IsSkipRetryError(err))
 	require.True(t, ShouldDisableChannel(constant.ChannelTypeVolcEngine, err))
+}
+
+type fakeTLSHandshakeTimeoutError struct{}
+
+func (fakeTLSHandshakeTimeoutError) Error() string   { return "net/http: TLS handshake timeout" }
+func (fakeTLSHandshakeTimeoutError) Timeout() bool   { return true }
+func (fakeTLSHandshakeTimeoutError) Temporary() bool { return true }
+
+func TestImageTLSHandshakeTimeoutAndTokenHubPolicyDoNotLockReconciling(t *testing.T) {
+	t.Run("TLS handshake timeout counts as not sent even when hidden by NewAPIError", func(t *testing.T) {
+		rawErr := &url.Error{Op: "Post", URL: "https://ark.example/v1", Err: fakeTLSHandshakeTimeoutError{}}
+		safeErr := &OnlineExperienceSafeChannelRetryError{Cause: rawErr}
+		wrapped := types.NewError(safeErr, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
+		require.True(t, ImageTransportWasNotSent(wrapped))
+		require.False(t, ImageTransportWasNotSent(types.NewError(context.DeadlineExceeded, types.ErrorCodeDoRequestFailed)))
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		c.Set(ManagedMediaDispatchedContextKey, true)
+		ApplyImageRetryPolicy(c, wrapped, 0)
+		require.True(t, c.GetBool(ImageNoRetryKey))
+		require.True(t, types.IsSkipRetryError(wrapped))
+		require.False(t, c.GetBool(ImageResultUnknownKey))
+
+		// Without OnlineExperienceSafeChannelRetryError (e.g., post-redirect failure), unknown protection stays intact.
+		unwrapped := types.NewError(rawErr, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
+		c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c2.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		c2.Set(ManagedMediaDispatchedContextKey, true)
+		ApplyImageRetryPolicy(c2, unwrapped, 0)
+		require.True(t, c2.GetBool(ImageNoRetryKey))
+		require.True(t, types.IsSkipRetryError(unwrapped))
+		require.True(t, c2.GetBool(ImageResultUnknownKey))
+	})
+
+	t.Run("TokenHub 502 business policy violation normalizes to 400 non-unknown", func(t *testing.T) {
+		c := presentationCtx(t, "beeftv.cn")
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		c.Request.Host = "beeftv.cn"
+		c.Set(ManagedMediaDispatchedContextKey, true)
+		err := types.NewOpenAIError(errors.New("TokenHub error internal_server_error: type:business, code:1002, msg:Input Prompt violates policy"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+		status := NormalizeImageRejectionStatus(err, http.StatusBadGateway)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.True(t, types.IsSkipRetryError(err))
+		ApplyImageRetryPolicy(c, err, status)
+		require.False(t, c.GetBool(ImageResultUnknownKey))
+		PresentRelayErrorForUser(c, err)
+		require.Contains(t, err.Error(), "输入文本未通过内容安全审核")
+		require.NotContains(t, err.Error(), "type:business")
+	})
+
+	t.Run("TokenHub 502 business sensitive content without Input Prompt subject never leaks raw text", func(t *testing.T) {
+		c := presentationCtx(t, "beeftv.cn")
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media/tasks", nil)
+		c.Request.Host = "beeftv.cn"
+		c.Set(ManagedMediaDispatchedContextKey, true)
+		err := types.NewOpenAIError(errors.New("TokenHub error internal_server_error: type:business, code:1002, msg:sensitive content blocked"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+		status := NormalizeImageRejectionStatus(err, http.StatusBadGateway)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.True(t, types.IsSkipRetryError(err))
+		ApplyImageRetryPolicy(c, err, status)
+		require.False(t, c.GetBool(ImageResultUnknownKey))
+		PresentRelayErrorForUser(c, err)
+		require.Contains(t, err.Error(), "输入文本未通过内容安全审核")
+		require.NotContains(t, err.Error(), "TokenHub error")
+		require.NotContains(t, err.Error(), "type:business")
+	})
 }
