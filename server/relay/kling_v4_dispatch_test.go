@@ -779,3 +779,191 @@ func TestHostInlineVideoSubmitPayloadMediaNormalizesUppercaseDataURI(t *testing.
 	require.Contains(t, string(out), "https://bucket.cos.ap-guangzhou.myqcloud.com/transient/image/hosted.png")
 	require.NotContains(t, string(out), "DATA:")
 }
+
+func TestResolveOriginTaskExtractsKling45DraftOutputIDAndRejectsInvalid(t *testing.T) {
+	db := setupVideoBatchDispatchDB(t)
+	gin.SetMode(gin.TestMode)
+
+	klingBase := "https://api-beijing.klingai.com"
+	ch := &model.Channel{
+		Id:      701,
+		Type:    constant.ChannelTypeKlingV4,
+		Status:  common.ChannelStatusEnabled,
+		Key:     "test-kling-45-key",
+		BaseURL: &klingBase,
+		Group:   "default",
+		Models:  constant.KlingV45PreviewVideoModel,
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	futureExpiry := time.Now().Add(7 * 24 * time.Hour).UnixMilli()
+	pastExpiry := time.Now().Add(-time.Hour).UnixMilli()
+	makeDraftTask := func(taskID, res string, expiresAt int64, dur string) *model.Task {
+		tObj := &model.Task{
+			TaskID:    taskID,
+			UserId:    42,
+			ChannelId: ch.Id,
+			Status:    model.TaskStatusSuccess,
+			Properties: model.Properties{
+				OriginModelName:   constant.KlingV45PreviewVideoModel,
+				UpstreamModelName: constant.KlingV45PreviewVideoModel,
+			},
+			PrivateData: model.TaskPrivateData{
+				UpstreamTaskID: "upstream_task_" + taskID,
+				BillingContext: &model.TaskBillingContext{
+					OriginModelName:    constant.KlingV45PreviewVideoModel,
+					VideoSecondBilling: map[string]any{"resolution": res},
+				},
+			},
+			Data: []byte(`{"code":0,"data":[{"id":"upstream_task_` + taskID + `","status":"succeeded","outputs":[{"type":"video","id":"draft_out_` + taskID + `","url":"https://v4-fdl.kechuangai.com/v.mp4","duration":"` + dur + `","expires_at":` + strconv.FormatInt(expiresAt, 10) + `}],"usage":{"output_duration":"` + dur + `"}}]}`),
+		}
+		require.NoError(t, db.Create(tObj).Error)
+		return tObj
+	}
+
+	makeDraftTask("task_k45_valid_480", "480p", futureExpiry, "38")
+	makeDraftTask("task_k45_expired", "480p", pastExpiry, "10")
+	makeDraftTask("task_k45_1080p", "1080p", 0, "10")
+
+	// 1. Valid 480p 38s draft resolves to outputs[0].id and duration 38
+	c1, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c1.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_k45_valid_480","resolution":"1080p"}`))
+	c1.Request.Header.Set("Content-Type", "application/json")
+	info1 := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	require.Nil(t, ResolveOriginTask(c1, info1))
+	require.Equal(t, "draft_out_task_k45_valid_480", c1.GetString("resolved_draft_task_id"))
+	require.Equal(t, 38, c1.GetInt("draft_origin_duration_seconds"))
+	lockedCh, ok := info1.LockedChannel.(*model.Channel)
+	require.True(t, ok)
+	require.Equal(t, ch.Id, lockedCh.Id)
+
+	// 2. Expired 480p draft is rejected pre-charge
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_k45_expired","resolution":"1080p"}`))
+	c2.Request.Header.Set("Content-Type", "application/json")
+	info2 := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	err2 := ResolveOriginTask(c2, info2)
+	require.NotNil(t, err2)
+	require.Equal(t, http.StatusBadRequest, err2.StatusCode)
+	require.Contains(t, err2.Message, "14 天")
+
+	// 3. Non-480p (1080p) origin task is rejected pre-charge
+	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c3.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_k45_1080p","resolution":"1080p"}`))
+	c3.Request.Header.Set("Content-Type", "application/json")
+	info3 := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	err3 := ResolveOriginTask(c3, info3)
+	require.NotNil(t, err3)
+	require.Equal(t, http.StatusBadRequest, err3.StatusCode)
+	require.Contains(t, err3.Message, "480p")
+
+	// 4. Unowned raw upstream draft_id is rejected (prevents cross-tenant draft hijacking)
+	c4, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c4.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"959936926239691806","resolution":"1080p"}`))
+	c4.Request.Header.Set("Content-Type", "application/json")
+	info4 := &relaycommon.RelayInfo{UserId: 99, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	err4 := ResolveOriginTask(c4, info4)
+	require.NotNil(t, err4)
+	require.Equal(t, http.StatusBadRequest, err4.StatusCode)
+	require.Equal(t, "task_not_exist", err4.Code)
+
+	// 5. Invalid unrelated Seedance field ("seed":"x") MUST NOT bypass draft_task_id ownership check
+	c5, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c5.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"draft_out_task_k45_valid_480","seed":"x","resolution":"1080p"}`))
+	c5.Request.Header.Set("Content-Type", "application/json")
+	info5 := &relaycommon.RelayInfo{UserId: 99, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	err5 := ResolveOriginTask(c5, info5)
+	require.NotNil(t, err5)
+	require.Equal(t, http.StatusBadRequest, err5.StatusCode)
+	require.Equal(t, "task_not_exist", err5.Code)
+	require.Empty(t, c5.GetString("resolved_draft_task_id"))
+}
+
+func TestKlingV45PinnedDraftSkips1303CredentialFailover(t *testing.T) {
+	db := setupVideoBatchDispatchDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.VideoPoll{}, &model.VideoPollChannel{}))
+
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.URL.Path+"|"+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":1303,"message":"parallel task over resource pack limit"}`))
+	}))
+	defer srv.Close()
+
+	baseURL := srv.URL
+	ch := &model.Channel{
+		Id:      202,
+		Type:    constant.ChannelTypeKlingV4,
+		Status:  common.ChannelStatusEnabled,
+		Name:    "kling-v45-multi",
+		Key:     "key-primary\nkey-sibling",
+		BaseURL: &baseURL,
+		Models:  constant.KlingV45PreviewVideoModel,
+		Group:   "default",
+		ChannelInfo: model.ChannelInfo{
+			IsMultiKey: true,
+		},
+	}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", 1000000).Error)
+
+	task := &model.Task{
+		TaskID:    "task_kling45_draft_pinned",
+		UserId:    1,
+		ChannelId: ch.Id,
+		Platform:  constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeKlingV4)),
+		Action:    constant.TaskActionGenerate,
+		Status:    model.TaskStatusSubmitting,
+		Quota:     500000,
+		PrivateData: model.TaskPrivateData{
+			Key:                   "key-primary",
+			CredentialFingerprint: model.ChannelCredentialFingerprint("key-primary"),
+			VideoSubmissionID:     "sub_kling45_1",
+			VideoSubmitAttempt:    1,
+			WalletMarket:          model.WalletMarketDomestic,
+			OriginalReservedQuota: 500000,
+		},
+		Properties: model.Properties{OriginModelName: constant.KlingV45PreviewVideoModel},
+	}
+	require.NoError(t, db.Create(task).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID:        "sub_kling45_1",
+		UserID:    1,
+		ChannelID: ch.Id,
+		TaskID:    task.ID,
+	}).Error)
+	plan := &model.VideoSubmitPlan{
+		TaskID:                task.ID,
+		SubmissionID:          "sub_kling45_1",
+		Platform:              strconv.Itoa(constant.ChannelTypeKlingV4),
+		UserID:                1,
+		ChannelID:             ch.Id,
+		ChannelKeyIndex:       0,
+		CredentialFingerprint: model.ChannelCredentialFingerprint("key-primary"),
+		ModelName:             constant.KlingV45PreviewVideoModel,
+		UpstreamModelName:     constant.KlingV45PreviewVideoModel,
+		OriginTaskID:          "task_origin_480p_draft",
+		RoutingGroup:          "default",
+		Market:                model.WalletMarketDomestic,
+		RequestID:             "req_kling45_pin_1",
+		RequestPath:           "/v1/videos",
+		RequestMethod:         http.MethodPost,
+		ContentType:           "application/json",
+		Payload:               []byte(`{"draft_id":"959936926239691806","settings":{"resolution":"1080p"}}`),
+	}
+	require.NoError(t, db.Create(plan).Error)
+
+	dispatchReservedVideoSubmit(context.Background(), plan, task)
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	require.Equal(t, []string{
+		"/draft-to-video/kling-4.5-preview|Bearer key-primary",
+	}, gotCalls, "pinned draft_to_final must never rotate to sibling credential on 429")
+}

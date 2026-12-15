@@ -244,4 +244,51 @@ func TestKlingV4ManagedMediaTaskDecode(t *testing.T) {
 		"options": {"duration": 5, "elements": [{"element_id": "1001", "id": "hero"}]}
 	}`))
 	require.NoError(t, err)
+
+	// 4. Kling 4.5 Preview supports 45s settlement, smart duration, draft_to_final, and prompt_mode; rejects elements/voices
+	_, v45Norm, v45Path, err := DecodeMediaTaskRequest([]byte(`{
+		"task_ref": "kling45-draft-1",
+		"media_type": "video",
+		"model": "kling-4.5-preview",
+		"operation": "text_to_video",
+		"input": {"prompt": "长镜头叙事"},
+		"options": {"resolution": "480p", "draft": true, "duration": 45, "prompt_mode": "director"}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/videos", v45Path)
+	require.Contains(t, string(v45Norm), `"prompt_mode":"director"`)
+
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref": "kling45-elem-bad",
+		"media_type": "video",
+		"model": "kling-4.5-preview",
+		"operation": "text_to_video",
+		"input": {"prompt": "hi"},
+		"options": {"elements": [{"element_id": "1001"}]}
+	}`))
+	require.Error(t, err)
+
+	out45 := 45.0
+	task45 := &model.Task{
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: constant.KlingV45PreviewVideoModel,
+				PreConsumed:     true,
+				GroupRatio:      1,
+				VideoSecondBilling: map[string]any{
+					"billing_mode":     "kling_v4_seconds",
+					"resolution":       "1080p",
+					"dynamic_range":    "sdr",
+					"output_seconds":   45.0,
+					"smart_duration":   true,
+					"output_price_cny": 1.08,
+					"currency":         "CNY",
+				},
+			},
+		},
+	}
+	q45, rec45, err := klingV4FinalQuota(task45, &rc.TaskInfo{BillableOutputSeconds: &out45})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(45.0*1.08*common.QuotaPerUnit), q45)
+	require.InDelta(t, 48.60, rec45["settled_amount_cny"], 1e-9)
 }

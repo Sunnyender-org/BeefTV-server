@@ -14,6 +14,7 @@ import (
 
 const (
 	klingV4MaxOutputSeconds     = 30.0
+	klingV45MaxOutputSeconds    = 45.0
 	klingV4MaxInputVideoSeconds = 60.0
 )
 
@@ -65,7 +66,11 @@ func klingV4FinalQuota(task *model.Task, result *rc.TaskInfo) (int, map[string]a
 	}
 	isVODKling := common.IsVODKlingUpstreamModel(task.Properties.UpstreamModelName)
 	maxOut := klingV4MaxOutputSeconds
-	if ratio_setting.IsKlingV4FlashModel(bc.OriginModelName) && !isVODKling {
+	if ratio_setting.IsKlingV45PreviewModel(bc.OriginModelName) {
+		maxOut = klingV45MaxOutputSeconds
+		// Kling 4.5 Preview does not accept video input references; output-only pricing always applies.
+		inSec = 0
+	} else if ratio_setting.IsKlingV4FlashModel(bc.OriginModelName) && !isVODKling {
 		maxOut = 20.0
 	}
 	// On keyframe-only Tencent VOD Kling routes (no video-edit duration override),

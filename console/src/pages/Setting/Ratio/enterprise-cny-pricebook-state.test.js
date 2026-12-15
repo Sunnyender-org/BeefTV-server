@@ -240,5 +240,27 @@ describe('enterprise-cny-pricebook-state', () => {
     expect(
       validateEnterprisePrices({ 'kling-4.0': klingEntry }),
     ).toBe(true);
+
+    const kling45Entry = {
+      video_pricing: {
+        mode: 'kling_v4_seconds',
+        rates: {
+          '480p': { output: 0.27, reference_video: 0 },
+          '1080p': { output: 1.08, reference_video: 0 },
+        },
+        reference_image: 0,
+        min_reference_seconds: 0,
+      },
+    };
+    expect(
+      enterprisePriceFields(
+        kling45Entry,
+        { category: 'video', supports_reference_video: false },
+        'kling-4.5-preview',
+      ).map((f) => `${f.resolution}:${f.label}`),
+    ).toEqual(['480p:输出', '1080p:输出']);
+    expect(
+      validateEnterprisePrices({ 'kling-4.5-preview': kling45Entry }),
+    ).toBe(true);
   });
 });

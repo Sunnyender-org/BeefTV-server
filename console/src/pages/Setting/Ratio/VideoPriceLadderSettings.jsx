@@ -272,6 +272,7 @@ export default function VideoPriceLadderSettings({
                     { value: 'sandai-magi2', label: 'MAGI-2 (Sand AI 官方)' },
                     { value: 'kling-v4', label: '可灵 Kling 4.0 (官方)' },
                     { value: 'kling-v4-flash', label: '可灵 Kling 4.0 Flash (官方)' },
+                    { value: 'kling-v4-5-preview', label: '可灵 Kling 4.5 Preview (官方)' },
                     { value: 'seedance', label: t('Seedance 视频生成') },
                   ]}
                 />,

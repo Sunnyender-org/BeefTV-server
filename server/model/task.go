@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -835,11 +837,74 @@ func ResolveUserDraftVideoTask(userId int, draftTaskID string) (*Task, bool, err
 		return nil, false, err
 	}
 	for _, t := range tasks {
-		if t != nil && (t.GetUpstreamTaskID() == draftTaskID || OfficialVideoTaskID(t) == draftTaskID) {
+		if t == nil {
+			continue
+		}
+		if t.GetUpstreamTaskID() == draftTaskID || OfficialVideoTaskID(t) == draftTaskID {
+			return t, true, nil
+		}
+		if klingDraftID, _, _, ok := ExtractKlingDraftOutput(t.Data); ok && klingDraftID == draftTaskID {
 			return t, true, nil
 		}
 	}
 	return nil, false, nil
+}
+
+// ExtractKlingDraftOutput extracts the upstream video output ID (draft_id),
+// optional draft expiration timestamp (ms), and billable output duration from a
+// persisted Kling 4.x poll response stored in Task.Data.
+func ExtractKlingDraftOutput(data []byte) (draftID string, expiresAtMs int64, outputDuration float64, ok bool) {
+	if len(data) == 0 {
+		return "", 0, 0, false
+	}
+	var parsed struct {
+		Data []struct {
+			Outputs []struct {
+				Type      string          `json:"type"`
+				ID        string          `json:"id"`
+				Duration  json.RawMessage `json:"duration"`
+				ExpiresAt int64           `json:"expires_at"`
+			} `json:"outputs"`
+			Usage *struct {
+				OutputDuration json.RawMessage `json:"output_duration"`
+			} `json:"usage"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(data, &parsed); err != nil || len(parsed.Data) == 0 {
+		return "", 0, 0, false
+	}
+	item := parsed.Data[0]
+	parseDur := func(raw json.RawMessage) float64 {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return 0
+		}
+		var f float64
+		if json.Unmarshal(trimmed, &f) == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+			return f
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			if parsedF, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && !math.IsNaN(parsedF) && !math.IsInf(parsedF, 0) && parsedF > 0 {
+				return parsedF
+			}
+		}
+		return 0
+	}
+	if item.Usage != nil {
+		outputDuration = parseDur(item.Usage.OutputDuration)
+	}
+	for _, out := range item.Outputs {
+		if strings.EqualFold(strings.TrimSpace(out.Type), "video") && strings.TrimSpace(out.ID) != "" {
+			draftID = strings.TrimSpace(out.ID)
+			expiresAtMs = out.ExpiresAt
+			if outputDuration <= 0 {
+				outputDuration = parseDur(out.Duration)
+			}
+			return draftID, expiresAtMs, outputDuration, true
+		}
+	}
+	return "", 0, outputDuration, false
 }
 
 func ExtractDraftTaskDurationSeconds(data []byte) int {
@@ -865,7 +930,14 @@ func ExtractDraftTaskDurationSeconds(data []byte) int {
 	if seconds <= 0 && parsed.Response.Task.Output.Usage.OutputSeconds != nil {
 		seconds = *parsed.Response.Task.Output.Usage.OutputSeconds
 	}
-	if seconds <= 0 || seconds > 30 {
+	maxSeconds := 30.0
+	if seconds <= 0 {
+		if _, _, klingDur, ok := ExtractKlingDraftOutput(data); ok && klingDur > 0 {
+			seconds = klingDur
+			maxSeconds = 45.0
+		}
+	}
+	if seconds <= 0 || seconds > maxSeconds {
 		return 0
 	}
 	return int(seconds + 0.999999)

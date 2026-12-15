@@ -476,3 +476,44 @@ func TestKlingLongImage40QuoteAndPresetSanitization(t *testing.T) {
 	groups := resolveKlingPresetGroups(cEnt, []string{constant.KlingV4VideoModel})
 	require.Empty(t, groups)
 }
+
+func TestKlingV45PreviewCapabilitiesChannelGateAndPricebook(t *testing.T) {
+	v45 := ratio_setting.KlingV45PreviewTemplate()
+	v45.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 0.27},
+			"1080p": {Output: 1.08},
+		},
+	}
+	require.True(t, ratio_setting.VideoSpecAllowsChannel(v45, constant.ChannelTypeKlingV4))
+	require.False(t, ratio_setting.VideoSpecAllowsChannel(v45, constant.ChannelTypeTencent))
+
+	route, ok := common.VideoOnlyTaskRoute(constant.KlingV45PreviewVideoModel)
+	require.True(t, ok)
+	require.Equal(t, "/v1/videos", route)
+
+	entry := &dto.OpenAIModels{Id: constant.KlingV45PreviewVideoModel}
+	projectVideoModelCapabilitiesForGroup(entry, v45, "")
+	require.NotNil(t, entry.VideoCapabilities)
+	require.Equal(t, []string{"1080p", "480p"}, entry.VideoCapabilities["resolutions"])
+	require.Equal(t, []string{"text_to_video", "image_to_video", "draft_to_final"}, entry.VideoCapabilities["operations"])
+	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["draft"])
+	require.Equal(t, "adaptive", entry.VideoCapabilities["defaultRatio"])
+	require.Equal(t, false, entry.VideoCapabilities["middleFrame"])
+	require.Nil(t, entry.VideoCapabilities["controls"])
+	dur := entry.VideoCapabilities["duration"].(map[string]any)
+	require.Equal(t, "enum", dur["selection"])
+	vals := dur["values"].([]int)
+	require.Equal(t, -1, vals[0])
+	require.Equal(t, 45, vals[len(vals)-1])
+
+	oldBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook)) })
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"kling-4.5-preview": {"video_pricing": {"mode": "kling_v4_seconds", "rates": {"480p": {"output": 0.27}, "1080p": {"output": 1.08}}}}
+	}`))
+	require.Error(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"kling-4.5-preview": {"video_pricing": {"mode": "kling_v4_seconds", "rates": {"1080p": {"output": 1.08, "hdr": 0.3}}}}
+	}`))
+}

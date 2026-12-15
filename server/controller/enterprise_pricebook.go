@@ -136,12 +136,14 @@ func enterprisePricebookModelMetaFor(
 					item.SupportsReferenceImage = true
 				}
 			}
-			if price.VideoPricing.Mode == "kling_v4_seconds" {
-				if ratio_setting.IsKlingV4FlashModel(name) {
-					item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费（720p）"
-				} else {
-					item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费；开启 HDR 按输出秒数另计 HDR 附加费"
-				}
+		}
+		if price.VideoPricing.Mode == "kling_v4_seconds" {
+			if ratio_setting.IsKlingV45PreviewModel(name) {
+				item.Note = "按实际输出秒数计费（3–45 秒）；支持 480p 样片预览与 14 天内基于样片生成 1080p 正片（两步独立计费）"
+			} else if ratio_setting.IsKlingV4FlashModel(name) {
+				item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费（720p）"
+			} else {
+				item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费；开启 HDR 按输出秒数另计 HDR 附加费"
 			}
 		}
 		if spec, ok := ratio_setting.FalUpscaleForModel(name); ok && spec.SelfHosted && spec.MediaType == "video" {

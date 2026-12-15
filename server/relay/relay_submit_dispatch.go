@@ -179,7 +179,7 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	result, taskErr := SendReservedVideoTaskBody(relayCtx, info, adaptor, platform, bytes.NewReader(plan.Payload))
 	isVODRateLimitFailover := ratio_setting.IsVODKlingRoute(channel.Type, key, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName) ||
 		ratio_setting.IsVODMagiRoute(channel.Type, key, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName)
-	if taskErr != nil && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isVODRateLimitFailover) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isVODRateLimitFailover) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
 		result, taskErr = tryVideoSubmitRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
 	}
 	if taskErr != nil {

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -80,8 +81,14 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if info.OriginTaskID == "" && c != nil && c.Request != nil && c.Request.Body != nil {
 		var raw map[string]any
 		if relaycommon.UnmarshalVideoRequest(c, &raw) == nil {
-			if eff, err := relaycommon.ParseSeedanceEffective(raw); err == nil && eff.HasDraftTask() {
-				draftID := strings.TrimSpace(*eff.DraftTaskID)
+			draftID := extractRawDraftTaskID(raw)
+			if draftID == "" {
+				if eff, err := relaycommon.ParseSeedanceEffective(raw); err == nil && eff.HasDraftTask() {
+					draftID = strings.TrimSpace(*eff.DraftTaskID)
+				}
+			}
+			if draftID != "" {
+				rawModel, _ := raw["model"].(string)
 				originTask, exist, lookupErr := model.ResolveUserDraftVideoTask(info.UserId, draftID)
 				if lookupErr != nil {
 					return service.TaskErrorWrapper(lookupErr, "get_origin_task_failed", http.StatusInternalServerError)
@@ -93,13 +100,41 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 					if originTask.Status != model.TaskStatusSuccess {
 						return service.TaskErrorWrapperLocal(errors.New("draft task is not completed"), "invalid_draft_task", http.StatusBadRequest)
 					}
+					originIsKling45 := constant.IsKlingV45PreviewModel(originTask.Properties.OriginModelName) || constant.IsKlingV45PreviewModel(originTask.Properties.UpstreamModelName)
+					reqIsKling45 := constant.IsKlingV45PreviewModel(rawModel) || constant.IsKlingV45PreviewModel(info.OriginModelName)
+					if (originIsKling45 != reqIsKling45) && (strings.TrimSpace(rawModel) != "" || strings.TrimSpace(info.OriginModelName) != "") {
+						return service.TaskErrorWrapperLocal(errors.New("draft task model does not match requested model"), "invalid_draft_task", http.StatusBadRequest)
+					}
 					info.OriginTaskID = originTask.TaskID
 					resolvedOriginTask = originTask
-					c.Set("resolved_draft_task_id", originTask.GetUpstreamTaskID())
-					if sec := model.ExtractDraftTaskDurationSeconds(originTask.Data); sec > 0 {
-						c.Set("draft_origin_duration_seconds", sec)
+					resolvedDraftID := originTask.GetUpstreamTaskID()
+					if originIsKling45 {
+						klingDraftID, expiresAtMs, outputDur, ok := model.ExtractKlingDraftOutput(originTask.Data)
+						originRes := ""
+						if originTask.PrivateData.BillingContext != nil && originTask.PrivateData.BillingContext.VideoSecondBilling != nil {
+							originRes, _ = originTask.PrivateData.BillingContext.VideoSecondBilling["resolution"].(string)
+						}
+						if !strings.EqualFold(strings.TrimSpace(originRes), "480p") && expiresAtMs == 0 {
+							return service.TaskErrorWrapperLocal(errors.New("基于样片精修仅支持 480p 样片任务，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+						}
+						if !ok || klingDraftID == "" {
+							return service.TaskErrorWrapperLocal(errors.New("原样片缺少上游 draft_id，无法转正片，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+						}
+						if expiresAtMs > 0 && time.Now().UnixMilli() >= expiresAtMs {
+							return service.TaskErrorWrapperLocal(errors.New("该 480p 样片已超过 14 天转正片有效期，本次未扣费，请重新生成样片"), "invalid_draft_task", http.StatusBadRequest)
+						}
+						resolvedDraftID = klingDraftID
+						if outputDur > 0 && outputDur <= 45 {
+							c.Set("draft_origin_duration_seconds", int(math.Ceil(outputDur)))
+						}
 					}
-				} else if strings.HasPrefix(draftID, "task_") {
+					c.Set("resolved_draft_task_id", resolvedDraftID)
+					if c.GetInt("draft_origin_duration_seconds") <= 0 {
+						if sec := model.ExtractDraftTaskDurationSeconds(originTask.Data); sec > 0 {
+							c.Set("draft_origin_duration_seconds", sec)
+						}
+					}
+				} else if strings.HasPrefix(draftID, "task_") || constant.IsKlingV45PreviewModel(rawModel) || constant.IsKlingV45PreviewModel(info.OriginModelName) {
 					return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 				} else {
 					c.Set("resolved_draft_task_id", draftID)
@@ -225,6 +260,57 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	return nil
+}
+
+// extractRawDraftTaskID pulls a draft task identifier directly from the decoded
+// video request body (top-level, metadata, or content[type=draft_task]) so
+// ownership verification in ResolveOriginTask can never be bypassed by an
+// unrelated field causing ParseSeedanceEffective to fail.
+func extractRawDraftTaskID(raw map[string]any) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	lookup := func(m map[string]any) string {
+		if len(m) == 0 {
+			return ""
+		}
+		for _, key := range []string{"draft_task_id", "draft_id", "videoDraftTaskId", "draftTaskId"} {
+			if s, ok := m[key].(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+		return ""
+	}
+	if id := lookup(raw); id != "" {
+		return id
+	}
+	if meta, ok := raw["metadata"].(map[string]any); ok {
+		if id := lookup(meta); id != "" {
+			return id
+		}
+	}
+	if items, ok := raw["content"].([]any); ok {
+		for _, item := range items {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			typ, _ := obj["type"].(string)
+			if !strings.EqualFold(strings.TrimSpace(typ), "draft_task") {
+				continue
+			}
+			if dt, ok := obj["draft_task"].(map[string]any); ok {
+				if s, ok := dt["id"].(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						return trimmed
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：

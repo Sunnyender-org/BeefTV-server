@@ -46,7 +46,11 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			continue
 		case "seconds", "duration", "size", "resolution", "aspect_ratio", "ratio", "generate_audio", "audio", "dynamic_range", "watermark", "draft", "draft_task_id", "return_last_frame", "reference_task_type", "seed", "enhance_prompt", "prompt_extend", "mode", "middle_frame_time", "prompt_expansion_mode", "scene_preset", "damage_level", "enable_safety_checker", "tools", "web_search", "erase_type", "erase_method", "subtitle_model", "watermark_model", "privacy_model", "privacy_targets", "region", "auto_areas", "custom_areas", "ocr_extract", "subtitle_lang", "subtitle_format", "translate", "translate_dst_lang", "subtitle_embed_id", "use_original_pos", "use_original_size":
 		case "elements", "voices":
-			if !constant.IsKlingV4VideoModel(req.Model) {
+			if !constant.IsKlingV4VideoModel(req.Model) || constant.IsKlingV45PreviewModel(req.Model) {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
+		case "prompt_mode":
+			if !constant.IsKlingV45PreviewModel(req.Model) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
 		case "omni_reference_task_type":
@@ -198,7 +202,7 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		body, err := common.Marshal(out)
 		return req, body, "/v1/videos", err
 	}
-	isKlingV4 := constant.IsKlingV4VideoModel(req.Model)
+	isKlingV4 := constant.IsKlingV4VideoModel(req.Model) && !constant.IsKlingV45PreviewModel(req.Model)
 	content := []map[string]any{}
 	frames := map[string]bool{}
 	for _, ref := range req.Input.References {

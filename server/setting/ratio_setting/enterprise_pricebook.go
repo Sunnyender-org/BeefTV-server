@@ -71,7 +71,7 @@ func ParseEnterpriseCNYPricebook(raw string) (map[string]EnterpriseCNYModelPrice
 			if resolution == "" || strings.TrimSpace(resolution) != resolution || len(resolution) > 32 || !validVideoPrice(rate.Output, true) || !validVideoPrice(rate.Input, false) || !validVideoPrice(rate.HDR, false) {
 				return nil, fmt.Errorf("视频分辨率价格无效: %s", name)
 			}
-			if rate.HDR > 0 && (video.Mode != "kling_v4_seconds" || IsKlingV4FlashModel(name) || (resolution != "1080p" && resolution != "4k")) {
+			if rate.HDR > 0 && (video.Mode != "kling_v4_seconds" || IsKlingV4FlashModel(name) || IsKlingV45PreviewModel(name) || (resolution != "1080p" && resolution != "4k")) {
 				return nil, fmt.Errorf("视频 HDR 附加费仅支持 kling-4.0 的 1080p 与 4k: %s", name)
 			}
 		}
@@ -145,6 +145,9 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 		case KlingV4FlashModel:
 			spec = KlingV4FlashTemplate()
 			ok = true
+		case KlingV45PreviewModel:
+			spec = KlingV45PreviewTemplate()
+			ok = true
 		}
 	}
 	if !ok {
@@ -162,7 +165,11 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 		}
 	}
 	if !inCatalog && IsKlingV4Payload(spec.Payload) {
-		for _, extra := range []string{"720p", "1080p", "2k", "4k"} {
+		candidates := []string{"720p", "1080p", "2k", "4k"}
+		if IsKlingV45PreviewModel(name) {
+			candidates = []string{"1080p", "480p"}
+		}
+		for _, extra := range candidates {
 			if _, priced := p.VideoPricing.Rates[extra]; priced && !common.StringsContains(spec.Resolutions, extra) {
 				spec.Resolutions = append(spec.Resolutions, extra)
 			}

@@ -68,7 +68,7 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
-	return []string{Model, FlashModel}
+	return []string{Model, FlashModel, Model45Preview}
 }
 
 func (a *TaskAdaptor) GetChannelName() string {
@@ -107,12 +107,18 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		}
 	case modeReferenceToVideo:
 		action = constant.TaskActionReferenceGenerate
+	case modeDraftToVideo:
+		action = constant.TaskActionGenerate
 	}
 	info.Action = action
+	reqDur := p.ReserveDuration
+	if reqDur <= 0 {
+		reqDur = p.Duration
+	}
 	c.Set("task_request", relaycommon.TaskSubmitReq{
 		Model:    info.OriginModelName,
 		Prompt:   p.Prompt,
-		Duration: p.Duration,
+		Duration: reqDur,
 	})
 	return nil
 }
@@ -143,6 +149,15 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		path = fmt.Sprintf("/text-to-video/%s", upstreamModel)
 	case constant.TaskActionImage2Video, constant.TaskActionFirstTailGenerate:
 		path = fmt.Sprintf("/image-to-video/%s", upstreamModel)
+	case constant.TaskActionGenerate:
+		if upstreamModel != Model45Preview {
+			return "", fmt.Errorf("%s does not support action %q", upstreamModel, info.Action)
+		}
+		path = fmt.Sprintf("/draft-to-video/%s", upstreamModel)
+	default:
+		if upstreamModel == Model45Preview {
+			return "", fmt.Errorf("Kling 4.5 Preview does not support action %q", info.Action)
+		}
 	}
 	return a.resolvedBaseURL(info) + path, nil
 }
@@ -283,10 +298,11 @@ type createResponse struct {
 }
 
 type pollTaskOutput struct {
-	Type     string          `json:"type"`
-	ID       string          `json:"id,omitempty"`
-	URL      string          `json:"url,omitempty"`
-	Duration json.RawMessage `json:"duration,omitempty"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Duration  json.RawMessage `json:"duration,omitempty"`
+	ExpiresAt int64           `json:"expires_at,omitempty"`
 }
 
 type pollTaskUsage struct {
@@ -403,15 +419,19 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) 
 	if a.plan == nil {
 		return nil
 	}
-	totalSeconds := float64(a.plan.Duration)
+	billSec := a.plan.ReserveDuration
+	if billSec <= 0 {
+		billSec = a.plan.Duration
+	}
+	totalSeconds := float64(billSec)
 	if a.plan.InputVideoSeconds > 0 {
-		totalSeconds = math.Max(float64(a.plan.Duration)*2, a.plan.InputVideoSeconds+float64(a.plan.Duration))
+		totalSeconds = math.Max(float64(billSec)*2, a.plan.InputVideoSeconds+float64(billSec))
 	}
 	billing := map[string]any{
 		"billing_mode":          "kling_v4_seconds",
 		"resolution":            a.plan.Resolution,
 		"dynamic_range":         a.plan.DynamicRange,
-		"output_seconds":        float64(a.plan.Duration),
+		"output_seconds":        float64(billSec),
 		"input_video_seconds":   a.plan.InputVideoSeconds,
 		"total_seconds":         totalSeconds,
 		"output_price_cny":      a.plan.OutputRateCNY,
@@ -419,8 +439,11 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) 
 		"hdr_price_cny":         a.plan.HDRRateCNY,
 		"currency":              "CNY",
 	}
-	if a.plan.Duration > 0 {
-		billing["per_second_cny"] = a.plan.Cost / float64(a.plan.Duration)
+	if a.plan.Duration == -1 || a.plan.Mode == modeDraftToVideo {
+		billing["smart_duration"] = true
+	}
+	if billSec > 0 {
+		billing["per_second_cny"] = a.plan.Cost / float64(billSec)
 	}
 	reserveCost := a.plan.Cost
 	// When referencing Kling elements, up to 3 elements may be video-character
@@ -606,4 +629,27 @@ func parseDurationNumber(raw json.RawMessage) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
+	v := dto.NewOpenAIVideo()
+	v.ID = task.TaskID
+	v.TaskID = task.TaskID
+	v.Model = task.Properties.OriginModelName
+	v.Status = task.Status.ToVideoStatus()
+	v.CreatedAt = task.CreatedAt
+	v.CompletedAt = task.UpdatedAt
+	v.SetProgressStr(task.Progress)
+	if task.Status == model.TaskStatusSuccess {
+		v.SetMetadata("url", taskcommon.BuildProxyURL(task.TaskID))
+	}
+	if task.Status == model.TaskStatusFailure {
+		fallbackCode := strings.TrimSpace(task.PrivateData.FailureErrorCode)
+		if fallbackCode == "" {
+			fallbackCode = "video_generation_failed"
+		}
+		msg, code := relaycommon.NormalizeTaskPublicError(task.FailReason, fallbackCode)
+		v.Error = &dto.OpenAIVideoError{Code: code, Message: msg}
+	}
+	return common.Marshal(v)
 }

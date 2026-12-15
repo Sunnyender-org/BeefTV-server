@@ -33,6 +33,7 @@ const SandAIMagi2Model = HiggsfieldMagi2Model
 const PayloadKlingV4 = "kling-v4"
 const KlingV4Model = constant.KlingV4VideoModel
 const KlingV4FlashModel = constant.KlingV4FlashVideoModel
+const KlingV45PreviewModel = constant.KlingV45PreviewVideoModel
 
 func IsKlingV4Payload(payload string) bool {
 	return payload == PayloadKlingV4
@@ -40,6 +41,10 @@ func IsKlingV4Payload(payload string) bool {
 
 func IsKlingV4FlashModel(id string) bool {
 	return constant.IsKlingV4FlashModel(id)
+}
+
+func IsKlingV45PreviewModel(id string) bool {
+	return constant.IsKlingV45PreviewModel(id)
 }
 
 func IsMagi2Payload(payload string) bool {
@@ -346,15 +351,24 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		}
 	case PayloadKlingV4:
 		flash := IsKlingV4FlashModel(s.ID)
+		v45 := IsKlingV45PreviewModel(s.ID)
 		maxSec := 30
 		allowedRes := []string{"720p", "1080p", "2k", "4k"}
+		maxImg := 10
+		maxVid := 5
+		if v45 {
+			maxSec = 45
+			allowedRes = []string{"480p", "1080p"}
+			maxImg = 2
+			maxVid = 0
+		}
 		if s.Seconds == nil || s.Seconds.Min < 3 || s.Seconds.Max > maxSec || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
 			return fmt.Errorf("invalid Kling 4.0 duration configuration")
 		}
 		if s.Pricing.Mode != "kling_v4_seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
 			return fmt.Errorf("Kling 4.0 requires kling_v4_seconds pricing")
 		}
-		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max != 0 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+		if s.Images.Max > maxImg || s.Videos.Max > maxVid || s.Audios.Max != 0 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
 			return fmt.Errorf("invalid Kling 4.0 reference capabilities")
 		}
 		for _, ratio := range s.Ratios {
@@ -371,7 +385,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 			if !common.StringsContains(allowedRes, resolution) {
 				return fmt.Errorf("invalid Kling 4.0 price tier")
 			}
-			if rate.HDR != 0 && (flash || (resolution != "1080p" && resolution != "4k")) {
+			if rate.HDR != 0 && (flash || v45 || (resolution != "1080p" && resolution != "4k")) {
 				return fmt.Errorf("Kling 4.0 HDR pricing is only valid on kling-4.0 1080p and 4k")
 			}
 		}
@@ -391,6 +405,9 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 200*1024*1024, 30.0, 20
 	} else if klingV4 {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 300*1024*1024, 30.0, 15
+		if IsKlingV45PreviewModel(s.ID) {
+			maxSeconds = 45
+		}
 	}
 	if !s.InheritsSource {
 		if s.Seconds == nil || s.Seconds.Min < 1 || s.Seconds.Max > maxSeconds {
@@ -712,6 +729,18 @@ func KlingV4FlashTemplate() VideoModelSpec {
 	return s
 }
 
+func KlingV45PreviewTemplate() VideoModelSpec {
+	s := VideoTemplate(PayloadKlingV4)
+	s.ID = KlingV45PreviewModel
+	s.Label = "Kling 4.5 Preview"
+	s.Images = VideoReferenceLimits{Max: 2, MaxBytes: 30_000_000, MinWidth: 300, MinHeight: 300, MinAspect: 0.4, MaxAspect: 2.5}
+	s.Videos = VideoReferenceLimits{}
+	s.Audios = VideoReferenceLimits{}
+	s.Seconds = &VideoSeconds{Min: 3, Max: 45, Default: 5, Auto: true}
+	s.Resolutions = []string{"1080p", "480p"}
+	return s
+}
+
 // EffectiveImageDimensionBounds returns the canonical image dimension/aspect
 // limits for a video model spec, deriving payload defaults directly from
 // VideoTemplate(s.Payload).Images when the stored spec omits explicit bounds.
@@ -852,6 +881,9 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 	case PayloadSandAIMagi2:
 		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
 	case PayloadKlingV4:
+		if IsKlingV45PreviewModel(s.ID) {
+			return channelType == constant.ChannelTypeKlingV4
+		}
 		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
 	}
 	return false
@@ -930,6 +962,11 @@ func IsKlingV4CatalogModel(group string, names ...string) bool {
 func IsVODKlingRoute(channelType int, apiKey, group string, names ...string) bool {
 	if channelType != constant.ChannelTypeTencent || !strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
 		return false
+	}
+	for _, raw := range names {
+		if IsKlingV45PreviewModel(raw) {
+			return false
+		}
 	}
 	return common.IsVODKlingUpstreamModel(names...) || IsKlingV4CatalogModel(group, names...)
 }

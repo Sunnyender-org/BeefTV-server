@@ -222,21 +222,37 @@ function basePriceFields(entry, meta = null, name = '', savedEntry = null) {
       return fields;
     }
     if (video.mode === 'kling_v4_seconds') {
+      const normalizedModel = String(name || '').trim().toLowerCase();
+      const supportsHDR =
+        normalizedModel !== 'kling-4.0-flash' &&
+        normalizedModel !== 'kling-4.5-preview';
       for (const resolution of resolutions) {
-        fields.push(
-          {
-            path: ['video_pricing', 'rates', resolution, 'output'],
-            label: '输出',
-            resolution,
-          },
-          {
+        const rate = video.rates?.[resolution];
+        const savedRate = savedVideo?.rates?.[resolution];
+        fields.push({
+          path: ['video_pricing', 'rates', resolution, 'output'],
+          label: '输出',
+          resolution,
+        });
+        if (
+          normalizedModel !== 'kling-4.5-preview' &&
+          (meta?.supports_reference_video !== false ||
+            Number(rate?.reference_video) > 0 ||
+            Number(savedRate?.reference_video) > 0)
+        ) {
+          fields.push({
             path: ['video_pricing', 'rates', resolution, 'reference_video'],
             label: '含视频输入',
             resolution,
-          },
-        );
+          });
+        }
         const resLower = String(resolution || '').toLowerCase();
-        if (resLower === '1080p' || resLower === '4k' || Number(video.rates?.[resolution]?.hdr) > 0) {
+        if (
+          supportsHDR &&
+          (resLower === '1080p' ||
+            resLower === '4k' ||
+            Number(rate?.hdr) > 0)
+        ) {
           fields.push({
             path: ['video_pricing', 'rates', resolution, 'hdr'],
             label: 'HDR 附加费',

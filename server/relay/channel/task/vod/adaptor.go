@@ -56,7 +56,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if isVODMagi2Request(c, info) {
 		return a.validateMagi2(c, info)
 	}
-	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName)) {
+	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName) && !constant.IsKlingV45PreviewModel(info.OriginModelName)) {
 		return a.validateVODKling(c, info)
 	}
 	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {

@@ -300,6 +300,94 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			}
 		}
 		isFlash := ratio_setting.IsKlingV4FlashModel(spec.ID)
+		isV45 := ratio_setting.IsKlingV45PreviewModel(spec.ID)
+		if isV45 {
+			resolutions := make([]string, 0, len(spec.Resolutions))
+			for _, res := range spec.Resolutions {
+				norm := strings.ToLower(strings.TrimSpace(res))
+				if (norm == "1080p" || norm == "480p") && !common.StringsContains(resolutions, norm) {
+					resolutions = append(resolutions, norm)
+				}
+			}
+			if len(resolutions) == 0 {
+				resolutions = []string{"1080p", "480p"}
+			}
+			defaultResolution := spec.DefaultResolution()
+			if !common.StringsContains(resolutions, defaultResolution) {
+				defaultResolution = resolutions[0]
+			}
+			supportsDraft := common.StringsContains(resolutions, "480p") && common.StringsContains(resolutions, "1080p")
+			operations := []string{"text_to_video", "image_to_video"}
+			if supportsDraft {
+				operations = append(operations, "draft_to_final")
+			}
+			operationReferences := map[string]any{
+				"image_to_video": map[string]any{
+					"maxImages": min(spec.Images.Max, taskklingv4.MaxV45Images),
+					"maxVideos": 0,
+					"maxAudios": 0,
+				},
+			}
+			defaultRatio := "adaptive"
+			if len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, defaultRatio) {
+				defaultRatio = spec.Ratios[0]
+			}
+			minSec := max(spec.Seconds.Min, taskklingv4.MinDurationSeconds)
+			maxSec := spec.Seconds.Max
+			if maxSec <= 0 || maxSec > taskklingv4.MaxV45DurationSeconds {
+				maxSec = taskklingv4.MaxV45DurationSeconds
+			}
+			defSec := spec.Seconds.Default
+			if defSec < minSec || defSec > maxSec {
+				defSec = taskklingv4.DefaultDurationSeconds
+			}
+			var duration map[string]any
+			if spec.Seconds.Auto {
+				values := make([]int, 0, maxSec-minSec+2)
+				values = append(values, -1)
+				for sec := minSec; sec <= maxSec; sec++ {
+					values = append(values, sec)
+				}
+				duration = map[string]any{"selection": "enum", "values": values, "default": defSec}
+			} else {
+				duration = map[string]any{"selection": "range", "min": minSec, "max": maxSec, "step": 1, "default": defSec}
+			}
+			refs := map[string]any{
+				"promptMaxChars":               taskklingv4.MaxV45PromptWeightedChar,
+				"minImages":                    spec.Images.Min,
+				"maxImages":                    min(spec.Images.Max, taskklingv4.MaxV45Images),
+				"maxImageBytes":                spec.Images.MaxBytes,
+				"maxVideos":                    0,
+				"maxVideoBytes":                0,
+				"minVideoDurationSeconds":      0,
+				"maxVideoDurationSeconds":      0,
+				"maxVideoTotalDurationSeconds": 0,
+				"maxAudios":                    0,
+				"maxAudioBytes":                0,
+				"minAudioDurationSeconds":      0,
+				"maxAudioDurationSeconds":      0,
+				"maxAudioTotalDurationSeconds": 0,
+			}
+			applyVideoImageDimensionCapabilities(refs, spec)
+			capability := map[string]any{
+				"references":          refs,
+				"duration":            duration,
+				"ratios":              spec.Ratios,
+				"defaultRatio":        defaultRatio,
+				"resolutions":         resolutions,
+				"defaultResolution":   defaultResolution,
+				"generateAudio":       map[string]any{"supported": false, "default": true},
+				"watermark":           map[string]any{"supported": true, "default": false},
+				"draft":               map[string]any{"supported": supportsDraft, "default": false},
+				"operations":          operations,
+				"defaultOperation":    "text_to_video",
+				"middleFrame":         false,
+				"referenceOrder":      false,
+				"operationReferences": operationReferences,
+			}
+			setVideoModelCapabilities(entry, capability)
+			return
+		}
 		// Capability projection policy:
 		//   - Both Direct and VOD Kling 4.0 always output native audio (generateAudio: {supported: false, default: true}).
 		//   - VOD-only: expose VOD-native options (2k, -1/3..30s, 4.0 lastFrameOnly,
@@ -547,7 +635,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 }
 
 func hasConfiguredKlingV4HDRRate(spec ratio_setting.VideoModelSpec, pricing ratio_setting.VideoPricing) bool {
-	if ratio_setting.IsKlingV4FlashModel(spec.ID) {
+	if ratio_setting.IsKlingV4FlashModel(spec.ID) || ratio_setting.IsKlingV45PreviewModel(spec.ID) {
 		return false
 	}
 	foundHDRCapable := false

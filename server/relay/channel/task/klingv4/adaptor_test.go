@@ -651,3 +651,195 @@ func TestKlingV4DirectDefaultResolutionAndErrorExcludeVODOnlyResolutions(t *test
 	require.Nil(t, a3.ValidateRequestAndSetAction(c3, info3))
 	require.Equal(t, "720p", a3.plan.Resolution)
 }
+
+func TestKlingV45PreviewT2VI2VDraftToVideoAndValidation(t *testing.T) {
+	old := ratio_setting.VideoCatalogJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(old)) })
+
+	v45 := ratio_setting.KlingV45PreviewTemplate()
+	v45.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 0.27},
+			"1080p": {Output: 1.08},
+		},
+	}
+	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{Model45Preview: v45})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
+
+	// 1. T2V 480p draft with prompt_mode and 45s duration -> /text-to-video/kling-4.5-preview
+	c1, info1 := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"prompt": "雨夜长镜头推进，霓虹灯映照水面",
+		"draft": true,
+		"aspect_ratio": "16:9",
+		"duration": 45,
+		"prompt_mode": "director"
+	}`)
+	a1 := &TaskAdaptor{}
+	a1.Init(info1)
+	require.Nil(t, a1.ValidateRequestAndSetAction(c1, info1))
+	require.Equal(t, constant.TaskActionText2Video, info1.Action)
+	u1, err := a1.BuildRequestURL(info1)
+	require.NoError(t, err)
+	require.Equal(t, "https://api-beijing.klingai.com/text-to-video/kling-4.5-preview", u1)
+	body1R, err := a1.BuildRequestBody(c1, info1)
+	require.NoError(t, err)
+	var body1 map[string]any
+	require.NoError(t, json.NewDecoder(body1R).Decode(&body1))
+	s1 := body1["settings"].(map[string]any)
+	require.Equal(t, "480p", s1["resolution"])
+	require.Equal(t, float64(45), s1["duration"])
+	require.Equal(t, "director", s1["prompt_mode"])
+	est1 := a1.EstimateBilling(c1, info1)
+	require.InDelta(t, 45*0.27, est1["billable_units"], 1e-9)
+
+	// 2. Smart duration (-1) omits settings.duration and reserves 45s
+	cSmart, infoSmart := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"prompt": "生成一段15秒的古风长镜头",
+		"resolution": "480p",
+		"duration": -1
+	}`)
+	aSmart := &TaskAdaptor{}
+	aSmart.Init(infoSmart)
+	require.Nil(t, aSmart.ValidateRequestAndSetAction(cSmart, infoSmart))
+	bodySmartR, err := aSmart.BuildRequestBody(cSmart, infoSmart)
+	require.NoError(t, err)
+	var bodySmart map[string]any
+	require.NoError(t, json.NewDecoder(bodySmartR).Decode(&bodySmart))
+	_, hasDur := bodySmart["settings"].(map[string]any)["duration"]
+	require.False(t, hasDur)
+	estSmart := aSmart.EstimateBilling(cSmart, infoSmart)
+	require.InDelta(t, 45*0.27, estSmart["billable_units"], 1e-9)
+	sbSmart := cSmart.MustGet("video_second_billing").(map[string]any)
+	require.Equal(t, true, sbSmart["smart_duration"])
+
+	// 3. I2V first+last frame (even when aspect_ratio="16:9" is sent) -> /image-to-video/kling-4.5-preview
+	c2, info2 := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"operation": "image_to_video",
+		"prompt": "从 @first_frame_1 平滑过渡到 @last_frame_1",
+		"aspect_ratio": "16:9",
+		"resolution": "1080p",
+		"duration": 10,
+		"content": [
+			{"type": "image_url", "role": "first_frame", "image_url": {"url": "https://a.example/f1.png"}},
+			{"type": "image_url", "role": "last_frame", "image_url": {"url": "https://a.example/l1.png"}}
+		]
+	}`)
+	a2 := &TaskAdaptor{}
+	a2.Init(info2)
+	require.Nil(t, a2.ValidateRequestAndSetAction(c2, info2))
+	require.Equal(t, constant.TaskActionFirstTailGenerate, info2.Action)
+	u2, err := a2.BuildRequestURL(info2)
+	require.NoError(t, err)
+	require.Equal(t, "https://api-beijing.klingai.com/image-to-video/kling-4.5-preview", u2)
+	body2R, err := a2.BuildRequestBody(c2, info2)
+	require.NoError(t, err)
+	var body2 map[string]any
+	require.NoError(t, json.NewDecoder(body2R).Decode(&body2))
+	require.Len(t, body2["contents"].([]any), 3)
+	_, i2vHasRatio := body2["settings"].(map[string]any)["aspect_ratio"]
+	require.False(t, i2vHasRatio)
+
+	// 4. Draft-to-video (draft_to_final) -> /draft-to-video/kling-4.5-preview + stateless BuildRequestURL
+	c3, info3 := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"operation": "draft_to_final",
+		"draft_task_id": "task_public_draft_1",
+		"prompt": "copied display prompt from desktop node",
+		"audio": true,
+		"resolution": "1080p"
+	}`)
+	c3.Set("resolved_draft_task_id", "959936926239691806")
+	c3.Set("draft_origin_duration_seconds", 12)
+	a3 := &TaskAdaptor{}
+	a3.Init(info3)
+	require.Nil(t, a3.ValidateRequestAndSetAction(c3, info3))
+	require.Equal(t, constant.TaskActionGenerate, info3.Action)
+	u3, err := a3.BuildRequestURL(info3)
+	require.NoError(t, err)
+	require.Equal(t, "https://api-beijing.klingai.com/draft-to-video/kling-4.5-preview", u3)
+	// Stateless deferred BuildRequestURL with nil plan must produce the same path
+	a3Stateless := &TaskAdaptor{}
+	a3Stateless.Init(info3)
+	u3Stateless, err := a3Stateless.BuildRequestURL(info3)
+	require.NoError(t, err)
+	require.Equal(t, u3, u3Stateless)
+	body3R, err := a3.BuildRequestBody(c3, info3)
+	require.NoError(t, err)
+	var body3 map[string]any
+	require.NoError(t, json.NewDecoder(body3R).Decode(&body3))
+	require.Equal(t, "959936926239691806", body3["draft_id"])
+	require.NotContains(t, body3, "prompt")
+	require.Equal(t, "1080p", body3["settings"].(map[string]any)["resolution"])
+	est3 := a3.EstimateBilling(c3, info3)
+	require.InDelta(t, 12*1.08, est3["billable_units"], 1e-9)
+
+	// 4b. Unverified raw draft_task_id (without ResolveOriginTask setting resolved_draft_task_id) MUST fail closed
+	cUnverified, infoUnverified := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"operation": "draft_to_final",
+		"draft_task_id": "959936926239691806",
+		"resolution": "1080p"
+	}`)
+	aUnverified := &TaskAdaptor{}
+	aUnverified.Init(infoUnverified)
+	errUnverified := aUnverified.ValidateRequestAndSetAction(cUnverified, infoUnverified)
+	require.NotNil(t, errUnverified)
+	require.Contains(t, errUnverified.Message, "verified draft_task_id")
+
+	// 4c. Remix action is rejected even if a body carries draft_task_id
+	cRemix, infoRemix := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"draft_task_id": "959936926239691806",
+		"resolution": "1080p"
+	}`)
+	infoRemix.Action = constant.TaskActionRemix
+	aRemix := &TaskAdaptor{}
+	aRemix.Init(infoRemix)
+	require.NotNil(t, aRemix.ValidateRequestAndSetAction(cRemix, infoRemix))
+
+	// 4d. ConvertToOpenAIVideo serializes completed & failed tasks without 501
+	successBytes, err := a3.ConvertToOpenAIVideo(&model.Task{
+		TaskID:    "task_k45_ok",
+		Status:    model.TaskStatusSuccess,
+		Progress:  "100%",
+		CreatedAt: 1700000000,
+		UpdatedAt: 1700000060,
+		Properties: model.Properties{
+			OriginModelName: Model45Preview,
+		},
+	})
+	require.NoError(t, err)
+	var successResp map[string]any
+	require.NoError(t, json.Unmarshal(successBytes, &successResp))
+	require.Equal(t, "task_k45_ok", successResp["id"])
+	require.Equal(t, Model45Preview, successResp["model"])
+	require.Equal(t, "completed", successResp["status"])
+	require.NotEmpty(t, successResp["metadata"].(map[string]any)["url"])
+
+	// 5. Reject invalid 4.5 Preview inputs
+	invalidBodies := []string{
+		`{"model":"kling-4.5-preview","prompt":"hi","draft":true,"resolution":"1080p"}`,
+		`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"959936926239691806","resolution":"480p"}`,
+		`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"959936926239691806","duration":10}`,
+		`{"model":"kling-4.5-preview","operation":"text_to_video","draft_task_id":"959936926239691806","prompt":"conflict"}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","duration":46}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","resolution":"720p"}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","dynamic_range":"hdr"}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","content":[{"type":"image_url","role":"last_frame","image_url":{"url":"https://a.example/l.png"}}]}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","content":[{"type":"image_url","role":"first_frame","image_url":{"url":"https://a.example/f.png"}},{"type":"image_url","role":"middle_frame","image_url":{"url":"https://a.example/m.png"}}]}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","elements":[{"element_id":"1001"}]}`,
+		`{"model":"kling-4.5-preview","prompt":"hi","voices":[{"voice_id":"v1"}]}`,
+		`{"model":"kling-4.5-preview","operation":"image_to_video","prompt":"missing image"}`,
+	}
+	for _, b := range invalidBodies {
+		cBad, infoBad := makeKlingVideoContext(t, Model45Preview, b)
+		aBad := &TaskAdaptor{}
+		aBad.Init(infoBad)
+		require.NotNil(t, aBad.ValidateRequestAndSetAction(cBad, infoBad), "expected validation error for: %s", b)
+	}
+}

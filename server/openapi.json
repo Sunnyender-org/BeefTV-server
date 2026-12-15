@@ -3656,7 +3656,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`minimax-h3` 系列、`kling-4.0` / `kling-4.0-flash`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime` 等型号（实时完整列表见 `GET /v1/models`）；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`minimax-h3` 系列、`kling-4.5-preview` / `kling-4.0` / `kling-4.0-flash`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime` 等型号（实时完整列表见 `GET /v1/models`）；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -5379,7 +5379,7 @@
         "properties": {
           "prompt": {
             "type": "string",
-            "description": "文本提示词或待合成台词；图层拆解、超分、去字幕、去水印等纯处理任务可省略。"
+            "description": "文本提示词或待合成台词；图层拆解、超分、去字幕、去水印与 `draft_to_final`（样片转正片）等任务可省略。"
           },
           "references": {
             "type": "array",
@@ -5417,7 +5417,7 @@
           },
           "model": {
             "type": "string",
-            "description": "从 `GET /v1/models` 读取的精确模型 ID（如 `gpt-image-2.6`、`magi-2`、`minimax-speech-2.8-turbo`）。"
+            "description": "从 `GET /v1/models` 读取的精确模型 ID（如 `gpt-image-2.6`、`kling-4.5-preview`、`magi-2`、`minimax-speech-2.8-turbo`）。"
           },
           "operation": {
             "type": "string",
@@ -5452,7 +5452,45 @@
           "options": {
             "type": "object",
             "additionalProperties": true,
-            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`ratio`/`generate_audio`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "properties": {
+              "resolution": {
+                "type": "string",
+                "description": "输出分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`；`kling-4.5-preview` 支持 `480p` 样片与 `1080p` 正片）。"
+              },
+              "ratio": {
+                "type": "string",
+                "description": "画幅比例（与 `aspect_ratio` 互为别名；如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`）。"
+              },
+              "aspect_ratio": {
+                "type": "string",
+                "description": "画幅比例别名（与 `ratio` 等价）。"
+              },
+              "duration": {
+                "type": "integer",
+                "description": "视频时长秒数（与 `seconds` 互为别名；支持智能时长的模型如 `kling-4.5-preview` 可传 `-1`，按最大秒数预占并按实际输出秒数结算）。"
+              },
+              "draft": {
+                "type": "boolean",
+                "description": "样片模式开关（`kling-4.5-preview` 设为 `true` 时按 `480p` 生成样片，不可与 `1080p` 或 `draft_task_id` 同用）。"
+              },
+              "draft_task_id": {
+                "type": "string",
+                "description": "样片转正片（`operation=\"draft_to_final\"`）必填：已完成 `480p` 样片的 BeefTV `task_id`（`task_...`，同一账号 14 天有效期内可用）。"
+              },
+              "prompt_mode": {
+                "type": "string",
+                "enum": [
+                  "director",
+                  "precision"
+                ],
+                "description": "`kling-4.5-preview` 文生/图生可选提示词模式（默认 `director`；`precision` 需上游白名单权限，不改变单价）。"
+              },
+              "watermark": {
+                "type": "boolean",
+                "description": "是否同时生成含水印版本（默认 `false`）。"
+              }
+            },
+            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`ratio`/`aspect_ratio`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -5997,7 +6035,7 @@
             "type": "number",
             "minimum": 0,
             "maximum": 86400,
-            "description": "视频生成秒数。"
+            "description": "视频生成秒数。智能时长 `-1` 试算保守预占上限时请传该模型最大秒数（例如 `kling-4.5-preview` 传 `45`）；`draft_to_final` 转 1080p 正片与直接生成 `1080p` 同价，按原样片 `usage.output_seconds` + `resolution: \"1080p\"` 试算。"
           },
           "characters": {
             "type": "integer",
@@ -7218,7 +7256,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.0`、`kling-4.0-flash`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
+            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.5-preview`、`kling-4.0`、`kling-4.0-flash`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
           },
           "prompt": {
             "type": "string",
@@ -7230,9 +7268,10 @@
               "text_to_video",
               "image_to_video",
               "reference_to_video",
-              "audio_to_video"
+              "audio_to_video",
+              "draft_to_final"
             ],
-            "description": "可选显式操作类型。"
+            "description": "可选显式操作类型（`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`）。"
           },
           "seconds": {
             "type": "string",
@@ -7240,15 +7279,31 @@
           },
           "duration": {
             "type": "integer",
-            "description": "视频时长秒数（如 `magi-2` 为 4–30，具体范围以 `GET /v1/models` 的 `video_capabilities.duration` 为准）。"
+            "description": "视频时长秒数（如 `kling-4.5-preview` 为 `3–45` 或 `-1` 智能时长，`magi-2` 为 `4–30`，具体范围以 `GET /v1/models` 的 `video_capabilities.duration` 为准）。"
           },
           "resolution": {
             "type": "string",
-            "description": "分辨率（如 `480p`/`720p`/`768p`/`1080p`，按型号开放）。"
+            "description": "分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`，按型号开放）。"
           },
           "aspect_ratio": {
             "type": "string",
-            "description": "画幅比例（如 `16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`）。"
+            "description": "画幅比例（如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`）。"
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "可选样片模式开关（`kling-4.5-preview` 设为 `true` 时按 `480p` 生成样片）。"
+          },
+          "draft_task_id": {
+            "type": "string",
+            "description": "样片转正片必填：已完成 `480p` 样片的 BeefTV `task_id`（`task_...`，14 天内有效）。"
+          },
+          "prompt_mode": {
+            "type": "string",
+            "enum": [
+              "director",
+              "precision"
+            ],
+            "description": "`kling-4.5-preview` 文生/图生可选提示词模式（默认 `director`；`precision` 需上游白名单权限）。"
           },
           "generate_audio": {
             "type": "boolean",

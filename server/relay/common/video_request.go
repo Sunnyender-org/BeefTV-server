@@ -138,7 +138,7 @@ func NormalizeVideoRequest(raw map[string]any) (map[string]any, error) {
 }
 
 func normalizeVideoAliases(raw map[string]any) {
-	for _, pair := range [][2]string{{"duration_seconds", "duration"}, {"resolution_name", "resolution"}, {"videoDraftTaskId", "draft_task_id"}, {"draftTaskId", "draft_task_id"}} {
+	for _, pair := range [][2]string{{"duration_seconds", "duration"}, {"resolution_name", "resolution"}, {"videoDraftTaskId", "draft_task_id"}, {"draftTaskId", "draft_task_id"}, {"draft_id", "draft_task_id"}} {
 		if v, ok := raw[pair[0]]; ok {
 			if _, exists := raw[pair[1]]; !exists {
 				raw[pair[1]] = v

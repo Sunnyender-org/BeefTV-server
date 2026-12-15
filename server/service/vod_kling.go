@@ -12,7 +12,7 @@ import (
 )
 
 func isVODKlingChannelForModel(channel *model.Channel, modelName string) (isFlash bool, ok bool) {
-	if channel == nil || channel.Type != constant.ChannelTypeTencent {
+	if channel == nil || channel.Type != constant.ChannelTypeTencent || constant.IsKlingV45PreviewModel(modelName) {
 		return false, false
 	}
 	if !strings.HasPrefix(strings.TrimSpace(channel.Key), "vod|") {
@@ -87,6 +87,9 @@ func klingV4DirectAllowsRequest(c *gin.Context, group, name string, channel *mod
 	}
 	if !ratio_setting.VideoCatalogAllowsChannel(group, name, channel.Type) {
 		return true, false
+	}
+	if constant.IsKlingV45PreviewModel(name) {
+		return true, true
 	}
 	if c == nil {
 		return true, true

@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	taskFailedCodePrefixPattern = regexp.MustCompile(`(?i)^task\s+failed\s*,\s*code\s*:\s*([a-z0-9_.-]*)\s*,\s*message\s*:\s*`)
+	taskFailedCodePrefixPattern      = regexp.MustCompile(`(?i)^task\s+failed\s*,\s*code\s*:\s*([a-z0-9_.-]*)\s*,\s*message\s*:\s*`)
 	wan3MediaIndexPattern            = regexp.MustCompile(`(?i)\(\s*media\[(\d+)\][^)]*\)`)
 	happyWanLeadingMediaIndexPattern = regexp.MustCompile(`(?i)^media\[(\d+)\]\s*:\s*`)
 	happyWanInspectMediaIndexPattern = regexp.MustCompile(`(?i)\bunable\s+to\s+inspect\s+media\[(\d+)\]`)
@@ -18,11 +18,11 @@ var (
 	happyWanDurationRangePattern     = regexp.MustCompile(`(?i)\b(audio|video)\s+duration\s+must\s+be\s+([0-9]+(?:\.[0-9]+)?)\s+to\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
 	happyWanFileTypePattern          = regexp.MustCompile(`(?i)\bcannot\s+determine\s+media\s+file\s+type(?:\s+from\s+file\s+header)?\b`)
 	wan3DurationAtMostPattern        = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
-	wan3DurationAtLeastPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+least\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
-	wan3DurationBetweenPattern  = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s*s\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
-	wan3ImageResAtLeastPattern  = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+least\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
-	wan3ImageResAtMostPattern   = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+most\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
-	wan3MediaFormatPattern      = regexp.MustCompile(`(?i)\b(image|video|audio)\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
+	wan3DurationAtLeastPattern       = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+least\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3DurationBetweenPattern       = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s*s\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
+	wan3ImageResAtLeastPattern       = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+least\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
+	wan3ImageResAtMostPattern        = regexp.MustCompile(`(?i)\bimage\s+resolution\s+must\s+be\s+at\s+most\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\b`)
+	wan3MediaFormatPattern           = regexp.MustCompile(`(?i)\b(image|video|audio)\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
 
 	seedreamPixelAtMostPattern         = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+most\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
 	seedreamPixelAtLeastPattern        = regexp.MustCompile(`(?i)expected\s+the\s+pixel\s+to\s+be\s+at\s+least\s+(\d{1,12})\s*px\s*,\s*but\s+received\s+a\s+(\d{1,6})\s*[x×]\s*(\d{1,6})\s*px\s+image`)
@@ -1063,6 +1063,8 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 		return "草稿模式仅支持 480P 分辨率，本次未扣费，请将分辨率切换为 480P 后重试", true
 	case strings.Contains(lower, "draft mode does not support reference videos"):
 		return "草稿模式暂不支持传入参考视频，本次未扣费，请移除参考视频或关闭草稿模式后重试", true
+	case strings.Contains(lower, "draft_task_id requires 1080p resolution"):
+		return "基于样片精修（draft_task_id）仅支持 1080P 分辨率，本次未扣费，请调整分辨率后重试", true
 	case strings.Contains(lower, "draft_task_id requires 720p or 1080p resolution"):
 		return "从草稿精修生成仅支持 720P 或 1080P 分辨率，本次未扣费，请切换分辨率后重试", true
 	case strings.Contains(lower, "draft_task_id does not accept media references"):
