@@ -69,4 +69,23 @@ func SetDashboardRouter(router *gin.Engine) {
 		syncRouter.PUT("/preferences", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PutCloudSyncPreferences)
 		syncRouter.POST("/trash/purge", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PurgeCloudSyncTrash)
 	}
+
+	mediaRouter := router.Group("/v1/beeftv/media")
+	mediaRouter.Use(middleware.RouteTag("old_api"))
+	mediaRouter.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+	})
+	mediaRouter.Use(gzip.Gzip(gzip.DefaultCompression))
+	mediaRouter.Use(middleware.CORS())
+	mediaRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
+	mediaRouter.Use(middleware.TokenAuth())
+	mediaRouter.Use(middleware.RequireEnterpriseSite())
+	{
+		mediaRouter.POST("/compose", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaComposeJob)
+		mediaRouter.POST("/edit", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaEditJob)
+		mediaRouter.POST("/transcribe", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaTranscribeJob)
+		mediaRouter.GET("/jobs/:job_id", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaJob)
+		mediaRouter.GET("/quota", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaQuota)
+	}
 }

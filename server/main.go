@@ -118,6 +118,7 @@ func main() {
 	// Online artifact lifecycle cleanup: deleted-object retention and version cap.
 	service.StartArtifactCleanupTask()
 	service.StartCloudSyncGCTask()
+	service.StartBeefTVMediaReconcilerTask()
 	service.StartImageReceiptRecoveryTask()
 	service.StartImageTransferRecoveryTask()
 

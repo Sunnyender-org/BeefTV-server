@@ -529,6 +529,8 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&BeefTVTeamMember{}, "BeefTVTeamMember"},
 		namedMigrationModel{&BeefTVTeamInvite{}, "BeefTVTeamInvite"},
 		namedMigrationModel{&BeefTVTeamWalletLedger{}, "BeefTVTeamWalletLedger"},
+		namedMigrationModel{&BeefTVMediaJob{}, "BeefTVMediaJob"},
+		namedMigrationModel{&BeefTVMediaMonthlyUsage{}, "BeefTVMediaMonthlyUsage"},
 	)
 	return migrations
 }
