@@ -148,6 +148,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"generateAudio": map[string]any{"supported": spec.Audio, "default": spec.Audio},
 			"watermark":     map[string]any{"supported": false, "default": false},
 			"operations":    operations, "defaultOperation": operations[0], "taskTypeConstraints": false,
+			"frameRatioAdaptive": true,
 		})
 		return
 	}
@@ -182,7 +183,8 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"resolutions": []string{"720p"}, "defaultResolution": "720p",
 			"generateAudio": map[string]any{"supported": false, "default": false},
 			"watermark":     map[string]any{"supported": false, "default": false},
-			"operations":    operations, "defaultOperation": "text_to_video",
+			"operations":         operations, "defaultOperation": "text_to_video",
+			"frameRatioAdaptive": false,
 			"previs": map[string]any{
 				"blenderUrl":     true,
 				"outputsBlender": previsPricing.OutputsBlender,
@@ -256,6 +258,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"ratios":     spec.Ratios, "defaultRatio": spec.Ratios[0], "resolutions": spec.Resolutions, "defaultResolution": spec.DefaultResolution(),
 			"generateAudio": map[string]any{"supported": h3MuteSupported(spec.ID, group), "default": true}, "watermark": map[string]any{"supported": false, "default": false},
 			"operations": operations, "defaultOperation": "text_to_video",
+			"frameRatioAdaptive":  true,
 			"middleFrame":         spec.ID == ratio_setting.FalH3MaxModel && hasReferenceOp,
 			"referenceOrder":      (spec.ID == ratio_setting.FalH3MaxModel || spec.ID == ratio_setting.FalH3Model) && hasReferenceOp,
 			"operationReferences": operationReferences,
@@ -365,6 +368,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"watermark":           map[string]any{"supported": watermarkSupported, "default": false},
 			"operations":          operations,
 			"defaultOperation":    "text_to_video",
+			"frameRatioAdaptive":  false,
 			"operationReferences": operationReferences,
 			"controls":            map[string]any{"seed": true},
 		}
@@ -470,6 +474,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 				"draft":               map[string]any{"supported": supportsDraft, "default": false},
 				"operations":          operations,
 				"defaultOperation":    "text_to_video",
+				"frameRatioAdaptive":  true,
 				"middleFrame":         false,
 				"referenceOrder":      false,
 				"operationReferences": operationReferences,
@@ -615,6 +620,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"watermark":           map[string]any{"supported": watermarkSupported, "default": false},
 			"operations":          operations,
 			"defaultOperation":    "text_to_video",
+			"frameRatioAdaptive":  false,
 			"middleFrame":         !isFlash,
 			"referenceOrder":      hasDirect,
 			"operationReferences": operationReferences,
@@ -715,6 +721,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		"returnLastFrame": map[string]any{"supported": returnLastFrame, "default": false},
 		"webSearch":       map[string]any{"supported": spec.WebSearch, "default": false},
 		"operations":      operations, "defaultOperation": "text_to_video",
+		"frameRatioAdaptive":  spec.FrameRatioAdaptive,
 		"taskTypeConstraints": common.StringsContains(spec.TaskTypes, "edit") || common.StringsContains(spec.TaskTypes, "extend"),
 	}
 	if videoDirectDeliverySupported(entry.Id, group) {

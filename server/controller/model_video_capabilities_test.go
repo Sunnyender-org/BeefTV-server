@@ -488,5 +488,191 @@ func TestSeedance20FastAndMiniProjectEditOperations(t *testing.T) {
 		require.Contains(t, ops, "replace_element", id)
 		require.Contains(t, ops, "style_transfer", id)
 		require.Contains(t, ops, "extend", id)
+		require.Equal(t, false, entry.VideoCapabilities["frameRatioAdaptive"], id)
+	}
+}
+
+func TestAllVideoFamiliesDeclareExplicitFrameRatioAdaptive(t *testing.T) {
+	db := setupVideoLifecycleControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Ability{}))
+
+	oldCatalog, oldBook := ratio_setting.VideoCatalogJSON(), ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+	})
+
+	cases := []struct {
+		name               string
+		buildSpec          func() ratio_setting.VideoModelSpec
+		group              string
+		wantFrameAdaptive  bool
+		wantTaskConstraint any
+	}{
+		{
+			name: "tokenhub_kling",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadTokenHubKling)
+				s.ID = "kling-video-v3"
+				return s
+			},
+			wantFrameAdaptive:  true,
+			wantTaskConstraint: false,
+		},
+		{
+			name: "tokenhub_previs",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				return ratio_setting.WandVegaPrevisTemplate(ratio_setting.WandVegaPrevisProModel)
+			},
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "fal_h3",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadFalH3)
+				s.ID = ratio_setting.FalH3BaseModel
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  true,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "fal_h3_style_vhs",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadFalH3)
+				s.ID = "minimax-h3-max-style-vhs"
+				s.Images.Max = 1
+				s.Videos = ratio_setting.VideoReferenceLimits{}
+				s.Audios = ratio_setting.VideoReferenceLimits{}
+				s.Ratios = []string{"16:9", "9:16", "1:1", "21:9", "4:3", "3:4"}
+				s.Pricing = ratio_setting.VideoPricing{Mode: "seconds", Rates: map[string]ratio_setting.VideoRate{"768p": {Output: 0.8}}}
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  true,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "sandai_magi2",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadSandAIMagi2)
+				s.ID = "magi-2"
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "higgsfield_magi2",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadHiggsfieldMagi2)
+				s.ID = "magi-2-hf"
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "kling_45_preview",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+				s.ID = ratio_setting.KlingV45PreviewModel
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  true,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "kling_40",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+				s.ID = ratio_setting.KlingV4Model
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "kling_40_flash",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+				s.ID = ratio_setting.KlingV4FlashModel
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: nil,
+		},
+		{
+			name: "seedance_20_explicit_i2v_ratio",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate("seedance")
+				s.ID = "seedance-2.0-fast"
+				s.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+				s.FrameRatioAdaptive = false
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  false,
+			wantTaskConstraint: true,
+		},
+		{
+			name: "seedance_25_adaptive_i2v_ratio",
+			buildSpec: func() ratio_setting.VideoModelSpec {
+				s := ratio_setting.VideoTemplate("seedance")
+				s.ID = "seedance-2.5"
+				s.TaskTypes = []string{"auto", "reference", "edit", "extend"}
+				s.FrameRatioAdaptive = true
+				return s
+			},
+			group:              "企业",
+			wantFrameAdaptive:  true,
+			wantTaskConstraint: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := tc.buildSpec()
+			entry := dto.OpenAIModels{Id: spec.ID}
+			projectVideoModelCapabilitiesForGroup(&entry, spec, tc.group)
+			require.NotNil(t, entry.VideoCapabilities)
+			gotFrame, ok := entry.VideoCapabilities["frameRatioAdaptive"]
+			require.True(t, ok, "frameRatioAdaptive must always be explicitly emitted")
+			require.Equal(t, tc.wantFrameAdaptive, gotFrame)
+			if tc.wantTaskConstraint == nil {
+				_, exists := entry.VideoCapabilities["taskTypeConstraints"]
+				require.False(t, exists)
+			} else {
+				require.Equal(t, tc.wantTaskConstraint, entry.VideoCapabilities["taskTypeConstraints"])
+			}
+		})
+	}
+
+	// Wan 3.0 & HappyWan families emit explicit frameRatioAdaptive: false.
+	for _, wanCase := range []struct {
+		id                 string
+		wantTaskConstraint bool
+	}{
+		{id: ratio_setting.Wan3VideoModel, wantTaskConstraint: false},
+		{id: ratio_setting.Wan3VideoPrimeModel, wantTaskConstraint: false},
+		{id: ratio_setting.HappyWanVideoModel, wantTaskConstraint: true},
+		{id: ratio_setting.HappyWanVideoPrimeModel, wantTaskConstraint: true},
+	} {
+		t.Run(wanCase.id, func(t *testing.T) {
+			entry := dto.OpenAIModels{Id: wanCase.id}
+			require.True(t, projectWanVideoCapabilities(&entry, "企业"))
+			require.NotNil(t, entry.VideoCapabilities)
+			gotFrame, ok := entry.VideoCapabilities["frameRatioAdaptive"]
+			require.True(t, ok)
+			require.Equal(t, false, gotFrame)
+			require.Equal(t, wanCase.wantTaskConstraint, entry.VideoCapabilities["taskTypeConstraints"])
+		})
 	}
 }

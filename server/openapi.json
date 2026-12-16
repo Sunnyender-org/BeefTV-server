@@ -6777,7 +6777,7 @@
                 "video_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "视频型号的操作类型、分辨率、画幅、时长、参考素材约束以及是否支持仅尾帧生视频（`lastFrameOnly`）。"
+                  "description": "视频型号的操作类型、分辨率、画幅、时长、参考素材约束、图生首尾帧是否锁定画幅（`frameRatioAdaptive`）、任务模式约束（`taskTypeConstraints`）以及是否支持仅尾帧生视频（`lastFrameOnly`）。"
                 },
                 "media_capabilities": {
                   "type": "object",
