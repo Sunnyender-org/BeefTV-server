@@ -19,6 +19,13 @@ func SetVideoRouter(router *gin.Engine) {
 	upscale.POST("/tasks/:task_id/cancel", controller.CancelFalUpscaleTask)
 	upscale.GET("/tasks/:task_id/content", controller.FalUpscaleContent)
 
+	th3d := router.Group("/v1/3d", middleware.RouteTag("relay"))
+	th3d.Use(middleware.TokenAuth())
+	th3d.POST("/tasks", middleware.TokenHub3DSubmission(), middleware.RelayUserConcurrencyLimit(), middleware.VideoSubmissionGuard(), middleware.Distribute(), controller.RelayTask)
+	th3d.GET("/capabilities", controller.TokenHub3DCapabilities)
+	th3d.GET("/tasks/:task_id", controller.GetTokenHub3DTask)
+	th3d.GET("/tasks/:task_id/content", controller.TokenHub3DContent)
+
 	subtitleErase := router.Group("/v1/video-subtitle-erase", middleware.RouteTag("relay"))
 	subtitleErase.POST("/tasks", middleware.MPSSubtitleEraseSubmission(), middleware.TokenAuth(), middleware.RelayUserConcurrencyLimit(), middleware.VideoSubmissionGuard(), middleware.Distribute(), controller.RelayTask)
 	subtitleErase.Use(middleware.TokenAuth())

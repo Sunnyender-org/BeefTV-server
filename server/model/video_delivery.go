@@ -37,7 +37,7 @@ func RetryFailedVideoDelivery(db *gorm.DB, publicID string) (string, error) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ?", publicID).First(&task).Error; err != nil {
 			return err
 		}
-		if task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
+		if task.Status != TaskStatusSuccess || !IsVideoTaskPlatform(task.Platform) || task.Platform == constant.TaskPlatformTokenHub3D || task.ResultHidden() || task.PrivateData.ExternalVideoOutput || task.PrivateData.DirectVideoDelivery || (task.PrivateData.BillingState != "" && task.PrivateData.BillingState != TaskBillingSettled) {
 			return ErrVideoDeliveryUnavailable
 		}
 		var job VideoDelivery
@@ -137,8 +137,8 @@ type VideoDelivery struct {
 var DirectVideoURLValidator func(string) bool
 
 func enqueueVideoDelivery(tx *gorm.DB, task *Task) error {
-	// Image upscales share task scheduling and funding, never MP4 delivery.
-	if task.Platform == constant.TaskPlatformFalUpscale && task.Action == "upscale_image" {
+	// Image upscales and 3D mesh tasks share task scheduling and funding, never MP4 delivery.
+	if (task.Platform == constant.TaskPlatformFalUpscale && task.Action == "upscale_image") || task.Platform == constant.TaskPlatformTokenHub3D {
 		return nil
 	}
 	if !common.GetEnvOrDefaultBool("SEEDANCE_MANAGED_DELIVERY", false) && task.PrivateData.MediaProtocol != constant.ManagedMediaProtocolV1 {
@@ -203,7 +203,7 @@ func EnsureVideoDelivery(db *gorm.DB, task *Task) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, task.ID).Error; err != nil {
 			return err
 		}
-		if !IsVideoTaskPlatform(current.Platform) || current.Status != TaskStatusSuccess || (current.PrivateData.BillingState != "" && current.PrivateData.BillingState != TaskBillingSettled) || current.ResultHidden() || current.PrivateData.ExternalVideoOutput || current.PrivateData.DirectVideoDelivery {
+		if !IsVideoTaskPlatform(current.Platform) || current.Platform == constant.TaskPlatformTokenHub3D || current.Status != TaskStatusSuccess || (current.PrivateData.BillingState != "" && current.PrivateData.BillingState != TaskBillingSettled) || current.ResultHidden() || current.PrivateData.ExternalVideoOutput || current.PrivateData.DirectVideoDelivery {
 			return ErrVideoDeliveryUnavailable
 		}
 		before := current.PrivateData.VideoDeliveryState

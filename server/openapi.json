@@ -51,6 +51,10 @@
       "description": "同步语音合成/音乐生成与语音识别转写接口。"
     },
     {
+      "name": "3D 资产生成",
+      "description": "混元 3D 异步模型能力查询、文生/图生/多视角生 3D 任务提交、轮询与资产下载接口。"
+    },
+    {
       "name": "联网工具",
       "description": "托管联网搜索与网页正文提取接口，按次人民币计费，失败或空结果自动全额退费。"
     }
@@ -326,6 +330,37 @@
                     "webhook": {
                       "url": "https://hooks.example.com/media/callback",
                       "secret": "whsec_replace_with_16_to_256_ascii"
+                    }
+                  }
+                },
+                "wand_previs_turn1": {
+                  "summary": "WAND-Vega-Previs 首轮：文生三机位 3D 白模预演",
+                  "value": {
+                    "task_ref": "previs-chase-turn1",
+                    "media_type": "video",
+                    "model": "wand-vega-previs-1.0-pro",
+                    "operation": "text_to_video",
+                    "input": {
+                      "prompt": "生成一段8秒三机位3D白模预演视频：曼哈顿十字路口两条道路与斑马线，两名蓝衣警官追逐一名白衣嫌疑人。0-3秒背后跟追，3-5秒高空垂直俯拍，5-8秒低角度侧面跟拍。"
+                    },
+                    "options": {
+                      "aspect_ratio": "16:9"
+                    }
+                  }
+                },
+                "wand_previs_turn2": {
+                  "summary": "WAND-Vega-Previs 二轮：传 previous_task_id 迭代修改机位",
+                  "value": {
+                    "task_ref": "previs-chase-turn2",
+                    "media_type": "video",
+                    "model": "wand-vega-previs-1.0-pro",
+                    "operation": "edit",
+                    "input": {
+                      "prompt": "把第 3–5 秒改成低角度左侧跟拍，并把两名警官间距再拉开半步。"
+                    },
+                    "options": {
+                      "aspect_ratio": "16:9",
+                      "previous_task_id": "previs-chase-turn1"
                     }
                   }
                 }
@@ -684,6 +719,41 @@
                       "reserved_quota": 1250000,
                       "charged_quota": 1250000,
                       "adjustment_quota": 0,
+                      "usage_state": "completed"
+                    }
+                  },
+                  "wand_previs_completed": {
+                    "summary": "WAND-Vega-Previs 3D 白模预演已完成（含 MP4 + .blend + brief.md + 四桶 Token 与渲染时长用量）",
+                    "value": {
+                      "task_ref": "previs-chase-turn1",
+                      "media_type": "video",
+                      "status": "completed",
+                      "task_id": "task_example_previs",
+                      "outputs": [
+                        {
+                          "kind": "video",
+                          "url": "https://beeftv.cn/v1/videos/task_example_previs/content"
+                        }
+                      ],
+                      "metadata": {
+                        "blender_url": "https://assets.example.com/previs/scene.blend",
+                        "brief_url": "https://assets.example.com/previs/brief.md",
+                        "render_duration": 8.5
+                      },
+                      "usage": {
+                        "billing_mode": "previs_tokens_and_render",
+                        "input_tokens": 50000,
+                        "cached_read_tokens": 10000,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 4000,
+                        "total_tokens": 64000,
+                        "render_duration": 8.5
+                      },
+                      "billing_state": "settled",
+                      "quota": 2499875,
+                      "reserved_quota": 7500000,
+                      "charged_quota": 2499875,
+                      "adjustment_quota": -5000125,
                       "usage_state": "completed"
                     }
                   },
@@ -3834,6 +3904,36 @@
               }
             }
           },
+          "404": {
+            "description": "多轮白模预演传入的 `previous_task_id` 不存在或不属于当前 API Key（`previous_task_not_found`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "多轮白模预演传入的 `previous_task_id` 尚未完成（`previous_task_not_ready`），或幂等键冲突。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "触发频率或并发限制，请降低并发并按 Retry-After（如有）等待后重试。",
             "headers": {
@@ -5170,6 +5270,707 @@
           }
         }
       }
+    },
+    "/v1/3d/capabilities": {
+      "get": {
+        "operationId": "get3DCapabilities",
+        "tags": [
+          "3D 资产生成"
+        ],
+        "summary": "查询混元 3D 模型能力与积分单价",
+        "description": "返回当前支持的混元 3D 型号（`hy-3d-3.6-flash`、`hy-3d-3.6`）、积分上下限、预留上限金额、支持的导出格式、纹理分辨率、面数范围、多视角枚举与结算规则（1 积分 = ¥0.12）。余额耗尽的 API Key 仍可只读调用本接口。",
+        "responses": {
+          "200": {
+            "description": "返回混元 3D 能力矩阵及官方原价积分结算规则。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeDCapabilitiesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key 或密钥无效。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API Key 无权访问该分组或来源 IP 不在白名单。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发频率限制，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂时不可用，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/3d/tasks": {
+      "post": {
+        "operationId": "create3DTask",
+        "tags": [
+          "3D 资产生成"
+        ],
+        "summary": "创建混元 3D（hy-3d-3.6 / hy-3d-3.6-flash）生成任务",
+        "description": "异步创建 3D 资产生成任务，支持纯文本（`prompt`）、单图（`image_url` 或 `image_base64`）与多视角图（`multi_view_images`）。\n\n- **输入互斥规则**：`prompt` 不可与 `image_url`、`image_base64` 或 `multi_view_images` 同时传入；`image_url` 与 `image_base64` 不可同时传入；传入 `multi_view_images` 时必须提供正视图（通过 `view_type: \"front\"` 或顶层 `image_url`/`image_base64` 二选一，不可重复提供正视图）。\n- **幂等键必填**：每次新任务都须提供唯一的请求头 `Idempotency-Key`（也兼容请求体别名 `clientOperationId`，两者同时传时须完全一致；若余额耗尽后需要幂等重放，请务必使用请求头 `Idempotency-Key`）。使用相同幂等键与相同请求体重试会直接返回已创建任务回执（HTTP `200`）且不重复扣费；相同幂等键对应不同请求体或原请求正在提交中时返回 HTTP `409`。\n- **图片上传与请求体上限**：整条 JSON 请求体上限为 **16 MiB**（超限返回 HTTP `413`），单张 Base64 图片上限 10 MB。若提交多视角高分辨率图片，请先经 `POST /v1/media/uploads` 上传并传入返回的 `https://beeftv.cn/v1/media/refs/...` 站内引用链接，避免触发 16 MiB 请求体上限。\n- **原价积分结算与对账**：提交时按型号最高积分预留（`hy-3d-3.6-flash` 30 积分 = ¥3.60，`hy-3d-3.6` 75 积分 = ¥9.00），完成后按实际消耗积分 × ¥0.12 结算并退还多余预扣，失败全额退回。企业财务对账请以响应头 `X-Oneapi-Request-Id` 配合 `GET /v1/usage/requests?request_id=...` 返回的人民币实扣金额为准；任务体中的 `cost_cny` 为任务回执展示值。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "example": "prop-taxi-001",
+            "description": "客户端幂等键（1–255 个非空白可见 ASCII 字符；也可在请求体传等效别名 `clientOperationId`，两者同时传递时须一致；余额耗尽后重放仅识别此请求头）。",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreeDTaskCreateRequest"
+              },
+              "examples": {
+                "text_to_3d_flash": {
+                  "summary": "文生 3D 道具（hy-3d-3.6-flash）",
+                  "value": {
+                    "model": "hy-3d-3.6-flash",
+                    "prompt": "Yellow Manhattan checkered taxi cab, clean studio asset",
+                    "generate_type": "Normal",
+                    "enable_pbr": false,
+                    "face_count": 100000
+                  }
+                },
+                "image_to_3d_pro": {
+                  "summary": "单图生高精度 PBR 3D（hy-3d-3.6，8K 贴图）",
+                  "value": {
+                    "model": "hy-3d-3.6",
+                    "image_url": "https://beeftv.cn/v1/media/refs/ref_example_prop.png",
+                    "generate_type": "Normal",
+                    "enable_pbr": true,
+                    "tex_res": "8k",
+                    "face_count": 500000,
+                    "result_format": "glb"
+                  }
+                },
+                "multi_view_to_3d": {
+                  "summary": "多视角图生 3D 白模（Geometry）",
+                  "value": {
+                    "model": "hy-3d-3.6",
+                    "multi_view_images": [
+                      {
+                        "view_type": "front",
+                        "view_image_url": "https://beeftv.cn/v1/media/refs/ref_example_front.png"
+                      },
+                      {
+                        "view_type": "left",
+                        "view_image_url": "https://beeftv.cn/v1/media/refs/ref_example_left.png"
+                      },
+                      {
+                        "view_type": "back",
+                        "view_image_url": "https://beeftv.cn/v1/media/refs/ref_example_back.png"
+                      }
+                    ],
+                    "generate_type": "Geometry",
+                    "face_count": 200000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "命中已有幂等键的重放响应，直接返回原任务当前状态，不重复创建或扣费。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeDTask"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "任务已创建，返回公开 `task_id` 与相对轮询路径 `poll_url`（需拼接基地址 `https://beeftv.cn` 并发起鉴权 GET 请求）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeDTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数不合法（如同时传入 prompt 与图片、面数越界或缺少幂等键）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key 或密钥无效。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "账户余额或 API Key 额度不足以覆盖预留上限（flash ¥3.60 / pro ¥9.00）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "当前 API Key 无权访问该模型或来源 IP 不在白名单。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "幂等冲突：同一幂等键对应了不同请求体（`idempotency_conflict`，须换新幂等键），或原提交正在进行中（`submission_in_progress`，请稍后用同一幂等键重试）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "JSON 请求体超过 16 MiB 上限（`payload_too_large`）；大体积或多视角图片请先调用 `POST /v1/media/uploads` 转成站内引用链接。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发频率、并发限制或上游繁忙，请退避后用同一幂等键重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "上游 3D 服务返回异常；切勿盲目更换幂等键重提，请先核对原请求状态或使用同一幂等键查询。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂时不可用或持久化提交保护未开启。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/3d/tasks/{task_id}": {
+      "get": {
+        "operationId": "get3DTask",
+        "tags": [
+          "3D 资产生成"
+        ],
+        "summary": "查询混元 3D 任务状态与产物清单",
+        "description": "按提交时返回的 `task_id` 轮询任务进度与结果（须使用提交时的同一个 API Key；即便该 Key 额度已耗尽，仍可继续轮询与下载已付费资产）。任务完成后返回相对路径 `content_url`、`preview_url`、`formats`、`artifacts` 以及实扣积分 `credits_consumed` 与人民币展示金额 `cost_cny`（拼接基地址时用 `https://beeftv.cn`，不要重复拼 `/v1`）。",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "task_3d_example"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回当前任务状态、产物下载路径及实际积分与人民币结算信息。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeDTask"
+                },
+                "examples": {
+                  "completed": {
+                    "summary": "生成完成（含 GLB/OBJ/预览图与实扣积分）",
+                    "value": {
+                      "id": "task_3d_example",
+                      "task_id": "task_3d_example",
+                      "object": "3d.task",
+                      "model": "hy-3d-3.6-flash",
+                      "status": "completed",
+                      "created_at": 1797350000,
+                      "poll_url": "/v1/3d/tasks/task_3d_example",
+                      "content_url": "/v1/3d/tasks/task_3d_example/content",
+                      "preview_url": "/v1/3d/tasks/task_3d_example/content?format=preview",
+                      "formats": [
+                        "glb",
+                        "obj"
+                      ],
+                      "artifacts": [
+                        {
+                          "type": "glb",
+                          "url": "/v1/3d/tasks/task_3d_example/content?format=glb",
+                          "preview_url": "/v1/3d/tasks/task_3d_example/content?format=preview"
+                        },
+                        {
+                          "type": "obj",
+                          "url": "/v1/3d/tasks/task_3d_example/content?format=obj"
+                        }
+                      ],
+                      "credits_consumed": 15,
+                      "cost_cny": 1.8,
+                      "billing_status": "settled"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key 或密钥无效。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "来源 IP 不在白名单或无权访问。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在或不属于当前 API Key。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "轮询频率过高，请放慢至每 3–5 秒一次。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂时不可用，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/3d/tasks/{task_id}/content": {
+      "get": {
+        "operationId": "download3DContent",
+        "tags": [
+          "3D 资产生成"
+        ],
+        "summary": "下载混元 3D 资产文件或预览图",
+        "description": "流式下载已完成 3D 任务的网格文件或预览图（须使用提交时的同一个 API Key；额度耗尽后仍可下载已付费资产）。省略 `format` 时优先返回主网格文件（顺序 `glb` → `obj` → `fbx` → `usdz` → `stl`）。单文件最大 128 MiB，上游资产链接通常有效 24 小时，过期后返回 `502`，建议完成后及时转存。",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "task_3d_example"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "可选导出格式；省略时返回主 3D 网格文件。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "glb",
+                "obj",
+                "fbx",
+                "stl",
+                "usdz",
+                "mtl",
+                "zip",
+                "preview"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "流式返回 3D 网格二进制文件（附带 `Content-Disposition: attachment`）或预览图。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Content-Disposition": {
+                "description": "网格下载时返回附件文件名（如 `attachment; filename=\"task_3d_example.glb\"`）；预览图省略。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "model/gltf-binary": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "model/stl": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "model/vnd.usdz+zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key 或密钥无效。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "来源 IP 不在白名单或无权访问。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在或所请求的格式未生成。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "任务尚未完成（`3d_not_ready`），请继续轮询 `GET /v1/3d/tasks/{task_id}`。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "上游产物超过 128 MiB 代理下载上限（`artifact_too_large`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "下载过于频繁，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "上游资产临时链接已过期（通常 24 小时有效）或拉取失败。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂时不可用，请稍后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5477,6 +6278,16 @@
                 "type": "string",
                 "description": "样片转正片（`operation=\"draft_to_final\"`）必填：已完成 `480p` 样片的 BeefTV `task_id`（`task_...`，同一账号 14 天有效期内可用）。"
               },
+              "blender_url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 2048,
+                "description": "WAND-Vega-Previs（`wand-vega-previs-1.0-pro` / `flash` / `lite`）首轮专用：公网 HTTPS `.blend` 工程文件地址（最多 1 个；不可与 `previous_task_id` 同时使用；`.blend` 需自备公网 HTTPS 链接，勿通过 `/v1/media/uploads` 上传）。"
+              },
+              "previous_task_id": {
+                "type": "string",
+                "description": "WAND-Vega-Previs 多轮迭代修改专用：传入上一轮已完成的同 API Key WAND Previs 任务的 `task_id` 或 `task_ref`（`operation` 可用 `edit` 或 `text_to_video`；不会自动继承上一轮 `aspect_ratio`，须显式传入；提交预留上限：`pro` ¥15 / `flash` ¥5 / `lite` ¥1）。"
+              },
               "prompt_mode": {
                 "type": "string",
                 "enum": [
@@ -5649,12 +6460,28 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频去字幕返回 `subtitles`）。"
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频去字幕返回 `subtitles`，WAND-Vega-Previs 3D 白模预演返回 `blender_url`、`brief_url` 与 `render_duration`）。",
+            "properties": {
+              "blender_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "WAND-Vega-Previs（`pro` / `flash` 专属）输出的 `.blend` 工程文件直链（直接 HTTPS 下载，勿携带 Authorization 头，建议及时保存）。"
+              },
+              "brief_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "WAND-Vega-Previs 输出的分镜与导演说明 `brief.md` 直链（直接 HTTPS 下载，勿携带 Authorization 头）。"
+              },
+              "render_duration": {
+                "type": "number",
+                "description": "WAND-Vega-Previs 云端实际渲染耗时（单位：秒；按 ¥0.21/分钟即 ¥0.0035/秒折算计费）。"
+              }
+            }
           },
           "usage": {
             "type": "object",
             "additionalProperties": true,
-            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频（如 WAND Vega Pro）包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`（未计入参考视频输入秒数时同时返回 `completion_tokens`，含参考视频时返回 `input_video_seconds`）；按秒计费视频/增强（如 MAGI-2、万相 3.0、MPS）包含 `billing_mode: \"video_seconds\"`、`total_seconds`、`output_seconds`、`resolution`（及可选 `input_video_seconds`）；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
+            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`；WAND-Vega-Previs 3D 白模预演包含 `billing_mode: \"previs_tokens_and_render\"`、`input_tokens`（含 `cached_read_tokens` 与 `cache_write_tokens`，结算时按未命中输入 + 缓存写 + 缓存读 + 输出分桶计费，不重复计费）、`cached_read_tokens`、`cache_write_tokens`、`output_tokens`、`total_tokens`、`render_duration`（秒）；按秒计费视频/增强（如 MAGI-2、万相 3.0、MPS）包含 `billing_mode: \"video_seconds\"`、`total_seconds`、`output_seconds`、`resolution`；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
           },
           "billing_state": {
             "type": "string",
@@ -7256,11 +8083,11 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.5-preview`、`kling-4.0`、`kling-4.0-flash`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime` 等）。"
+            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.5-preview`、`kling-4.0`、`kling-4.0-flash`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime`、`wand-vega-previs-1.0-pro`、`wand-vega-previs-1.0-flash`、`wand-vega-previs-1.0-lite` 等）。"
           },
           "prompt": {
             "type": "string",
-            "description": "视频画面与运镜描述。"
+            "description": "视频画面与运镜描述（WAND-Vega-Previs 最长 100,000 字，镜头总时长最长 60 秒在提示词中直接描述）。"
           },
           "operation": {
             "type": "string",
@@ -7269,9 +8096,10 @@
               "image_to_video",
               "reference_to_video",
               "audio_to_video",
-              "draft_to_final"
+              "draft_to_final",
+              "edit"
             ],
-            "description": "可选显式操作类型（`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`）。"
+            "description": "可选显式操作类型（`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`；WAND-Vega-Previs 多轮修改支持 `edit`）。"
           },
           "seconds": {
             "type": "string",
@@ -7343,12 +8171,22 @@
               "type": "object",
               "additionalProperties": true
             },
-            "description": "带角色的多模态素材数组（`first_frame`/`last_frame`/`reference_image`/`reference_video`/`reference_audio`）。"
+            "description": "带角色的多模态素材数组（`first_frame`/`last_frame`/`reference_image`/`reference_video`/`reference_audio`；WAND-Vega-Previs 最多支持 30 张参考图）。"
+          },
+          "blender_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048,
+            "description": "WAND-Vega-Previs 首轮专用 `.blend` 公网 HTTPS 地址（也可放在 `metadata.blender_url`；不可与 `previous_task_id` 同时使用）。"
+          },
+          "previous_task_id": {
+            "type": "string",
+            "description": "WAND-Vega-Previs 多轮编辑专用：上一轮已完成同 Key 任务的 `task_id` 或 `task_ref`（也可放在 `metadata.previous_task_id`）。"
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "扩展参数对象（`resolution`、`ratio`、`generate_audio`、`return_last_frame` 等）。"
+            "description": "扩展参数对象（`resolution`、`ratio`、`generate_audio`、`return_last_frame`、`blender_url`、`previous_task_id` 等）。"
           }
         }
       },
@@ -7421,13 +8259,43 @@
                 "type": "string",
                 "description": "云存储交付状态（如 `ready`、`pending`）。"
               },
+              "blender_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "WAND-Vega-Previs（`pro` / `flash`）输出的 `.blend` 工程文件直链。"
+              },
+              "brief_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "WAND-Vega-Previs 输出的分镜说明 `brief.md` 直链。"
+              },
+              "render_duration": {
+                "type": "number",
+                "description": "WAND-Vega-Previs 云端实际渲染耗时（单位：秒，按 ¥0.21/分钟折算计费）。"
+              },
               "usage": {
                 "type": "object",
-                "description": "按 Token 计费视频型号结算后返回的实际视频 Token 用量。",
+                "description": "按 Token 计费视频型号（及 WAND-Vega-Previs 四桶 Token）结算后返回的实际用量。",
                 "properties": {
                   "completion_tokens": {
                     "type": "integer",
                     "description": "视频生成实际消耗 Token 数。"
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "description": "WAND-Vega-Previs 输入 Token 数。"
+                  },
+                  "cached_read_tokens": {
+                    "type": "integer",
+                    "description": "WAND-Vega-Previs 缓存命中读取 Token 数。"
+                  },
+                  "cache_write_tokens": {
+                    "type": "integer",
+                    "description": "WAND-Vega-Previs 缓存写入 Token 数。"
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "description": "WAND-Vega-Previs 输出 Token 数。"
                   },
                   "total_tokens": {
                     "type": "integer",
@@ -7709,6 +8577,418 @@
           "content": {
             "type": "string",
             "description": "清洗提取后的纯文本 / Markdown 网页正文（按 UTF-8 截断至 1 MiB 以内）。"
+          }
+        }
+      },
+      "ThreeDModelSpec": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "min_credits",
+          "max_credits",
+          "reserve_cny"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "hy-3d-3.6-flash",
+              "hy-3d-3.6"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "min_credits": {
+            "type": "integer"
+          },
+          "max_credits": {
+            "type": "integer"
+          },
+          "reserve_cny": {
+            "type": "number"
+          }
+        }
+      },
+      "ThreeDCapabilitiesResponse": {
+        "type": "object",
+        "required": [
+          "supported_models",
+          "credit_price_cny",
+          "generate_types",
+          "output_formats",
+          "tex_res",
+          "polygon_types",
+          "face_count",
+          "multi_view_types",
+          "billing",
+          "billing_summary"
+        ],
+        "properties": {
+          "supported_models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreeDModelSpec"
+            }
+          },
+          "credit_price_cny": {
+            "type": "number",
+            "example": 0.12
+          },
+          "generate_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "Normal",
+                "Geometry"
+              ]
+            }
+          },
+          "output_formats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "glb",
+                "obj",
+                "fbx",
+                "stl",
+                "usdz",
+                "preview"
+              ]
+            }
+          },
+          "tex_res": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "2k",
+                "4k",
+                "8k"
+              ]
+            }
+          },
+          "polygon_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "triangle",
+                "quadrilateral"
+              ]
+            }
+          },
+          "face_count": {
+            "type": "object",
+            "required": [
+              "min",
+              "max"
+            ],
+            "properties": {
+              "min": {
+                "type": "integer",
+                "example": 1000
+              },
+              "max": {
+                "type": "integer",
+                "example": 2000000
+              }
+            }
+          },
+          "multi_view_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "front",
+                "left",
+                "right",
+                "back",
+                "top",
+                "bottom",
+                "left_back",
+                "right_back"
+              ]
+            }
+          },
+          "billing": {
+            "type": "string",
+            "enum": [
+              "credit_cny"
+            ],
+            "example": "credit_cny"
+          },
+          "billing_summary": {
+            "type": "string"
+          }
+        }
+      },
+      "ThreeDMultiViewImage": {
+        "type": "object",
+        "required": [
+          "view_type"
+        ],
+        "properties": {
+          "view_type": {
+            "type": "string",
+            "enum": [
+              "front",
+              "left",
+              "right",
+              "back",
+              "top",
+              "bottom",
+              "left_back",
+              "right_back"
+            ],
+            "description": "多视角方位名称（同一请求中不可重复）。"
+          },
+          "view_image_url": {
+            "type": "string",
+            "description": "该视角图片 HTTPS URL、站内 `/v1/media/refs/...` 链接或 Data URI（与 `view_image_base64` 二选一）。"
+          },
+          "view_image_base64": {
+            "type": "string",
+            "description": "该视角图片 Base64 或 Data URI（单图 ≤10 MB，整条请求体 ≤16 MiB；与 `view_image_url` 二选一）。"
+          }
+        }
+      },
+      "ThreeDTaskCreateRequest": {
+        "type": "object",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "hy-3d-3.6-flash",
+              "hy-3d-3.6"
+            ],
+            "description": "3D 模型 ID：`hy-3d-3.6-flash`（高速低成本，10–30 积分，预留 ¥3.60）或 `hy-3d-3.6`（旗舰高精度，25–75 积分，预留 ¥9.00）。"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "文生 3D 描述文本（与 `image_url`、`image_base64`、`multi_view_images` 严格互斥）。"
+          },
+          "image_url": {
+            "type": "string",
+            "description": "单图生 3D 主视角图片 HTTPS URL、`/v1/media/uploads/complete` 返回的站内引用链接或 `data:image/...;base64,...` Data URI（与 `prompt`、`image_base64` 互斥）。"
+          },
+          "image_base64": {
+            "type": "string",
+            "description": "单图生 3D 主视角图片纯 Base64 或 `data:image/...;base64,...` Data URI（单图 ≤10 MB，整条 JSON 请求体 ≤16 MiB；与 `prompt`、`image_url` 互斥）。"
+          },
+          "multi_view_images": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "多视角参考图数组（最多 8 个不重复视角，与 `prompt` 互斥；须包含 `front` 视角或由顶层 `image_url`/`image_base64` 提供正视图，多张高清图请优先使用 `/v1/media/uploads` 转站内链接以免超过 16 MiB 请求体上限）。",
+            "items": {
+              "$ref": "#/components/schemas/ThreeDMultiViewImage"
+            }
+          },
+          "generate_type": {
+            "type": "string",
+            "enum": [
+              "Normal",
+              "Geometry"
+            ],
+            "default": "Normal",
+            "description": "`Normal` 生成带贴图模型（默认）；`Geometry` 仅生成纯白模几何网格（此时自动忽略 `enable_pbr` 与 `tex_res`）。"
+          },
+          "enable_pbr": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否生成 PBR 物理材质贴图（金属度/粗糙度/法线），仅在 `generate_type: \"Normal\"` 时生效。"
+          },
+          "face_count": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 2000000,
+            "description": "目标网格面数建议值（1,000–2,000,000）。"
+          },
+          "face_strict_mode": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否按 `face_count` 严格控制输出面数。"
+          },
+          "tex_res": {
+            "type": "string",
+            "enum": [
+              "2k",
+              "4k",
+              "8k"
+            ],
+            "description": "贴图分辨率（默认 `4k`，仅在 `Normal` 模式生效）。"
+          },
+          "result_format": {
+            "type": "string",
+            "enum": [
+              "glb",
+              "obj",
+              "fbx",
+              "stl",
+              "usdz"
+            ],
+            "description": "可选单一导出格式；省略时 `Normal` 默认输出 `glb` + `obj`，`Geometry` 默认输出 `glb`。"
+          },
+          "polygon_type": {
+            "type": "string",
+            "enum": [
+              "triangle",
+              "quadrilateral"
+            ],
+            "description": "可选网格拓扑类型：`triangle`（三角面，适合实时渲染与游戏）或 `quadrilateral`（四边面，适合 Blender/Maya 细分编辑）。"
+          },
+          "clientOperationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "可选请求体幂等键别名（与请求头 `Idempotency-Key` 等效，同时传递时须完全一致；余额耗尽后重放请优先使用 `Idempotency-Key` 请求头）。"
+          }
+        }
+      },
+      "ThreeDArtifact": {
+        "type": "object",
+        "required": [
+          "type",
+          "url"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "glb",
+              "obj",
+              "fbx",
+              "stl",
+              "usdz",
+              "mtl",
+              "zip"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "相对下载路径（须拼接 `https://beeftv.cn` 并携带 Bearer Key 访问）。"
+          },
+          "preview_url": {
+            "type": "string",
+            "description": "预览图相对下载路径（如有）。"
+          }
+        }
+      },
+      "ThreeDTask": {
+        "type": "object",
+        "required": [
+          "id",
+          "task_id",
+          "object",
+          "model",
+          "status",
+          "created_at",
+          "poll_url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "公开任务 ID（`task_...`）。"
+          },
+          "task_id": {
+            "type": "string",
+            "description": "同 `id`，便于统一解析。"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "3d.task"
+            ],
+            "example": "3d.task"
+          },
+          "model": {
+            "type": "string",
+            "enum": [
+              "hy-3d-3.6-flash",
+              "hy-3d-3.6"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "in_progress",
+              "completed",
+              "failed"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "创建 Unix 秒。"
+          },
+          "poll_url": {
+            "type": "string",
+            "description": "相对轮询路径（如 `/v1/3d/tasks/task_...`，拼接 `https://beeftv.cn` 访问）。"
+          },
+          "content_url": {
+            "type": "string",
+            "description": "主网格相对下载路径（`completed` 时返回）。"
+          },
+          "preview_url": {
+            "type": "string",
+            "description": "预览图相对下载路径（如有）。"
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "glb",
+                "obj",
+                "fbx",
+                "stl",
+                "usdz",
+                "mtl",
+                "zip"
+              ]
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreeDArtifact"
+            }
+          },
+          "credits_consumed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "上游实际消耗积分。"
+          },
+          "cost_cny": {
+            "type": "number",
+            "minimum": 0,
+            "description": "任务回执展示的人民币参考金额（按提交时冻结积分单价计算；企业正式财务对账请以 `GET /v1/usage/requests?request_id=...` 为准）。"
+          },
+          "billing_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "settled",
+              "refunded"
+            ]
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
           }
         }
       }

@@ -389,6 +389,28 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 				return fmt.Errorf("Kling 4.0 HDR pricing is only valid on kling-4.0 1080p and 4k")
 			}
 		}
+	case PayloadTokenHubPrevis:
+		if s.Pricing.Mode != "tokens" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
+			return fmt.Errorf("TokenHub Previs requires token pricing")
+		}
+		if s.Images.Max > 30 || s.Videos.Max != 0 || s.Audios.Max != 0 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+			return fmt.Errorf("invalid TokenHub Previs capabilities")
+		}
+		for _, ratio := range s.Ratios {
+			if !common.StringsContains([]string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, ratio) {
+				return fmt.Errorf("unsupported TokenHub Previs ratio")
+			}
+		}
+		for _, resolution := range s.Resolutions {
+			if resolution != "720p" {
+				return fmt.Errorf("unsupported TokenHub Previs resolution")
+			}
+		}
+		for resolution, rate := range s.Pricing.Rates {
+			if resolution != "720p" || rate.HDR != 0 {
+				return fmt.Errorf("invalid TokenHub Previs price tier")
+			}
+		}
 	default:
 		return fmt.Errorf("unsupported video protocol: %s", s.Payload)
 	}
@@ -716,6 +738,9 @@ func VideoTemplate(kind string) VideoModelSpec {
 			Resolutions: []string{"1080p", "720p", "4k"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
 			Audio: true, Pricing: VideoPricing{Mode: "kling_v4_seconds", Rates: map[string]VideoRate{}}}
 	}
+	if kind == PayloadTokenHubPrevis {
+		return WandVegaPrevisTemplate(WandVegaPrevisProModel)
+	}
 	return s
 }
 
@@ -885,8 +910,41 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 			return channelType == constant.ChannelTypeKlingV4
 		}
 		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
+	case PayloadTokenHubPrevis:
+		return channelType == constant.ChannelTypeTencent
 	}
 	return false
+}
+
+// IsTokenHubPrevisModel reports whether any supplied model name targets TokenHub WAND-Vega-Previs.
+func IsTokenHubPrevisModel(group string, names ...string) bool {
+	for _, raw := range names {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if _, ok := TokenHubPrevisPricingFor(m); ok || strings.HasPrefix(strings.ToLower(m), "wand-vega-previs-") {
+			return true
+		}
+		if group != "" {
+			if spec, ok := ResolveVideoCapability(m, group); ok && spec.Payload == PayloadTokenHubPrevis {
+				return true
+			}
+		}
+		if spec, ok := ConfiguredVideoModel(m); ok && spec.Payload == PayloadTokenHubPrevis {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTokenHubPrevisRoute reports whether a request or task targets TokenHub's
+// native WAND Previs API on ChannelTypeTencent (excluding TC3 "vod|" keys).
+func IsTokenHubPrevisRoute(channelType int, apiKey, group string, names ...string) bool {
+	if channelType != constant.ChannelTypeTencent || strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
+		return false
+	}
+	return IsTokenHubPrevisModel(group, names...)
 }
 
 // IsTokenHubMagiModel reports whether any supplied model name targets MAGI-2

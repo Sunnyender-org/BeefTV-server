@@ -20,15 +20,54 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
+func projectHy3DModelCapabilities(entry *dto.OpenAIModels) bool {
+	hy3dSpec, ok := ratio_setting.Hy3DForModel(entry.Id)
+	if !ok {
+		return false
+	}
+	entry.DisplayName = hy3dSpec.Label
+	entry.VideoPricing = map[string]any{
+		"currency":         "CNY",
+		"mode":             "credit_cny",
+		"credit_price_cny": ratio_setting.Hy3DCreditPriceCNY,
+		"min_credits":      hy3dSpec.MinCredits,
+		"max_credits":      hy3dSpec.MaxCredits,
+		"reserve_cny":      hy3dSpec.ReserveCNY,
+	}
+	setVideoModelCapabilities(entry, map[string]any{
+		"endpoint":        "/v1/3d/tasks",
+		"operations":      []string{"text_to_3d", "image_to_3d", "multi_view_to_3d"},
+		"formats":         []string{"glb", "obj", "fbx", "stl", "usdz", "preview"},
+		"generateTypes":   []string{"Normal", "Geometry"},
+		"enablePbr":       map[string]any{"supported": true, "default": false},
+		"texRes":          []string{"2k", "4k", "8k"},
+		"faceCount":       map[string]any{"min": 1000, "max": 2000000},
+		"faceStrictMode":  map[string]any{"supported": true, "default": false},
+		"polygonTypes":    []string{"triangle", "quadrilateral"},
+		"multiViewImages": map[string]any{"supported": true, "maxViews": 8, "viewTypes": []string{"front", "left", "right", "back", "top", "bottom", "left_back", "right_back"}},
+		"creditPriceCny":  ratio_setting.Hy3DCreditPriceCNY,
+	})
+	return true
+}
+
 // Project the same capability catalog used by submit validation, without prices
 // or channel credentials. Clients may cache the projection by its own hash.
 func applyVideoModelCapabilities(entry *dto.OpenAIModels, group string) {
 	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
 	entry.VideoPricing = nil
+	if group == ratio_setting.EnterpriseBillingGroup && projectHy3DModelCapabilities(entry) {
+		return
+	}
 	if projectWanVideoCapabilities(entry, group) {
 		return
 	}
 	spec, ok := ratio_setting.ResolveVideoCapability(entry.Id, group)
+	if !ok {
+		if _, isPrevis := ratio_setting.TokenHubPrevisPricingFor(entry.Id); isPrevis && group == ratio_setting.EnterpriseBillingGroup {
+			spec = ratio_setting.WandVegaPrevisTemplate(entry.Id)
+			ok = true
+		}
+	}
 	if !ok {
 		return
 	}
@@ -38,6 +77,15 @@ func applyVideoModelCapabilities(entry *dto.OpenAIModels, group string) {
 func applyEnterpriseVideoModelCapabilities(entry *dto.OpenAIModels) {
 	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
 	entry.VideoPricing = nil
+	if projectHy3DModelCapabilities(entry) {
+		return
+	}
+	if _, isPrevis := ratio_setting.TokenHubPrevisPricingFor(entry.Id); isPrevis {
+		spec := ratio_setting.WandVegaPrevisTemplate(entry.Id)
+		group, _ := ratio_setting.EnterprisePricedModelSourceGroup(entry.Id)
+		projectVideoModelCapabilitiesForGroup(entry, spec, group)
+		return
+	}
 	if ratio_setting.IsAliOmniVideoModel(entry.Id) {
 		wanGroup := ratio_setting.EnterpriseBillingGroup
 		if !ratio_setting.EnterpriseCNYPricebookEnabled() {
@@ -100,6 +148,47 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"generateAudio": map[string]any{"supported": spec.Audio, "default": spec.Audio},
 			"watermark":     map[string]any{"supported": false, "default": false},
 			"operations":    operations, "defaultOperation": operations[0], "taskTypeConstraints": false,
+		})
+		return
+	}
+	if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
+		previsPricing, _ := ratio_setting.TokenHubPrevisPricingFor(spec.ID)
+		operations := []string{"text_to_video", "image_to_video", "reference_to_video", "edit"}
+		defaultRatio := "16:9"
+		if len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, defaultRatio) {
+			defaultRatio = spec.Ratios[0]
+		}
+		maxImages := spec.Images.Max
+		if maxImages <= 0 {
+			maxImages = 30
+		}
+		entry.DisplayName = spec.Label
+		entry.VideoPricing = map[string]any{
+			"currency": "CNY",
+			"mode":     "previs_tokens_and_render",
+			"display_lines": []string{
+				fmt.Sprintf("规划推理：输入 ¥%s / 缓存写 ¥%s / 缓存命中 ¥%s / 输出 ¥%s（每百万 tokens）",
+					trimFloat4(previsPricing.InputCNYPerM), trimFloat4(previsPricing.CacheWritePerM),
+					trimFloat4(previsPricing.CacheHitPerM), trimFloat4(previsPricing.OutputCNYPerM)),
+				fmt.Sprintf("云端白模渲染：¥%s / 分钟（不足 1 分钟按秒折算）", trimFloat4(previsPricing.RenderCNYPerMin)),
+			},
+		}
+		setVideoModelCapabilities(entry, map[string]any{
+			"references": map[string]any{
+				"promptMaxChars": 100000, "minImages": 0, "maxImages": maxImages, "maxImageBytes": spec.Images.MaxBytes,
+				"maxVideos": 0, "maxAudios": 0,
+			},
+			"ratios": spec.Ratios, "defaultRatio": defaultRatio,
+			"resolutions": []string{"720p"}, "defaultResolution": "720p",
+			"generateAudio": map[string]any{"supported": false, "default": false},
+			"watermark":     map[string]any{"supported": false, "default": false},
+			"operations":    operations, "defaultOperation": "text_to_video",
+			"previs": map[string]any{
+				"blenderUrl":     true,
+				"outputsBlender": previsPricing.OutputsBlender,
+				"previousTaskId": true,
+				"promptMaxChars": 100000,
+			},
 		})
 		return
 	}

@@ -78,6 +78,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	var resolvedOriginTask *model.Task
+	var isPrevisPreviousTask bool
 	if info.OriginTaskID == "" && c != nil && c.Request != nil && c.Request.Body != nil {
 		var raw map[string]any
 		if relaycommon.UnmarshalVideoRequest(c, &raw) == nil {
@@ -139,6 +140,31 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 				} else {
 					c.Set("resolved_draft_task_id", draftID)
 				}
+			} else if prevRef := extractRawPrevisPreviousTaskID(raw); prevRef != "" {
+				rawModel, _ := raw["model"].(string)
+				if ratio_setting.IsTokenHubPrevisModel("", rawModel, info.OriginModelName) {
+					prevTask, lookupErr := service.ResolveOwnedPrevisPreviousTask(c, prevRef)
+					if lookupErr != nil {
+						return service.TaskErrorWrapperLocal(errors.New("previous_task_id could not be verified"), "invalid_video_parameters", http.StatusBadRequest)
+					}
+					if prevTask == nil || !ratio_setting.IsTokenHubPrevisModel("", prevTask.Properties.OriginModelName, prevTask.Properties.UpstreamModelName) {
+						return service.TaskErrorWrapperLocal(errors.New("previous_task_id was not found among your WAND Previs tasks"), "previous_task_not_found", http.StatusNotFound)
+					}
+					if prevTask.Status != model.TaskStatusSuccess {
+						return service.TaskErrorWrapperLocal(errors.New("previous_task_id must reference a completed WAND Previs task"), "previous_task_not_ready", http.StatusConflict)
+					}
+					upstreamPrevID := strings.TrimSpace(prevTask.PrivateData.UpstreamTaskID)
+					if upstreamPrevID == "" || upstreamPrevID == strings.TrimSpace(prevTask.TaskID) {
+						return service.TaskErrorWrapperLocal(errors.New("previous_task_id is missing upstream context and cannot be continued"), "invalid_video_parameters", http.StatusBadRequest)
+					}
+					if strings.TrimSpace(rawModel) != "" && strings.TrimSpace(info.OriginModelName) == "" {
+						info.OriginModelName = strings.TrimSpace(rawModel)
+					}
+					info.OriginTaskID = prevTask.TaskID
+					resolvedOriginTask = prevTask
+					isPrevisPreviousTask = true
+					c.Set("resolved_previs_previous_task_id", upstreamPrevID)
+				}
 			}
 		}
 	}
@@ -162,7 +188,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	// 从原始任务推导模型名称
-	if info.WalletMarket == model.WalletMarketEnterprise && originTask.Properties.OriginModelName != "" {
+	if !isPrevisPreviousTask && info.WalletMarket == model.WalletMarketEnterprise && originTask.Properties.OriginModelName != "" {
 		info.OriginModelName = originTask.Properties.OriginModelName
 	}
 	if info.OriginModelName == "" {
@@ -260,6 +286,25 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	return nil
+}
+
+func extractRawPrevisPreviousTaskID(raw map[string]any) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if s, ok := raw["previous_task_id"].(string); ok {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	if meta, ok := raw["metadata"].(map[string]any); ok {
+		if s, ok := meta["previous_task_id"].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 // extractRawDraftTaskID pulls a draft task identifier directly from the decoded
@@ -705,11 +750,13 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		defer resp.Body.Close()
 	}
 	isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
+	isTokenHubPrevis := ratio_setting.IsTokenHubPrevisRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
+	isTokenHub3D := platform == constant.TaskPlatformTokenHub3D
 	if resp != nil && resp.StatusCode != http.StatusOK &&
 		info.ChannelType != constant.ChannelTypeKlingV4 &&
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
-		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
+		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi || isTokenHubPrevis || isTokenHub3D) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
 		if service.IsDefiniteVideoCreateRejection(resp.StatusCode) {
 			c.Set("video_submission_rejected", true)
 		}
@@ -760,8 +807,14 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		if info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != "" {
 			return nil, service.TaskErrorWrapper(errors.New("Video request could not be completed. Contact support with the task ID."), "video_provider_error", resp.StatusCode)
 		}
-		if isTokenHubMagi {
-			msg, code, status := tasktokenhub.SanitizeMagiSubmitError(resp.StatusCode, responseBody)
+		if isTokenHubMagi || isTokenHubPrevis || isTokenHub3D {
+			modality := "magi"
+			if isTokenHub3D {
+				modality = "3d"
+			} else if isTokenHubPrevis {
+				modality = "previs"
+			}
+			msg, code, status, _ := tasktokenhub.SanitizeTokenHubSubmitError(modality, resp.StatusCode, responseBody)
 			return nil, service.TaskErrorWrapper(errors.New(msg), code, status)
 		}
 		if isSelfHostedManagedAudio {

@@ -538,6 +538,19 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		},
 		Source: klingOfficialVideoSource,
 	}
+	for _, previs := range ratio_setting.AllTokenHubPrevisModels() {
+		out[previs.ID] = OfficialModelPrice{
+			Input:  previs.InputCNYPerM,
+			Output: previs.OutputCNYPerM,
+			Source: tencentTokenHubSource,
+		}
+	}
+	for _, hy3d := range ratio_setting.AllHy3DModels() {
+		out[hy3d.ID] = OfficialModelPrice{
+			PerRequest: ratio_setting.Hy3DCreditPriceCNY,
+			Source:     tencentTokenHubSource,
+		}
+	}
 	out[ratio_setting.HappyWanVideoModel] = OfficialModelPrice{
 		PerSecond: map[string]float64{
 			"480p":  0.30,

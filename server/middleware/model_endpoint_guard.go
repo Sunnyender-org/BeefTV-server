@@ -31,6 +31,7 @@ const (
 	requestEndpointVideoGeneration
 	requestEndpointMediaUpscale
 	requestEndpointVideoErase
+	requestEndpointTokenHub3D
 	requestEndpointAudioSpeech
 	requestEndpointAudioTranscriptions
 	requestEndpointEmbeddings
@@ -121,6 +122,8 @@ func classifyRequestEndpoint(method, path string) requestEndpointKind {
 			return requestEndpointVideoGeneration
 		case "/v1/media-upscale/tasks", "/v1/media-upscale/estimate":
 			return requestEndpointMediaUpscale
+		case "/v1/3d/tasks":
+			return requestEndpointTokenHub3D
 		case "/v1/video-subtitle-erase/tasks", "/v1/video-subtitle-erase/estimate",
 			"/v1/video-smart-erase/tasks", "/v1/video-smart-erase/estimate":
 			return requestEndpointVideoErase
@@ -216,6 +219,9 @@ func validateModelEndpointCompatibility(c *gin.Context, channel *model.Channel, 
 			return "", false
 		}
 	case requestEndpointVideoGeneration:
+		if !hasExplicitOverride && isHy3DModel(baseModel, mappedModel) {
+			return formatIncompatibleEndpointMessage(baseModel, currentEndpoint, "3D 模型生成接口 POST /v1/3d/tasks"), true
+		}
 		if !hasExplicitOverride && isUpscaleModel(baseModel, mappedModel) {
 			return formatIncompatibleEndpointMessage(baseModel, currentEndpoint, "画质增强接口 POST /v1/media-upscale/tasks"), true
 		}
@@ -231,6 +237,10 @@ func validateModelEndpointCompatibility(c *gin.Context, channel *model.Channel, 
 		}
 	case requestEndpointVideoErase:
 		if isVideoEraseModel(baseModel, mappedModel) {
+			return "", false
+		}
+	case requestEndpointTokenHub3D:
+		if isHy3DModel(baseModel, mappedModel) {
 			return "", false
 		}
 	case requestEndpointAudioSpeech:
@@ -484,6 +494,13 @@ func isSingleKnownImageCapableModel(modelName string) bool {
 	return strings.Contains(lower, "-image") || strings.HasPrefix(seg, "image-")
 }
 
+func isHy3DModel(baseModel, mappedModel string) bool {
+	return anyModelMatches(baseModel, mappedModel, func(name string) bool {
+		_, ok := ratio_setting.Hy3DForModel(name)
+		return ok
+	})
+}
+
 func isUpscaleModel(baseModel, mappedModel string) bool {
 	return anyModelMatches(baseModel, mappedModel, func(name string) bool {
 		lower := strings.ToLower(strings.TrimSpace(name))
@@ -634,6 +651,9 @@ func formatIncompatibleEndpointMessage(baseModel, currentEndpoint, recommended s
 
 func recommendedEndpointHint(baseModel, mappedModel string, endpoints []constant.EndpointType, hasExplicitOverride bool) string {
 	if !hasExplicitOverride {
+		if isHy3DModel(baseModel, mappedModel) {
+			return "3D 模型生成接口 POST /v1/3d/tasks"
+		}
 		if isUpscaleModel(baseModel, mappedModel) {
 			return "画质增强接口 POST /v1/media-upscale/tasks"
 		}

@@ -247,6 +247,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		return out, checkErr
 	}
 	if !allowed || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
+		task.Platform == constant.TaskPlatformTokenHub3D ||
 		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || isAudioTask != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
 		(row.TaskID > 0 && task.ID != row.TaskID) || (task.PrivateData.VideoSubmissionID != "" && task.PrivateData.VideoSubmissionID != row.ID) ||
 		!modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(&task)) {
@@ -312,8 +313,11 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 					}
 					out.Metadata["delivery"] = json.RawMessage(`"direct"`)
 					attachManagedTaskLastFrameURL(&out, &task)
-					if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
-						out.Usage = usageJSON
+					attachManagedPrevisMeta(ctx, &out, &task)
+					if len(out.Usage) == 0 {
+						if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
+							out.Usage = usageJSON
+						}
 					}
 					break
 				}
@@ -342,8 +346,11 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 			out.Status, out.Error = "completed", nil
 			out.Outputs = []dto.MediaTaskOutput{{Kind: outputKind, URL: resultURL}}
 			attachManagedTaskLastFrameURL(&out, &task)
-			if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
-				out.Usage = usageJSON
+			attachManagedPrevisMeta(ctx, &out, &task)
+			if len(out.Usage) == 0 {
+				if usageJSON := projectManagedMediaTaskUsage(ctx, &task); len(usageJSON) > 0 {
+					out.Usage = usageJSON
+				}
 			}
 			if task.Platform == constant.TaskPlatformMPSSubtitleErase {
 				if subs, ok := GetMPSTaskSubtitles(ctx, &task); ok && subs != nil && (subs.OriginText != "" || subs.TranslatedText != "") {
@@ -401,6 +408,39 @@ func attachManagedTaskLastFrameURL(out *dto.MediaTaskProjection, task *model.Tas
 		out.Metadata = map[string]json.RawMessage{}
 	}
 	out.Metadata["last_frame_url"] = encoded
+}
+
+func attachManagedPrevisMeta(ctx context.Context, out *dto.MediaTaskProjection, task *model.Task) {
+	if out == nil || task == nil || !isTokenHubPrevisTask(task) {
+		return
+	}
+	meta, ok := GetTokenHubPrevisProjectionMeta(ctx, task)
+	if !ok || meta == nil {
+		return
+	}
+	if out.Metadata == nil {
+		out.Metadata = map[string]json.RawMessage{}
+	}
+	if meta.BlenderURL != "" {
+		if encoded, err := common.Marshal(meta.BlenderURL); err == nil {
+			out.Metadata["blender_url"] = encoded
+		}
+	}
+	if meta.BriefURL != "" {
+		if encoded, err := common.Marshal(meta.BriefURL); err == nil {
+			out.Metadata["brief_url"] = encoded
+		}
+	}
+	if meta.RenderDuration > 0 {
+		if encoded, err := common.Marshal(meta.RenderDuration); err == nil {
+			out.Metadata["render_duration"] = encoded
+		}
+	}
+	if len(meta.Usage) > 0 {
+		if encoded, err := common.Marshal(meta.Usage); err == nil {
+			out.Usage = encoded
+		}
+	}
 }
 
 func MediaErrorCategory(status int) string {

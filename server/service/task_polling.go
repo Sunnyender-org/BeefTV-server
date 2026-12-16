@@ -429,6 +429,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		ch.Type == constant.ChannelTypeSandAI ||
 		ch.Type == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
+		ratio_setting.IsTokenHubPrevisRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
+		task.Platform == constant.TaskPlatformTokenHub3D ||
 		ratio_setting.IsVODMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		ratio_setting.IsVODKlingRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
@@ -930,6 +932,20 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			}
 			ReleaseTaskReferenceVideos(ctx, task)
 			return FinalizeTaskBilling(ctx, task, fromStatus, q, "Seed Audio 1.5 按实际输出时长官方原价结算")
+		}
+		if isTokenHub3DTask(task) {
+			q, err := tokenHub3DFinalQuota(task)
+			if err != nil {
+				return false, err
+			}
+			return FinalizeTaskBilling(ctx, task, fromStatus, q, "腾讯云混元 3D 按实际积分官方原价结算")
+		}
+		if isTokenHubPrevisTask(task) {
+			q, err := tokenHubPrevisFinalQuota(task, taskResult)
+			if err != nil {
+				return false, err
+			}
+			return FinalizeTaskBilling(ctx, task, fromStatus, q, "腾讯云 WAND Previs 按实际 Token 与渲染时长官方原价结算")
 		}
 		if bc != nil && !bc.PerCallBilling && (len(ratio_setting.SeedancePriceTiers(bc.OriginModelName)) > 0 || bc.PricebookID == ratio_setting.VideoCatalogOptionKey || bc.PricebookID == ratio_setting.EnterpriseCNYPricebookID) &&
 			(taskResult == nil || taskResult.TotalTokens <= 0) {

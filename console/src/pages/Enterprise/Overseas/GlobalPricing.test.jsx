@@ -1143,7 +1143,7 @@ describe('GlobalPricing', () => {
       <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} />,
     ));
     const filterButtons = [...allDom.window.document.querySelectorAll('.workspace-pricing-filter-btn')].map((btn) => btn.textContent);
-    expect(filterButtons).toEqual(['图像模型4', '视频模型1', '音频模型0', '文本模型0', '4K 图像2', '1080P+ 视频1', '超分模型0', '媒体处理模型1']);
+    expect(filterButtons).toEqual(['图像模型4', '视频模型1', '3D 模型0', '音频模型0', '文本模型0', '4K 图像2', '1080P+ 视频1', '超分模型0', '媒体处理模型1']);
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 4K');
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 2K');
     expect(allDom.window.document.querySelector('[aria-label="图像模型价格"]').textContent).toContain('最高 1K');
@@ -1549,5 +1549,52 @@ describe('GlobalPricing', () => {
     });
     expect(summary.tags.map((t) => t.label)).toContain('最高 8K');
     expect(summary.tags.map((t) => t.label)).toContain('透明底');
+  });
+
+  test('renders Hunyuan 3D under dedicated 3D section with credit unit and WAND Previs under video with token + render rows', () => {
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'hy-3d-3.6',
+              display_name: '混元 3D 3.6',
+              display_kind: '3d',
+              mode: 'per_request',
+              unit: 'credit',
+              per_request_cny: 0.12,
+              pricing_note: '单次约 25–75 积分（¥3.00–¥9.00）',
+            },
+            {
+              model_name: 'wand-vega-previs-1.0-pro',
+              display_name: 'WAND-Vega-Previs 1.0 Pro',
+              display_kind: 'video',
+              mode: 'tokens',
+              input_cny: 70,
+              output_cny: 350,
+              cache_read_cny: 7,
+              cache_write_cny: 87.5,
+            },
+          ]}
+        />,
+      ),
+    );
+
+    const table3d = dom.window.document.querySelector('[aria-label="3D 模型价格"]');
+    expect(table3d).not.toBeNull();
+    expect(table3d.textContent).toContain('hy-3d-3.6');
+    expect(table3d.textContent).toContain('积分');
+    expect(table3d.textContent).toContain('¥0.12');
+    expect(table3d.textContent).toContain('3D 模型生成');
+
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(videoTable).not.toBeNull();
+    expect(videoTable.textContent).toContain('wand-vega-previs-1.0-pro');
+    expect(videoTable.textContent).toContain('¥70');
+    expect(videoTable.textContent).toContain('¥350');
+    expect(videoTable.textContent).toContain('¥0.21');
+    expect(videoTable.textContent).toContain('3D 预演渲染');
   });
 });

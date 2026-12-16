@@ -61,6 +61,16 @@ func isEnterpriseVideoOnlyModel(modelName string) bool {
 	return ok
 }
 
+func enterpriseModelEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
+	if _, isHy3D := ratio_setting.Hy3DForModel(modelName); isHy3D {
+		return []constant.EndpointType{"3d"}, true
+	}
+	if isEnterpriseVideoOnlyModel(modelName) {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, true
+	}
+	return nil, false
+}
+
 func enterpriseAvailablePricing(c *gin.Context) []model.Pricing {
 	beeftvOnly := c != nil && middleware.GetSiteContext(c).Brand == "beeftv"
 	catalog := make([]model.Pricing, 0)
@@ -76,8 +86,8 @@ func enterpriseAvailablePricing(c *gin.Context) []model.Pricing {
 		if configured && common.StringsContains(groups, source) {
 			item.EnableGroup = nil
 			item.BeefTVEnableGroups = nil
-			if isEnterpriseVideoOnlyModel(item.ModelName) {
-				item.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+			if endpoints, ok := enterpriseModelEndpointTypes(item.ModelName); ok {
+				item.SupportedEndpointTypes = endpoints
 			}
 			catalog = append(catalog, item)
 		}

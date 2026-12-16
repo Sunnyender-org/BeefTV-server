@@ -87,6 +87,12 @@ func WriteVideoSubmitReceipt(c *gin.Context, task *model.Task, modelName string,
 	if c == nil || task == nil {
 		return
 	}
+	if task.Platform == constant.TaskPlatformTokenHub3D {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Location", "/v1/3d/tasks/"+task.TaskID)
+		c.JSON(http.StatusAccepted, TokenHub3DReceipt(task))
+		return
+	}
 	if constant.IsMediaUpscalePlatform(task.Platform) {
 		c.Header("Cache-Control", "no-store")
 		c.Header("Location", "/v1/media-upscale/tasks/"+task.TaskID)
@@ -259,8 +265,10 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 		info.ChannelType == constant.ChannelTypeSandAI ||
 		info.ChannelType == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
+		ratio_setting.IsTokenHubPrevisRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
 		ratio_setting.IsVODMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
-		ratio_setting.IsVODKlingRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)) && strings.TrimSpace(info.ApiKey) != "" {
+		ratio_setting.IsVODKlingRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
+		task.Platform == constant.TaskPlatformTokenHub3D) && strings.TrimSpace(info.ApiKey) != "" {
 		task.PrivateData.Key = info.ApiKey
 	}
 	task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), info.ReferenceVideoObjectKeys...)

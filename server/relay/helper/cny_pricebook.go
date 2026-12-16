@@ -46,6 +46,12 @@ func enterpriseOffersVideoTaskModel(modelName string) bool {
 	if _, ok := ratio_setting.MPSUpscaleForModel(modelName); ok {
 		return true
 	}
+	if _, ok := ratio_setting.Hy3DForModel(modelName); ok {
+		return true
+	}
+	if _, ok := ratio_setting.TokenHubPrevisPricingFor(modelName); ok {
+		return true
+	}
 	return ratio_setting.IsMPSSubtitleEraseModel(modelName)
 }
 

@@ -111,7 +111,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 		if len(enterprisePrices) > 0 {
 			price, ok := ratio_setting.EnterpriseCNYModelPriceFor(p.ModelName)
 			if !ok {
-				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); (!isSelf || !spec.SelfHosted) && !ratio_setting.IsSelfHostedVideoDepthModel(p.ModelName) {
+				_, isHy3D := ratio_setting.Hy3DForModel(p.ModelName)
+				_, isPrevis := ratio_setting.TokenHubPrevisPricingFor(p.ModelName)
+				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); (!isSelf || !spec.SelfHosted) && !ratio_setting.IsSelfHostedVideoDepthModel(p.ModelName) && !isHy3D && !isPrevis {
 					continue
 				}
 			}
@@ -164,6 +166,18 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.Unit = "second"
 				row.PerRequest = ptr(ratio_setting.VideoDepthRateCNY(spec.ID))
 				row.Note = "自部署开源深度动作捕捉（Video-Depth-Anything-Small，Apache-2.0），保持源视频宽高比输出 30fps 灰度深度视频，不区分分辨率按输入视频时长固定人民币秒价结算（最低 ¥0.01），最长 60 秒。"
+			} else if spec, ok := ratio_setting.Hy3DForModel(p.ModelName); ok {
+				row.Mode = "per_request"
+				row.Unit = "credit"
+				row.PerRequest = ptr(ratio_setting.Hy3DCreditPriceCNY)
+				row.Note = fmt.Sprintf("混元 3D 官方原价按积分结算（1 积分 = ¥%.2f），单次约 %d–%d 积分（¥%.2f–¥%.2f），提交先预留上限并在完成后退还多余预扣。", ratio_setting.Hy3DCreditPriceCNY, spec.MinCredits, spec.MaxCredits, ratio_setting.Hy3DCreditCostCNY(spec.MinCredits), spec.ReserveCNY)
+			} else if spec, ok := ratio_setting.TokenHubPrevisPricingFor(p.ModelName); ok {
+				row.Mode = "tokens"
+				row.Input = ptr(spec.InputCNYPerM)
+				row.Output = ptr(spec.OutputCNYPerM)
+				row.CacheRead = ptr(spec.CacheHitPerM)
+				row.CacheWrite = ptr(spec.CacheWritePerM)
+				row.Note = fmt.Sprintf("WAND 3D 白模预演官方原价结算（每百万 Token：输入 ¥%g / 缓存写 ¥%g / 缓存命中 ¥%g / 输出 ¥%g，叠加云端渲染 ¥%.2f/分钟）。", spec.InputCNYPerM, spec.CacheWritePerM, spec.CacheHitPerM, spec.OutputCNYPerM, spec.RenderCNYPerMin)
 			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
 				applySeedAudioPriceRow(&row, spec, true)
 			} else if spec, ok := ratio_setting.MPSUpscaleForModel(p.ModelName); ok {
@@ -574,6 +588,12 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if ratio_setting.IsSelfHostedVideoDepthModel(lower) {
 		return "media_processing"
 	}
+	if _, ok := ratio_setting.Hy3DForModel(lower); ok {
+		return "3d"
+	}
+	if _, ok := ratio_setting.TokenHubPrevisPricingFor(lower); ok {
+		return "video"
+	}
 	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
 		return "video"
 	}
@@ -627,6 +647,8 @@ func officialPerRequestRatioLabel(row *enterpriseModelPrice) string {
 	}
 	lower := strings.ToLower(strings.TrimSpace(row.ModelName))
 	switch strings.ToLower(strings.TrimSpace(row.Unit)) {
+	case "credit":
+		return "每积分"
 	case "second":
 		return "每秒"
 	case "minute":

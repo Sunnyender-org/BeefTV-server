@@ -1,0 +1,179 @@
+package controller
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestTokenHub3DCapabilitiesResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+
+	// Enterprise host gets 200 with neutral credit_cny billing identifier.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/3d/capabilities", nil)
+	TokenHub3DCapabilities(c)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body struct {
+		CreditPriceCNY  float64                       `json:"credit_price_cny"`
+		SupportedModels []ratio_setting.Hy3DModelSpec `json:"supported_models"`
+		Billing         string                        `json:"billing"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.InDelta(t, 0.12, body.CreditPriceCNY, 1e-9)
+	require.Equal(t, "credit_cny", body.Billing)
+	require.Len(t, body.SupportedModels, 2)
+
+	// Non-enterprise host returns 404.
+	recDomestic := httptest.NewRecorder()
+	cDomestic, _ := gin.CreateTestContext(recDomestic)
+	cDomestic.Request = httptest.NewRequest(http.MethodGet, "https://api.example.invalid/v1/3d/capabilities", nil)
+	TokenHub3DCapabilities(cDomestic)
+	require.Equal(t, http.StatusNotFound, recDomestic.Code)
+}
+
+func TestTokenHub3DAndPrevisModelCapabilitiesAndPricingProjection(t *testing.T) {
+	// Hy3D models must project display name, credit_cny pricing, neutral "3d" endpoints, and display_kind="3d".
+	hyEntry := dto.OpenAIModels{Id: ratio_setting.Hy3DModel}
+	applyEnterpriseVideoModelCapabilities(&hyEntry)
+	require.Equal(t, "混元 3D 3.6", hyEntry.DisplayName)
+	require.NotNil(t, hyEntry.VideoCapabilities)
+	require.Equal(t, "/v1/3d/tasks", hyEntry.VideoCapabilities["endpoint"])
+	require.Equal(t, []string{"2k", "4k", "8k"}, hyEntry.VideoCapabilities["texRes"])
+	require.Equal(t, float64(9.0), hyEntry.VideoPricing["reserve_cny"])
+	endpoints, ok := enterpriseModelEndpointTypes(ratio_setting.Hy3DModel)
+	require.True(t, ok)
+	require.Equal(t, []constant.EndpointType{"3d"}, endpoints)
+	require.Equal(t, "3d", enterpriseDisplayKind(ratio_setting.Hy3DModel, enterpriseModelPrice{Mode: "per_request", Unit: "credit"}))
+	require.Equal(t, "每积分", officialPerRequestRatioLabel(&enterpriseModelPrice{ModelName: ratio_setting.Hy3DModel, Unit: "credit"}))
+
+	// WAND Previs Pro defaults to 16:9, supports 30 images, multi-turn previousTaskId, outputsBlender=true, and display_kind="video".
+	proEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisProModel}
+	applyEnterpriseVideoModelCapabilities(&proEntry)
+	require.Equal(t, "16:9", proEntry.VideoCapabilities["defaultRatio"])
+	refs := proEntry.VideoCapabilities["references"].(map[string]any)
+	require.Equal(t, 30, refs["maxImages"])
+	previsMeta := proEntry.VideoCapabilities["previs"].(map[string]any)
+	require.Equal(t, true, previsMeta["outputsBlender"])
+	require.Equal(t, true, previsMeta["previousTaskId"])
+	require.Equal(t, "video", enterpriseDisplayKind(ratio_setting.WandVegaPrevisProModel, enterpriseModelPrice{Mode: "tokens"}))
+
+	// WAND Previs Lite reports outputsBlender=false.
+	liteEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisLiteModel}
+	applyEnterpriseVideoModelCapabilities(&liteEntry)
+	liteMeta := liteEntry.VideoCapabilities["previs"].(map[string]any)
+	require.Equal(t, false, liteMeta["outputsBlender"])
+
+	// Non-enterprise domestic group (workbuddy) must NOT expose enterprise-only Hy3D or Previs models.
+	require.False(t, modelHasConfiguredPriceForGroup(ratio_setting.Hy3DModel, ratio_setting.WorkBuddyCNYPricebookGroup, false))
+	require.False(t, modelHasConfiguredPriceForGroup(ratio_setting.WandVegaPrevisProModel, ratio_setting.WorkBuddyCNYPricebookGroup, false))
+	require.True(t, modelHasConfiguredPriceForGroup(ratio_setting.Hy3DModel, ratio_setting.EnterpriseBillingGroup, false))
+	require.True(t, modelHasConfiguredPriceForGroup(ratio_setting.WandVegaPrevisProModel, ratio_setting.EnterpriseBillingGroup, false))
+}
+
+func TestWriteTokenHub3DContentGuardsAndChunkedLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 1) Non-success task returns 409 Conflict.
+	recPending := httptest.NewRecorder()
+	cPending, _ := gin.CreateTestContext(recPending)
+	cPending.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t1/content", nil)
+	writeTokenHub3DContent(cPending, &model.Task{
+		TaskID:   "t1",
+		Platform: constant.TaskPlatformTokenHub3D,
+		Status:   model.TaskStatusInProgress,
+	})
+	require.Equal(t, http.StatusConflict, recPending.Code)
+
+	// 2) Initial loopback URL is blocked with 502 (even when global fetch setting would otherwise allow private IPs).
+	recLoopback := httptest.NewRecorder()
+	cLoopback, _ := gin.CreateTestContext(recLoopback)
+	cLoopback.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t2/content?format=glb", nil)
+	writeTokenHub3DContent(cLoopback, &model.Task{
+		TaskID:   "t2",
+		Platform: constant.TaskPlatformTokenHub3D,
+		Status:   model.TaskStatusSuccess,
+		Data:     []byte(`{"data":[{"type":"glb","url":"https://127.0.0.1:9999/model.glb"}]}`),
+	})
+	require.Equal(t, http.StatusBadGateway, recLoopback.Code)
+
+	// 3) Redirect validator directly rejects HTTP downgrade, loopback/private IPs, >5 hops, and strips Authorization.
+	protection, err := common.NewSSRFProtection(false, false, false, nil, nil, nil, true)
+	require.NoError(t, err)
+	ssrfCheck := func(next *http.Request, _ []*http.Request) error {
+		return protection.ValidateURL(next.URL.String())
+	}
+	reqHTTP, _ := http.NewRequest(http.MethodGet, "http://files.example.com/a.glb", nil)
+	require.Error(t, service.ValidateTokenHub3DRedirect(ssrfCheck, reqHTTP, []*http.Request{{}}))
+	reqLoopback, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1/secret.glb", nil)
+	require.Error(t, service.ValidateTokenHub3DRedirect(ssrfCheck, reqLoopback, []*http.Request{{}}))
+	reqPrivate, _ := http.NewRequest(http.MethodGet, "https://10.0.0.1/secret.glb", nil)
+	require.Error(t, service.ValidateTokenHub3DRedirect(ssrfCheck, reqPrivate, []*http.Request{{}}))
+	reqTooMany := &http.Request{URL: &url.URL{Scheme: "https", Host: "93.184.216.34", Path: "/a.glb"}, Header: http.Header{}}
+	require.Error(t, service.ValidateTokenHub3DRedirect(ssrfCheck, reqTooMany, make([]*http.Request, 5)))
+	reqSafe := &http.Request{URL: &url.URL{Scheme: "https", Host: "93.184.216.34", Path: "/a.glb"}, Header: http.Header{"Authorization": []string{"Bearer secret"}}}
+	require.NoError(t, service.ValidateTokenHub3DRedirect(ssrfCheck, reqSafe, []*http.Request{{}}))
+	require.Empty(t, reqSafe.Header.Get("Authorization"))
+
+	// 4) Chunked (ContentLength = -1) oversize response returns 413 instead of truncated 200.
+	recOversize := httptest.NewRecorder()
+	cOversize, _ := gin.CreateTestContext(recOversize)
+	cOversize.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t3/content?format=glb", nil)
+	oversizeResp := &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: -1,
+		Header:        http.Header{"Content-Type": []string{"application/octet-stream"}},
+		Body:          io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("a"), 2048))),
+	}
+	writeTokenHub3DContentFromResponse(cOversize, &model.Task{TaskID: "t3"}, "glb", "https://files.example.com/t3.glb", oversizeResp, 1024)
+	require.Equal(t, http.StatusRequestEntityTooLarge, recOversize.Code)
+
+	// 5) Chunked response within limit succeeds with 200 and exact Content-Length.
+	recOK := httptest.NewRecorder()
+	cOK, _ := gin.CreateTestContext(recOK)
+	cOK.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t4/content?format=glb", nil)
+	okPayload := []byte("glTF-mesh-payload")
+	okResp := &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: -1,
+		Header:        http.Header{"Content-Type": []string{"application/octet-stream"}},
+		Body:          io.NopCloser(bytes.NewReader(okPayload)),
+	}
+	writeTokenHub3DContentFromResponse(cOK, &model.Task{TaskID: "t4"}, "glb", "https://files.example.com/t4.glb", okResp, 1024)
+	require.Equal(t, http.StatusOK, recOK.Code)
+	require.Equal(t, "model/gltf-binary", recOK.Header().Get("Content-Type"))
+	require.Equal(t, "17", recOK.Header().Get("Content-Length"))
+	require.Equal(t, okPayload, recOK.Body.Bytes())
+
+	// 6) hy-3d-3.6 format=obj returning a .zip archive uses application/zip and .zip filename.
+	recObjZip := httptest.NewRecorder()
+	cObjZip, _ := gin.CreateTestContext(recObjZip)
+	cObjZip.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t5/content?format=obj", nil)
+	zipPayload := []byte("PK\x03\x04dummy-obj-zip")
+	zipResp := &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(len(zipPayload)),
+		Header:        http.Header{"Content-Type": []string{"application/octet-stream"}},
+		Body:          io.NopCloser(bytes.NewReader(zipPayload)),
+	}
+	writeTokenHub3DContentFromResponse(cObjZip, &model.Task{TaskID: "t5"}, "obj", "https://files.example.com/3d/output/abc_0.zip?sig=1", zipResp, 1024)
+	require.Equal(t, http.StatusOK, recObjZip.Code)
+	require.Equal(t, "application/zip", recObjZip.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="t5-obj.zip"`, recObjZip.Header().Get("Content-Disposition"))
+}

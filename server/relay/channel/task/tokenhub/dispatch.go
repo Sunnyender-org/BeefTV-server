@@ -30,6 +30,8 @@ func (a *DispatchAdaptor) Init(info *relaycommon.RelayInfo) {
 		a.TaskAdaptor = &vod.TaskAdaptor{}
 	} else if ratio_setting.IsTokenHubMagiRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
 		a.TaskAdaptor = &MagiTaskAdaptor{}
+	} else if ratio_setting.IsTokenHubPrevisRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
+		a.TaskAdaptor = &PrevisTaskAdaptor{}
 	} else {
 		a.TaskAdaptor = &TaskAdaptor{}
 	}
@@ -38,10 +40,18 @@ func (a *DispatchAdaptor) Init(info *relaycommon.RelayInfo) {
 
 func (a *DispatchAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	if _, isVOD := a.TaskAdaptor.(*vod.TaskAdaptor); !isVOD {
-		if _, isMagi := a.TaskAdaptor.(*MagiTaskAdaptor); !isMagi && info != nil && ratio_setting.IsTokenHubMagiRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
-			m := &MagiTaskAdaptor{}
-			m.Init(info)
-			a.TaskAdaptor = m
+		if info != nil && ratio_setting.IsTokenHubMagiRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
+			if _, isMagi := a.TaskAdaptor.(*MagiTaskAdaptor); !isMagi {
+				m := &MagiTaskAdaptor{}
+				m.Init(info)
+				a.TaskAdaptor = m
+			}
+		} else if info != nil && ratio_setting.IsTokenHubPrevisRoute(constant.ChannelTypeTencent, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) {
+			if _, isPrevis := a.TaskAdaptor.(*PrevisTaskAdaptor); !isPrevis {
+				p := &PrevisTaskAdaptor{}
+				p.Init(info)
+				a.TaskAdaptor = p
+			}
 		}
 	}
 	return a.TaskAdaptor.ValidateRequestAndSetAction(c, info)
@@ -66,6 +76,11 @@ func (a *DispatchAdaptor) FetchTaskWithContext(ctx context.Context, base, key st
 		a.TaskAdaptor = v
 		return v.FetchTaskWithContext(ctx, base, key, body, proxy)
 	}
+	if IsPrevisModel(bodyString(body, "model"), bodyString(body, "origin_model")) {
+		v := &PrevisTaskAdaptor{}
+		a.TaskAdaptor = v
+		return v.FetchTaskWithContext(ctx, base, key, body, proxy)
+	}
 	v := &TaskAdaptor{}
 	a.TaskAdaptor = v
 	return v.FetchTaskWithContext(ctx, base, key, body, proxy)
@@ -85,6 +100,9 @@ func (a *DispatchAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error)
 	}
 	if IsMagiModel(task.Properties.OriginModelName, task.Properties.UpstreamModelName) {
 		return (&MagiTaskAdaptor{}).ConvertToOpenAIVideo(task)
+	}
+	if IsPrevisModel(task.Properties.OriginModelName, task.Properties.UpstreamModelName) {
+		return (&PrevisTaskAdaptor{}).ConvertToOpenAIVideo(task)
 	}
 	return (&TaskAdaptor{}).ConvertToOpenAIVideo(task)
 }

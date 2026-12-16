@@ -1356,7 +1356,9 @@ func RelayTask(c *gin.Context) {
 		c.Set("task_upstream_model", relayInfo.UpstreamModelName)
 		chKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
 		isTencentMagi := ratio_setting.IsTokenHubMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
-			ratio_setting.IsVODMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
+			ratio_setting.IsTokenHubPrevisRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
+			ratio_setting.IsVODMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
+			c.GetString("platform") == string(constant.TaskPlatformTokenHub3D)
 		isVODKling := ratio_setting.IsVODKlingRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
 		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTencentMagi || isVODKling) && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
@@ -1581,8 +1583,10 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 		channelType == constant.ChannelTypeSandAI ||
 		channelType == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
+		ratio_setting.IsTokenHubPrevisRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
 		ratio_setting.IsVODMagiRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
-		ratio_setting.IsVODKlingRoute(channelType, chKey, usingGroup, originModel, upstreamModel)
+		ratio_setting.IsVODKlingRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
+		c.GetString("platform") == string(constant.TaskPlatformTokenHub3D)
 	if isNonIdempotent && !c.GetBool("video_submission_rejected") {
 		return false
 	}

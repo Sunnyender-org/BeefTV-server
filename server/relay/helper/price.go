@@ -447,6 +447,18 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		c.Set("pricing_version", "1")
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
+	if c.GetString("platform") == string(constant.TaskPlatformTokenHub3D) {
+		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+			return types.PriceData{}, fmt.Errorf("混元 3D 仅支持企业算力通道")
+		}
+		if _, ok := ratio_setting.Hy3DForModel(info.OriginModelName); !ok {
+			return types.PriceData{}, fmt.Errorf("不支持的 3D 模型 %q", info.OriginModelName)
+		}
+		c.Set("billing_currency", "CNY")
+		c.Set("pricebook_id", "tokenhub_3d_cny")
+		c.Set("pricing_version", "1")
+		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
+	}
 	if constant.IsMPSTaskPlatform(constant.TaskPlatform(c.GetString("platform"))) {
 		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise {
 			return types.PriceData{}, fmt.Errorf("Tencent MPS requires an enterprise Tencent channel")
@@ -469,6 +481,11 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	}
 	if spec, ok := relaycommon.RequestVideoModel(c, info); ok {
 		wand := info.ChannelType == constant.ChannelTypeTencent && info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != ""
+		if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
+			if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+				return types.PriceData{}, fmt.Errorf("%s 仅支持企业算力通道", info.OriginModelName)
+			}
+		}
 		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || ratio_setting.IsMagi2Payload(spec.Payload) || ratio_setting.IsKlingV4Payload(spec.Payload)) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
 			return types.PriceData{}, fmt.Errorf("video billing rule does not match channel protocol")
 		}
@@ -483,13 +500,22 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 			c.Set("pricebook_id", ratio_setting.EnterpriseCNYPricebookID)
 		}
 		p := types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}
-		if spec.Pricing.Mode == "tokens" {
+		if spec.Pricing.Mode == "tokens" && spec.Payload != ratio_setting.PayloadTokenHubPrevis {
 			p.UsePrice = false
 			p.ModelPrice = -1
 			p.ModelRatio = spec.Pricing.BaseTokenPrice() / 2
 			p.Quota = common.QuotaFromFloat(p.ModelRatio / 2 * common.QuotaPerUnit)
 		}
 		return p, nil
+	}
+	if previsSpec, ok := ratio_setting.TokenHubPrevisPricingFor(info.OriginModelName); ok {
+		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+			return types.PriceData{}, fmt.Errorf("%s 仅支持企业算力通道", previsSpec.ID)
+		}
+		c.Set("billing_currency", "CNY")
+		c.Set("pricebook_id", "tokenhub_previs_cny")
+		c.Set("pricing_version", "1")
+		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 	if ratio_setting.IsTokenBoxVideoRoute(info.UsingGroup, info.OriginModelName) {
 		if info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeOpenAI {

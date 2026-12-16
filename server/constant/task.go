@@ -9,6 +9,7 @@ const (
 	TaskPlatformFalUpscale         TaskPlatform = "fal_upscale"
 	TaskPlatformMPSUpscale         TaskPlatform = "mps_upscale"
 	TaskPlatformMPSSubtitleErase   TaskPlatform = "mps_subtitle_erase"
+	TaskPlatformTokenHub3D         TaskPlatform = "tokenhub_3d"
 	TaskPlatformMidjourney                      = "mj"
 	TaskPlatformGptImage                        = "gpt_image"
 	TaskPlatformPresentation                    = "presentation"
@@ -27,7 +28,8 @@ const (
 func SupportsDirectMediaTaskPlatform(platform TaskPlatform) bool {
 	if IsMPSTaskPlatform(platform) ||
 		platform == TaskPlatformArkSeedAudio ||
-		platform == TaskPlatformFalUpscale {
+		platform == TaskPlatformFalUpscale ||
+		platform == TaskPlatformTokenHub3D {
 		return false
 	}
 	return true

@@ -78,3 +78,22 @@ func tokenHubMagi2AllowsRequest(c *gin.Context, group, name string, channel *mod
 	}
 	return true, true
 }
+
+// tokenHubNativeAllowsRequest ensures Hunyuan 3D and WAND Previs only route to
+// enterprise non-VOD Tencent TokenHub channels, skipping unrelated vod| channels
+// during Distribute() channel selection.
+func tokenHubNativeAllowsRequest(c *gin.Context, name string, channel *model.Channel) (handled, allowed bool) {
+	if !ratio_setting.IsHy3DUpstreamModel(name) && !ratio_setting.IsTokenHubPrevisModel("", name) {
+		return false, false
+	}
+	if channel == nil || channel.Type != constant.ChannelTypeTencent {
+		return true, false
+	}
+	if strings.HasPrefix(strings.TrimSpace(channel.Key), "vod|") {
+		return true, false
+	}
+	if c != nil && c.GetString("token_site_scope") != model.WalletMarketEnterprise {
+		return true, false
+	}
+	return true, true
+}

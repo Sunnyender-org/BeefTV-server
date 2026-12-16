@@ -53,6 +53,10 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			if !constant.IsKlingV45PreviewModel(req.Model) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
+		case "blender_url", "previous_task_id":
+			if !ratio_setting.IsTokenHubPrevisModel("", req.Model) {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
 		case "omni_reference_task_type":
 			if !isManagedSeedanceVideoModel(req.Model) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
@@ -244,10 +248,19 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			}
 		}
 	}
+	hasPrevisContextOption := false
+	if ratio_setting.IsTokenHubPrevisModel("", req.Model) {
+		for _, optKey := range []string{"blender_url", "previous_task_id"} {
+			if rawOpt, exists := out[optKey]; exists && len(rawOpt) > 0 && string(rawOpt) != "null" && string(rawOpt) != `""` {
+				hasPrevisContextOption = true
+				break
+			}
+		}
+	}
 	if (req.Operation == "text_to_video" || req.Operation == "draft_to_final") && (len(content) != 0 || hasKlingRefOptions) {
 		return fail(req.Operation + " does not accept references")
 	}
-	if req.Operation != "text_to_video" && req.Operation != "draft_to_final" && len(content) == 0 && !hasKlingRefOptions {
+	if req.Operation != "text_to_video" && req.Operation != "draft_to_final" && len(content) == 0 && !hasKlingRefOptions && !(req.Operation == "edit" && hasPrevisContextOption) {
 		return fail("selected video operation requires references")
 	}
 	if req.Operation == "draft_to_final" {

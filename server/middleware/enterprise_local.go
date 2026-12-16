@@ -246,9 +246,9 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 		return write
 	case "/v1/media/tasks", "/v1/media/uploads", "/v1/media/uploads/complete", "/v1/media/uploads/resume", "/v1/media/uploads/abort":
 		return write
-	case "/v1/media-upscale/capabilities", "/v1/video-subtitle-erase/capabilities", "/v1/video-smart-erase/capabilities":
+	case "/v1/media-upscale/capabilities", "/v1/video-subtitle-erase/capabilities", "/v1/video-smart-erase/capabilities", "/v1/3d/capabilities":
 		return read
-	case "/v1/media-upscale/estimate", "/v1/media-upscale/tasks", "/v1/video-subtitle-erase/estimate", "/v1/video-subtitle-erase/tasks", "/v1/video-smart-erase/estimate", "/v1/video-smart-erase/tasks", "/v1/pricing/estimate", "/v1/tools/search", "/v1/tools/fetch":
+	case "/v1/media-upscale/estimate", "/v1/media-upscale/tasks", "/v1/video-subtitle-erase/estimate", "/v1/video-subtitle-erase/tasks", "/v1/video-smart-erase/estimate", "/v1/video-smart-erase/tasks", "/v1/3d/tasks", "/v1/pricing/estimate", "/v1/tools/search", "/v1/tools/fetch":
 		return write
 	}
 	if strings.HasPrefix(path, "/v1/media/tasks/") && len(path) > len("/v1/media/tasks/") {
@@ -264,6 +264,9 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 	if len(parts) >= 4 && parts[0] == "v1" && (parts[1] == "media-upscale" || parts[1] == "video-subtitle-erase" || parts[1] == "video-smart-erase") && parts[2] == "tasks" && parts[3] != "" {
 		isSmartErase := parts[1] == "video-subtitle-erase" || parts[1] == "video-smart-erase"
 		return len(parts) == 4 && read || len(parts) == 5 && ((parts[4] == "content" || (isSmartErase && parts[4] == "subtitles")) && read || (parts[4] == "recover" || parts[4] == "cancel") && write)
+	}
+	if len(parts) >= 4 && parts[0] == "v1" && parts[1] == "3d" && parts[2] == "tasks" && parts[3] != "" {
+		return (len(parts) == 4 || (len(parts) == 5 && parts[4] == "content")) && read
 	}
 	if len(parts) == 3 && (parts[0] == "v1" || parts[0] == "v1beta") && parts[1] == "models" && !strings.Contains(parts[2], ":") {
 		return read

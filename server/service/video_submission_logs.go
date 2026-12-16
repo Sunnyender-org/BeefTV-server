@@ -15,7 +15,9 @@ import (
 // retried without more money movement or duplicate history; no second financial
 // ledger is introduced.
 func writeVideoSubmissionLog(row *model.VideoSubmission, task *model.Task, key, content string, kind, quota int) error {
-	if constant.IsMediaUpscalePlatform(task.Platform) {
+	if task.Platform == constant.TaskPlatformTokenHub3D {
+		content = strings.Replace(content, "视频任务", "3D生成任务", 1)
+	} else if constant.IsMediaUpscalePlatform(task.Platform) {
 		content = strings.Replace(content, "视频任务", "超分任务", 1)
 	} else if task.Platform == constant.TaskPlatformMPSSubtitleErase {
 		label := "去字幕任务"
@@ -34,6 +36,10 @@ func writeVideoSubmissionLog(row *model.VideoSubmission, task *model.Task, key, 
 			content += "（按供应商账单计费）"
 		case "video_tokens":
 			content += "（按 Token 计费）"
+		case TokenHub3DBillingMode:
+			content += "（按积分计费）"
+		case TokenHubPrevisBillingMode:
+			content += "（按 Token 与渲染计费）"
 		case SelfHostedUpscaleBillingMode:
 			if bc.VideoSecondBilling["media_type"] == "image" {
 				content += "（按张计费）"

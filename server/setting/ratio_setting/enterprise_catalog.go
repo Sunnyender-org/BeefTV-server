@@ -63,6 +63,12 @@ func EnterprisePricedModelSourceGroup(model string) (string, bool) {
 		if IsSelfHostedVideoDepthModel(model) {
 			return EnterpriseBillingGroup, true
 		}
+		if _, ok := Hy3DForModel(model); ok {
+			return EnterpriseBillingGroup, true
+		}
+		if _, ok := TokenHubPrevisPricingFor(model); ok {
+			return EnterpriseBillingGroup, true
+		}
 		price, priced := EnterpriseCNYModelPriceFor(model)
 		if !priced {
 			if spec, ok := FalUpscaleForModel(model); ok && spec.SelfHosted {

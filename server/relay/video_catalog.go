@@ -43,6 +43,9 @@ func validateCatalogVideoRequest(c *gin.Context, info *relaycommon.RelayInfo) er
 		// HDR/audio flags, role ordering, and media limits inside its task adaptor.
 		return nil
 	}
+	if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
+		return nil
+	}
 	if spec.Payload == ratio_setting.PayloadTokenHubKling {
 		return validateTokenHubKlingCatalogRequest(c, spec, raw)
 	}

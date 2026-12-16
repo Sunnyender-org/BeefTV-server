@@ -117,8 +117,8 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 			entry.Pricing = &rowCopy
 		}
 		applyEnterpriseVideoModelCapabilities(&entry)
-		if isEnterpriseVideoOnlyModel(entry.Id) {
-			entry.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+		if endpoints, ok := enterpriseModelEndpointTypes(entry.Id); ok {
+			entry.SupportedEndpointTypes = endpoints
 		}
 		applyImageModelCapabilities(c, &entry, []string{source})
 		applyDeclaredModelContextWindow(&entry)

@@ -26,6 +26,7 @@ export const ENTERPRISE_DISPLAY_KIND_OPTIONS = [
   { value: 'image', label: '图像模型' },
   { value: 'audio', label: '音频模型' },
   { value: 'text', label: '文本模型' },
+  { value: '3d', label: '3D 模型' },
   { value: 'upscale', label: '超分模型' },
   { value: 'media_processing', label: '媒体处理' },
   { value: 'web_tools', label: '联网搜索' },

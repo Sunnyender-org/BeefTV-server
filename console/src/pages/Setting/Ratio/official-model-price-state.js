@@ -188,6 +188,7 @@ export const perRequestOfficialUnitSuffix = (meta = {}) => {
     .trim()
     .toLowerCase();
   const name = normalizeOfficialModelName(meta?.model_name);
+  if (unit === 'credit') return '¥/积分';
   if (unit === 'minute') return '¥/分';
   if (unit === 'song' || name.includes('music')) return '¥/首';
   if (unit === 'image' || kind === 'image') return '¥/张';

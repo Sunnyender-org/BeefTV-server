@@ -48,6 +48,7 @@ export const GLOBAL_PRICING_COPY = {
     image: { title: '图像模型' },
     audio: { title: '音频模型' },
     video: { title: '视频模型' },
+    '3d': { title: '3D 模型' },
     upscale: { title: '超分模型' },
     mediaProcessing: { title: '媒体处理' },
     webTools: { title: '联网搜索' },
@@ -183,6 +184,7 @@ const DISPLAY_KIND_TO_SECTION = {
   image: 'image',
   audio: 'audio',
   text: 'text',
+  '3d': '3d',
   upscale: 'upscale',
   media_processing: 'mediaProcessing',
   web_tools: 'webTools',
@@ -555,6 +557,7 @@ export function splitPricingRows(rows = []) {
     image: rows.filter((row) => pricingKind(row) === 'image').sort(byImageOrder),
     audio: rows.filter((row) => pricingKind(row) === 'audio').sort(byAudioOrder),
     video: rows.filter((row) => pricingKind(row) === 'video').sort(byVideoOrder),
+    '3d': rows.filter((row) => pricingKind(row) === '3d').sort(byAudioOrder),
     upscale: rows.filter((row) => pricingKind(row) === 'upscale').sort(byUpscaleOrder),
     mediaProcessing: buildMediaProcessingEntries(rows),
     webTools: buildWebToolEntries(rows),
@@ -614,7 +617,7 @@ const TOKEN_UNIT = '百万 Token';
 const VIDEO_TOKEN_REFERENCE_NOTE =
   '含参考视频时，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频。';
 const UNIT_LABELS = {
-  request: '次', image: '张', song: '首', second: '秒', minute: '分钟',
+  request: '次', image: '张', song: '首', second: '秒', minute: '分钟', credit: '积分',
   token: TOKEN_UNIT, tokens: TOKEN_UNIT, million_tokens: TOKEN_UNIT,
   character: '字符', characters: '字符',
 };
@@ -820,8 +823,19 @@ export function videoPriceItems(row) {
     }
   }
   if (items.length === 0) {
-    const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
-    items.push({ spec: '—', project: customProject || '视频生成', value: row.per_request_cny, unit: unitLabel(row.unit, row.mode === 'per_request' ? '次' : '—') });
+    if (row.mode === 'tokens' && TOKEN_PROJECTS.some(([key]) => isPositivePrice(row[key]))) {
+      for (const [key, project] of TOKEN_PROJECTS) {
+        if (isPositivePrice(row[key])) {
+          items.push({ spec: '720p', project, value: row[key], unit: TOKEN_UNIT });
+        }
+      }
+      if (/^wand-vega-previs-/i.test(String(row.model_name || '').trim())) {
+        items.push({ spec: '云端渲染', project: '3D 预演渲染', value: 0.21, unit: '分钟' });
+      }
+    } else {
+      const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
+      items.push({ spec: '—', project: customProject || '视频生成', value: row.per_request_cny, unit: unitLabel(row.unit, row.mode === 'per_request' ? '次' : '—') });
+    }
   }
   if (isPositivePrice(row.reference_image_cny)) items.push({ spec: '—', project: '参考图片', value: row.reference_image_cny, unit: '张' });
   return items;
@@ -1209,14 +1223,16 @@ function itemPrices(row, kind) {
       project, value: row[key], unit: TOKEN_UNIT,
     }));
   }
-  const fallbackUnit = kind === 'image' ? '张' : /music/i.test(row.model_name) ? '首' : '次';
+  const fallbackUnit = kind === 'image' ? '张' : kind === '3d' ? '积分' : /music/i.test(row.model_name) ? '首' : '次';
   const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
   const audioProject = AUDIO_MODEL_PROJECTS[String(row.model_name || '').trim().toLowerCase()];
   const defaultProject = kind === 'image'
     ? '图像生成'
-    : row.unit === 'song' || /music/i.test(row.model_name)
-      ? '音乐生成'
-      : audioProject || (kind === 'audio' ? '音频处理' : '模型调用');
+    : kind === '3d'
+      ? '3D 模型生成'
+      : row.unit === 'song' || /music/i.test(row.model_name)
+        ? '音乐生成'
+        : audioProject || (kind === 'audio' ? '音频处理' : '模型调用');
   return [{
     project: customProject || defaultProject,
     value: row.per_request_cny,
@@ -1227,7 +1243,7 @@ function itemPrices(row, kind) {
 function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = false, onEditModel }) {
   const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
   const columns = ['模型', '单价', '单位', ...(hasSpecs ? ['规格'] : []), '计费项目'];
-  return <PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
+  return <><PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
       const items = itemPrices(row, kind);
       const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && row.model_name !== 'kling-image-4.0' && row.model_name !== 'kling-long-image-4.0' && row.model_name !== 'nano-banana-3' && Boolean(defaultImageTier(row.image_price_table));
@@ -1252,7 +1268,13 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
         <ImageBillingDetails row={row} />
       </td></tr>}</tbody>;
     })}
-  </PriceTable>;
+  </PriceTable>
+  {kind === '3d' && rows.filter((row) => String(row.pricing_note || '').trim() && !isDemoNote(row.pricing_note)).map((row) => (
+    <p key={row.model_name} className='workspace-pricing-section-note'>
+      {row.display_name?.trim() || row.model_name}：{row.pricing_note}
+    </p>
+  ))}
+  </>;
 }
 
 function TextTable({ groups, editMode = false, editDisabled = false, onEditModel }) {
@@ -1286,6 +1308,7 @@ function TextTable({ groups, editMode = false, editDisabled = false, onEditModel
 const PRICING_FILTERS = [
   { id: 'image', label: '图像模型', kind: 'image' },
   { id: 'video', label: '视频模型', kind: 'video' },
+  { id: '3d', label: '3D 模型', kind: '3d' },
   { id: 'audio', label: '音频模型', kind: 'audio' },
   { id: 'text', label: '文本模型', kind: 'text' },
   { id: 'image4k', label: '4K 图像', kind: 'image', flag: 'image4k' },
@@ -1326,7 +1349,7 @@ export function GlobalPricingView({
   const filteredRows = activeChip?.matches ?? visibleRows;
 
   const sections = useMemo(() => splitPricingRows(filteredRows), [filteredRows]);
-  const kinds = ['video', 'image', 'audio', 'text', 'upscale', 'mediaProcessing', 'webTools'];
+  const kinds = ['video', 'image', '3d', 'audio', 'text', 'upscale', 'mediaProcessing', 'webTools'];
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
   const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
   const docsSpecHref = `${beefTVDocsOrigin()}/docs/api/model-specs`;

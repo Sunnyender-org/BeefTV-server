@@ -55,7 +55,10 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 	if upscalePath && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost && (strings.HasSuffix(path, "/recover") || strings.HasSuffix(path, "/cancel"))) {
 		return true
 	}
-	videoPath := path == "/v1/videos" || strings.HasPrefix(path, "/v1/videos/") || path == "/v1/video/generations" || strings.HasPrefix(path, "/v1/video/generations/") || strings.HasPrefix(path, "/v1/video/batches/") || path == "/v1/media-upscale/tasks" || path == "/v1/video-subtitle-erase/tasks" || path == "/v1/video-smart-erase/tasks"
+	if (path == "/v1/3d/capabilities" || strings.HasPrefix(path, "/v1/3d/tasks/")) && c.Request.Method == http.MethodGet {
+		return true
+	}
+	videoPath := path == "/v1/videos" || strings.HasPrefix(path, "/v1/videos/") || path == "/v1/video/generations" || strings.HasPrefix(path, "/v1/video/generations/") || strings.HasPrefix(path, "/v1/video/batches/") || path == "/v1/media-upscale/tasks" || path == "/v1/video-subtitle-erase/tasks" || path == "/v1/video-smart-erase/tasks" || path == "/v1/3d/tasks"
 	if !videoPath {
 		return false
 	}

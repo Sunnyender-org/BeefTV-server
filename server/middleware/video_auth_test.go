@@ -3,7 +3,9 @@ package middleware
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,4 +161,60 @@ func TestExhaustedTokenAllowsManagedMediaReadByServerTaskIDNotPostReplay(t *test
 	postImg.Request.Header.Set("Idempotency-Key", "task_exhausted_img_01")
 	postImg.Set(service.MediaTaskTypeContextKey, "image")
 	require.False(t, imageQuotaReplayAllowed(postImg, token))
+
+	// Exhausted key can read /v1/3d/capabilities, poll /v1/3d/tasks/:id, and download /content,
+	// while a fresh POST /v1/3d/tasks without an existing submission is still blocked.
+	for _, p := range []string{"/v1/3d/capabilities", "/v1/3d/tasks/task_3d_01", "/v1/3d/tasks/task_3d_01/content?format=glb"} {
+		c3d, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c3d.Request = httptest.NewRequest("GET", p, nil)
+		require.True(t, videoQuotaReadAllowed(c3d, token), p)
+	}
+	post3D, _ := gin.CreateTestContext(httptest.NewRecorder())
+	post3D.Request = httptest.NewRequest("POST", "/v1/3d/tasks", nil)
+	post3D.Request.Header.Set("Idempotency-Key", "fresh-3d-key")
+	require.False(t, videoQuotaReadAllowed(post3D, token))
+}
+
+func TestTokenHub3DSubmissionCanonicalizesIdempotencyAndRejectsOversize(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
+
+	runSub := func(body, idemHeader string) (int, []byte, string) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/3d/tasks", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		if idemHeader != "" {
+			c.Request.Header.Set("Idempotency-Key", idemHeader)
+		}
+		var captured []byte
+		TokenHub3DSubmission()(c)
+		if !c.IsAborted() {
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			captured, err = storage.Bytes()
+			require.NoError(t, err)
+			common.CleanupBodyStorage(c)
+		}
+		return rec.Code, captured, c.Request.Header.Get("Idempotency-Key")
+	}
+
+	// Header-only vs body clientOperationId produce identical canonical request bodies & keys.
+	code1, body1, key1 := runSub(`{"model":"hy-3d-3.6","prompt":"taxi","clientOperationId":"op-1"}`, "")
+	code2, body2, key2 := runSub(`{"prompt":"taxi","model":"hy-3d-3.6"}`, "op-1")
+	code3, body3, key3 := runSub(`{"model":"hy-3d-3.6","prompt":"taxi","clientOperationId":""}`, "op-1")
+	require.Equal(t, http.StatusOK, code1)
+	require.Equal(t, http.StatusOK, code2)
+	require.Equal(t, http.StatusOK, code3)
+	require.Equal(t, "op-1", key1)
+	require.Equal(t, key1, key2)
+	require.Equal(t, key1, key3)
+	require.Equal(t, body1, body2)
+	require.Equal(t, body1, body3)
+	require.NotContains(t, string(body1), "clientOperationId")
+
+	// Oversize >16 MiB payload returns 413 Request Entity Too Large.
+	bigBody := `{"model":"hy-3d-3.6","prompt":"` + strings.Repeat("a", (16<<20)+128) + `"}`
+	bigCode, _, _ := runSub(bigBody, "op-big")
+	require.Equal(t, http.StatusRequestEntityTooLarge, bigCode)
 }

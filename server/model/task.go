@@ -227,6 +227,16 @@ func (t *Task) GetResultURL() string {
 	if t.ResultHidden() {
 		return ""
 	}
+	if t.Platform == constant.TaskPlatformTokenHub3D {
+		if t.Status != TaskStatusSuccess || (t.PrivateData.BillingState != "" && t.PrivateData.BillingState != TaskBillingSettled) {
+			return ""
+		}
+		origin := system_setting.ServerAddress
+		if t.PrivateData.WalletMarket == WalletMarketEnterprise {
+			origin = constant.EnterpriseOrigin
+		}
+		return fmt.Sprintf("%s/v1/3d/tasks/%s/content", origin, t.TaskID)
+	}
 	if t.PrivateData.DirectVideoDelivery && strings.TrimSpace(t.PrivateData.ResultObjectKey) == "" {
 		if t.Status != TaskStatusSuccess || (t.PrivateData.BillingState != "" && t.PrivateData.BillingState != TaskBillingSettled) {
 			return ""

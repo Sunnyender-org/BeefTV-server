@@ -87,5 +87,6 @@ describe('official-model-price-state', () => {
     expect(perRequestOfficialUnitSuffix({ model_name: 'minimax-music-v3.0', display_kind: 'audio', unit: '' })).toBe('¥/首');
     expect(perRequestOfficialUnitSuffix({ model_name: 'seed-audio-1.5', display_kind: 'audio', unit: 'minute' })).toBe('¥/分');
     expect(perRequestOfficialUnitSuffix({ model_name: 'beeftv-web-search', display_kind: 'web_tools', unit: 'request' })).toBe('¥/次');
+    expect(perRequestOfficialUnitSuffix({ model_name: 'hy-3d-3.6', display_kind: '3d', unit: 'credit' })).toBe('¥/积分');
   });
 });

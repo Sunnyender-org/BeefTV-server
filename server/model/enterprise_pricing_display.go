@@ -29,7 +29,7 @@ type EnterprisePricingDisplayOverride struct {
 
 func ValidEnterprisePricingDisplayKind(kind string) bool {
 	switch kind {
-	case "video", "image", "audio", "text", "upscale", "media_processing", "web_tools":
+	case "video", "image", "audio", "text", "3d", "upscale", "media_processing", "web_tools":
 		return true
 	default:
 		return false

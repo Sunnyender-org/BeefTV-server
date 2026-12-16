@@ -223,11 +223,20 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					return
 				}
 				if task.Status == model.TaskStatusFailure {
-					c.Header("Location", "/v1/videos/"+task.TaskID)
+					locPrefix := "/v1/videos/"
+					if task.Platform == constant.TaskPlatformTokenHub3D {
+						locPrefix = "/v1/3d/tasks/"
+					}
+					c.Header("Location", locPrefix+task.TaskID)
 					videoSubmitError(c, 409, "video_submission_failed", "The original submission failed. Check its task before starting a new operation.")
 					return
 				}
 				if task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling {
+					if task.Platform == constant.TaskPlatformTokenHub3D {
+						c.JSON(http.StatusOK, service.TokenHub3DReceipt(&task))
+						c.Abort()
+						return
+					}
 					if constant.IsMediaUpscalePlatform(task.Platform) {
 						c.JSON(http.StatusOK, service.MediaUpscaleReceipt(c.Request.Context(), &task))
 						c.Abort()
@@ -259,7 +268,11 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					c.Abort()
 					return
 				}
-				c.Header("Location", "/v1/videos/"+task.TaskID)
+				if task.Platform == constant.TaskPlatformTokenHub3D {
+					c.Header("Location", "/v1/3d/tasks/"+task.TaskID)
+				} else {
+					c.Header("Location", "/v1/videos/"+task.TaskID)
+				}
 			}
 			if row.ResponseCode == 0 {
 				c.Header("Retry-After", "5")
@@ -313,7 +326,11 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			buffered.header.Set("Content-Type", "application/json")
 			payload, _ := common.Marshal(gin.H{"error": gin.H{"code": "video_submission_unknown", "message": "Submission requires reconciliation. Do not resubmit with a different Idempotency-Key.", "task_id": row.PublicTaskID, "request_id": row.RequestID}})
 			_, _ = buffered.body.Write(payload)
-			buffered.header.Set("Location", "/v1/videos/"+row.PublicTaskID)
+			if c.GetString("platform") == string(constant.TaskPlatformTokenHub3D) {
+				buffered.header.Set("Location", "/v1/3d/tasks/"+row.PublicTaskID)
+			} else {
+				buffered.header.Set("Location", "/v1/videos/"+row.PublicTaskID)
+			}
 			buffered.header.Set("Retry-After", "5")
 			buffered.header.Del(service.DirectVideoDeliveryHeader)
 		}

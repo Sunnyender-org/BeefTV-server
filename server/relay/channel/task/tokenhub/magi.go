@@ -307,13 +307,14 @@ func (a *MagiTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *
 	}
 	hasExplicitError := parsed.Code != 0 || (parsed.Error != nil && (magiErrorCodeString(parsed.Error.Code) != "" || strings.TrimSpace(parsed.Error.Message) != ""))
 	if hasExplicitError {
-		// Explicit 2xx business rejection without a task ID proves no upstream
-		// task was created: record the diagnostic and mark rejected so
-		// FinishFailedVideoSubmit refunds cleanly instead of holding funds.
+		// Record the diagnostic and mark rejected only for definite non-creation
+		// error codes (never auto-refund ambiguous 5000/5001/5002 server errors).
 		c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(body)))
 		c.Set(service.VideoProviderStatusKey, resp.StatusCode)
-		c.Set("video_submission_rejected", true)
-		msg, code, status := SanitizeMagiSubmitError(resp.StatusCode, body)
+		msg, code, status, definiteRejection := SanitizeTokenHubSubmitError("magi", resp.StatusCode, body)
+		if definiteRejection {
+			c.Set("video_submission_rejected", true)
+		}
 		return "", body, service.TaskErrorWrapper(errors.New(msg), code, status)
 	}
 	return "", body, service.TaskErrorWrapperLocal(errors.New("Upstream video service did not return a valid task ID"), "invalid_response", http.StatusBadGateway)
@@ -461,12 +462,11 @@ func applyTokenHubMagiFailure(info *relaycommon.TaskInfo, rawCode, rawMessage st
 	info.Reason = msg
 }
 
-// SanitizeMagiSubmitError translates a non-2xx or 2xx-error-envelope TokenHub
-// MAGI-2 submit response into clean, sanitized error copy, canonical code, and
-// effective HTTP status without leaking upstream JSON envelopes, request_id
-// values, or provider hostnames into user replies or persisted task.FailReason.
-// Raw provider bodies stay in service.VideoProviderDiagnosticKey for operators.
-func SanitizeMagiSubmitError(statusCode int, body []byte) (message, code string, effectiveStatus int) {
+// SanitizeTokenHubSubmitError translates a non-2xx or 2xx-error-envelope TokenHub
+// submit response (modality: "magi", "previs", or "3d") into sanitized error copy,
+// canonical code, effective HTTP status, and whether the upstream definitely
+// rejected creation (safe to refund vs ambiguous 5000/5001/5002/5xx).
+func SanitizeTokenHubSubmitError(modality string, statusCode int, body []byte) (message, code string, effectiveStatus int, definiteRejection bool) {
 	var parsed magiTaskResponse
 	_ = common.Unmarshal(body, &parsed)
 	errCode := ""
@@ -482,46 +482,72 @@ func SanitizeMagiSubmitError(statusCode int, body []byte) (message, code string,
 		errMsg = strings.TrimSpace(parsed.Message)
 	}
 
+	invalidParamCode := "invalid_video_parameters"
+	invalidParamMsg := "Invalid MAGI-2 video generation parameters"
+	providerErrCode := "video_provider_error"
+	serviceNoun := "Video generation service"
+	requestNoun := "Video generation request"
+	switch strings.ToLower(strings.TrimSpace(modality)) {
+	case "3d":
+		invalidParamCode = "invalid_request"
+		invalidParamMsg = "Invalid Hunyuan 3D generation parameters"
+		providerErrCode = "3d_provider_error"
+		serviceNoun = "3D generation service"
+		requestNoun = "3D generation request"
+	case "previs":
+		invalidParamMsg = "Invalid WAND Previs generation parameters"
+	}
+
 	switch errCode {
 	case "1300", "1301", "content_policy_violation":
-		return "Request did not pass content moderation", "content_moderation_rejected", http.StatusBadRequest
+		return "Request did not pass content moderation", "content_moderation_rejected", http.StatusBadRequest, true
 	case "1200", "1201":
 		clean := strings.TrimSpace(common.MaskSensitiveInfo(relaycommon.SanitizePollFailureReason(relaycommon.StripUpstreamRequestID(errMsg))))
 		if clean == "" {
-			clean = "Invalid MAGI-2 video generation parameters"
+			clean = invalidParamMsg
 		}
-		return clean, "invalid_video_parameters", http.StatusBadRequest
+		return clean, invalidParamCode, http.StatusBadRequest, true
 	case "1302", "1303":
-		return "Video generation service is temporarily busy; please retry shortly", "upstream_crowded", http.StatusTooManyRequests
+		return serviceNoun + " is temporarily busy; please retry shortly", "upstream_crowded", http.StatusTooManyRequests, true
 	case "1000", "1001", "1002", "1003", "1004", "1100", "1101", "1102", "1103", "1202", "1203", "1304":
 		// Map account/auth/arrears/route/IP-policy failures to 502 so callers
 		// never see misleading 404/429 and channel error handling still runs
 		// (unlike genuine 1302/1303 rate limits which skip shared-channel ban).
-		return "Video generation service is temporarily unavailable", "video_provider_error", http.StatusBadGateway
+		return serviceNoun + " is temporarily unavailable", providerErrCode, http.StatusBadGateway, true
 	case "5000", "5001", "5002":
 		if statusCode >= 500 {
-			return "Video generation service is temporarily unavailable", "video_provider_error", statusCode
+			return serviceNoun + " is temporarily unavailable", providerErrCode, statusCode, false
 		}
-		return "Video generation service is temporarily unavailable", "video_provider_error", http.StatusBadGateway
+		return serviceNoun + " is temporarily unavailable", providerErrCode, http.StatusBadGateway, false
 	}
 
 	if statusCode == http.StatusTooManyRequests {
-		return "Video generation service is temporarily busy; please retry shortly", "upstream_crowded", http.StatusTooManyRequests
+		return serviceNoun + " is temporarily busy; please retry shortly", "upstream_crowded", http.StatusTooManyRequests, true
 	}
-	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode == http.StatusNotFound || statusCode >= 500 {
-		if statusCode >= 500 {
-			return "Video generation service is temporarily unavailable", "video_provider_error", statusCode
-		}
-		return "Video generation service is temporarily unavailable", "video_provider_error", http.StatusBadGateway
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode == http.StatusNotFound {
+		return serviceNoun + " is temporarily unavailable", providerErrCode, http.StatusBadGateway, true
+	}
+	if statusCode >= 500 {
+		return serviceNoun + " is temporarily unavailable", providerErrCode, statusCode, false
 	}
 	if statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity {
 		clean := strings.TrimSpace(common.MaskSensitiveInfo(relaycommon.SanitizePollFailureReason(relaycommon.StripUpstreamRequestID(errMsg))))
 		if clean == "" {
-			clean = "Invalid MAGI-2 video generation parameters"
+			clean = invalidParamMsg
 		}
-		return clean, "invalid_video_parameters", statusCode
+		return clean, invalidParamCode, statusCode, true
 	}
-	return "Video generation request could not be completed", "video_provider_error", http.StatusBadGateway
+	return requestNoun + " could not be completed", providerErrCode, http.StatusBadGateway, false
+}
+
+// SanitizeMagiSubmitError translates a non-2xx or 2xx-error-envelope TokenHub
+// MAGI-2 submit response into clean, sanitized error copy, canonical code, and
+// effective HTTP status without leaking upstream JSON envelopes, request_id
+// values, or provider hostnames into user replies or persisted task.FailReason.
+// Raw provider bodies stay in service.VideoProviderDiagnosticKey for operators.
+func SanitizeMagiSubmitError(statusCode int, body []byte) (message, code string, effectiveStatus int) {
+	msg, c, status, _ := SanitizeTokenHubSubmitError("magi", statusCode, body)
+	return msg, c, status
 }
 
 // ── Billing ──────────────────────────────────────────────────────────────────

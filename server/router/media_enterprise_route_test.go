@@ -62,6 +62,11 @@ func TestEnterpriseManagedMediaRoutesReachValidationAndTokenAuth(t *testing.T) {
 				{"POST", "/v1/video-smart-erase/tasks/task_1/recover", `{}`, 401},
 				{"POST", "/v1/video-smart-erase/tasks/task_1/cancel", `{}`, 401},
 				{"DELETE", "/v1/video-smart-erase/tasks/task_1", "", 503},
+				{"GET", "/v1/3d/capabilities", "", 401},
+				{"POST", "/v1/3d/tasks", `{"model":"hy-3d-3.6","prompt":"cube"}`, 401},
+				{"GET", "/v1/3d/tasks/task_1", "", 401},
+				{"GET", "/v1/3d/tasks/task_1/content", "", 401},
+				{"DELETE", "/v1/3d/tasks/task_1", "", 503},
 			}
 			for _, ref := range []string{"attempt", "original/", "/", "a/b%2F+?#"} {
 				cases = append(cases, struct {
