@@ -60,6 +60,7 @@ const routerMap = {
   subscription: '/console/subscription',
   business: '/console/business',
   admin_data: '/console/admin/data',
+  admin_showcase: '/console/admin/showcase',
   admin_log: '/console/admin/log',
   admin_task: '/console/admin/task',
   admin_topup: '/console/admin/topup',
@@ -91,6 +92,7 @@ const analyticsEntryMap = {
   subscription: 'subscription_admin',
   business: 'business_review',
   admin_data: 'admin_data_overview',
+  admin_showcase: 'admin_showcase_catalog',
   admin_log: 'admin_usage_logs',
   admin_task: 'admin_task_logs',
   admin_topup: 'admin_topup_orders',
@@ -326,6 +328,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('数据概览'),
         itemKey: 'admin_data',
         to: '/console/admin/data',
+        className: hasAdminRole ? '' : 'tableHiddle',
+      },
+      {
+        text: t('案例墙管理'),
+        itemKey: 'admin_showcase',
+        to: '/console/admin/showcase',
         className: hasAdminRole ? '' : 'tableHiddle',
       },
       {

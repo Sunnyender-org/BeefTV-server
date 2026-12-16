@@ -300,6 +300,9 @@ func migrateDB() error {
 	if err := EnsureDefaultBeefTVMembershipPlans(); err != nil {
 		return err
 	}
+	if err := EnsureDefaultBeefTVShowcaseCases(); err != nil {
+		return err
+	}
 	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
 		return err
 	}
@@ -372,6 +375,9 @@ func migrateDBFast() error {
 		return err
 	}
 	if err := EnsureDefaultBeefTVMembershipPlans(); err != nil {
+		return err
+	}
+	if err := EnsureDefaultBeefTVShowcaseCases(); err != nil {
 		return err
 	}
 	if err := EnsureCloudSyncSpaceIndexes(); err != nil {
@@ -543,6 +549,7 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&BeefTVTeamWalletLedger{}, "BeefTVTeamWalletLedger"},
 		namedMigrationModel{&BeefTVMediaJob{}, "BeefTVMediaJob"},
 		namedMigrationModel{&BeefTVMediaMonthlyUsage{}, "BeefTVMediaMonthlyUsage"},
+		namedMigrationModel{&BeefTVShowcaseCase{}, "BeefTVShowcaseCase"},
 	)
 	return migrations
 }

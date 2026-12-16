@@ -71,6 +71,7 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.GET("/support/wechat/messages", middleware.RootAuth(), controller.ListWeComKFMessages)
 	apiRouter.GET("/enterprise/workspace", middleware.UserAuth(), controller.GetEnterpriseWorkspace)
 
+	apiRouter.GET("/beeftv/showcase", controller.GetBeefTVShowcaseCatalog)
 	beeftvRoute := apiRouter.Group("/beeftv")
 	beeftvRoute.Use(middleware.UserAuth())
 	{
@@ -106,6 +107,11 @@ func SetApiRouter(router *gin.Engine) {
 		beeftvAdminRoute.PUT("/teams/:public_id/members/:user_id", controller.AdminUpdateBeefTVTeamMember)
 		beeftvAdminRoute.DELETE("/teams/:public_id/members/:user_id", controller.AdminRemoveBeefTVTeamMember)
 		beeftvAdminRoute.GET("/cloud-sync/overview", controller.AdminGetCloudSyncOverview)
+		beeftvAdminRoute.GET("/showcase", controller.AdminListBeefTVShowcaseCases)
+		beeftvAdminRoute.POST("/showcase", controller.AdminCreateBeefTVShowcaseCase)
+		beeftvAdminRoute.PUT("/showcase/:id", controller.AdminUpdateBeefTVShowcaseCase)
+		beeftvAdminRoute.DELETE("/showcase/:id", controller.AdminDeleteBeefTVShowcaseCase)
+		beeftvAdminRoute.POST("/showcase/reorder", controller.AdminReorderBeefTVShowcaseCases)
 	}
 	beeftvRootRoute := apiRouter.Group("/beeftv/admin")
 	beeftvRootRoute.Use(middleware.RootAuth())

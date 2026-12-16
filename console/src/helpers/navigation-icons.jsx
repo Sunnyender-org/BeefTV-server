@@ -47,6 +47,7 @@ import {
   Cpu,
   Cloud,
   Users,
+  Film,
 } from 'lucide-react';
 
 // 获取侧边栏Lucide图标组件
@@ -108,6 +109,8 @@ export function getLucideIcon(key, selected = false) {
       return <BarChart3 {...commonProps} color={iconColor} />;
     case 'admin_data':
       return <PieChart {...commonProps} color={iconColor} />;
+    case 'admin_showcase':
+      return <Film {...commonProps} color={iconColor} />;
     case 'admin_log':
       return <ScrollText {...commonProps} color={iconColor} />;
     case 'admin_task':

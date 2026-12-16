@@ -208,6 +208,11 @@ export default function SettingsSidebarModulesAdmin(props) {
           description: t('全站模型与用户净消耗分析'),
         },
         {
+          key: 'admin_showcase',
+          title: t('案例墙管理'),
+          description: t('管理创建页「一秒做同款」案例墙目录与预览配置'),
+        },
+        {
           key: 'admin_log',
           title: t('全站日志'),
           description: t('全平台使用与消费日志查询'),

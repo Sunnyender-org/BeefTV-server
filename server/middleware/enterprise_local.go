@@ -356,7 +356,7 @@ func enterpriseWebRoute(method, path string) bool {
 		return true
 	}
 	switch path {
-	case "", "/login", "/register", "/reset", "/user/reset", "/oauth/google", "/pricing", "/terms", "/user-agreement", "/privacy", "/privacy-policy", "/status", "/console", "/console/token", "/token", "/console/log", "/console/task", "/task", "/console/compute", "/compute", "/console/topup", "/console/membership", "/membership", "/console/cloud-space", "/cloud-space", "/console/team", "/team", "/console/pricing", "/console/models", "/models", "/console/account", "/console/personal", "/console/docs", "/console/status", "/docs", "/desktop-auth", "/console/channel", "/channel", "/console/user", "/user", "/console/deployment", "/deployment", "/console/redemption", "/redemption", "/console/business", "/business", "/console/risk", "/risk", "/console/subscription", "/subscription", "/console/setting", "/setting", "/console/admin/data", "/console/admin/log", "/console/admin/task", "/console/admin/topup", "/favicon.ico", "/global-icon.svg", "/logo.png", "/logo.svg":
+	case "", "/login", "/register", "/reset", "/user/reset", "/oauth/google", "/pricing", "/terms", "/user-agreement", "/privacy", "/privacy-policy", "/status", "/console", "/console/token", "/token", "/console/log", "/console/task", "/task", "/console/compute", "/compute", "/console/topup", "/console/membership", "/membership", "/console/cloud-space", "/cloud-space", "/console/team", "/team", "/console/pricing", "/console/models", "/models", "/console/account", "/console/personal", "/console/docs", "/console/status", "/docs", "/desktop-auth", "/console/channel", "/channel", "/console/user", "/user", "/console/deployment", "/deployment", "/console/redemption", "/redemption", "/console/business", "/business", "/console/risk", "/risk", "/console/subscription", "/subscription", "/console/setting", "/setting", "/console/admin/data", "/console/admin/showcase", "/console/admin/log", "/console/admin/task", "/console/admin/topup", "/favicon.ico", "/global-icon.svg", "/logo.png", "/logo.svg":
 		return true
 	}
 	for _, prefix := range []string{"/assets/", "/beeftv/", "/enterprise/", "/global-docs/", "/docs/", "/console/docs/", "/console/token/", "/token/", "/console/business/", "/business/", "/console/risk/", "/risk/"} {
@@ -395,6 +395,8 @@ func enterpriseWeComKFRoute(brand, method, path string) bool {
 
 func enterpriseBeefTVTeamMembershipRoute(method, path string) bool {
 	switch path {
+	case "/api/beeftv/showcase":
+		return method == http.MethodGet || method == http.MethodHead
 	case "/api/beeftv/membership":
 		return method == http.MethodGet
 	case "/api/beeftv/membership/subscribe":

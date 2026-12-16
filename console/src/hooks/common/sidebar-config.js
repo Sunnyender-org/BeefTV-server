@@ -40,6 +40,7 @@ export const DEFAULT_ADMIN_CONFIG = {
   admin: {
     enabled: true,
     admin_data: true,
+    admin_showcase: true,
     channel: true,
     risk: true,
     models: true,

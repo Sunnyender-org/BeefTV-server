@@ -74,6 +74,7 @@ const RiskControl = lazy(() => import('../RiskControl'));
 const Subscription = lazy(() => import('../Subscription'));
 const Setting = lazy(() => import('../Setting'));
 const AdminData = lazy(() => import('../AdminData'));
+const AdminShowcase = lazy(() => import('../AdminShowcase'));
 const AdminLog = lazy(() => import('../Log'));
 const AdminTask = lazy(() => import('../Task'));
 const AdminTopUp = lazy(() => import('../TopUp'));
@@ -463,6 +464,10 @@ export default function EnterpriseApp() {
                   <Route
                     path='/console/admin/data'
                     element={adminGated(<AdminData />)}
+                  />
+                  <Route
+                    path='/console/admin/showcase'
+                    element={adminGated(<AdminShowcase />)}
                   />
                   <Route
                     path='/console/admin/log'
