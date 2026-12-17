@@ -137,3 +137,129 @@ func TestFormatUpstreamImageReferenceErrorAttributesExactSlotAndRedactsURLs(t *t
 		})
 	}
 }
+
+func TestNormalizeTaskPublicErrorContentModerationStageAndSlots(t *testing.T) {
+	cases := []struct {
+		name   string
+		raw    string
+		wantZH string
+		wantEN string
+	}{
+		{
+			name:   "single reference image slot",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn, sub_label=WomenChest, slot=2, role=reference_image)",
+			wantZH: "第 2 张参考图（@图片2）未通过内容安全审核，本次未扣费，请更换该参考图后重试",
+			wantEN: "Reference image #2 (@image2) did not pass content moderation; no charge was incurred, please replace that reference image and retry",
+		},
+		{
+			name:   "multiple reference image slots",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn, sub_label=WomenPrivatePart, slots=1,2, role=reference_image)",
+			wantZH: "第 1、2 张参考图（@图片1、@图片2）未通过内容安全审核，本次未扣费，请更换这些参考图后重试",
+			wantEN: "Reference images #1, #2 (@image1, @image2) did not pass content moderation; no charge was incurred, please replace those reference images and retry",
+		},
+		{
+			name:   "first frame keyframe",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn, slot=1, role=first_frame)",
+			wantZH: "首帧参考图未通过内容安全审核，本次未扣费，请更换首帧图片后重试",
+			wantEN: "First-frame reference image did not pass content moderation; no charge was incurred, please replace that reference image and retry",
+		},
+		{
+			name:   "last frame keyframe",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn, slot=2, role=last_frame)",
+			wantZH: "尾帧参考图未通过内容安全审核，本次未扣费，请更换尾帧图片后重试",
+			wantEN: "Last-frame reference image did not pass content moderation; no charge was incurred, please replace that reference image and retry",
+		},
+		{
+			name:   "both first and last frame",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn, slots=1,2, role=first_and_last_frame)",
+			wantZH: "首尾帧参考图未通过内容安全审核，本次未扣费，请更换首尾帧图片后重试",
+			wantEN: "First- and last-frame reference images did not pass content moderation; no charge was incurred, please replace those reference images and retry",
+		},
+		{
+			name:   "prompt and reference images combined",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_text+input_ref_image, media=image, label=Porn, slots=1,2, role=reference_image)",
+			wantZH: "输入提示词及第 1、2 张参考图（@图片1、@图片2）未通过内容安全审核，本次未扣费，请调整提示词并更换对应参考图后重试",
+			wantEN: "Input prompt and reference images #1, #2 (@image1, @image2) did not pass content moderation; no charge was incurred, please adjust your prompt and replace the flagged reference image(s) before retrying",
+		},
+		{
+			name:   "single reference video slot",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_video, media=video, label=Porn, slot=1, role=reference_video)",
+			wantZH: "第 1 个参考视频（@视频1）未通过内容安全审核，本次未扣费，请更换该参考视频后重试",
+			wantEN: "Reference video #1 (@video1) did not pass content moderation; no charge was incurred, please replace that reference video and retry",
+		},
+		{
+			name:   "multiple reference video slots",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_video, media=video, label=Porn, slots=1,2, role=reference_video)",
+			wantZH: "第 1、2 个参考视频（@视频1、@视频2）未通过内容安全审核，本次未扣费，请更换这些参考视频后重试",
+			wantEN: "Reference videos #1, #2 (@video1, @video2) did not pass content moderation; no charge was incurred, please replace those reference videos and retry",
+		},
+		{
+			name:   "reference image without explicit slot",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_ref_image, media=image, label=Porn)",
+			wantZH: "上传的参考图未通过内容安全审核，本次未扣费，请更换参考图后重试",
+			wantEN: "Uploaded reference image did not pass content moderation; no charge was incurred, please replace the reference image and retry",
+		},
+		{
+			name:   "tts text input",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_tts, media=text, label=Porn)",
+			wantZH: "输入文本未通过内容安全审核，本次未扣费，请调整文本内容后重试",
+			wantEN: "Input text did not pass content moderation; no charge was incurred, please adjust your text and retry",
+		},
+		{
+			name:   "input text only",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_text, media=text, label=Porn, sub_label=SexualBehavior)",
+			wantZH: "输入提示词未通过内容安全审核，本次未扣费，请调整提示词后重试",
+			wantEN: "Input prompt did not pass content moderation; no charge was incurred, please adjust your prompt and retry",
+		},
+		{
+			name:   "output video",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=output_video, media=image, label=Porn, sub_label=ACGPorn)",
+			wantZH: "生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试",
+			wantEN: "Generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry",
+		},
+		{
+			name:   "image upscale input",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_image_upscale, media=image, label=Porn)",
+			wantZH: "上传的图片未通过内容安全审核，本次未扣费，请更换图片后重试",
+			wantEN: "Uploaded image did not pass content moderation; no charge was incurred, please replace the image and retry",
+		},
+		{
+			name:   "video upscale input",
+			raw:    "content_moderation_rejected: Request or generated output did not pass content moderation (stage=input_video_upscale, media=video, label=Porn)",
+			wantZH: "上传的视频未通过内容安全审核，本次未扣费，请更换视频后重试",
+			wantEN: "Uploaded video did not pass content moderation; no charge was incurred, please replace the video and retry",
+		},
+		{
+			name:   "generic fallback without stage",
+			raw:    "Request or generated output did not pass content moderation",
+			wantZH: "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试",
+			wantEN: "Input or generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, ShouldNormalizeTaskPublicError("video_generation_failed", tc.raw))
+
+			gotZH, codeZH := NormalizeTaskPublicErrorForLang(tc.raw, "video_generation_failed", nil, true)
+			require.Equal(t, "content_moderation_rejected", codeZH)
+			require.Equal(t, tc.wantZH, gotZH)
+			require.NotContains(t, gotZH, "Porn")
+			require.NotContains(t, gotZH, "WomenChest")
+			require.NotContains(t, gotZH, "stage=")
+
+			gotEN, codeEN := NormalizeTaskPublicErrorForLang(tc.raw, "video_generation_failed", nil, false)
+			require.Equal(t, "content_moderation_rejected", codeEN)
+			require.Equal(t, tc.wantEN, gotEN)
+
+			// Idempotency: re-normalizing the already-localized message must preserve exact slot copy.
+			againZH, againCodeZH := NormalizeTaskPublicErrorForLang(gotZH, "content_moderation_rejected", nil, true)
+			require.Equal(t, "content_moderation_rejected", againCodeZH)
+			require.Equal(t, tc.wantZH, againZH)
+
+			againEN, againCodeEN := NormalizeTaskPublicErrorForLang(gotEN, "content_moderation_rejected", nil, false)
+			require.Equal(t, "content_moderation_rejected", againCodeEN)
+			require.Equal(t, tc.wantEN, againEN)
+		})
+	}
+}

@@ -77,6 +77,9 @@ var (
 	draftTaskResolutionPattern        = regexp.MustCompile(`(?i)\bdraft_task_id\b[^;\n]*?\b(?:requires?|only\s+supports?)\b[^;\n]*?\bResolution\s+"?([0-9]+[pPkK])"?`)
 	inputPlusDurationLimitPattern     = regexp.MustCompile(`(?i)input_video_duration\([^)]*\)\s*\+\s*duration\([^)]*\)\s*=\s*([0-9]+(?:\.[0-9]+)?)s\s+exceeds\s+([0-9]+(?:\.[0-9]+)?)s\s+limit`)
 	unsupportedImageFormatTaskPattern = regexp.MustCompile(`(?i)\bimage\s+format\s+([a-z0-9_+-]+)\s+is\s+not\s+supported\b`)
+	moderationStageTokenPattern       = regexp.MustCompile(`(?i)\bstage=([a-z0-9_+]+)`)
+	moderationRoleTokenPattern        = regexp.MustCompile(`(?i)\brole=([a-z0-9_]+)`)
+	moderationSlotsTokenPattern       = regexp.MustCompile(`(?i)\bslots?=([0-9]+(?:,[0-9]+)*)`)
 )
 
 func blamesOutputDelivery(lower string) bool {
@@ -1265,10 +1268,7 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 	}
 	if strings.EqualFold(code, "content_moderation_rejected") ||
 		strings.Contains(lowerMsg, "request or generated output did not pass content moderation") {
-		if !zh {
-			return "Input or generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry", "content_moderation_rejected"
-		}
-		return "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试", "content_moderation_rejected"
+		return formatContentModerationPublicError(msg, zh), "content_moderation_rejected"
 	}
 	if strings.EqualFold(code, "video_canceled") ||
 		strings.Contains(lowerMsg, "video generation request was canceled") {
@@ -1383,4 +1383,203 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 		code = "failed"
 	}
 	return msg, code
+}
+
+func parseModerationSlots(msg string) []int {
+	m := moderationSlotsTokenPattern.FindStringSubmatch(msg)
+	if len(m) < 2 {
+		return nil
+	}
+	parts := strings.Split(m[1], ",")
+	seen := make(map[int]struct{}, len(parts))
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || n <= 0 || n > 20 {
+			continue
+		}
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	return out
+}
+
+func lowerFirstASCII(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
+func formatModerationSlotSubject(kind, role string, slots []int, zh bool) (subject string, plural bool) {
+	if kind == "image" {
+		switch strings.ToLower(strings.TrimSpace(role)) {
+		case "first_frame":
+			if zh {
+				return "首帧参考图", false
+			}
+			return "First-frame reference image", false
+		case "last_frame":
+			if zh {
+				return "尾帧参考图", false
+			}
+			return "Last-frame reference image", false
+		case "first_and_last_frame":
+			if zh {
+				return "首尾帧参考图", true
+			}
+			return "First- and last-frame reference images", true
+		}
+	}
+	if len(slots) == 1 {
+		return ReferenceAssetSlotLabel(kind, slots[0], zh), false
+	}
+	if len(slots) > 1 {
+		nums := make([]string, len(slots))
+		enNums := make([]string, len(slots))
+		zhTags := make([]string, len(slots))
+		enTags := make([]string, len(slots))
+		tagZH, tagEN, nounZH, unitZH, nounEN := "图片", "image", "参考图", "张", "Reference images"
+		if kind == "video" {
+			tagZH, tagEN, nounZH, unitZH, nounEN = "视频", "video", "参考视频", "个", "Reference videos"
+		}
+		for i, n := range slots {
+			s := strconv.Itoa(n)
+			nums[i] = s
+			enNums[i] = "#" + s
+			zhTags[i] = "@" + tagZH + s
+			enTags[i] = "@" + tagEN + s
+		}
+		if zh {
+			return fmt.Sprintf("第 %s %s%s（%s）", strings.Join(nums, "、"), unitZH, nounZH, strings.Join(zhTags, "、")), true
+		}
+		return fmt.Sprintf("%s %s (%s)", nounEN, strings.Join(enNums, ", "), strings.Join(enTags, ", ")), true
+	}
+	if kind == "video" {
+		if zh {
+			return "上传的参考视频", false
+		}
+		return "Uploaded reference video", false
+	}
+	if zh {
+		return "上传的参考图", false
+	}
+	return "Uploaded reference image", false
+}
+
+func formatContentModerationPublicError(msg string, zh bool) string {
+	trimmed := strings.TrimSpace(msg)
+	lower := strings.ToLower(trimmed)
+	// Preserve already-localized moderation messages idempotently without downgrading to generic copy.
+	hasRawTokens := moderationStageTokenPattern.MatchString(trimmed) || strings.Contains(lower, "label=")
+	if !hasRawTokens {
+		if zh && strings.Contains(trimmed, "未通过内容安全审核") && strings.Contains(trimmed, "本次未扣费") {
+			return trimmed
+		}
+		if !zh && strings.Contains(lower, "did not pass content moderation") && strings.Contains(lower, "no charge was incurred") {
+			return trimmed
+		}
+	}
+
+	stage := ""
+	if m := moderationStageTokenPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		stage = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	role := ""
+	if m := moderationRoleTokenPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		role = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	slots := parseModerationSlots(trimmed)
+
+	switch stage {
+	case "input_text+input_ref_image":
+		subject, _ := formatModerationSlotSubject("image", role, slots, zh)
+		if zh {
+			return fmt.Sprintf("输入提示词及%s未通过内容安全审核，本次未扣费，请调整提示词并更换对应参考图后重试", subject)
+		}
+		return fmt.Sprintf("Input prompt and %s did not pass content moderation; no charge was incurred, please adjust your prompt and replace the flagged reference image(s) before retrying", lowerFirstASCII(subject))
+	case "input_text+input_ref_video":
+		subject, _ := formatModerationSlotSubject("video", role, slots, zh)
+		if zh {
+			return fmt.Sprintf("输入提示词及%s未通过内容安全审核，本次未扣费，请调整提示词并更换对应参考视频后重试", subject)
+		}
+		return fmt.Sprintf("Input prompt and %s did not pass content moderation; no charge was incurred, please adjust your prompt and replace the flagged reference video(s) before retrying", lowerFirstASCII(subject))
+	case "input_ref_image":
+		subject, plural := formatModerationSlotSubject("image", role, slots, zh)
+		if zh {
+			switch role {
+			case "first_frame":
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换首帧图片后重试", subject)
+			case "last_frame":
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换尾帧图片后重试", subject)
+			case "first_and_last_frame":
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换首尾帧图片后重试", subject)
+			}
+			if plural {
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换这些参考图后重试", subject)
+			}
+			if len(slots) == 1 {
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换该参考图后重试", subject)
+			}
+			return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换参考图后重试", subject)
+		}
+		if plural {
+			return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace those reference images and retry", subject)
+		}
+		if len(slots) == 1 || role == "first_frame" || role == "last_frame" {
+			return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace that reference image and retry", subject)
+		}
+		return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace the reference image and retry", subject)
+	case "input_ref_video":
+		subject, plural := formatModerationSlotSubject("video", role, slots, zh)
+		if zh {
+			if plural {
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换这些参考视频后重试", subject)
+			}
+			if len(slots) == 1 {
+				return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换该参考视频后重试", subject)
+			}
+			return fmt.Sprintf("%s未通过内容安全审核，本次未扣费，请更换参考视频后重试", subject)
+		}
+		if plural {
+			return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace those reference videos and retry", subject)
+		}
+		if len(slots) == 1 {
+			return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace that reference video and retry", subject)
+		}
+		return fmt.Sprintf("%s did not pass content moderation; no charge was incurred, please replace the reference video and retry", subject)
+	case "input_image_upscale", "input_matting":
+		if zh {
+			return "上传的图片未通过内容安全审核，本次未扣费，请更换图片后重试"
+		}
+		return "Uploaded image did not pass content moderation; no charge was incurred, please replace the image and retry"
+	case "input_video_upscale", "input_video_depth":
+		if zh {
+			return "上传的视频未通过内容安全审核，本次未扣费，请更换视频后重试"
+		}
+		return "Uploaded video did not pass content moderation; no charge was incurred, please replace the video and retry"
+	case "input_tts", "input_tts_ref":
+		if zh {
+			return "输入文本未通过内容安全审核，本次未扣费，请调整文本内容后重试"
+		}
+		return "Input text did not pass content moderation; no charge was incurred, please adjust your text and retry"
+	case "input_text", "prompt_expander":
+		if zh {
+			return "输入提示词未通过内容安全审核，本次未扣费，请调整提示词后重试"
+		}
+		return "Input prompt did not pass content moderation; no charge was incurred, please adjust your prompt and retry"
+	case "output_video", "output_image":
+		if zh {
+			return "生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试"
+		}
+		return "Generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry"
+	default:
+		if zh {
+			return "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试"
+		}
+		return "Input or generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry"
+	}
 }
