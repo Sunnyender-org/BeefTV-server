@@ -21,6 +21,7 @@ const (
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
 	ContextKeyTokenDesktopManaged    ContextKey = "token_beeftv_desktop_managed"
 	ContextKeyTokenWebManaged        ContextKey = "token_beeftv_web_managed"
+	ContextKeyTeamExcludedModels     ContextKey = "beeftv_team_excluded_models"
 	ContextKeyTeamId                 ContextKey = "beeftv_team_id"
 	ContextKeyTeamPublicId           ContextKey = "beeftv_team_public_id"
 

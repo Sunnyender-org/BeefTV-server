@@ -71,7 +71,11 @@ func ReserveVideoBatch(ctx context.Context, submissionID string, batch *VideoBat
 		source := "wallet"
 		teamBillingMonth := ""
 		if market == WalletMarketEnterprise && primary.PrivateData.TeamID > 0 {
-			month, err := DecreaseTeamQuotaStrictWithDB(tx, primary.PrivateData.TeamID, primary.UserId, int64(total), time.Now())
+			names := make([]string, len(tasks))
+			for i, task := range tasks {
+				names[i] = task.Properties.OriginModelName
+			}
+			month, err := DecreaseTeamQuotaStrictWithDB(tx, primary.PrivateData.TeamID, primary.UserId, int64(total), time.Now(), names...)
 			if err != nil {
 				return err
 			}

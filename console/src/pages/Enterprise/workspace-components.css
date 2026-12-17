@@ -276,6 +276,9 @@ body.beeftv-workspace-active .semi-modal-footer {
 .beeftv-workspace .workspace-feedback-detail { display: grid; justify-items: start; gap: 12px; }
 .beeftv-workspace .global-usage-row[data-expanded='true'] { background: var(--workspace-hover); }
 
+/* Keep the console content width stable when a longer tab needs a classic scrollbar. */
+html:has(> body.beeftv-workspace-active) { scrollbar-gutter: stable; }
+
 /* Keep workspaces on the same horizontal baseline, including flex pages. */
 .beeftv-site-app .beeftv-workspace .global-console-page > .global-console-shell {
   max-inline-size: 1080px;

@@ -59,7 +59,7 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 
 	matched := make([]upscaleSupportedModel, 0, len(candidates))
 	for _, cand := range candidates {
-		if limited && !allow[cand.item.ID] {
+		if (limited && !allow[cand.item.ID]) || service.TeamModelExcludedForContext(c, cand.item.ID) {
 			continue
 		}
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
@@ -94,7 +94,7 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 
 func isMPSSmartEraseModelReady(c *gin.Context, modelID string) bool {
 	limited, allow := service.TokenModelAllowlist(c)
-	if limited && !allow[modelID] {
+	if (limited && !allow[modelID]) || service.TeamModelExcludedForContext(c, modelID) {
 		return false
 	}
 	if model.DB == nil {
@@ -173,7 +173,7 @@ func buildMPSSmartEraseMatrix(c *gin.Context) gin.H {
 
 func isMPSSmartEraseModelDomesticStageReady(c *gin.Context, modelID string) bool {
 	limited, allow := service.TokenModelAllowlist(c)
-	if limited && !allow[modelID] {
+	if (limited && !allow[modelID]) || service.TeamModelExcludedForContext(c, modelID) {
 		return false
 	}
 	if model.DB == nil {

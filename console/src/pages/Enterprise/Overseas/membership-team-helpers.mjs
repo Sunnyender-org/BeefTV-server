@@ -150,7 +150,9 @@ export function memberStatusLabel(status) {
     case 'active':
       return '正常';
     case 'frozen':
-      return '已冻结';
+      return '停用';
+    case 'revoked':
+      return '已注销';
     case 'removed':
       return '已移除';
     default:

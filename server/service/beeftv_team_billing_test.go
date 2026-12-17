@@ -169,3 +169,24 @@ func TestTeamBillingSessionStrictNoFallbackToPersonalWallet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 5000, entQ, "personal enterprise wallet must never be touched for frozen team member")
 }
+
+func TestTeamBillingSessionExcludedModel(t *testing.T) {
+	owner, member, team := setupTeamBillingFixtures(t, 1000, 500, model.BeefTVLimitModeUnlimited, 0)
+	excluded := []string{"gpt-image-1"}
+	params := model.BeefTVUpdateMemberParams{TeamPublicID: team.PublicID, ActorUserID: owner, TargetUserID: member, ExcludedModels: &excluded}
+	_, err := model.UpdateBeefTVTeamMember(params)
+	require.NoError(t, err)
+	info := mcRelayInfo(member, "team-exclusions")
+	info.TeamID, info.TeamPublicID, info.WalletMarket = team.ID, team.PublicID, model.WalletMarketEnterprise
+	info.OriginModelName = "gpt-image-1"
+	denied := PreConsumeBilling(mcCtx(), 100, info)
+	require.NotNil(t, denied)
+	require.Equal(t, 403, denied.StatusCode)
+	fresh, err := model.GetBeefTVTeamByID(team.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1000, fresh.Quota)
+	excluded = []string{}
+	_, err = model.UpdateBeefTVTeamMember(params)
+	require.NoError(t, err)
+	require.Nil(t, PreConsumeBilling(mcCtx(), 100, info))
+}

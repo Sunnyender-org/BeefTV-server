@@ -142,7 +142,7 @@ body.beeftv-workspace-active .beeftv-workspace :is(p, span, a, button, label,
 
 /* Dense records are a deliberate variant of body typography, not a new heading tier.
    Scope to data regions: page titles, charts and filter controls keep their hierarchy. */
-.beeftv-workspace .global-usage-page {
+.beeftv-workspace :is(.global-usage-page, .enterprise-membership-page) {
   --workspace-text-data: .75rem;
   --workspace-leading-data: 1.125rem;
   --workspace-text-data-emphasis: .8125rem;

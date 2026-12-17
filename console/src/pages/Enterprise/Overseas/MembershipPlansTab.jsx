@@ -17,7 +17,7 @@ function formatOrderStatus(status) {
     case 'expired':
       return { text: '已过期', tone: 'muted' };
     case 'failed':
-      return { text: '已取消', tone: 'muted' };
+      return { text: '支付失败', tone: 'danger' };
     default:
       return { text: status || '处理中', tone: 'muted' };
   }
@@ -59,20 +59,17 @@ export default function MembershipPlansTab({
           return (
             <article
               key={plan.code}
-              className={`enterprise-plan-card${isStudio ? ' is-featured' : ''}`}
+              className={`enterprise-plan-card${isCurrentPersonal ? ' is-current' : ''}`}
             >
               <div className='enterprise-plan-card-head'>
-                <div>
+                <div className='enterprise-plan-title'>
                   <h3>{plan.name}</h3>
-                  {plan.description && (
-                    <p className='enterprise-plan-desc'>{plan.description}</p>
+                  {isCurrentPersonal && (
+                    <span className='enterprise-pill enterprise-pill--success'>当前方案</span>
                   )}
                 </div>
-                {isCurrentPersonal && (
-                  <span className='enterprise-pill enterprise-pill--success'>当前方案</span>
-                )}
-                {isStudio && (
-                  <span className='enterprise-pill enterprise-pill--accent'>团队云同步席位</span>
+                {plan.description && (
+                  <p className='enterprise-plan-desc'>{plan.description}</p>
                 )}
               </div>
 
@@ -86,16 +83,10 @@ export default function MembershipPlansTab({
                 )}
               </div>
 
-              {isStudio && seatFen > 0 && (
-                <p className='enterprise-plan-extra-seat'>
-                  含 {plan.included_seats} 个可分配云同步席位，增购 {formatFenCNY(seatFen)} / 人 {cycleUnit}
-                </p>
-              )}
-
               <ul className='enterprise-plan-features'>
                 <li>
                   <Check aria-hidden='true' />
-                  <span>{formatBytes(plan.storage_limit_bytes)} 云端存储空间</span>
+                  <span>{formatBytes(plan.storage_limit_bytes)} 云端存储</span>
                 </li>
                 <li>
                   <Check aria-hidden='true' />
@@ -109,8 +100,8 @@ export default function MembershipPlansTab({
                   <Check aria-hidden='true' />
                   <span>
                     {isStudio
-                      ? `含 ${plan.included_seats} 个云同步席位（可自由分配给团队成员，最高支持 ${plan.max_seats} 席）`
-                      : '个人独立云空间（与团队空间隔离）'}
+                      ? `含 ${plan.included_seats} 个可分配云同步席位，最多 ${plan.max_seats} 席`
+                      : '个人独立云空间'}
                   </span>
                 </li>
                 {plan.web_access_enabled && (
@@ -118,8 +109,8 @@ export default function MembershipPlansTab({
                     <Check aria-hidden='true' />
                     <span>
                       {isStudio
-                        ? '已分配云同步席位的成员支持 BeefTV 网页版在线创作'
-                        : '支持 BeefTV 网页版在线创作'}
+                        ? '有席位的成员可使用 BeefTV 网页版'
+                        : '支持 BeefTV 网页版'}
                     </span>
                   </li>
                 )}
@@ -131,10 +122,10 @@ export default function MembershipPlansTab({
                     </span>
                   </li>
                 )}
-                {isStudio && (
+                {isStudio && seatFen > 0 && (
                   <li>
                     <Check aria-hidden='true' />
-                    <span>团队可免费创建（最多 100 人共享算力池），按需为成员开启云同步</span>
+                    <span>增购席位 {formatFenCNY(seatFen)} / 人 {cycleUnit}</span>
                   </li>
                 )}
               </ul>
@@ -147,13 +138,13 @@ export default function MembershipPlansTab({
                 ) : (
                   <button
                     type='button'
-                    className={`global-button${isStudio ? '' : ' secondary'}`}
+                    className={`global-button${isStudio ? ' secondary' : ''}`}
                     disabled={busy}
                     onClick={() => onSubscribe(plan)}
                   >
                     {isStudio
                       ? ownedTeams.length > 0
-                        ? '为团队开通或续费 Studio 云空间'
+                        ? '开通或续费 Studio'
                         : '开通 Studio 团队云空间'
                       : isCurrentPersonal
                         ? '续费 Pro 个人云空间'
@@ -166,17 +157,12 @@ export default function MembershipPlansTab({
         })}
       </div>
 
-      <p className='enterprise-plans-footnote'>
-        说明：云空间套餐与增购云同步席位均通过微信支付或支付宝独立扫码结算，与个人算力余额完全分开，不扣减算力余额、不做自动扣费；创建团队与团队共享算力池免费开放，AI 模型生成算力按实际用量独立计费。
-      </p>
-
       {membershipOrders.length > 0 && (
         <div className='enterprise-membership-orders-card'>
           <div className='enterprise-membership-orders-head'>
-            <h3>云空间独立订单记录</h3>
-            <span>仅展示个人云空间、Studio 团队云空间与增购云同步席位支付记录，与算力充值明细分开</span>
+            <h3>云空间订单</h3>
           </div>
-          <div className='enterprise-membership-orders-table-wrap'>
+          <div className='enterprise-membership-orders-table-wrap' tabIndex={0} role='region' aria-label='云空间订单'>
             <table className='enterprise-membership-orders-table'>
               <thead>
                 <tr>

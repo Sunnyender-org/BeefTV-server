@@ -87,7 +87,7 @@ export function formatDeleteApiKeyWarning(item) {
     : `删除“${label}”后，使用此密钥的工具将无法继续调用。此操作无法撤销。`;
 }
 
-export default function GlobalApiKeys({ initialItems } = {}) {
+export default function GlobalApiKeys({ initialItems, requestedTeamId } = {}) {
   const statusContext = useContext(StatusContext);
   const statusState = Array.isArray(statusContext) ? statusContext[0] : statusContext?.state;
   const userContext = useContext(UserContext);
@@ -117,7 +117,8 @@ export default function GlobalApiKeys({ initialItems } = {}) {
   const [revealed, setRevealed] = useState(null);
   const [selectedAgentKeyId, setSelectedAgentKeyId] = useState('');
   const [agentCollapsed, setAgentCollapsed] = useState(false);
-  const [availableTeams, setAvailableTeams] = useState([]);
+  const [availableTeams, setAvailableTeams] = useState(null);
+  const handledTeamRequest = useRef(null);
   const deletingSnapshot = useRef(null);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -166,19 +167,12 @@ export default function GlobalApiKeys({ initialItems } = {}) {
       .then((res) => {
         if (cancelled) return;
         const list = res?.data?.data?.teams;
-        if (Array.isArray(list)) {
-          setAvailableTeams(
-            list.filter(
-              (entry) =>
-                entry?.team?.id &&
-                entry?.team?.status === 'active' &&
-                entry?.my_member?.status === 'active',
-            ),
-          );
-        }
+        if (!Array.isArray(list)) throw new Error('无法读取团队列表');
+        setAvailableTeams(list.filter(entry => entry?.team?.id &&
+          entry.team.status === 'active' && entry.my_member?.status === 'active'));
       })
       .catch(() => {
-        // Teams are optional; keep personal key creation available even if teams endpoint is absent.
+        if (!cancelled) setAvailableTeams([]);
       });
     return () => {
       cancelled = true;
@@ -264,7 +258,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
     });
   }
 
-  const openCreateModal = () => {
+  const startCreate = useCallback((teamPublicId) => {
     if (createBlocked) {
       setError('当前已暂停创建新的外部 API Key，请使用 BeefTV 客户端登录或通过官方 MCP / CLI 接入。');
       return;
@@ -272,9 +266,21 @@ export default function GlobalApiKeys({ initialItems } = {}) {
     setError('');
     setSubmitted(false);
     setEditing(null);
-    setForm(createInitialApiKeyForm(null, quotaPerUnit));
+    setForm({ ...createInitialApiKeyForm(null, quotaPerUnit), teamPublicId });
     setDialogMode('create');
-  };
+  }, [createBlocked, quotaPerUnit]);
+  const openCreateModal = () => startCreate('');
+
+  useEffect(() => {
+    if (!requestedTeamId || availableTeams === null || handledTeamRequest.current === requestedTeamId) return;
+    handledTeamRequest.current = requestedTeamId;
+    if (dialogMode) return;
+    if (availableTeams.some(entry => entry.team.id === requestedTeamId)) {
+      startCreate(requestedTeamId);
+    } else {
+      setError('目前无法为该团队创建密钥。请刷新页面重试，或返回团队协作检查成员状态。');
+    }
+  }, [requestedTeamId, availableTeams, dialogMode, startCreate]);
 
   const openEditModal = item => {
     setError('');
@@ -664,7 +670,7 @@ export default function GlobalApiKeys({ initialItems } = {}) {
             )}
           </div>
 
-          {dialogMode === 'create' && availableTeams.length > 0 && (
+          {dialogMode === 'create' && availableTeams?.length > 0 && (
             <div className='api-key-field'>
               <label htmlFor='api-key-team-scope'>计费空间</label>
               <select

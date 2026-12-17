@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -25,6 +26,7 @@ const (
 	BeefTVTeamMemberStatusActive  = "active"
 	BeefTVTeamMemberStatusFrozen  = "frozen"
 	BeefTVTeamMemberStatusRemoved = "removed"
+	BeefTVTeamMemberStatusRevoked = "revoked" // Permanent for this team and user, unlike a removal.
 
 	BeefTVLimitModeUnlimited = "unlimited"
 	BeefTVLimitModeTotal     = "total"
@@ -38,9 +40,9 @@ const (
 	BeefTVLedgerTransferOut = "transfer_out"
 	BeefTVLedgerAdminAdjust = "admin_adjust"
 
-	BeefTVMaxSingleTransferQuota             = int64(1_000_000) * 500_000 // ¥1,000,000 cap per single transfer
-	BeefTVTeamMaxMembers                     = 100
-	BeefTVUserMaxOwnedTeams                  = 5
+	BeefTVMaxSingleTransferQuota              = int64(1_000_000) * 500_000 // ¥1,000,000 cap per single transfer
+	BeefTVTeamMaxMembers                      = 100
+	BeefTVUserMaxOwnedTeams                   = 5
 	beefTVTeamCloudSyncSeatsBackfillOptionKey = "beeftv_team_cloud_sync_seats_backfilled_v1"
 )
 
@@ -51,7 +53,9 @@ var (
 	ErrBeefTVTeamInactive            = errors.New("团队已停用")
 	ErrBeefTVTeamPermissionDenied    = errors.New("无权执行此团队操作")
 	ErrBeefTVTeamMemberNotFound      = errors.New("你不是该团队的有效成员")
-	ErrBeefTVTeamMemberFrozen        = errors.New("你的团队成员权限已被冻结，请联系团队管理员")
+	ErrBeefTVTeamModelExcluded       = errors.New("团队未授权使用该模型，请联系团队管理员")
+	ErrBeefTVTeamMemberRevoked       = errors.New("该成员在此团队的资格已注销，无法重新加入")
+	ErrBeefTVTeamMemberFrozen        = errors.New("你的团队成员权限已停用，请联系团队管理员")
 	ErrBeefTVTeamQuotaInsufficient   = errors.New("团队共享余额不足，请联系团队管理员充值")
 	ErrBeefTVTeamMemberLimitExceeded = errors.New("已达到个人在当前团队的消费限额，请联系团队管理员调额")
 	ErrBeefTVTeamSeatFull            = errors.New("团队云同步席位已满，请先回收其他成员席位或增购云同步席位")
@@ -61,7 +65,7 @@ var (
 	ErrBeefTVUserOwnedTeamCapReached = errors.New("每个账号最多创建 5 个团队")
 	ErrBeefTVTeamAlreadyMember       = errors.New("你已经是该团队成员")
 	ErrBeefTVTeamInviteInvalid       = errors.New("团队邀请链接无效、已撤销或已过期")
-	ErrBeefTVTeamCannotModifyOwner   = errors.New("不能移除、冻结或降级团队负责人")
+	ErrBeefTVTeamCannotModifyOwner   = errors.New("不能移除、停用、注销或降级团队负责人")
 	ErrBeefTVTeamInvalidName         = errors.New("团队名称长度须在 1 到 60 个字符之间")
 	ErrBeefTVTeamInvalidLimit        = errors.New("成员额度设置不合法")
 	ErrBeefTVTeamInvalidTransfer     = errors.New("划转金额不合法")
@@ -96,21 +100,22 @@ func (BeefTVTeam) TableName() string {
 
 // BeefTVTeamMember controls a member's role, freeze status, and spend cap inside a BeefTVTeam.
 type BeefTVTeamMember struct {
-	ID                int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	TeamID            int    `json:"-" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:1;index"`
-	UserID            int    `json:"user_id" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:2;index"`
-	Role              string `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
-	Status            string `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
-	LimitMode         string `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
-	SpendLimitQuota   int64  `json:"spend_limit_quota" gorm:"not null;default:0"`
-	StorageLimitBytes int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
-	CloudSyncEnabled  bool   `json:"cloud_sync_enabled" gorm:"not null;default:false"`
-	TotalUsedQuota    int64  `json:"total_used_quota" gorm:"not null;default:0"`
-	MonthUsedQuota    int64  `json:"month_used_quota" gorm:"not null;default:0"`
-	UsageMonth        string `json:"usage_month" gorm:"type:varchar(7);not null;default:''"`
-	RequestCount      int64  `json:"request_count" gorm:"not null;default:0"`
-	JoinedAt          int64  `json:"joined_at" gorm:"bigint;not null;default:0"`
-	UpdatedAt         int64  `json:"updated_at" gorm:"bigint;not null;default:0"`
+	ID                int      `json:"id" gorm:"primaryKey;autoIncrement"`
+	TeamID            int      `json:"-" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:1;index"`
+	UserID            int      `json:"user_id" gorm:"not null;uniqueIndex:idx_btv_team_member,priority:2;index"`
+	Role              string   `json:"role" gorm:"type:varchar(16);not null;default:'member'"`
+	Status            string   `json:"status" gorm:"type:varchar(16);not null;default:'active';index"`
+	LimitMode         string   `json:"limit_mode" gorm:"type:varchar(16);not null;default:'unlimited'"`
+	SpendLimitQuota   int64    `json:"spend_limit_quota" gorm:"not null;default:0"`
+	ExcludedModels    []string `json:"excluded_models" gorm:"type:text;serializer:json"`
+	StorageLimitBytes int64    `json:"storage_limit_bytes" gorm:"not null;default:0"`
+	CloudSyncEnabled  bool     `json:"cloud_sync_enabled" gorm:"not null;default:false"`
+	TotalUsedQuota    int64    `json:"total_used_quota" gorm:"not null;default:0"`
+	MonthUsedQuota    int64    `json:"month_used_quota" gorm:"not null;default:0"`
+	UsageMonth        string   `json:"usage_month" gorm:"type:varchar(7);not null;default:''"`
+	RequestCount      int64    `json:"request_count" gorm:"not null;default:0"`
+	JoinedAt          int64    `json:"joined_at" gorm:"bigint;not null;default:0"`
+	UpdatedAt         int64    `json:"updated_at" gorm:"bigint;not null;default:0"`
 }
 
 func (BeefTVTeamMember) TableName() string {
@@ -566,6 +571,22 @@ func GetBeefTVTeamMember(teamID, userID int) (*BeefTVTeamMember, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// Team exclusions apply to public model IDs before upstream channel mapping.
+func TeamModelExcluded(excluded []string, name string) bool {
+	if len(excluded) == 0 {
+		return false
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	base, _ := ratio_setting.CompactBaseModelName(name)
+	match := ratio_setting.FormatMatchingModelName(base)
+	for _, denied := range excluded {
+		if strings.EqualFold(denied, name) || strings.EqualFold(denied, base) || strings.EqualFold(denied, match) {
+			return true
+		}
+	}
+	return false
 }
 
 // BeefTVTeamBillingState is the live authorization & balance snapshot used by TokenAuth and BillingSession.
@@ -1045,6 +1066,9 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 		hasExisting := false
 		if err := tx.Where("team_id = ? AND user_id = ?", team.ID, userID).First(&existingMember).Error; err == nil {
 			hasExisting = true
+			if existingMember.Status == BeefTVTeamMemberStatusRevoked {
+				return ErrBeefTVTeamMemberRevoked
+			}
 			if existingMember.Status == BeefTVTeamMemberStatusActive || existingMember.Status == BeefTVTeamMemberStatusFrozen {
 				return ErrBeefTVTeamAlreadyMember
 			}
@@ -1109,8 +1133,8 @@ func AcceptBeefTVTeamInvite(rawCode string, userID int, now time.Time) (*BeefTVT
 			existingMember.SpendLimitQuota = invite.SpendLimitQuota
 			existingMember.StorageLimitBytes = invite.StorageLimitBytes
 			existingMember.CloudSyncEnabled = grantCloudSync
-			// Preserve historical TotalUsedQuota, RequestCount, and same-month MonthUsedQuota
-			// so leaving and re-joining can never wipe audit history or reset spend caps.
+			// Preserve historical TotalUsedQuota, RequestCount, ExcludedModels, and same-month MonthUsedQuota
+			// so leaving and re-joining can never wipe audit history, reset spend caps, or bypass model exclusions.
 			if existingMember.UsageMonth != currentMonth {
 				existingMember.MonthUsedQuota = 0
 				existingMember.UsageMonth = currentMonth
@@ -1184,8 +1208,10 @@ type BeefTVUpdateMemberParams struct {
 	TargetUserID      int
 	Role              *string
 	Status            *string
+	ConfirmRevocation bool
 	LimitMode         *string
 	SpendLimitQuota   *int64
+	ExcludedModels    *[]string
 	StorageLimitBytes *int64
 	CloudSyncEnabled  *bool
 }
@@ -1215,7 +1241,7 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 			return ErrBeefTVTeamPermissionDenied
 		}
 		var target BeefTVTeamMember
-		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status != ?", team.ID, params.TargetUserID, BeefTVTeamMemberStatusRemoved).First(&target).Error; err != nil {
+		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status IN ?", team.ID, params.TargetUserID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrBeefTVTeamMemberNotFound
 			}
@@ -1242,11 +1268,21 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 
 		if params.Status != nil {
 			nextStatus := strings.ToLower(strings.TrimSpace(*params.Status))
-			if nextStatus != BeefTVTeamMemberStatusActive && nextStatus != BeefTVTeamMemberStatusFrozen {
-				return errors.New("无效的成员状态")
-			}
 			if target.Role == BeefTVTeamRoleOwner && nextStatus != BeefTVTeamMemberStatusActive {
 				return ErrBeefTVTeamCannotModifyOwner
+			}
+			switch nextStatus {
+			case BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen:
+			case BeefTVTeamMemberStatusRevoked:
+				if actor.Role != BeefTVTeamRoleOwner {
+					return ErrBeefTVTeamPermissionDenied
+				}
+				if !params.ConfirmRevocation {
+					return fmt.Errorf("%w: 请确认注销团队成员资格", ErrBeefTVInvalidInput)
+				}
+				target.CloudSyncEnabled = false
+			default:
+				return fmt.Errorf("%w: 无效的成员状态", ErrBeefTVInvalidInput)
 			}
 			target.Status = nextStatus
 		}
@@ -1282,7 +1318,7 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 					return ErrBeefTVTeamInactive
 				}
 				if target.Status != BeefTVTeamMemberStatusActive {
-					return fmt.Errorf("%w: 冻结状态的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
+					return fmt.Errorf("%w: 已停用的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
 				}
 				if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, nil, nowUnix); err != nil {
 					return err
@@ -1292,7 +1328,7 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 		}
 
 		target.UpdatedAt = nowUnix
-		if err := tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(map[string]any{
+		updates := map[string]any{
 			"role":                target.Role,
 			"status":              target.Status,
 			"limit_mode":          target.LimitMode,
@@ -1300,7 +1336,35 @@ func UpdateBeefTVTeamMember(params BeefTVUpdateMemberParams) (*BeefTVTeamMember,
 			"storage_limit_bytes": target.StorageLimitBytes,
 			"cloud_sync_enabled":  target.CloudSyncEnabled,
 			"updated_at":          target.UpdatedAt,
-		}).Error; err != nil {
+		}
+		if params.ExcludedModels != nil {
+			if target.Role == BeefTVTeamRoleOwner {
+				return ErrBeefTVTeamCannotModifyOwner
+			}
+			names := *params.ExcludedModels
+			if len(names) > 1000 {
+				return fmt.Errorf("%w: 最多排除 1000 个模型", ErrBeefTVInvalidInput)
+			}
+			target.ExcludedModels = make([]string, 0, len(names))
+			seen := make(map[string]bool, len(names))
+			for _, raw := range names {
+				name := strings.TrimSpace(raw)
+				if name == "" || len(name) > 255 || strings.ContainsAny(name, "\x00\r\n") {
+					return fmt.Errorf("%w: 无效的模型名称", ErrBeefTVInvalidInput)
+				}
+				key := strings.ToLower(name)
+				if !seen[key] {
+					seen[key] = true
+					target.ExcludedModels = append(target.ExcludedModels, name)
+				}
+			}
+			encoded, err := common.Marshal(target.ExcludedModels)
+			if err != nil || len(encoded) > 65535 {
+				return fmt.Errorf("%w: 模型列表过长", ErrBeefTVInvalidInput)
+			}
+			updates["excluded_models"] = string(encoded)
+		}
+		if err := tx.Model(&BeefTVTeamMember{}).Where("id = ?", target.ID).Updates(updates).Error; err != nil {
 			return err
 		}
 		updated = target
@@ -1333,7 +1397,7 @@ func RemoveBeefTVTeamMember(teamPublicID string, actorUserID int, targetUserID i
 			return ErrBeefTVTeamPermissionDenied
 		}
 		var target BeefTVTeamMember
-		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status != ?", team.ID, targetUserID, BeefTVTeamMemberStatusRemoved).First(&target).Error; err != nil {
+		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status IN ?", team.ID, targetUserID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrBeefTVTeamMemberNotFound
 			}
@@ -1376,7 +1440,7 @@ func DecreaseTeamQuotaStrict(teamID, userID int, amount int64, now time.Time) (s
 }
 
 // DecreaseTeamQuotaStrictWithDB joins an existing transaction (e.g. async video/image task reservation).
-func DecreaseTeamQuotaStrictWithDB(tx *gorm.DB, teamID, userID int, amount int64, now time.Time) (string, error) {
+func DecreaseTeamQuotaStrictWithDB(tx *gorm.DB, teamID, userID int, amount int64, now time.Time, models ...string) (string, error) {
 	if tx == nil {
 		return "", errors.New("database transaction is nil")
 	}
@@ -1439,6 +1503,11 @@ func DecreaseTeamQuotaStrictWithDB(tx *gorm.DB, teamID, userID int, amount int64
 		return "", ErrBeefTVTeamMemberNotFound
 	}
 
+	for _, name := range models {
+		if TeamModelExcluded(member.ExcludedModels, name) {
+			return "", ErrBeefTVTeamModelExcluded
+		}
+	}
 	monthUsed := member.EffectiveMonthUsed(now)
 	switch member.LimitMode {
 	case BeefTVLimitModeTotal:
@@ -1606,22 +1675,23 @@ func RefundTeamQuotaWithDB(tx *gorm.DB, teamID, userID int, amount int64, billin
 
 // BeefTVTeamMemberView enriches a member row with display user info for owner/admin views.
 type BeefTVTeamMemberView struct {
-	UserID            int    `json:"user_id"`
-	Username          string `json:"username"`
-	DisplayName       string `json:"display_name"`
-	Email             string `json:"email"`
-	Role              string `json:"role"`
-	Status            string `json:"status"`
-	LimitMode         string `json:"limit_mode"`
-	SpendLimitQuota   int64  `json:"spend_limit_quota"`
-	StorageLimitBytes int64  `json:"storage_limit_bytes"`
-	StorageUsedBytes  int64  `json:"storage_used_bytes"`
-	CloudSyncEnabled  bool   `json:"cloud_sync_enabled"`
-	TotalUsedQuota    int64  `json:"total_used_quota"`
-	MonthUsedQuota    int64  `json:"month_used_quota"`
-	UsageMonth        string `json:"usage_month"`
-	RequestCount      int64  `json:"request_count"`
-	JoinedAt          int64  `json:"joined_at"`
+	UserID            int      `json:"user_id"`
+	Username          string   `json:"username"`
+	DisplayName       string   `json:"display_name"`
+	Email             string   `json:"email"`
+	Role              string   `json:"role"`
+	Status            string   `json:"status"`
+	LimitMode         string   `json:"limit_mode"`
+	SpendLimitQuota   int64    `json:"spend_limit_quota"`
+	ExcludedModels    []string `json:"excluded_models"`
+	StorageLimitBytes int64    `json:"storage_limit_bytes"`
+	StorageUsedBytes  int64    `json:"storage_used_bytes"`
+	CloudSyncEnabled  bool     `json:"cloud_sync_enabled"`
+	TotalUsedQuota    int64    `json:"total_used_quota"`
+	MonthUsedQuota    int64    `json:"month_used_quota"`
+	UsageMonth        string   `json:"usage_month"`
+	RequestCount      int64    `json:"request_count"`
+	JoinedAt          int64    `json:"joined_at"`
 }
 
 func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberView, error) {
@@ -1630,7 +1700,7 @@ func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberVie
 	}
 	currentMonth := BeefTVBillingMonthCST(now)
 	var members []BeefTVTeamMember
-	if err := DB.Where("team_id = ? AND status != ?", teamID, BeefTVTeamMemberStatusRemoved).
+	if err := DB.Where("team_id = ? AND status IN ?", teamID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).
 		Order("CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC, id ASC").
 		Find(&members).Error; err != nil {
 		return nil, err
@@ -1678,6 +1748,7 @@ func ListBeefTVTeamMemberViews(teamID int, now time.Time) ([]BeefTVTeamMemberVie
 			Status:            m.Status,
 			LimitMode:         m.LimitMode,
 			SpendLimitQuota:   m.SpendLimitQuota,
+			ExcludedModels:    m.ExcludedModels,
 			StorageLimitBytes: m.StorageLimitBytes,
 			StorageUsedBytes:  storageUsedByUser[m.UserID],
 			CloudSyncEnabled:  m.CloudSyncEnabled,
@@ -2113,6 +2184,7 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 				"status":              BeefTVTeamMemberStatusActive,
 				"limit_mode":          limitMode,
 				"spend_limit_quota":   spendLimit,
+				"excluded_models":     "[]",
 				"storage_limit_bytes": params.StorageLimitBytes,
 				"cloud_sync_enabled":  params.CloudSyncEnabled,
 				"joined_at":           nowUnix,
@@ -2131,6 +2203,7 @@ func AdminAddBeefTVTeamMember(params AdminAddBeefTVTeamMemberParams, now time.Ti
 			existing.Status = BeefTVTeamMemberStatusActive
 			existing.LimitMode = limitMode
 			existing.SpendLimitQuota = spendLimit
+			existing.ExcludedModels = []string{}
 			existing.StorageLimitBytes = params.StorageLimitBytes
 			existing.CloudSyncEnabled = params.CloudSyncEnabled
 			existing.JoinedAt = nowUnix
@@ -2205,7 +2278,7 @@ func AdminUpdateBeefTVTeamMemberFull(actorRole int, teamPublicID string, targetU
 			return ErrBeefTVTeamPermissionDenied
 		}
 		var target BeefTVTeamMember
-		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status != ?", team.ID, targetUserID, BeefTVTeamMemberStatusRemoved).First(&target).Error; err != nil {
+		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status IN ?", team.ID, targetUserID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrBeefTVTeamMemberNotFound
 			}
@@ -2258,7 +2331,7 @@ func AdminUpdateBeefTVTeamMemberFull(actorRole int, teamPublicID string, targetU
 					return ErrBeefTVTeamInactive
 				}
 				if target.Status != BeefTVTeamMemberStatusActive {
-					return fmt.Errorf("%w: 冻结状态的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
+					return fmt.Errorf("%w: 已停用的成员无法分配云同步席位，请先恢复正常状态", ErrBeefTVInvalidInput)
 				}
 				if err := verifyTeamCloudSyncSeatAssignableTx(tx, team.ID, nil, nowUnix); err != nil {
 					return err
@@ -2366,7 +2439,7 @@ func AdminRemoveBeefTVTeamMember(actorRole int, teamPublicID string, targetUserI
 			return ErrBeefTVTeamPermissionDenied
 		}
 		var target BeefTVTeamMember
-		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status != ?", team.ID, targetUserID, BeefTVTeamMemberStatusRemoved).First(&target).Error; err != nil {
+		if err := forUpdateTx(tx).Where("team_id = ? AND user_id = ? AND status IN ?", team.ID, targetUserID, []string{BeefTVTeamMemberStatusActive, BeefTVTeamMemberStatusFrozen}).First(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrBeefTVTeamMemberNotFound
 			}

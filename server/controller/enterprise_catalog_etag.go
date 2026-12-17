@@ -45,13 +45,18 @@ func getEnterpriseCatalogSnapshot(c *gin.Context) enterpriseCatalogSnapshot {
 
 	available := enterpriseAvailablePricing(c)
 	limited, allow := service.TokenModelAllowlist(c)
+	excluded := common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels)
 	filtered := available
-	if limited {
+	if limited || len(excluded) > 0 {
 		filtered = make([]model.Pricing, 0, len(available))
 		for _, item := range available {
-			if allow[item.ModelName] {
-				filtered = append(filtered, item)
+			if limited && !allow[item.ModelName] {
+				continue
 			}
+			if model.TeamModelExcluded(excluded, item.ModelName) {
+				continue
+			}
+			filtered = append(filtered, item)
 		}
 	}
 	if service.IsExternalAPIKeyContext(c) {

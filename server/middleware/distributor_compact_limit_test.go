@@ -130,3 +130,19 @@ func TestDistributeCompactRejectsUnlistedBaseModel(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
 	require.Contains(t, recorder.Body.String(), "glm-5.2-openai-compact")
 }
+
+func TestTeamModelExclusion(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	require.True(t, validateTokenModelAccess(c, "kimi-k3"))
+	common.SetContextKey(c, constant.ContextKeyTeamExcludedModels, []string{"kimi-k3"})
+	require.True(t, validateTokenModelAccess(c, "other-model"))
+	err := validateTokenModelAccessForProtocol(c, ratio_setting.WithCompactModelSuffix("kimi-k3"))
+	require.NotNil(t, err)
+	require.Equal(t, http.StatusForbidden, err.StatusCode)
+	common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
+	common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"kimi-k3": true})
+	require.False(t, validateTokenModelAccess(c, "kimi-k3"))
+	require.Equal(t, http.StatusForbidden, w.Code)
+}

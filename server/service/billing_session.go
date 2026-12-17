@@ -525,6 +525,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			}
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
+		if model.TeamModelExcluded(state.Member.ExcludedModels, relayInfo.OriginModelName) {
+			return nil, types.NewErrorWithStatusCode(model.ErrBeefTVTeamModelExcluded, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
 		if state.Team.Quota < 0 {
 			return nil, types.NewErrorWithStatusCode(
 				model.ErrBeefTVTeamQuotaInsufficient,

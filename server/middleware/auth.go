@@ -652,6 +652,7 @@ func resolveBeefTVEnterpriseTeamContext(c *gin.Context, token *model.Token) bool
 			return false
 		}
 		common.SetContextKey(c, constant.ContextKeyTeamId, state.Team.ID)
+		common.SetContextKey(c, constant.ContextKeyTeamExcludedModels, state.Member.ExcludedModels)
 		common.SetContextKey(c, constant.ContextKeyTeamPublicId, state.Team.PublicID)
 		effQuota := state.EffectiveQuota
 		if effQuota > int64(math.MaxInt) {

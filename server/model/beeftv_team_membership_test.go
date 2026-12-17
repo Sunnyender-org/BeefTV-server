@@ -699,6 +699,16 @@ func TestBeefTVTeamAsyncVideoTaskAndBatchFundingIsolation(t *testing.T) {
 			TeamPublicID: team.PublicID,
 		},
 	}
+	setExclusions := func(names []string) {
+		t.Helper()
+		_, updateErr := UpdateBeefTVTeamMember(BeefTVUpdateMemberParams{
+			TeamPublicID: team.PublicID, ActorUserID: owner.Id, TargetUserID: member.Id, ExcludedModels: &names,
+		})
+		require.NoError(t, updateErr)
+	}
+	setExclusions([]string{"seedance-2.0-fast"})
+	require.ErrorIs(t, ReserveVideoTask(ctx, sub1.ID, task, "wallet_only", ""), ErrBeefTVTeamModelExcluded)
+	setExclusions([]string{"other-model"})
 	require.NoError(t, ReserveVideoTask(ctx, sub1.ID, task, "wallet_only", ""))
 	require.NotEmpty(t, task.PrivateData.TeamBillingMonth)
 
@@ -760,6 +770,9 @@ func TestBeefTVTeamAsyncVideoTaskAndBatchFundingIsolation(t *testing.T) {
 		batchItems = append(batchItems, VideoBatchItem{ItemIndex: i, PublicTaskID: pid})
 	}
 	batch := &VideoBatch{ID: "batch_team_1", SubmissionID: subBatch.ID, RequestedCount: 2}
+	batchTasks[1].Properties.OriginModelName = "other-model"
+	require.ErrorIs(t, ReserveVideoBatch(ctx, subBatch.ID, batch, batchTasks, batchItems, "wallet_only", ""), ErrBeefTVTeamModelExcluded)
+	batchTasks[1].Properties.OriginModelName = "seedance-2.0-fast"
 	require.NoError(t, ReserveVideoBatch(ctx, subBatch.ID, batch, batchTasks, batchItems, "wallet_only", ""))
 
 	tAfterBatch, err := GetBeefTVTeamByID(team.ID)

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -154,9 +155,10 @@ func setupBeefTVMembershipControllerTest(t *testing.T) (*gin.Engine, *model.User
 	}
 	r.POST("/v1/chat/completions", middleware.TokenAuth(), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
-			"team_id":        c.GetInt(string(constant.ContextKeyTeamId)),
-			"team_public_id": c.GetString(string(constant.ContextKeyTeamPublicId)),
-			"user_quota":     c.GetInt(string(constant.ContextKeyUserQuota)),
+			"team_id":         c.GetInt(string(constant.ContextKeyTeamId)),
+			"excluded_models": common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels),
+			"team_public_id":  c.GetString(string(constant.ContextKeyTeamPublicId)),
+			"user_quota":      c.GetInt(string(constant.ContextKeyUserQuota)),
 		})
 	})
 
@@ -332,6 +334,15 @@ func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, dbTok.TeamID, 0, "UpdateToken must preserve immutable team_id")
 
+	memberPath := fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamPublicID, member.Id)
+	change := map[string]any{"excluded_models": []string{" gpt-image-1 ", "gpt-image-1"}}
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, member, change).Code)
+	require.Equal(t, http.StatusBadRequest, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, admin, map[string]any{"excluded_models": []string{" "}}).Code)
+	require.Equal(t, http.StatusOK, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, admin, change).Code)
+	require.Equal(t, http.StatusOK, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, owner, map[string]any{"status": "active"}).Code)
+	detail := doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/teams/"+teamPublicID, owner, nil)
+	require.Contains(t, detail.Body.String(), `"excluded_models":["gpt-image-1"]`)
+
 	// TokenAuth with team-bound key resolves TeamID and clamps ContextKeyUserQuota to member's effective cap (¥100).
 	reqOK := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/chat/completions", nil)
 	reqOK.Header.Set("Authorization", "Bearer sk-"+dbTok.GetFullKey())
@@ -340,6 +351,7 @@ func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	require.Equal(t, http.StatusOK, wRelayOK.Code, wRelayOK.Body.String())
 	relayBody := decodeBodyMap(t, wRelayOK)
 	require.Equal(t, teamPublicID, relayBody["team_public_id"])
+	require.Equal(t, []any{"gpt-image-1"}, relayBody["excluded_models"])
 	require.EqualValues(t, 100*500000, relayBody["user_quota"])
 
 	// Spoofing a conflicting X-BeefTV-Team-ID header on a team-bound key MUST be rejected with 403!
@@ -365,6 +377,13 @@ func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	wHdr := httptest.NewRecorder()
 	r.ServeHTTP(wHdr, reqHdr)
 	require.Equal(t, http.StatusOK, wHdr.Code, wHdr.Body.String())
+	require.Equal(t, []any{"gpt-image-1"}, decodeBodyMap(t, wHdr)["excluded_models"])
+	personalReq := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/chat/completions", nil)
+	personalReq.Header.Set("Authorization", "Bearer sk-"+personalTok.GetFullKey())
+	personalResp := httptest.NewRecorder()
+	r.ServeHTTP(personalResp, personalReq)
+	require.Equal(t, http.StatusOK, personalResp.Code)
+	require.Empty(t, decodeBodyMap(t, personalResp)["excluded_models"])
 
 	// Freeze member via admin endpoint -> TokenAuth immediately rejects team requests with 403!
 	wFreeze := doJSONReq(t, r, "beeftv.cn", http.MethodPut, fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamPublicID, member.Id), admin, map[string]any{
@@ -377,6 +396,39 @@ func TestBeefTVMembershipTeamRoleIsolationAndTokenAuth(t *testing.T) {
 	wFrozen := httptest.NewRecorder()
 	r.ServeHTTP(wFrozen, reqFrozen)
 	require.Equal(t, http.StatusForbidden, wFrozen.Code, wFrozen.Body.String())
+
+	// Suspension is reversible. Revocation must be explicit and cannot be undone.
+	active := map[string]any{"status": "active"}
+	require.Equal(t, http.StatusOK, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, admin, active).Code)
+	wResumed := httptest.NewRecorder()
+	r.ServeHTTP(wResumed, reqFrozen.Clone(reqFrozen.Context()))
+	require.Equal(t, http.StatusOK, wResumed.Code, wResumed.Body.String())
+
+	revoke := map[string]any{"status": "revoked"}
+	require.Equal(t, http.StatusBadRequest, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, owner, revoke).Code)
+	revoke["confirm_revocation"] = true
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, member, revoke).Code)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, admin, revoke).Code)
+	ownerPath := fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamPublicID, owner.Id)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, ownerPath, owner, revoke).Code)
+	result := doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, owner, revoke)
+	require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+	revoked := decodeBodyMap(t, result)["data"].(map[string]any)["member"].(map[string]any)
+	require.Equal(t, "revoked", revoked["status"])
+	require.Equal(t, false, revoked["cloud_sync_enabled"])
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPut, memberPath, owner, active).Code)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodGet, "/api/beeftv/teams/"+teamPublicID, member, nil).Code)
+	wRevoked := httptest.NewRecorder()
+	r.ServeHTTP(wRevoked, reqFrozen.Clone(reqFrozen.Context()))
+	require.Equal(t, http.StatusForbidden, wRevoked.Code)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodPost, "/api/beeftv/teams/invites/accept", member, map[string]any{"invite_code": memberCode}).Code)
+	require.ErrorIs(t, model.AdminRemoveBeefTVTeamMember(common.RoleRootUser, teamPublicID, member.Id), model.ErrBeefTVTeamMemberNotFound)
+	_, restoredMember, err := model.AdminAddBeefTVTeamMember(model.AdminAddBeefTVTeamMemberParams{
+		ActorRole: common.RoleRootUser, TeamPublicID: teamPublicID, TargetUserID: member.Id, Role: model.BeefTVTeamRoleMember,
+	}, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, model.BeefTVTeamMemberStatusActive, restoredMember.Status)
+	require.Empty(t, restoredMember.ExcludedModels)
 
 	// Freeze admin via owner -> frozen admin IMMEDIATELY loses manager visibility (quota/members/invites stripped)!
 	wFreezeAdmin := doJSONReq(t, r, "beeftv.cn", http.MethodPut, fmt.Sprintf("/api/beeftv/teams/%s/members/%d", teamPublicID, admin.Id), owner, map[string]any{
@@ -661,6 +713,22 @@ func TestBeefTVFreeTeamCreateSeatToggleAndUsageLogsHTTP(t *testing.T) {
 	require.Equal(t, "1.20", ownerLogsData["net_cny"])
 	require.NotContains(t, wOwnerLogs.Body.String(), "personal-only-model")
 
+	summaryPath := "/api/beeftv/teams/" + teamID + "/usage-logs?summary_days="
+	summary := doJSONReq(t, r, "beeftv.cn", http.MethodGet, summaryPath+"7", owner, nil)
+	require.Equal(t, http.StatusOK, summary.Code, summary.Body.String())
+	data := decodeBodyMap(t, summary)["data"].(map[string]any)
+	var charged, refunded float64
+	for _, item := range data["buckets"].([]any) {
+		bucket := item.(map[string]any)
+		charged += bucket["charged"].(float64)
+		refunded += bucket["refunded"].(float64)
+		require.Zero(t, (int64(bucket["day_start"].(float64))+8*3600)%86400)
+	}
+	require.EqualValues(t, 700000, charged)
+	require.EqualValues(t, 100000, refunded)
+	require.Equal(t, http.StatusForbidden, doJSONReq(t, r, "beeftv.cn", http.MethodGet, summaryPath+"30", member, nil).Code)
+	require.Equal(t, http.StatusBadRequest, doJSONReq(t, r, "beeftv.cn", http.MethodGet, summaryPath+"90", owner, nil).Code)
+
 	// Owner filters by member_user_id + model_name.
 	wFiltered := doJSONReq(t, r, "beeftv.cn", http.MethodGet, fmt.Sprintf("/api/beeftv/teams/%s/usage-logs?member_user_id=%d&model_name=seedance", teamID, member.Id), owner, nil)
 	require.Equal(t, http.StatusOK, wFiltered.Code, wFiltered.Body.String())
@@ -703,4 +771,136 @@ func TestBeefTVFreeTeamCreateSeatToggleAndUsageLogsHTTP(t *testing.T) {
 	require.EqualValues(t, 2, detTeam["member_count"])
 	require.EqualValues(t, 2, detTeam["seat_used"])
 	require.EqualValues(t, 2, detTeam["cloud_sync_seat_used"])
+}
+
+func TestBeefTVTeamExcludedModelsFilteredInCatalog(t *testing.T) {
+	previousBook := ratio_setting.EnterpriseCNYPricebookJSON()
+	previousSources := ratio_setting.EnterpriseModelGroupsJSON()
+	previousGroups := ratio_setting.GroupRatio2JSONString()
+	previousVideos := ratio_setting.VideoCatalogJSON()
+	previousSQLite, previousMySQL, previousPostgres, previousRedis := common.UsingSQLite, common.UsingMySQL, common.UsingPostgreSQL, common.RedisEnabled
+
+	db := setupBeefTVControllerTestDB(t)
+	common.UsingSQLite, common.UsingMySQL, common.UsingPostgreSQL, common.RedisEnabled = true, false, false, false
+	require.NoError(t, db.AutoMigrate(&model.Model{}, &model.Vendor{}))
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	t.Setenv("ENTERPRISE_RELAY_ENABLED", "true")
+	t.Cleanup(func() {
+		require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Ability{}).Error)
+		require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Channel{}).Error)
+		model.RefreshPricing()
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(previousBook))
+		require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(previousSources))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(previousVideos))
+		common.UsingSQLite, common.UsingMySQL, common.UsingPostgreSQL, common.RedisEnabled = previousSQLite, previousMySQL, previousPostgres, previousRedis
+	})
+
+	require.NoError(t, ratio_setting.UpdateEnterpriseModelGroups(`{}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"企业":1}`))
+	s20 := ratio_setting.VideoTemplate("seedance")
+	s20.ID, s20.Label = "seedance-2.0", "Seedance 2.0"
+	s20.Resolutions = []string{"720p"}
+	s20.Pricing = ratio_setting.VideoPricing{Mode: "tokens", Rates: map[string]ratio_setting.VideoRate{"720p": {Output: 40, Input: 24}}}
+	rawVid, err := json.Marshal(map[string]ratio_setting.VideoModelSpec{"seedance-2.0": s20})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(rawVid)))
+	s20Pricing := s20.Pricing
+	zero := 0.0
+	klingPrice := 0.5
+	bookRaw, err := common.Marshal(map[string]ratio_setting.EnterpriseCNYModelPrice{
+		"deepseek-v4.1-flash": {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{InputCNY: 1, OutputCNY: 2, CacheReadCNY: &zero, CacheWriteCNY: &zero}},
+		"seedance-2.0":        {VideoPricing: &s20Pricing},
+		"kling-v4-video":      {WorkBuddyCNYModelPrice: ratio_setting.WorkBuddyCNYModelPrice{FixedCNY: &klingPrice}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(string(bookRaw)))
+	channels := []struct {
+		id     int
+		chType int
+		models string
+	}{
+		{951, constant.ChannelTypeVolcEngine, "deepseek-v4.1-flash,kling-v4-video"},
+		{952, constant.ChannelTypeDoubaoVideo, "seedance-2.0"},
+	}
+	for _, chCfg := range channels {
+		ch := &model.Channel{
+			Id: chCfg.id, Type: chCfg.chType, Status: common.ChannelStatusEnabled,
+			Group: ratio_setting.EnterpriseBillingGroup, Models: chCfg.models,
+		}
+		require.NoError(t, db.Create(ch).Error)
+		for _, m := range strings.Split(chCfg.models, ",") {
+			require.NoError(t, db.Create(&model.Ability{
+				ChannelId: ch.Id, Group: ratio_setting.EnterpriseBillingGroup, Model: m, Enabled: true,
+			}).Error)
+		}
+	}
+	model.RefreshPricing()
+
+	makeCtx := func(excluded []string) *gin.Context {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/models", nil)
+		middleware.SiteContext()(c)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, ratio_setting.EnterpriseBillingGroup)
+		if len(excluded) > 0 {
+			common.SetContextKey(c, constant.ContextKeyTeamExcludedModels, excluded)
+		}
+		return c
+	}
+
+	cAll := makeCtx(nil)
+	snapAll := getEnterpriseCatalogSnapshot(cAll)
+	idsAll := make([]string, 0, len(snapAll.Models))
+	for _, m := range snapAll.Models {
+		idsAll = append(idsAll, m.Id)
+	}
+	require.Contains(t, idsAll, "deepseek-v4.1-flash")
+	require.Contains(t, idsAll, "seedance-2.0")
+
+	cExcluded := makeCtx([]string{"deepseek-v4.1-flash", "seedance-2.0", "kling-v4-video"})
+	snapExcl := getEnterpriseCatalogSnapshot(cExcluded)
+	idsExcl := make([]string, 0, len(snapExcl.Models))
+	for _, m := range snapExcl.Models {
+		idsExcl = append(idsExcl, m.Id)
+	}
+	require.NotContains(t, idsExcl, "deepseek-v4.1-flash")
+	require.NotContains(t, idsExcl, "seedance-2.0")
+	require.NotEqual(t, snapAll.ETag, snapExcl.ETag)
+
+	// RetrieveModel should return 404 for excluded model in enterprise context.
+	wRet := httptest.NewRecorder()
+	cRet, _ := gin.CreateTestContext(wRet)
+	cRet.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/models/deepseek-v4.1-flash", nil)
+	middleware.SiteContext()(cRet)
+	common.SetContextKey(cRet, constant.ContextKeyTokenGroup, ratio_setting.EnterpriseBillingGroup)
+	common.SetContextKey(cRet, constant.ContextKeyTeamExcludedModels, []string{"deepseek-v4.1-flash"})
+	cRet.Params = gin.Params{{Key: "model", Value: "deepseek-v4.1-flash"}}
+	RetrieveModel(cRet, constant.ChannelTypeOpenAI)
+	require.Equal(t, http.StatusNotFound, wRet.Code)
+
+	// Video catalog endpoint (/v1/video-models) includes seedance-2.0 by default and omits it when excluded.
+	recVidAll := httptest.NewRecorder()
+	cVidAll, _ := gin.CreateTestContext(recVidAll)
+	cVidAll.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/video-models", nil)
+	middleware.SiteContext()(cVidAll)
+	common.SetContextKey(cVidAll, constant.ContextKeyTokenGroup, ratio_setting.EnterpriseBillingGroup)
+	ListVideoModels(cVidAll)
+	require.Equal(t, http.StatusOK, recVidAll.Code)
+	require.Contains(t, recVidAll.Body.String(), `"seedance-2.0"`)
+
+	recVid := httptest.NewRecorder()
+	cVid, _ := gin.CreateTestContext(recVid)
+	cVid.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/video-models", nil)
+	middleware.SiteContext()(cVid)
+	common.SetContextKey(cVid, constant.ContextKeyTokenGroup, ratio_setting.EnterpriseBillingGroup)
+	common.SetContextKey(cVid, constant.ContextKeyTeamExcludedModels, []string{"seedance-2.0"})
+	ListVideoModels(cVid)
+	require.Equal(t, http.StatusOK, recVid.Code)
+	require.NotContains(t, recVid.Body.String(), `"seedance-2.0"`)
+
+	// Kling preset eligibility rejects when all Kling models are excluded.
+	cKling := makeCtx([]string{constant.KlingV4VideoModel, constant.KlingV4FlashVideoModel, constant.KlingImage40Model})
+	_, _, kErr := resolveAuthorizedKlingPresetChannel(cKling, "elements")
+	require.ErrorIs(t, kErr, model.ErrBeefTVTeamModelExcluded)
 }

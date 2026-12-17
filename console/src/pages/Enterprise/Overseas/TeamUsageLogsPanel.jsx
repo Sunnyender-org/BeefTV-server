@@ -16,15 +16,10 @@ const USAGE_PAGINATION_COPY = {
 };
 
 function resolveRangeStartTimestamp(preset) {
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (preset === 'today') {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return Math.floor(d.getTime() / 1000);
-  }
-  if (preset === '7d') return nowSec - 7 * 86400;
-  if (preset === '30d') return nowSec - 30 * 86400;
-  return 0;
+  const days = { today: 1, '7d': 7, '30d': 30 }[preset];
+  // Billing periods include today and start at midnight in Beijing.
+  const today = Math.floor((Date.now() / 1000 + 28800) / 86400) * 86400 - 28800;
+  return days ? today - (days - 1) * 86400 : 0;
 }
 
 export default function TeamUsageLogsPanel({
@@ -50,15 +45,11 @@ export default function TeamUsageLogsPanel({
       ? {
           items: Array.isArray(initialData.items) ? initialData.items : [],
           total: Number(initialData.total || 0),
-          netQuota: Number(initialData.netQuota ?? initialData.net_quota ?? 0),
-          netCNY: String(initialData.netCNY ?? initialData.net_cny ?? '0.00'),
           canViewAll: Boolean(initialData.canViewAll ?? initialData.can_view_all ?? canViewAllMembers),
         }
       : {
           items: [],
           total: 0,
-          netQuota: 0,
-          netCNY: '0.00',
           canViewAll: canViewAllMembers,
         },
   );
@@ -74,8 +65,6 @@ export default function TeamUsageLogsPanel({
     setData({
       items: [],
       total: 0,
-      netQuota: 0,
-      netCNY: '0.00',
       canViewAll: canViewAllMembers,
     });
   }, [teamId, canViewAllMembers]);
@@ -109,8 +98,6 @@ export default function TeamUsageLogsPanel({
       setData({
         items: Array.isArray(d.items) ? d.items : [],
         total: Number(d.total || 0),
-        netQuota: Number(d.net_quota || 0),
-        netCNY: typeof d.net_cny === 'string' && d.net_cny !== '' ? d.net_cny : '',
         canViewAll: Boolean(d.can_view_all_members),
       });
     } catch (err) {
@@ -147,7 +134,6 @@ export default function TeamUsageLogsPanel({
   };
 
   const showMemberColumn = canViewAllMembers || data.canViewAll;
-  const formattedNet = data.netCNY ? `¥${data.netCNY}` : fmtQuota(data.netQuota);
 
   return (
     <div className='enterprise-team-usage-panel'>
@@ -193,6 +179,7 @@ export default function TeamUsageLogsPanel({
           <input
             type='text'
             value={modelInput}
+            aria-label='按模型名称筛选'
             placeholder='按模型名称筛选'
             onChange={(e) => setModelInput(e.target.value)}
           />
@@ -216,66 +203,46 @@ export default function TeamUsageLogsPanel({
         </button>
       </form>
 
-      <div className='enterprise-team-usage-summary'>
-        <span>
-          筛选区间净消耗：
-          <strong className='tabular-nums'>{formattedNet}</strong>
-        </span>
-        <span className='tabular-nums'>共 {data.total} 条记录</span>
-        {!showMemberColumn && (
-          <span className='enterprise-team-usage-scope-hint'>
-            仅展示你在该团队共享算力池产生的调用记录
-          </span>
-        )}
-      </div>
-
       {loading && data.items.length === 0 ? (
         <FeedbackState kind='loading' title='正在读取团队消耗明细…' />
       ) : error ? (
         <FeedbackState kind='error' title={error} onRetry={loadLogs} />
       ) : data.items.length === 0 ? (
         <FeedbackState title='暂无团队算力消耗记录'>
-          成员使用团队共享算力池调用模型后，消费与退费明细会实时显示在这里。
+          当前筛选范围内没有消费或退费记录。
         </FeedbackState>
       ) : (
         <>
-          <div className='enterprise-membership-table-wrap'>
-            <table className='enterprise-membership-table'>
+          <div className='enterprise-membership-table-wrap' tabIndex={0} role='region' aria-label='团队消耗记录'>
+            <table className='enterprise-team-table enterprise-team-usage-table'>
               <thead>
                 <tr>
-                  <th scope='col'>时间</th>
-                  {showMemberColumn && <th scope='col'>成员</th>}
-                  <th scope='col'>模型</th>
-                  <th scope='col'>类型</th>
-                  <th scope='col'>金额</th>
-                  <th scope='col'>说明</th>
+                  <th className='enterprise-team-col-time' scope='col'>时间</th>
+                  {showMemberColumn && <th className='enterprise-team-col-person' scope='col'>成员</th>}
+                  <th className='enterprise-team-col-model' scope='col'>模型</th>
+                  <th className='enterprise-team-col-type' scope='col'>类型</th>
+                  <th className='enterprise-team-col-amount' scope='col'>金额</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.map((row) => {
                   const isRefund = Number(row.type) === LOG_TYPE_REFUND;
                   const amountText = row.amount_cny ? `¥${row.amount_cny}` : fmtQuota(row.quota);
-                  const detailParts = [];
-                  if (Number(row.prompt_tokens) > 0 || Number(row.completion_tokens) > 0) {
-                    detailParts.push(`${row.prompt_tokens || 0} / ${row.completion_tokens || 0} tok`);
-                  }
-                  if (row.content) detailParts.push(row.content);
-                  const detailText = detailParts.join(' · ') || '—';
                   return (
                     <tr key={`${row.id}-${row.created_at}-${row.request_id || ''}`}>
-                      <td className='tabular-nums'>{formatDateTimeShort(row.created_at)}</td>
+                      <td className='enterprise-team-col-time'>{formatDateTimeShort(row.created_at)}</td>
                       {showMemberColumn && (
-                        <td>
+                        <td className='enterprise-team-col-person' data-label='成员'>
                           <div className='enterprise-member-identity'>
                             <strong>{row.display_name || row.username || `用户 #${row.user_id}`}</strong>
                             {row.token_name && <span>{row.token_name}</span>}
                           </div>
                         </td>
                       )}
-                      <td>
+                      <td className='enterprise-team-col-model' data-label='模型'>
                         <code className='enterprise-usage-model-code'>{row.model_name || '—'}</code>
                       </td>
-                      <td>
+                      <td className='enterprise-team-col-type'>
                         <span
                           className={`enterprise-pill ${
                             isRefund ? 'enterprise-pill--success' : ''
@@ -284,7 +251,7 @@ export default function TeamUsageLogsPanel({
                           {isRefund ? '退费' : '扣费'}
                         </span>
                       </td>
-                      <td>
+                      <td className='enterprise-team-col-amount' data-label='金额'>
                         <span
                           className={`tabular-nums enterprise-ledger-amount ${
                             isRefund ? 'is-positive' : 'is-negative'
@@ -292,9 +259,6 @@ export default function TeamUsageLogsPanel({
                         >
                           {isRefund ? `+${amountText}` : `-${amountText}`}
                         </span>
-                      </td>
-                      <td className='enterprise-usage-detail-cell' title={detailText}>
-                        {detailText}
                       </td>
                     </tr>
                   );

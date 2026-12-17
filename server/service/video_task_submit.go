@@ -442,7 +442,8 @@ func finishRejectedVideoTask(ctx context.Context, task *model.Task, reason strin
 	return nil
 }
 func IsTeamFundingForbidden(err error) bool {
-	return errors.Is(err, model.ErrBeefTVTeamMemberFrozen) ||
+	return errors.Is(err, model.ErrBeefTVTeamModelExcluded) ||
+		errors.Is(err, model.ErrBeefTVTeamMemberFrozen) ||
 		errors.Is(err, model.ErrBeefTVTeamInactive) ||
 		errors.Is(err, model.ErrBeefTVTeamMemberNotFound) ||
 		errors.Is(err, model.ErrBeefTVTeamNotFound)

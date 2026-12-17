@@ -23,6 +23,14 @@ func TokenModelAllowlist(c *gin.Context) (bool, map[string]bool) {
 	return true, allow
 }
 
+// TeamModelExcludedForContext reports whether the active team membership excludes modelName.
+func TeamModelExcludedForContext(c *gin.Context, modelName string) bool {
+	if c == nil {
+		return false
+	}
+	return model.TeamModelExcluded(common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels), modelName)
+}
+
 // DenySeedanceVideoAccess applies token/model isolation and the deleted flag
 // to persisted Ark and Laoli Seedance tasks. Live catalog membership must not resurrect a
 // deleted row or skip token isolation. Other platforms keep user-only access.

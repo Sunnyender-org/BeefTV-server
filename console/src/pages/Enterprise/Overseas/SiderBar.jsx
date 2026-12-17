@@ -113,8 +113,8 @@ const GLOBAL_SIDEBAR_COPY = {
   accountMenu: '账号菜单',
   billing: '余额充值',
   membership: '会员与团队',
-  cloudSpace: '云空间',
-  team: '团队',
+  cloudSpace: '云空间同步',
+  team: '团队协作',
   invite: '邀请',
   pricing: '模型与价格',
   docs: '开发文档',
@@ -137,7 +137,7 @@ const GLOBAL_CONSOLE_ROUTES = {
 };
 
 const BEEFTV_WORKSPACE_ORDER = [
-  'detail', 'topup', 'cloud_space', 'team', 'pricing', 'log', 'task', 'compute', 'invitation', 'token',
+  'detail', 'topup', 'log', 'task', 'pricing', 'compute', 'cloud_space', 'team', 'invitation', 'token',
 ];
 
 const GLOBAL_AVATAR_COLORS = [

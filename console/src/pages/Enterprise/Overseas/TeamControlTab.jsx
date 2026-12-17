@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Dropdown } from '@douyinfe/semi-ui';
 import {
-  ArrowDownLeft,
   ChevronDown,
   Cloud,
   KeyRound,
@@ -14,29 +13,44 @@ import {
 } from 'lucide-react';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import RecordPagination from '../../../components/workspace/RecordPagination';
+import TeamOverview from './TeamOverview';
+import { API } from './runtime';
+import TeamMemberList from './TeamMemberList';
 import TeamUsageLogsPanel from './TeamUsageLogsPanel';
 import {
-  canManageTeamMember,
   formatBytes,
-  formatDateShort,
   formatDateTimeShort,
   formatMemberLimitSummary,
-  formatMemberStorageSummary,
   inviteStatusInfo,
   ledgerKindLabel,
   memberStatusLabel,
-  percentUsed,
   roleLabel,
 } from './membership-team-helpers.mjs';
 
 const LEDGER_PAGE_SIZE = 10;
 
 const LEDGER_PAGINATION_COPY = {
-  pagination: '团队资金流水分页',
+  pagination: '团队余额详情分页',
   previous: '上一页',
   next: '下一页',
   pageLabel: (total, page, pages) => `共 ${total} 条记录 · 第 ${page} / ${pages} 页`,
 };
+
+function navigateTeamTabs(event) {
+  const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
+  const index = tabs.indexOf(event.target);
+  if (index < 0) return;
+  const next = {
+    ArrowLeft: (index + tabs.length - 1) % tabs.length,
+    ArrowRight: (index + 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  tabs[next].focus({ preventScroll: true });
+  tabs[next].click();
+}
 
 export default function TeamControlTab({
   teams,
@@ -49,16 +63,10 @@ export default function TeamControlTab({
   isTeamManager,
   isTeamOwner,
   currentUserId,
-  billingMonth,
   studioPlan,
+  seatExpansionMaxAdd,
   busy,
   fmtQuota,
-  ledgerData,
-  ledgerPage,
-  ledgerLoading,
-  ledgerError,
-  onLedgerPageChange,
-  onRetryLedger,
   onOpenCreateTeam,
   onOpenSubscribe,
   onOpenJoinModal,
@@ -67,13 +75,64 @@ export default function TeamControlTab({
   onOpenRenameModal,
   onOpenInviteModal,
   onRevokeInvite,
+  onSaveMemberModels,
+  onChangeMemberStatus,
   onOpenEditMember,
   onToggleMemberCloudSyncSeat,
   onRequestRemoveMember,
   onPurgeTeamTrash,
   onSwitchToPlans,
 }) {
-  const [subTab, setSubTab] = useState('members');
+  const [subTab, setSubTab] = useState('overview');
+  const [overviewDays, setOverviewDays] = useState(7);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerAttempt, setLedgerAttempt] = useState(0);
+  const [ledgerResult, setLedgerResult] = useState(null);
+
+  useEffect(() => {
+    if (subTab !== 'ledger' || !isTeamManager || !activeTeamDetail || teamLoading) return;
+    let cancelled = false;
+    async function load() {
+      setLedgerResult(null);
+      try {
+        const res = await API.get(
+          `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/ledger?p=${ledgerPage}&page_size=${LEDGER_PAGE_SIZE}`,
+          { forceRefresh: true },
+        );
+        const data = res?.data?.data;
+        if (!Array.isArray(data?.items)) throw new Error('无法读取余额记录，请重试。');
+        if (!cancelled) setLedgerResult({ page: ledgerPage, data });
+      } catch (err) {
+        if (!cancelled) setLedgerResult({ page: ledgerPage, error: err.message || '无法加载团队余额详情，请重试。' });
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [subTab, isTeamManager, activeTeamDetail, teamLoading, effectiveTeamId, ledgerPage, ledgerAttempt]);
+
+  const ledgerData = ledgerResult?.data;
+  const panelBody = useRef(null);
+  const [panelViewportTop, setPanelViewportTop] = useState(null);
+
+  // When a shorter tab replaces a long table, preserve the user's current scroll position.
+  function keepPanelPosition() {
+    setPanelViewportTop(window.scrollY > 0 ? panelBody.current.getBoundingClientRect().top : null);
+  }
+
+  function selectTab(tab) {
+    keepPanelPosition();
+    setSubTab(tab);
+  }
+
+  useEffect(() => {
+    if (panelViewportTop === null) return;
+    function releaseSpaceAtTop() {
+      if (window.scrollY === 0) setPanelViewportTop(null);
+    }
+    window.addEventListener('scroll', releaseSpaceAtTop, { passive: true });
+    return () => window.removeEventListener('scroll', releaseSpaceAtTop);
+  }, [panelViewportTop]);
+
   const nowSeconds = Math.floor(Date.now() / 1000);
 
   if (teams.length === 0) {
@@ -81,9 +140,9 @@ export default function TeamControlTab({
       <section className='enterprise-team-stack' aria-label='团队与余额调控'>
         <div className='global-dashboard-panel enterprise-empty-team-card'>
           <Users size={28} aria-hidden='true' />
-          <h3>还没有加入任何团队</h3>
+          <h3>暂未加入团队</h3>
           <p>
-            免费创建团队即可开启团队共享算力池、邀请最多 100 名成员协作、按人设置消费限额并查看消耗明细；如需团队云端同步画布，随时可按需开通 Studio 云空间并分配席位。
+            最多 100 名成员可共享算力池，按人设置消费限额。需要同步画布时，可开通 Studio 云空间。
           </p>
           <div className='enterprise-empty-team-actions'>
             <button
@@ -118,15 +177,8 @@ export default function TeamControlTab({
   const storageLimit = hasTeamCloudSpace
     ? Number(cloudSync?.storage_limit_bytes || activeTeamDetail?.membership?.storage_limit_bytes || 0)
     : 0;
-  const storageUsed = Number(cloudSync?.storage_used_bytes || 0);
-  const storagePct = percentUsed(storageUsed, storageLimit);
-  const dlLimit = hasTeamCloudSpace
-    ? Number(cloudSync?.monthly_download_limit_bytes || activeTeamDetail?.membership?.monthly_download_bytes || 0)
-    : 0;
-  const dlUsed = Number(cloudSync?.monthly_download_used_bytes || 0);
-  const dlPct = percentUsed(dlUsed, dlLimit);
+  const storageUsed = cloudSync?.storage_used_bytes;
   const trashCount = Number(cloudSync?.trash_canvas_count || 0);
-  const canvasCount = Number(cloudSync?.canvas_count || 0);
   const memberCount = Number(
     activeTeamDetail?.team?.member_count ?? (activeTeamDetail?.members || []).length,
   );
@@ -141,6 +193,33 @@ export default function TeamControlTab({
   );
   const myCloudSyncAssigned = Boolean(activeTeamDetail?.my_member?.cloud_sync_enabled);
 
+  const { team, my_member: me } = activeTeamDetail || {};
+  const planLabel = {
+    active: '云空间生效中',
+    grace: '云空间宽限期',
+    expired: '云空间已到期',
+    none: '未开通团队云空间',
+  }[planStatus] || planStatus;
+  const identity = (
+    <div className='enterprise-team-title-row'>
+      <h2>{team?.name}</h2>
+      <span className='enterprise-pill'>{roleLabel(activeTeamDetail?.my_role)}</span>
+      {team?.status && team.status !== 'active' && (
+        <span className='enterprise-pill enterprise-pill--danger'>已停用</span>
+      )}
+      {me?.status && me.status !== 'active' && (
+        <span className='enterprise-pill enterprise-pill--danger'>{memberStatusLabel(me.status)}</span>
+      )}
+      {(isStudioExpired || planStatus === 'grace') && (
+        <span className={`enterprise-pill enterprise-pill--${isStudioExpired ? 'danger' : 'warn'}`}>
+          {planLabel}
+        </span>
+      )}
+    </div>
+  );
+  const storageValue = storageUsed == null ? formatBytes(storageLimit) : (
+    <>{formatBytes(storageUsed)} <em className='enterprise-stat-denom'>/ {formatBytes(storageLimit)}</em></>
+  );
   const activeInvitesCount = (activeTeamDetail?.invites || []).filter(
     (inv) => inviteStatusInfo(inv, nowSeconds).key === 'active',
   ).length;
@@ -183,70 +262,11 @@ export default function TeamControlTab({
         <>
           <div className='global-dashboard-panel enterprise-team-overview'>
             <div className='enterprise-team-overview-head'>
-              <div>
-                <div className='enterprise-team-title-row'>
-                  <h2>{activeTeamDetail.team?.name}</h2>
-                  <span className='enterprise-pill enterprise-pill--accent'>
-                    {roleLabel(activeTeamDetail.my_role)}
-                  </span>
-                  <span
-                    className={`enterprise-pill ${
-                      activeTeamDetail.team?.status === 'active'
-                        ? 'enterprise-pill--success'
-                        : 'enterprise-pill--danger'
-                    }`}
-                  >
-                    {activeTeamDetail.team?.status === 'active' ? '正常' : '已停用'}
-                  </span>
-                  <span
-                    className={`enterprise-pill ${
-                      isStudioActive
-                        ? 'enterprise-pill--success'
-                        : planStatus === 'grace'
-                          ? 'enterprise-pill--warn'
-                          : isStudioExpired
-                            ? 'enterprise-pill--danger'
-                            : ''
-                    }`}
-                  >
-                    {isStudioActive
-                      ? 'Studio 云空间生效中'
-                      : planStatus === 'grace'
-                        ? '云空间宽限期'
-                        : isStudioExpired
-                          ? '云空间已到期'
-                          : '免费算力团队'}
-                  </span>
-                </div>
-                <div className='enterprise-team-id-meta'>
-                  <span>团队 ID：<code>{activeTeamDetail.team?.id}</code></span>
-                  <span>
-                    {hasTeamCloudSpace
-                      ? `${activeTeamDetail.membership?.plan_name || 'Studio 团队云空间'}${
-                          activeTeamDetail.membership?.current_period_end
-                            ? ` · ${formatDateShort(activeTeamDetail.membership.current_period_end)} 到期`
-                            : ''
-                        }`
-                      : '未开通团队云空间 · 共享算力池正常可用'}
-                  </span>
-                </div>
-              </div>
-
+              {identity}
               <div className='enterprise-team-actions'>
-                {isTeamOwner && (
-                  <button
-                    type='button'
-                    className='global-button'
-                    disabled={busy}
-                    onClick={() => onOpenTransfer('to_team')}
-                  >
-                    <ArrowDownLeft aria-hidden='true' />
-                    转入团队池
-                  </button>
-                )}
                 <button
                   type='button'
-                  className='global-button secondary'
+                  className='global-button'
                   disabled={busy}
                   onClick={onOpenInviteModal}
                 >
@@ -266,8 +286,8 @@ export default function TeamControlTab({
                           退回个人余额
                         </Dropdown.Item>
                         {isStudioActive && (
-                          <Dropdown.Item disabled={busy} onClick={onOpenSeatsModal}>
-                            增购云同步席位
+                          <Dropdown.Item disabled={busy || seatExpansionMaxAdd === 0} onClick={onOpenSeatsModal}>
+                            {seatExpansionMaxAdd === 0 ? '云同步席位已达上限' : '增购云同步席位'}
                           </Dropdown.Item>
                         )}
                         {studioPlan && (
@@ -300,156 +320,123 @@ export default function TeamControlTab({
 
             <div className='enterprise-team-metrics-grid'>
               <div className='enterprise-team-stat'>
-                <span>团队共享算力池</span>
-                <strong>{fmtQuota(activeTeamDetail.team?.quota)}</strong>
-                <small>
-                  累计消耗 {fmtQuota(activeTeamDetail.team?.used_quota)} ·{' '}
-                  {Number(activeTeamDetail.team?.request_count || 0)} 次请求
-                </small>
-              </div>
-
-              <div className='enterprise-team-stat'>
-                <span>团队成员</span>
-                <strong>
-                  {memberCount}{' '}
-                  <em className='enterprise-stat-denom'>/ {memberCap} 人</em>
-                </strong>
-                <small>
-                  协作上限 {memberCap} 人 ·{' '}
-                  <Link className='enterprise-membership-inline-link' to='/console/token'>
-                    团队 API Key
-                  </Link>
-                </small>
-              </div>
-
-              <div className='enterprise-team-stat'>
-                <span>团队共享云空间</span>
-                {hasTeamCloudSpace ? (
-                  <>
-                    <strong>
-                      {formatBytes(storageUsed)}{' '}
-                      <em className='enterprise-stat-denom'>/ {formatBytes(storageLimit)}</em>
-                    </strong>
-                    <div className='enterprise-meter-track' aria-hidden='true'>
-                      <div className='enterprise-meter-fill' style={{ width: `${storagePct}%` }} />
-                    </div>
-                    <small className='enterprise-stat-foot-row'>
-                      <span>
-                        {canvasCount} 个画布 · 本月下载 {formatBytes(dlUsed)} / {formatBytes(dlLimit)}
-                      </span>
-                      {trashCount > 0 && (
-                        <button
-                          type='button'
-                          className='enterprise-inline-action'
-                          disabled={busy}
-                          onClick={() => onPurgeTeamTrash(effectiveTeamId)}
-                        >
-                          <Trash2 size={12} aria-hidden='true' />
-                          清回收站（{trashCount}）
-                        </button>
-                      )}
-                    </small>
-                  </>
-                ) : (
-                  <>
-                    <strong>未开通</strong>
-                    <small className='enterprise-stat-foot-row'>
-                      <span>不影响使用团队共享算力池</span>
-                      {isTeamOwner && (
-                        <button
-                          type='button'
-                          className='enterprise-inline-action'
-                          disabled={busy}
-                          onClick={() =>
-                            studioPlan ? onOpenSubscribe(studioPlan, effectiveTeamId) : onSwitchToPlans()
-                          }
-                        >
-                          <Cloud size={12} aria-hidden='true' />
-                          开通云空间
-                        </button>
-                      )}
-                    </small>
-                  </>
-                )}
-              </div>
-
-              <div className='enterprise-team-stat'>
-                <span>云同步席位</span>
-                <strong>
-                  {cloudSyncSeatUsed}{' '}
-                  <em className='enterprise-stat-denom'>/ {cloudSyncSeatLimit} 席</em>
-                </strong>
-                <small className='enterprise-stat-foot-row'>
-                  <span>
-                    {hasTeamCloudSpace
-                      ? '在下方成员列表可随时分配或回收'
-                      : '开通 Studio 含 5 席，可按需分配'}
-                  </span>
-                  {isTeamOwner && isStudioActive && (
+                <span>团队算力余额</span>
+                <div className='enterprise-team-balance'>
+                  <strong>{fmtQuota(team?.quota)}</strong>
+                  {isTeamOwner && (
                     <button
                       type='button'
-                      className='enterprise-inline-action'
+                      className='global-button enterprise-team-compact-action'
                       disabled={busy}
-                      onClick={onOpenSeatsModal}
+                      onClick={() => onOpenTransfer('to_team')}
                     >
-                      增购席位
+                      转入余额
                     </button>
                   )}
-                </small>
+                </div>
+              </div>
+              <div className='enterprise-team-stat'>
+                <span>团队成员</span>
+                <strong>{memberCount} <em className='enterprise-stat-denom'>/ {memberCap} 人</em></strong>
+              </div>
+              <div className='enterprise-team-stat'>
+                <span>{hasTeamCloudSpace && storageUsed == null ? '云空间容量' : '团队云空间'}</span>
+                <strong>{hasTeamCloudSpace ? storageValue : '未开通'}</strong>
+                {hasTeamCloudSpace && trashCount > 0 && (
+                  <button type='button' className='enterprise-inline-action' disabled={busy}
+                    onClick={() => onPurgeTeamTrash(effectiveTeamId)}>
+                    <Trash2 size={14} aria-hidden='true' /> 清理回收站（{trashCount}）
+                  </button>
+                )}
+              </div>
+              <div className='enterprise-team-stat'>
+                <span>云同步席位</span>
+                {hasTeamCloudSpace ? (
+                  <strong>{cloudSyncSeatUsed} <em className='enterprise-stat-denom'>/ {cloudSyncSeatLimit} 席</em></strong>
+                ) : isTeamOwner ? (
+                  <button
+                    type='button'
+                    className='enterprise-inline-action'
+                    disabled={busy}
+                    onClick={() => studioPlan ? onOpenSubscribe(studioPlan, effectiveTeamId) : onSwitchToPlans()}
+                  >
+                    <Cloud aria-hidden='true' size={16} /> 开通云空间
+                  </button>
+                ) : <strong>未开通</strong>}
               </div>
             </div>
+
           </div>
 
-          {/* Unified Secondary Sub-Tabs: Members | Usage Logs | Invites | Ledger */}
           <section className='global-dashboard-panel'>
             <div className='global-dashboard-panel-head enterprise-subtabs-head'>
-              <div className='enterprise-membership-segmented' role='tablist' aria-label='团队管理视图'>
+              <div className='enterprise-team-tabs' role='tablist' aria-label='团队管理视图' onKeyDown={navigateTeamTabs}>
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={subTab === 'overview'}
+                  tabIndex={subTab === 'overview' ? 0 : -1}
+                  className={subTab === 'overview' ? 'is-selected' : ''}
+                  onClick={() => selectTab('overview')}
+                >
+                  <span><span className='enterprise-team-full-label'>团队</span>概览</span>
+                </button>
                 <button
                   type='button'
                   role='tab'
                   aria-selected={subTab === 'members'}
+                  tabIndex={subTab === 'members' ? 0 : -1}
                   className={subTab === 'members' ? 'is-selected' : ''}
-                  onClick={() => setSubTab('members')}
+                  onClick={() => selectTab('members')}
                 >
-                  成员与权限
-                  <span className='enterprise-membership-tab-badge'>
-                    {(activeTeamDetail.members || []).length}
-                  </span>
+                  <span>成员<span className='enterprise-team-full-label'>与权限</span></span>
                 </button>
                 <button
                   type='button'
                   role='tab'
                   aria-selected={subTab === 'usage'}
+                  tabIndex={subTab === 'usage' ? 0 : -1}
                   className={subTab === 'usage' ? 'is-selected' : ''}
-                  onClick={() => setSubTab('usage')}
+                  onClick={() => selectTab('usage')}
                 >
-                  消耗明细
+                  <span>消耗<span className='enterprise-team-full-label'>明细</span></span>
+                </button>
+                <button
+                  type='button'
+                  role='tab'
+                  aria-selected={subTab === 'ledger'}
+                  tabIndex={subTab === 'ledger' ? 0 : -1}
+                  className={subTab === 'ledger' ? 'is-selected' : ''}
+                  onClick={() => selectTab('ledger')}
+                >
+                  余额详情
                 </button>
                 <button
                   type='button'
                   role='tab'
                   aria-selected={subTab === 'invites'}
+                  tabIndex={subTab === 'invites' ? 0 : -1}
                   className={subTab === 'invites' ? 'is-selected' : ''}
-                  onClick={() => setSubTab('invites')}
+                  onClick={() => selectTab('invites')}
                 >
                   邀请码
                   {activeInvitesCount > 0 && (
                     <span className='enterprise-membership-tab-badge'>{activeInvitesCount}</span>
                   )}
                 </button>
-                <button
-                  type='button'
-                  role='tab'
-                  aria-selected={subTab === 'ledger'}
-                  className={subTab === 'ledger' ? 'is-selected' : ''}
-                  onClick={() => setSubTab('ledger')}
-                >
-                  资金流水
-                </button>
               </div>
 
-              {subTab === 'members' && (
-                <Link className='global-row-action' to='/console/token'>
+              {subTab === 'overview' && (
+                <div className='enterprise-membership-segmented' role='group' aria-label='概览时间范围'>
+                  {[7, 30].map(days => (
+                    <button key={days} type='button' aria-pressed={overviewDays === days}
+                      className={overviewDays === days ? 'is-selected' : ''}
+                      onClick={() => { keepPanelPosition(); setOverviewDays(days); }}>近 {days} 天</button>
+                  ))}
+                </div>
+              )}
+              {['members', 'usage', 'ledger'].includes(subTab) && (
+                <Link className='enterprise-team-key-link' to={`/console/token?createForTeam=${encodeURIComponent(effectiveTeamId)}`}>
                   <KeyRound aria-hidden='true' />
                   创建团队 API Key
                 </Link>
@@ -467,174 +454,28 @@ export default function TeamControlTab({
               )}
             </div>
 
-            <div className='enterprise-membership-panel-body'>
+            <div className='enterprise-membership-panel-body' ref={panelBody}
+              style={panelViewportTop === null ? undefined : { minHeight: `calc(100dvh - ${panelViewportTop}px)` }}>
+              {subTab === 'overview' && (
+                <TeamOverview key={overviewDays} teamId={effectiveTeamId} days={overviewDays} fmtQuota={fmtQuota} />
+              )}
               {subTab === 'members' && (
-                <div className='enterprise-membership-table-wrap'>
-                  <table className='enterprise-membership-table'>
-                    <thead>
-                      <tr>
-                        <th scope='col'>成员</th>
-                        <th scope='col'>角色</th>
-                        <th scope='col'>状态</th>
-                        <th scope='col'>算力消费上限</th>
-                        <th scope='col'>本月 / 累计消耗</th>
-                        <th scope='col'>云同步席位</th>
-                        <th scope='col'>操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(activeTeamDetail.members || []).map((member) => {
-                        const perms = canManageTeamMember(
-                          activeTeamDetail.my_role,
-                          currentUserId || activeTeamDetail.my_member?.user_id,
-                          member,
-                        );
-                        const displayName =
-                          member.display_name || member.username || `用户 #${member.user_id}`;
-                        const isSelf =
-                          Number(member.user_id) ===
-                          Number(activeTeamDetail.my_member?.user_id || currentUserId);
-                        const canManageTargetSeat = perms.canEdit || (isTeamOwner && isSelf);
-                        const canToggleSeat =
-                          canManageTargetSeat &&
-                          (isStudioActive || (hasTeamCloudSpace && Boolean(member.cloud_sync_enabled)));
-                        const seatFullForAssign =
-                          !member.cloud_sync_enabled &&
-                          cloudSyncSeatLimit > 0 &&
-                          cloudSyncSeatUsed >= cloudSyncSeatLimit;
-                        const frozenForAssign =
-                          !member.cloud_sync_enabled && member.status === 'frozen';
-                        return (
-                          <tr key={member.user_id}>
-                            <td>
-                              <div className='enterprise-member-identity'>
-                                <strong>
-                                  {displayName}
-                                  {isSelf ? '（我）' : ''}
-                                </strong>
-                                <span>{member.email || member.username}</span>
-                              </div>
-                            </td>
-                            <td>
-                              <span
-                                className={`enterprise-pill${
-                                  member.role === 'owner' ? ' enterprise-pill--accent' : ''
-                                }`}
-                              >
-                                {roleLabel(member.role)}
-                              </span>
-                            </td>
-                            <td>
-                              <span
-                                className={`enterprise-pill ${
-                                  member.status === 'active'
-                                    ? 'enterprise-pill--success'
-                                    : 'enterprise-pill--danger'
-                                }`}
-                              >
-                                {memberStatusLabel(member.status)}
-                              </span>
-                            </td>
-                            <td>{formatMemberLimitSummary(member, fmtQuota)}</td>
-                            <td>
-                              <span className='tabular-nums'>
-                                {fmtQuota(member.month_used_quota)} / {fmtQuota(member.total_used_quota)}
-                              </span>
-                            </td>
-                            <td>
-                              {!hasTeamCloudSpace ? (
-                                <span className='enterprise-membership-field-hint'>未开通云空间</span>
-                              ) : (
-                                <div className='enterprise-seat-cell'>
-                                  <span
-                                    className={`enterprise-pill ${
-                                      member.cloud_sync_enabled ? 'enterprise-pill--success' : ''
-                                    }`}
-                                  >
-                                    {member.cloud_sync_enabled ? '已分配' : '未分配'}
-                                  </span>
-                                  {canToggleSeat && onToggleMemberCloudSyncSeat && (
-                                    <button
-                                      type='button'
-                                      className='enterprise-inline-action'
-                                      disabled={busy || seatFullForAssign || frozenForAssign}
-                                      title={
-                                        frozenForAssign
-                                          ? '冻结状态的成员无法分配云同步席位，请先恢复正常状态'
-                                          : seatFullForAssign
-                                            ? '云同步席位已满，请先回收其他成员席位或增购席位'
-                                            : undefined
-                                      }
-                                      onClick={() => onToggleMemberCloudSyncSeat(member)}
-                                    >
-                                      {member.cloud_sync_enabled ? '回收' : '分配'}
-                                    </button>
-                                  )}
-                                  {member.cloud_sync_enabled &&
-                                    (Number(member.storage_used_bytes || 0) > 0 ||
-                                      Number(member.storage_limit_bytes || 0) > 0) && (
-                                      <small className='enterprise-seat-storage-meta tabular-nums'>
-                                        {formatMemberStorageSummary(member)}
-                                      </small>
-                                    )}
-                                </div>
-                              )}
-                            </td>
-                            <td>
-                              <div className='enterprise-table-actions'>
-                                {perms.canEdit && (
-                                  <button
-                                    type='button'
-                                    className='global-row-action'
-                                    disabled={busy}
-                                    onClick={() => onOpenEditMember(member)}
-                                  >
-                                    调整
-                                  </button>
-                                )}
-                                {perms.canRemove && (
-                                  <button
-                                    type='button'
-                                    className='global-row-action danger'
-                                    disabled={busy}
-                                    onClick={() =>
-                                      onRequestRemoveMember({
-                                        user_id: member.user_id,
-                                        name: displayName,
-                                        isSelf: false,
-                                      })
-                                    }
-                                  >
-                                    移除
-                                  </button>
-                                )}
-                                {perms.canLeave && (
-                                  <button
-                                    type='button'
-                                    className='global-row-action danger'
-                                    disabled={busy}
-                                    onClick={() =>
-                                      onRequestRemoveMember({
-                                        user_id: member.user_id,
-                                        name: activeTeamDetail.team?.name || '该团队',
-                                        isSelf: true,
-                                      })
-                                    }
-                                  >
-                                    退出团队
-                                  </button>
-                                )}
-                                {!perms.canEdit && !perms.canRemove && !perms.canLeave && (
-                                  <span className='enterprise-membership-field-hint'>—</span>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <TeamMemberList
+                  key={effectiveTeamId}
+                  detail={activeTeamDetail}
+                  currentUserId={currentUserId}
+                  isTeamOwner={isTeamOwner}
+                  isStudioActive={isStudioActive}
+                  hasTeamCloudSpace={hasTeamCloudSpace}
+                  seatsFull={cloudSyncSeatLimit > 0 && cloudSyncSeatUsed >= cloudSyncSeatLimit}
+                  fmtQuota={fmtQuota}
+                  busy={busy}
+                  onSaveMemberModels={onSaveMemberModels}
+                  onChangeMemberStatus={onChangeMemberStatus}
+                  onOpenEditMember={onOpenEditMember}
+                  onToggleMemberCloudSyncSeat={onToggleMemberCloudSyncSeat}
+                  onRequestRemoveMember={onRequestRemoveMember}
+                />
               )}
 
               {subTab === 'usage' && (
@@ -652,7 +493,7 @@ export default function TeamControlTab({
                     点击右上角「新建邀请码」生成后，发给成员即可加入团队。
                   </FeedbackState>
                 ) : (
-                  <div className='enterprise-membership-table-wrap'>
+                  <div className='enterprise-membership-table-wrap' tabIndex={0} role='region' aria-label='邀请码记录'>
                     <table className='enterprise-membership-table'>
                       <thead>
                         <tr>
@@ -697,7 +538,7 @@ export default function TeamControlTab({
                                 {inv.used_count} / {inv.max_uses}
                               </td>
                               <td>{formatDateTimeShort(inv.expires_at)}</td>
-                              <td>{inv.note || '—'}</td>
+                              <td className='enterprise-table-note'>{inv.note || '—'}</td>
                               <td>
                                 <span
                                   className={`enterprise-pill ${
@@ -734,24 +575,24 @@ export default function TeamControlTab({
                 ))}
 
               {subTab === 'ledger' &&
-                (ledgerLoading && ledgerData.items.length === 0 ? (
-                  <FeedbackState kind='loading' title='正在读取资金流水…' />
-                ) : ledgerError ? (
-                  <FeedbackState kind='error' title={ledgerError} onRetry={onRetryLedger} />
+                (ledgerResult?.page !== ledgerPage ? (
+                  <FeedbackState kind='loading' title='正在读取余额详情…' />
+                ) : ledgerResult.error ? (
+                  <FeedbackState kind='error' title={ledgerResult.error} onRetry={() => setLedgerAttempt(n => n + 1)} />
                 ) : ledgerData.items.length === 0 ? (
                   <FeedbackState title='暂无资金划转记录'>
                     转入团队池、退回个人余额或增购席位的记录都会保存在这里。
                   </FeedbackState>
                 ) : (
                   <>
-                    <div className='enterprise-membership-table-wrap'>
-                      <table className='enterprise-membership-table'>
+                    <div className='enterprise-membership-table-wrap' tabIndex={0} role='region' aria-label='余额详情'>
+                      <table className='enterprise-team-table enterprise-team-ledger-table'>
                         <thead>
                           <tr>
-                            <th scope='col'>时间</th>
-                            <th scope='col'>类型</th>
-                            <th scope='col'>变动金额</th>
-                            <th scope='col'>团队池结余</th>
+                            <th className='enterprise-team-col-time' scope='col'>时间</th>
+                            <th className='enterprise-team-col-type' scope='col'>类型</th>
+                            <th className='enterprise-team-col-amount' scope='col'>变动金额</th>
+                            <th className='enterprise-team-col-balance' scope='col'>团队池结余</th>
                             <th scope='col'>备注</th>
                           </tr>
                         </thead>
@@ -760,9 +601,9 @@ export default function TeamControlTab({
                             const delta = Number(row.delta_quota || 0);
                             return (
                               <tr key={row.id}>
-                                <td>{formatDateTimeShort(row.created_at)}</td>
-                                <td>{ledgerKindLabel(row.entry_type)}</td>
-                                <td>
+                                <td className='enterprise-team-col-time'>{formatDateTimeShort(row.created_at)}</td>
+                                <td className='enterprise-team-col-type'>{ledgerKindLabel(row.entry_type)}</td>
+                                <td className='enterprise-team-col-amount' data-label='变动金额'>
                                   <span
                                     className={`enterprise-ledger-amount ${
                                       delta > 0 ? 'is-positive' : delta < 0 ? 'is-negative' : ''
@@ -772,8 +613,8 @@ export default function TeamControlTab({
                                     {delta === 0 ? '—' : fmtQuota(delta)}
                                   </span>
                                 </td>
-                                <td>{fmtQuota(row.balance_after)}</td>
-                                <td>{row.note || '—'}</td>
+                                <td className='enterprise-team-col-balance' data-label='团队池结余'>{fmtQuota(row.balance_after)}</td>
+                                <td className='enterprise-table-note' data-label='备注'>{row.note || '—'}</td>
                               </tr>
                             );
                           })}
@@ -784,8 +625,7 @@ export default function TeamControlTab({
                       total={ledgerData.total}
                       page={ledgerPage}
                       pageSize={LEDGER_PAGE_SIZE}
-                      loading={ledgerLoading}
-                      onPageChange={onLedgerPageChange}
+                      onPageChange={setLedgerPage}
                       copy={LEDGER_PAGINATION_COPY}
                     />
                   </>
@@ -797,32 +637,9 @@ export default function TeamControlTab({
         /* Regular Member Scoped View */
         <div className='global-dashboard-panel enterprise-member-self-card'>
           <div className='enterprise-team-overview-head'>
-            <div>
-              <div className='enterprise-team-title-row'>
-                <h2>{activeTeamDetail.team?.name}</h2>
-                <span className='enterprise-pill'>成员</span>
-                <span
-                  className={`enterprise-pill ${
-                    activeTeamDetail.my_member?.status === 'active'
-                      ? 'enterprise-pill--success'
-                      : 'enterprise-pill--danger'
-                  }`}
-                >
-                  {memberStatusLabel(activeTeamDetail.my_member?.status)}
-                </span>
-              </div>
-              <div className='enterprise-team-id-meta'>
-                <span>团队 ID：<code>{activeTeamDetail.team?.id}</code></span>
-                <span>
-                  算力池状态：
-                  {activeTeamDetail.team?.pool_has_balance
-                    ? '余额充足'
-                    : '余额不足，请联系团队管理员充值'}
-                </span>
-              </div>
-            </div>
+            {identity}
             <div className='enterprise-team-actions'>
-              <Link className='global-button secondary' to='/console/token'>
+              <Link className='global-button secondary' to={`/console/token?createForTeam=${encodeURIComponent(effectiveTeamId)}`}>
                 <KeyRound aria-hidden='true' />
                 创建团队 API Key
               </Link>
@@ -845,75 +662,23 @@ export default function TeamControlTab({
 
           <div className='enterprise-team-metrics-grid'>
             <div className='enterprise-team-stat'>
-              <span>我的算力上限</span>
-              <strong>{formatMemberLimitSummary(activeTeamDetail.my_member, fmtQuota)}</strong>
-              <small>
-                {activeTeamDetail.my_member?.has_limit
-                  ? `本月剩余 ${fmtQuota(activeTeamDetail.my_member?.remaining_limit_quota)}`
-                  : '直接使用团队共享余额池'}
-              </small>
+              <span>本月消耗</span>
+              <strong>{fmtQuota(me?.month_used_quota)}</strong>
             </div>
             <div className='enterprise-team-stat'>
-              <span>本月 / 累计消耗</span>
-              <strong>{fmtQuota(activeTeamDetail.my_member?.month_used_quota)}</strong>
-              <small>累计 {fmtQuota(activeTeamDetail.my_member?.total_used_quota)}</small>
+              <span>我的消费上限</span>
+              <strong>{formatMemberLimitSummary(me, fmtQuota)}</strong>
             </div>
             <div className='enterprise-team-stat'>
-              <span>团队云同步席位</span>
-              {!hasTeamCloudSpace ? (
-                <>
-                  <strong>未开通</strong>
-                  <small>当前团队仅使用共享算力池，未开通团队云空间</small>
-                </>
-              ) : !myCloudSyncAssigned ? (
-                <>
-                  <strong>未分配</strong>
-                  <small>如需在客户端同步团队画布，请联系管理员为你开启云同步席位</small>
-                </>
-              ) : (
-                <>
-                  <strong>
-                    {formatBytes(storageUsed)}{' '}
-                    <em className='enterprise-stat-denom'>/ {formatBytes(storageLimit)}</em>
-                  </strong>
-                  <div className='enterprise-meter-track' aria-hidden='true'>
-                    <div className='enterprise-meter-fill' style={{ width: `${storagePct}%` }} />
-                  </div>
-                  <small>
-                    已分配云同步席位 ·{' '}
-                    {Number(activeTeamDetail.my_member?.storage_limit_bytes || 0) > 0
-                      ? `个人上限 ${formatBytes(activeTeamDetail.my_member.storage_limit_bytes)}`
-                      : '共用团队池'}
-                  </small>
-                </>
-              )}
+              <span>云同步席位</span>
+              <strong>{!hasTeamCloudSpace ? '未开通' : myCloudSyncAssigned ? '已分配' : '未分配'}</strong>
             </div>
             <div className='enterprise-team-stat'>
-              <span>团队本月下载</span>
-              {hasTeamCloudSpace && myCloudSyncAssigned ? (
-                <>
-                  <strong>
-                    {formatBytes(dlUsed)}{' '}
-                    <em className='enterprise-stat-denom'>/ {formatBytes(dlLimit)}</em>
-                  </strong>
-                  <div className='enterprise-meter-track' aria-hidden='true'>
-                    <div className='enterprise-meter-fill' style={{ width: `${dlPct}%` }} />
-                  </div>
-                  <small>每月 1 日自动重置</small>
-                </>
-              ) : (
-                <>
-                  <strong>—</strong>
-                  <small>分配团队云同步席位后可用</small>
-                </>
-              )}
+              <span>算力池状态</span>
+              <strong>{team?.pool_has_balance ? '充足' : '余额不足'}</strong>
+              {!team?.pool_has_balance && <span className='enterprise-member-alert'>请联系管理员充值</span>}
             </div>
           </div>
-
-          <div className='enterprise-member-self-note'>
-            提示：在 BeefTV 客户端顶部空间切换器可直接切换团队共享算力池；若已获分配团队云同步席位，也可在云同步弹窗中同步团队画布，退出团队不会影响你的个人云空间或本地文件。
-          </div>
-
           <section className='enterprise-member-usage-section' aria-label='我的团队消耗明细'>
             <h3 className='enterprise-member-usage-title'>我的团队消耗明细</h3>
             <TeamUsageLogsPanel

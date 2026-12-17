@@ -145,6 +145,15 @@ func ListVideoModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if excluded := common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels); len(excluded) > 0 {
+		filtered := make([]ratio_setting.VideoModelSpec, 0, len(rows))
+		for _, row := range rows {
+			if !model.TeamModelExcluded(excluded, row.ID) {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
+	}
 	c.Header("Cache-Control", "no-store")
 	common.ApiSuccess(c, gin.H{"models": rows, "version": ratio_setting.VideoCatalogVersion(), "currency": "CNY"})
 }

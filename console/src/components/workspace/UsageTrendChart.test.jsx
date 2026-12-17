@@ -9,6 +9,19 @@ describe('UsageTrendChart', () => {
     expect(renderToStaticMarkup(<UsageTrendChart series={{ days: [] }} />)).toBe('');
   });
 
+  test('renders separate sub-cent ticks and plots net refunds below zero', () => {
+    const html = renderToStaticMarkup(
+      <UsageTrendChart series={{ days: [
+        { key: '2026-10-14', quota: -1, count: 0 },
+        { key: '2026-10-15', quota: 1, count: 1 },
+      ] }} />,
+    );
+    expect(html).toContain('¥-0.000001');
+    expect(html).toContain('¥0.000002');
+    expect(html).toContain('M 0 188');
+    expect(html).toContain('L 1000 100 L 0 100 Z');
+  });
+
   test('renders call count in tooltip without duplicating suffix', () => {
     const html = renderToStaticMarkup(
       <UsageTrendChart

@@ -60,6 +60,7 @@ func writeBeefTVDomainError(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrBeefTVTeamPermissionDenied),
 		errors.Is(err, model.ErrBeefTVTeamMemberNotFound),
 		errors.Is(err, model.ErrBeefTVTeamMemberFrozen),
+		errors.Is(err, model.ErrBeefTVTeamMemberRevoked),
 		errors.Is(err, model.ErrBeefTVTeamInactive),
 		errors.Is(err, model.ErrBeefTVTeamCannotModifyOwner):
 		status = http.StatusForbidden
@@ -219,6 +220,7 @@ func projectBeefTVMemberSelf(m model.BeefTVTeamMember, now time.Time) gin.H {
 		"status":                m.Status,
 		"limit_mode":            m.LimitMode,
 		"spend_limit_quota":     m.SpendLimitQuota,
+		"excluded_models":       m.ExcludedModels,
 		"storage_limit_bytes":   m.StorageLimitBytes,
 		"cloud_sync_enabled":    m.CloudSyncEnabled,
 		"total_used_quota":      m.TotalUsedQuota,
@@ -404,7 +406,7 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 		return
 	}
 	member, err := model.GetBeefTVTeamMember(team.ID, userID)
-	if err != nil || member.Status == model.BeefTVTeamMemberStatusRemoved {
+	if err != nil || (member.Status != model.BeefTVTeamMemberStatusActive && member.Status != model.BeefTVTeamMemberStatusFrozen) {
 		writeBeefTVDomainError(c, model.ErrBeefTVTeamMemberNotFound)
 		return
 	}
@@ -478,11 +480,29 @@ func GetBeefTVTeamUsageLogs(c *gin.Context) {
 		return
 	}
 	member, err := model.GetBeefTVTeamMember(team.ID, userID)
-	if err != nil || member.Status == model.BeefTVTeamMemberStatusRemoved {
+	if err != nil || (member.Status != model.BeefTVTeamMemberStatusActive && member.Status != model.BeefTVTeamMemberStatusFrozen) {
 		writeBeefTVDomainError(c, model.ErrBeefTVTeamMemberNotFound)
 		return
 	}
 	canViewAll := isActiveBeefTVTeamManager(*member)
+	if rawDays, requested := c.GetQuery("summary_days"); requested {
+		if !canViewAll {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "仅团队所有者和管理员可查看团队概览"})
+			return
+		}
+		days, err := strconv.Atoi(rawDays)
+		if err != nil || (days != 7 && days != 30) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请选择近 7 天或近 30 天"})
+			return
+		}
+		start, buckets, err := model.SummarizeBeefTVTeamUsage(team.ID, days, time.Now())
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"start_timestamp": start, "buckets": buckets, "quota_per_unit": common.QuotaPerUnit})
+		return
+	}
 	filterUserID := userID
 	if canViewAll {
 		filterUserID = 0
@@ -913,11 +933,13 @@ func AcceptBeefTVTeamInvite(c *gin.Context) {
 }
 
 type beefTVUpdateMemberRequest struct {
+	ConfirmRevocation bool            `json:"confirm_revocation"`
 	Role              *string         `json:"role"`
 	Status            *string         `json:"status"`
 	LimitMode         *string         `json:"limit_mode"`
 	SpendLimitCNY     json.RawMessage `json:"spend_limit_cny"`
 	SpendLimitQuota   *int64          `json:"spend_limit_quota"`
+	ExcludedModels    *[]string       `json:"excluded_models"`
 	StorageLimitBytes *int64          `json:"storage_limit_bytes"`
 	CloudSyncEnabled  *bool           `json:"cloud_sync_enabled"`
 }
@@ -947,6 +969,7 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 		spendLimitQuota = &v
 	}
 	updated, err := model.UpdateBeefTVTeamMember(model.BeefTVUpdateMemberParams{
+		ConfirmRevocation: req.ConfirmRevocation,
 		TeamPublicID:      publicID,
 		ActorUserID:       userID,
 		TargetUserID:      targetUserID,
@@ -954,6 +977,7 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 		Status:            req.Status,
 		LimitMode:         req.LimitMode,
 		SpendLimitQuota:   spendLimitQuota,
+		ExcludedModels:    req.ExcludedModels,
 		StorageLimitBytes: req.StorageLimitBytes,
 		CloudSyncEnabled:  req.CloudSyncEnabled,
 	})
@@ -974,6 +998,7 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 			"status":              updated.Status,
 			"limit_mode":          updated.LimitMode,
 			"cloud_sync_enabled":  updated.CloudSyncEnabled,
+			"excluded_models":     updated.ExcludedModels,
 			"storage_limit_bytes": updated.StorageLimitBytes,
 		},
 	)

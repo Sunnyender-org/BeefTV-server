@@ -537,6 +537,10 @@ func resolveWorkBuddyModelAlias(_ *gin.Context, requestedModel string) (string, 
 }
 
 func validateTokenModelAccess(c *gin.Context, modelName string) bool {
+	if model.TeamModelExcluded(common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels), modelName) {
+		abortWithOpenAiMessage(c, http.StatusForbidden, model.ErrBeefTVTeamModelExcluded.Error(), types.ErrorCodeAccessDenied)
+		return false
+	}
 	if !common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 		return true
 	}
@@ -557,6 +561,9 @@ func validateTokenModelAccess(c *gin.Context, modelName string) bool {
 }
 
 func validateTokenModelAccessForProtocol(c *gin.Context, modelName string) *types.NewAPIError {
+	if model.TeamModelExcluded(common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels), modelName) {
+		return types.NewErrorWithStatusCode(model.ErrBeefTVTeamModelExcluded, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	if !common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 		return nil
 	}

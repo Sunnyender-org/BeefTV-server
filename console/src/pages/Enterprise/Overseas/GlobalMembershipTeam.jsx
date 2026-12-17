@@ -1,10 +1,10 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Plus, RefreshCw, Ticket, Trash2, Users } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Plus, RefreshCw, Ticket } from 'lucide-react';
 import { UserContext } from '../../../context/User';
 import { StatusContext } from '../../../context/Status';
 import { API, getQuotaPerUnit } from './runtime';
-import { showSuccess } from '../../../helpers/utils.jsx';
+import { showError, showSuccess } from '../../../helpers/utils.jsx';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import {
   resolveAllowedAlipayGatewayURL,
@@ -15,6 +15,7 @@ import {
   submitPaymentWindow,
 } from '../../../components/topup/paymentWindow';
 import { quotaUnitsToCNYInput } from './api-key-list.mjs';
+import PersonalCloudSummary from './PersonalCloudSummary';
 import MembershipPlansTab from './MembershipPlansTab';
 import TeamControlTab from './TeamControlTab';
 import MembershipModals from './MembershipModals';
@@ -23,15 +24,12 @@ import {
   computeSubscribeCostFen,
   estimateSeatExpansionFen,
   formatBytes,
-  formatDateShort,
   makeClientRequestId,
   parseGBInputToBytes,
-  percentUsed,
   validateCNYInput,
 } from './membership-team-helpers.mjs';
 import './enterprise-membership.css';
 
-const LEDGER_PAGE_SIZE = 10;
 const ORDER_STATUS_POLL_MS = 5000;
 const AUTO_RECONCILE_INITIAL_DELAY_MS = 20000;
 const AUTO_RECONCILE_DEFAULT_RETRY_SEC = 20;
@@ -88,10 +86,6 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const [teamDetail, setTeamDetail] = useState(null);
   const [teamLoading, setTeamLoading] = useState(false);
   const [teamError, setTeamError] = useState('');
-  const [ledgerPage, setLedgerPage] = useState(1);
-  const [ledgerData, setLedgerData] = useState({ items: [], total: 0 });
-  const [ledgerLoading, setLedgerLoading] = useState(false);
-  const [ledgerError, setLedgerError] = useState('');
 
   // Modals state
   const [subscribeModal, setSubscribeModal] = useState(null);
@@ -144,7 +138,6 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const personalCloudSync = overview?.cloud_sync || null;
   const teams = overview?.teams || [];
   const walletQuota = Number(overview?.wallet_quota || 0);
-  const billingMonth = overview?.billing_month || '';
   const paymentMethods = useMemo(
     () => (Array.isArray(overview?.payment_methods) ? overview.payment_methods : []),
     [overview],
@@ -217,7 +210,6 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const loadTeamDetail = useCallback(async (teamId) => {
     if (!teamId) {
       setTeamDetail(null);
-      setLedgerData({ items: [], total: 0 });
       return;
     }
     const reqId = ++teamGenRef.current;
@@ -229,34 +221,12 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       });
       if (reqId !== teamGenRef.current) return;
       setTeamDetail(res?.data?.data || null);
-      setLedgerPage(1);
     } catch (err) {
       if (reqId === teamGenRef.current) {
         setTeamError(err.message || '无法加载团队详情，请稍后重试。');
       }
     } finally {
       if (reqId === teamGenRef.current) setTeamLoading(false);
-    }
-  }, []);
-
-  const loadTeamLedger = useCallback(async (teamId, page) => {
-    if (!teamId) return;
-    setLedgerLoading(true);
-    setLedgerError('');
-    try {
-      const res = await API.get(
-        `/api/beeftv/teams/${encodeURIComponent(teamId)}/ledger?p=${page}&page_size=${LEDGER_PAGE_SIZE}`,
-        { forceRefresh: true },
-      );
-      const d = res?.data?.data || {};
-      setLedgerData({
-        items: Array.isArray(d.items) ? d.items : [],
-        total: Number(d.total || 0),
-      });
-    } catch (err) {
-      setLedgerError(err.message || '无法加载团队资金流水，请重试。');
-    } finally {
-      setLedgerLoading(false);
     }
   }, []);
 
@@ -271,9 +241,6 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   useEffect(() => {
     if (initialData !== undefined) return;
     if (activeTab === 'team' && effectiveTeamId) {
-      setLedgerData({ items: [], total: 0 });
-      setLedgerError('');
-      setLedgerPage(1);
       loadTeamDetail(effectiveTeamId);
     }
   }, [activeTab, effectiveTeamId, initialData, loadTeamDetail]);
@@ -286,21 +253,11 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     activeTeamDetail?.my_member?.status === 'active' &&
     activeTeamDetail?.my_role === 'owner';
 
-  useEffect(() => {
-    if (initialData !== undefined) return;
-    if (activeTab === 'team' && effectiveTeamId && isTeamManager) {
-      loadTeamLedger(effectiveTeamId, ledgerPage);
-    }
-  }, [activeTab, effectiveTeamId, isTeamManager, ledgerPage, initialData, loadTeamLedger]);
-
   const refreshAll = async () => {
     const data = await loadOverview({ silent: true });
     const targetId = effectiveTeamId || data?.teams?.[0]?.team?.id || '';
     if (activeTab === 'team' && targetId) {
       await loadTeamDetail(targetId);
-      if (isTeamManager && targetId === effectiveTeamId) {
-        await loadTeamLedger(targetId, ledgerPage);
-      }
     }
   };
 
@@ -376,16 +333,14 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
           tabPinnedRef.current = true;
           setActiveTab('team');
           await loadTeamDetail(teamIdHint);
-          if (isTeamManager) await loadTeamLedger(teamIdHint, 1);
         }
       } else if (activeTab === 'team' && effectiveTeamId) {
         await loadTeamDetail(effectiveTeamId);
-        if (isTeamManager) await loadTeamLedger(effectiveTeamId, 1);
       } else if (nextData?.teams?.length > 0 && modalKind === 'seats' && !isDedicatedCloudSpace) {
         await loadTeamDetail(effectiveTeamId || nextData.teams[0].team.id);
       }
     },
-    [activeTab, effectiveTeamId, isDedicatedCloudSpace, isTeamManager, loadOverview, loadTeamDetail, loadTeamLedger],
+    [activeTab, effectiveTeamId, isDedicatedCloudSpace, loadOverview, loadTeamDetail],
   );
 
   const reconcileOrderByTradeNo = useCallback(
@@ -426,14 +381,14 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
           });
           return d;
         }
-        if (d.status === 'expired') {
+        if (d.status === 'expired' || d.status === 'failed') {
           setCheckoutOrder((prev) =>
             prev && prev.trade_no === tradeNo
-              ? { ...prev, status: 'expired' }
+              ? { ...prev, status: d.status }
               : prev,
           );
-          reportVisibleError('该订单已过期关闭，请重新生成付款码。');
           await loadOverview({ silent: true });
+          if (!inModal) reportVisibleError(d.status === 'expired' ? '订单已过期。' : '订单支付失败。');
           return d;
         }
         reportVisibleError(d.message || '暂未收到支付确认，请完成扫码后稍等几秒再点查单。');
@@ -491,7 +446,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       if (rem <= 0) {
         setCheckoutOrder((prev) =>
           prev && prev.trade_no === pendingCheckoutTradeNo && prev.status === 'pending'
-            ? { ...prev, status: 'expired' }
+            ? { ...prev, status: 'qr_expired' }
             : prev,
         );
       }
@@ -519,7 +474,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         } else if (matched.status === 'expired' || matched.status === 'failed') {
           setCheckoutOrder((prev) =>
             prev && prev.trade_no === pendingCheckoutTradeNo
-              ? { ...prev, status: 'expired' }
+              ? { ...prev, status: matched.status }
               : prev,
           );
           await loadOverviewRef.current({ silent: true });
@@ -546,7 +501,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         modalKind: pendingCheckoutModal,
       });
       if (cancelled) return;
-      if (result?.settled || result?.status === 'success' || result?.status === 'expired') {
+      if (result?.settled || result?.status === 'success' || result?.status === 'expired' || result?.status === 'failed') {
         return;
       }
       const serverRetry = Number(result?.retry_after || result?._error?.retryAfter);
@@ -605,19 +560,104 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     });
   };
 
-  const openEditMember = (member) => {
+  const changeMemberStatus = async (member, status) => {
+    if (busy || !effectiveTeamId || member.status === status) return;
+    setBusy(true);
+    try {
+      const res = await API.put(
+        `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${member.user_id}`,
+        { status },
+      );
+      if (res?.data?.data?.member?.status !== status) throw new Error('未能确认成员状态，请刷新后重试。');
+      setTeamDetail(detail => {
+        if (detail?.team?.id !== effectiveTeamId) return detail;
+        return {
+          ...detail,
+          members: detail.members.map(row => row.user_id === member.user_id ? { ...row, status } : row),
+        };
+      });
+      showSuccess(status === 'active' ? '已恢复该成员的团队权限' : '已暂停该成员的团队算力和云空间访问，可随时恢复');
+    } catch (err) {
+      showError(err.message || '修改成员状态失败，请重试。');
+    } finally {
+      setBusy(false);
+      requestAnimationFrame(() => document.getElementById(`member-status-${member.user_id}`)?.focus({ preventScroll: true }));
+    }
+  };
+
+  const saveMemberModels = async (member, excludedModels) => {
+    setBusy(true);
+    try {
+      const res = await API.put(
+        `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${member.user_id}`,
+        { excluded_models: excludedModels },
+      );
+      const saved = res?.data?.data?.member?.excluded_models;
+      if (!Array.isArray(saved)) throw new Error('未能确认模型权限，请刷新后重试。');
+      setTeamDetail(detail => {
+        if (detail?.team?.id !== effectiveTeamId) return detail;
+        return {
+          ...detail,
+          members: detail.members.map(row => row.user_id === member.user_id
+            ? { ...row, excluded_models: saved }
+            : row),
+        };
+      });
+      showSuccess(saved.length ? `已排除 ${saved.length} 个模型` : '已恢复全模型');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearMemberLimit = async (member) => {
+    if (!effectiveTeamId || busy) return;
+    if (member.limit_mode === 'unlimited') {
+      setMemberModal(null);
+      return;
+    }
+    setBusy(true);
+    setModalError('');
+    try {
+      const limit = { limit_mode: 'unlimited', spend_limit_quota: 0 };
+      await API.put(
+        `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${member.user_id}`,
+        limit,
+      );
+      setTeamDetail(detail => {
+        if (detail?.team?.id !== effectiveTeamId) return detail;
+        return {
+          ...detail,
+          members: detail.members.map(row => row.user_id === member.user_id
+            ? { ...row, ...limit, has_limit: false, remaining_limit_quota: 0 }
+            : row),
+        };
+      });
+      setMemberModal(null);
+      showSuccess('消耗上限已设为不限额');
+    } catch (err) {
+      const message = err.message || '取消限额失败，请重试。';
+      if (memberModal) setModalError(message);
+      else showError(message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditMember = (member, section = 'permissions', limitMode = member.limit_mode || 'unlimited') => {
+    if (section === 'limit' && limitMode === 'unlimited') {
+      return clearMemberLimit(member);
+    }
     setModalError('');
     setMemberModal({
       member,
+      section,
       role: member.role,
-      status: member.status,
-      limitMode: member.limit_mode || 'unlimited',
+      limitMode,
       spendLimitCNY:
-        member.limit_mode === 'unlimited'
+        !member.limit_mode || member.limit_mode === 'unlimited'
           ? ''
           : quotaUnitsToCNYInput(member.spend_limit_quota || 0, quotaPerUnit),
       storageLimitGB: bytesToGBInput(member.storage_limit_bytes || 0),
-      cloudSyncEnabled: Boolean(member.cloud_sync_enabled),
     });
   };
 
@@ -853,7 +893,6 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       );
       await loadOverview({ silent: true });
       await loadTeamDetail(effectiveTeamId);
-      await loadTeamLedger(effectiveTeamId, 1);
     });
   };
 
@@ -863,6 +902,10 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     const count = Math.floor(Number(seatsModal.addSeats) || 0);
     if (count <= 0) {
       setModalError('增购席位数必须大于 0。');
+      return;
+    }
+    if (count > seatExpansionMaxAdd) {
+      setModalError(`本次最多可增购 ${seatExpansionMaxAdd} 个席位。`);
       return;
     }
     if (!seatsModal.paymentMethod) {
@@ -993,40 +1036,34 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const submitEditMember = async (e) => {
     e.preventDefault();
     if (!memberModal || !effectiveTeamId) return;
-    if (memberModal.limitMode !== 'unlimited') {
-      const err = validateCNYInput(memberModal.spendLimitCNY, { allowZero: true });
-      if (err) {
-        setModalError(err);
+    const payload = {};
+    if (memberModal.section === 'limit') {
+      payload.limit_mode = memberModal.limitMode;
+      const amount = memberModal.spendLimitCNY.trim();
+      const err = validateCNYInput(amount, { allowZero: true });
+      if (err || !amount) {
+        setModalError(err || '请输入额度上限（元）。');
         return;
       }
-      if (!memberModal.spendLimitCNY.trim()) {
-        setModalError('请输入额度上限（元）。');
-        return;
-      }
-    }
-    const parsedStorage = parseGBInputToBytes(memberModal.storageLimitGB, { allowZero: true });
-    if (parsedStorage.error) {
-      setModalError(parsedStorage.error);
-      return;
-    }
-    await runModalAction(async () => {
-      const payload = {
-        status: memberModal.status,
-        limit_mode: memberModal.limitMode,
-        storage_limit_bytes: parsedStorage.bytes,
-        cloud_sync_enabled: Boolean(memberModal.cloudSyncEnabled),
-      };
-      if (isTeamOwner && memberModal.member?.role !== 'owner') {
+      payload.spend_limit_cny = amount;
+    } else {
+      if (memberModal.member.role !== 'owner' && isTeamOwner && memberModal.role !== memberModal.member.role) {
         payload.role = memberModal.role;
       }
-      if (memberModal.member?.role === 'owner') {
-        delete payload.status;
+      if (memberModal.storageLimitGB !== bytesToGBInput(memberModal.member.storage_limit_bytes)) {
+        const storage = parseGBInputToBytes(memberModal.storageLimitGB, { allowZero: true });
+        if (storage.error) {
+          setModalError(storage.error);
+          return;
+        }
+        payload.storage_limit_bytes = storage.bytes;
       }
-      if (memberModal.limitMode !== 'unlimited') {
-        payload.spend_limit_cny = memberModal.spendLimitCNY.trim();
-      } else {
-        payload.spend_limit_quota = 0;
+      if (Object.keys(payload).length === 0) {
+        setMemberModal(null);
+        return;
       }
+    }
+    await runModalAction(async () => {
       await API.put(
         `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${memberModal.member.user_id}`,
         payload,
@@ -1040,12 +1077,17 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const confirmRemoveMember = async () => {
     if (!removeTarget || !effectiveTeamId) return;
     await runModalAction(async () => {
-      await API.delete(
-        `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${removeTarget.user_id}`,
-      );
+      const path = `/api/beeftv/teams/${encodeURIComponent(effectiveTeamId)}/members/${removeTarget.user_id}`;
+      if (removeTarget.revoke) {
+        if (removeTarget.teamId !== effectiveTeamId) throw new Error('当前团队已切换，请重新选择成员。');
+        const res = await API.put(path, { status: 'revoked', confirm_revocation: true });
+        if (res?.data?.data?.member?.status !== 'revoked') throw new Error('未能确认注销结果，请刷新成员列表。');
+      } else {
+        await API.delete(path);
+      }
       const wasSelf = removeTarget.isSelf;
       setRemoveTarget(null);
-      showSuccess(wasSelf ? '已退出团队' : '已移除该成员');
+      showSuccess(removeTarget.revoke ? '已注销该成员的团队资格' : wasSelf ? '已退出团队' : '已移除该成员');
       await loadOverview({ silent: true });
       if (!wasSelf) {
         await loadTeamDetail(effectiveTeamId);
@@ -1075,7 +1117,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const seatExpansionMaxAdd = useMemo(() => {
     const maxSeats = Number(studioPlan?.max_seats || 200);
     const currentLimit = Number(activeTeamDetail?.membership?.seat_limit || 5);
-    return Math.max(1, Math.min(100, maxSeats - currentLimit));
+    return Math.max(0, Math.min(100, maxSeats - currentLimit));
   }, [studioPlan, activeTeamDetail]);
   const seatExpansionCostFen = seatsModal
     ? estimateSeatExpansionFen(
@@ -1087,69 +1129,58 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       )
     : 0;
 
-  const personalStorageLimit = Number(
-    personalCloudSync?.storage_limit_bytes || personalMembership?.storage_limit_bytes || 0,
-  );
-  const personalStorageUsed = Number(personalCloudSync?.storage_used_bytes || 0);
-  const personalStoragePct = percentUsed(personalStorageUsed, personalStorageLimit);
-  const personalDownloadLimit = Number(
-    personalCloudSync?.monthly_download_limit_bytes || personalMembership?.monthly_download_bytes || 0,
-  );
-  const personalDownloadUsed = Number(personalCloudSync?.monthly_download_used_bytes || 0);
-  const personalTrashCount = Number(personalCloudSync?.trash_canvas_count || 0);
-  const personalCanvasCount = Number(personalCloudSync?.canvas_count || 0);
-
-  const studioActivatedTeams = useMemo(
-    () =>
-      teams.filter(
-        (t) =>
-          t?.membership?.status === 'active' || t?.membership?.status === 'grace',
-      ),
-    [teams],
-  );
-  const studioExpiredTeams = useMemo(
-    () => teams.filter((t) => t?.membership?.status === 'expired'),
-    [teams],
-  );
-
+  const showTeamActions = isDedicatedTeam && (loading || Boolean(loadError) || teams.length > 0);
+  const pageClass = isDedicatedCloudSpace ? 'enterprise-cloud-page' : isDedicatedTeam ? 'enterprise-team-page' : '';
   const pageHeading = isDedicatedCloudSpace
-    ? '云空间'
+    ? '云空间同步'
     : isDedicatedTeam
-      ? '团队'
+      ? '团队协作'
       : '会员与团队';
-  const pageSubtitle = isDedicatedCloudSpace
-    ? '管理个人与团队云同步空间、套餐订阅与独立支付记录；基础团队协作与算力共享池免费开放。'
-    : isDedicatedTeam
-      ? '免费创建团队共享算力池、分配成员消费限额与查看消耗明细，按需分配云同步席位。'
-      : '管理个人云同步会员与空间用量，或通过团队共享池统一调配成员算力与云空间。';
+
+  const billingCycleSelector = (
+    <div className='enterprise-membership-segmented' role='group' aria-label='计费周期'>
+      <button
+        type='button'
+        aria-pressed={billingCycle === 'monthly'}
+        className={billingCycle === 'monthly' ? 'is-selected' : ''}
+        onClick={() => setBillingCycle('monthly')}
+      >
+        按月付
+      </button>
+      <button
+        type='button'
+        aria-pressed={billingCycle === 'yearly'}
+        className={billingCycle === 'yearly' ? 'is-selected' : ''}
+        onClick={() => setBillingCycle('yearly')}
+      >
+        按年付
+      </button>
+    </div>
+  );
 
   return (
-    <main className='global-console-page enterprise-membership-page'>
+    <main className={`global-console-page enterprise-membership-page ${pageClass}`}>
       <div className='global-console-shell'>
         <section className='global-workspace' aria-labelledby='membership-page-title'>
-          <header className='global-workspace-header'>
+          <header className={`global-workspace-header${showTeamActions ? ' enterprise-team-header' : ''}`}>
             <div className='global-workspace-title'>
               <h1 id='membership-page-title'>{pageHeading}</h1>
-              <p className='enterprise-membership-subtitle'>{pageSubtitle}</p>
             </div>
             <div className='enterprise-membership-header-actions'>
-              {isDedicatedTeam && (
+              {isDedicatedCloudSpace && !loadError && billingCycleSelector}
+              {showTeamActions && (
                 <button
                   type='button'
-                  className='global-button'
+                  className='global-button secondary'
+                  title='免费创建团队'
                   disabled={busy}
                   onClick={openCreateTeamModal}
                 >
                   <Plus aria-hidden='true' />
-                  免费创建团队
+                  创建团队
                 </button>
               )}
-              {isDedicatedCloudSpace ? (
-                <Link className='global-button secondary' to='/console/team'>
-                  <Users aria-hidden='true' />
-                  管理团队
-                </Link>
-              ) : (
+              {!isDedicatedCloudSpace && (!isDedicatedTeam || showTeamActions) && (
                 <button
                   type='button'
                   className='global-button secondary'
@@ -1161,17 +1192,18 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                   }}
                 >
                   <Ticket aria-hidden='true' />
-                  输入邀请码加入团队
+                  {isDedicatedTeam ? '加入团队' : '输入邀请码加入'}
                 </button>
               )}
               <button
                 type='button'
-                className='global-row-action'
+                className='global-button secondary enterprise-membership-refresh'
+                aria-label='刷新'
                 disabled={loading || busy}
                 onClick={refreshAll}
               >
                 <RefreshCw aria-hidden='true' />
-                刷新
+                <span>刷新</span>
               </button>
             </div>
           </header>
@@ -1194,159 +1226,47 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
               <>
                 {inlineError && <FeedbackState kind='error' inline title={inlineError} />}
 
-                {/* Top Summary Strip: shown on Cloud Space page and legacy combined view */}
-                {!isDedicatedTeam && (
-                  <div className='enterprise-membership-summary'>
-                    <div className='enterprise-membership-metric'>
-                      <span className='enterprise-membership-metric-label'>个人云空间</span>
-                      <div className='enterprise-membership-metric-value'>
-                        <span>{personalMembership?.plan_name || '免费版'}</span>
-                        {personalMembership?.plan_code !== 'free' &&
-                          personalMembership?.status === 'active' && (
-                            <span className='enterprise-pill enterprise-pill--success'>生效中</span>
-                          )}
-                        {personalMembership?.plan_code !== 'free' &&
-                          personalMembership?.status === 'grace' && (
-                            <span className='enterprise-pill enterprise-pill--warn'>宽限期</span>
-                          )}
-                      </div>
-                      {personalStorageLimit > 0 && (
-                        <div className='enterprise-meter-block'>
-                          <div className='enterprise-meter-track' aria-hidden='true'>
-                            <div
-                              className='enterprise-meter-fill'
-                              style={{ width: `${personalStoragePct}%` }}
-                            />
-                          </div>
-                          <div className='enterprise-membership-metric-meta'>
-                            <span className='tabular-nums'>
-                              已用 {formatBytes(personalStorageUsed)} / {formatBytes(personalStorageLimit)}
-                              {personalCloudSync ? ` · ${personalCanvasCount} 个画布` : ''}
-                            </span>
-                            {personalTrashCount > 0 && (
-                              <button
-                                type='button'
-                                className='enterprise-inline-action'
-                                disabled={busy}
-                                onClick={() => handlePurgeTrash('')}
-                              >
-                                <Trash2 size={12} aria-hidden='true' />
-                                清理回收站（{personalTrashCount}）
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      <div className='enterprise-membership-metric-meta'>
-                        <span className='tabular-nums'>
-                          {personalDownloadLimit > 0
-                            ? `本月下载 ${formatBytes(personalDownloadUsed)} / ${formatBytes(personalDownloadLimit)}`
-                            : ''}
-                          {personalDownloadLimit > 0 ? ' · ' : ''}
-                          {personalMembership?.current_period_end
-                            ? `${formatDateShort(personalMembership.current_period_end)} 到期`
-                            : '基础版长期有效'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className='enterprise-membership-metric'>
-                      <span className='enterprise-membership-metric-label'>个人算力余额</span>
-                      <div className='enterprise-membership-metric-value'>
-                        <span>{fmtQuota(walletQuota)}</span>
-                      </div>
-                      <div className='enterprise-membership-metric-meta'>
-                        <span>仅用于模型算力消耗及转入团队池（云空间独立扫码结算）</span>
-                        <Link className='enterprise-membership-inline-link' to='/console/topup'>
-                          去充值
-                        </Link>
-                      </div>
-                    </div>
-
-                    <div className='enterprise-membership-metric'>
-                      <span className='enterprise-membership-metric-label'>团队云空间</span>
-                      <div className='enterprise-membership-metric-value'>
-                        <span>
-                          {studioActivatedTeams.length > 0
-                            ? `${studioActivatedTeams.length} 个团队已开通`
-                            : studioExpiredTeams.length > 0
-                              ? `${studioExpiredTeams.length} 个团队已到期`
-                              : teams.length > 0
-                                ? `${teams.length} 个免费团队`
-                                : '按需开通'}
-                        </span>
-                      </div>
-                      <div className='enterprise-membership-metric-meta'>
-                        <span>
-                          {teams.length > 0
-                            ? `个人与团队云空间严格隔离 · 账期 ${billingMonth || '本月'}`
-                            : '可先免费创建团队共享算力池，需要云同步时再开通 Studio'}
-                        </span>
-                        <Link className='enterprise-membership-inline-link' to='/console/team'>
-                          前往团队管理
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
+                {activeTab === 'plans' && (
+                  <PersonalCloudSummary
+                    membership={personalMembership}
+                    usage={personalCloudSync}
+                    busy={busy}
+                    onPurgeTrash={() => handlePurgeTrash('')}
+                  />
                 )}
 
-                {/* Section Switcher / Billing Cycle Bar */}
-                {(!isDedicatedTeam || (!isDedicatedCloudSpace && !isDedicatedTeam)) && (
+                {!isDedicatedTeam && !isDedicatedCloudSpace && (
                   <div className='enterprise-membership-tabs-bar'>
-                    {!isDedicatedCloudSpace && !isDedicatedTeam ? (
-                      <div className='enterprise-membership-segmented' role='tablist' aria-label='会员与团队视图'>
-                        <button
-                          type='button'
-                          role='tab'
-                          aria-selected={activeTab === 'plans'}
-                          className={activeTab === 'plans' ? 'is-selected' : ''}
-                          onClick={() => {
-                            tabPinnedRef.current = true;
-                            setActiveTab('plans');
-                          }}
-                        >
-                          云空间方案
-                        </button>
-                        <button
-                          type='button'
-                          role='tab'
-                          aria-selected={activeTab === 'team'}
-                          className={activeTab === 'team' ? 'is-selected' : ''}
-                          onClick={() => {
-                            tabPinnedRef.current = true;
-                            setActiveTab('team');
-                          }}
-                        >
-                          团队与余额调控
-                          {teams.length > 0 && (
-                            <span className='enterprise-membership-tab-badge'>{teams.length}</span>
-                          )}
-                        </button>
-                      </div>
-                    ) : (
-                      <h2 className='enterprise-plans-section-title'>云空间套餐方案</h2>
-                    )}
-
-                    {activeTab === 'plans' && (
-                      <div className='enterprise-membership-segmented' role='group' aria-label='计费周期'>
-                        <button
-                          type='button'
-                          aria-pressed={billingCycle === 'monthly'}
-                          className={billingCycle === 'monthly' ? 'is-selected' : ''}
-                          onClick={() => setBillingCycle('monthly')}
-                        >
-                          按月付
-                        </button>
-                        <button
-                          type='button'
-                          aria-pressed={billingCycle === 'yearly'}
-                          className={billingCycle === 'yearly' ? 'is-selected' : ''}
-                          onClick={() => setBillingCycle('yearly')}
-                        >
-                          按年付
-                        </button>
-                      </div>
-                    )}
+                    <div className='enterprise-membership-segmented' role='tablist' aria-label='会员与团队视图'>
+                      <button
+                        type='button'
+                        role='tab'
+                        aria-selected={activeTab === 'plans'}
+                        className={activeTab === 'plans' ? 'is-selected' : ''}
+                        onClick={() => {
+                          tabPinnedRef.current = true;
+                          setActiveTab('plans');
+                        }}
+                      >
+                        云空间方案
+                      </button>
+                      <button
+                        type='button'
+                        role='tab'
+                        aria-selected={activeTab === 'team'}
+                        className={activeTab === 'team' ? 'is-selected' : ''}
+                        onClick={() => {
+                          tabPinnedRef.current = true;
+                          setActiveTab('team');
+                        }}
+                      >
+                        团队与余额调控
+                        {teams.length > 0 && (
+                          <span className='enterprise-membership-tab-badge'>{teams.length}</span>
+                        )}
+                      </button>
+                    </div>
+                    {activeTab === 'plans' && billingCycleSelector}
                   </div>
                 )}
 
@@ -1368,6 +1288,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
 
                 {activeTab === 'team' && (
                   <TeamControlTab
+                    key={effectiveTeamId}
                     teams={teams}
                     effectiveTeamId={effectiveTeamId}
                     onSelectTeam={setSelectedTeamId}
@@ -1378,16 +1299,10 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                     isTeamManager={isTeamManager}
                     isTeamOwner={isTeamOwner}
                     currentUserId={currentUserId}
-                    billingMonth={billingMonth}
                     studioPlan={studioPlan}
+                    seatExpansionMaxAdd={seatExpansionMaxAdd}
                     busy={busy}
                     fmtQuota={fmtQuota}
-                    ledgerData={ledgerData}
-                    ledgerPage={ledgerPage}
-                    ledgerLoading={ledgerLoading}
-                    ledgerError={ledgerError}
-                    onLedgerPageChange={setLedgerPage}
-                    onRetryLedger={() => loadTeamLedger(effectiveTeamId, ledgerPage)}
                     onOpenCreateTeam={openCreateTeamModal}
                     onOpenSubscribe={openSubscribe}
                     onOpenJoinModal={() => {
@@ -1400,6 +1315,8 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                     onOpenRenameModal={openRenameModal}
                     onOpenInviteModal={openInviteModal}
                     onRevokeInvite={revokeInvite}
+                    onSaveMemberModels={saveMemberModels}
+                    onChangeMemberStatus={changeMemberStatus}
                     onOpenEditMember={openEditMember}
                     onToggleMemberCloudSyncSeat={toggleMemberCloudSyncSeat}
                     onRequestRemoveMember={(target) => {
@@ -1483,6 +1400,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         onSubmitCreateInvite={submitCreateInvite}
         memberModal={memberModal}
         setMemberModal={setMemberModal}
+        onClearMemberLimit={clearMemberLimit}
         onSubmitEditMember={submitEditMember}
         removeTarget={removeTarget}
         setRemoveTarget={setRemoveTarget}

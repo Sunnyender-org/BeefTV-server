@@ -40,6 +40,8 @@ const { default: GlobalMembershipTeam } = await import('./GlobalMembershipTeam')
 const { MembershipCheckoutQRPanel } = await import('./MembershipModals');
 const { default: GlobalApiKeys } = await import('./GlobalApiKeys');
 const { default: TeamUsageLogsPanel } = await import('./TeamUsageLogsPanel');
+const { summarizeTeamUsage } = await import('./TeamOverview');
+const { API } = await import('./runtime');
 const { default: TeamControlTab } = await import('./TeamControlTab');
 
 const GB = 1024 ** 3;
@@ -276,13 +278,17 @@ describe('GlobalMembershipTeam SSR rendering', () => {
         </UserContext.Provider>
       </MemoryRouter>,
     );
-    expect(html).toContain('已用 12 GB / 50 GB');
+    const summary = new JSDOM(html).window.document.querySelector('.enterprise-cloud-summary');
+    const metrics = Array.from(summary.querySelectorAll('.enterprise-cloud-value'), el => el.textContent);
+    expect(metrics).toContain('12 GB / 50 GB');
+    expect(metrics).toContain('25 GB / 100 GB');
+    expect(summary.querySelectorAll('.enterprise-meter-fill')).toHaveLength(2);
     expect(html).toContain('6 个画布');
     expect(html).toContain('清理回收站（2）');
-    expect(html).toContain('本月下载 25 GB / 100 GB');
+    expect(summary.textContent).toContain('本月下载');
   });
 
-  it('renders standalone WeChat/Alipay checkout wording and membership order history isolated from compute balance', () => {
+  it('keeps subscription actions and order history without the billing footnote', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/console/membership?tab=plans']}>
         <UserContext.Provider value={[{ user: { id: 1 } }, () => {}]}>
@@ -348,11 +354,11 @@ describe('GlobalMembershipTeam SSR rendering', () => {
         </UserContext.Provider>
       </MemoryRouter>,
     );
-    expect(html).toContain('云空间独立扫码结算');
+    expect(html).not.toContain('enterprise-plans-footnote');
     expect(html).toContain('续费 Pro 个人云空间');
     expect(html).toContain('开通 Studio 团队云空间');
-    expect(html).toContain('不扣减算力余额、不做自动扣费');
-    expect(html).toContain('云空间独立订单记录');
+    expect(html).not.toContain('创建团队及共享算力池免费');
+    expect(html).toContain('云空间订单');
     expect(html).toContain('WXM9A7K2P8L5M3N1Q6R4');
     expect(html).toContain('¥29.00');
     expect(html).toContain('已开通');
@@ -385,8 +391,17 @@ describe('GlobalMembershipTeam SSR rendering', () => {
         </UserContext.Provider>
       </MemoryRouter>,
     );
-    expect(cloudHtml).toContain('>云空间<');
-    expect(cloudHtml).toContain('管理团队');
+    expect(cloudHtml).toContain('>云空间同步<');
+    expect(cloudHtml).not.toContain('云空间套餐');
+    expect(cloudHtml).not.toContain('enterprise-membership-tabs-bar');
+    expect(cloudHtml).toMatch(/<header[^>]*>.*aria-label="计费周期".*<\/header>/);
+    expect(cloudHtml).toContain('当前个人套餐');
+    expect(cloudHtml).toContain('存储容量');
+    expect(cloudHtml).not.toContain('enterprise-meter-fill');
+    expect(cloudHtml).not.toContain('个人算力余额');
+    expect(cloudHtml).not.toContain('管理团队');
+    expect(cloudHtml).not.toContain('href="/console/team"');
+    expect(cloudHtml).not.toContain('href="/console/topup"');
     expect(cloudHtml).toContain('含 5 个可分配云同步席位');
 
     const teamHtml = renderToStaticMarkup(
@@ -414,11 +429,12 @@ describe('GlobalMembershipTeam SSR rendering', () => {
         </UserContext.Provider>
       </MemoryRouter>,
     );
-    expect(teamHtml).toContain('>团队<');
+    expect(teamHtml).toContain('>团队协作<');
     expect(teamHtml).toContain('免费创建团队');
     expect(teamHtml).toContain('输入邀请码加入');
     expect(teamHtml).toContain('最多 100 名成员');
-    expect(teamHtml).not.toContain('云空间套餐方案');
+    expect(teamHtml).not.toContain('云空间套餐');
+    expect(teamHtml).not.toContain('当前个人套餐');
   });
 
   it('submits embedded Alipay QR form strictly once across repeated countdown re-renders', async () => {
@@ -484,6 +500,19 @@ describe('GlobalMembershipTeam SSR rendering', () => {
       dom.window.close();
     }
   });
+});
+
+describe('membership checkout end states', () => {
+  for (const [status, message] of [['expired', '订单已过期'], ['failed', '订单支付失败'], ['qr_expired', '付款码已到期']]) {
+    it(`offers recovery for ${status} without inviting a second payment`, () => {
+      const html = renderToStaticMarkup(<MembershipCheckoutQRPanel
+        checkoutOrder={{ status, payment_method: 'wechat_native', code_url: 'preview' }} />);
+      expect(html).toContain(message);
+      expect(html).toContain('返回重新下单');
+      expect(html).not.toContain('请使用微信扫一扫');
+      expect(html.includes('我已付款，立即查单')).toBe(status === 'qr_expired');
+    });
+  }
 });
 
 describe('API Key team scope integration', () => {
@@ -570,11 +599,37 @@ describe('Decoupled Team Usage Logs & Expired Studio Controls', () => {
     expect(html).toContain('-¥2.00');
     expect(html).toContain('退费');
     expect(html).toContain('+¥0.50');
-    expect(html).toContain('¥1.50');
+    expect(html).not.toContain('区间净消耗');
+    expect(html).not.toContain('¥1.50');
+    expect(html).toContain('共 2 条记录 · 第 1 / 1 页');
   });
 
-  it('shows expired Studio cloud-space state and keeps seat revocation accessible in TeamControlTab', () => {
-    const html = renderToStaticMarkup(
+  it('nets charges and refunds by billing day and model, counting distinct active users', () => {
+    const start = Date.UTC(2026, 11, 31, 16) / 1000;
+    const rows = [
+      [0, 12, 'A', 50, 0],
+      [0, 12, 'B', 80, 0],
+      [0, 13, 'A', 40, 0],
+      [2, 14, 'A', 0, 20],
+      [2, 14, '', 0, 10],
+    ];
+    const summary = summarizeTeamUsage({
+      start_timestamp: start,
+      buckets: rows.map(([offset, user_id, model_name, charged, refunded]) => ({
+        day_start: start + offset * 86400, user_id, model_name, charged, refunded,
+      })),
+    }, 7);
+    expect(summary.net).toBe(140);
+    expect(summary.modelCount).toBe(2);
+    expect(summary.models).toEqual([['B', 80], ['A', 70], ['', -10]]);
+    expect(summary.active).toBe(2);
+    expect(summary.days[0]).toEqual({ key: '2027-01-01', quota: 170, count: 2 });
+    expect(summary.days[1].quota).toBe(0);
+    expect(summary.days[2].quota).toBe(-30);
+  });
+
+  it('shows expired Studio cloud-space state and keeps seat revocation accessible in TeamControlTab', async () => {
+    const view = (
       <MemoryRouter initialEntries={['/console/team']}>
         <TeamControlTab
           teams={[
@@ -637,8 +692,6 @@ describe('Decoupled Team Usage Logs & Expired Studio Controls', () => {
           invites: [],
         }}
         detailLoading={false}
-        activeTeamSubTab='members'
-        setActiveTeamSubTab={() => {}}
         teamLedger={{ items: [], total: 0, page: 1, loading: false }}
         isTeamManager={true}
         isTeamOwner={true}
@@ -662,11 +715,166 @@ describe('Decoupled Team Usage Logs & Expired Studio Controls', () => {
           onPurgeTrash={() => {}}
           onLoadLedger={() => {}}
         />
-      </MemoryRouter>,
+      </MemoryRouter>
     );
+    const html = renderToStaticMarkup(view);
     expect(html).toContain('云空间已到期');
     expect(html).toContain('/ 5 席');
     expect(html).not.toContain('/ 0 席');
-    expect(html).toContain('>回收<');
+    const doc = new JSDOM(html).window.document;
+    const balance = doc.querySelector('.enterprise-team-balance');
+    expect(balance.previousElementSibling.textContent).toBe('团队算力余额');
+    expect(balance.querySelector('strong + button.global-button').textContent).toBe('转入余额');
+    expect(doc.querySelector('.enterprise-team-actions').textContent).not.toContain('转入');
+    expect(doc.querySelector('[aria-label="团队详情"]')).toBeNull();
+    expect(doc.querySelector('.enterprise-team-title-row').textContent).toContain('云空间已到期');
+    expect(doc.querySelector('[role=tab][aria-selected=true]').textContent).toBe('团队概览');
+    const originalGet = API.get;
+    const keys = ['window', 'document', 'HTMLElement', 'IS_REACT_ACT_ENVIRONMENT'];
+    const previous = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+    const dom = new JSDOM('<div id="root"></div>');
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    API.get = mock(async () => ({ data: { data: { start_timestamp: 0, buckets: [], quota_per_unit: 500000 } } }));
+    const root = createRoot(document.getElementById('root'));
+    try {
+      await act(async () => { root.render(view); });
+      expect(document.body.textContent).toContain('近 7 天暂无团队消耗记录');
+      await act(async () => { document.querySelectorAll('[role=tab]')[1].click(); });
+      expect(document.querySelectorAll('a[href="/console/token?createForTeam=team_exp"]')).toHaveLength(1);
+      const table = document.querySelector('.enterprise-member-list');
+      expect([...table.querySelectorAll('thead th')].map((th) => th.textContent))
+        .toEqual(['成员', '角色', '状态', '本月消耗', '消耗上限', '模型权限', '云同步席位']);
+      expect(table.querySelector('details')).toBeNull();
+      const [owner, editor] = table.querySelectorAll('.enterprise-member-row');
+      expect(owner.cells[2].textContent).toBe('正常');
+      expect(owner.cells[2].querySelector('button')).toBeNull();
+      expect(editor.cells[2].querySelector('button').textContent).toBe('正常');
+      expect(owner.querySelector('.enterprise-member-seat button').textContent).toBe('已分配');
+      expect(owner.querySelector('.enterprise-member-limit button')).toBeNull();
+      expect(editor.cells[3].textContent).not.toContain('每月');
+      expect(editor.cells[4].textContent).toContain('每月 ¥2.00');
+      expect(editor.cells[4].querySelector('button').textContent).toBe('每月 ¥2.00');
+      expect(owner.cells[5].querySelector('button')).toBeNull();
+      expect(editor.cells[5].querySelector('button').textContent).toBe('全模型');
+      expect(editor.cells[6].querySelector('button').textContent).toBe('已分配');
+      expect(editor.querySelector('.enterprise-member-more')).toBeTruthy();
+    } finally {
+      await act(async () => { root.unmount(); });
+      API.get = originalGet;
+      for (const key of keys) {
+        if (previous[key] === undefined) delete globalThis[key];
+        else globalThis[key] = previous[key];
+      }
+      dom.window.close();
+    }
+  });
+
+  it('ignores out-of-range buckets in summarizeTeamUsage', () => {
+    const start = Date.UTC(2026, 11, 31, 16) / 1000;
+    const summary = summarizeTeamUsage({
+      start_timestamp: start,
+      buckets: [
+        { day_start: start - 86400, user_id: 1, model_name: 'A', charged: 999, refunded: 0 },
+        { day_start: start + 10 * 86400, user_id: 1, model_name: 'A', charged: 888, refunded: 0 },
+        { day_start: start, user_id: 2, model_name: 'B', charged: 100, refunded: 20 },
+      ],
+    }, 7);
+    expect(summary.net).toBe(80);
+    expect(summary.active).toBe(1);
+    expect(summary.models).toEqual([['B', 80]]);
+  });
+
+  it('hides revoke and empty edit modal entry for non-owner admin on free team', async () => {
+    const baseDetail = {
+      team: { id: 'team_free', name: '免费协作', status: 'active', quota: 1000000, member_count: 2, member_cap: 100 },
+      my_role: 'admin',
+      my_member: { user_id: 2, role: 'admin', status: 'active' },
+      membership: { status: 'none', seat_limit: 0 },
+      members: [
+        { user_id: 1, username: 'owner_u', role: 'owner', status: 'active', limit_mode: 'unlimited' },
+        { user_id: 2, username: 'admin_u', role: 'admin', status: 'active', limit_mode: 'unlimited' },
+        { user_id: 3, username: 'member_u', role: 'member', status: 'active', limit_mode: 'unlimited' },
+      ],
+      invites: [],
+    };
+    const renderProps = {
+      teams: [{ team: { id: 'team_free', name: '免费协作', status: 'active' }, my_role: 'admin', membership: { status: 'none' } }],
+      effectiveTeamId: 'team_free',
+      activeTeamDetail: baseDetail,
+      detailLoading: false,
+      isTeamManager: true,
+      isTeamOwner: false,
+      currentUserId: 2,
+      studioPlan: { code: 'studio', name: 'Studio 团队云空间' },
+      busy: false,
+      fmtQuota: (q) => `¥${(Number(q || 0) / 500000).toFixed(2)}`,
+      onSelectTeam: () => {},
+      onOpenCreateTeam: () => {},
+      onOpenSubscribe: () => {},
+      onOpenJoinModal: () => {},
+      onOpenTransfer: () => {},
+      onOpenRenameModal: () => {},
+      onOpenInviteModal: () => {},
+      onRevokeInvite: () => {},
+      onSaveMemberModels: async () => {},
+      onChangeMemberStatus: async () => {},
+      onOpenEditMember: () => {},
+      onToggleMemberCloudSyncSeat: () => {},
+      onRequestRemoveMember: () => {},
+      onPurgeTeamTrash: () => {},
+      onSwitchToPlans: () => {},
+    };
+    const originalGet = API.get;
+    const keys = ['window', 'document', 'HTMLElement', 'IS_REACT_ACT_ENVIRONMENT'];
+    const previous = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+    const dom = new JSDOM('<div id="root"></div>');
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    API.get = mock(async () => ({ data: { data: { start_timestamp: 0, buckets: [], quota_per_unit: 500000 } } }));
+    const root = createRoot(document.getElementById('root'));
+    try {
+      await act(async () => { root.render(<MemoryRouter><TeamControlTab {...renderProps} /></MemoryRouter>); });
+      await act(async () => { document.querySelectorAll('[role=tab]')[1].click(); });
+      const rows = document.querySelectorAll('.enterprise-member-row');
+      await act(async () => {
+        rows[2].querySelector('#member-status-3').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(document.body.textContent).not.toContain('注销');
+      await act(async () => {
+        rows[2].querySelector('.enterprise-member-more').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(document.body.textContent).toContain('移除成员');
+      expect(document.body.textContent).not.toContain('编辑成员权限');
+
+      await act(async () => {
+        root.render(<MemoryRouter><TeamControlTab {...renderProps} isTeamOwner={true} currentUserId={1} activeTeamDetail={{ ...baseDetail, my_role: 'owner', my_member: baseDetail.members[0] }} /></MemoryRouter>);
+      });
+      const ownerRows = document.querySelectorAll('.enterprise-member-row');
+      await act(async () => {
+        ownerRows[2].querySelector('#member-status-3').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(document.body.textContent).toContain('注销');
+      await act(async () => {
+        ownerRows[2].querySelector('.enterprise-member-more').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(document.body.textContent).toContain('编辑成员权限');
+    } finally {
+      await act(async () => { root.unmount(); });
+      API.get = originalGet;
+      for (const key of keys) {
+        if (previous[key] === undefined) delete globalThis[key];
+        else globalThis[key] = previous[key];
+      }
+      dom.window.close();
+    }
   });
 });

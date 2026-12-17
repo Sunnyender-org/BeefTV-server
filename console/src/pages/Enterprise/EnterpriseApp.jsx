@@ -380,7 +380,7 @@ export default function EnterpriseApp() {
                   <Route path='/reset' element={<Reset />} />
                   <Route path='/user/reset' element={<ResetConfirm />} />
                   <Route path='/console' element={gated(<Dashboard />)} />
-                  <Route path='/console/token' element={gated(<Keys />)} />
+                  <Route path='/console/token' element={gated(<Keys requestedTeamId={new URLSearchParams(location.search).get('createForTeam')} />)} />
                   <Route
                     path='/token'
                     element={<Navigate to='/console/token' replace />}

@@ -316,7 +316,7 @@ func resolveTeamSpaceContext(db *gorm.DB, userID int, teamPublicID string, nowTi
 	switch member.Status {
 	case model.BeefTVTeamMemberStatusActive:
 	case model.BeefTVTeamMemberStatusFrozen:
-		return cloudSyncSpaceContext{}, newCloudSyncError(http.StatusForbidden, "sync_team_member_frozen", "你的团队成员权限已被冻结，请联系团队管理员")
+		return cloudSyncSpaceContext{}, newCloudSyncError(http.StatusForbidden, "sync_team_member_frozen", model.ErrBeefTVTeamMemberFrozen.Error())
 	default:
 		return cloudSyncSpaceContext{}, newCloudSyncError(http.StatusForbidden, "sync_team_access_denied", "你不是该团队的有效成员")
 	}

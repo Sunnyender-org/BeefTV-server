@@ -186,6 +186,19 @@ func resolveAuthorizedKlingPresetChannel(c *gin.Context, kind string) (*model.Ch
 		eligibleModels = filtered
 	}
 
+	if excluded := common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels); len(excluded) > 0 {
+		filtered := make([]string, 0, len(eligibleModels))
+		for _, m := range eligibleModels {
+			if !model.TeamModelExcluded(excluded, m) {
+				filtered = append(filtered, m)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, "", model.ErrBeefTVTeamModelExcluded
+		}
+		eligibleModels = filtered
+	}
+
 	if service.ExternalAPIGloballyBlocked(c) {
 		return nil, "", errKlingPresetExternalAPIBlocked
 	}

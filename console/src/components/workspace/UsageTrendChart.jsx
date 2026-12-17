@@ -14,13 +14,14 @@ function niceMaximum(value) {
   if (value <= 0) return 1;
   const magnitude = 10 ** Math.floor(Math.log10(value));
   const scaled = value / magnitude;
-  return (scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10) * magnitude;
+  return ([1, 2, 3, 5].find(step => scaled <= step) || 10) * magnitude;
 }
 
 export default function UsageTrendChart({
   series,
   quotaPerUnit = 500000,
   formatSpend = (quota) => `¥${(Number(quota || 0) / quotaPerUnit).toFixed(2)}`,
+  countTitle = '调用',
   countLabel = (count) => `${count} 次调用`,
   description,
   title,
@@ -30,24 +31,42 @@ export default function UsageTrendChart({
   const gradient = `usage-gradient-${useId().replace(/:/g, '')}`;
   const days = series?.days || [];
   if (!days.length) return null;
-  const maximum = niceMaximum(Math.max(...days.map(day => Math.max(0, day.quota / quotaPerUnit))));
+  const values = days.map(day => day.quota / quotaPerUnit);
+  const maximum = niceMaximum(Math.max(...values.map(Math.abs)));
+  const minimum = Math.min(...values) < 0 ? -maximum : 0;
   const width = 1000, height = 200, top = 12, bottom = 188;
+  const yFor = value => bottom - (value - minimum) / (maximum - minimum) * (bottom - top);
   const points = days.map((day, i) => ({
     ...day, x: days.length === 1 ? width / 2 : i * width / (days.length - 1),
-    y: bottom - Math.max(0, day.quota / quotaPerUnit) / maximum * (bottom - top),
+    y: yFor(values[i]),
   }));
   const path = curvePath(points);
   const current = active === null ? null : points[active];
-  const tickLabel = value => `¥${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
-  const area = `${path} L ${points.at(-1).x} ${bottom} L ${points[0].x} ${bottom} Z`;
+  const tickPrecision = Math.min(12, Math.max(2, 2 - Math.floor(Math.log10(maximum))));
+  const tickLabel = value => {
+    const amount = value.toLocaleString('zh-CN', { maximumFractionDigits: tickPrecision });
+    return `¥${amount}`;
+  };
+  const ticks = [1, .75, .5, .25, 0].map(fraction => ({
+    fraction,
+    label: tickLabel(minimum + (maximum - minimum) * fraction),
+  }));
+  const labelLength = Math.max(...ticks.map(tick => tick.label.length));
+  const last = days.length - 1;
+  const midpoint = Math.round(last / 2);
+  const majorTicks = [0, Math.round(last / 4), midpoint, Math.round(last * .75), last];
+  const area = `${path} L ${points.at(-1).x} ${yFor(0)} L ${points[0].x} ${yFor(0)} Z`;
   return (
     <section className='global-usage-chart-section workspace-trend-section' aria-labelledby='usage-chart-title'>
       <div className='global-section-head global-section-head--padded'>
         <h2 id='usage-chart-title'>{title}</h2>
       </div>
-      <div className='workspace-trend' role='group' aria-label={description}>
+      <div className='workspace-trend' role='group' aria-label={description}
+        style={labelLength > 6 ? { gridTemplateColumns: `${labelLength * 8}px minmax(0, 1fr)` } : undefined}>
         <div className='workspace-trend-y' aria-hidden='true'>
-          {[1, .75, .5, .25, 0].map(fraction => <span key={fraction} style={{ top: `${(top + (1 - fraction) * (bottom - top)) / height * 100}%` }}>{tickLabel(maximum * fraction)}</span>)}
+          {ticks.map(({ fraction, label }) => (
+            <span key={fraction} style={{ top: `${(top + (1 - fraction) * (bottom - top)) / height * 100}%` }}>{label}</span>
+          ))}
         </div>
         <div className='workspace-trend-plot' onPointerLeave={() => setActive(null)}>
           <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio='none' aria-hidden='true'>
@@ -79,11 +98,16 @@ export default function UsageTrendChart({
             style={{ '--tip-left': `${current.x / width * 100}%` }}>
             <strong>{current.key}</strong>
             <span><i aria-hidden='true' />消耗 <b>{formatSpend(current.quota)}</b></span>
-            <span>调用 <b>{String(countLabel(current.count)).replace(/\s*次调用$/, ' 次')}</b></span>
+            <span>{countTitle} <b>{String(countLabel(current.count)).replace(/\s*次调用$/, ' 次')}</b></span>
           </div>}
         </div>
         <div className='workspace-trend-x' aria-hidden='true'>
-          {days.map((day, index) => <span key={day.key} style={{ left: `${days.length === 1 ? 50 : index / (days.length - 1) * 100}%` }} className={![0, Math.round((days.length - 1) / 4), Math.round((days.length - 1) / 2), Math.round((days.length - 1) * .75), days.length - 1].includes(index) ? 'is-minor' : ''}>{day.key.slice(5)}</span>)}
+          {days.map((day, index) => (
+            <span key={day.key} style={{ left: `${last ? index / last * 100 : 50}%` }}
+              className={index === midpoint ? 'is-midpoint' : majorTicks.includes(index) ? '' : 'is-minor'}>
+              {day.key.slice(5)}
+            </span>
+          ))}
         </div>
       </div>
     </section>

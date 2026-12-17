@@ -1162,6 +1162,50 @@ func getUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	return logs, total, err
 }
 
+// Team usage uses the billing journal before request-level projection, so late
+// settlement charges and refunds are attributed to the date they were posted.
+func beefTVTeamUsageQuery(teamID int, start, end int64) *gorm.DB {
+	tx := LOG_DB.Model(&Log{}).Where("logs.team_id = ? AND logs.type IN ?", teamID, []int{LogTypeConsume, LogTypeRefund})
+	if start > 0 {
+		tx = tx.Where("logs.created_at >= ?", start)
+	}
+	if end > 0 {
+		tx = tx.Where("logs.created_at <= ?", end)
+	}
+	return excludeDeferredCursorHarnessUsage(tx, false)
+}
+
+type BeefTVTeamUsageBucket struct {
+	DayStart  int64  `json:"day_start"`
+	UserID    int    `json:"user_id"`
+	ModelName string `json:"model_name"`
+	Charged   int64  `json:"charged"`
+	Refunded  int64  `json:"refunded"`
+}
+
+// SummarizeBeefTVTeamUsage requires an active team manager. Group in SQL so
+// dashboard size depends on active member/model pairs, not total log count.
+func SummarizeBeefTVTeamUsage(teamID int, days int, now time.Time) (int64, []BeefTVTeamUsageBucket, error) {
+	if teamID <= 0 || LOG_DB == nil || (days != 7 && days != 30) {
+		return 0, nil, errors.New("无法读取团队概览")
+	}
+	local := now.In(beefTVCSTZone)
+	start := time.Date(local.Year(), local.Month(), local.Day()-days+1, 0, 0, 0, 0, beefTVCSTZone).Unix()
+	rows := make([]BeefTVTeamUsageBucket, 0)
+	// Modulo avoids dialect-specific date functions and database time zones.
+	err := beefTVTeamUsageQuery(teamID, start, now.Unix()).
+		Select(`logs.created_at - ((logs.created_at - ?) % 86400) AS day_start,
+			logs.user_id, logs.model_name,
+			SUM(CASE WHEN logs.type = ? THEN logs.quota ELSE 0 END) AS charged,
+			SUM(CASE WHEN logs.type = ? THEN logs.quota ELSE 0 END) AS refunded`,
+			start, LogTypeConsume, LogTypeRefund).
+		Group("day_start, logs.user_id, logs.model_name").Scan(&rows).Error
+	if err != nil {
+		return 0, nil, errors.New("统计团队消耗失败")
+	}
+	return start, rows, nil
+}
+
 // ListBeefTVTeamUsageLogs returns paginated team-billed model usage logs (consume & refund)
 // for a BeefTV team. Callers MUST enforce role scoping before calling (regular members pass
 // filterUserID = callerUserID; owner/admin may pass 0 for all members or a specific member ID).
@@ -1175,7 +1219,7 @@ func ListBeefTVTeamUsageLogs(teamID int, filterUserID int, modelName string, sta
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	baseTx := LOG_DB.Model(&Log{}).Where("logs.team_id = ? AND logs.type IN ?", teamID, []int{LogTypeConsume, LogTypeRefund})
+	baseTx := beefTVTeamUsageQuery(teamID, startTimestamp, endTimestamp)
 	if filterUserID > 0 {
 		baseTx = baseTx.Where("logs.user_id = ?", filterUserID)
 	}
@@ -1183,13 +1227,6 @@ func ListBeefTVTeamUsageLogs(teamID int, filterUserID int, modelName string, sta
 		escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(trimmedModel)
 		baseTx = baseTx.Where("logs.model_name LIKE ? ESCAPE '!'", "%"+escaped+"%")
 	}
-	if startTimestamp > 0 {
-		baseTx = baseTx.Where("logs.created_at >= ?", startTimestamp)
-	}
-	if endTimestamp > 0 {
-		baseTx = baseTx.Where("logs.created_at <= ?", endTimestamp)
-	}
-	baseTx = excludeDeferredCursorHarnessUsage(baseTx, false)
 
 	// Aggregate exact net quota across matching rows (including task adjustments before projection).
 	var netAgg struct {

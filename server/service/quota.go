@@ -101,6 +101,9 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		if err != nil {
 			return err
 		}
+		if model.TeamModelExcluded(state.Member.ExcludedModels, relayInfo.OriginModelName) {
+			return model.ErrBeefTVTeamModelExcluded
+		}
 		teamAvailable = state.EffectiveQuota
 		userQuota = clampQuotaInt64ToInt(teamAvailable)
 	} else {

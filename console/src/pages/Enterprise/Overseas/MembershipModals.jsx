@@ -57,7 +57,7 @@ function PaymentMethodPicker({ paymentMethods, value, disabled, onChange }) {
   }
   return (
     <div className='enterprise-membership-field'>
-      <span className='enterprise-membership-field-label'>支付方式（独立结算，不扣算力余额）</span>
+      <span className='enterprise-membership-field-label'>支付方式</span>
       <div className='enterprise-pay-method-grid' role='radiogroup' aria-label='选择支付方式'>
         {paymentMethods.map((m) => {
           const selected = value === m.type;
@@ -105,6 +105,9 @@ export function MembershipCheckoutQRPanel({
   const isWeChat = checkoutOrder.payment_method === 'wechat_native';
   const isSuccess = checkoutOrder.status === 'success';
   const isExpired = checkoutOrder.status === 'expired';
+  const isClosed = isExpired || checkoutOrder.status === 'failed';
+  const qrExpired = checkoutOrder.status === 'qr_expired';
+  const canPay = !isClosed && !qrExpired;
   const isSeats = checkoutOrder.modal === 'seats';
 
   if (isSuccess) {
@@ -134,9 +137,9 @@ export function MembershipCheckoutQRPanel({
       </div>
 
       <div className='enterprise-checkout-qr-stage'>
-        {isExpired ? (
+        {!canPay ? (
           <div className='enterprise-checkout-qr-expired'>
-            二维码已过期，请返回重新生成付款码。
+            {qrExpired ? '付款码已到期。如已支付，请先查询订单。' : isExpired ? '订单已过期。' : '订单支付失败。'}
           </div>
         ) : checkoutOrder.opened_external ? (
           <div className='enterprise-checkout-qr-expired'>
@@ -161,14 +164,14 @@ export function MembershipCheckoutQRPanel({
         )}
       </div>
 
-      <p className='enterprise-checkout-qr-hint'>
+      {canPay && <p className='enterprise-checkout-qr-hint'>
         {checkoutOrder.opened_external
           ? '请在新打开的支付宝页面完成支付'
           : isWeChat
             ? '请使用微信扫一扫完成支付'
             : '请使用支付宝扫一扫完成支付'}
-        {!isExpired && countdownSec > 0 ? ` · 剩余 ${formatCountdown(countdownSec)}` : ''}
-      </p>
+        {countdownSec > 0 ? ` · 剩余 ${formatCountdown(countdownSec)}` : ''}
+      </p>}
       <p className='enterprise-checkout-qr-meta'>
         订单号：{checkoutOrder.trade_no}
         <br />
@@ -188,9 +191,9 @@ export function MembershipCheckoutQRPanel({
           disabled={reconciling}
           onClick={onResetOrder}
         >
-          更换支付方式
+          {canPay ? '更换支付方式' : '返回重新下单'}
         </button>
-        {!isExpired && (
+        {!isClosed && (
           <button
             type='button'
             className='global-button'
@@ -263,15 +266,25 @@ export default function MembershipModals({
   // Member edit modal
   memberModal,
   setMemberModal,
+  onClearMemberLimit,
   onSubmitEditMember,
   // Remove / leave modal
   removeTarget,
   setRemoveTarget,
   onConfirmRemoveMember,
 }) {
+  const statusTrigger = React.useRef(null);
+  const cancelRemoval = () => {
+    if (busy) return;
+    if (removeTarget?.revoke) {
+      statusTrigger.current = document.getElementById(`member-status-${removeTarget.user_id}`);
+    }
+    setRemoveTarget(null);
+  };
   const hasPayMethod = paymentMethods.length > 0;
   const payMethodLabel = (method) => (method === 'alipay_direct' ? '支付宝' : '微信');
   const teamStudioStatus = teamDetail?.membership?.status || 'none';
+  const editingLimit = memberModal?.section === 'limit';
   const teamStudioActive = teamStudioStatus === 'active';
   const teamStudioExpired = teamStudioStatus === 'expired' || teamStudioStatus === 'grace';
   const teamSeatLimit = Number(teamDetail?.membership?.seat_limit || 0);
@@ -289,7 +302,7 @@ export default function MembershipModals({
         className='enterprise-membership-dialog'
         title={
           subscribeModal?.plan?.scope === 'team'
-            ? '开通 / 续费 Studio 团队版'
+            ? '开通或续费 Studio'
             : `开通 / 续费 ${subscribeModal?.plan?.name || '会员'}`
         }
         visible={!!subscribeModal}
@@ -315,6 +328,7 @@ export default function MembershipModals({
               <div className='enterprise-membership-segmented' role='group' aria-label='选择计费周期'>
                 <button
                   type='button'
+                  aria-pressed={subscribeModal.billingCycle === 'monthly'}
                   className={subscribeModal.billingCycle === 'monthly' ? 'is-selected' : ''}
                   disabled={busy}
                   onClick={() =>
@@ -325,6 +339,7 @@ export default function MembershipModals({
                 </button>
                 <button
                   type='button'
+                  aria-pressed={subscribeModal.billingCycle === 'yearly'}
                   className={subscribeModal.billingCycle === 'yearly' ? 'is-selected' : ''}
                   disabled={busy}
                   onClick={() =>
@@ -360,8 +375,8 @@ export default function MembershipModals({
                         return (
                           <option key={t.team.id} value={t.team.id}>
                             {isFreeTeam
-                              ? `为已有团队开通云空间：${t.team.name}`
-                              : `续费已有团队云空间：${t.team.name}`}
+                              ? `开通：${t.team.name}`
+                              : `续费：${t.team.name}`}
                           </option>
                         );
                       })}
@@ -998,7 +1013,7 @@ export default function MembershipModals({
       <Modal
         centered
         className='enterprise-membership-dialog'
-        title={`调整成员：${memberModal?.member?.display_name || memberModal?.member?.username || ''}`}
+        title={`${editingLimit ? '调整消费上限' : '编辑成员权限'}：${memberModal?.member?.display_name || memberModal?.member?.username || ''}`}
         visible={!!memberModal}
         onCancel={() => !busy && setMemberModal(null)}
         footer={null}
@@ -1007,125 +1022,86 @@ export default function MembershipModals({
       >
         {memberModal && (
           <form className='enterprise-membership-form' onSubmit={onSubmitEditMember}>
-            {isTeamOwner && (
-              <div className='enterprise-membership-field'>
-                <label htmlFor='member-edit-role'>角色</label>
-                <select
-                  id='member-edit-role'
-                  value={memberModal.role}
-                  disabled={busy}
-                  onChange={(e) =>
-                    setMemberModal((prev) => ({ ...prev, role: e.target.value }))
-                  }
-                >
-                  <option value='member'>成员</option>
-                  <option value='admin'>管理员</option>
-                </select>
-              </div>
-            )}
-            <div className='enterprise-membership-field'>
-              <label htmlFor='member-edit-status'>状态</label>
-              <select
-                id='member-edit-status'
-                value={memberModal.status}
-                disabled={busy}
-                onChange={(e) =>
-                  setMemberModal((prev) => ({ ...prev, status: e.target.value }))
-                }
-              >
-                <option value='active'>正常（允许使用团队算力池与云空间）</option>
-                <option value='frozen'>冻结（立即暂停团队扣费与云空间访问）</option>
-              </select>
-            </div>
-            <div className='enterprise-membership-field'>
-              <label htmlFor='member-edit-limit-mode'>算力消费上限模式</label>
-              <select
-                id='member-edit-limit-mode'
-                value={memberModal.limitMode}
-                disabled={busy}
-                onChange={(e) => {
-                  setMemberModal((prev) => ({ ...prev, limitMode: e.target.value }));
-                  setModalError('');
-                }}
-              >
-                <option value='unlimited'>不限额（直接使用团队共享池）</option>
-                <option value='monthly'>按月限额（每月 1 日自动重置）</option>
-                <option value='total'>累计总上限</option>
-              </select>
-            </div>
-            {memberModal.limitMode !== 'unlimited' && (
-              <div className='enterprise-membership-field'>
-                <label htmlFor='member-edit-limit-cny'>算力上限金额（人民币）</label>
-                <input
-                  id='member-edit-limit-cny'
-                  inputMode='decimal'
-                  required
-                  value={memberModal.spendLimitCNY}
-                  placeholder='例如：300'
-                  disabled={busy}
-                  onChange={(e) => {
-                    setMemberModal((prev) => ({ ...prev, spendLimitCNY: e.target.value }));
-                    setModalError('');
-                  }}
-                />
+            {editingLimit ? (
+              <>
+                <div className='enterprise-membership-field'>
+                  <label htmlFor='member-edit-limit-mode'>算力消费上限模式</label>
+                  <select
+                    id='member-edit-limit-mode'
+                    value={memberModal.limitMode}
+                    disabled={busy}
+                    onChange={(e) => {
+                      if (e.target.value === 'unlimited') {
+                        onClearMemberLimit(memberModal.member);
+                        return;
+                      }
+                      setMemberModal((prev) => ({ ...prev, limitMode: e.target.value }));
+                      setModalError('');
+                    }}
+                  >
+                    <option value='unlimited'>不限额（直接使用团队共享池）</option>
+                    <option value='monthly'>按月限额（每月 1 日自动重置）</option>
+                    <option value='total'>累计总上限</option>
+                  </select>
+                </div>
+                <div className='enterprise-membership-field'>
+                  <label htmlFor='member-edit-limit-cny'>算力上限金额（人民币）</label>
+                  <input
+                    id='member-edit-limit-cny'
+                    inputMode='decimal'
+                    required
+                    value={memberModal.spendLimitCNY}
+                    placeholder='例如：300'
+                    disabled={busy}
+                    onChange={(e) => {
+                      setMemberModal((prev) => ({ ...prev, spendLimitCNY: e.target.value }));
+                      setModalError('');
+                    }}
+                  />
+                </div>
                 <p className='enterprise-membership-field-hint'>
-                  当前算力已用：本月 {fmtQuota(memberModal.member?.month_used_quota)} · 累计{' '}
-                  {fmtQuota(memberModal.member?.total_used_quota)}
+                  本月已用 {memberModal.member.month_used_quota == null ? '—' : fmtQuota(memberModal.member.month_used_quota)}
+                  {' · '}累计已用 {memberModal.member.total_used_quota == null ? '—' : fmtQuota(memberModal.member.total_used_quota)}
                 </p>
-              </div>
-            )}
-            <div className='enterprise-membership-field'>
-              <label className='enterprise-checkbox-row' htmlFor='member-edit-cloud-sync'>
-                <input
-                  id='member-edit-cloud-sync'
-                  type='checkbox'
-                  checked={Boolean(memberModal.cloudSyncEnabled)}
-                  disabled={
-                    busy ||
-                    (!memberModal.cloudSyncEnabled &&
-                      (!teamStudioActive || !teamHasFreeSeat || memberModal.status === 'frozen'))
-                  }
-                  onChange={(e) => {
-                    setMemberModal((prev) => ({ ...prev, cloudSyncEnabled: e.target.checked }));
-                    setModalError('');
-                  }}
-                />
-                <span>分配团队云同步席位（同时开启团队云空间与网页版权限）</span>
-              </label>
-              <p className='enterprise-membership-field-hint'>
-                {teamStudioExpired
-                  ? memberModal.cloudSyncEnabled
-                    ? `当前团队云空间已到期或处于宽限期（已占 ${teamSeatUsed} / ${teamSeatLimit} 席）；可取消勾选回收席位以便按更低席位数续费。`
-                    : '当前团队云空间已到期或处于宽限期，续费生效后才可新分配云同步席位。'
-                  : !teamStudioActive
-                    ? '该团队暂未开通 Studio 云空间；关闭席位不影响该成员使用团队共享算力池。'
-                    : memberModal.status === 'frozen' && !memberModal.cloudSyncEnabled
-                      ? '冻结状态的成员无法新分配云同步席位，请先将状态恢复为正常。'
-                      : memberModal.cloudSyncEnabled
-                        ? `当前团队已分配 ${teamSeatUsed} / ${teamSeatLimit} 个云同步席位；取消勾选将立即回收席位。`
-                        : teamHasFreeSeat
-                          ? `当前团队剩余 ${teamSeatLimit - teamSeatUsed} 个云同步席位可分配。`
-                          : `当前团队云同步席位已满（${teamSeatUsed} / ${teamSeatLimit}），请先回收其他成员席位或增购。`}
-              </p>
-            </div>
-            {teamStudioActive && (
-              <div className='enterprise-membership-field'>
-                <label htmlFor='member-edit-storage-gb'>云空间个人上限（GB，留空或填 0 表示共用团队池）</label>
-                <input
-                  id='member-edit-storage-gb'
-                  inputMode='decimal'
-                  value={memberModal.storageLimitGB}
-                  placeholder='留空 = 不设单独上限，共用团队云空间'
-                  disabled={busy}
-                  onChange={(e) => {
-                    setMemberModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
-                    setModalError('');
-                  }}
-                />
-                <p className='enterprise-membership-field-hint'>
-                  该成员当前在团队云空间已上传：{formatBytes(memberModal.member?.storage_used_bytes || 0)}
-                </p>
-              </div>
+              </>
+            ) : (
+              <>
+                {isTeamOwner && (
+                  <div className='enterprise-membership-field'>
+                    <label htmlFor='member-edit-role'>角色</label>
+                    <select
+                      id='member-edit-role'
+                      value={memberModal.role}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setMemberModal((prev) => ({ ...prev, role: e.target.value }))
+                      }
+                    >
+                      <option value='member'>成员</option>
+                      <option value='admin'>管理员</option>
+                    </select>
+                  </div>
+                )}
+                {teamStudioActive && (
+                  <div className='enterprise-membership-field'>
+                    <label htmlFor='member-edit-storage-gb'>云空间个人上限（GB，留空或填 0 表示共用团队池）</label>
+                    <input
+                      id='member-edit-storage-gb'
+                      inputMode='decimal'
+                      value={memberModal.storageLimitGB}
+                      placeholder='留空 = 不设单独上限，共用团队云空间'
+                      disabled={busy}
+                      onChange={(e) => {
+                        setMemberModal((prev) => ({ ...prev, storageLimitGB: e.target.value }));
+                        setModalError('');
+                      }}
+                    />
+                    <p className='enterprise-membership-field-hint'>
+                      该成员当前在团队云空间已上传：{formatBytes(memberModal.member?.storage_used_bytes || 0)}
+                    </p>
+                  </div>
+                )}
+              </>
             )}
             {modalError && (
               <p className='enterprise-membership-field-error' role='alert'>
@@ -1153,9 +1129,13 @@ export default function MembershipModals({
       <Modal
         centered
         className='enterprise-membership-dialog'
-        title={removeTarget?.isSelf ? '确认退出团队' : '确认移除成员'}
+        title={removeTarget?.revoke ? '注销团队成员资格？' : removeTarget?.isSelf ? '确认退出团队' : '确认移除成员'}
         visible={!!removeTarget}
-        onCancel={() => !busy && setRemoveTarget(null)}
+        onCancel={cancelRemoval}
+        afterClose={() => {
+          statusTrigger.current?.focus({ preventScroll: true });
+          statusTrigger.current = null;
+        }}
         footer={null}
         width={420}
         style={{ maxWidth: 'calc(100vw - 32px)' }}
@@ -1163,10 +1143,16 @@ export default function MembershipModals({
         {removeTarget && (
           <div className='enterprise-membership-form'>
             <p>
-              {removeTarget.isSelf
+              {removeTarget.revoke
+                ? `「${removeTarget.name}」将立即失去「${removeTarget.teamName}」的算力和云空间访问权限。`
+                : removeTarget.isSelf
                 ? `退出「${removeTarget.name}」后，你的团队 API Key 与团队云空间访问权将立即停止，个人云空间和本地文件不受影响。`
-                : `移除「${removeTarget.name}」后，该成员将立即失去团队算力池与团队云空间访问权，并释放 1 个席位。`}
+                : `移除「${removeTarget.name}」后，该成员将立即失去团队算力池与团队云空间访问权，之后可重新邀请。`}
+              {!removeTarget.isSelf && removeTarget.hasSeat && '同时释放 1 个云同步席位。'}
             </p>
+            {removeTarget.revoke && (
+              <p><strong>注销后无法恢复，该账号也无法重新加入此团队。</strong>如需临时暂停访问，请选择「停用」。</p>
+            )}
             {modalError && (
               <p className='enterprise-membership-field-error' role='alert'>
                 {modalError}
@@ -1177,7 +1163,7 @@ export default function MembershipModals({
                 type='button'
                 className='global-button secondary'
                 disabled={busy}
-                onClick={() => setRemoveTarget(null)}
+                onClick={cancelRemoval}
               >
                 取消
               </button>
@@ -1187,7 +1173,7 @@ export default function MembershipModals({
                 disabled={busy}
                 onClick={onConfirmRemoveMember}
               >
-                {busy ? '处理中…' : removeTarget.isSelf ? '确认退出' : '确认移除'}
+                {busy ? '处理中…' : removeTarget.revoke ? '确认注销' : removeTarget.isSelf ? '确认退出' : '确认移除'}
               </button>
             </div>
           </div>

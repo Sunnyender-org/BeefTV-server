@@ -24,7 +24,7 @@ func reserveTaskFundingWithDB(tx *gorm.DB, task *Task, preference, order string,
 	if market == WalletMarketEnterprise && task.PrivateData.TeamID > 0 {
 		// Strict team isolation: enterprise team requests spend ONLY the team pool
 		// and NEVER fall back to the member's personal wallet.
-		billingMonth, err := DecreaseTeamQuotaStrictWithDB(tx, task.PrivateData.TeamID, task.UserId, int64(quota), time.Now())
+		billingMonth, err := DecreaseTeamQuotaStrictWithDB(tx, task.PrivateData.TeamID, task.UserId, int64(quota), time.Now(), task.Properties.OriginModelName)
 		if err != nil {
 			return err
 		}

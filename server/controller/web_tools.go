@@ -80,6 +80,9 @@ func ensureEnterpriseWebToolMarket(c *gin.Context) bool {
 }
 
 func checkWebToolModelAllowed(c *gin.Context, modelName string) bool {
+	if model.TeamModelExcluded(common.GetContextKeyStringSlice(c, constant.ContextKeyTeamExcludedModels), modelName) {
+		return false
+	}
 	limited, allow := service.TokenModelAllowlist(c)
 	if !limited {
 		return true
