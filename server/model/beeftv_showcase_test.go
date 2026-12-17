@@ -235,7 +235,7 @@ func TestShowcaseMediaRootURLResolution(t *testing.T) {
 	t.Setenv("COS_VIDEO_BUCKET", "")
 	t.Setenv("COS_REGION", "")
 	t.Setenv("TENCENT_COS_REGION", "")
-	require.Equal(t, "https://cdn.beeftv.cn/showcase", showcaseMediaRootURL())
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase", showcaseMediaRootURL())
 
 	t.Setenv("COS_OBJECT_BUCKET", "beeftv-prod-1234567890")
 	require.Equal(t, "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase", showcaseMediaRootURL())

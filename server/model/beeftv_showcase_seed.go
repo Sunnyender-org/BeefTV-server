@@ -26,7 +26,7 @@ func showcaseMediaRootURL() string {
 		}
 		return "https://" + bucket + ".cos." + region + ".myqcloud.com/static/showcase"
 	}
-	return "https://cdn.beeftv.cn/showcase"
+	return "https://cdn.beeftv.cn/static/showcase"
 }
 
 func boolRef(v bool) *bool { return &v }
