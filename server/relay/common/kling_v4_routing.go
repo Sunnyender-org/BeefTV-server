@@ -57,6 +57,61 @@ type KlingV4RouteRequirements struct {
 	NeedsVOD    bool
 }
 
+func klingValueLookup(raw map[string]any) func(string) any {
+	meta, _ := raw["metadata"].(map[string]any)
+	return func(key string) any {
+		if v, ok := raw[key]; ok && v != nil {
+			return v
+		}
+		if meta != nil {
+			if v, ok := meta[key]; ok && v != nil {
+				return v
+			}
+		}
+		return nil
+	}
+}
+
+func klingRequestHasImage(value func(string) any) bool {
+	for _, key := range KlingV4ReferenceImageArrayFields {
+		if hasNonEmptySlice(value(key)) {
+			return true
+		}
+	}
+	for _, key := range KlingV4FirstFrameFields {
+		if s, ok := value(key).(string); ok && strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	for _, key := range KlingV4EndFrameFields {
+		if s, ok := value(key).(string); ok && strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	if content, ok := value("content").([]any); ok {
+		for _, rawItem := range content {
+			item, ok := rawItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(stringField(item["type"]))) {
+			case "first_frame", "middle_frame", "last_frame", "image_url":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func klingExplicitAdaptiveAspectRatio(value func(string) any) bool {
+	for _, key := range []string{"aspect_ratio", "ratio", "size"} {
+		if s, ok := value(key).(string); ok && strings.TrimSpace(s) != "" {
+			return strings.EqualFold(strings.TrimSpace(s), "adaptive")
+		}
+	}
+	return false
+}
+
 // ClassifyKlingV4RouteRequirements inspects a parsed video request body so the
 // channel gate can route Direct-only options (HDR, omni references, elements,
 // voices, video editing, audio=original, watermark=true on 4.0) to ChannelTypeKlingV4
@@ -68,18 +123,7 @@ func ClassifyKlingV4RouteRequirements(raw map[string]any, isFlash bool) KlingV4R
 	if raw == nil {
 		return req
 	}
-	meta, _ := raw["metadata"].(map[string]any)
-	value := func(key string) any {
-		if v, ok := raw[key]; ok && v != nil {
-			return v
-		}
-		if meta != nil {
-			if v, ok := meta[key]; ok && v != nil {
-				return v
-			}
-		}
-		return nil
-	}
+	value := klingValueLookup(raw)
 
 	// Dynamic range (HDR is Direct-only)
 	if dr, ok := value("dynamic_range").(string); ok && strings.EqualFold(strings.TrimSpace(dr), "hdr") {
@@ -225,17 +269,41 @@ func ClassifyKlingV4RouteRequirements(raw map[string]any, isFlash bool) KlingV4R
 	}
 
 	// T2V aspect_ratio=adaptive is accepted on VOD (AllowAllRatios) and rejected on Direct T2V.
-	if !hasImage && !req.NeedsDirect {
-		for _, key := range []string{"aspect_ratio", "ratio", "size"} {
-			if s, ok := value(key).(string); ok && strings.TrimSpace(s) != "" {
-				if strings.EqualFold(strings.TrimSpace(s), "adaptive") {
-					req.NeedsVOD = true
-				}
-				break
-			}
-		}
+	if !hasImage && !req.NeedsDirect && klingExplicitAdaptiveAspectRatio(value) {
+		req.NeedsVOD = true
 	}
 
+	return req
+}
+
+// ClassifyKlingV45RouteRequirements inspects a parsed Kling 4.5 Preview request
+// body so the channel gate can route Direct-only options (duration=-1 smart
+// duration, watermark=true, prompt_mode=precision, T2V aspect_ratio=adaptive)
+// to ChannelTypeKlingV4 when an active Direct channel is available.
+func ClassifyKlingV45RouteRequirements(raw map[string]any) KlingV4RouteRequirements {
+	var req KlingV4RouteRequirements
+	if raw == nil {
+		return req
+	}
+	value := klingValueLookup(raw)
+
+	durVal := value("duration")
+	if durVal == nil {
+		durVal = value("seconds")
+	}
+	if dur, err := ParseStrictInt(durVal); err == nil && dur == -1 {
+		req.NeedsDirect = true
+	}
+	if wm, ok := value("watermark").(bool); ok && wm {
+		req.NeedsDirect = true
+	}
+	if pm, ok := value("prompt_mode").(string); ok && strings.EqualFold(strings.TrimSpace(pm), "precision") {
+		req.NeedsDirect = true
+	}
+	op := strings.ToLower(strings.TrimSpace(stringField(value("operation"))))
+	if op != "draft_to_final" && !klingRequestHasImage(value) && klingExplicitAdaptiveAspectRatio(value) {
+		req.NeedsDirect = true
+	}
 	return req
 }
 

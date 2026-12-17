@@ -56,7 +56,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if isVODMagi2Request(c, info) {
 		return a.validateMagi2(c, info)
 	}
-	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName) && !constant.IsKlingV45PreviewModel(info.OriginModelName)) {
+	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName)) {
 		return a.validateVODKling(c, info)
 	}
 	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {
@@ -653,6 +653,13 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 			}
 			video.SetMetadata("resolution", strings.ToLower(result.BillingResolution))
 			if strings.EqualFold(result.BillingResolution, "480P") && strings.HasSuffix(a.upstream, "/1.5-pro") {
+				video.SetMetadata("draft", true)
+			}
+		} else if common.IsVODKling45PreviewUpstream(a.upstream) || (isVODKlingUpstream(a.upstream) && constant.IsKlingV45PreviewModel(task.Properties.OriginModelName)) {
+			if strings.TrimSpace(result.BillingResolution) != "" {
+				video.SetMetadata("resolution", strings.ToLower(result.BillingResolution))
+			}
+			if strings.EqualFold(result.BillingResolution, "480P") {
 				video.SetMetadata("draft", true)
 			}
 		}

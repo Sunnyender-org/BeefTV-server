@@ -925,8 +925,21 @@ func ExtractDraftTaskDurationSeconds(data []byte) int {
 		Duration float64 `json:"duration"`
 		Response struct {
 			Task struct {
+				Input struct {
+					ModelName    string `json:"ModelName"`
+					ModelVersion string `json:"ModelVersion"`
+					OutputConfig struct {
+						Duration float64 `json:"Duration"`
+					} `json:"OutputConfig"`
+				} `json:"Input"`
 				Output struct {
+					Files []struct {
+						MetaData *struct {
+							VideoDuration float64 `json:"VideoDuration"`
+						} `json:"MetaData"`
+					} `json:"FileInfos"`
 					Usage struct {
+						TotalSeconds  float64  `json:"TotalSeconds"`
 						OutputSeconds *float64 `json:"OutputSeconds"`
 					} `json:"Usage"`
 				} `json:"Output"`
@@ -936,18 +949,40 @@ func ExtractDraftTaskDurationSeconds(data []byte) int {
 	if err := common.Unmarshal(data, &parsed); err != nil {
 		return 0
 	}
+	isV45VOD := strings.EqualFold(strings.TrimSpace(parsed.Response.Task.Input.ModelName), "Kling") &&
+		strings.EqualFold(strings.TrimSpace(parsed.Response.Task.Input.ModelVersion), "4.5-preview")
 	seconds := parsed.Duration
 	if seconds <= 0 && parsed.Response.Task.Output.Usage.OutputSeconds != nil {
 		seconds = *parsed.Response.Task.Output.Usage.OutputSeconds
 	}
 	maxSeconds := 30.0
+	if isV45VOD {
+		maxSeconds = 45.0
+		if seconds <= 0 && parsed.Response.Task.Output.Usage.TotalSeconds > 0 {
+			seconds = parsed.Response.Task.Output.Usage.TotalSeconds
+		}
+		if seconds <= 0 {
+			for _, f := range parsed.Response.Task.Output.Files {
+				if f.MetaData != nil && f.MetaData.VideoDuration > 0 && !math.IsNaN(f.MetaData.VideoDuration) && !math.IsInf(f.MetaData.VideoDuration, 0) {
+					seconds = math.Round(f.MetaData.VideoDuration)
+					break
+				}
+			}
+		}
+		if seconds <= 0 {
+			cfgDur := parsed.Response.Task.Input.OutputConfig.Duration
+			if cfgDur > 0 && !math.IsNaN(cfgDur) && !math.IsInf(cfgDur, 0) {
+				seconds = math.Round(cfgDur)
+			}
+		}
+	}
 	if seconds <= 0 {
 		if _, _, klingDur, ok := ExtractKlingDraftOutput(data); ok && klingDur > 0 {
 			seconds = klingDur
 			maxSeconds = 45.0
 		}
 	}
-	if seconds <= 0 || seconds > maxSeconds {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > maxSeconds {
 		return 0
 	}
 	return int(seconds + 0.999999)

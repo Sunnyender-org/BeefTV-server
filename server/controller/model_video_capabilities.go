@@ -183,7 +183,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"resolutions": []string{"720p"}, "defaultResolution": "720p",
 			"generateAudio": map[string]any{"supported": false, "default": false},
 			"watermark":     map[string]any{"supported": false, "default": false},
-			"operations":         operations, "defaultOperation": "text_to_video",
+			"operations":    operations, "defaultOperation": "text_to_video",
 			"frameRatioAdaptive": false,
 			"previs": map[string]any{
 				"blenderUrl":     true,
@@ -395,6 +395,10 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		isFlash := ratio_setting.IsKlingV4FlashModel(spec.ID)
 		isV45 := ratio_setting.IsKlingV45PreviewModel(spec.ID)
 		if isV45 {
+			hasDirect, hasVOD, hasAny := service.KlingV4EnabledRouteTypes(group, spec.ID)
+			vodOnly := !hasDirect && hasVOD
+			conservativeAuto := !hasDirect && !hasVOD && hasAny
+
 			resolutions := make([]string, 0, len(spec.Resolutions))
 			for _, res := range spec.Resolutions {
 				norm := strings.ToLower(strings.TrimSpace(res))
@@ -421,9 +425,16 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 					"maxAudios": 0,
 				},
 			}
-			defaultRatio := "adaptive"
-			if len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, defaultRatio) {
-				defaultRatio = spec.Ratios[0]
+			ratios := make([]string, 0, len(spec.Ratios))
+			for _, r := range spec.Ratios {
+				if (vodOnly || conservativeAuto) && strings.EqualFold(strings.TrimSpace(r), "adaptive") {
+					continue
+				}
+				ratios = append(ratios, r)
+			}
+			defaultRatio := "16:9"
+			if len(ratios) > 0 && !common.StringsContains(ratios, defaultRatio) {
+				defaultRatio = ratios[0]
 			}
 			minSec := max(spec.Seconds.Min, taskklingv4.MinDurationSeconds)
 			maxSec := spec.Seconds.Max
@@ -435,7 +446,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 				defSec = taskklingv4.DefaultDurationSeconds
 			}
 			var duration map[string]any
-			if spec.Seconds.Auto {
+			if hasDirect && spec.Seconds.Auto {
 				values := make([]int, 0, maxSec-minSec+2)
 				values = append(values, -1)
 				for sec := minSec; sec <= maxSec; sec++ {
@@ -465,12 +476,12 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			capability := map[string]any{
 				"references":          refs,
 				"duration":            duration,
-				"ratios":              spec.Ratios,
+				"ratios":              ratios,
 				"defaultRatio":        defaultRatio,
 				"resolutions":         resolutions,
 				"defaultResolution":   defaultResolution,
 				"generateAudio":       map[string]any{"supported": false, "default": true},
-				"watermark":           map[string]any{"supported": true, "default": false},
+				"watermark":           map[string]any{"supported": hasDirect, "default": false},
 				"draft":               map[string]any{"supported": supportsDraft, "default": false},
 				"operations":          operations,
 				"defaultOperation":    "text_to_video",

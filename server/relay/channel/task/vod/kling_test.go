@@ -52,9 +52,19 @@ func setupVODKlingCatalog(t *testing.T) {
 		},
 	}
 
+	v45 := ratio_setting.KlingV45PreviewTemplate()
+	v45.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 0.30},
+			"1080p": {Output: 1.20},
+		},
+	}
+
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{
 		v4.ID:    v4,
 		flash.ID: flash,
+		v45.ID:   v45,
 	})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
@@ -848,5 +858,266 @@ func TestVODKling40DoResponseFetchAndParseTaskResult(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, string(projected), `"model":"kling-4.0"`)
 		require.Contains(t, string(projected), `"url":"https://store.vod-qcloud.com/video.mp4"`)
+	})
+}
+
+func TestVODKling45Preview(t *testing.T) {
+	setupVODKlingCatalog(t)
+
+	t.Run("T2V 480p draft & 1080p up to 45s and parameter guards", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			body      string
+			wantRes   string
+			wantRatio string
+			wantDur   int
+			wantErr   string
+		}{
+			{
+				name:      "480p draft 45s adaptive normalizes to 16:9",
+				body:      `{"model":"kling-4.5-preview","prompt":"雨夜霓虹街","resolution":"480p","duration":45,"aspect_ratio":"adaptive"}`,
+				wantRes:   "480P",
+				wantRatio: "16:9",
+				wantDur:   45,
+			},
+			{
+				name:      "1080p 10s 9:16 with prompt_mode=director",
+				body:      `{"model":"kling-4.5-preview","prompt":"古镇","resolution":"1080p","duration":10,"aspect_ratio":"9:16","prompt_mode":"director"}`,
+				wantRes:   "1080P",
+				wantRatio: "9:16",
+				wantDur:   10,
+			},
+			{
+				name:    "reject smart duration -1 on VOD",
+				body:    `{"model":"kling-4.5-preview","prompt":"海浪","resolution":"1080p","duration":-1}`,
+				wantErr: "between 3 and 45 seconds",
+			},
+			{
+				name:    "reject watermark=true on VOD",
+				body:    `{"model":"kling-4.5-preview","prompt":"海浪","resolution":"1080p","duration":5,"watermark":true}`,
+				wantErr: "watermark=true",
+			},
+			{
+				name:    "reject prompt_mode=precision on VOD",
+				body:    `{"model":"kling-4.5-preview","prompt":"海浪","resolution":"1080p","duration":5,"prompt_mode":"precision"}`,
+				wantErr: "prompt_mode=precision",
+			},
+			{
+				name:    "reject 720p/2k/4k on VOD 4.5-preview",
+				body:    `{"model":"kling-4.5-preview","prompt":"海浪","resolution":"720p","duration":5}`,
+				wantErr: "unsupported resolution",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+				c, info := vodKlingContext(t, constant.KlingV45PreviewVideoModel, tc.body, Kling45PreviewUpstreamModel)
+				taskErr := a.ValidateRequestAndSetAction(c, info)
+				if tc.wantErr != "" {
+					require.NotNil(t, taskErr)
+					require.Contains(t, taskErr.Message, tc.wantErr)
+					require.NotContains(t, taskErr.Message, "vod/Kling/")
+					return
+				}
+				require.Nil(t, taskErr)
+				reader, err := a.BuildRequestBody(c, info)
+				require.NoError(t, err)
+				rawBody, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				var sent map[string]any
+				require.NoError(t, common.Unmarshal(rawBody, &sent))
+				require.Equal(t, "Kling", sent["ModelName"])
+				require.Equal(t, "4.5-preview", sent["ModelVersion"])
+				out := sent["OutputConfig"].(map[string]any)
+				require.Equal(t, tc.wantRes, out["Resolution"])
+				require.Equal(t, tc.wantRatio, out["AspectRatio"])
+				require.Equal(t, float64(tc.wantDur), out["Duration"])
+				require.Equal(t, "Enabled", out["AudioGeneration"])
+				require.Nil(t, out["LogoAdd"])
+				require.Nil(t, sent["ExtInfo"])
+			})
+		}
+	})
+
+	t.Run("I2V first_frame + last_frame omits AspectRatio and enforces keyframe limits", func(t *testing.T) {
+		a := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+		body := `{"model":"kling-4.5-preview","prompt":"镜头推进","aspect_ratio":"16:9","duration":15,"content":[{"type":"image_url","role":"first_frame","image_url":{"url":"https://cdn.example.com/a.png"}},{"type":"image_url","role":"last_frame","image_url":{"url":"https://cdn.example.com/b.png"}}]}`
+		c, info := vodKlingContext(t, constant.KlingV45PreviewVideoModel, body, Kling45PreviewUpstreamModel)
+		require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+		require.Equal(t, constant.TaskActionFirstTailGenerate, info.Action)
+
+		reader, err := a.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		rawBody, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, common.Unmarshal(rawBody, &sent))
+		out := sent["OutputConfig"].(map[string]any)
+		_, hasAspectRatio := out["AspectRatio"]
+		require.False(t, hasAspectRatio, "I2V must omit AspectRatio on VOD Kling 4.5")
+		files := sent["FileInfos"].([]any)
+		require.Len(t, files, 2)
+		require.Equal(t, "FirstFrame", files[0].(map[string]any)["Usage"])
+		require.Equal(t, "LastFrame", files[1].(map[string]any)["Usage"])
+
+		for _, bad := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				name: "reject last_frame alone",
+				body: `{"model":"kling-4.5-preview","prompt":"t","last_frame":"https://cdn.example.com/b.png"}`,
+				want: "requires first_frame",
+			},
+			{
+				name: "reject middle_frame",
+				body: `{"model":"kling-4.5-preview","prompt":"t","content":[{"type":"image_url","role":"first_frame","image_url":{"url":"https://cdn.example.com/a.png"}},{"type":"image_url","role":"middle_frame","image_url":{"url":"https://cdn.example.com/c.png"}}]}`,
+				want: "only supports first_frame and optional last_frame",
+			},
+			{
+				name: "reject 3 images",
+				body: `{"model":"kling-4.5-preview","prompt":"t","content":[{"type":"image_url","role":"first_frame","image_url":{"url":"https://cdn.example.com/a.png"}},{"type":"image_url","role":"first_frame","image_url":{"url":"https://cdn.example.com/a2.png"}},{"type":"image_url","role":"last_frame","image_url":{"url":"https://cdn.example.com/b.png"}}]}`,
+				want: "at most 2 keyframe images",
+			},
+		} {
+			t.Run(bad.name, func(t *testing.T) {
+				badA := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+				cBad, infoBad := vodKlingContext(t, constant.KlingV45PreviewVideoModel, bad.body, Kling45PreviewUpstreamModel)
+				taskErr := badA.ValidateRequestAndSetAction(cBad, infoBad)
+				require.NotNil(t, taskErr)
+				require.Contains(t, taskErr.Message, bad.want)
+				require.NotContains(t, taskErr.Message, "vod/Kling/")
+			})
+		}
+	})
+
+	t.Run("draft_to_final builds double-escaped ExtInfo and rejects invalid draft params", func(t *testing.T) {
+		a := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+		c, info := vodKlingContext(t, constant.KlingV45PreviewVideoModel, `{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_draft_1","resolution":"1080p"}`, Kling45PreviewUpstreamModel)
+		c.Set("resolved_draft_task_id", "1500013788-AigcVideoTask-2e4ae72f86db173at")
+		c.Set("draft_origin_duration_seconds", 30)
+		require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+		require.Equal(t, constant.TaskActionGenerate, info.Action)
+
+		reader, err := a.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		rawBody, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, common.Unmarshal(rawBody, &sent))
+		require.Equal(t, "Kling", sent["ModelName"])
+		require.Equal(t, "4.5-preview", sent["ModelVersion"])
+		_, hasPrompt := sent["Prompt"]
+		_, hasFiles := sent["FileInfos"]
+		require.False(t, hasPrompt)
+		require.False(t, hasFiles)
+
+		out := sent["OutputConfig"].(map[string]any)
+		require.Equal(t, "Temporary", out["StorageMode"])
+		require.Equal(t, "1080P", out["Resolution"])
+		_, hasDur := out["Duration"]
+		_, hasRatio := out["AspectRatio"]
+		_, hasAudio := out["AudioGeneration"]
+		require.False(t, hasDur)
+		require.False(t, hasRatio)
+		require.False(t, hasAudio)
+
+		extStr, ok := sent["ExtInfo"].(string)
+		require.True(t, ok)
+		var extOuter map[string]string
+		require.NoError(t, common.UnmarshalJsonStr(extStr, &extOuter))
+		var extInner map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(extOuter["AdditionalParameters"], &extInner))
+		require.Equal(t, "1500013788-AigcVideoTask-2e4ae72f86db173at", extInner["draft_id"])
+
+		// Reject watermark=true and resolution=480p on draft_to_final
+		for _, tc := range []struct {
+			body string
+			want string
+		}{
+			{`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_draft_1","resolution":"1080p","watermark":true}`, "watermark=true"},
+			{`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_draft_1","resolution":"480p"}`, "1080p resolution"},
+		} {
+			badA := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+			cBad, infoBad := vodKlingContext(t, constant.KlingV45PreviewVideoModel, tc.body, Kling45PreviewUpstreamModel)
+			cBad.Set("resolved_draft_task_id", "1500013788-AigcVideoTask-2e4ae72f86db173at")
+			taskErr := badA.ValidateRequestAndSetAction(cBad, infoBad)
+			require.NotNil(t, taskErr)
+			require.Contains(t, taskErr.Message, tc.want)
+			require.NotContains(t, taskErr.Message, "vod/Kling/")
+		}
+	})
+
+	t.Run("ParseTaskResult, ConvertToOpenAIVideo, and 429 rate-limit failover", func(t *testing.T) {
+		a := &TaskAdaptor{upstream: Kling45PreviewUpstreamModel}
+
+		// 480P draft 40s
+		draftBody := []byte(`{
+			"Response": {
+				"AigcVideoTask": {
+					"TaskId": "1500013788-AigcVideoTask-draft45",
+					"Status": "FINISH",
+					"ErrCode": 0,
+					"Input": {"ModelName": "Kling", "ModelVersion": "4.5-preview", "OutputConfig": {"Duration": 40, "Resolution": "480P"}},
+					"Output": {
+						"FileInfos": [{"FileUrl": "https://store.vod-qcloud.com/draft45.mp4", "MetaData": {"VideoDuration": 40.0}}],
+						"Usage": {"TotalSeconds": 40, "OutputSeconds": 40}
+					}
+				}
+			}
+		}`)
+		draftRes, err := a.ParseTaskResult(draftBody)
+		require.NoError(t, err)
+		require.NotNil(t, draftRes.BillableOutputSeconds)
+		require.InDelta(t, 40.0, *draftRes.BillableOutputSeconds, 1e-9)
+		require.Equal(t, "480P", draftRes.BillingResolution)
+
+		projected, err := a.ConvertToOpenAIVideo(&model.Task{
+			TaskID:     "task_vod_45_draft",
+			Status:     model.TaskStatusSuccess,
+			Progress:   "100%",
+			Data:       draftBody,
+			Properties: model.Properties{OriginModelName: constant.KlingV45PreviewVideoModel, UpstreamModelName: Kling45PreviewUpstreamModel},
+		})
+		require.NoError(t, err)
+		var openAIVideo map[string]any
+		require.NoError(t, common.Unmarshal(projected, &openAIVideo))
+		meta := openAIVideo["metadata"].(map[string]any)
+		require.Equal(t, "480p", meta["resolution"])
+		require.Equal(t, true, meta["draft"])
+
+		// 1080P draft_to_final (Duration omitted in Input.OutputConfig -> Duration==0, OutputSeconds=38)
+		finalBody := []byte(`{
+			"Response": {
+				"AigcVideoTask": {
+					"TaskId": "1500013788-AigcVideoTask-final45",
+					"Status": "FINISH",
+					"ErrCode": 0,
+					"Input": {"ModelName": "Kling", "ModelVersion": "4.5-preview", "OutputConfig": {"Resolution": "1080P"}},
+					"Output": {
+						"FileInfos": [{"FileUrl": "https://store.vod-qcloud.com/final45.mp4", "MetaData": {"VideoDuration": 38.0}}],
+						"Usage": {"TotalSeconds": 38, "OutputSeconds": 38}
+					}
+				}
+			}
+		}`)
+		finalRes, err := a.ParseTaskResult(finalBody)
+		require.NoError(t, err)
+		require.NotNil(t, finalRes.BillableOutputSeconds)
+		require.InDelta(t, 38.0, *finalRes.BillableOutputSeconds, 1e-9)
+		require.Equal(t, "1080P", finalRes.BillingResolution)
+
+		// 429 rate-limit failover on VOD Kling 4.5
+		cRate, infoRate := vodKlingContext(t, constant.KlingV45PreviewVideoModel, `{"model":"kling-4.5-preview","prompt":"海风","resolution":"1080p","duration":5}`, Kling45PreviewUpstreamModel)
+		rateAdaptor := &TaskAdaptor{key: "vod|1500044236|sid|skey"}
+		require.Nil(t, rateAdaptor.ValidateRequestAndSetAction(cRate, infoRate))
+		rateResp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"Response":{"Error":{"Code":"RequestLimitExceeded","Message":"rate limited"}}}`)),
+		}
+		_, _, rateErr := rateAdaptor.DoResponse(cRate, rateResp, infoRate)
+		require.NotNil(t, rateErr)
+		require.Equal(t, http.StatusTooManyRequests, rateErr.StatusCode)
+		require.True(t, cRate.GetBool("video_submission_rejected"))
 	})
 }

@@ -162,6 +162,7 @@ type VoiceInput struct {
 type PlanOptions struct {
 	AllowEmptyPromptWithImages                 bool
 	AllowSmartDuration                         bool
+	DisallowSmartDuration                      bool
 	MinDurationSeconds                         int
 	MaxFlashDurationSeconds                    int
 	AllowedResolutions                         []string
@@ -169,6 +170,7 @@ type PlanOptions struct {
 	AllowHDR                                   bool
 	DisallowOmniReferences                     bool
 	DisallowWatermarkTrue                      bool
+	DisallowPrecisionPromptMode                bool
 	AllowAllRatios                             bool
 	AllowSingleUntypedContentImageAsFirstFrame bool
 	ResolveUpstream                            func(publicModel, upstreamModel string) (upstream string, isFlash bool, err error)
@@ -266,7 +268,7 @@ func (p *SubmitPlan) requestBody() any {
 		ratio := p.AspectRatio
 		if p.IsV45Preview {
 			if ratio == "" {
-				ratio = "adaptive"
+				ratio = "16:9"
 			}
 		} else if ratio == "" || ratio == "adaptive" {
 			ratio = "16:9"
@@ -415,6 +417,19 @@ func resolveKlingV4UpstreamModel(publicModel, upstreamModel string) (string, boo
 	return "", false, fmt.Errorf("unsupported Kling 4.0 video model: %s", publicModel)
 }
 
+func publicKlingModelLabel(isV45, isFlash bool, upstreamModel string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(upstreamModel)), "vod/") {
+		if isV45 {
+			return "Kling 4.5 Preview"
+		}
+		if isFlash {
+			return "Kling 4.0 Flash"
+		}
+		return "Kling 4.0"
+	}
+	return upstreamModel
+}
+
 func validatePromptLength(prompt string, allowEmpty bool, isV45 bool) error {
 	if strings.TrimSpace(prompt) == "" {
 		if allowEmpty {
@@ -510,20 +525,22 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		return nil
 	}
 
+	isV45 := upstreamModel == Model45Preview || common.IsVODKling45PreviewUpstream(upstreamModel)
+	displayModel := publicKlingModelLabel(isV45, isFlash, upstreamModel)
 	prompt, _ := value("prompt").(string)
 	operation, _ := value("operation").(string)
 	operation = strings.ToLower(strings.TrimSpace(operation))
-	if opts.DisallowOmniReferences {
-		switch operation {
-		case "", modeTextToVideo, modeImageToVideo:
-		default:
-			return nil, fmt.Errorf("Tencent VOD Kling 4.0 only supports text_to_video and image_to_video (got %q)", operation)
-		}
-	} else if upstreamModel == Model45Preview {
+	if isV45 {
 		switch operation {
 		case "", modeTextToVideo, modeImageToVideo, "draft_to_final":
 		default:
 			return nil, fmt.Errorf("Kling 4.5 Preview only supports text_to_video, image_to_video, and draft_to_final (got %q)", operation)
+		}
+	} else if opts.DisallowOmniReferences {
+		switch operation {
+		case "", modeTextToVideo, modeImageToVideo:
+		default:
+			return nil, fmt.Errorf("Tencent VOD Kling 4.0 only supports text_to_video and image_to_video (got %q)", operation)
 		}
 	} else {
 		switch operation {
@@ -535,15 +552,14 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		}
 	}
 
-	isV45 := upstreamModel == Model45Preview
 	if info != nil && info.Action == constant.TaskActionRemix {
-		return nil, fmt.Errorf("%s does not support remix", upstreamModel)
+		return nil, fmt.Errorf("%s does not support remix", displayModel)
 	}
 	if isV45 {
 		opts.AllowAllRatios = true
 		opts.AllowSingleUntypedContentImageAsFirstFrame = true
 		opts.AllowHDR = false
-		if spec.Seconds.Auto {
+		if spec.Seconds.Auto && !opts.DisallowSmartDuration {
 			opts.AllowSmartDuration = true
 		}
 	}
@@ -570,7 +586,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 	}
 	if !isV45 {
 		if draftFlag {
-			return nil, fmt.Errorf("draft mode is not supported for %s", upstreamModel)
+			return nil, fmt.Errorf("draft mode is not supported for %s", displayModel)
 		}
 		if effectiveDraftID != "" {
 			return nil, fmt.Errorf("draft_task_id is not supported")
@@ -673,6 +689,9 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 			if !ok {
 				return nil, fmt.Errorf("watermark must be a boolean")
 			}
+			if b && opts.DisallowWatermarkTrue {
+				return nil, fmt.Errorf("Tencent VOD %s does not support watermark=true", displayModel)
+			}
 			p.Watermark = b
 			p.WatermarkSet = true
 		}
@@ -746,13 +765,13 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 	}
 	if duration == -1 {
 		if !opts.AllowSmartDuration {
-			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, upstreamModel)
+			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, displayModel)
 		}
 		p.Duration = -1
 		p.ReserveDuration = maxSec
 	} else {
 		if duration < minSec || duration > maxSec {
-			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, upstreamModel)
+			return nil, fmt.Errorf("duration must be between %d and %d seconds for %s", minSec, maxSec, displayModel)
 		}
 		p.Duration = duration
 		p.ReserveDuration = duration
@@ -813,7 +832,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 	}
 	if len(opts.AllowedResolutions) > 0 {
 		if !common.StringsContains(routeResolutions, resolution) {
-			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, upstreamModel, strings.Join(routeResolutions, ", "))
+			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, displayModel, strings.Join(routeResolutions, ", "))
 		}
 	} else if isFlash {
 		if resolution != "" && resolution != "720p" {
@@ -822,7 +841,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		resolution = "720p"
 	} else {
 		if !common.StringsContains(routeResolutions, resolution) {
-			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, upstreamModel, strings.Join(routeResolutions, ", "))
+			return nil, fmt.Errorf("unsupported resolution %q for %s (supported: %s)", resolution, displayModel, strings.Join(routeResolutions, ", "))
 		}
 	}
 	p.Resolution = resolution
@@ -839,6 +858,9 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		mode := strings.ToLower(strings.TrimSpace(s))
 		if mode != "" && mode != "director" && mode != "precision" {
 			return nil, fmt.Errorf("prompt_mode must be director or precision")
+		}
+		if mode == "precision" && opts.DisallowPrecisionPromptMode {
+			return nil, fmt.Errorf("Tencent VOD %s does not support prompt_mode=precision", displayModel)
 		}
 		p.PromptMode = mode
 	}
@@ -885,7 +907,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		case string:
 			mode := strings.ToLower(strings.TrimSpace(typed))
 			if mode == "original" && (opts.DisallowOmniReferences || isV45) {
-				return nil, fmt.Errorf("%s does not support audio=original", upstreamModel)
+				return nil, fmt.Errorf("%s does not support audio=original", displayModel)
 			}
 			if mode != "" && mode != "native" && mode != "original" {
 				return nil, fmt.Errorf("audio must be native or original")
@@ -921,7 +943,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 		trimmed := strings.ToLower(strings.TrimSpace(s))
 		if trimmed != "" {
 			if !common.StringsContains(allowedRatios, trimmed) {
-				return nil, fmt.Errorf("unsupported aspect_ratio %q for %s", trimmed, upstreamModel)
+				return nil, fmt.Errorf("unsupported aspect_ratio %q for %s", trimmed, displayModel)
 			}
 			p.AspectRatio = trimmed
 		}
@@ -952,7 +974,7 @@ func BuildPlan(c *gin.Context, info *relaycommon.RelayInfo, opts PlanOptions) (*
 			return nil, fmt.Errorf("watermark must be a boolean")
 		}
 		if b && opts.DisallowWatermarkTrue {
-			return nil, fmt.Errorf("Tencent VOD Kling 4.0 does not support watermark=true")
+			return nil, fmt.Errorf("Tencent VOD %s does not support watermark=true", displayModel)
 		}
 		p.Watermark = b
 		p.WatermarkSet = true
@@ -1462,7 +1484,7 @@ func validateMediaConstraints(c *gin.Context, info *relaycommon.RelayInfo, spec 
 		return fmt.Errorf("at most one last_frame image is allowed")
 	}
 	if (p.IsFlash || p.IsV45Preview) && lastCount > 0 && firstCount == 0 {
-		return fmt.Errorf("%s requires first_frame when last_frame is provided", p.UpstreamModel)
+		return fmt.Errorf("%s requires first_frame when last_frame is provided", publicKlingModelLabel(p.IsV45Preview, p.IsFlash, p.UpstreamModel))
 	}
 
 	for i, elem := range p.Elements {

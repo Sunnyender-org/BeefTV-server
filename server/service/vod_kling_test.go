@@ -60,9 +60,18 @@ func setupVODKlingRoutingDB(t *testing.T, channels ...model.Channel) {
 			"4k":    {Output: 1.296},
 		},
 	}
+	v45 := ratio_setting.KlingV45PreviewTemplate()
+	v45.Pricing = ratio_setting.VideoPricing{
+		Mode: "kling_v4_seconds",
+		Rates: map[string]ratio_setting.VideoRate{
+			"480p":  {Output: 0.30},
+			"1080p": {Output: 1.20},
+		},
+	}
 	raw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{
 		v4.ID:    v4,
 		flash.ID: flash,
+		v45.ID:   v45,
 	})
 	require.NoError(t, err)
 	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(raw)))
@@ -109,8 +118,8 @@ func vodKlingTestGinCtx(body string) *gin.Context {
 func TestVODKlingChannelAllowsRequestRoutingGate(t *testing.T) {
 	prioHigh := int64(90)
 	prioLow := int64(10)
-	vodMapping := `{"kling-4.0":"vod/Kling/4.0","kling-4.0-flash":"vod/Kling/4.0-flash"}`
-	wrongTierMapping := `{"kling-4.0":"vod/Kling/4.0-flash","kling-4.0-flash":"vod/Kling/4.0"}`
+	vodMapping := `{"kling-4.0":"vod/Kling/4.0","kling-4.0-flash":"vod/Kling/4.0-flash","kling-4.5-preview":"vod/Kling/4.5-preview"}`
+	wrongTierMapping := `{"kling-4.0":"vod/Kling/4.0-flash","kling-4.0-flash":"vod/Kling/4.0","kling-4.5-preview":"vod/Kling/4.0"}`
 	klingBase := "https://api-beijing.klingai.com"
 
 	vodCh := model.Channel{
@@ -119,7 +128,7 @@ func TestVODKlingChannelAllowsRequestRoutingGate(t *testing.T) {
 		Status:       common.ChannelStatusEnabled,
 		Key:          "vod|1500044236|id|secret",
 		Group:        "企业",
-		Models:       "kling-4.0,kling-4.0-flash",
+		Models:       "kling-4.0,kling-4.0-flash,kling-4.5-preview",
 		ModelMapping: &vodMapping,
 		Priority:     &prioHigh,
 	}
@@ -130,7 +139,7 @@ func TestVODKlingChannelAllowsRequestRoutingGate(t *testing.T) {
 		Key:      "ak|sk",
 		Group:    "企业",
 		BaseURL:  &klingBase,
-		Models:   "kling-4.0,kling-4.0-flash",
+		Models:   "kling-4.0,kling-4.0-flash,kling-4.5-preview",
 		Priority: &prioLow,
 	}
 
@@ -149,6 +158,11 @@ func TestVODKlingChannelAllowsRequestRoutingGate(t *testing.T) {
 		wrongTier := vodCh
 		wrongTier.ModelMapping = &wrongTierMapping
 		require.False(t, VideoChannelAllowsRequest(c, "企业", constant.KlingV4VideoModel, &wrongTier))
+		require.False(t, VideoChannelAllowsRequest(c, "企业", constant.KlingV45PreviewVideoModel, &wrongTier))
+		wrong45For40 := `{"kling-4.0":"vod/Kling/4.5-preview"}`
+		wrong45 := vodCh
+		wrong45.ModelMapping = &wrong45For40
+		require.False(t, VideoChannelAllowsRequest(c, "企业", constant.KlingV4VideoModel, &wrong45))
 		require.False(t, VideoChannelAllowsRequest(c, "企业", constant.KlingV4FlashVideoModel, &wrongTier))
 	})
 
@@ -287,6 +301,62 @@ func TestVODKlingChannelAllowsRequestRoutingGate(t *testing.T) {
 				allowVOD:    true,
 				allowDirect: false,
 			},
+			{
+				name:        "4.5-preview standard T2V 480p allows VOD and Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","resolution":"480p","duration":10}`,
+				allowVOD:    true,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview draft_to_final allows VOD and Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_123","resolution":"1080p"}`,
+				allowVOD:    true,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview duration=-1 routes to Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","resolution":"1080p","duration":-1}`,
+				allowVOD:    false,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview watermark=true routes to Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","resolution":"1080p","duration":5,"watermark":true}`,
+				allowVOD:    false,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview prompt_mode=precision routes to Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","resolution":"1080p","duration":5,"prompt_mode":"precision"}`,
+				allowVOD:    false,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview T2V aspect_ratio=adaptive routes to Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","aspect_ratio":"adaptive","duration":5}`,
+				allowVOD:    false,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview T2V 16:9 allows VOD and Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","aspect_ratio":"16:9","duration":5}`,
+				allowVOD:    true,
+				allowDirect: true,
+			},
+			{
+				name:        "4.5-preview I2V aspect_ratio=adaptive allows VOD and Direct",
+				model:       constant.KlingV45PreviewVideoModel,
+				body:        `{"model":"kling-4.5-preview","prompt":"海风","image":"https://cdn.example.com/a.png","aspect_ratio":"adaptive","duration":5}`,
+				allowVOD:    true,
+				allowDirect: true,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				c := vodKlingTestGinCtx(tc.body)
@@ -397,6 +467,56 @@ func TestVODKlingV4FinalQuotaSettlement(t *testing.T) {
 	out25 := 25.0
 	_, _, err = klingV4FinalQuota(&taskDirectFlash, &rc.TaskInfo{BillableOutputSeconds: &out25})
 	require.ErrorContains(t, err, "invalid Kling 4.0 output duration")
+
+	// 4. VOD kling-4.5-preview fixed 40s @ 1080p = ¥48.0, and draft_to_final smart-duration fallback
+	taskVOD45Fixed := &model.Task{
+		TaskID:     "task_vod_kling45_40s",
+		Properties: model.Properties{OriginModelName: constant.KlingV45PreviewVideoModel, UpstreamModelName: common.VODKling45PreviewUpstreamModel},
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: constant.KlingV45PreviewVideoModel,
+				GroupRatio:      1,
+				PreConsumed:     true,
+				VideoSecondBilling: map[string]any{
+					"billing_mode":     "kling_v4_seconds",
+					"resolution":       "1080p",
+					"dynamic_range":    "sdr",
+					"output_seconds":   40.0,
+					"output_price_cny": 1.2,
+				},
+			},
+		},
+	}
+	out40 := 40.0
+	q, receipt, err = klingV4FinalQuota(taskVOD45Fixed, &rc.TaskInfo{BillableOutputSeconds: &out40})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(48.0*common.QuotaPerUnit), q)
+	require.InDelta(t, 48.0, receipt["settled_amount_cny"], 1e-9)
+
+	taskVOD45DraftFinal := &model.Task{
+		TaskID:     "task_vod_kling45_draft_final",
+		Properties: model.Properties{OriginModelName: constant.KlingV45PreviewVideoModel, UpstreamModelName: common.VODKling45PreviewUpstreamModel},
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: constant.KlingV45PreviewVideoModel,
+				GroupRatio:      1,
+				PreConsumed:     true,
+				VideoSecondBilling: map[string]any{
+					"billing_mode":     "kling_v4_seconds",
+					"resolution":       "1080p",
+					"dynamic_range":    "sdr",
+					"output_seconds":   45.0,
+					"output_price_cny": 1.2,
+					"smart_duration":   true,
+				},
+			},
+		},
+	}
+	out38 := 38.0
+	q, receipt, err = klingV4FinalQuota(taskVOD45DraftFinal, &rc.TaskInfo{BillableOutputSeconds: &out38})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(45.6*common.QuotaPerUnit), q)
+	require.InDelta(t, 45.6, receipt["settled_amount_cny"], 1e-9)
 }
 
 func TestTencentBillingAndMarginVODKlingClassification(t *testing.T) {
@@ -408,17 +528,23 @@ func TestTencentBillingAndMarginVODKlingClassification(t *testing.T) {
 		{"kling4.0", constant.KlingV4VideoModel},
 		{"kling40flash", constant.KlingV4FlashVideoModel},
 		{"kling4.0-flash", constant.KlingV4FlashVideoModel},
+		{"kling45preview", constant.KlingV45PreviewVideoModel},
+		{"kling4.5-preview", constant.KlingV45PreviewVideoModel},
+		{"kling45", constant.KlingV45PreviewVideoModel},
+		{"kling4.5", constant.KlingV45PreviewVideoModel},
 	} {
 		modelKey, upstreamCode, _ := ClassifyTencentBillRow("p_vod", "1500044236_aigc_video_"+tc.code+"_1080p_daily", "", "AIGC视频生成")
 		require.Equal(t, tc.want, modelKey, tc.code)
 		require.Equal(t, tc.code, upstreamCode, tc.code)
 	}
 
-	// Future VOD Kling Image bills (aigc_image) must NOT misclassify as video kling-4.0 / kling-4.0-flash.
+	// Future VOD Kling Image bills (aigc_image) must NOT misclassify as video kling-4.0 / kling-4.0-flash / kling-4.5-preview.
 	imgKey, _, _ := ClassifyTencentBillRow("p_vod", "1500044236_aigc_image_kling40_2k_daily", "", "AIGC图片生成")
 	require.Equal(t, constant.KlingImage40Model, imgKey)
 	imgFlashKey, _, _ := ClassifyTencentBillRow("p_vod", "1500044236_aigc_image_kling40flash_2k_daily", "", "AIGC图片生成")
 	require.Equal(t, "vod:image:kling40flash", imgFlashKey)
+	img45Key, _, _ := ClassifyTencentBillRow("p_vod", "1500044236_aigc_image_kling45preview_2k_daily", "", "AIGC图片生成")
+	require.Equal(t, "vod:image:kling45preview", img45Key)
 
 	k40, _, line40, lineName40 := CanonicalTencentModelKey(constant.KlingV4VideoModel)
 	require.Equal(t, constant.KlingV4VideoModel, k40)
@@ -429,4 +555,9 @@ func TestTencentBillingAndMarginVODKlingClassification(t *testing.T) {
 	require.Equal(t, constant.KlingV4FlashVideoModel, k40f)
 	require.Equal(t, "p_vod", line40f)
 	require.Equal(t, "点播VOD", lineName40f)
+
+	k45, _, line45, lineName45 := CanonicalTencentModelKey(constant.KlingV45PreviewVideoModel)
+	require.Equal(t, constant.KlingV45PreviewVideoModel, k45)
+	require.Equal(t, "p_vod", line45)
+	require.Equal(t, "点播VOD", lineName45)
 }

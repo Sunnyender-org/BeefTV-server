@@ -23,17 +23,22 @@ import (
 )
 
 const (
-	// Kling40UpstreamModel and Kling40FlashUpstreamModel are the explicit
-	// channel model_mapping targets selecting Tencent Cloud VOD
-	// CreateAigcVideoTask (ModelName="Kling", ModelVersion="4.0" / "4.0-flash").
-	Kling40UpstreamModel      = common.VODKling40UpstreamModel
-	Kling40FlashUpstreamModel = common.VODKling40FlashUpstreamModel
+	// Kling40UpstreamModel, Kling40FlashUpstreamModel, and
+	// Kling45PreviewUpstreamModel are the explicit channel model_mapping
+	// targets selecting Tencent Cloud VOD CreateAigcVideoTask
+	// (ModelName="Kling", ModelVersion="4.0" / "4.0-flash" / "4.5-preview").
+	Kling40UpstreamModel        = common.VODKling40UpstreamModel
+	Kling40FlashUpstreamModel   = common.VODKling40FlashUpstreamModel
+	Kling45PreviewUpstreamModel = common.VODKling45PreviewUpstreamModel
 
 	vodKlingMinDurationSeconds = 3
 	vodKlingMaxDurationSeconds = 30
 )
 
-var vodKlingAllowedResolutions = []string{"720p", "1080p", "2k", "4k"}
+var (
+	vodKlingAllowedResolutions   = []string{"720p", "1080p", "2k", "4k"}
+	vodKling45AllowedResolutions = []string{"480p", "1080p"}
+)
 
 type vodKlingPlan struct {
 	modelName    string
@@ -51,35 +56,41 @@ func isVODKlingTaskModel(modelName, modelVersion string) bool {
 		return false
 	}
 	v := strings.ToLower(strings.TrimSpace(modelVersion))
-	return v == "4.0" || v == "4.0-flash"
+	return v == "4.0" || v == "4.0-flash" || v == "4.5-preview"
 }
 
 func isVODKlingRequest(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	return isVODKlingUpstream(resolveVODUpstream(c, info))
 }
 
-func resolveVODKlingTarget(c *gin.Context, info *relaycommon.RelayInfo) (modelName, modelVersion, canonicalUpstream string, isFlash bool, err error) {
+func resolveVODKlingTarget(c *gin.Context, info *relaycommon.RelayInfo) (modelName, modelVersion, canonicalUpstream string, isFlash, isV45 bool, err error) {
 	upstream := resolveVODUpstream(c, info)
 	modelName, modelVersion, isFlash, ok := common.ParseVODKlingUpstream(upstream)
 	if !ok {
-		return "", "", "", false, errors.New("VOD Kling 4.0 requires an explicit vod/Kling/4.0 or vod/Kling/4.0-flash model mapping")
+		return "", "", "", false, false, errors.New("VOD Kling requires an explicit vod/Kling/4.0, vod/Kling/4.0-flash, or vod/Kling/4.5-preview model mapping")
 	}
-	if info != nil && constant.IsKlingV4VideoModel(info.OriginModelName) && isFlash != ratio_setting.IsKlingV4FlashModel(info.OriginModelName) {
-		return "", "", "", false, fmt.Errorf("VOD Kling model mapping %q does not match public model %q", upstream, info.OriginModelName)
+	isV45 = modelVersion == "4.5-preview"
+	if info != nil && constant.IsKlingV4VideoModel(info.OriginModelName) {
+		wantV45 := constant.IsKlingV45PreviewModel(info.OriginModelName)
+		if isV45 != wantV45 || (!isV45 && isFlash != ratio_setting.IsKlingV4FlashModel(info.OriginModelName)) {
+			return "", "", "", false, false, fmt.Errorf("VOD Kling model mapping %q does not match public model %q", upstream, info.OriginModelName)
+		}
 	}
 	canonicalUpstream = Kling40UpstreamModel
-	if isFlash {
+	if isV45 {
+		canonicalUpstream = Kling45PreviewUpstreamModel
+	} else if isFlash {
 		canonicalUpstream = Kling40FlashUpstreamModel
 	}
-	return modelName, modelVersion, canonicalUpstream, isFlash, nil
+	return modelName, modelVersion, canonicalUpstream, isFlash, isV45, nil
 }
 
 func (a *TaskAdaptor) buildVODKlingPlan(c *gin.Context, info *relaycommon.RelayInfo) (*vodKlingPlan, error) {
-	modelName, modelVersion, canonicalUpstream, isFlash, err := resolveVODKlingTarget(c, info)
+	modelName, modelVersion, canonicalUpstream, isFlash, isV45, err := resolveVODKlingTarget(c, info)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := taskklingv4.BuildPlan(c, info, taskklingv4.PlanOptions{
+	planOpts := taskklingv4.PlanOptions{
 		AllowEmptyPromptWithImages:                 true,
 		AllowSmartDuration:                         true,
 		MinDurationSeconds:                         vodKlingMinDurationSeconds,
@@ -94,7 +105,26 @@ func (a *TaskAdaptor) buildVODKlingPlan(c *gin.Context, info *relaycommon.RelayI
 		ResolveUpstream: func(_, _ string) (string, bool, error) {
 			return canonicalUpstream, isFlash, nil
 		},
-	})
+	}
+	if isV45 {
+		planOpts = taskklingv4.PlanOptions{
+			AllowEmptyPromptWithImages:                 false,
+			AllowSmartDuration:                         false,
+			DisallowSmartDuration:                      true,
+			MinDurationSeconds:                         vodKlingMinDurationSeconds,
+			AllowedResolutions:                         vodKling45AllowedResolutions,
+			AllowHDR:                                   false,
+			DisallowOmniReferences:                     true,
+			DisallowWatermarkTrue:                      true,
+			DisallowPrecisionPromptMode:                true,
+			AllowAllRatios:                             true,
+			AllowSingleUntypedContentImageAsFirstFrame: true,
+			ResolveUpstream: func(_, _ string) (string, bool, error) {
+				return canonicalUpstream, false, nil
+			},
+		}
+	}
+	plan, err := taskklingv4.BuildPlan(c, info, planOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +162,9 @@ func (a *TaskAdaptor) validateVODKling(c *gin.Context, info *relaycommon.RelayIn
 	a.upstream = vp.upstream
 
 	action := constant.TaskActionText2Video
-	if len(vp.plan.Images) > 0 {
+	if vp.plan.DraftID != "" {
+		action = constant.TaskActionGenerate
+	} else if len(vp.plan.Images) > 0 {
 		action = constant.TaskActionImage2Video
 		for _, img := range vp.plan.Images {
 			if img.Role == "last_frame" {
@@ -205,6 +237,35 @@ func (a *TaskAdaptor) buildVODKlingBody(c *gin.Context, info *relaycommon.RelayI
 	}
 	p := vp.plan
 
+	if p.IsV45Preview && p.DraftID != "" {
+		inner, err := common.Marshal(map[string]any{"draft_id": p.DraftID})
+		if err != nil {
+			return nil, err
+		}
+		outer, err := common.Marshal(map[string]string{"AdditionalParameters": string(inner)})
+		if err != nil {
+			return nil, err
+		}
+		body := map[string]any{
+			"SubAppId":     app,
+			"ModelName":    vp.modelName,
+			"ModelVersion": vp.modelVersion,
+			"OutputConfig": map[string]any{
+				"StorageMode": "Temporary",
+				"Resolution":  "1080P",
+			},
+			"ExtInfo": string(outer),
+		}
+		if info != nil && info.TaskRelayInfo != nil && info.PublicTaskID != "" {
+			body["SessionId"] = info.PublicTaskID
+			if ctxToken := service.SignedTaskCallbackContext(info.PublicTaskID, 0); ctxToken != "" {
+				body["SessionContext"] = ctxToken
+			}
+		}
+		data, err := common.Marshal(body)
+		return bytes.NewReader(data), err
+	}
+
 	// Strict VOD Kling keyframe ordering: FirstFrame -> middle_image(s) -> LastFrame.
 	files := make([]map[string]string, 0, len(p.Images))
 	for _, img := range p.Images {
@@ -245,13 +306,25 @@ func (a *TaskAdaptor) buildVODKlingBody(c *gin.Context, info *relaycommon.RelayI
 		"Resolution":      strings.ToUpper(p.Resolution),
 		"AudioGeneration": "Enabled",
 	}
-	if p.AspectRatio != "" {
-		out["AspectRatio"] = p.AspectRatio
-	} else if len(files) == 0 {
-		out["AspectRatio"] = "16:9"
-	}
-	if p.IsFlash && p.WatermarkSet {
-		out["LogoAdd"] = enabled(p.Watermark)
+	if p.IsV45Preview {
+		// Kling 4.5 Preview on VOD omits AspectRatio on I2V (follows input image)
+		// and maps T2V adaptive/empty to 16:9.
+		if len(files) == 0 {
+			if p.AspectRatio != "" && p.AspectRatio != "adaptive" {
+				out["AspectRatio"] = p.AspectRatio
+			} else {
+				out["AspectRatio"] = "16:9"
+			}
+		}
+	} else {
+		if p.AspectRatio != "" {
+			out["AspectRatio"] = p.AspectRatio
+		} else if len(files) == 0 {
+			out["AspectRatio"] = "16:9"
+		}
+		if p.IsFlash && p.WatermarkSet {
+			out["LogoAdd"] = enabled(p.Watermark)
+		}
 	}
 
 	body := map[string]any{
@@ -278,7 +351,7 @@ func (a *TaskAdaptor) buildVODKlingBody(c *gin.Context, info *relaycommon.RelayI
 
 func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.TaskInfo, error) {
 	if !isVODKlingTaskModel(t.Input.ModelName, t.Input.ModelVersion) {
-		return nil, errors.New("VOD task model does not match Kling 4.0")
+		return nil, errors.New("VOD task model does not match Kling")
 	}
 	if strings.TrimSpace(expectedUpstream) != "" {
 		if _, wantVersion, _, ok := common.ParseVODKlingUpstream(expectedUpstream); ok && !strings.EqualFold(strings.TrimSpace(t.Input.ModelVersion), wantVersion) {
@@ -305,19 +378,26 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 		break
 	}
 	if videoURL == "" {
-		return nil, errors.New("finished VOD Kling 4.0 task is missing its video")
+		return nil, errors.New("finished VOD Kling task is missing its video")
 	}
 	parsed, err := url.Parse(videoURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return nil, errors.New("finished VOD Kling 4.0 task has no valid HTTPS video URL")
+		return nil, errors.New("finished VOD Kling task has no valid HTTPS video URL")
+	}
+
+	isV45 := strings.EqualFold(strings.TrimSpace(t.Input.ModelVersion), "4.5-preview") || common.IsVODKling45PreviewUpstream(expectedUpstream)
+	allowedRes := vodKlingAllowedResolutions
+	maxOut := float64(vodKlingMaxDurationSeconds)
+	if isV45 {
+		allowedRes = vodKling45AllowedResolutions
+		maxOut = float64(taskklingv4.MaxV45DurationSeconds)
 	}
 
 	res := strings.TrimSpace(t.Input.OutputConfig.Resolution)
-	if res != "" && !common.StringsContains(vodKlingAllowedResolutions, strings.ToLower(res)) {
-		return nil, errors.New("finished VOD Kling 4.0 task has an unpriced resolution")
+	if res != "" && !common.StringsContains(allowedRes, strings.ToLower(res)) {
+		return nil, errors.New("finished VOD Kling task has an unpriced resolution")
 	}
 
-	maxOut := float64(vodKlingMaxDurationSeconds)
 	if d := t.Input.OutputConfig.Duration; !math.IsNaN(d) && !math.IsInf(d, 0) && d > 0 && d < maxOut {
 		maxOut = d
 	}
@@ -331,27 +411,27 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 	}
 
 	if math.IsNaN(t.Output.Usage.TotalSeconds) || math.IsInf(t.Output.Usage.TotalSeconds, 0) || t.Output.Usage.TotalSeconds < 0 {
-		return nil, errors.New("finished VOD Kling 4.0 task has invalid TotalSeconds")
+		return nil, errors.New("finished VOD Kling task has invalid TotalSeconds")
 	}
 	if t.Output.Usage.TotalSeconds > maxOut+1e-6 {
-		return nil, fmt.Errorf("finished VOD Kling 4.0 task TotalSeconds %.2f exceeds cap %.0f", t.Output.Usage.TotalSeconds, maxOut)
+		return nil, fmt.Errorf("finished VOD Kling task TotalSeconds %.2f exceeds cap %.0f", t.Output.Usage.TotalSeconds, maxOut)
 	}
 	if t.Output.Usage.InputSeconds != nil {
 		inSec := *t.Output.Usage.InputSeconds
 		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
-			return nil, errors.New("finished VOD Kling 4.0 task has invalid InputSeconds")
+			return nil, errors.New("finished VOD Kling task has invalid InputSeconds")
 		}
 		if inSec > 1e-6 {
-			return nil, fmt.Errorf("finished VOD Kling 4.0 task unexpectedly reported InputSeconds %.2f", inSec)
+			return nil, fmt.Errorf("finished VOD Kling task unexpectedly reported InputSeconds %.2f", inSec)
 		}
 	}
 	if t.Output.Usage.OutputSeconds != nil {
 		outSec := *t.Output.Usage.OutputSeconds
 		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
-			return nil, errors.New("finished VOD Kling 4.0 task has invalid OutputSeconds")
+			return nil, errors.New("finished VOD Kling task has invalid OutputSeconds")
 		}
 		if outSec > maxOut+1e-6 {
-			return nil, fmt.Errorf("finished VOD Kling 4.0 task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
+			return nil, fmt.Errorf("finished VOD Kling task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
 		}
 		if outSec > 0 {
 			r.BillableOutputSeconds = &outSec
@@ -375,7 +455,7 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 		r.BillableSeconds = rounded
 	}
 	if t.Input.OutputConfig.Duration < 0 && r.BillableOutputSeconds == nil {
-		return nil, errors.New("finished VOD Kling 4.0 smart-duration task is missing billable duration")
+		return nil, errors.New("finished VOD Kling smart-duration task is missing billable duration")
 	}
 	if t.Output.Usage.TotalSeconds > 0 {
 		r.BillableSeconds = t.Output.Usage.TotalSeconds

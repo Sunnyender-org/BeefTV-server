@@ -71,35 +71,48 @@ const (
 	VODMagi2UpstreamModel      = "vod/MAGI/2.0"
 )
 
-// VODKlingUpstreamModelPrefix, VODKling40UpstreamModel and
-// VODKling40FlashUpstreamModel identify Tencent Cloud VOD's native
-// CreateAigcVideoTask Kling 4.0 / 4.0-flash upstream mappings.
+// VODKlingUpstreamModelPrefix, VODKling40UpstreamModel,
+// VODKling40FlashUpstreamModel and VODKling45PreviewUpstreamModel identify
+// Tencent Cloud VOD's native CreateAigcVideoTask Kling 4.x upstream mappings.
 const (
-	VODKlingUpstreamModelPrefix  = "vod/kling/"
-	VODKling40UpstreamModel      = "vod/Kling/4.0"
-	VODKling40FlashUpstreamModel = "vod/Kling/4.0-flash"
+	VODKlingUpstreamModelPrefix    = "vod/kling/"
+	VODKling40UpstreamModel        = "vod/Kling/4.0"
+	VODKling40FlashUpstreamModel   = "vod/Kling/4.0-flash"
+	VODKling45PreviewUpstreamModel = "vod/Kling/4.5-preview"
 )
 
-// ParseVODKlingUpstream parses an explicit Tencent Cloud VOD Kling 4.0
-// upstream mapping (vod/Kling/4.0 or vod/Kling/4.0-flash) into its canonical
-// CreateAigcVideoTask ModelName and ModelVersion pair.
+// ParseVODKlingUpstream parses an explicit Tencent Cloud VOD Kling 4.x
+// upstream mapping (vod/Kling/4.0, vod/Kling/4.0-flash, or vod/Kling/4.5-preview)
+// into its canonical CreateAigcVideoTask ModelName and ModelVersion pair.
 func ParseVODKlingUpstream(upstream string) (modelName, modelVersion string, isFlash, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(upstream)) {
 	case "vod/kling/4.0":
 		return "Kling", "4.0", false, true
 	case "vod/kling/4.0-flash":
 		return "Kling", "4.0-flash", true, true
+	case "vod/kling/4.5-preview":
+		return "Kling", "4.5-preview", false, true
 	default:
 		return "", "", false, false
 	}
 }
 
 // IsVODKlingUpstreamModel reports whether any supplied model name explicitly
-// targets Tencent Cloud VOD's Kling 4.0 video family (vod/Kling/4.0 or
-// vod/Kling/4.0-flash).
+// targets Tencent Cloud VOD's Kling 4.x video family.
 func IsVODKlingUpstreamModel(names ...string) bool {
 	for _, raw := range names {
 		if _, _, _, ok := ParseVODKlingUpstream(raw); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// IsVODKling45PreviewUpstream reports whether any supplied model name
+// explicitly targets Tencent Cloud VOD's Kling 4.5 Preview upstream mapping.
+func IsVODKling45PreviewUpstream(names ...string) bool {
+	for _, raw := range names {
+		if _, version, _, ok := ParseVODKlingUpstream(raw); ok && version == "4.5-preview" {
 			return true
 		}
 	}

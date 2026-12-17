@@ -101,7 +101,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 					if originTask.Status != model.TaskStatusSuccess {
 						return service.TaskErrorWrapperLocal(errors.New("draft task is not completed"), "invalid_draft_task", http.StatusBadRequest)
 					}
-					originIsKling45 := constant.IsKlingV45PreviewModel(originTask.Properties.OriginModelName) || constant.IsKlingV45PreviewModel(originTask.Properties.UpstreamModelName)
+					originIsKling45 := constant.IsKlingV45PreviewModel(originTask.Properties.OriginModelName) ||
+						constant.IsKlingV45PreviewModel(originTask.Properties.UpstreamModelName) ||
+						common.IsVODKling45PreviewUpstream(originTask.Properties.UpstreamModelName)
 					reqIsKling45 := constant.IsKlingV45PreviewModel(rawModel) || constant.IsKlingV45PreviewModel(info.OriginModelName)
 					if (originIsKling45 != reqIsKling45) && (strings.TrimSpace(rawModel) != "" || strings.TrimSpace(info.OriginModelName) != "") {
 						return service.TaskErrorWrapperLocal(errors.New("draft task model does not match requested model"), "invalid_draft_task", http.StatusBadRequest)
@@ -110,23 +112,61 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 					resolvedOriginTask = originTask
 					resolvedDraftID := originTask.GetUpstreamTaskID()
 					if originIsKling45 {
-						klingDraftID, expiresAtMs, outputDur, ok := model.ExtractKlingDraftOutput(originTask.Data)
+						isVODOrigin := common.IsVODKlingUpstreamModel(originTask.Properties.UpstreamModelName) || originTask.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeTencent))
 						originRes := ""
 						if originTask.PrivateData.BillingContext != nil && originTask.PrivateData.BillingContext.VideoSecondBilling != nil {
 							originRes, _ = originTask.PrivateData.BillingContext.VideoSecondBilling["resolution"].(string)
 						}
-						if !strings.EqualFold(strings.TrimSpace(originRes), "480p") && expiresAtMs == 0 {
-							return service.TaskErrorWrapperLocal(errors.New("基于样片精修仅支持 480p 样片任务，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
-						}
-						if !ok || klingDraftID == "" {
-							return service.TaskErrorWrapperLocal(errors.New("原样片缺少上游 draft_id，无法转正片，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
-						}
-						if expiresAtMs > 0 && time.Now().UnixMilli() >= expiresAtMs {
-							return service.TaskErrorWrapperLocal(errors.New("该 480p 样片已超过 14 天转正片有效期，本次未扣费，请重新生成样片"), "invalid_draft_task", http.StatusBadRequest)
-						}
-						resolvedDraftID = klingDraftID
-						if outputDur > 0 && outputDur <= 45 {
-							c.Set("draft_origin_duration_seconds", int(math.Ceil(outputDur)))
+						if isVODOrigin {
+							if strings.TrimSpace(originRes) == "" && len(originTask.Data) > 0 {
+								var vodData struct {
+									Response struct {
+										Task struct {
+											Input struct {
+												OutputConfig struct {
+													Resolution string `json:"Resolution"`
+												} `json:"OutputConfig"`
+											} `json:"Input"`
+										} `json:"AigcVideoTask"`
+									} `json:"Response"`
+								}
+								if common.Unmarshal(originTask.Data, &vodData) == nil {
+									originRes = vodData.Response.Task.Input.OutputConfig.Resolution
+								}
+							}
+							if !strings.EqualFold(strings.TrimSpace(originRes), "480p") {
+								return service.TaskErrorWrapperLocal(errors.New("基于样片精修仅支持 480p 样片任务，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							upstreamID := strings.TrimSpace(originTask.PrivateData.UpstreamTaskID)
+							if upstreamID == "" || strings.HasPrefix(upstreamID, "task_") {
+								return service.TaskErrorWrapperLocal(errors.New("原样片缺少上游 draft_id，无法转正片，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							doneAt := originTask.FinishTime
+							if doneAt <= 0 {
+								doneAt = originTask.CreatedAt
+							}
+							if doneAt > 0 && time.Now().Unix() >= doneAt+14*24*3600 {
+								return service.TaskErrorWrapperLocal(errors.New("该 480p 样片已超过 14 天转正片有效期，本次未扣费，请重新生成样片"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							resolvedDraftID = upstreamID
+							if sec := model.ExtractDraftTaskDurationSeconds(originTask.Data); sec > 0 && sec <= 45 {
+								c.Set("draft_origin_duration_seconds", sec)
+							}
+						} else {
+							klingDraftID, expiresAtMs, outputDur, ok := model.ExtractKlingDraftOutput(originTask.Data)
+							if !strings.EqualFold(strings.TrimSpace(originRes), "480p") && expiresAtMs == 0 {
+								return service.TaskErrorWrapperLocal(errors.New("基于样片精修仅支持 480p 样片任务，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							if !ok || klingDraftID == "" {
+								return service.TaskErrorWrapperLocal(errors.New("原样片缺少上游 draft_id，无法转正片，本次未扣费"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							if expiresAtMs > 0 && time.Now().UnixMilli() >= expiresAtMs {
+								return service.TaskErrorWrapperLocal(errors.New("该 480p 样片已超过 14 天转正片有效期，本次未扣费，请重新生成样片"), "invalid_draft_task", http.StatusBadRequest)
+							}
+							resolvedDraftID = klingDraftID
+							if outputDur > 0 && outputDur <= 45 {
+								c.Set("draft_origin_duration_seconds", int(math.Ceil(outputDur)))
+							}
 						}
 					}
 					c.Set("resolved_draft_task_id", resolvedDraftID)

@@ -487,7 +487,7 @@ func TestKlingV45PreviewCapabilitiesChannelGateAndPricebook(t *testing.T) {
 		},
 	}
 	require.True(t, ratio_setting.VideoSpecAllowsChannel(v45, constant.ChannelTypeKlingV4))
-	require.False(t, ratio_setting.VideoSpecAllowsChannel(v45, constant.ChannelTypeTencent))
+	require.True(t, ratio_setting.VideoSpecAllowsChannel(v45, constant.ChannelTypeTencent))
 
 	route, ok := common.VideoOnlyTaskRoute(constant.KlingV45PreviewVideoModel)
 	require.True(t, ok)
@@ -499,7 +499,8 @@ func TestKlingV45PreviewCapabilitiesChannelGateAndPricebook(t *testing.T) {
 	require.Equal(t, []string{"1080p", "480p"}, entry.VideoCapabilities["resolutions"])
 	require.Equal(t, []string{"text_to_video", "image_to_video", "draft_to_final"}, entry.VideoCapabilities["operations"])
 	require.Equal(t, map[string]any{"supported": true, "default": false}, entry.VideoCapabilities["draft"])
-	require.Equal(t, "adaptive", entry.VideoCapabilities["defaultRatio"])
+	require.Equal(t, "16:9", entry.VideoCapabilities["defaultRatio"])
+	require.Contains(t, entry.VideoCapabilities["ratios"], "adaptive")
 	require.Equal(t, false, entry.VideoCapabilities["middleFrame"])
 	require.Nil(t, entry.VideoCapabilities["controls"])
 	dur := entry.VideoCapabilities["duration"].(map[string]any)
@@ -516,4 +517,78 @@ func TestKlingV45PreviewCapabilitiesChannelGateAndPricebook(t *testing.T) {
 	require.Error(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
 		"kling-4.5-preview": {"video_pricing": {"mode": "kling_v4_seconds", "rates": {"1080p": {"output": 1.08, "hdr": 0.3}}}}
 	}`))
+
+	// Route-aware capability projection for kling-4.5-preview: VOD-only vs Direct-only vs mixed vs auto
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	oldDB := model.DB
+	oldCache := common.MemoryCacheEnabled
+	oldCatalog := ratio_setting.VideoCatalogJSON()
+	model.DB = db
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.MemoryCacheEnabled = oldCache
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog))
+	})
+
+	catRaw, err := common.Marshal(map[string]ratio_setting.VideoModelSpec{v45.ID: v45})
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catRaw)))
+
+	vodBase := "https://vod.tencentcloudapi.com"
+	klingBase := "https://api-beijing.klingai.com"
+	vodMap := `{"kling-4.5-preview":"vod/Kling/4.5-preview"}`
+	prio10 := int64(10)
+	channels := []model.Channel{
+		{Id: 901, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled, Key: "vod|1500044236|sid|skey", BaseURL: &vodBase, Models: constant.KlingV45PreviewVideoModel, Group: "vod_only", ModelMapping: &vodMap},
+		{Id: 902, Type: constant.ChannelTypeKlingV4, Status: common.ChannelStatusEnabled, Key: "kling-key", BaseURL: &klingBase, Models: constant.KlingV45PreviewVideoModel, Group: "direct_only"},
+		{Id: 903, Type: constant.ChannelTypeTencent, Status: common.ChannelStatusEnabled, Key: "vod|1500044236|sid|skey", BaseURL: &vodBase, Models: constant.KlingV45PreviewVideoModel, Group: "mixed", ModelMapping: &vodMap},
+		{Id: 904, Type: constant.ChannelTypeKlingV4, Status: common.ChannelStatusEnabled, Key: "kling-key", BaseURL: &klingBase, Models: constant.KlingV45PreviewVideoModel, Group: "mixed"},
+	}
+	for i := range channels {
+		require.NoError(t, db.Create(&channels[i]).Error)
+		for _, grp := range strings.Split(channels[i].Group, ",") {
+			require.NoError(t, db.Create(&model.Ability{
+				Group:     grp,
+				Model:     constant.KlingV45PreviewVideoModel,
+				ChannelId: channels[i].Id,
+				Enabled:   true,
+				Priority:  &prio10,
+				Weight:    1,
+			}).Error)
+		}
+	}
+
+	vodOnlyEntry := &dto.OpenAIModels{Id: constant.KlingV45PreviewVideoModel}
+	projectVideoModelCapabilitiesForGroup(vodOnlyEntry, v45, "vod_only")
+	require.Equal(t, "16:9", vodOnlyEntry.VideoCapabilities["defaultRatio"])
+	require.NotContains(t, vodOnlyEntry.VideoCapabilities["ratios"], "adaptive")
+	require.Equal(t, map[string]any{"supported": false, "default": false}, vodOnlyEntry.VideoCapabilities["watermark"])
+	vodDur := vodOnlyEntry.VideoCapabilities["duration"].(map[string]any)
+	require.Equal(t, "range", vodDur["selection"])
+	require.Equal(t, 3, vodDur["min"])
+	require.Equal(t, 45, vodDur["max"])
+
+	directOnlyEntry := &dto.OpenAIModels{Id: constant.KlingV45PreviewVideoModel}
+	projectVideoModelCapabilitiesForGroup(directOnlyEntry, v45, "direct_only")
+	require.Equal(t, "16:9", directOnlyEntry.VideoCapabilities["defaultRatio"])
+	require.Contains(t, directOnlyEntry.VideoCapabilities["ratios"], "adaptive")
+	require.Equal(t, map[string]any{"supported": true, "default": false}, directOnlyEntry.VideoCapabilities["watermark"])
+	require.Equal(t, "enum", directOnlyEntry.VideoCapabilities["duration"].(map[string]any)["selection"])
+
+	mixedEntry := &dto.OpenAIModels{Id: constant.KlingV45PreviewVideoModel}
+	projectVideoModelCapabilitiesForGroup(mixedEntry, v45, "mixed")
+	require.Equal(t, "16:9", mixedEntry.VideoCapabilities["defaultRatio"])
+	require.Contains(t, mixedEntry.VideoCapabilities["ratios"], "adaptive")
+	require.Equal(t, map[string]any{"supported": true, "default": false}, mixedEntry.VideoCapabilities["watermark"])
+	require.Equal(t, "enum", mixedEntry.VideoCapabilities["duration"].(map[string]any)["selection"])
+
+	autoEntry := &dto.OpenAIModels{Id: constant.KlingV45PreviewVideoModel}
+	projectVideoModelCapabilitiesForGroup(autoEntry, v45, "auto")
+	require.Equal(t, "16:9", autoEntry.VideoCapabilities["defaultRatio"])
+	require.NotContains(t, autoEntry.VideoCapabilities["ratios"], "adaptive")
+	require.Equal(t, map[string]any{"supported": false, "default": false}, autoEntry.VideoCapabilities["watermark"])
+	require.Equal(t, "range", autoEntry.VideoCapabilities["duration"].(map[string]any)["selection"])
 }

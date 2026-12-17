@@ -967,3 +967,106 @@ func TestKlingV45PinnedDraftSkips1303CredentialFailover(t *testing.T) {
 		"/draft-to-video/kling-4.5-preview|Bearer key-primary",
 	}, gotCalls, "pinned draft_to_final must never rotate to sibling credential on 429")
 }
+
+func TestVODKling45PreviewDraftResolutionAndDurationExtraction(t *testing.T) {
+	db := setupVideoBatchDispatchDB(t)
+	vodBase := "https://vod.tencentcloudapi.com"
+	vodMap := `{"kling-4.5-preview":"vod/Kling/4.5-preview"}`
+	ch := &model.Channel{
+		Id:           203,
+		Type:         constant.ChannelTypeTencent,
+		Status:       common.ChannelStatusEnabled,
+		Key:          "vod|1500044236|sid|skey",
+		BaseURL:      &vodBase,
+		Group:        "default",
+		Models:       constant.KlingV45PreviewVideoModel,
+		ModelMapping: &vodMap,
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	nowSec := time.Now().Unix()
+	makeVODDraftTask := func(taskID, upstreamID, res string, finishTime int64, data string) {
+		tObj := &model.Task{
+			TaskID:     taskID,
+			UserId:     42,
+			ChannelId:  ch.Id,
+			Platform:   constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeTencent)),
+			Status:     model.TaskStatusSuccess,
+			FinishTime: finishTime,
+			CreatedAt:  finishTime,
+			Properties: model.Properties{
+				OriginModelName:   constant.KlingV45PreviewVideoModel,
+				UpstreamModelName: common.VODKling45PreviewUpstreamModel,
+			},
+			PrivateData: model.TaskPrivateData{
+				UpstreamTaskID: upstreamID,
+				BillingContext: &model.TaskBillingContext{
+					OriginModelName:    constant.KlingV45PreviewVideoModel,
+					VideoSecondBilling: map[string]any{"resolution": res},
+				},
+			},
+			Data: []byte(data),
+		}
+		require.NoError(t, db.Create(tObj).Error)
+	}
+
+	makeVODDraftTask("task_vod45_valid_40s", "1500044236-AigcVideoTask-valid40", "480p", nowSec-3600,
+		`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-valid40","Status":"FINISH","Input":{"ModelName":"Kling","ModelVersion":"4.5-preview","OutputConfig":{"Resolution":"480P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/d.mp4","MetaData":{"VideoDuration":40.04}}],"Usage":{"TotalSeconds":40,"OutputSeconds":40}}}}}`)
+	makeVODDraftTask("task_vod45_meta_dur", "1500044236-AigcVideoTask-metadur", "480p", nowSec-3600,
+		`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-metadur","Status":"FINISH","Input":{"ModelName":"Kling","ModelVersion":"4.5-preview","OutputConfig":{"Resolution":"480P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/m.mp4","MetaData":{"VideoDuration":41.04}}]}}}}`)
+	makeVODDraftTask("task_vod45_input_dur", "1500044236-AigcVideoTask-inputdur", "480p", nowSec-3600,
+		`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-inputdur","Status":"FINISH","Input":{"ModelName":"Kling","ModelVersion":"4.5-preview","OutputConfig":{"Resolution":"480P","Duration":18}}}}}`)
+	makeVODDraftTask("task_vod45_1080p", "1500044236-AigcVideoTask-1080p", "1080p", nowSec-3600,
+		`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-1080p","Status":"FINISH"}}}`)
+	makeVODDraftTask("task_vod45_expired", "1500044236-AigcVideoTask-exp", "480p", nowSec-(15*24*3600),
+		`{"Response":{"AigcVideoTask":{"TaskId":"1500044236-AigcVideoTask-exp","Status":"FINISH"}}}`)
+	makeVODDraftTask("task_vod45_no_upstream", "", "480p", nowSec-3600,
+		`{"Response":{"AigcVideoTask":{"TaskId":"missing","Status":"FINISH"}}}`)
+
+	// 1. Valid VOD 480p 40s draft resolves UpstreamTaskID, duration 40, and locks VOD channel
+	c1, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c1.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_vod45_valid_40s","resolution":"1080p"}`))
+	c1.Request.Header.Set("Content-Type", "application/json")
+	info1 := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	require.Nil(t, ResolveOriginTask(c1, info1))
+	require.Equal(t, "1500044236-AigcVideoTask-valid40", c1.GetString("resolved_draft_task_id"))
+	require.Equal(t, 40, c1.GetInt("draft_origin_duration_seconds"))
+	lockedCh, ok := info1.LockedChannel.(*model.Channel)
+	require.True(t, ok)
+	require.Equal(t, ch.Id, lockedCh.Id)
+
+	// 1b. MetaData.VideoDuration fallback rounds cleanly (41.04 -> 41)
+	cMeta, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cMeta.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_vod45_meta_dur","resolution":"1080p"}`))
+	cMeta.Request.Header.Set("Content-Type", "application/json")
+	infoMeta := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	require.Nil(t, ResolveOriginTask(cMeta, infoMeta))
+	require.Equal(t, 41, cMeta.GetInt("draft_origin_duration_seconds"))
+
+	// 1c. Input.OutputConfig.Duration fallback resolves configured duration (18s) when Usage/MetaData are absent
+	cInputDur, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cInputDur.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"task_vod45_input_dur","resolution":"1080p"}`))
+	cInputDur.Request.Header.Set("Content-Type", "application/json")
+	infoInputDur := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	require.Nil(t, ResolveOriginTask(cInputDur, infoInputDur))
+	require.Equal(t, 18, cInputDur.GetInt("draft_origin_duration_seconds"))
+
+	// 2. Reject 1080p non-draft, expired >14d, and missing UpstreamTaskID
+	for _, tc := range []struct {
+		id   string
+		want string
+	}{
+		{"task_vod45_1080p", "480p"},
+		{"task_vod45_expired", "14 天"},
+		{"task_vod45_no_upstream", "draft_id"},
+	} {
+		cBad, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cBad.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"kling-4.5-preview","operation":"draft_to_final","draft_task_id":"`+tc.id+`","resolution":"1080p"}`))
+		cBad.Request.Header.Set("Content-Type", "application/json")
+		infoBad := &relaycommon.RelayInfo{UserId: 42, OriginModelName: constant.KlingV45PreviewVideoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		errBad := ResolveOriginTask(cBad, infoBad)
+		require.NotNil(t, errBad, tc.id)
+		require.Equal(t, http.StatusBadRequest, errBad.StatusCode)
+		require.Contains(t, errBad.Message, tc.want)
+	}
+}

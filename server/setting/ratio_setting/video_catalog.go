@@ -906,9 +906,6 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 	case PayloadSandAIMagi2:
 		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
 	case PayloadKlingV4:
-		if IsKlingV45PreviewModel(s.ID) {
-			return channelType == constant.ChannelTypeKlingV4
-		}
 		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
 	case PayloadTokenHubPrevis:
 		return channelType == constant.ChannelTypeTencent
@@ -1015,16 +1012,10 @@ func IsKlingV4CatalogModel(group string, names ...string) bool {
 }
 
 // IsVODKlingRoute reports whether a request or task targets Tencent Cloud VOD's
-// native Kling 4.0 / 4.0-flash CreateAigcVideoTask API on ChannelTypeTencent
-// with a "vod|" key.
+// native Kling 4.x CreateAigcVideoTask API on ChannelTypeTencent with a "vod|" key.
 func IsVODKlingRoute(channelType int, apiKey, group string, names ...string) bool {
 	if channelType != constant.ChannelTypeTencent || !strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
 		return false
-	}
-	for _, raw := range names {
-		if IsKlingV45PreviewModel(raw) {
-			return false
-		}
 	}
 	return common.IsVODKlingUpstreamModel(names...) || IsKlingV4CatalogModel(group, names...)
 }

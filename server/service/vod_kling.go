@@ -12,7 +12,7 @@ import (
 )
 
 func isVODKlingChannelForModel(channel *model.Channel, modelName string) (isFlash bool, ok bool) {
-	if channel == nil || channel.Type != constant.ChannelTypeTencent || constant.IsKlingV45PreviewModel(modelName) {
+	if channel == nil || channel.Type != constant.ChannelTypeTencent {
 		return false, false
 	}
 	if !strings.HasPrefix(strings.TrimSpace(channel.Key), "vod|") {
@@ -22,24 +22,33 @@ func isVODKlingChannelForModel(channel *model.Channel, modelName string) (isFlas
 	if !mapped {
 		return false, false
 	}
-	_, _, isFlash, valid := common.ParseVODKlingUpstream(upstream)
+	_, modelVersion, isFlash, valid := common.ParseVODKlingUpstream(upstream)
 	if !valid {
 		return false, false
 	}
-	if constant.IsKlingV4VideoModel(modelName) && isFlash != ratio_setting.IsKlingV4FlashModel(modelName) {
-		return false, false
+	if constant.IsKlingV4VideoModel(modelName) {
+		wantV45 := constant.IsKlingV45PreviewModel(modelName)
+		gotV45 := modelVersion == "4.5-preview"
+		if wantV45 != gotV45 {
+			return false, false
+		}
+		if !wantV45 && isFlash != ratio_setting.IsKlingV4FlashModel(modelName) {
+			return false, false
+		}
 	}
 	return isFlash, true
 }
 
-// vodKlingAllowsRequest gates ChannelTypeTencent channels for Kling 4.0 / 4.0-flash
-// before priority selection:
+// vodKlingAllowsRequest gates ChannelTypeTencent channels for Kling 4.0 /
+// 4.0-flash / 4.5-preview before priority selection:
 //   - Only VOD TC3 channels (key prefix "vod|") with an explicit, tier-matching
-//     vod/Kling/4.0 or vod/Kling/4.0-flash mapping may serve Kling 4.0 models;
-//     TokenHub channels and unmapped VOD channels always reject them.
-//   - Requests requiring Kling-Direct-only features (HDR, omni references, video
-//     edit, elements, voices, audio=original, or watermark=true on 4.0) skip VOD
-//     whenever an active ChannelTypeKlingV4 channel is available for the caller.
+//     vod/Kling/4.0, vod/Kling/4.0-flash, or vod/Kling/4.5-preview mapping may
+//     serve Kling 4.x models; TokenHub channels and unmapped VOD channels always
+//     reject them.
+//   - Requests requiring Kling-Direct-only features (4.0: HDR, omni references,
+//     video edit, elements, voices, audio=original, or watermark=true;
+//     4.5-preview: duration=-1, watermark=true, or prompt_mode=precision) skip
+//     VOD whenever an active ChannelTypeKlingV4 channel is available for the caller.
 //   - When no active Direct Kling channel exists, entry is allowed so the VOD
 //     adaptor returns an actionable 400 rather than 503.
 func vodKlingAllowsRequest(c *gin.Context, group, name string, channel *model.Channel) (handled, allowed bool) {
@@ -66,7 +75,12 @@ func vodKlingAllowsRequest(c *gin.Context, group, name string, channel *model.Ch
 	if relaycommon.UnmarshalVideoRequest(c, &raw) != nil || raw == nil {
 		return true, true
 	}
-	req := relaycommon.ClassifyKlingV4RouteRequirements(raw, isFlash)
+	var req relaycommon.KlingV4RouteRequirements
+	if constant.IsKlingV45PreviewModel(name) {
+		req = relaycommon.ClassifyKlingV45RouteRequirements(raw)
+	} else {
+		req = relaycommon.ClassifyKlingV4RouteRequirements(raw, isFlash)
+	}
 	if req.NeedsDirect && !req.NeedsVOD && hasActiveKlingV4DirectFallbackForRequest(c, group, name) {
 		return true, false
 	}

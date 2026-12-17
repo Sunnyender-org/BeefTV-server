@@ -709,12 +709,31 @@ func TestKlingV45PreviewT2VI2VDraftToVideoAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	var bodySmart map[string]any
 	require.NoError(t, json.NewDecoder(bodySmartR).Decode(&bodySmart))
-	_, hasDur := bodySmart["settings"].(map[string]any)["duration"]
+	sSmart := bodySmart["settings"].(map[string]any)
+	_, hasDur := sSmart["duration"]
 	require.False(t, hasDur)
+	require.Equal(t, "16:9", sSmart["aspect_ratio"])
 	estSmart := aSmart.EstimateBilling(cSmart, infoSmart)
 	require.InDelta(t, 45*0.27, estSmart["billable_units"], 1e-9)
 	sbSmart := cSmart.MustGet("video_second_billing").(map[string]any)
 	require.Equal(t, true, sbSmart["smart_duration"])
+
+	// 2b. Explicit aspect_ratio="adaptive" on Direct 4.5-preview T2V is preserved
+	cAdaptive, infoAdaptive := makeKlingVideoContext(t, Model45Preview, `{
+		"model": "kling-4.5-preview",
+		"prompt": "广角云海",
+		"resolution": "1080p",
+		"aspect_ratio": "adaptive",
+		"duration": 5
+	}`)
+	aAdaptive := &TaskAdaptor{}
+	aAdaptive.Init(infoAdaptive)
+	require.Nil(t, aAdaptive.ValidateRequestAndSetAction(cAdaptive, infoAdaptive))
+	bodyAdaptiveR, err := aAdaptive.BuildRequestBody(cAdaptive, infoAdaptive)
+	require.NoError(t, err)
+	var bodyAdaptive map[string]any
+	require.NoError(t, json.NewDecoder(bodyAdaptiveR).Decode(&bodyAdaptive))
+	require.Equal(t, "adaptive", bodyAdaptive["settings"].(map[string]any)["aspect_ratio"])
 
 	// 3. I2V first+last frame (even when aspect_ratio="16:9" is sent) -> /image-to-video/kling-4.5-preview
 	c2, info2 := makeKlingVideoContext(t, Model45Preview, `{
