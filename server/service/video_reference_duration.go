@@ -8,11 +8,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
-	"github.com/abema/go-mp4"
 )
 
 // ReferenceVideo retains the measured MP4 bytes for immutable upstream delivery.
@@ -92,59 +92,20 @@ func referenceMP4Metadata(ctx context.Context, data []byte) (float64, int, strin
 	if err := ctx.Err(); err != nil {
 		return 0, 0, "", err
 	}
-	probe, err := mp4.Probe(bytes.NewReader(data))
-	if err != nil || probe.Timescale == 0 || len(probe.Tracks) == 0 {
-		return 0, 0, "", fmt.Errorf("invalid reference MP4")
-	}
-	duration := 0.0
-	// Use the longest presented track, including edit lists (e.g. AAC
-	// priming), like the upstream format-duration probe. The movie header
-	// alone can be stale or forged and must not determine the bill.
-	for _, track := range probe.Tracks {
-		if track.Timescale == 0 {
-			return 0, 0, "", fmt.Errorf("invalid MP4 track timescale")
-		}
-		trackDuration := float64(track.Duration) / float64(track.Timescale)
-		if len(track.EditList) > 0 {
-			trackDuration = 0
-			for _, edit := range track.EditList {
-				seconds := float64(edit.SegmentDuration) / float64(probe.Timescale)
-				if edit.MediaTime >= 0 {
-					seconds = math.Min(seconds, float64(track.Duration)/float64(track.Timescale))
-				}
-				trackDuration += seconds
-			}
-		}
-		duration = math.Max(duration, trackDuration)
-	}
-	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 || duration > 15 {
-		return 0, 0, "", fmt.Errorf("reference video must be a valid MP4 of at most 15 seconds")
-	}
-	boxes, err := mp4.ExtractBoxWithPayload(bytes.NewReader(data), nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeTrak(), mp4.BoxTypeTkhd()})
+	meta, err := measureSeedanceVideoMetadata(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("invalid reference MP4 dimensions")
-	}
-	var width, height uint16
-	for _, box := range boxes {
-		tkhd, ok := box.Payload.(*mp4.Tkhd)
-		if !ok {
-			continue
+		if strings.Contains(err.Error(), "帧率") || strings.Contains(err.Error(), "轨道") || strings.Contains(err.Error(), "尺寸") || strings.Contains(err.Error(), "时长") {
+			return 0, 0, "", fmt.Errorf("invalid reference MP4: %w", err)
 		}
-		w, h := tkhd.GetWidthInt(), tkhd.GetHeightInt()
-		if uint32(w)*uint32(h) > uint32(width)*uint32(height) {
-			width, height = w, h
-		}
+		return 0, 0, "", err
 	}
-	if width == 0 || height == 0 {
-		return 0, 0, "", fmt.Errorf("reference video must contain a readable video track")
-	}
-	shortEdge := width
-	if height < shortEdge {
-		shortEdge = height
+	shortEdge := meta.Width
+	if meta.Height < shortEdge {
+		shortEdge = meta.Height
 	}
 	resolution := "720p"
 	if shortEdge <= 480 {
 		resolution = "480p"
 	}
-	return duration, int(math.Ceil(duration)), resolution, nil
+	return meta.DurationSeconds, int(math.Ceil(meta.DurationSeconds)), resolution, nil
 }

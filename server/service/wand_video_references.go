@@ -117,7 +117,11 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 						}
 					}
 					if err == nil {
-						m, err = measureSeedanceVideoMetadata(bytes.NewReader(v.Data), int64(len(v.Data)))
+						if len(v.Data) > 0 {
+							m, err = measureSeedanceVideoMetadata(bytes.NewReader(v.Data), int64(len(v.Data)))
+						} else {
+							m, err = LoadSeedanceVideoMetadata(c.Request.Context(), source)
+						}
 					}
 				} else {
 					m, err = LoadSeedanceVideoMetadata(c.Request.Context(), source)

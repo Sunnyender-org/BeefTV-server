@@ -72,3 +72,13 @@ func TestReferenceVideoRejectsPrivateAndNonHTTPSURLs(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestMeasureReferenceVideoAcceptsFragmentedMP4(t *testing.T) {
+	data, err := os.ReadFile("testdata/reference-fragmented-6-seconds.mp4")
+	require.NoError(t, err)
+	video, err := MeasureReferenceVideo(context.Background(), data)
+	require.NoError(t, err)
+	require.InDelta(t, 6.0, video.DurationSeconds, 0.05)
+	require.Equal(t, 6, video.Seconds)
+	require.Equal(t, "480p", video.Resolution)
+}

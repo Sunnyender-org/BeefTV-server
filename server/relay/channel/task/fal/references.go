@@ -126,9 +126,9 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 	}
 	appendURL := func(dst *[]string, v any) error {
 		u, err := mediaURL(v)
-		// fal accepts inline MP4s; the ordinary media URL parser deliberately
-		// accepts only images/audio. Validate the video payload separately below.
-		if s, ok := v.(string); ok && strings.HasPrefix(s, "data:video/mp4;base64,") {
+		// fal accepts inline MP4/MOV data URIs; the ordinary media URL parser
+		// deliberately accepts only images/audio. Validate the video payload separately below.
+		if s, ok := v.(string); ok && (strings.HasPrefix(s, "data:video/mp4;base64,") || strings.HasPrefix(s, "data:video/quicktime;base64,")) {
 			u, err = s, nil
 		}
 		if err != nil {
@@ -264,23 +264,31 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 		v, ok := videos[u]
 		if !ok {
 			var err error
-			if encoded, inline := strings.CutPrefix(u, "data:video/mp4;base64,"); inline {
+			if encoded, inline := cutInlineVideoBase64(u); inline {
 				if len(encoded) > base64.StdEncoding.EncodedLen(spec.Videos.MaxBytes) {
 					return fmt.Errorf("reference video #%d exceeds the size limit (max %.0f MB)", ordinal, float64(spec.Videos.MaxBytes)/(1024*1024))
 				}
 				data, e := base64.StdEncoding.DecodeString(encoded)
 				if e != nil {
-					return fmt.Errorf("invalid MP4 base64")
-				}
-				v, err = service.MeasureReferenceVideo(c.Request.Context(), data)
-			} else {
-				if c.GetString(service.MediaTaskTypeContextKey) == "video" {
-					v, err = service.LoadManagedBillingReferenceVideo(c.Request.Context(), u)
+					err = fmt.Errorf("invalid MP4 base64")
 				} else {
-					v, err = service.LoadReferenceVideo(c.Request.Context(), u)
+					v, err = service.MeasureReferenceVideo(c.Request.Context(), data)
+				}
+			} else {
+				var meta service.ReferenceVideoMetadata
+				if c.GetString(service.MediaTaskTypeContextKey) == "video" {
+					meta, err = service.LoadManagedReferenceVideo(c.Request.Context(), u)
+				} else {
+					meta, err = service.LoadSeedanceVideoMetadata(c.Request.Context(), u)
+				}
+				if err == nil {
+					v = referenceVideoFromMetadata(u, meta)
 				}
 			}
 			if err != nil {
+				if isVideoSizeLimitError(err) {
+					return fmt.Errorf("reference video #%d exceeds the size limit (max %.0f MB)", ordinal, float64(spec.Videos.MaxBytes)/(1024*1024))
+				}
 				return fmt.Errorf("reference video #%d cannot be read: %w", ordinal, err)
 			}
 			videos[u] = v
@@ -357,4 +365,41 @@ func buildH3References(c *gin.Context, raw, meta map[string]any, p *submitPlan, 
 		p.Request.ReferenceAudioURLs = nil
 	}
 	return nil
+}
+
+func cutInlineVideoBase64(u string) (string, bool) {
+	if encoded, ok := strings.CutPrefix(u, "data:video/mp4;base64,"); ok {
+		return encoded, true
+	}
+	if encoded, ok := strings.CutPrefix(u, "data:video/quicktime;base64,"); ok {
+		return encoded, true
+	}
+	return "", false
+}
+
+func referenceVideoFromMetadata(sourceURL string, meta service.ReferenceVideoMetadata) service.ReferenceVideo {
+	shortEdge := meta.Width
+	if meta.Height < shortEdge {
+		shortEdge = meta.Height
+	}
+	resolution := "720p"
+	if shortEdge > 0 && shortEdge <= 480 {
+		resolution = "480p"
+	}
+	return service.ReferenceVideo{
+		SourceURL:       sourceURL,
+		SizeBytes:       meta.SizeBytes,
+		Seconds:         int(math.Ceil(meta.DurationSeconds)),
+		DurationSeconds: meta.DurationSeconds,
+		Resolution:      resolution,
+	}
+}
+
+func isVideoSizeLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+	return strings.Contains(msg, "不能超过") || strings.Contains(msg, "无法完整读取或超过") || strings.Contains(low, "exceeds") || strings.Contains(low, "at most ")
 }
