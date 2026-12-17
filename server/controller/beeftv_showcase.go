@@ -40,6 +40,14 @@ func buildBeefTVShowcaseViews(items []model.BeefTVShowcaseCase) []model.BeefTVSh
 	return views
 }
 
+func buildBeefTVShowcasePublicViews(items []model.BeefTVShowcaseCase) []model.BeefTVShowcaseCaseView {
+	views := make([]model.BeefTVShowcaseCaseView, 0, len(items))
+	for _, item := range items {
+		views = append(views, item.ToPublicView())
+	}
+	return views
+}
+
 func computeShowcaseRevision(views []model.BeefTVShowcaseCaseView) string {
 	payload, _ := json.Marshal(views)
 	sum := sha256.Sum256(payload)
@@ -53,7 +61,7 @@ func GetBeefTVShowcaseCatalog(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	views := buildBeefTVShowcaseViews(items)
+	views := buildBeefTVShowcasePublicViews(items)
 	var latestUpdated time.Time
 	for _, item := range items {
 		if item.UpdatedAt.After(latestUpdated) {

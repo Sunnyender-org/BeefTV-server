@@ -189,6 +189,8 @@ type BeefTVShowcaseCaseView struct {
 	UpdatedAt          time.Time                       `json:"updatedAt"`
 }
 
+// ToView returns the persisted showcase record fields for admin management
+// without applying runtime CDN URL rewriting.
 func (c BeefTVShowcaseCase) ToView() BeefTVShowcaseCaseView {
 	return BeefTVShowcaseCaseView{
 		ID:                 c.ID,
@@ -221,6 +223,24 @@ func (c BeefTVShowcaseCase) ToView() BeefTVShowcaseCaseView {
 		CreatedAt:          c.CreatedAt,
 		UpdatedAt:          c.UpdatedAt,
 	}
+}
+
+// ToPublicView returns the public catalog DTO with legacy COS direct URLs
+// rewritten to BEEFTV_SHOWCASE_MEDIA_BASE_URL when configured.
+func (c BeefTVShowcaseCase) ToPublicView() BeefTVShowcaseCaseView {
+	view := c.ToView()
+	view.PosterURL = rewriteShowcaseMediaURL(view.PosterURL)
+	view.PreviewVideoURL = rewriteShowcaseMediaURL(view.PreviewVideoURL)
+	view.ReferenceVideoURL = rewriteShowcaseMediaURL(view.ReferenceVideoURL)
+	if len(view.StarterAssets) > 0 {
+		rewritten := make([]BeefTVShowcaseStarterAsset, len(view.StarterAssets))
+		for i, asset := range view.StarterAssets {
+			asset.URL = rewriteShowcaseMediaURL(asset.URL)
+			rewritten[i] = asset
+		}
+		view.StarterAssets = rewritten
+	}
+	return view
 }
 
 // OptionalNullableBool distinguishes omitted JSON fields from explicit null or boolean values.

@@ -333,3 +333,49 @@ func TestBeefTVShowcaseAdminCRUDReorderAndSecurity(t *testing.T) {
 	require.NoError(t, json.Unmarshal(wPubAfterDel.Body.Bytes(), &pubAfterDel))
 	require.Len(t, pubAfterDel.Data.Cases, 6)
 }
+
+func TestBeefTVShowcasePublicCDNRewriteKeepsAdminRawURLs(t *testing.T) {
+	t.Setenv("COS_OBJECT_BUCKET", "beeftv-prod-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "")
+
+	r, adminUser, _, adminToken, _ := setupBeefTVShowcaseControllerTest(t)
+
+	// Before CDN env is set, public catalog returns COS direct URLs.
+	wBefore := doShowcaseReq(t, r, http.MethodGet, "/api/beeftv/showcase", nil, "", nil)
+	require.Equal(t, http.StatusOK, wBefore.Code)
+	var beforeResp struct {
+		Data struct {
+			Revision string                         `json:"revision"`
+			Cases    []model.BeefTVShowcaseCaseView `json:"cases"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wBefore.Body.Bytes(), &beforeResp))
+	require.NotEmpty(t, beforeResp.Data.Cases)
+	require.True(t, strings.HasPrefix(beforeResp.Data.Cases[0].PreviewVideoURL, "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/"))
+
+	// Turn on BEEFTV_SHOWCASE_MEDIA_BASE_URL: public catalog immediately serves CDN URLs and updates revision.
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "https://cdn.beeftv.cn/static/showcase")
+	wAfter := doShowcaseReq(t, r, http.MethodGet, "/api/beeftv/showcase", nil, "", nil)
+	require.Equal(t, http.StatusOK, wAfter.Code)
+	var afterResp struct {
+		Data struct {
+			Revision string                         `json:"revision"`
+			Cases    []model.BeefTVShowcaseCaseView `json:"cases"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wAfter.Body.Bytes(), &afterResp))
+	require.NotEqual(t, beforeResp.Data.Revision, afterResp.Data.Revision)
+	require.True(t, strings.HasPrefix(afterResp.Data.Cases[0].PreviewVideoURL, "https://cdn.beeftv.cn/static/showcase/"))
+
+	// Admin list still exposes raw COS URLs so unrelated edits do not overwrite persisted DB URLs.
+	wAdmin := doShowcaseReq(t, r, http.MethodGet, "/api/beeftv/admin/showcase", adminUser, adminToken, nil)
+	require.Equal(t, http.StatusOK, wAdmin.Code)
+	var adminResp struct {
+		Data struct {
+			Cases []model.BeefTVShowcaseCaseView `json:"cases"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wAdmin.Body.Bytes(), &adminResp))
+	require.True(t, strings.HasPrefix(adminResp.Data.Cases[0].PreviewVideoURL, "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/"))
+}

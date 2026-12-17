@@ -19,14 +19,76 @@ func showcaseMediaRootURL() string {
 	if explicit := strings.TrimRight(strings.TrimSpace(os.Getenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL")), "/"); explicit != "" {
 		return explicit
 	}
-	if bucket := firstNonEmptyShowcaseEnv("COS_OBJECT_BUCKET", "COS_VIDEO_BUCKET"); bucket != "" {
-		region := firstNonEmptyShowcaseEnv("COS_REGION", "TENCENT_COS_REGION")
+	if bucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET")); bucket != "" {
+		region := firstNonEmptyShowcaseEnv("COS_OBJECT_REGION", "COS_REGION", "TENCENT_COS_REGION")
+		if region == "" {
+			region = "ap-guangzhou"
+		}
+		return "https://" + bucket + ".cos." + region + ".myqcloud.com/static/showcase"
+	}
+	if bucket := strings.TrimSpace(os.Getenv("COS_VIDEO_BUCKET")); bucket != "" {
+		region := firstNonEmptyShowcaseEnv("COS_VIDEO_REGION", "COS_REGION", "TENCENT_COS_REGION")
 		if region == "" {
 			region = "ap-guangzhou"
 		}
 		return "https://" + bucket + ".cos." + region + ".myqcloud.com/static/showcase"
 	}
 	return "https://cdn.beeftv.cn/static/showcase"
+}
+
+func showcaseCOSDirectPrefixes() []string {
+	pairs := [][2]string{
+		{"COS_OBJECT_BUCKET", "COS_OBJECT_REGION"},
+		{"COS_VIDEO_BUCKET", "COS_VIDEO_REGION"},
+	}
+	seen := make(map[string]struct{}, 2)
+	prefixes := make([]string, 0, 2)
+	for _, pair := range pairs {
+		bucket := strings.ToLower(strings.TrimSpace(os.Getenv(pair[0])))
+		if bucket == "" {
+			continue
+		}
+		region := strings.ToLower(firstNonEmptyShowcaseEnv(pair[1], "COS_REGION", "TENCENT_COS_REGION"))
+		if region == "" {
+			region = "ap-guangzhou"
+		}
+		prefix := "https://" + bucket + ".cos." + region + ".myqcloud.com/static/showcase"
+		if _, ok := seen[prefix]; ok {
+			continue
+		}
+		seen[prefix] = struct{}{}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes
+}
+
+// rewriteShowcaseMediaURL rewrites legacy COS direct showcase URLs to the
+// validated BEEFTV_SHOWCASE_MEDIA_BASE_URL CDN root on public read paths
+// without mutating custom third-party URLs or admin DB records.
+func rewriteShowcaseMediaURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	explicit := strings.TrimRight(strings.TrimSpace(os.Getenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL")), "/")
+	if explicit == "" {
+		return trimmed
+	}
+	normalized, err := ValidateBeefTVShowcaseURL(explicit, false)
+	if err != nil {
+		return trimmed
+	}
+	explicit = strings.TrimRight(normalized, "/")
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range showcaseCOSDirectPrefixes() {
+		if lower == prefix {
+			return explicit
+		}
+		if strings.HasPrefix(lower, prefix+"/") {
+			return explicit + trimmed[len(prefix):]
+		}
+	}
+	return trimmed
 }
 
 func boolRef(v bool) *bool { return &v }

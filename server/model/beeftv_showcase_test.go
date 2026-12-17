@@ -243,3 +243,58 @@ func TestShowcaseMediaRootURLResolution(t *testing.T) {
 	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "https://media.example.com/showcase/")
 	require.Equal(t, "https://media.example.com/showcase", showcaseMediaRootURL())
 }
+
+func TestShowcaseToPublicViewRewritesLegacyCOSDirectURLsToCDN(t *testing.T) {
+	t.Setenv("COS_OBJECT_BUCKET", "beeftv-prod-1234567890")
+	t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+	t.Setenv("COS_VIDEO_BUCKET", "beeftv-vid-9876543210")
+	t.Setenv("COS_VIDEO_REGION", "ap-shanghai")
+	t.Setenv("COS_REGION", "")
+	t.Setenv("TENCENT_COS_REGION", "")
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "https://cdn.beeftv.cn/static/showcase/")
+
+	item := BeefTVShowcaseCase{
+		ID:                "showcase-rewrite-test",
+		PosterURL:         "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/demo.webp",
+		PreviewVideoURL:   "https://BEEFTV-VID-9876543210.cos.ap-shanghai.myqcloud.com/static/showcase/v2/demo.mp4",
+		ReferenceVideoURL: "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v1/ref.mp4",
+		StarterAssetsJSON: `[{"kind":"image","label":"示例图","url":"https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/starter.webp"}]`,
+	}
+
+	// Admin view preserves raw DB URLs so unrelated edits never lock rows to a transient CDN domain.
+	adminView := item.ToView()
+	require.Equal(t, item.PosterURL, adminView.PosterURL)
+	require.Equal(t, item.PreviewVideoURL, adminView.PreviewVideoURL)
+	require.Equal(t, item.ReferenceVideoURL, adminView.ReferenceVideoURL)
+	require.Equal(t, "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/starter.webp", adminView.StarterAssets[0].URL)
+
+	// Public view rewrites both object and video COS buckets to the CDN root.
+	pubView := item.ToPublicView()
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/demo.webp", pubView.PosterURL)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/demo.mp4", pubView.PreviewVideoURL)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v1/ref.mp4", pubView.ReferenceVideoURL)
+	require.Len(t, pubView.StarterAssets, 1)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/starter.webp", pubView.StarterAssets[0].URL)
+
+	// Boundary checks: sibling prefixes, private paths, relative paths, third-party URLs, and already-CDN URLs stay untouched.
+	for _, untouched := range []string{
+		"https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase2/demo.mp4",
+		"https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase-other/demo.mp4",
+		"https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/private/demo.mp4",
+		"/showcase/a.webp",
+		"https://external.example.com/other/ref.mp4",
+		"https://cdn.beeftv.cn/static/showcase/v2/demo.mp4",
+	} {
+		require.Equal(t, untouched, rewriteShowcaseMediaURL(untouched))
+	}
+
+	// Malformed or insecure BEEFTV_SHOWCASE_MEDIA_BASE_URL falls back safely to the raw URL.
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "http://cdn.beeftv.cn/static/showcase")
+	require.Equal(t, item.PosterURL, item.ToPublicView().PosterURL)
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "cdn.beeftv.cn/static/showcase")
+	require.Equal(t, item.PosterURL, item.ToPublicView().PosterURL)
+
+	// Without BEEFTV_SHOWCASE_MEDIA_BASE_URL, persisted URLs remain untouched.
+	t.Setenv("BEEFTV_SHOWCASE_MEDIA_BASE_URL", "")
+	require.Equal(t, item.PreviewVideoURL, item.ToPublicView().PreviewVideoURL)
+}
