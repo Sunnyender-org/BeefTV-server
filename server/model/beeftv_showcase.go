@@ -569,7 +569,7 @@ func validateBeefTVShowcaseCase(item *BeefTVShowcaseCase) error {
 	return nil
 }
 
-// EnsureDefaultBeefTVShowcaseCases seeds the 6 curated showcase cases only when the table is empty.
+// EnsureDefaultBeefTVShowcaseCases seeds the 7 curated showcase cases only when the table is empty.
 // Never overwrites or re-inserts rows once operators have existing data.
 func EnsureDefaultBeefTVShowcaseCases() error {
 	return ensureDefaultBeefTVShowcaseCasesWithDB(DB)

@@ -41,14 +41,14 @@ func TestBeefTVShowcaseSeedIdempotencyAndListing(t *testing.T) {
 	require.NoError(t, EnsureDefaultBeefTVShowcaseCases())
 	cases, err := ListBeefTVShowcaseCases(true)
 	require.NoError(t, err)
-	require.Len(t, cases, 6)
+	require.Len(t, cases, 7)
 	for i, c := range cases {
 		require.Equal(t, (i+1)*10, c.SortOrder)
 		require.True(t, c.Enabled)
 		require.NotEmpty(t, c.ReplacementHints())
 		require.NotEmpty(t, c.FeaturedModels())
 	}
-	require.Equal(t, "showcase-h3-t2va-cinema", cases[0].ID)
+	require.Equal(t, "showcase-director3d-titan-45s", cases[0].ID)
 
 	// Operator edits one row and deletes another; subsequent seed runs must not overwrite or re-seed.
 	_, err = UpdateBeefTVShowcaseCase(cases[0].ID, BeefTVShowcaseCaseInput{
@@ -56,19 +56,19 @@ func TestBeefTVShowcaseSeedIdempotencyAndListing(t *testing.T) {
 		Enabled: boolPtr(false),
 	})
 	require.NoError(t, err)
-	require.NoError(t, DeleteBeefTVShowcaseCase(cases[5].ID))
+	require.NoError(t, DeleteBeefTVShowcaseCase(cases[6].ID))
 
 	require.NoError(t, EnsureDefaultBeefTVShowcaseCases())
 
 	allAfter, err := ListBeefTVShowcaseCases(true)
 	require.NoError(t, err)
-	require.Len(t, allAfter, 5)
+	require.Len(t, allAfter, 6)
 	require.Equal(t, "运营定制标题", allAfter[0].Title)
 	require.False(t, allAfter[0].Enabled)
 
 	enabledOnly, err := ListBeefTVShowcaseCases(false)
 	require.NoError(t, err)
-	require.Len(t, enabledOnly, 4)
+	require.Len(t, enabledOnly, 5)
 }
 
 func TestBeefTVShowcaseValidationAndCRUD(t *testing.T) {

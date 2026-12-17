@@ -111,7 +111,7 @@ func TestBeefTVShowcaseSeedIdempotencyAndPublicCatalog(t *testing.T) {
 	// Re-running seed must be a no-op when count > 0.
 	require.NoError(t, model.EnsureDefaultBeefTVShowcaseCases())
 
-	// Public endpoint requires no login and returns 6 seeded cases in order with Cache-Control.
+	// Public endpoint requires no login and returns 7 seeded cases in order with Cache-Control.
 	w := doShowcaseReq(t, r, http.MethodGet, "/api/beeftv/showcase", nil, "", nil)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "public, max-age=60, stale-while-revalidate=300", w.Header().Get("Cache-Control"))
@@ -130,16 +130,16 @@ func TestBeefTVShowcaseSeedIdempotencyAndPublicCatalog(t *testing.T) {
 	require.NotEmpty(t, pubResp.Data.Revision)
 	require.NotEmpty(t, pubResp.Data.UpdatedAt)
 	require.Equal(t, []string{"模型直出", "爆款复刻", "漫剧短剧", "电商带货", "口播剪辑"}, pubResp.Data.Categories)
-	require.Len(t, pubResp.Data.Cases, 6)
-	require.Equal(t, "showcase-h3-t2va-cinema", pubResp.Data.Cases[0].ID)
-	require.Equal(t, "prompt_direct", pubResp.Data.Cases[0].Mode)
+	require.Len(t, pubResp.Data.Cases, 7)
+	require.Equal(t, "showcase-director3d-titan-45s", pubResp.Data.Cases[0].ID)
+	require.Equal(t, "multi_step", pubResp.Data.Cases[0].Mode)
 	require.NotEmpty(t, pubResp.Data.Cases[0].FeaturedModels)
 	require.NotNil(t, pubResp.Data.Cases[0].HasAudio)
 	require.True(t, *pubResp.Data.Cases[0].HasAudio)
 	require.Len(t, pubResp.Data.Cases[0].ReplacementHints, 3)
 
 	// Disable one case via admin API, verify public endpoint hides it while admin list still includes it and preserves hasAudio.
-	wToggle := doShowcaseReq(t, r, http.MethodPut, "/api/beeftv/admin/showcase/showcase-h3-t2va-cinema", adminUser, adminToken, map[string]any{
+	wToggle := doShowcaseReq(t, r, http.MethodPut, "/api/beeftv/admin/showcase/showcase-director3d-titan-45s", adminUser, adminToken, map[string]any{
 		"enabled": false,
 	})
 	require.Equal(t, http.StatusOK, wToggle.Code)
@@ -153,7 +153,7 @@ func TestBeefTVShowcaseSeedIdempotencyAndPublicCatalog(t *testing.T) {
 	require.True(t, *toggleResp.Data.HasAudio)
 
 	// Explicitly clear hasAudio back to null and confirm subsequent GET drops hasAudio (omitted) rather than keeping true.
-	wClearAudio := doShowcaseReq(t, r, http.MethodPut, "/api/beeftv/admin/showcase/showcase-h3-t2va-cinema", adminUser, adminToken, map[string]any{
+	wClearAudio := doShowcaseReq(t, r, http.MethodPut, "/api/beeftv/admin/showcase/showcase-director3d-titan-45s", adminUser, adminToken, map[string]any{
 		"hasAudio": nil,
 	})
 	require.Equal(t, http.StatusOK, wClearAudio.Code)
@@ -176,10 +176,10 @@ func TestBeefTVShowcaseSeedIdempotencyAndPublicCatalog(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(wPub2.Body.Bytes(), &pubResp2))
 	require.True(t, pubResp2.Success)
-	require.Len(t, pubResp2.Data.Cases, 5)
+	require.Len(t, pubResp2.Data.Cases, 6)
 	require.NotEqual(t, pubResp.Data.Revision, pubResp2.Data.Revision)
 	for _, c := range pubResp2.Data.Cases {
-		require.NotEqual(t, "showcase-h3-t2va-cinema", c.ID)
+		require.NotEqual(t, "showcase-director3d-titan-45s", c.ID)
 	}
 
 	// Re-running seed after operator edit must NOT overwrite or re-enable the edited row.
@@ -194,7 +194,7 @@ func TestBeefTVShowcaseSeedIdempotencyAndPublicCatalog(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(wAdminList.Body.Bytes(), &adminListResp))
 	require.True(t, adminListResp.Success)
-	require.Len(t, adminListResp.Data.Cases, 6)
+	require.Len(t, adminListResp.Data.Cases, 7)
 	require.False(t, adminListResp.Data.Cases[0].Enabled)
 	require.Nil(t, adminListResp.Data.Cases[0].HasAudio)
 }
@@ -316,7 +316,7 @@ func TestBeefTVShowcaseAdminCRUDReorderAndSecurity(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wPub.Body.Bytes(), &pubResp))
-	require.Len(t, pubResp.Data.Cases, 7)
+	require.Len(t, pubResp.Data.Cases, 8)
 	require.Equal(t, "custom-brand-launch", pubResp.Data.Cases[0].ID)
 
 	// 6. Delete the custom case and confirm removal.
@@ -331,7 +331,7 @@ func TestBeefTVShowcaseAdminCRUDReorderAndSecurity(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wPubAfterDel.Body.Bytes(), &pubAfterDel))
-	require.Len(t, pubAfterDel.Data.Cases, 6)
+	require.Len(t, pubAfterDel.Data.Cases, 7)
 }
 
 func TestBeefTVShowcasePublicCDNRewriteKeepsAdminRawURLs(t *testing.T) {
