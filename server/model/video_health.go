@@ -119,10 +119,15 @@ func ReadVideoHealth(ctx context.Context, now time.Time) (VideoHealth, error) {
 	if err := unfunded.Count(&h.UnfundedSubmissionBacklog).Error; err != nil {
 		return h, err
 	}
+	// Submissions that already published terminal billing logs (version >= 3)
+	// or belonged to a task row that was later purged (s.task_id > 0 with no
+	// matching task) are historical records, not active reconciliation work.
 	unresolved := func() *gorm.DB {
 		return db.Table("video_submissions AS s").Joins("LEFT JOIN tasks t ON t.id = s.task_id").
 			Where("s.id NOT IN (?)", unfundedVideoSubmissions(db).Select("video_submissions.id")).
-			Where("(s.state = ? OR (s.state = ? AND s.created_at < ?)) AND (t.id IS NULL OR t.status IN ?)", "unknown", "submitting", now.Add(-10*time.Minute).Unix(), []TaskStatus{TaskStatusSubmitting, TaskStatusReconciling})
+			Where("s.published_log_version < ?", 3).
+			Where("(s.state = ? OR (s.state = ? AND s.created_at < ?)) AND ((t.id IS NULL AND s.task_id = ?) OR t.status IN ?)",
+				"unknown", "submitting", now.Add(-10*time.Minute).Unix(), 0, []TaskStatus{TaskStatusSubmitting, TaskStatusReconciling})
 	}
 	if err := unresolved().Count(&h.UnresolvedSubmissions).Error; err != nil {
 		return h, err

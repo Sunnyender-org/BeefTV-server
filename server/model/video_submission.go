@@ -113,6 +113,17 @@ func desktopManagedTokenIDSet(tx *gorm.DB, userID int) map[int]bool {
 	return out
 }
 
+// unlinkedInflightVideoSubmissions selects admitted submissions still in the
+// pre-task POST gap. Rows that already acquired a task (task_id > 0) or
+// published terminal billing logs (published_log_version >= 3) are owned by
+// tasks (or have already finished and been purged), so they must never hold
+// concurrency slots if their historical task row is later deleted.
+func unlinkedInflightVideoSubmissions(db *gorm.DB) *gorm.DB {
+	return db.Table("video_submissions AS s").
+		Where("s.channel_id > ? AND s.state IN ? AND s.task_id = ? AND s.published_log_version < ?", 0, []string{"submitting", "unknown"}, 0, 3).
+		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)")
+}
+
 func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionID string) (int64, error) {
 	if tx == nil || userID <= 0 {
 		return 0, nil
@@ -134,9 +145,8 @@ func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionI
 		}
 	}
 
-	q := tx.Table("video_submissions AS s").
-		Where("s.user_id = ? AND s.token_id > ? AND s.channel_id > ? AND s.state IN ?", userID, 0, 0, []string{"submitting", "unknown"}).
-		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)")
+	q := unlinkedInflightVideoSubmissions(tx).
+		Where("s.user_id = ? AND s.token_id > ?", userID, 0)
 	if excludeSubmissionID != "" {
 		q = q.Where("s.id <> ?", excludeSubmissionID)
 	}
@@ -170,9 +180,8 @@ func CountChannelInflightVideoSlots(ctx context.Context, channelID int) (int64, 
 		return 0, err
 	}
 	var reserved int64
-	if err := db.Table("video_submissions AS s").
-		Where("s.channel_id = ? AND s.state IN ?", channelID, []string{"submitting", "unknown"}).
-		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)").
+	if err := unlinkedInflightVideoSubmissions(db).
+		Where("s.channel_id = ?", channelID).
 		Select("COALESCE(SUM(COALESCE(s.requested_count, 1)), 0)").
 		Scan(&reserved).Error; err != nil {
 		return 0, err
@@ -249,9 +258,7 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 		// Unlinked submissions still waiting for their tasks count the videos they
 		// asked for (`requested_count`), not one row each.
 		reservedSlots := func(scope string, args ...any) (int64, error) {
-			q := tx.Table("video_submissions AS s").
-				Where("s.id <> ? AND s.channel_id > ? AND s.state IN ?", row.ID, 0, []string{"submitting", "unknown"}).
-				Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)")
+			q := unlinkedInflightVideoSubmissions(tx).Where("s.id <> ?", row.ID)
 			if scope != "" {
 				q = q.Where(scope, args...)
 			}

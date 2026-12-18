@@ -114,3 +114,44 @@ func TestVideoHealthSubmissionExamplesAreBoundedAndExcludeCompletedTasks(t *test
 	require.Equal(t, oldest.TaskID, h.UnresolvedSubmissionExamples[0].TaskID)
 	require.Equal(t, 343, h.UnresolvedSubmissionExamples[0].ChannelID)
 }
+
+func TestVideoHealthExcludesPurgedAndTerminallyBilledSubmissions(t *testing.T) {
+	pollDB(t)
+	require.NoError(t, DB.Migrator().DropTable(&VideoSubmission{}))
+	require.NoError(t, DB.AutoMigrate(&VideoSubmission{}))
+	now := time.Now()
+	stale := now.Add(-2 * time.Hour).Unix()
+
+	active := pollTask(t, 501, 343)
+	require.NoError(t, DB.Model(active).Updates(map[string]any{
+		"status":      TaskStatusReconciling,
+		"submit_time": stale,
+	}).Error)
+
+	billedReconciling := pollTask(t, 502, 343)
+	require.NoError(t, DB.Model(billedReconciling).Updates(map[string]any{
+		"status":      TaskStatusReconciling,
+		"submit_time": stale,
+	}).Error)
+
+	rows := []VideoSubmission{
+		// Purged historical linked tasks (s.task_id > 0, no matching row in tasks):
+		{ID: "purged-unknown-billed", PublicTaskID: "task-purged-1", TaskID: 9001, ChannelID: 343, State: "unknown", ReservedQuota: 100, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+		{ID: "purged-submitting-billed", PublicTaskID: "task-purged-2", TaskID: 9002, ChannelID: 343, State: "submitting", ReservedQuota: 100, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+		{ID: "purged-submitting-unbilled", PublicTaskID: "task-purged-3", TaskID: 9003, ChannelID: 343, State: "submitting", ReservedQuota: 100, PublishedLogVersion: 1, CreatedAt: stale, UpdatedAt: stale},
+		// Terminally billed rows must not alert even if linked task or unlinked receipt lingered:
+		{ID: "billed-reconciling", PublicTaskID: billedReconciling.TaskID, TaskID: billedReconciling.ID, ChannelID: 343, State: "unknown", ReservedQuota: 100, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+		{ID: "billed-unlinked", PublicTaskID: "task-billed-unlinked", TaskID: 0, ChannelID: 343, State: "unknown", ReservedQuota: 100, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+		// Genuine active unresolved submissions that must still alert:
+		{ID: "real-unlinked-unknown", PublicTaskID: "task-real-unlinked", TaskID: 0, ChannelID: 343, State: "unknown", ReservedQuota: 100, PublishedLogVersion: 0, CreatedAt: stale, UpdatedAt: stale},
+		{ID: "real-linked-reconciling", PublicTaskID: active.TaskID, TaskID: active.ID, ChannelID: 343, State: "submitting", ReservedQuota: 100, PublishedLogVersion: 1, CreatedAt: stale, UpdatedAt: stale},
+	}
+	require.NoError(t, DB.Create(&rows).Error)
+
+	h, err := ReadVideoHealth(context.Background(), now)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, h.UnresolvedSubmissions)
+	require.Len(t, h.UnresolvedSubmissionExamples, 2)
+	got := []string{h.UnresolvedSubmissionExamples[0].TaskID, h.UnresolvedSubmissionExamples[1].TaskID}
+	require.ElementsMatch(t, []string{"task-real-unlinked", active.TaskID}, got)
+}

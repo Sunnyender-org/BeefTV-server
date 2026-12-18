@@ -229,3 +229,43 @@ func TestVideoUnfundedCleanupRacesFundingWithoutLosingMoney(t *testing.T) {
 		require.Equal(t, 3000, token.RemainQuota)
 	}
 }
+
+func TestPurgedHistoricalSubmissionsDoNotLeakConcurrencySlots(t *testing.T) {
+	pollDB(t)
+	require.NoError(t, DB.Migrator().DropTable(&VideoSubmission{}, &VideoAdmissionGate{}, &DesktopAuthDevice{}))
+	require.NoError(t, DB.AutoMigrate(&VideoSubmission{}, &VideoAdmissionGate{}, &DesktopAuthDevice{}))
+	ctx := context.Background()
+	stale := time.Now().Add(-2 * time.Hour).Unix()
+
+	historical := []VideoSubmission{
+		// Purged linked tasks (TaskID > 0, no matching row in tasks):
+		{ID: "hist-linked-billed", PublicTaskID: "task-hist-1", UserID: 7, TokenID: 11, Market: "domestic", TaskID: 9001, ChannelID: 254, State: "submitting", RequestedCount: 3, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+		{ID: "hist-linked-unknown", PublicTaskID: "task-hist-2", UserID: 7, TokenID: 11, Market: "domestic", TaskID: 9002, ChannelID: 254, State: "unknown", RequestedCount: 2, PublishedLogVersion: 0, CreatedAt: stale, UpdatedAt: stale},
+		// Terminally billed receipt must never occupy slots either:
+		{ID: "hist-unlinked-billed", PublicTaskID: "task-hist-3", UserID: 7, TokenID: 11, Market: "domestic", TaskID: 0, ChannelID: 254, State: "unknown", RequestedCount: 2, PublishedLogVersion: 3, CreatedAt: stale, UpdatedAt: stale},
+	}
+	require.NoError(t, DB.Create(&historical).Error)
+
+	channelSlots, err := CountChannelInflightVideoSlots(ctx, 254)
+	require.NoError(t, err)
+	require.Zero(t, channelSlots)
+	require.Zero(t, CountUserExternalInflightVideos(ctx, 7))
+
+	fresh := &VideoSubmission{ID: "fresh-1", RequestHash: "h1", UserID: 7, TokenID: 11, Market: "domestic", PublicTaskID: "task-fresh-1"}
+	won, err := ClaimVideoSubmission(ctx, fresh)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NoError(t, AdmitVideoBatchSubmissionWithExternalLimit(ctx, fresh, 254, 1, 1, 1, 1, 1, 0))
+
+	// A genuine unlinked pre-task submission still holds its slot and blocks over-admission.
+	channelSlots, err = CountChannelInflightVideoSlots(ctx, 254)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, channelSlots)
+	require.Equal(t, 1, CountUserExternalInflightVideos(ctx, 7))
+
+	blocked := &VideoSubmission{ID: "fresh-2", RequestHash: "h2", UserID: 7, TokenID: 11, Market: "domestic", PublicTaskID: "task-fresh-2"}
+	won, err = ClaimVideoSubmission(ctx, blocked)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.ErrorIs(t, AdmitVideoSubmission(ctx, blocked, 254, 1, 1, 1), ErrVideoCapacity)
+}

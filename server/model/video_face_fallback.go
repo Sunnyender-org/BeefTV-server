@@ -109,8 +109,8 @@ func QueueVideoFaceFallback(ctx context.Context, expected *Task, plan *VideoSubm
 			if err := videoPollingTasks(tx).Where("channel_id = ?", plan.ChannelID).Count(&running).Error; err != nil {
 				return err
 			}
-			if err := tx.Table("video_submissions AS s").Where("s.channel_id = ? AND s.state IN ?", plan.ChannelID, []string{"submitting", "unknown"}).
-				Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)").
+			if err := unlinkedInflightVideoSubmissions(tx).
+				Where("s.channel_id = ?", plan.ChannelID).
 				Select("COALESCE(SUM(COALESCE(s.requested_count, 1)), 0)").Scan(&reserved).Error; err != nil {
 				return err
 			}
