@@ -3752,7 +3752,7 @@
           "视频兼容接口"
         ],
         "summary": "创建异步视频任务（兼容接口）",
-        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`minimax-h3` 系列、`kling-4.5-preview` / `kling-4.0` / `kling-4.0-flash`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime` 等型号（实时完整列表见 `GET /v1/models`）；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
+        "description": "异步视频提交兼容入口（新接入推荐优先使用 `POST /v1/media/tasks`）。提交成功返回任务 `id`（初始状态通常为 `queued`），请立即保存该 `id` 并轮询 `GET /v1/videos/{task_id}`。\n\n支持 `magi-2`、`minimax-h3` 系列、`kling-4.5-preview`、`wan3.0-video` / `wan3.0-video-prime`、`happywan` / `happywan-prime` 等型号（实时完整列表见 `GET /v1/models`）；不要传 `stream: true`。\n\n> **错误格式提示**：参数与任务提交校验错误返回扁平 JSON `{\"code\": \"...\", \"message\": \"...\", \"data\": null}`（不包在 `error` 对象内）。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -6290,7 +6290,7 @@
                   "sdr",
                   "hdr"
                 ],
-                "description": "可选视频动态范围（`sdr` 默认 / `hdr`；注意 `/v1/media/tasks` 使用 snake_case `dynamic_range`，而 `/v1/pricing/estimate` 使用 camelCase `dynamicRange`）。`happywan-prime` 仅在显式指定 `resolution: \"4k\"` 时支持 `hdr`（10-bit H.265/HEVC MP4，附加费仅计输出秒数，不对参考视频加价）；`kling-4.0` 在 `1080p`/`4k` 下支持 `hdr`。"
+                "description": "可选视频动态范围（`sdr` 默认 / `hdr`；注意 `/v1/media/tasks` 使用 snake_case `dynamic_range`，而 `/v1/pricing/estimate` 使用 camelCase `dynamicRange`）。`happywan-prime` 仅在显式指定 `resolution: \"4k\"` 时支持 `hdr`（10-bit H.265/HEVC MP4，附加费仅计输出秒数，不对参考视频加价）。"
               },
               "ratio": {
                 "type": "string",
@@ -6306,7 +6306,7 @@
               },
               "generate_audio": {
                 "type": "boolean",
-                "description": "可选视频原生音轨开关（`happywan`/`happywan-prime` 默认 `true`，开/关同价；部分模型如 `kling-4.0`/`kling-4.5-preview` 常驻开启）。"
+                "description": "可选视频原生音轨开关（`happywan`/`happywan-prime` 默认 `true`，开/关同价；部分模型如 `kling-4.5-preview` 常驻开启）。"
               },
               "output_format": {
                 "type": "string",
@@ -6925,7 +6925,7 @@
               "sdr",
               "hdr"
             ],
-            "description": "可选视频动态范围（注意本估价接口使用 camelCase `dynamicRange`，与 `/v1/media/tasks` 及 `/v1/videos` 的 snake_case `dynamic_range` 不同）。支持 HDR 的型号与档位（`happywan-prime` 4K、`kling-4.0` 1080p/4K）传 `hdr` 时自动计入 HDR 附加费；不支持的型号或档位返回 `amount: null` 并提示不支持 HDR。"
+            "description": "可选视频动态范围（注意本估价接口使用 camelCase `dynamicRange`，与 `/v1/media/tasks` 及 `/v1/videos` 的 snake_case `dynamic_range` 不同）。支持 HDR 的型号与档位（`happywan-prime` 4K）传 `hdr` 时自动计入 HDR 附加费；不支持的型号或档位返回 `amount: null` 并提示不支持 HDR。"
           },
           "seconds": {
             "type": "number",
@@ -8152,7 +8152,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.5-preview`、`kling-4.0`、`kling-4.0-flash`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime`、`wand-vega-previs-1.0-pro`、`wand-vega-previs-1.0-flash`、`wand-vega-previs-1.0-lite` 等）。"
+            "description": "精确视频模型 ID（`magi-2`、`minimax-h3`、`kling-4.5-preview`、`wan3.0-video`、`wan3.0-video-prime`、`happywan`、`happywan-prime`、`wand-vega-previs-1.0-pro`、`wand-vega-previs-1.0-flash`、`wand-vega-previs-1.0-lite` 等）。"
           },
           "prompt": {
             "type": "string",
@@ -8192,7 +8192,7 @@
               "sdr",
               "hdr"
             ],
-            "description": "可选视频动态范围（`sdr`/`hdr`；`happywan-prime` 在 `4k` 下支持 `hdr`，`kling-4.0` 在 `1080p`/`4k` 下支持 `hdr`）。"
+            "description": "可选视频动态范围（`sdr`/`hdr`；`happywan-prime` 在 `4k` 下支持 `hdr`）。"
           },
           "aspect_ratio": {
             "type": "string",
