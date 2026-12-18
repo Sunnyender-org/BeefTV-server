@@ -49,6 +49,7 @@ func TestBeefTVShowcaseSeedIdempotencyAndListing(t *testing.T) {
 		require.NotEmpty(t, c.FeaturedModels())
 	}
 	require.Equal(t, "showcase-director3d-titan-45s", cases[0].ID)
+	require.Contains(t, cases[0].TemplateBundleURL, "/templates/director3d-titan-45s.zip")
 
 	// Operator edits one row and deletes another; subsequent seed runs must not overwrite or re-seed.
 	_, err = UpdateBeefTVShowcaseCase(cases[0].ID, BeefTVShowcaseCaseInput{
@@ -133,6 +134,14 @@ func TestBeefTVShowcaseValidationAndCRUD(t *testing.T) {
 			PosterURL:       strPtr("/etc/passwd"),
 			PreviewVideoURL: strPtr("https://cdn.example.com/a.mp4"),
 		},
+		{
+			ID:                strPtr("valid-slug"),
+			Category:          strPtr("爆款复刻"),
+			Title:             strPtr("测试"),
+			PosterURL:         strPtr("/showcase/a.webp"),
+			PreviewVideoURL:   strPtr("https://cdn.example.com/a.mp4"),
+			TemplateBundleURL: strPtr("javascript:alert(1)"),
+		},
 	}
 	for idx, bad := range invalidInputs {
 		_, err := CreateBeefTVShowcaseCase(bad)
@@ -155,6 +164,7 @@ func TestBeefTVShowcaseValidationAndCRUD(t *testing.T) {
 		CoverVariant:       strPtr("ugc-3beat"),
 		PosterURL:          strPtr("/showcase/custom.webp"),
 		PreviewVideoURL:    strPtr("https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/custom.mp4"),
+		TemplateBundleURL:  strPtr("https://cdn.beeftv.cn/static/showcase/templates/custom.zip"),
 		FeaturedModels:     &featured,
 		SeedReferenceVideo: OptionalBool(true),
 		HasAudio:           OptionalBool(true),
@@ -173,6 +183,15 @@ func TestBeefTVShowcaseValidationAndCRUD(t *testing.T) {
 	require.True(t, *created.HasAudio)
 	require.NotNil(t, created.SeedReferenceVideo)
 	require.True(t, *created.SeedReferenceVideo)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/templates/custom.zip", created.TemplateBundleURL)
+
+	updatedKeep, err := UpdateBeefTVShowcaseCase(created.ID, BeefTVShowcaseCaseInput{Title: strPtr("保留模板地址")})
+	require.NoError(t, err)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/templates/custom.zip", updatedKeep.TemplateBundleURL)
+
+	updatedClear, err := UpdateBeefTVShowcaseCase(created.ID, BeefTVShowcaseCaseInput{TemplateBundleURL: strPtr("")})
+	require.NoError(t, err)
+	require.Empty(t, updatedClear.TemplateBundleURL)
 
 	_, err = CreateBeefTVShowcaseCase(BeefTVShowcaseCaseInput{
 		ID:              strPtr("custom-case-1"),
@@ -258,6 +277,7 @@ func TestShowcaseToPublicViewRewritesLegacyCOSDirectURLsToCDN(t *testing.T) {
 		PosterURL:         "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/demo.webp",
 		PreviewVideoURL:   "https://BEEFTV-VID-9876543210.cos.ap-shanghai.myqcloud.com/static/showcase/v2/demo.mp4",
 		ReferenceVideoURL: "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v1/ref.mp4",
+		TemplateBundleURL: "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/templates/director3d-titan-45s.zip",
 		StarterAssetsJSON: `[{"kind":"image","label":"示例图","url":"https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/starter.webp"}]`,
 	}
 
@@ -266,6 +286,7 @@ func TestShowcaseToPublicViewRewritesLegacyCOSDirectURLsToCDN(t *testing.T) {
 	require.Equal(t, item.PosterURL, adminView.PosterURL)
 	require.Equal(t, item.PreviewVideoURL, adminView.PreviewVideoURL)
 	require.Equal(t, item.ReferenceVideoURL, adminView.ReferenceVideoURL)
+	require.Equal(t, item.TemplateBundleURL, adminView.TemplateBundleURL)
 	require.Equal(t, "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/static/showcase/v2/starter.webp", adminView.StarterAssets[0].URL)
 
 	// Public view rewrites both object and video COS buckets to the CDN root.
@@ -273,6 +294,7 @@ func TestShowcaseToPublicViewRewritesLegacyCOSDirectURLsToCDN(t *testing.T) {
 	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/demo.webp", pubView.PosterURL)
 	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/demo.mp4", pubView.PreviewVideoURL)
 	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v1/ref.mp4", pubView.ReferenceVideoURL)
+	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/templates/director3d-titan-45s.zip", pubView.TemplateBundleURL)
 	require.Len(t, pubView.StarterAssets, 1)
 	require.Equal(t, "https://cdn.beeftv.cn/static/showcase/v2/starter.webp", pubView.StarterAssets[0].URL)
 

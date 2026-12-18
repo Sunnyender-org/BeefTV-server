@@ -95,6 +95,7 @@ export function createEmptyShowcaseDraft(nextSortOrder = 10) {
     posterUrl: '/showcase/',
     previewVideoUrl: '',
     referenceVideoUrl: '',
+    templateBundleUrl: '',
     defaultImageModel: 'gpt-image-2.6',
     defaultVideoModel: 'minimax-h3-beeftv',
     featuredModelsText: 'minimax-h3-beeftv',
@@ -127,6 +128,7 @@ export function draftFromShowcaseCase(item) {
     posterUrl: item?.posterUrl || '',
     previewVideoUrl: item?.previewVideoUrl || '',
     referenceVideoUrl: item?.referenceVideoUrl || '',
+    templateBundleUrl: item?.templateBundleUrl || '',
     defaultImageModel: item?.defaultImageModel || '',
     defaultVideoModel: item?.defaultVideoModel || '',
     featuredModelsText: Array.isArray(item?.featuredModels)
@@ -219,6 +221,9 @@ export function validateShowcaseForm(draft) {
   const refErr = validateShowcaseUrl(draft?.referenceVideoUrl, { allowEmpty: true });
   if (refErr) errors.referenceVideoUrl = refErr;
 
+  const bundleErr = validateShowcaseUrl(draft?.templateBundleUrl, { allowEmpty: true });
+  if (bundleErr) errors.templateBundleUrl = bundleErr;
+
   const slotMediaKind = String(draft?.slotMediaKind ?? '').trim();
   if (!['image', 'video', 'audio', 'image_or_audio', 'none'].includes(slotMediaKind)) {
     errors.slotMediaKind = '槽位类型仅支持 image、video、audio、image_or_audio 或 none';
@@ -282,6 +287,7 @@ export function buildShowcasePayload(draft, { isEdit = false } = {}) {
     posterUrl: String(draft?.posterUrl ?? '').trim(),
     previewVideoUrl: String(draft?.previewVideoUrl ?? '').trim(),
     referenceVideoUrl: String(draft?.referenceVideoUrl ?? '').trim(),
+    templateBundleUrl: String(draft?.templateBundleUrl ?? '').trim(),
     defaultImageModel: String(draft?.defaultImageModel ?? '').trim(),
     defaultVideoModel: String(draft?.defaultVideoModel ?? '').trim(),
     featuredModels,

@@ -439,6 +439,21 @@ export default function ShowcaseEditorModal({
             ) : null}
           </div>
 
+          <div className='admin-showcase-field'>
+            <label className='admin-showcase-label' htmlFor='showcase-template-bundle'>
+              <span>同款画布包 URL（.zip，可选）</span>
+            </label>
+            <Input
+              id='showcase-template-bundle'
+              value={draft.templateBundleUrl}
+              placeholder='留空或填写 https://cdn.beeftv.cn/static/showcase/templates/...'
+              onChange={(val) => updateField('templateBundleUrl', val)}
+            />
+            {errors.templateBundleUrl ? (
+              <span className='admin-showcase-field-err'>{errors.templateBundleUrl}</span>
+            ) : null}
+          </div>
+
           <div className='admin-showcase-row-3'>
             <div className='admin-showcase-field'>
               <label className='admin-showcase-label' htmlFor='showcase-img-model'>

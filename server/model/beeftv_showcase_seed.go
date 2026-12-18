@@ -97,6 +97,7 @@ func defaultBeefTVShowcaseCases(now time.Time) []BeefTVShowcaseCase {
 	mediaRoot := showcaseMediaRootURL()
 	showcasePreviewV2Base := mediaRoot + "/v2"
 	showcasePreviewLegacyBase := mediaRoot + "/v1"
+	showcaseTemplateBase := mediaRoot + "/templates"
 	encodeHints := func(items []BeefTVShowcaseReplacementHint) string {
 		b, _ := encodeJSONCompact(items)
 		return b
@@ -123,6 +124,7 @@ func defaultBeefTVShowcaseCases(now time.Time) []BeefTVShowcaseCase {
 			PosterURL:          showcasePreviewV2Base + "/director3d-titan-45s.webp",
 			PreviewVideoURL:    showcasePreviewV2Base + "/director3d-titan-45s.mp4",
 			ReferenceVideoURL:  showcasePreviewV2Base + "/director3d-titan-45s-previs.mp4",
+			TemplateBundleURL:  showcaseTemplateBase + "/director3d-titan-45s.zip",
 			DefaultImageModel:  "gpt-image-2.6",
 			DefaultVideoModel:  "happywan",
 			FeaturedModelsJSON: encodeStrings([]string{"wand-vega-previs-1.0-flash", "gpt-image-2.6", "happywan"}),

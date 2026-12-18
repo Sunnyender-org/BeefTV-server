@@ -99,6 +99,7 @@ type BeefTVShowcaseCase struct {
 	PosterURL            string    `json:"posterUrl" gorm:"type:varchar(512);not null"`
 	PreviewVideoURL      string    `json:"previewVideoUrl" gorm:"type:varchar(512);not null"`
 	ReferenceVideoURL    string    `json:"referenceVideoUrl" gorm:"type:varchar(512);default:''"`
+	TemplateBundleURL    string    `json:"templateBundleUrl" gorm:"type:varchar(512);default:''"`
 	DefaultImageModel    string    `json:"defaultImageModel" gorm:"type:varchar(64);default:''"`
 	DefaultVideoModel    string    `json:"defaultVideoModel" gorm:"type:varchar(64);default:''"`
 	FeaturedModelsJSON   string    `json:"-" gorm:"type:text"`
@@ -170,6 +171,7 @@ type BeefTVShowcaseCaseView struct {
 	PosterURL          string                          `json:"posterUrl"`
 	PreviewVideoURL    string                          `json:"previewVideoUrl"`
 	ReferenceVideoURL  string                          `json:"referenceVideoUrl"`
+	TemplateBundleURL  string                          `json:"templateBundleUrl,omitempty"`
 	DefaultImageModel  string                          `json:"defaultImageModel"`
 	DefaultVideoModel  string                          `json:"defaultVideoModel"`
 	FeaturedModels     []string                        `json:"featuredModels,omitempty"`
@@ -205,6 +207,7 @@ func (c BeefTVShowcaseCase) ToView() BeefTVShowcaseCaseView {
 		PosterURL:          c.PosterURL,
 		PreviewVideoURL:    c.PreviewVideoURL,
 		ReferenceVideoURL:  c.ReferenceVideoURL,
+		TemplateBundleURL:  c.TemplateBundleURL,
 		DefaultImageModel:  c.DefaultImageModel,
 		DefaultVideoModel:  c.DefaultVideoModel,
 		FeaturedModels:     c.FeaturedModels(),
@@ -232,6 +235,7 @@ func (c BeefTVShowcaseCase) ToPublicView() BeefTVShowcaseCaseView {
 	view.PosterURL = rewriteShowcaseMediaURL(view.PosterURL)
 	view.PreviewVideoURL = rewriteShowcaseMediaURL(view.PreviewVideoURL)
 	view.ReferenceVideoURL = rewriteShowcaseMediaURL(view.ReferenceVideoURL)
+	view.TemplateBundleURL = rewriteShowcaseMediaURL(view.TemplateBundleURL)
 	if len(view.StarterAssets) > 0 {
 		rewritten := make([]BeefTVShowcaseStarterAsset, len(view.StarterAssets))
 		for i, asset := range view.StarterAssets {
@@ -299,6 +303,7 @@ type BeefTVShowcaseCaseInput struct {
 	PosterURL          *string                          `json:"posterUrl"`
 	PreviewVideoURL    *string                          `json:"previewVideoUrl"`
 	ReferenceVideoURL  *string                          `json:"referenceVideoUrl"`
+	TemplateBundleURL  *string                          `json:"templateBundleUrl"`
 	DefaultImageModel  *string                          `json:"defaultImageModel"`
 	DefaultVideoModel  *string                          `json:"defaultVideoModel"`
 	FeaturedModels     *[]string                        `json:"featuredModels"`
@@ -514,6 +519,12 @@ func validateBeefTVShowcaseCase(item *BeefTVShowcaseCase) error {
 	}
 	item.ReferenceVideoURL = referenceVideoURL
 
+	templateBundleURL, err := ValidateBeefTVShowcaseURL(item.TemplateBundleURL, true)
+	if err != nil {
+		return fmt.Errorf("%w: 同款画布包 %v", ErrBeefTVShowcaseInvalidInput, err)
+	}
+	item.TemplateBundleURL = templateBundleURL
+
 	item.DefaultImageModel = strings.TrimSpace(item.DefaultImageModel)
 	if utf8.RuneCountInString(item.DefaultImageModel) > 64 {
 		return fmt.Errorf("%w: 默认图像模型不能超过 64 字符", ErrBeefTVShowcaseInvalidInput)
@@ -660,6 +671,7 @@ func CreateBeefTVShowcaseCase(input BeefTVShowcaseCaseInput) (*BeefTVShowcaseCas
 		PosterURL:            strVal(input.PosterURL),
 		PreviewVideoURL:      strVal(input.PreviewVideoURL),
 		ReferenceVideoURL:    strVal(input.ReferenceVideoURL),
+		TemplateBundleURL:    strVal(input.TemplateBundleURL),
 		DefaultImageModel:    strVal(input.DefaultImageModel),
 		DefaultVideoModel:    strVal(input.DefaultVideoModel),
 		FeaturedModelsJSON:   featuredModelsJSON,
@@ -759,6 +771,9 @@ func UpdateBeefTVShowcaseCase(id string, input BeefTVShowcaseCaseInput) (*BeefTV
 		}
 		if input.ReferenceVideoURL != nil {
 			existing.ReferenceVideoURL = *input.ReferenceVideoURL
+		}
+		if input.TemplateBundleURL != nil {
+			existing.TemplateBundleURL = *input.TemplateBundleURL
 		}
 		if input.DefaultImageModel != nil {
 			existing.DefaultImageModel = *input.DefaultImageModel
