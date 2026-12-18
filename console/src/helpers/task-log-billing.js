@@ -646,9 +646,13 @@ export const parseVideoSecondBilling = (billing, options = {}) => {
         ? `${formatBillingNumber(normalizedInput)} s（最低按 ${formatBillingNumber(effectiveInput)} s 计费）`
         : `${formatBillingNumber(effectiveInput)} s`
       : '';
+  const isHDR =
+    String(billing.dynamic_range || '').trim().toLowerCase() === 'hdr';
+  const displayResolution =
+    isHDR && resolution ? `${resolution} HDR` : resolution;
   return {
     mode: 'video_seconds',
-    resolution,
+    resolution: displayResolution,
     currency: isUSD ? 'USD' : 'CNY',
     symbol,
     rate,

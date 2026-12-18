@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -926,5 +927,110 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.NotNil(t, saEst.Reserve)
 		require.InDelta(t, 6.1032, *saEst.Reserve, 1e-3)
 		require.Contains(t, saEst.Basis, "预冻结上限")
+	})
+
+	t.Run("video HDR estimate fails closed across flat-second, zero-second, and token models and propagates in buildGroupPriceRow", func(t *testing.T) {
+		// 1) Flat per-second model (e.g. video depth) rejects HDR.
+		depthRate := 0.05
+		depthTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:  "video-depth-anything-small-beeftv",
+			Mode:       "per_request",
+			Unit:       "second",
+			PerRequest: &depthRate,
+		})
+		require.True(t, ok)
+		depthHDR := quotePricingTarget(depthTable, PricingEstimateTarget{
+			Model:        "video-depth-anything-small-beeftv",
+			Kind:         "video",
+			Seconds:      5,
+			DynamicRange: "hdr",
+		})
+		require.Nil(t, depthHDR.Amount)
+		require.False(t, depthHDR.Variable)
+		require.Contains(t, depthHDR.Basis, "不支持 HDR")
+
+		// 2) Resolution-tiered per-second model rejects HDR on unsupported resolution even when seconds == 0 (smart duration).
+		primeTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName:           ratio_setting.HappyWanVideoPrimeModel,
+			Mode:                "per_request",
+			PerSecond:           map[string]float64{"720p": 0.8, "4k": 2.95},
+			VideoInputPerSecond: map[string]float64{"720p": 0.48, "4k": 1.77},
+			HDRPerSecond:        map[string]float64{"4k": 0.45},
+		})
+		require.True(t, ok)
+		prime720ZeroHDR := quotePricingTarget(primeTable, PricingEstimateTarget{
+			Model:        ratio_setting.HappyWanVideoPrimeModel,
+			Kind:         "video",
+			Resolution:   "720p",
+			Seconds:      0,
+			DynamicRange: "hdr",
+		})
+		require.Nil(t, prime720ZeroHDR.Amount)
+		require.False(t, prime720ZeroHDR.Variable)
+		require.Contains(t, prime720ZeroHDR.Basis, "720p 不支持 HDR")
+
+		// Supported 4k HDR with seconds == 0 remains variable ("按量结算").
+		prime4KZeroHDR := quotePricingTarget(primeTable, PricingEstimateTarget{
+			Model:        ratio_setting.HappyWanVideoPrimeModel,
+			Kind:         "video",
+			Resolution:   "4k",
+			Seconds:      0,
+			DynamicRange: "hdr",
+		})
+		require.Nil(t, prime4KZeroHDR.Amount)
+		require.True(t, prime4KZeroHDR.Variable)
+
+		// 3) Token-billed video model (e.g. seedance-2.0) rejects HDR instead of silently quoting SDR.
+		tokenTable, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
+			ModelName: "seedance-2.0",
+			Mode:      "video_tokens",
+			VideoTokenRates: []ratio_setting.VideoTokenRate{
+				{Resolution: "720p", OutputCNY: 46, InputCNY: 28},
+			},
+		})
+		require.True(t, ok)
+		tokenHDR := quotePricingTarget(tokenTable, PricingEstimateTarget{
+			Model:        "seedance-2.0",
+			Kind:         "video",
+			Resolution:   "720p",
+			Seconds:      5,
+			DynamicRange: "hdr",
+		})
+		require.Nil(t, tokenHDR.Amount)
+		require.False(t, tokenHDR.Variable)
+		require.Contains(t, tokenHDR.Basis, "720p 不支持 HDR")
+
+		// 4) Non-enterprise buildGroupPriceRow propagates HDRPerSecond for kling-4.0.
+		oldCatalog := ratio_setting.VideoCatalogJSON()
+		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateVideoCatalog(oldCatalog)) })
+		klingSpec := ratio_setting.VideoTemplate(ratio_setting.PayloadKlingV4)
+		klingSpec.SourceGroup = "default"
+		klingSpec.Pricing = ratio_setting.VideoPricing{
+			Mode: "kling_v4_seconds",
+			Rates: map[string]ratio_setting.VideoRate{
+				"720p":  {Output: 1.0, Input: 0.6},
+				"1080p": {Output: 1.5, Input: 0.9, HDR: 0.3},
+				"4k":    {Output: 3.5, Input: 2.1, HDR: 0.5},
+			},
+		}
+		catalogBytes, err := json.Marshal(map[string]ratio_setting.VideoModelSpec{"kling-4.0": klingSpec})
+		require.NoError(t, err)
+		require.NoError(t, ratio_setting.UpdateVideoCatalog(string(catalogBytes)))
+		klingRow, ok := buildGroupPriceRow(model.Pricing{ModelName: "kling-4.0", QuotaType: 1}, "default", nil, true)
+		require.True(t, ok)
+		require.InDelta(t, 0.3, klingRow.HDRPerSecond["1080p"], 1e-6)
+		require.InDelta(t, 0.5, klingRow.HDRPerSecond["4k"], 1e-6)
+		klingTable, ok := pricingTableFromEnterpriseRow(klingRow)
+		require.True(t, ok)
+		klingHDR := quotePricingTarget(klingTable, PricingEstimateTarget{
+			Model:        "kling-4.0",
+			Kind:         "video",
+			Resolution:   "4k",
+			Seconds:      5,
+			DynamicRange: "hdr",
+		})
+		require.NotNil(t, klingHDR.Amount)
+		require.InDelta(t, 20.0, *klingHDR.Amount, 1e-6)
+		require.Contains(t, klingHDR.Basis, "4k HDR")
 	})
 }

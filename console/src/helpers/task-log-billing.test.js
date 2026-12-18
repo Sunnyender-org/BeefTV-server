@@ -418,4 +418,36 @@ describe('task-log-billing video billing helpers', () => {
       '按秒计费 · 1080p HDR · max(5×2, 3+5) = 10 s × ¥0.9/s + 5 s × ¥0.3/s (HDR) = ¥10.5',
     );
   });
+
+  test('renders 4k HDR label for video_seconds receipts (HappyWan Prime)', () => {
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'video_seconds',
+        resolution: '4k',
+        dynamic_range: 'hdr',
+        output_seconds: 2,
+        total_seconds: 2,
+        output_price_cny: 3.4,
+        settled_amount_cny: 6.8,
+        currency: 'CNY',
+      }),
+    ).toBe('按秒计费 · 4k HDR · 2 s × ¥3.4/s = ¥6.8');
+
+    expect(
+      videoSecondBillingLabel({
+        billing_mode: 'video_seconds',
+        resolution: '4k',
+        dynamic_range: 'hdr',
+        output_seconds: 5,
+        input_video_seconds: 5,
+        total_seconds: 10,
+        output_price_cny: 3.4,
+        video_input_price_cny: 1.77,
+        settled_amount_cny: 25.85,
+        currency: 'CNY',
+      }),
+    ).toBe(
+      '按秒计费 · 4k HDR · 生成视频 5 s × ¥3.4/s + 参考视频 5 s × ¥1.77/s = ¥25.85',
+    );
+  });
 });

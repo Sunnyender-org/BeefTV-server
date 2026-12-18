@@ -260,31 +260,55 @@ func TestAliyunHappyWanCatalogPricingAndEstimate(t *testing.T) {
 	require.Equal(t, "HappyWan Prime", prime["display_name"])
 	primeCaps := prime["video_capabilities"].(map[string]any)
 	require.Equal(t, true, primeCaps["lastFrameOnly"])
+	require.Equal(t, []any{"480p", "720p", "1080p", "4k"}, primeCaps["resolutions"])
+	require.Equal(t, []any{"480p", "720p", "1080p"}, hwCaps["resolutions"])
+	require.Nil(t, hwCaps["controls"])
+	primeControls := primeCaps["controls"].(map[string]any)
+	require.Equal(t, []any{"sdr", "hdr"}, primeControls["dynamicRange"])
+	require.Equal(t, []any{"4k"}, primeControls["dynamicRangeResolutions"])
+	require.Equal(t, []any{"UHD", "DCI"}, primeControls["fourKRatios"])
 	primePricing := prime["pricing"].(map[string]any)
 	primePerSec := primePricing["per_second_cny"].(map[string]any)
 	require.InDelta(t, 0.45, primePerSec["480p"], 1e-9)
 	require.InDelta(t, 0.90, primePerSec["720p"], 1e-9)
 	require.InDelta(t, 1.80, primePerSec["1080p"], 1e-9)
+	require.InDelta(t, 0.45*ratio_setting.HappyWanPrime4KResolutionRatio, primePerSec["4k"], 1e-9)
 	primeInPerSec := primePricing["video_input_per_second_cny"].(map[string]any)
 	require.InDelta(t, 0.27, primeInPerSec["480p"], 1e-9)
 	require.InDelta(t, 0.54, primeInPerSec["720p"], 1e-9)
 	require.InDelta(t, 1.08, primeInPerSec["1080p"], 1e-9)
+	require.InDelta(t, 0.45*ratio_setting.HappyWanPrime4KResolutionRatio*0.6, primeInPerSec["4k"], 1e-9)
+	primeHDRPerSec := primePricing["hdr_per_second_cny"].(map[string]any)
+	require.InDelta(t, 0.45*ratio_setting.HappyWanPrime4KHDRSurchargeRatio, primeHDRPerSec["4k"], 1e-9)
 	for _, entry := range primePricing["video_official"].([]any) {
 		row := entry.(map[string]any)
-		require.InDelta(t, 1.0, row["output_ratio"], 1e-9)
+		if row["resolution"] == "4k" {
+			require.InDelta(t, (0.45*ratio_setting.HappyWanPrime4KResolutionRatio)/3.30, row["output_ratio"], 1e-6)
+		} else {
+			require.InDelta(t, 1.0, row["output_ratio"], 1e-9)
+		}
 	}
 	primeVP := prime["video_pricing"].(map[string]any)
 	require.Equal(t, "seconds", primeVP["mode"])
 	require.Contains(t, primeVP["display_lines"], "720p：输出 ¥0.9 / 秒，参考视频输入 ¥0.54 / 秒")
+	require.True(t, func() bool {
+		for _, line := range primeVP["display_lines"].([]any) {
+			if s, ok := line.(string); ok && len(s) > 0 && s[:2] == "4k" {
+				return true
+			}
+		}
+		return false
+	}(), "expected 4k display line in %v", primeVP["display_lines"])
 
-	// Pricebook metadata categorizes both models under video with 1/2/4 multipliers.
+	// Pricebook metadata categorizes both models under video with 1/2/4/(7.375) multipliers.
 	meta := enterprisePricebookMeta(ratio_setting.EnterpriseCNYPricebookCopy())
 	require.Equal(t, "video", meta["happywan"].Category)
 	require.Equal(t, "second", meta["happywan"].Unit)
 	require.Equal(t, "video", meta["happywan-prime"].Category)
 	require.InDelta(t, 0.45, meta["happywan-prime"].OfficialPerSecond["480p"], 1e-9)
+	require.InDelta(t, 3.30, meta["happywan-prime"].OfficialPerSecond["4k"], 1e-9)
 
-	// Pricing estimate distinguishes split reference-video rate on happywan-prime.
+	// Pricing estimate distinguishes split reference-video rate and 4K SDR/HDR on happywan-prime.
 	rows := enterprisePriceRows(model.GetPricing())
 	var primeRow enterpriseModelPrice
 	for _, row := range rows {
@@ -316,4 +340,37 @@ func TestAliyunHappyWanCatalogPricingAndEstimate(t *testing.T) {
 	require.Nil(t, quotedWithRef.Amount)
 	require.Contains(t, quotedWithRef.Basis, "¥0.9/秒")
 	require.Contains(t, quotedWithRef.Basis, "¥0.54/秒")
+
+	// Production base 0.40 -> 4K SDR ¥2.95/s, 4K HDR ¥3.40/s, ref ¥1.77/s.
+	prodPrimeFixed := 0.40
+	prodRow := enterpriseModelPrice{ModelName: ratio_setting.HappyWanVideoPrimeModel, Mode: "per_request"}
+	applyWan3PerSecondRow(&prodRow, prodPrimeFixed, true)
+	prodTable, ok := pricingTableFromEnterpriseRow(prodRow)
+	require.True(t, ok)
+	q4kSDR := quotePricingVideo(prodTable, PricingEstimateTarget{
+		Model: ratio_setting.HappyWanVideoPrimeModel, Kind: "video", Resolution: "4k", Seconds: 2,
+	}, 1)
+	require.NotNil(t, q4kSDR.Amount)
+	require.InDelta(t, 5.90, *q4kSDR.Amount, 1e-9)
+
+	q4kHDR := quotePricingVideo(prodTable, PricingEstimateTarget{
+		Model: ratio_setting.HappyWanVideoPrimeModel, Kind: "video", Resolution: "4k", DynamicRange: "hdr", Seconds: 2,
+	}, 1)
+	require.NotNil(t, q4kHDR.Amount)
+	require.InDelta(t, 6.80, *q4kHDR.Amount, 1e-9)
+	require.Contains(t, q4kHDR.Basis, "4k HDR")
+
+	q4kHDRRef := quotePricingVideo(prodTable, PricingEstimateTarget{
+		Model: ratio_setting.HappyWanVideoPrimeModel, Kind: "video", Resolution: "4k", DynamicRange: "hdr", Seconds: 5, ReferenceVideos: 1,
+	}, 1)
+	require.True(t, q4kHDRRef.Variable)
+	require.Contains(t, q4kHDRRef.Basis, "4k HDR")
+	require.Contains(t, q4kHDRRef.Basis, "¥3.4/秒")
+	require.Contains(t, q4kHDRRef.Basis, "¥1.77/秒")
+
+	q720HDR := quotePricingVideo(prodTable, PricingEstimateTarget{
+		Model: ratio_setting.HappyWanVideoPrimeModel, Kind: "video", Resolution: "720p", DynamicRange: "hdr", Seconds: 5,
+	}, 1)
+	require.Nil(t, q720HDR.Amount)
+	require.Contains(t, q720HDR.Text, "不支持 HDR")
 }

@@ -147,3 +147,59 @@ func TestSeedAudioReserveEstimateInput(t *testing.T) {
 		t.Fatalf("translation 5s = %.6f, want %.6f", trans5, (5.0*1.15)/60.0)
 	}
 }
+
+func TestAliOmni4KAndHDRPricingRatios(t *testing.T) {
+	// HappyWan-Prime 4K SDR & 4K HDR multipliers with base 0.40 CNY/s give exact 2-decimal rates:
+	//   4K SDR: 2.95/s output, 1.77/s input
+	//   4K HDR: 3.40/s output (+0.45/s HDR), 1.77/s input (no HDR surcharge on reference video)
+	const baseCNY = 0.40
+
+	outSDR, inSDR, hdrSDR, ok := AliOmniPricingRatios(HappyWanVideoPrimeModel, "4k", "sdr")
+	if !ok {
+		t.Fatalf("expected happywan-prime 4k sdr to be priced")
+	}
+	if math.Abs(baseCNY*outSDR-2.95) > 1e-9 || math.Abs(baseCNY*inSDR-1.77) > 1e-9 || hdrSDR != 0 {
+		t.Fatalf("4K SDR rates = (out=%.6f in=%.6f hdr=%.6f), want (2.95, 1.77, 0)", baseCNY*outSDR, baseCNY*inSDR, hdrSDR)
+	}
+
+	outHDR, inHDR, hdrSurcharge, ok := AliOmniPricingRatios(HappyWanVideoPrimeModel, "2160p", "HDR")
+	if !ok {
+		t.Fatalf("expected happywan-prime 4k hdr to be priced")
+	}
+	if math.Abs(baseCNY*outHDR-3.40) > 1e-9 || math.Abs(baseCNY*inHDR-1.77) > 1e-9 || math.Abs(baseCNY*hdrSurcharge-0.45) > 1e-9 {
+		t.Fatalf("4K HDR rates = (out=%.6f in=%.6f hdr=%.6f), want (3.40, 1.77, 0.45)", baseCNY*outHDR, baseCNY*inHDR, baseCNY*hdrSurcharge)
+	}
+
+	// Reserve seconds under 4K HDR must keep reference video at 1.77/s rather than 3.40*0.6.
+	sec := HappyWanEstimatedReserveSecondsForPricing(5, true, false, HappyWanVideoPrimeModel, "4K", "hdr", floatPtr(8.0))
+	reserveCNY := baseCNY * outHDR * sec
+	wantReserveCNY := 5.0*3.40 + 9.0*1.77
+	if math.Abs(reserveCNY-wantReserveCNY) > 1e-9 {
+		t.Fatalf("4K HDR reserve CNY = %.6f, want %.6f", reserveCNY, wantReserveCNY)
+	}
+
+	// Standard happywan and Wan 3.0 reject 4K; non-4K resolutions reject HDR.
+	for _, tc := range []struct {
+		model, res, dr string
+	}{
+		{HappyWanVideoModel, "4k", "sdr"},
+		{HappyWanVideoModel, "4k", "hdr"},
+		{Wan3VideoModel, "4k", "sdr"},
+		{Wan3VideoPrimeModel, "4k", "sdr"},
+		{HappyWanVideoPrimeModel, "1080p", "hdr"},
+		{HappyWanVideoPrimeModel, "720p", "hdr"},
+		{HappyWanVideoPrimeModel, "480p", "hdr"},
+		{HappyWanVideoPrimeModel, "4k", "dolby"},
+	} {
+		if _, _, _, ok := AliOmniPricingRatios(tc.model, tc.res, tc.dr); ok {
+			t.Fatalf("expected %+v to be rejected", tc)
+		}
+	}
+
+	if got := AliOmniSRToResolution(2160); got != "4K" {
+		t.Fatalf("AliOmniSRToResolution(2160) = %q, want 4K", got)
+	}
+	if got := AliOmniSRToResolution(1080); got != "1080P" {
+		t.Fatalf("AliOmniSRToResolution(1080) = %q, want 1080P", got)
+	}
+}

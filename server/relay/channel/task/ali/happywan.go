@@ -60,6 +60,10 @@ func normalizeHappyWanRequest(body *AliVideoRequest, req relaycommon.TaskSubmitR
 			"834*1112": {"720P", "3:4"}, "720*1280": {"720P", "9:16"}, "1470*630": {"720P", "21:9"},
 			"1920*1080": {"1080P", "16:9"}, "1664*1248": {"1080P", "4:3"}, "1440*1440": {"1080P", "1:1"},
 			"1248*1664": {"1080P", "3:4"}, "1080*1920": {"1080P", "9:16"}, "2206*946": {"1080P", "21:9"},
+			// Official HappyWan-Prime 4K pixel table
+			"3840*2160": {"4K", "16:9"}, "4096*2160": {"4K", "DCI"}, "3336*2502": {"4K", "4:3"},
+			"2880*2880": {"4K", "1:1"}, "2502*3336": {"4K", "3:4"}, "2160*3840": {"4K", "9:16"},
+			"4410*1890": {"4K", "21:9"},
 			// Legacy Wan pixel aliases
 			"832*480": {"480P", "16:9"}, "480*832": {"480P", "9:16"}, "624*624": {"480P", "1:1"},
 			"1088*832": {"720P", "4:3"}, "832*1088": {"720P", "3:4"},
@@ -76,12 +80,51 @@ func normalizeHappyWanRequest(body *AliVideoRequest, req relaycommon.TaskSubmitR
 		p.Size = ""
 	}
 
-	p.Resolution = strings.ToUpper(strings.TrimSpace(p.Resolution))
-	if !strings.HasSuffix(p.Resolution, "P") {
-		p.Resolution += "P"
-	}
-	if _, supported := ratio_setting.Wan3ResolutionRatio(p.Resolution); !supported {
+	normalizedRes := ratio_setting.NormalizeAliOmniResolution(p.Resolution)
+	if normalizedRes == "" {
+		if ratio_setting.AliOmniSupports4K(body.Model) {
+			return fmt.Errorf("happywan-prime supports 480p, 720p, 1080p or 4k")
+		}
 		return fmt.Errorf("happywan supports 480p, 720p or 1080p")
+	}
+	if _, supported := ratio_setting.AliOmniResolutionRatio(body.Model, normalizedRes); !supported {
+		if ratio_setting.AliOmniSupports4K(body.Model) {
+			return fmt.Errorf("happywan-prime supports 480p, 720p, 1080p or 4k")
+		}
+		return fmt.Errorf("happywan supports 480p, 720p or 1080p; 4K requires happywan-prime")
+	}
+	p.Resolution = normalizedRes
+
+	rawDynamicRange := strings.TrimSpace(p.DynamicRange)
+	dynamicRangeExplicit := rawDynamicRange != ""
+	if req.DynamicRange != nil {
+		rawDynamicRange = strings.TrimSpace(*req.DynamicRange)
+		dynamicRangeExplicit = rawDynamicRange != ""
+	} else if req.Metadata != nil {
+		if value, exists := req.Metadata["dynamic_range"]; exists && value != nil {
+			s, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("dynamic_range must be a string")
+			}
+			rawDynamicRange = strings.TrimSpace(s)
+			dynamicRangeExplicit = rawDynamicRange != ""
+		}
+	}
+	normalizedDR, validDR := ratio_setting.NormalizeAliDynamicRange(rawDynamicRange)
+	if !validDR {
+		return fmt.Errorf("happywan dynamic_range must be sdr or hdr")
+	}
+	if normalizedDR == "hdr" && !ratio_setting.AliOmniSupportsHDR(body.Model, p.Resolution) {
+		return fmt.Errorf("happywan dynamic_range hdr is only supported on happywan-prime at 4K resolution")
+	}
+	if p.Resolution == "4K" && ratio_setting.AliOmniSupports4K(body.Model) {
+		if normalizedDR == "hdr" || dynamicRangeExplicit {
+			p.DynamicRange = normalizedDR
+		} else {
+			p.DynamicRange = ""
+		}
+	} else {
+		p.DynamicRange = ""
 	}
 
 	if req.AspectRatio != nil {
@@ -90,10 +133,23 @@ func normalizeHappyWanRequest(body *AliVideoRequest, req relaycommon.TaskSubmitR
 	if req.Ratio != nil {
 		p.Ratio = *req.Ratio
 	}
-	if strings.TrimSpace(p.Ratio) == "" {
+	p.Ratio = strings.TrimSpace(p.Ratio)
+	if p.Ratio == "" {
 		p.Ratio = ratio_setting.HappyWanDefaultRatio
 	}
-	if !common.StringsContains(ratio_setting.HappyWanRatios(), p.Ratio) {
+	switch strings.ToLower(p.Ratio) {
+	case "adaptive":
+		p.Ratio = "adaptive"
+	case "uhd":
+		p.Ratio = "UHD"
+	case "dci":
+		p.Ratio = "DCI"
+	}
+	if ratio_setting.HappyWanIs4KOnlyRatio(p.Ratio) {
+		if p.Resolution != "4K" || !ratio_setting.AliOmniSupports4K(body.Model) {
+			return fmt.Errorf("happywan %s ratio requires 4K resolution on happywan-prime", p.Ratio)
+		}
+	} else if !common.StringsContains(ratio_setting.HappyWanRatios(), p.Ratio) {
 		return fmt.Errorf("unsupported happywan ratio")
 	}
 
@@ -319,6 +375,9 @@ func normalizeHappyWanTaskTypeAndOptions(body *AliVideoRequest, req relaycommon.
 		if trimmedFmt != "mp4" && trimmedFmt != "mov" {
 			return fmt.Errorf("happywan output_format must be mp4 or mov")
 		}
+		if p.Resolution == "4K" && trimmedFmt != "mp4" {
+			return fmt.Errorf("happywan 4K only supports mp4 output_format")
+		}
 		p.OutputFormat = trimmedFmt
 	}
 
@@ -375,6 +434,9 @@ func normalizeHappyWanTaskTypeAndOptions(body *AliVideoRequest, req relaycommon.
 	frameCount := counts["first_frame"] + counts["last_frame"]
 	if frameCount > 0 && taskType != "auto" {
 		return fmt.Errorf("happywan frame-guided tasks require reference_task_type auto")
+	}
+	if ratio_setting.HappyWanIs4KOnlyRatio(p.Ratio) && (operation == "image_to_video" || frameCount > 0) {
+		return fmt.Errorf("happywan image_to_video does not support UHD or DCI ratio")
 	}
 	if taskType == "edit" {
 		if counts["reference_video"] == 0 {

@@ -170,6 +170,20 @@ func normalizeWan3Request(body *AliVideoRequest, req relaycommon.TaskSubmitReq) 
 	if _, supported := ratio_setting.Wan3ResolutionRatio(p.Resolution); !supported {
 		return fmt.Errorf("wan3.0-video supports 480p, 720p or 1080p")
 	}
+	if req.DynamicRange != nil && strings.TrimSpace(*req.DynamicRange) != "" {
+		return fmt.Errorf("wan3.0-video does not support dynamic_range")
+	}
+	if strings.TrimSpace(p.DynamicRange) != "" {
+		return fmt.Errorf("wan3.0-video does not support dynamic_range")
+	}
+	if req.Metadata != nil {
+		if value, exists := req.Metadata["dynamic_range"]; exists && value != nil {
+			if s, ok := value.(string); !ok || strings.TrimSpace(s) != "" {
+				return fmt.Errorf("wan3.0-video does not support dynamic_range")
+			}
+		}
+	}
+	p.DynamicRange = ""
 	if req.AspectRatio != nil {
 		p.Ratio = *req.AspectRatio
 	}

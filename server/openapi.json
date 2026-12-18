@@ -164,6 +164,26 @@
                     }
                   }
                 },
+                "video_happywan_prime_4k_hdr": {
+                  "summary": "HappyWan Prime 4K HDR 10-bit 文生视频",
+                  "value": {
+                    "task_ref": "happywan-prime-4k-hdr-01",
+                    "media_type": "video",
+                    "model": "happywan-prime",
+                    "operation": "text_to_video",
+                    "input": {
+                      "prompt": "4K HDR 电影镜头：夕阳斜照雪山湖面，高光倒影层次细腻，微风掠过松林与水流声渐强"
+                    },
+                    "options": {
+                      "resolution": "4k",
+                      "dynamic_range": "hdr",
+                      "ratio": "UHD",
+                      "duration": 5,
+                      "generate_audio": true,
+                      "output_format": "mp4"
+                    }
+                  }
+                },
                 "video_happywan_ref": {
                   "summary": "HappyWan 多模态参考生视频",
                   "value": {
@@ -1604,6 +1624,13 @@
                     "seconds": 5
                   },
                   {
+                    "model": "happywan-prime",
+                    "kind": "video",
+                    "resolution": "4k",
+                    "dynamicRange": "hdr",
+                    "seconds": 5
+                  },
+                  {
                     "model": "minimax-speech-2.8-turbo",
                     "kind": "audio",
                     "characters": 100
@@ -1635,23 +1662,22 @@
                       "text": "预计 ¥0.0136（1K ¥0.0136/张 × 1 张）"
                     },
                     {
-                      "amount": 0.0346,
-                      "label": "预计 ¥0.0346",
-                      "basis": "2K ¥0.0237/张 × 1 张 + 参考图 2 张 × ¥0.0054",
-                      "text": "预计 ¥0.0346（2K ¥0.0237/张 × 1 张 + 参考图 2 张 × ¥0.0054）"
-                    },
-                    {
-                      "amount": null,
-                      "label": "每层 ¥0.0237",
-                      "variable": true,
-                      "basis": "图层拆分按实际拆出的图层数计费，每层 ¥0.0237 + 参考图 1 张 × ¥0.0054",
-                      "text": "图层拆分按实际拆出的图层数计费，每层 ¥0.0237 + 参考图 1 张 × ¥0.0054"
+                      "amount": 0.0237,
+                      "label": "预计 ¥0.0237",
+                      "basis": "1024x1024 ¥0.0237/张 × 1 张",
+                      "text": "预计 ¥0.0237（1024x1024 ¥0.0237/张 × 1 张）"
                     },
                     {
                       "amount": 2.5,
                       "label": "预计 ¥2.5",
                       "basis": "1080p ¥0.5/秒 × 5 秒",
                       "text": "预计 ¥2.5（1080p ¥0.5/秒 × 5 秒）"
+                    },
+                    {
+                      "amount": 17,
+                      "label": "预计 ¥17",
+                      "basis": "4k HDR ¥3.4/秒 × 5 秒",
+                      "text": "预计 ¥17（4k HDR ¥3.4/秒 × 5 秒）"
                     },
                     {
                       "amount": 0.02,
@@ -1662,11 +1688,11 @@
                     }
                   ],
                   "summary": {
-                    "amount": 2.5682,
-                    "priced": 4,
-                    "unknown": 1,
+                    "amount": 19.5573,
+                    "priced": 5,
+                    "unknown": 0,
                     "approx": true,
-                    "text": "预计费用：已知部分约 ¥2.57，另有 1 项暂无价格"
+                    "text": "预计费用：约 ¥19.56"
                   }
                 }
               }
@@ -6256,11 +6282,19 @@
             "properties": {
               "resolution": {
                 "type": "string",
-                "description": "输出分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`；`kling-4.5-preview` 支持 `480p` 样片与 `1080p` 正片）。"
+                "description": "输出分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`；`happywan` 仅支持 `480p`/`720p`/`1080p`，`happywan-prime` 额外支持 `4k`；`kling-4.5-preview` 支持 `480p` 样片与 `1080p` 正片）。默认 `720p`（按模型为准）；推荐小写，服务端自动规范化大小写。"
+              },
+              "dynamic_range": {
+                "type": "string",
+                "enum": [
+                  "sdr",
+                  "hdr"
+                ],
+                "description": "可选视频动态范围（`sdr` 默认 / `hdr`；注意 `/v1/media/tasks` 使用 snake_case `dynamic_range`，而 `/v1/pricing/estimate` 使用 camelCase `dynamicRange`）。`happywan-prime` 仅在显式指定 `resolution: \"4k\"` 时支持 `hdr`（10-bit H.265/HEVC MP4，附加费仅计输出秒数，不对参考视频加价）；`kling-4.0` 在 `1080p`/`4k` 下支持 `hdr`。"
               },
               "ratio": {
                 "type": "string",
-                "description": "画幅比例（与 `aspect_ratio` 互为别名；如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`）。"
+                "description": "画幅比例（与 `aspect_ratio` 互为别名；如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`；`happywan-prime` 在 `4k` 文生/全能参考下额外支持 `UHD`（16:9，`3840×2160`）与 `DCI`（17:9，`4096×2160`），`image_to_video`/编辑/延长模式不可选 `UHD`/`DCI`）。"
               },
               "aspect_ratio": {
                 "type": "string",
@@ -6268,7 +6302,29 @@
               },
               "duration": {
                 "type": "integer",
-                "description": "视频时长秒数（与 `seconds` 互为别名；支持智能时长的模型如 `kling-4.5-preview` 可传 `-1`，按最大秒数预占并按实际输出秒数结算）。"
+                "description": "视频时长秒数（与 `seconds` 互为别名；支持智能时长的模型如 `happywan`/`happywan-prime`、`kling-4.5-preview` 可传 `-1`，按最大秒数 45s 预占并按实际输出秒数结算）。"
+              },
+              "generate_audio": {
+                "type": "boolean",
+                "description": "可选视频原生音轨开关（`happywan`/`happywan-prime` 默认 `true`，开/关同价；部分模型如 `kling-4.0`/`kling-4.5-preview` 常驻开启）。"
+              },
+              "output_format": {
+                "type": "string",
+                "description": "输出封装或图片格式（图片如 `png`/`jpeg`/`webp`/`gif`/`svg`；视频 `happywan`/`happywan-prime` 在 `480p`–`1080p` 支持 `mp4` 默认 / `mov`，**`4k` 仅支持 `mp4`**，传 `mov` 会报 400）。"
+              },
+              "return_last_frame": {
+                "type": "boolean",
+                "description": "可选：设为 `true` 时在结果 `metadata.last_frame_url` 额外返回无损尾帧图片链接，用于下一镜接镜（`happywan`/`happywan-prime` 等支持）。"
+              },
+              "reference_task_type": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "reference",
+                  "edit",
+                  "extend"
+                ],
+                "description": "可选（`happywan`/`happywan-prime` 多参考任务）：显式指定参考任务类型，默认按 `operation` 自动映射；`edit` 须配 `duration: -1` 与 `ratio: \"adaptive\"`。"
               },
               "draft": {
                 "type": "boolean",
@@ -6301,7 +6357,7 @@
                 "description": "是否同时生成含水印版本（默认 `false`）。"
               }
             },
-            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`ratio`/`aspect_ratio`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`dynamic_range`/`ratio`/`aspect_ratio`/`output_format`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`return_last_frame`/`reference_task_type`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -6460,8 +6516,13 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频去字幕返回 `subtitles`，WAND-Vega-Previs 3D 白模预演返回 `blender_url`、`brief_url` 与 `render_duration`）。",
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频 `return_last_frame: true` 返回 `last_frame_url`，视频去字幕返回 `subtitles`，WAND-Vega-Previs 3D 白模预演返回 `blender_url`、`brief_url` 与 `render_duration`）。",
             "properties": {
+              "last_frame_url": {
+                "type": "string",
+                "format": "uri",
+                "description": "当视频请求开启 `return_last_frame: true` 且上游返回尾帧时，提供的无损尾帧图片下载链接。"
+              },
               "blender_url": {
                 "type": "string",
                 "format": "uri",
@@ -6481,7 +6542,7 @@
           "usage": {
             "type": "object",
             "additionalProperties": true,
-            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`；WAND-Vega-Previs 3D 白模预演包含 `billing_mode: \"previs_tokens_and_render\"`、`input_tokens`（含 `cached_read_tokens` 与 `cache_write_tokens`，结算时按未命中输入 + 缓存写 + 缓存读 + 输出分桶计费，不重复计费）、`cached_read_tokens`、`cache_write_tokens`、`output_tokens`、`total_tokens`、`render_duration`（秒）；按秒计费视频/增强（如 MAGI-2、万相 3.0、MPS）包含 `billing_mode: \"video_seconds\"`、`total_seconds`、`output_seconds`、`resolution`；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
+            "description": "已完成并结算任务的用量对象（仅在成片交付完成后返回）：生图包含 `input_images`/`generated_images`/`output_tokens`/`total_tokens`；按 Token 计费视频包含 `billing_mode: \"video_tokens\"`、`total_tokens`、`resolution`、`output_seconds`；WAND-Vega-Previs 3D 白模预演包含 `billing_mode: \"previs_tokens_and_render\"`、`input_tokens`（含 `cached_read_tokens` 与 `cache_write_tokens`，结算时按未命中输入 + 缓存写 + 缓存读 + 输出分桶计费，不重复计费）、`cached_read_tokens`、`cache_write_tokens`、`output_tokens`、`total_tokens`、`render_duration`（秒）；按秒计费视频/增强（如 HappyWan / HappyWan Prime、万相 3.0、MAGI-2、MPS）包含 `billing_mode: \"video_seconds\"`、`resolution`（如 `4k`）、`dynamic_range`（如 `sdr`/`hdr`，支持 HDR 型号返回）、`output_seconds`、`input_video_seconds`（含参考视频时）、`total_seconds`（生成与参考秒数的原始总和，注意 `happywan-prime` 实扣按 `output_seconds × 输出单价 + input_video_seconds × 参考单价` 分段核算，并非 `total_seconds` 乘单一单价）与 `served_model`（发生自动降级时返回）；托管音频包含 `billing_mode: \"audio_tokens\"` 与 `total_tokens`。失败、退款、未结算或仍在交付中的任务省略此字段。"
           },
           "billing_state": {
             "type": "string",
@@ -6777,7 +6838,7 @@
                 "video_capabilities": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "视频型号的操作类型、分辨率、画幅、时长、参考素材约束、图生首尾帧是否锁定画幅（`frameRatioAdaptive`）、任务模式约束（`taskTypeConstraints`）以及是否支持仅尾帧生视频（`lastFrameOnly`）。"
+                  "description": "视频型号的操作类型、分辨率、画幅、时长、参考素材约束、图生首尾帧是否锁定画幅（`frameRatioAdaptive`）、任务模式约束（`taskTypeConstraints`）、是否支持仅尾帧生视频（`lastFrameOnly`），以及 `controls`（如 `dynamicRange: [\"sdr\",\"hdr\"]`、`dynamicRangeResolutions: [\"4k\"]`、`fourKRatios: [\"UHD\",\"DCI\"]`、`seed`、`promptExpansionModes`）。"
                 },
                 "media_capabilities": {
                   "type": "object",
@@ -6852,17 +6913,25 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000,
-            "description": "输入参考视频条数。"
+            "description": "输入参考视频条数。当按秒计费模型（如 `happywan` / `happywan-prime`）传入 `referenceVideos > 0` 时，因参考视频实际秒数尚未提供，响应会返回 `amount: null`、`variable: true` 并在 `basis` 列出生成与参考视频各自单价（暂不接受参考视频秒数字段）。"
           },
           "resolution": {
             "type": "string",
             "description": "视频分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`）。"
           },
+          "dynamicRange": {
+            "type": "string",
+            "enum": [
+              "sdr",
+              "hdr"
+            ],
+            "description": "可选视频动态范围（注意本估价接口使用 camelCase `dynamicRange`，与 `/v1/media/tasks` 及 `/v1/videos` 的 snake_case `dynamic_range` 不同）。支持 HDR 的型号与档位（`happywan-prime` 4K、`kling-4.0` 1080p/4K）传 `hdr` 时自动计入 HDR 附加费；不支持的型号或档位返回 `amount: null` 并提示不支持 HDR。"
+          },
           "seconds": {
             "type": "number",
             "minimum": 0,
             "maximum": 86400,
-            "description": "视频生成秒数。智能时长 `-1` 试算保守预占上限时请传该模型最大秒数（例如 `kling-4.5-preview` 传 `45`）；`draft_to_final` 转 1080p 正片与直接生成 `1080p` 同价，按原样片 `usage.output_seconds` + `resolution: \"1080p\"` 试算。"
+            "description": "视频生成秒数。智能时长 `-1` 试算保守预占上限时请传该模型最大秒数（例如 `happywan` / `happywan-prime` / `kling-4.5-preview` 均传 `45`）；`draft_to_final` 转 1080p 正片与直接生成 `1080p` 同价，按原样片 `usage.output_seconds` + `resolution: \"1080p\"` 试算。"
           },
           "characters": {
             "type": "integer",
@@ -8097,9 +8166,13 @@
               "reference_to_video",
               "audio_to_video",
               "draft_to_final",
-              "edit"
+              "edit",
+              "extend",
+              "inpaint",
+              "replace_element",
+              "style_transfer"
             ],
-            "description": "可选显式操作类型（`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`；WAND-Vega-Previs 多轮修改支持 `edit`）。"
+            "description": "可选显式操作类型（`happywan`/`happywan-prime` 支持文生、图生、多参考、`extend`、`inpaint`/`replace_element`/`style_transfer`；`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`；WAND-Vega-Previs 多轮修改支持 `edit`）。"
           },
           "seconds": {
             "type": "string",
@@ -8111,11 +8184,19 @@
           },
           "resolution": {
             "type": "string",
-            "description": "分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`，按型号开放）。"
+            "description": "分辨率（如 `480p`/`720p`/`768p`/`1080p`/`2k`/`4k`，按型号开放；`happywan-prime` 支持 `4k`）。"
+          },
+          "dynamic_range": {
+            "type": "string",
+            "enum": [
+              "sdr",
+              "hdr"
+            ],
+            "description": "可选视频动态范围（`sdr`/`hdr`；`happywan-prime` 在 `4k` 下支持 `hdr`，`kling-4.0` 在 `1080p`/`4k` 下支持 `hdr`）。"
           },
           "aspect_ratio": {
             "type": "string",
-            "description": "画幅比例（如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`）。"
+            "description": "画幅比例（如 `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9`；`happywan-prime` 4K 下额外支持 `UHD`/`DCI`，图生与编辑/延长不可用）。"
           },
           "draft": {
             "type": "boolean",
@@ -8136,6 +8217,28 @@
           "generate_audio": {
             "type": "boolean",
             "description": "是否生成同步音频。"
+          },
+          "output_format": {
+            "type": "string",
+            "enum": [
+              "mp4",
+              "mov"
+            ],
+            "description": "可选视频封装格式（`happywan`/`happywan-prime` 在 `480p`–`1080p` 支持 `mp4` 默认 / `mov`，**`4k` 仅支持 `mp4`**）。"
+          },
+          "return_last_frame": {
+            "type": "boolean",
+            "description": "可选：设为 `true` 时在结果 `metadata.last_frame_url` 额外返回无损尾帧图片链接。"
+          },
+          "reference_task_type": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "reference",
+              "edit",
+              "extend"
+            ],
+            "description": "可选（`happywan`/`happywan-prime` 多参考任务）：显式指定参考任务类型，默认按 `operation` 自动映射。"
           },
           "enhance_prompt": {
             "type": "boolean",
@@ -8186,7 +8289,7 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "扩展参数对象（`resolution`、`ratio`、`generate_audio`、`return_last_frame`、`blender_url`、`previous_task_id` 等）。"
+            "description": "扩展参数对象（`resolution`、`ratio`、`dynamic_range`、`output_format`、`generate_audio`、`return_last_frame`、`reference_task_type`、`blender_url`、`previous_task_id` 等；同名字段优先取顶层参数）。"
           }
         }
       },
@@ -8275,8 +8378,41 @@
               },
               "usage": {
                 "type": "object",
-                "description": "按 Token 计费视频型号（及 WAND-Vega-Previs 四桶 Token）结算后返回的实际用量。",
+                "additionalProperties": true,
+                "description": "结算后返回的实际用量（按 Token 视频返回 `completion_tokens`/`total_tokens`；WAND-Vega-Previs 返回四桶 Token；按秒视频如 HappyWan / HappyWan Prime、万相 3.0、MAGI-2 返回 `billing_mode: \"video_seconds\"`、`resolution`、`dynamic_range`、`output_seconds`、`input_video_seconds`、`total_seconds` 与 `served_model`）。",
                 "properties": {
+                  "billing_mode": {
+                    "type": "string",
+                    "description": "计费模式（如 `video_seconds`、`video_tokens`、`previs_tokens_and_render`）。"
+                  },
+                  "resolution": {
+                    "type": "string",
+                    "description": "实际结算分辨率（如 `480p`/`720p`/`1080p`/`4k`）。"
+                  },
+                  "dynamic_range": {
+                    "type": "string",
+                    "enum": [
+                      "sdr",
+                      "hdr"
+                    ],
+                    "description": "实际结算动态范围（支持 HDR 的视频模型返回 `sdr` 或 `hdr`）。"
+                  },
+                  "output_seconds": {
+                    "type": "number",
+                    "description": "实际生成视频秒数。"
+                  },
+                  "input_video_seconds": {
+                    "type": "number",
+                    "description": "含参考视频时实际计费的参考视频秒数。"
+                  },
+                  "total_seconds": {
+                    "type": "number",
+                    "description": "生成秒数与参考视频秒数的原始合计（注意 `happywan-prime` 输出与参考视频分单价核算）。"
+                  },
+                  "served_model": {
+                    "type": "string",
+                    "description": "实际提供服务的模型 ID（发生自动降级退差时返回）。"
+                  },
                   "completion_tokens": {
                     "type": "integer",
                     "description": "视频生成实际消耗 Token 数。"

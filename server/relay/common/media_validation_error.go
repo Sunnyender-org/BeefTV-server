@@ -1000,12 +1000,28 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 	switch {
 	case strings.Contains(lower, "reference video metadata could not be verified"):
 		return "参考视频文件信息校验失败，本次未扣费，请重新上传参考视频后重试", true
+	case strings.Contains(lower, "4k requires happywan-prime"):
+		return "4K 分辨率仅限 happywan-prime 模型使用，当前模型仅支持 480P、720P 或 1080P，本次未扣费，请切换为 happywan-prime 或调低分辨率后重试", true
+	case strings.Contains(lower, "happywan-prime supports 480p, 720p, 1080p or 4k"):
+		return "HappyWan Prime 仅支持 480P、720P、1080P 或 4K 分辨率，本次未扣费，请切换分辨率后重试", true
 	case strings.Contains(lower, "happywan supports 480p, 720p or 1080p"):
 		return "HappyWan 仅支持 480P、720P 或 1080P 分辨率，本次未扣费，请切换分辨率后重试", true
+	case strings.Contains(lower, "dynamic_range must be a string") || strings.Contains(lower, "happywan dynamic_range must be sdr or hdr"):
+		return "动态范围（dynamic_range）仅支持字符串 sdr 或 hdr，本次未扣费，请调整参数后重试", true
+	case strings.Contains(lower, "happywan dynamic_range hdr is only supported on happywan-prime at 4k resolution"):
+		return "HDR 高动态范围仅在 happywan-prime 模型的 4K 分辨率下可用，本次未扣费，请切换为 happywan-prime + 4K 或关闭 HDR 后重试", true
+	case strings.Contains(lower, "happywan 4k only supports mp4 output_format"):
+		return "HappyWan Prime 4K 仅支持 mp4 输出格式（不支持 mov），本次未扣费，请将输出格式改为 mp4 后重试", true
+	case strings.Contains(lower, "ratio requires 4k resolution on happywan-prime"):
+		return "UHD / DCI 电影画幅仅在 happywan-prime 模型的 4K 分辨率下可用，本次未扣费，请切换为 4K 或改用常规画幅后重试", true
+	case strings.Contains(lower, "happywan image_to_video does not support uhd or dci ratio"):
+		return "首尾帧图生视频不支持 UHD / DCI 画幅，本次未扣费，请改用 16:9 或自适应画幅后重试", true
+	case strings.Contains(lower, "wan3.0-video does not support dynamic_range"):
+		return "万相 Wan 3.0 暂不支持 dynamic_range 参数，本次未扣费，请移除该参数或切换支持 HDR 的模型后重试", true
 	case strings.Contains(lower, "unsupported happywan ratio"):
-		return "当前画幅比例不受 HappyWan 支持（支持自适应、21:9、16:9、4:3、1:1、3:4、9:16），本次未扣费，请调整画幅比例后重试", true
+		return "当前画幅比例不受 HappyWan 支持（支持自适应、21:9、16:9、4:3、1:1、3:4、9:16；happywan-prime 4K 另支持 UHD、DCI），本次未扣费，请调整画幅比例后重试", true
 	case strings.Contains(lower, "unsupported happywan size"):
-		return "当前输出尺寸不受 HappyWan 支持，本次未扣费，请改用 480P/720P/1080P 与标准画幅比例后重试", true
+		return "当前输出尺寸不受 HappyWan 支持，本次未扣费，请改用 480P/720P/1080P（happywan-prime 另支持 4K）与标准画幅比例后重试", true
 	case strings.Contains(lower, "happywan edit task requires duration -1"):
 		return "HappyWan 视频编辑模式仅支持自动时长（-1），本次未扣费，请将时长设为自动后重试", true
 	case strings.Contains(lower, "happywan edit task requires at least one reference_video"):

@@ -756,3 +756,28 @@ func TestGlobalHomepagePrerenderOnlyReplacesGlobalRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestEnglishPublicPricingRenders4KAndHDRSurchargeColumns(t *testing.T) {
+	body := renderEnglishPricingBody(controller.GlobalUSDPublicPricebook{
+		ID:      "global_usd_v1",
+		Version: "sha256:test",
+		Rows: []controller.GlobalUSDPublicPriceRow{
+			{
+				ModelName:       "happywan-prime",
+				Mode:            "per_request",
+				Unit:            "second",
+				PerSecondUSD:    map[string]float64{"480p": 0.068, "720p": 0.136, "1080p": 0.272, "4k": 0.5015},
+				HDRPerSecondUSD: map[string]float64{"4k": 0.0765},
+			},
+			{
+				ModelName:    "happywan",
+				Mode:         "per_request",
+				Unit:         "second",
+				PerSecondUSD: map[string]float64{"480p": 0.04, "720p": 0.08, "1080p": 0.16},
+			},
+		},
+	})
+	require.Contains(t, body, `<th>4K</th>`)
+	require.Contains(t, body, `<td data-label="4K"><span>$0.5015<small> / second</small></span><br><small>HDR +$0.0765 / second</small></td>`)
+	require.Contains(t, body, `<td data-label="4K">—</td>`)
+}

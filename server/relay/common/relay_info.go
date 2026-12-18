@@ -1097,6 +1097,7 @@ type TaskSubmitReq struct {
 	ReturnLastFrame   *dto.BoolValue  `json:"return_last_frame,omitempty"`
 	ReferenceTaskType *string         `json:"reference_task_type,omitempty"`
 	OutputFormat      *string         `json:"output_format,omitempty"`
+	DynamicRange      *string         `json:"dynamic_range,omitempty"`
 
 	Prompt         string                 `json:"prompt"`
 	Model          string                 `json:"model,omitempty"`
@@ -1222,6 +1223,7 @@ type TaskInfo struct {
 	BillableOutputSeconds  *float64 `json:"billable_output_seconds,omitempty"`
 	BillableInputSeconds   *float64 `json:"billable_input_seconds,omitempty"`
 	BillingResolution      string   `json:"billing_resolution,omitempty"`
+	BillingDynamicRange    string   `json:"billing_dynamic_range,omitempty"`
 	ServedModel            string   `json:"served_model,omitempty"`
 
 	Code             int    `json:"code"`

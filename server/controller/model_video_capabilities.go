@@ -649,6 +649,9 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			}
 			if !isFlash && hasConfiguredKlingV4HDRRate(spec, klingPricing) {
 				controls["dynamicRange"] = []string{"sdr", "hdr"}
+				if hdrRes := klingV4HDRResolutions(spec, klingPricing); len(hdrRes) > 0 {
+					controls["dynamicRangeResolutions"] = hdrRes
+				}
 			}
 			capability["controls"] = controls
 		}
@@ -758,6 +761,23 @@ func hasConfiguredKlingV4HDRRate(spec ratio_setting.VideoModelSpec, pricing rati
 		}
 	}
 	return foundHDRCapable
+}
+
+func klingV4HDRResolutions(spec ratio_setting.VideoModelSpec, pricing ratio_setting.VideoPricing) []string {
+	if ratio_setting.IsKlingV4FlashModel(spec.ID) || ratio_setting.IsKlingV45PreviewModel(spec.ID) {
+		return nil
+	}
+	out := make([]string, 0, 2)
+	for _, res := range spec.Resolutions {
+		normalized := strings.ToLower(strings.TrimSpace(res))
+		if normalized != "1080p" && normalized != "4k" {
+			continue
+		}
+		if rate, ok := pricing.Rates[normalized]; ok && rate.HDR > 0 {
+			out = append(out, normalized)
+		}
+	}
+	return out
 }
 
 func applyVideoImageDimensionCapabilities(refs map[string]any, spec ratio_setting.VideoModelSpec) {

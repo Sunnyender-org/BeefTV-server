@@ -19,19 +19,29 @@ const (
 	wan3MaxMediaDurationSeconds = ratio_setting.Wan3MaxReferenceVideoDuration
 )
 
-func enterpriseWanPerSecondRates(fixedCNY float64) (map[string]float64, bool) {
+func enterpriseAliOmniVideoRates(modelName string, fixedCNY float64) (map[string]ratio_setting.VideoRate, bool) {
 	if fixedCNY <= 0 {
 		return nil, false
 	}
-	shape, ok := ratio_setting.ResolveVideoUSDShape(ratio_setting.Wan3VideoModel)
+	shape, ok := ratio_setting.ResolveVideoUSDShape(modelName)
 	if !ok || len(shape.ResolutionMultipliers) == 0 {
 		return nil, false
 	}
-	perSecond := make(map[string]float64, len(shape.ResolutionMultipliers))
+	inputRatio := ratio_setting.AliOmniInputVideoRatio(modelName)
+	rates := make(map[string]ratio_setting.VideoRate, len(shape.ResolutionMultipliers))
 	for res, mul := range shape.ResolutionMultipliers {
-		perSecond[res] = fixedCNY * mul
+		outRate := fixedCNY * mul
+		hdrRate := 0.0
+		if hdrMul, hasHDR := shape.HDRMultipliers[res]; hasHDR && hdrMul > 0 {
+			hdrRate = fixedCNY * hdrMul
+		}
+		rates[res] = ratio_setting.VideoRate{
+			Output: outRate,
+			Input:  outRate * inputRatio,
+			HDR:    hdrRate,
+		}
 	}
-	return perSecond, true
+	return rates, true
 }
 
 func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_setting.VideoRate) []string {
@@ -41,7 +51,11 @@ func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_set
 	for _, res := range resolutions {
 		rate := rates[res]
 		if splitInput {
-			lines = append(lines, fmt.Sprintf("%s：输出 ¥%s / 秒，参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+			if rate.HDR > 0 {
+				lines = append(lines, fmt.Sprintf("%s：SDR 输出 ¥%s / 秒，HDR 输出 ¥%s / 秒（HDR +¥%s / 秒），参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Output+rate.HDR), trimFloat4(rate.HDR), trimFloat4(rate.Input)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s：输出 ¥%s / 秒，参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+			}
 		} else {
 			lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
 		}
@@ -71,19 +85,15 @@ func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
 	}
 	if group == ratio_setting.EnterpriseBillingGroup {
 		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(entry.Id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
-			if perSecond, hasRates := enterpriseWanPerSecondRates(*price.FixedCNY); hasRates {
-				rates := make(map[string]ratio_setting.VideoRate, len(perSecond))
-				for res, perSec := range perSecond {
-					rates[res] = ratio_setting.VideoRate{Output: perSec, Input: perSec}
-				}
+			if rates, hasRates := enterpriseAliOmniVideoRates(entry.Id, *price.FixedCNY); hasRates {
 				entry.VideoPricing = map[string]any{"currency": "CNY", "mode": "combined_seconds", "rates": rates}
 			}
 		}
 	}
 	limits := ratio_setting.Wan3MediaLimits()
 	resolutions := []string{}
-	for _, resolution := range []string{"480p", "720p", "1080p"} {
-		if _, priced := ratio_setting.Wan3ResolutionRatio(resolution); priced {
+	for _, resolution := range ratio_setting.AliOmniSupportedResolutions(entry.Id) {
+		if _, priced := ratio_setting.AliOmniResolutionRatio(entry.Id, resolution); priced {
 			resolutions = append(resolutions, resolution)
 		}
 	}
@@ -119,12 +129,8 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 	}
 	if group == ratio_setting.EnterpriseBillingGroup {
 		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(entry.Id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
-			if perSecond, hasRates := enterpriseWanPerSecondRates(*price.FixedCNY); hasRates {
+			if rates, hasRates := enterpriseAliOmniVideoRates(entry.Id, *price.FixedCNY); hasRates {
 				inputRatio := ratio_setting.AliOmniInputVideoRatio(entry.Id)
-				rates := make(map[string]ratio_setting.VideoRate, len(perSecond))
-				for res, perSec := range perSecond {
-					rates[res] = ratio_setting.VideoRate{Output: perSec, Input: perSec * inputRatio}
-				}
 				pricingMode := "combined_seconds"
 				if math.Abs(inputRatio-1.0) > 1e-9 {
 					pricingMode = "seconds"
@@ -140,8 +146,8 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 	}
 	limits := ratio_setting.HappyWanMediaLimits()
 	resolutions := []string{}
-	for _, resolution := range []string{"480p", "720p", "1080p"} {
-		if _, priced := ratio_setting.Wan3ResolutionRatio(resolution); priced {
+	for _, resolution := range ratio_setting.AliOmniSupportedResolutions(entry.Id) {
+		if _, priced := ratio_setting.AliOmniResolutionRatio(entry.Id, resolution); priced {
 			resolutions = append(resolutions, resolution)
 		}
 	}
@@ -150,7 +156,7 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 	for sec := ratio_setting.HappyWanMinDuration; sec <= ratio_setting.HappyWanMaxDuration; sec++ {
 		durationValues = append(durationValues, sec)
 	}
-	setVideoModelCapabilities(entry, map[string]any{
+	capability := map[string]any{
 		"references": map[string]any{
 			"promptMaxChars":               ratio_setting.HappyWanPromptMaxChars,
 			"promptMaxUtf16Units":          0,
@@ -190,7 +196,15 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 		"taskTypeConstraints": true,
 		"frameRatioAdaptive":  false,
 		"lastFrameOnly":       true,
-	})
+	}
+	if ratio_setting.AliOmniSupports4K(entry.Id) {
+		capability["controls"] = map[string]any{
+			"dynamicRange":            []string{"sdr", "hdr"},
+			"dynamicRangeResolutions": []string{"4k"},
+			"fourKRatios":             ratio_setting.HappyWan4KOnlyRatios(),
+		}
+	}
+	setVideoModelCapabilities(entry, capability)
 	return true
 }
 

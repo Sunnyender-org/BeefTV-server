@@ -69,7 +69,7 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 	"kling-image-4.0":                     {PerRequest: officialPricePointer(0.06), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling Image 4.0 官方国内原价：2K ¥0.40/张、4K ¥0.60/张、8K ¥1.00/张，参考图与参考主体 ¥0.02/张。"},
 	"kling-long-image-4.0":                {PerRequest: officialPricePointer(0.45), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling 4.0 长图生成官方国内原价：网页设计 1K ¥3.50 / 2K ¥3.80；电商详情页 短 1K ¥1.50 / 2K ¥1.80、中 1K ¥3.00 / 2K ¥3.50、长 1K ¥5.00 / 2K ¥5.50；参考图 ¥0.02/张。"},
 	ratio_setting.HappyWanVideoModel:      {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 基准价 ¥0.30/秒（输入与输出同价，美元参考值记为 $0.05/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
-	ratio_setting.HappyWanVideoPrimeModel: {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 输出基准价 ¥0.45/秒（参考视频输入 ¥0.27/秒，为输出 60%）；720P 与 1080P 按 1/2/4 倍率换算。"},
+	ratio_setting.HappyWanVideoPrimeModel: {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 输出基准价 ¥0.45/秒（参考视频输入 ¥0.27/秒，为输出 60%）；720P ¥0.90/秒、1080P ¥1.80/秒、4K SDR ¥3.30/秒（参考 ¥1.98/秒）、4K HDR ¥3.80/秒（HDR +¥0.50/秒）。"},
 	"qwen3.8-omni-flash":                  {Input: 0.113, Output: 0.382, CacheRead: officialPricePointer(0.014), CacheWrite: officialPricePointer(0), Source: "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/model-pricing", Note: "百炼官方北京/全球原价：输入 $0.113/M（¥0.80/M）、缓存命中 $0.014/M（¥0.10/M）、输出 $0.382/M（¥2.70/M）。"},
 	"claude-fable-5-1":                    {Input: 10, Output: 50, CacheRead: officialPricePointer(0.25), CacheWrite: officialPricePointer(12.5), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
 	"claude-opus-5":                       {Input: 5, Output: 25, CacheRead: officialPricePointer(0.5), CacheWrite: officialPricePointer(6.25), Source: "https://platform.claude.com/docs/en/about-claude/pricing"},
@@ -564,6 +564,7 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 			"480p":  0.45,
 			"720p":  0.90,
 			"1080p": 1.80,
+			"4k":    3.30,
 		},
 		Source: aliyunSource,
 	}

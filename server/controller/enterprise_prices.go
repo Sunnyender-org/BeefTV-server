@@ -40,6 +40,7 @@ type enterpriseModelPrice struct {
 	Unit                string                             `json:"unit,omitempty"`
 	PerSecond           map[string]float64                 `json:"per_second_cny,omitempty"`
 	VideoInputPerSecond map[string]float64                 `json:"video_input_per_second_cny,omitempty"`
+	HDRPerSecond        map[string]float64                 `json:"hdr_per_second_cny,omitempty"`
 	OfficialPriceRatios map[string]float64                 `json:"official_price_ratios,omitempty"`
 	OfficialSource      string                             `json:"official_source,omitempty"`
 	VideoOfficial       []enterpriseVideoOfficial          `json:"video_official,omitempty"`
@@ -79,6 +80,14 @@ func applyWan3PerSecondRow(row *enterpriseModelPrice, basePrice float64, include
 			row.VideoInputPerSecond[res] = outRate * inputRatio
 		}
 	}
+	if len(shape.HDRMultipliers) > 0 {
+		row.HDRPerSecond = map[string]float64{}
+		for res, mul := range shape.HDRMultipliers {
+			if mul > 0 {
+				row.HDRPerSecond[res] = basePrice * mul
+			}
+		}
+	}
 	if !includeNote {
 		return
 	}
@@ -86,7 +95,7 @@ func applyWan3PerSecondRow(row *enterpriseModelPrice, basePrice float64, include
 	case ratio_setting.Wan3VideoPrimeModel:
 		row.Note = "按生成与参考视频合计秒数计费（资源紧张降级标准版时按标准版单价结算）"
 	case ratio_setting.HappyWanVideoPrimeModel:
-		row.Note = "按生成视频与参考视频秒数分别计费（参考视频输入单价为输出单价的 60%）"
+		row.Note = "按生成视频与参考视频秒数分别计费（参考视频输入单价为 SDR 输出单价的 60%）；4K 支持 HDR 输出（按生成视频秒数另计 HDR 附加费，参考视频不加价）"
 	default:
 		row.Note = "按生成与参考视频合计秒数计费"
 	}
@@ -233,6 +242,12 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					for resolution, rate := range video.Pricing.Rates {
 						row.PerSecond[resolution] = rate.Output
 						row.VideoInputPerSecond[resolution] = rate.Input
+						if rate.HDR > 0 {
+							if row.HDRPerSecond == nil {
+								row.HDRPerSecond = map[string]float64{}
+							}
+							row.HDRPerSecond[resolution] = rate.HDR
+						}
 					}
 					if video.Pricing.Mode == "combined_seconds" {
 						row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
@@ -372,6 +387,12 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			for resolution, rate := range spec.Pricing.Rates {
 				row.PerSecond[resolution] = rate.Output
 				row.VideoInputPerSecond[resolution] = rate.Input
+				if rate.HDR > 0 {
+					if row.HDRPerSecond == nil {
+						row.HDRPerSecond = map[string]float64{}
+					}
+					row.HDRPerSecond[resolution] = rate.HDR
+				}
 			}
 			if includeEnterpriseNotes && spec.Pricing.Mode == "combined_seconds" {
 				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"

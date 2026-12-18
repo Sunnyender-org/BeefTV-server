@@ -40,6 +40,7 @@ type PricingEstimateTarget struct {
 	ReferenceImages    int     `json:"referenceImages,omitempty"`
 	ReferenceVideos    int     `json:"referenceVideos,omitempty"`
 	Resolution         string  `json:"resolution,omitempty"`
+	DynamicRange       string  `json:"dynamicRange,omitempty"`
 	Seconds            float64 `json:"seconds,omitempty"`
 	Characters         int     `json:"characters,omitempty"`
 	WeightedCharacters int     `json:"weightedCharacters,omitempty"`
@@ -140,6 +141,9 @@ func validatePricingEstimateRequest(req *PricingEstimateRequest) string {
 		}
 		if target.WeightedCharacters < 0 || target.WeightedCharacters > maxPricingEstimateCharacters*2 {
 			return fmt.Sprintf("targets[%d].weightedCharacters must be between 0 and %d", i, maxPricingEstimateCharacters*2)
+		}
+		if dr := strings.ToLower(strings.TrimSpace(target.DynamicRange)); dr != "" && dr != "sdr" && dr != "hdr" {
+			return fmt.Sprintf("targets[%d].dynamicRange must be sdr or hdr", i)
 		}
 	}
 	return ""

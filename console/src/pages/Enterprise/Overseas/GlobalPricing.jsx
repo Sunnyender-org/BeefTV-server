@@ -820,6 +820,13 @@ export function videoPriceItems(row) {
       if (isPositivePrice(row.video_input_per_second_cny?.[resolution])) items.push({
         spec: resolution, project: '参考视频输入', value: row.video_input_per_second_cny[resolution], unit: '秒',
       });
+      if (isPositivePrice(row.hdr_per_second_cny?.[resolution])) items.push({
+        spec: resolution,
+        project: 'HDR 附加费',
+        value: row.hdr_per_second_cny[resolution],
+        unit: '秒',
+        title: '开启 HDR 时按生成视频实际输出秒数另计，参考视频不额外加价',
+      });
     }
   }
   if (items.length === 0) {

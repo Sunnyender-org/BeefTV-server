@@ -63,17 +63,22 @@ func wan3FinalQuota(task *model.Task, result *rc.TaskInfo) (int, error) {
 	if result.BillableSeconds > float64(maxBillable) {
 		return 0, fmt.Errorf("successful Ali video task billable seconds %.2f exceeds cap %d", result.BillableSeconds, maxBillable)
 	}
-	if _, ok := ratio_setting.Wan3ResolutionRatio(result.BillingResolution); !ok {
+	if _, ok := ratio_setting.AliOmniResolutionRatio(bc.OriginModelName, result.BillingResolution); !ok {
 		return 0, fmt.Errorf("successful Ali video task has unpriced resolution")
+	}
+	dr, okDR := model.ResolveAliOmniDynamicRangeForBilling(bc, result.BillingResolution, result.BillingDynamicRange)
+	if !okDR {
+		return 0, fmt.Errorf("successful Ali video task has invalid dynamic_range")
 	}
 	if math.Abs(ratio_setting.AliOmniInputVideoRatio(bc.OriginModelName)-1.0) > 1e-9 &&
 		slices.Contains(task.PrivateData.ReferenceMediaKinds, "video") &&
 		result.BillableOutputSeconds == nil {
 		return 0, fmt.Errorf("successful split-rate Ali video task with reference video is missing split usage durations")
 	}
-	totalCost, _, _, _, ok := model.AliOmniCostRaw(
+	totalCost, _, _, _, ok := model.AliOmniCostRawWithDynamicRange(
 		bc,
 		result.BillingResolution,
+		dr,
 		result.ServedModel,
 		result.BillableSeconds,
 		result.BillableOutputSeconds,
@@ -89,10 +94,11 @@ func attachWan3VideoSecondBilling(task *model.Task, result *rc.TaskInfo, actualQ
 	if task == nil || result == nil || task.PrivateData.BillingContext == nil {
 		return
 	}
-	receipt := model.BuildWan3VideoSecondBillingForServedModel(
+	receipt := model.BuildWan3VideoSecondBillingForServedModelWithDynamicRange(
 		task.PrivateData.BillingContext,
 		task.PrivateData.WalletMarket,
 		result.BillingResolution,
+		result.BillingDynamicRange,
 		result.ServedModel,
 		result.BillableSeconds,
 		result.BillableOutputSeconds,

@@ -1597,4 +1597,76 @@ describe('GlobalPricing', () => {
     expect(videoTable.textContent).toContain('¥0.21');
     expect(videoTable.textContent).toContain('3D 预演渲染');
   });
+
+  test('renders 4k HDR surcharge row on video pricing table when hdr_per_second_cny is provided', () => {
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'happywan-prime',
+              display_name: 'HappyWan Prime',
+              display_kind: 'video',
+              mode: 'per_request',
+              per_second_cny: { '480p': 0.4, '720p': 0.8, '1080p': 1.6, '4k': 2.95 },
+              video_input_per_second_cny: { '480p': 0.24, '720p': 0.48, '1080p': 0.96, '4k': 1.77 },
+              hdr_per_second_cny: { '4k': 0.45 },
+            },
+          ]}
+        />,
+      ),
+    );
+    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
+    expect(videoTable).not.toBeNull();
+    expect(videoTable.textContent).toContain('happywan-prime');
+    expect(videoTable.textContent).toContain('¥2.95');
+    expect(videoTable.textContent).toContain('¥1.77');
+    expect(videoTable.textContent).toContain('HDR 附加费');
+    expect(videoTable.textContent).toContain('¥0.45');
+  });
+
+  test('projects happywan-prime dynamic_range and 4K UHD/DCI ratios in model parameter specs', () => {
+    const specs = buildModelParameterSpecs('happywan-prime', {
+      video_capabilities: {
+        operations: ['text_to_video', 'image_to_video', 'reference_to_video'],
+        defaultOperation: 'text_to_video',
+        resolutions: ['480p', '720p', '1080p', '4k'],
+        defaultResolution: '720p',
+        ratios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+        defaultRatio: '16:9',
+        duration: { selection: 'enum', values: [-1, 2, 5, 45], default: 5 },
+        controls: {
+          dynamicRange: ['sdr', 'hdr'],
+          dynamicRangeResolutions: ['4k'],
+          fourKRatios: ['UHD', 'DCI'],
+        },
+      },
+    });
+    const ratioRow = specs.rows.find((row) => row.field === 'options.ratio');
+    expect(ratioRow).toBeDefined();
+    expect(ratioRow.values).toContain('4K 专属 UHD / DCI');
+    expect(ratioRow.note).toContain('图生');
+
+    const drRow = specs.rows.find((row) => row.field === 'options.dynamic_range');
+    expect(drRow).toBeDefined();
+    expect(drRow.values).toContain('sdr / hdr');
+    expect(drRow.note).toContain('4k');
+  });
+
+  test('meteredVideoPriceRows sorts 4k after 1080p instead of before 480p', async () => {
+    const { meteredVideoPriceRows } = await import('../../../helpers/video-second-pricing.js');
+    const rows = meteredVideoPriceRows(
+      {
+        quota_type: 1,
+        model_price: 0.4,
+        video_second_multipliers: { '4k': 7.375, '480p': 1, '1080p': 4, '720p': 2 },
+      },
+      1,
+      (v) => `¥${Number(v.toFixed(2))}`,
+    );
+    expect(rows.map((r) => r.resolution)).toEqual(['480p', '720p', '1080p', '4k']);
+    expect(rows.map((r) => r.outputPrice)).toEqual(['¥0.4', '¥0.8', '¥1.6', '¥2.95']);
+  });
 });

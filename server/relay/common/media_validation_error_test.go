@@ -416,6 +416,17 @@ func TestLocalizeMediaValidationError(t *testing.T) {
 		{"supply happywan media once", "请勿在同一次请求中重复传入"},
 		{"reference video exceeds 200 MiB limit", "最大 200 MB"},
 		{"reference video metadata could not be verified", "参考视频文件信息校验失败"},
+		{"happywan supports 480p, 720p or 1080p; 4K requires happywan-prime", "仅限 happywan-prime"},
+		{"happywan-prime supports 480p, 720p, 1080p or 4k", "4K 分辨率"},
+		{"dynamic_range must be a string", "dynamic_range"},
+		{"happywan dynamic_range must be sdr or hdr", "dynamic_range"},
+		{"happywan dynamic_range hdr is only supported on happywan-prime at 4K resolution", "happywan-prime 模型的 4K 分辨率"},
+		{"happywan 4K only supports mp4 output_format", "仅支持 mp4"},
+		{"happywan UHD ratio requires 4K resolution on happywan-prime", "UHD / DCI"},
+		{"happywan DCI ratio requires 4K resolution on happywan-prime", "UHD / DCI"},
+		{"happywan image_to_video does not support UHD or DCI ratio", "首尾帧图生视频不支持 UHD / DCI"},
+		{"wan3.0-video does not support dynamic_range", "万相 Wan 3.0 暂不支持 dynamic_range"},
+		{"unsupported happywan size", "happywan-prime 另支持 4K"},
 	}
 
 	for _, tc := range zhCases {

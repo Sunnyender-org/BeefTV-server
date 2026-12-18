@@ -445,4 +445,129 @@ func TestHappyWanRequestNormalizationAndReserveBilling(t *testing.T) {
 		})
 		require.InDelta(t, 30.0, (&TaskAdaptor{}).EstimateBilling(ctx, info)["seconds"], 1e-9)
 	})
+
+	t.Run("happywan-prime 4K SDR/HDR validation, UHD/DCI ratios, mp4 constraint, reserve and SR=2160 polling", func(t *testing.T) {
+		primeInfo := &rc.RelayInfo{OriginModelName: "happywan-prime", ChannelMeta: &rc.ChannelMeta{UpstreamModelName: "happywan-prime"}}
+		stdInfo := &rc.RelayInfo{OriginModelName: "happywan", ChannelMeta: &rc.ChannelMeta{UpstreamModelName: "happywan"}}
+
+		// 1. 4K HDR + UHD + mp4 passes on happywan-prime and preserves exact "4K" (never "4KP").
+		res4k := "4k"
+		drHDR := "HDR"
+		ratioUHD := "uhd"
+		fmtMP4 := "mp4"
+		req4kHDR := rc.TaskSubmitReq{
+			Model:        "happywan-prime",
+			Prompt:       "雪山日落 4K HDR 航拍",
+			Resolution:   &res4k,
+			DynamicRange: &drHDR,
+			Ratio:        &ratioUHD,
+			OutputFormat: &fmtMP4,
+			Duration:     5,
+		}
+		body, err := (&TaskAdaptor{}).convertToAliRequest(primeInfo, req4kHDR)
+		require.NoError(t, err)
+		require.Equal(t, "4K", body.Parameters.Resolution)
+		require.Equal(t, "hdr", body.Parameters.DynamicRange)
+		require.Equal(t, "UHD", body.Parameters.Ratio)
+		require.Equal(t, "mp4", body.Parameters.OutputFormat)
+
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set("task_request", req4kHDR)
+		ratios := (&TaskAdaptor{}).EstimateBilling(ctx, primeInfo)
+		require.InDelta(t, 8.5, ratios["resolution-4K-HDR"], 1e-9)
+		require.InDelta(t, 5.0, ratios["seconds"], 1e-9)
+
+		// 2. 4K HDR with reference video reserves output at 3.40/s and reference input at 1.77/s.
+		t.Setenv("COS_OBJECT_BUCKET", "owned-1234567890")
+		t.Setenv("COS_OBJECT_REGION", "ap-guangzhou")
+		t.Setenv("REFERENCE_VALIDATOR_COS_HOST", "")
+		refURL := "https://owned-1234567890.cos.ap-guangzhou.myqcloud.com/transient/video/v1/cos-object/0123456789abcdef0123456789abcdef?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig"
+		refOp := "reference_to_video"
+		refContent, _ := common.Marshal([]map[string]any{
+			{"type": "video_url", "role": "reference_video", "video_url": map[string]string{"url": refURL}},
+		})
+		ratioDCI := "dci"
+		req4kRef := rc.TaskSubmitReq{
+			Model:        "happywan-prime",
+			Operation:    &refOp,
+			Prompt:       "参考视频1的运镜生成 4K HDR",
+			Content:      refContent,
+			Resolution:   &res4k,
+			DynamicRange: &drHDR,
+			Ratio:        &ratioDCI,
+			Duration:     5,
+		}
+		refBody, err := (&TaskAdaptor{}).convertToAliRequest(primeInfo, req4kRef)
+		require.NoError(t, err)
+		require.Equal(t, "DCI", refBody.Parameters.Ratio)
+		ctxRef, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctxRef.Set("task_request", req4kRef)
+		ctxRef.Set("measured_reference_video_metadata", map[string]service.ReferenceVideoMetadata{
+			refURL: {DurationSeconds: 8.0},
+		})
+		refRatios := (&TaskAdaptor{}).EstimateBilling(ctxRef, primeInfo)
+		require.InDelta(t, 8.5, refRatios["resolution-4K-HDR"], 1e-9)
+		// 0.40 * 8.5 * seconds == 5*3.40 + 9*1.77 = 32.93
+		require.InDelta(t, 5*3.40+9*1.77, 0.40*refRatios["resolution-4K-HDR"]*refRatios["seconds"], 1e-9)
+
+		// 3. Size "3840x2160" maps to 4K + 16:9 so image_to_video still succeeds.
+		i2vOp := "image_to_video"
+		i2vContent, _ := common.Marshal([]map[string]any{
+			{"type": "image_url", "role": "first_frame", "image_url": map[string]string{"url": "https://example.com/start.png"}},
+		})
+		i2vBody, err := (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{
+			Model:     "happywan-prime",
+			Operation: &i2vOp,
+			Prompt:    "推镜头",
+			Content:   i2vContent,
+			Size:      "3840x2160",
+			Duration:  5,
+		})
+		require.NoError(t, err)
+		require.Equal(t, "4K", i2vBody.Parameters.Resolution)
+		require.Equal(t, "16:9", i2vBody.Parameters.Ratio)
+
+		// 4. Negative constraints from first-hand Aliyun docs.
+		// Standard happywan rejects 4K and HDR.
+		_, err = (&TaskAdaptor{}).convertToAliRequest(stdInfo, rc.TaskSubmitReq{Model: "happywan", Prompt: "ok", Resolution: &res4k, Duration: 5})
+		require.Error(t, err)
+		// 1080p rejects HDR even on happywan-prime.
+		res1080 := "1080p"
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Prompt: "ok", Resolution: &res1080, DynamicRange: &drHDR, Duration: 5})
+		require.Error(t, err)
+		// Invalid dynamic_range rejected.
+		badDR := "dolby"
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Prompt: "ok", Resolution: &res4k, DynamicRange: &badDR, Duration: 5})
+		require.Error(t, err)
+		// Non-string metadata dynamic_range rejected.
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Prompt: "ok", Resolution: &res4k, Metadata: map[string]any{"dynamic_range": 123}, Duration: 5})
+		require.Error(t, err)
+		// 4K rejects output_format mov.
+		fmtMOV := "mov"
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Prompt: "ok", Resolution: &res4k, OutputFormat: &fmtMOV, Duration: 5})
+		require.Error(t, err)
+		// UHD / DCI rejected on non-4K.
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Prompt: "ok", Resolution: &res1080, Ratio: &ratioUHD, Duration: 5})
+		require.Error(t, err)
+		// UHD / DCI rejected on image_to_video even at 4K.
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Operation: &i2vOp, Prompt: "ok", Content: i2vContent, Resolution: &res4k, Ratio: &ratioUHD, Duration: 5})
+		require.Error(t, err)
+		_, err = (&TaskAdaptor{}).convertToAliRequest(primeInfo, rc.TaskSubmitReq{Model: "happywan-prime", Operation: &i2vOp, Prompt: "ok", Content: i2vContent, Resolution: &res4k, Ratio: &ratioDCI, Duration: 5})
+		require.Error(t, err)
+		// Wan 3.0 rejects dynamic_range.
+		wanInfo := &rc.RelayInfo{OriginModelName: "wan3.0-video", ChannelMeta: &rc.ChannelMeta{UpstreamModelName: "wan3.0-video"}}
+		_, err = (&TaskAdaptor{}).convertToAliRequest(wanInfo, rc.TaskSubmitReq{Model: "wan3.0-video", Prompt: "ok", DynamicRange: &drHDR, Duration: 5})
+		require.Error(t, err)
+
+		// 5. ParseTaskResult maps usage.SR=2160 -> "4K" and preserves usage.dynamic_range="hdr".
+		parsed, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{
+			"request_id": "req-4k-1",
+			"output": {"task_id": "up-4k-1", "task_status": "SUCCEEDED", "video_url": "https://oss.example.com/4k.mp4"},
+			"usage": {"video_count": 1, "duration": 2.0, "output_video_duration": 2.0, "input_video_duration": 0.0, "SR": 2160, "dynamic_range": "HDR", "ratio": "UHD"}
+		}`))
+		require.NoError(t, err)
+		require.Equal(t, "4K", parsed.BillingResolution)
+		require.Equal(t, "hdr", parsed.BillingDynamicRange)
+		require.Equal(t, 2.0, parsed.BillableSeconds)
+	})
 }

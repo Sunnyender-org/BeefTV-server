@@ -34,6 +34,7 @@ type GlobalUSDPublicPriceRow struct {
 	// below is what a customer actually pays at each resolution.
 	PerSecondUSD           map[string]float64 `json:"per_second_usd,omitempty"`
 	VideoInputPerSecondUSD map[string]float64 `json:"video_input_per_second_usd,omitempty"`
+	HDRPerSecondUSD        map[string]float64 `json:"hdr_per_second_usd,omitempty"`
 	ReferenceImageUSD      *float64           `json:"reference_image_usd,omitempty"`
 	// Unit names what one PerRequestUSD buys: "image", "second" (480p video)
 	// or "request" when the model is fixed-price but not image or video.
@@ -101,12 +102,20 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 						row.VideoInputPerSecondUSD[res] = outUSD * shape.InputVideoSecondRatio
 					}
 				}
+				if len(shape.HDRMultipliers) > 0 {
+					row.HDRPerSecondUSD = make(map[string]float64, len(shape.HDRMultipliers))
+					for res, mul := range shape.HDRMultipliers {
+						if mul > 0 {
+							row.HDRPerSecondUSD[res] = price.PerRequestUSD * mul
+						}
+					}
+				}
 			}
 			switch name {
 			case ratio_setting.Wan3VideoPrimeModel:
 				row.PricingNote = "Billed on generated and reference video seconds; degraded tasks bill at standard wan3.0-video rates."
 			case ratio_setting.HappyWanVideoPrimeModel:
-				row.PricingNote = "Billed on generated video seconds plus reference video seconds at 60% of the output rate."
+				row.PricingNote = "Billed on generated video seconds plus reference video seconds at 60% of the SDR output rate; 4K HDR adds an output-only HDR surcharge."
 			default:
 				row.PricingNote = "Billed on generated and reference video seconds."
 			}

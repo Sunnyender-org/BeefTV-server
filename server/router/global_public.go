@@ -434,7 +434,18 @@ func renderEnglishImagePricingRows(rows []controller.GlobalUSDPublicPriceRow) st
 	return out.String()
 }
 
-func renderEnglishVideoPricingRows(rows []controller.GlobalUSDPublicPriceRow) string {
+func englishVideoPricingResolutions(rows []controller.GlobalUSDPublicPriceRow) []string {
+	resolutions := []string{"480p", "720p", "1080p"}
+	for _, item := range rows {
+		if item.PerSecondUSD["4k"] > 0 {
+			resolutions = append(resolutions, "4k")
+			break
+		}
+	}
+	return resolutions
+}
+
+func renderEnglishVideoPricingRows(rows []controller.GlobalUSDPublicPriceRow, resolutions []string) string {
 	var out strings.Builder
 	for _, item := range rows {
 		referenceImage := "—"
@@ -442,8 +453,20 @@ func renderEnglishVideoPricingRows(rows []controller.GlobalUSDPublicPriceRow) st
 			referenceImage = `<span>` + formatEnglishUSD(*item.ReferenceImageUSD) + `<small> / image</small></span>`
 		}
 		out.WriteString(`<tr>` + englishPricingModelCell(item))
-		for _, resolution := range []string{"480p", "720p", "1080p"} {
-			out.WriteString(`<td data-label="` + resolution + `"><span>` + formatEnglishUSD(item.PerSecondUSD[resolution]) + `<small> / second</small></span></td>`)
+		for _, resolution := range resolutions {
+			label := resolution
+			if resolution == "4k" {
+				label = "4K"
+			}
+			rate := item.PerSecondUSD[resolution]
+			cell := "—"
+			if rate > 0 {
+				cell = `<span>` + formatEnglishUSD(rate) + `<small> / second</small></span>`
+				if hdr := item.HDRPerSecondUSD[resolution]; hdr > 0 {
+					cell += `<br><small>HDR +` + formatEnglishUSD(hdr) + ` / second</small>`
+				}
+			}
+			out.WriteString(`<td data-label="` + label + `">` + cell + `</td>`)
 		}
 		out.WriteString(`<td data-label="Input image">` + referenceImage + `</td>`)
 		out.WriteString(englishPricingComparisonCell(item) + `</tr>`)
@@ -465,9 +488,20 @@ func renderEnglishPricingBody(pricebook controller.GlobalUSDPublicPricebook) str
 			renderEnglishImagePricingRows(image)))
 	}
 	if len(video) > 0 {
+		videoResolutions := englishVideoPricingResolutions(video)
+		var headers strings.Builder
+		headers.WriteString(`<th>Model</th>`)
+		for _, resolution := range videoResolutions {
+			if resolution == "4k" {
+				headers.WriteString(`<th>4K</th>`)
+			} else {
+				headers.WriteString(`<th>` + resolution + `</th>`)
+			}
+		}
+		headers.WriteString(`<th>Input image</th><th>Vs official</th>`)
 		tables.WriteString(englishPricingTable("Video models", "USD per generated second, by output resolution",
-			`<th>Model</th><th>480p</th><th>720p</th><th>1080p</th><th>Input image</th><th>Vs official</th>`,
-			renderEnglishVideoPricingRows(video)))
+			headers.String(),
+			renderEnglishVideoPricingRows(video, videoResolutions)))
 	}
 	if tables.Len() == 0 {
 		tables.WriteString(`<div class="price-table-wrap"><table><tbody><tr><td class="empty-pricebook" colspan="6">No public model prices are available right now. Check the authenticated model catalog before sending a request.</td></tr></tbody></table></div>`)

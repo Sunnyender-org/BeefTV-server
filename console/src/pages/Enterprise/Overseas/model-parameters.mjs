@@ -581,10 +581,25 @@ function buildVideoSpecs(modelId, cap) {
     });
   }
   if (Array.isArray(cap.ratios) && cap.ratios.length > 0) {
+    const fourKRatios = Array.isArray(cap.controls?.fourKRatios) ? cap.controls.fourKRatios.filter(Boolean) : [];
+    const ratioValues = fourKRatios.length > 0
+      ? `${cap.ratios.join(' / ')}；4K 专属 ${fourKRatios.join(' / ')}`
+      : cap.ratios.join(' / ');
     rows.push({
       field: 'options.ratio',
-      values: `${cap.ratios.join(' / ')}${cap.defaultRatio ? ` · 默认 ${cap.defaultRatio}` : ''}`,
-      note: '画幅比例',
+      values: `${ratioValues}${cap.defaultRatio ? ` · 默认 ${cap.defaultRatio}` : ''}`,
+      note: fourKRatios.length > 0 ? '画幅比例（4K 专属画幅仅限文生与全能参考，图生与编辑/延长不可用）' : '画幅比例',
+    });
+  }
+  if (Array.isArray(cap.controls?.dynamicRange) && cap.controls.dynamicRange.length > 0) {
+    const hdrResolutions = Array.isArray(cap.controls?.dynamicRangeResolutions)
+      ? cap.controls.dynamicRangeResolutions.filter(Boolean)
+      : [];
+    const hdrScope = hdrResolutions.length > 0 ? `（HDR 仅支持 ${hdrResolutions.join(' / ')}）` : '';
+    rows.push({
+      field: 'options.dynamic_range',
+      values: `${cap.controls.dynamicRange.join(' / ')} · 默认 ${cap.controls.dynamicRange[0]}`,
+      note: `动态范围${hdrScope}`,
     });
   }
   const durationText = formatDurationValues(cap.duration);

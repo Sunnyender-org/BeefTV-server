@@ -712,3 +712,171 @@ func TestHappyWanAndPrimeSplitRateSettlementAndReceipts(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(hiddenBody), "last_frame_url")
 }
+
+func TestHappyWanPrime4KSDRAndHDRSettlementAndReceipts(t *testing.T) {
+	// 1. 4K HDR 2s without reference video: 2 * 3.40 = ¥6.80.
+	task := seedAtomicBillingTask(t, model.WalletMarketEnterprise)
+	task.Properties.OriginModelName = ratio_setting.HappyWanVideoPrimeModel
+	task.Properties.UpstreamModelName = ratio_setting.HappyWanVideoPrimeModel
+	task.Quota = 4000000 // ¥8.00 reserved
+	task.PrivateData.WalletPreConsumed = 4000000
+	task.PrivateData.OriginalReservedQuota = 4000000
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		OriginModelName:     ratio_setting.HappyWanVideoPrimeModel,
+		BillingCurrency:     "CNY",
+		PerCallBilling:      true,
+		ModelPrice:          0.40,
+		DowngradeModelPrice: 0.24,
+		GroupRatio:          1,
+		OtherRatios:         map[string]float64{"resolution-4K-HDR": 8.5, "seconds": 2},
+		PreConsumed:         true,
+	}
+	task.Data = []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://example.com/4k-hdr.mp4"},"usage":{"duration":2.0,"output_video_duration":2.0,"input_video_duration":0.0,"SR":2160,"dynamic_range":"hdr"}}`)
+	require.NoError(t, task.Update())
+
+	out2, in0 := 2.0, 0.0
+	task.Status = model.TaskStatusSuccess
+	resultHDR := &rc.TaskInfo{
+		Status:                model.TaskStatusSuccess,
+		BillableSeconds:       2.0,
+		BillableOutputSeconds: &out2,
+		BillableInputSeconds:  &in0,
+		BillingResolution:     "4K",
+		BillingDynamicRange:   "hdr",
+	}
+	won, err := FinalizePolledTaskBilling(context.Background(), &mockAdaptor{}, task, model.TaskStatusInProgress, resultHDR)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	persisted := readTask(t, task.ID)
+	require.Equal(t, common.QuotaFromFloat(6.80*common.QuotaPerUnit), persisted.Quota)
+	require.Equal(t, map[string]any{
+		"billing_mode":       "video_seconds",
+		"resolution":         "4k",
+		"dynamic_range":      "hdr",
+		"output_seconds":     2.0,
+		"total_seconds":      2.0,
+		"currency":           "CNY",
+		"output_price_cny":   3.4,
+		"settled_amount_cny": 6.8,
+	}, persisted.PrivateData.BillingContext.VideoSecondBilling)
+	require.Equal(t, persisted.PrivateData.BillingContext.VideoSecondBilling, model.PublicTaskVideoSecondBilling(persisted))
+
+	// Historical reconstruction from task.Data (SR=2160 + dynamic_range=hdr) matches identically.
+	persisted.PrivateData.BillingContext.VideoSecondBilling = nil
+	require.Equal(t, map[string]any{
+		"billing_mode":       "video_seconds",
+		"resolution":         "4k",
+		"dynamic_range":      "hdr",
+		"output_seconds":     2.0,
+		"total_seconds":      2.0,
+		"currency":           "CNY",
+		"output_price_cny":   3.4,
+		"settled_amount_cny": 6.8,
+	}, model.PublicTaskVideoSecondBilling(persisted))
+
+	// 2. 4K HDR 5s output + 5s reference video: 5*3.40 + 5*1.77 = ¥25.85 (NO HDR surcharge on input video).
+	primeRef := &model.Task{
+		Status: model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			WalletMarket:        model.WalletMarketEnterprise,
+			ReferenceMediaKinds: []string{"video"},
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName:     ratio_setting.HappyWanVideoPrimeModel,
+				BillingCurrency:     "CNY",
+				PerCallBilling:      true,
+				ModelPrice:          0.40,
+				DowngradeModelPrice: 0.24,
+				GroupRatio:          1,
+			},
+		},
+	}
+	out5, in5 := 5.0, 5.0
+	hdrRefQuota, err := wan3FinalQuota(primeRef, &rc.TaskInfo{
+		BillableSeconds:       10.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in5,
+		BillingResolution:     "4K",
+		BillingDynamicRange:   "hdr",
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat((5*3.40+5*1.77)*common.QuotaPerUnit), hdrRefQuota)
+
+	receipt := model.BuildWan3VideoSecondBillingForServedModelWithDynamicRange(
+		primeRef.PrivateData.BillingContext,
+		model.WalletMarketEnterprise,
+		"4K", "hdr", "", 10.0, &out5, &in5,
+	)
+	require.Equal(t, "4k", receipt["resolution"])
+	require.Equal(t, "hdr", receipt["dynamic_range"])
+	require.Equal(t, 3.4, receipt["output_price_cny"])
+	require.Equal(t, 1.77, receipt["video_input_price_cny"])
+
+	// 3. 4K SDR 5s output + 5s reference video: 5*2.95 + 5*1.77 = ¥23.60.
+	sdrRefQuota, err := wan3FinalQuota(primeRef, &rc.TaskInfo{
+		BillableSeconds:       10.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in5,
+		BillingResolution:     "4K",
+		BillingDynamicRange:   "sdr",
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat((5*2.95+5*1.77)*common.QuotaPerUnit), sdrRefQuota)
+
+	// 4. Downgrade guard: 4K task on happywan-prime must NEVER downgrade to standard happywan.
+	noDowngrade4K, err := wan3FinalQuota(primeRef, &rc.TaskInfo{
+		BillableSeconds:       5.0,
+		BillableOutputSeconds: &out5,
+		BillableInputSeconds:  &in0,
+		BillingResolution:     "4K",
+		BillingDynamicRange:   "sdr",
+		ServedModel:           ratio_setting.HappyWanVideoModel,
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat((5*2.95)*common.QuotaPerUnit), noDowngrade4K)
+
+	// 5. Fallback to frozen HDR reservation marker only when upstream omits dynamic_range.
+	fallbackTask := &model.Task{
+		Status: model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: ratio_setting.HappyWanVideoPrimeModel,
+				BillingCurrency: "CNY",
+				PerCallBilling:  true,
+				ModelPrice:      0.40,
+				GroupRatio:      1,
+				OtherRatios:     map[string]float64{"resolution-4K-HDR": 8.5},
+			},
+		},
+	}
+	fallbackQuota, err := wan3FinalQuota(fallbackTask, &rc.TaskInfo{
+		BillableSeconds:       2.0,
+		BillableOutputSeconds: &out2,
+		BillableInputSeconds:  &in0,
+		BillingResolution:     "4K",
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.QuotaFromFloat(6.80*common.QuotaPerUnit), fallbackQuota)
+
+	// 6. Fail-closed checks: standard happywan rejects 4K; 1080P rejects hdr; invalid dynamic_range fails.
+	stdTask := &model.Task{
+		Status: model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			BillingContext: &model.TaskBillingContext{
+				OriginModelName: ratio_setting.HappyWanVideoModel,
+				BillingCurrency: "CNY",
+				PerCallBilling:  true,
+				ModelPrice:      0.24,
+				GroupRatio:      1,
+			},
+		},
+	}
+	_, err = wan3FinalQuota(stdTask, &rc.TaskInfo{BillableSeconds: 5.0, BillingResolution: "4K"})
+	require.Error(t, err)
+	_, err = wan3FinalQuota(primeRef, &rc.TaskInfo{BillableSeconds: 5.0, BillableOutputSeconds: &out5, BillableInputSeconds: &in0, BillingResolution: "1080P", BillingDynamicRange: "hdr"})
+	require.Error(t, err)
+	_, err = wan3FinalQuota(primeRef, &rc.TaskInfo{BillableSeconds: 5.0, BillableOutputSeconds: &out5, BillableInputSeconds: &in0, BillingResolution: "4K", BillingDynamicRange: "dolby"})
+	require.Error(t, err)
+}

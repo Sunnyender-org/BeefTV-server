@@ -19,6 +19,7 @@ type pricingQuoteTable struct {
 	PerRequest          *float64
 	PerSecond           map[string]float64
 	VideoInputPerSecond map[string]float64
+	HDRPerSecond        map[string]float64
 	ReferenceImage      *float64
 	FreeReferenceImages int
 	Image               *pricingImageTable
@@ -69,6 +70,10 @@ func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable
 		return nil, false
 	}
 	videoInputPerSecond, ok := normalizeResolutionPrices(row.VideoInputPerSecond)
+	if !ok {
+		return nil, false
+	}
+	hdrPerSecond, ok := normalizeResolutionPrices(row.HDRPerSecond)
 	if !ok {
 		return nil, false
 	}
@@ -144,6 +149,7 @@ func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable
 		PerRequest:          row.PerRequest,
 		PerSecond:           perSecond,
 		VideoInputPerSecond: videoInputPerSecond,
+		HDRPerSecond:        hdrPerSecond,
 		ReferenceImage:      row.ReferenceImageCNY,
 		FreeReferenceImages: row.FreeReferenceImages,
 		Image:               image,
@@ -339,7 +345,11 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 }
 
 func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	isHDR := strings.EqualFold(strings.TrimSpace(target.DynamicRange), "hdr")
 	if table.Unit == "second" && table.PerRequest != nil && *table.PerRequest > 0 {
+		if isHDR {
+			return pricingUnknown("当前模型不支持 HDR")
+		}
 		rate := *table.PerRequest
 		isDepth := ratio_setting.IsSelfHostedVideoDepthModel(target.Model)
 		if !(target.Seconds > 0) {
@@ -363,17 +373,29 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 	if resolution == "" {
 		return pricingUnknown("分辨率未定，暂无价格")
 	}
-	if !(target.Seconds > 0) {
-		return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
-	}
-	seconds := target.Seconds
 	if rate, ok := table.PerSecond[resolution]; ok {
+		hdrSurcharge := 0.0
+		if isHDR {
+			hdrSurcharge = table.HDRPerSecond[resolution]
+			if hdrSurcharge <= 0 {
+				return pricingUnknown(resolution + " 不支持 HDR")
+			}
+		}
+		if !(target.Seconds > 0) {
+			return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
+		}
+		seconds := target.Seconds
+		effectiveRate := rate + hdrSurcharge
+		resLabel := resolution
+		if isHDR {
+			resLabel = resolution + " HDR"
+		}
 		if target.ReferenceVideos > 0 {
 			if input, declared := table.VideoInputPerSecond[resolution]; !declared || input > 0 {
-				if declared && input > 0 && math.Abs(input-rate) > 1e-9 {
-					return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", resolution, pricingYuan(rate), pricingYuan(input)))
+				if declared && input > 0 && math.Abs(input-effectiveRate) > 1e-9 {
+					return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", resLabel, pricingYuan(effectiveRate), pricingYuan(input)))
 				}
-				return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resolution, pricingYuan(rate)))
+				return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resLabel, pricingYuan(effectiveRate)))
 			}
 		}
 		if invoice := table.ReferenceInvoice; invoice != nil && (target.ReferenceImages > 0 || target.ReferenceVideos > 0) {
@@ -387,12 +409,19 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 		if table.ReferenceImage != nil && *table.ReferenceImage > 0 {
 			paid, refPrice = max(target.ReferenceImages-table.FreeReferenceImages, 0), *table.ReferenceImage
 		}
-		basis := fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate), pricingNumber(seconds))
+		basis := fmt.Sprintf("%s %s/秒 × %s 秒", resLabel, pricingYuan(effectiveRate), pricingNumber(seconds))
 		if paid > 0 {
 			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", paid, pricingYuan(refPrice))
 		}
-		return pricingKnown((rate*seconds+refPrice*float64(paid))*float64(count), false, pricingWithCount(basis, count))
+		return pricingKnown((effectiveRate*seconds+refPrice*float64(paid))*float64(count), false, pricingWithCount(basis, count))
 	}
+	if isHDR {
+		return pricingUnknown(resolution + " 不支持 HDR")
+	}
+	if !(target.Seconds > 0) {
+		return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
+	}
+	seconds := target.Seconds
 	tokens := pricingTokenRate(table, resolution)
 	if target.ReferenceVideos > 0 {
 		if tokens != nil {

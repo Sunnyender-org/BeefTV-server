@@ -169,15 +169,27 @@ func UsesDomesticVideoPriceLadder(group string) bool {
 // is a fixed multiple of it taken from the xAI list price ratios.
 type VideoUSDShape struct {
 	ResolutionMultipliers map[string]float64 `json:"resolution_multipliers"`
+	HDRMultipliers        map[string]float64 `json:"hdr_multipliers,omitempty"`
 	InputImageRatio       float64            `json:"input_image_ratio"`
 	InputVideoSecondRatio float64            `json:"input_video_second_ratio"`
 }
 
 var videoUSDShapes = map[string]VideoUSDShape{
-	Wan3VideoModel:          {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
-	Wan3VideoPrimeModel:     {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
-	HappyWanVideoModel:      {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
-	HappyWanVideoPrimeModel: {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}, InputVideoSecondRatio: HappyWanPrimeInputVideoRatio},
+	Wan3VideoModel:      {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
+	Wan3VideoPrimeModel: {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
+	HappyWanVideoModel:  {ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 2, "1080p": 4}},
+	HappyWanVideoPrimeModel: {
+		ResolutionMultipliers: map[string]float64{
+			"480p":  1,
+			"720p":  2,
+			"1080p": 4,
+			"4k":    HappyWanPrime4KResolutionRatio,
+		},
+		HDRMultipliers: map[string]float64{
+			"4k": HappyWanPrime4KHDRSurchargeRatio,
+		},
+		InputVideoSecondRatio: HappyWanPrimeInputVideoRatio,
+	},
 	// xAI list: 480p $0.08/s, 720p $0.14/s, 1080p $0.25/s, image input $0.01, video input $0.01/s.
 	GrokVideo15Model: {
 		ResolutionMultipliers: map[string]float64{"480p": 1, "720p": 1.75, "1080p": 3.125},

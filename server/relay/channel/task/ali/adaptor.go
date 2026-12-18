@@ -54,7 +54,8 @@ type AliVideoInput struct {
 type AliVideoParameters struct {
 	ReferenceTaskType string `json:"reference_task_type,omitempty"`
 	Ratio             string `json:"ratio,omitempty"`
-	Resolution        string `json:"resolution,omitempty"`        // 分辨率: 480P/720P/1080P（图生视频、首尾帧生视频）
+	Resolution        string `json:"resolution,omitempty"`        // 分辨率: 480P/720P/1080P/4K
+	DynamicRange      string `json:"dynamic_range,omitempty"`     // 动态范围: sdr/hdr（仅 happywan-prime 4K 支持 hdr）
 	Size              string `json:"size,omitempty"`              // 尺寸: 如 "832*480"（文生视频）
 	Duration          int    `json:"duration,omitempty"`          // 时长: Wan3 2-30秒, HappyWan 2-45秒或-1
 	PromptExtend      *bool  `json:"prompt_extend,omitempty"`     // 是否开启prompt智能改写
@@ -102,6 +103,7 @@ type AliUsage struct {
 	InputVideoDuration  json.Number  `json:"input_video_duration,omitempty"`
 	VideoCount          dto.IntValue `json:"video_count,omitempty"`
 	SR                  dto.IntValue `json:"SR,omitempty"`
+	DynamicRange        string       `json:"dynamic_range,omitempty"`
 	FPS                 dto.IntValue `json:"fps,omitempty"`
 	Ratio               string       `json:"ratio,omitempty"`
 	OutputFormat        string       `json:"output_format,omitempty"`
@@ -258,6 +260,20 @@ func sizeToResolution(size string) (string, error) {
 	return "", fmt.Errorf("invalid size: %s", size)
 }
 
+func normalizeAliResolutionParam(raw string) string {
+	trimmed := strings.ToUpper(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "4K" || trimmed == "2160P" || trimmed == "2160" {
+		return "4K"
+	}
+	if !strings.HasSuffix(trimmed, "P") {
+		return trimmed + "P"
+	}
+	return trimmed
+}
+
 func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) {
 	otherRatios := make(map[string]float64)
 	aliRatios := map[string]map[string]float64{
@@ -308,17 +324,18 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 		}
 		resolution = toResolution
 	} else {
-		resolution = strings.ToUpper(aliReq.Parameters.Resolution)
-		if !strings.HasSuffix(resolution, "P") {
-			resolution = resolution + "P"
-		}
+		resolution = normalizeAliResolutionParam(aliReq.Parameters.Resolution)
 	}
 	if ratio_setting.IsAliOmniVideoModel(aliReq.Model) {
-		ratio, ok := ratio_setting.Wan3ResolutionRatio(resolution)
+		outRatio, _, hdrRatio, ok := ratio_setting.AliOmniPricingRatios(aliReq.Model, resolution, aliReq.Parameters.DynamicRange)
 		if !ok {
 			return nil, fmt.Errorf("unpriced %s resolution", aliReq.Model)
 		}
-		otherRatios["resolution-"+resolution] = ratio
+		key := "resolution-" + resolution
+		if hdrRatio > 0 {
+			key += "-HDR"
+		}
+		otherRatios[key] = outRatio
 		return otherRatios, nil
 	}
 	if otherRatio, ok := aliRatios[aliReq.Model]; ok {
@@ -369,12 +386,7 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 		if strings.Contains(req.Size, "*") {
 			aliReq.Parameters.Size = req.Size
 		} else {
-			resolution := strings.ToUpper(req.Size)
-			// 支持 480p, 720p, 1080p 或 480P, 720P, 1080P
-			if !strings.HasSuffix(resolution, "P") {
-				resolution = resolution + "P"
-			}
-			aliReq.Parameters.Resolution = resolution
+			aliReq.Parameters.Resolution = normalizeAliResolutionParam(req.Size)
 		}
 	} else {
 		// 根据模型设置默认分辨率
@@ -559,7 +571,15 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		}
 		measuredRefSeconds := MeasuredReferenceVideoSeconds(c, aliReq.Input.Media)
 		isEdit := aliReq.Parameters != nil && strings.EqualFold(strings.TrimSpace(aliReq.Parameters.ReferenceTaskType), "edit")
-		otherRatios["seconds"] = ratio_setting.HappyWanEstimatedReserveSecondsWithMeasured(aliReq.Parameters.Duration, hasReferenceVideo, isEdit, aliReq.Model, measuredRefSeconds)
+		otherRatios["seconds"] = ratio_setting.HappyWanEstimatedReserveSecondsForPricing(
+			aliReq.Parameters.Duration,
+			hasReferenceVideo,
+			isEdit,
+			aliReq.Model,
+			aliReq.Parameters.Resolution,
+			aliReq.Parameters.DynamicRange,
+			measuredRefSeconds,
+		)
 	} else if ratio_setting.IsWan3VideoModel(aliReq.Model) {
 		hasReferenceVideo := false
 		for _, m := range aliReq.Input.Media {
@@ -705,7 +725,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	if aliResp.Usage != nil {
 		taskResult.BillableSeconds, _ = aliResp.Usage.Duration.Float64()
 		if sr := int(aliResp.Usage.SR); sr > 0 {
-			taskResult.BillingResolution = fmt.Sprintf("%dP", sr)
+			taskResult.BillingResolution = ratio_setting.AliOmniSRToResolution(sr)
+		}
+		if dr := strings.ToLower(strings.TrimSpace(aliResp.Usage.DynamicRange)); dr != "" {
+			taskResult.BillingDynamicRange = dr
 		}
 		if rawOut := strings.TrimSpace(aliResp.Usage.OutputVideoDuration.String()); rawOut != "" {
 			if outSec, err := aliResp.Usage.OutputVideoDuration.Float64(); err == nil && !math.IsNaN(outSec) && !math.IsInf(outSec, 0) && outSec >= 0 {

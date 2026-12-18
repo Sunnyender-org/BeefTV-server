@@ -39,6 +39,15 @@ export const videoSecondPriceRows = (record, group) => {
   });
 };
 
+const resolutionSortRank = (resolution) => {
+  const token = String(resolution || '').trim().toLowerCase();
+  const kMatch = token.match(/^(\d+(?:\.\d+)?)k$/);
+  if (kMatch) return Number(kMatch[1]) * 1000;
+  const pMatch = token.match(/^(\d+)p?$/);
+  if (pMatch) return Number(pMatch[1]);
+  return Number.MAX_SAFE_INTEGER;
+};
+
 // These tiers multiply the same saved base and group factor used by the relay.
 export const meteredVideoPriceRows = (record, multiplier, format) => {
   const tiers = record?.video_second_multipliers;
@@ -50,5 +59,5 @@ export const meteredVideoPriceRows = (record, multiplier, format) => {
       resolution,
       outputPrice: format(base * Number(factor), 6),
     }))
-    .sort((a, b) => parseInt(a.resolution) - parseInt(b.resolution));
+    .sort((a, b) => resolutionSortRank(a.resolution) - resolutionSortRank(b.resolution));
 };
