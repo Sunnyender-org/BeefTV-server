@@ -487,7 +487,7 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 			} else {
 				q.Image, q.Video = output.Image, output.Video
 				if (spec.MediaType == "image" && (q.Image == nil || q.Video != nil)) || (spec.MediaType == "video" && (q.Video == nil || q.Image != nil)) {
-					return nil, fmt.Errorf("Topaz result media type mismatch")
+					return nil, relaycommon.NewTerminalSuccessMissingOutputError("Topaz result media type mismatch")
 				}
 			}
 			// Delivery queries never wait for the separate billing API. The
@@ -547,14 +547,15 @@ func (a *UpscaleAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, er
 			file = q.Video
 		}
 		if file == nil {
-			return nil, fmt.Errorf("Topaz completion is missing result")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Topaz completion is missing result")
 		}
 		u, err := url.Parse(file.URL)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-			return nil, fmt.Errorf("invalid Topaz result URL")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("invalid Topaz result URL")
 		}
-		if q.Image != nil && file.ContentType != "" && file.ContentType != "image/png" && file.ContentType != "image/jpeg" || q.Video != nil && file.ContentType != "" && file.ContentType != "video/mp4" {
-			return nil, fmt.Errorf("invalid Topaz output format")
+		ct := normalizedMediaType(file.ContentType)
+		if q.Image != nil && ct != "" && ct != "image/png" && ct != "image/jpeg" || q.Video != nil && ct != "" && ct != "video/mp4" {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("invalid Topaz output format")
 		}
 		result.Status, result.Progress, result.Url = model.TaskStatusSuccess, taskcommon.ProgressComplete, file.URL
 	default:

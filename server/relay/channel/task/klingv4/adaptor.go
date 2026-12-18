@@ -564,7 +564,7 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 			}
 		}
 		if videoURL == "" {
-			return nil, fmt.Errorf("Kling 4.0 task succeeded without a video output")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Kling 4.0 task succeeded without a video output")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

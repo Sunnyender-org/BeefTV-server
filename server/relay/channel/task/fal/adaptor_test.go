@@ -273,3 +273,44 @@ func TestFalBuildRequestURLDeferredActionRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestFalParseTaskResultNormalizesContentTypeAndClassifiesMissingURL(t *testing.T) {
+	a := &TaskAdaptor{}
+	// Uppercase / parameterized video/mp4 Content-Type must succeed.
+	ok, err := a.ParseTaskResult([]byte(`{"request_id":"req-1","status":"COMPLETED","video":{"url":"https://cdn.example.com/out.mp4","content_type":"VIDEO/MP4; charset=binary"}}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusSuccess, ok.Status)
+	require.Equal(t, "https://cdn.example.com/out.mp4", ok.Url)
+
+	// Completed with missing video object or non-HTTPS URL must classify as terminal missing output.
+	for _, raw := range []string{
+		`{"request_id":"req-2","status":"COMPLETED"}`,
+		`{"request_id":"req-3","status":"COMPLETED","video":{"url":"http://cdn.example.com/out.mp4","content_type":"video/mp4"}}`,
+		`{"request_id":"req-4","status":"COMPLETED","video":{"url":"https://cdn.example.com/out.mp4","content_type":"text/html"}}`,
+	} {
+		res, err := a.ParseTaskResult([]byte(raw))
+		require.Nil(t, res, raw)
+		require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput, raw)
+	}
+
+	// UpscaleAdaptor FetchTaskWithContext and ParseTaskResult must also classify empty/mismatched terminal outputs.
+	service.InitHttpClient()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/status") {
+			io.WriteString(w, `{"request_id":"req-empty","status":"COMPLETED"}`)
+			return
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	ua := &UpscaleAdaptor{}
+	_, err = ua.FetchTaskWithContext(context.Background(), srv.URL, "k", map[string]any{
+		"task_id": "req-empty",
+		"model":   ratio_setting.TopazProteus,
+	}, "")
+	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+
+	res, err := ua.ParseTaskResult([]byte(`{"request_id":"req-fmt","status":"COMPLETED","video":{"url":"https://cdn.example.com/out.mp4","content_type":"text/html"}}`))
+	require.Nil(t, res)
+	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+}

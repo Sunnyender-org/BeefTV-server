@@ -421,12 +421,12 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 			return info, nil
 		}
 		if q.Content == nil || strings.TrimSpace(q.Content.VideoURL) == "" {
-			return nil, fmt.Errorf("Sand AI task succeeded without a video result")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Sand AI task succeeded without a video result")
 		}
 		videoURL := strings.TrimSpace(q.Content.VideoURL)
 		u, err := url.Parse(videoURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return nil, fmt.Errorf("Sand AI result has no valid HTTPS video URL")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Sand AI result has no valid HTTPS video URL")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

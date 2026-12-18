@@ -436,3 +436,44 @@ func TestVODWan3PreservesMediaSlotForReadTimeAttribution(t *testing.T) {
 	require.Equal(t, "InvalidParameter", errObj["code"])
 	require.Equal(t, "第 1 段参考音频（@音频1）时长超出上限（当前约 19.1 秒，上限 15 秒），本次未扣费，请裁剪到 15 秒以内后重试", errObj["message"])
 }
+
+func TestVODWan3AllowsLastFrameMetadataFallbackAndClassifiesMissingURL(t *testing.T) {
+	a := &TaskAdaptor{action: constant.TaskActionText2Video}
+	// Attached last_frame_url + zeroed Usage.TotalSeconds (with omitted or zero OutputSeconds)
+	// falls back to MetaData.VideoDuration on no-ref tasks.
+	for _, usageJSON := range []string{`{"TotalSeconds":0}`, `{"OutputSeconds":0,"TotalSeconds":0}`} {
+		body := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"vod-wan3-fallback","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/last.png","UsageType":"last_frame_url"},{"FileUrl":"https://example.com/result.mp4","MetaData":{"VideoDuration":5.042}}],"Usage":` + usageJSON + `}}}}`)
+		r, err := a.ParseTaskResult(body)
+		require.NoError(t, err, usageJSON)
+		require.EqualValues(t, model.TaskStatusSuccess, r.Status)
+		require.Equal(t, "https://example.com/result.mp4", r.Url)
+		require.Equal(t, 5.0, r.BillableSeconds)
+	}
+
+	// Sub-frame jitter on a no-ref task clamps total and outSec together before checking inSec.
+	jitterNoRef := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"vod-wan3-jitter","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"OutputSeconds":5.03,"TotalSeconds":5.03}}}}}`)
+	rJitter, err := a.ParseTaskResult(jitterNoRef)
+	require.NoError(t, err)
+	require.Equal(t, 5.0, rJitter.BillableSeconds)
+	require.NotNil(t, rJitter.BillableOutputSeconds)
+	require.Equal(t, 5.0, *rJitter.BillableOutputSeconds)
+	require.NotNil(t, rJitter.BillableInputSeconds)
+	require.Equal(t, 0.0, *rJitter.BillableInputSeconds)
+
+	// Sub-frame jitter on a reference-video task clamps outSec and syncs BillableSeconds = outSec + inSec.
+	aRef := &TaskAdaptor{action: constant.TaskActionReferenceGenerate}
+	jitterRef := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"vod-wan3-ref-jitter","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"OutputSeconds":5.03,"InputSeconds":5.0,"TotalSeconds":10.03}}}}}`)
+	rRef, err := aRef.ParseTaskResult(jitterRef)
+	require.NoError(t, err)
+	require.Equal(t, 10.0, rRef.BillableSeconds)
+	require.NotNil(t, rRef.BillableOutputSeconds)
+	require.Equal(t, 5.0, *rRef.BillableOutputSeconds)
+	require.NotNil(t, rRef.BillableInputSeconds)
+	require.Equal(t, 5.0, *rRef.BillableInputSeconds)
+
+	// Missing output URL classifies as terminal-success missing output.
+	empty := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"vod-wan3-empty","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[],"Usage":{"TotalSeconds":5}}}}}`)
+	rEmpty, err := a.ParseTaskResult(empty)
+	require.Nil(t, rEmpty)
+	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+}

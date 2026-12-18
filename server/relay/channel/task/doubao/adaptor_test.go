@@ -153,13 +153,22 @@ func TestSeedanceTerminalStatesAndUsage(t *testing.T) {
 		})
 	}
 	for _, usage := range []string{`{"completion_tokens":40594,"total_tokens":40594}`, `{"completion_tokens":40594}`} {
-		result, err := a.ParseTaskResult([]byte(`{"model":"doubao-seedance-2-0-260128","status":"succeeded","usage":` + usage + `}`))
+		result, err := a.ParseTaskResult([]byte(`{"model":"doubao-seedance-2-0-260128","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"},"usage":` + usage + `}`))
 		require.NoError(t, err)
 		require.Equal(t, 40594, result.TotalTokens)
 	}
-	_, err := a.ParseTaskResult([]byte(`{"model":"doubao-seedance-2-0-260128","status":"succeeded"}`))
+	_, err := a.ParseTaskResult([]byte(`{"model":"doubao-seedance-2-0-260128","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"}}`))
 	require.ErrorContains(t, err, "missing billable token usage")
-	_, err = a.ParseTaskResult([]byte(`{"model":"doubao-seedance-1-0-pro-250528","status":"succeeded"}`))
+	require.NotErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+	for _, emptyOut := range []string{
+		`{"model":"doubao-seedance-2-0-260128","status":"succeeded"}`,
+		`{"model":"doubao-seedance-2-0-260128","status":"succeeded","usage":{"completion_tokens":40594,"total_tokens":40594}}`,
+		`{"model":"doubao-seedance-2-0-260128","status":"succeeded","content":{"video_url":"https://user:pass@example.invalid/out.mp4"},"usage":{"completion_tokens":40594,"total_tokens":40594}}`,
+	} {
+		_, err = a.ParseTaskResult([]byte(emptyOut))
+		require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput, emptyOut)
+	}
+	_, err = a.ParseTaskResult([]byte(`{"model":"doubao-seedance-1-0-pro-250528","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"}}`))
 	require.NoError(t, err) // Preserve older per-request models without usage.
 }
 
@@ -181,7 +190,7 @@ func TestWhatsTokenMiniActualTokenBilling(t *testing.T) {
 			raw, err := io.ReadAll(body)
 			require.NoError(t, err)
 			require.Contains(t, string(raw), `"model":"seedance-2.0-mini"`)
-			result, err := a.ParseTaskResult([]byte(`{"model":"seedance-2.0-mini","status":"succeeded","usage":{"total_tokens":40594,"completion_tokens":30000}}`))
+			result, err := a.ParseTaskResult([]byte(`{"model":"seedance-2.0-mini","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"},"usage":{"total_tokens":40594,"completion_tokens":30000}}`))
 			require.NoError(t, err)
 			actualUSD := float64(result.TotalTokens) * 3.5 / 1e6
 			for _, factor := range a.EstimateBilling(c, info) {
@@ -190,7 +199,7 @@ func TestWhatsTokenMiniActualTokenBilling(t *testing.T) {
 			require.InDelta(t, wantUSD, actualUSD, 1e-10)
 		}
 	}
-	_, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{"model":"seedance-2.0-mini","status":"succeeded"}`))
+	_, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{"model":"seedance-2.0-mini","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"}}`))
 	require.ErrorContains(t, err, "missing billable token usage")
 	_, err = (&requestPayload{Model: "seedance-2.0-mini", Resolution: "1080p"}).billingRatio("seedance-2.0-mini")
 	require.ErrorContains(t, err, "no configured video token price")
@@ -272,7 +281,7 @@ func TestSeedanceTaskActionAndParseResultBillingMetadata(t *testing.T) {
 	require.Equal(t, constant.TaskActionGenerate, seedanceTaskAction(&requestPayload{DraftTaskID: "draft-1"}))
 
 	a := &TaskAdaptor{}
-	res, err := a.ParseTaskResult([]byte(`{"model":"dreamina-seedance-2-0-fast-260128","status":"succeeded","resolution":"480p","duration":5,"usage":{"total_tokens":120946,"completion_tokens":120946}}`))
+	res, err := a.ParseTaskResult([]byte(`{"model":"dreamina-seedance-2-0-fast-260128","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"},"resolution":"480p","duration":5,"usage":{"total_tokens":120946,"completion_tokens":120946}}`))
 	require.NoError(t, err)
 	require.Equal(t, 120946, res.TotalTokens)
 	require.Equal(t, "480p", res.BillingResolution)

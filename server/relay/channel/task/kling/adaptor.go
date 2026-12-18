@@ -390,7 +390,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskInfo.Status = model.TaskStatusSuccess
 		if videos := resPayload.Data.TaskResult.Videos; len(videos) > 0 {
 			video := videos[0]
-			taskInfo.Url = video.Url
+			taskInfo.Url = strings.TrimSpace(video.Url)
+		}
+		if !relaycommon.IsDeliverableHTTPSMediaURL(taskInfo.Url) {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("kling task succeeded without valid HTTPS video url")
 		}
 		if tokens, err := strconv.ParseFloat(resPayload.Data.FinalUnitDeduction, 64); err == nil {
 			rounded := int(math.Ceil(tokens))

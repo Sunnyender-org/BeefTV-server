@@ -70,3 +70,15 @@ func TestJimengMapsTopLevelAspectRatioRatioAndSize(t *testing.T) {
 		})
 	}
 }
+
+func TestJimengParseTaskResultClassifiesMissingURLOnDone(t *testing.T) {
+	a := &TaskAdaptor{}
+	for _, body := range []string{
+		`{"code":10000,"message":"ok","data":{"status":"done","video_url":""}}`,
+		`{"code":10000,"message":"ok","data":{"status":"done","video_url":"http://example.invalid/out.mp4"}}`,
+	} {
+		res, err := a.ParseTaskResult([]byte(body))
+		require.Nil(t, res, body)
+		require.ErrorIs(t, err, rc.ErrTerminalSuccessMissingOutput, body)
+	}
+}

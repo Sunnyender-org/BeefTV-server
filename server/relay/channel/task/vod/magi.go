@@ -215,11 +215,11 @@ func parseMagi2Result(t *videoTask) (*relaycommon.TaskInfo, error) {
 		break
 	}
 	if videoURL == "" {
-		return nil, errors.New("finished VOD MAGI-2 task is missing its video")
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD MAGI-2 task is missing its video")
 	}
 	parsed, err := url.Parse(videoURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return nil, errors.New("finished VOD MAGI-2 task has no valid HTTPS video URL")
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD MAGI-2 task has no valid HTTPS video URL")
 	}
 	res := strings.TrimSpace(t.Input.OutputConfig.Resolution)
 	if res != "" && !strings.EqualFold(res, "1080P") {
@@ -241,8 +241,11 @@ func parseMagi2Result(t *videoTask) (*relaycommon.TaskInfo, error) {
 		if d := t.Input.OutputConfig.Duration; !math.IsNaN(d) && !math.IsInf(d, 0) && d > 0 && d < maxOut {
 			maxOut = d
 		}
-		if outSec > maxOut+1e-6 {
+		if outSec > maxOut+0.05 {
 			return nil, fmt.Errorf("finished VOD MAGI-2 task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
+		}
+		if outSec > maxOut {
+			outSec = maxOut
 		}
 		if outSec > 0 {
 			r.BillableOutputSeconds = &outSec

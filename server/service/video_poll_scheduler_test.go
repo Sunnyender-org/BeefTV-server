@@ -445,3 +445,139 @@ func TestVideoPollIdleDoesNotScanDatabaseAtWorkerTickRate(t *testing.T) {
 	require.GreaterOrEqual(t, queries.Load(), int32(1))
 	require.LessOrEqual(t, queries.Load(), int32(3))
 }
+
+func TestVideoPollTerminalMissingOutputGraceWindowThenAutoRefund(t *testing.T) {
+	setupPollSchedulerTest(t)
+	seedUser(t, 101, 10000)
+	seedSchedulerTask(t, 11, "empty-output-task", "https://tokenhub.tencentmaas.com")
+	var task model.Task
+	require.NoError(t, model.DB.Where("task_id = ?", "empty-output-task").First(&task).Error)
+	task.UserId = 101
+	task.Quota = 5000
+	task.PrivateData.WalletMarket = model.WalletMarketDomestic
+	require.NoError(t, model.DB.Save(&task).Error)
+	var beforeQuota int
+	require.NoError(t, model.DB.Table("users").Select("quota").Where("id = ?", task.UserId).Scan(&beforeQuota).Error)
+
+	parseErr := relaycommon.NewTerminalSuccessMissingOutputError("TokenHub Previs result has no valid HTTPS video_url")
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		return &schedulerTestAdaptor{
+			fetch: func(context.Context, string) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","video_url":""}`))}, nil
+			},
+			parse: func([]byte) (*relaycommon.TaskInfo, error) {
+				return nil, parseErr
+			},
+		}
+	}
+
+	ctx := context.Background()
+	_, err := model.DiscoverVideoPolls(ctx, 0, 10)
+	require.NoError(t, err)
+
+	pollOnce := func() (model.VideoPoll, model.Task) {
+		require.NoError(t, model.DB.Model(&model.VideoPoll{}).Where("task_id = ?", task.ID).Update("next_poll_at", 0).Error)
+		require.NoError(t, model.DB.Model(&model.VideoPollChannel{}).Where("channel_id = ?", 11).Update("next_start_at", 0).Error)
+		job, err := model.ClaimVideoPoll(ctx, 11, time.Now().UnixMilli(), time.Minute, 8, 4, time.Millisecond)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		executeVideoPoll(ctx, videoPollConfig{Interval: time.Second, Timeout: time.Second}, *job)
+		var poll model.VideoPoll
+		require.NoError(t, model.DB.First(&poll, "task_id = ?", task.ID).Error)
+		var latest model.Task
+		require.NoError(t, model.DB.First(&latest, task.ID).Error)
+		return poll, latest
+	}
+
+	// Polls 1..7 stay in the grace window as empty_output without refunding.
+	for i := 1; i < videoPollEmptyOutputFailThreshold; i++ {
+		poll, latest := pollOnce()
+		require.True(t, poll.Active, "attempt %d", i)
+		require.Equal(t, videoPollErrorCodeEmptyOutput, poll.LastErrorCode, "attempt %d", i)
+		require.Equal(t, i, poll.Failures, "attempt %d", i)
+		require.EqualValues(t, model.TaskStatusInProgress, latest.Status, "attempt %d", i)
+		require.Equal(t, 5000, latest.Quota, "attempt %d", i)
+	}
+
+	// Poll 8 exhausts the grace window and transitions to FAILURE with full refund.
+	poll, latest := pollOnce()
+	require.False(t, poll.Active)
+	require.Empty(t, poll.LastErrorCode)
+	require.Zero(t, poll.Failures)
+	require.EqualValues(t, model.TaskStatusFailure, latest.Status)
+	require.Equal(t, "100%", latest.Progress)
+	require.Equal(t, relaycommon.UpstreamEmptyOutputErrorCode, latest.PrivateData.FailureErrorCode)
+	require.Equal(t, relaycommon.UpstreamEmptyOutputPublicMessage, latest.FailReason)
+	require.Equal(t, relaycommon.UpstreamEmptyOutputPublicMessage, latest.PublicFailReasonForLang(true))
+	require.Equal(t, "Upstream finished the task without returning a usable media file; no charge was incurred, please retry", latest.PublicFailReasonForLang(false))
+	require.Equal(t, model.TaskBillingRefunded, latest.PrivateData.BillingState)
+	require.Zero(t, latest.Quota)
+	var afterQuota int
+	require.NoError(t, model.DB.Table("users").Select("quota").Where("id = ?", task.UserId).Scan(&afterQuota).Error)
+	require.Equal(t, beforeQuota+5000, afterQuota)
+}
+
+func TestVideoPollOrdinaryQueryErrorNeverAutoRefundsAndMigratedEmptyOutputWaitsOneGracePoll(t *testing.T) {
+	setupPollSchedulerTest(t)
+	seedUser(t, 102, 10000)
+	seedSchedulerTask(t, 11, "legacy-query-error", "https://tokenhub.tencentmaas.com")
+	var task model.Task
+	require.NoError(t, model.DB.Where("task_id = ?", "legacy-query-error").First(&task).Error)
+	task.UserId = 102
+	task.Quota = 2000
+	task.PrivateData.WalletMarket = model.WalletMarketDomestic
+	require.NoError(t, model.DB.Save(&task).Error)
+
+	parseErr := errors.New("ordinary temporary query parse error")
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		return &schedulerTestAdaptor{
+			fetch: func(context.Context, string) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","video_url":""}`))}, nil
+			},
+			parse: func([]byte) (*relaycommon.TaskInfo, error) {
+				return nil, parseErr
+			},
+		}
+	}
+
+	ctx := context.Background()
+	_, err := model.DiscoverVideoPolls(ctx, 0, 10)
+	require.NoError(t, err)
+
+	pollOnce := func() (model.VideoPoll, model.Task) {
+		require.NoError(t, model.DB.Model(&model.VideoPoll{}).Where("task_id = ?", task.ID).Update("next_poll_at", 0).Error)
+		require.NoError(t, model.DB.Model(&model.VideoPollChannel{}).Where("channel_id = ?", 11).Update("next_start_at", 0).Error)
+		job, err := model.ClaimVideoPoll(ctx, 11, time.Now().UnixMilli(), time.Minute, 8, 4, time.Millisecond)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		executeVideoPoll(ctx, videoPollConfig{Interval: time.Second, Timeout: time.Second}, *job)
+		var poll model.VideoPoll
+		require.NoError(t, model.DB.First(&poll, "task_id = ?", task.ID).Error)
+		var latest model.Task
+		require.NoError(t, model.DB.First(&latest, task.ID).Error)
+		return poll, latest
+	}
+
+	// Even past threshold, ordinary query_error must NOT auto-refund.
+	for i := 1; i <= videoPollEmptyOutputFailThreshold+2; i++ {
+		poll, latest := pollOnce()
+		require.True(t, poll.Active)
+		require.Equal(t, "query_error", poll.LastErrorCode)
+		require.EqualValues(t, model.TaskStatusInProgress, latest.Status)
+		require.Equal(t, 2000, latest.Quota)
+	}
+
+	// Switching to ErrTerminalSuccessMissingOutput (like existing stuck task 376120
+	// after deploy) waits one grace poll to record empty_output, then refunds on the next.
+	parseErr = relaycommon.NewTerminalSuccessMissingOutputError("TokenHub Previs result has no valid HTTPS video_url")
+	poll, latest := pollOnce()
+	require.True(t, poll.Active)
+	require.Equal(t, videoPollErrorCodeEmptyOutput, poll.LastErrorCode)
+	require.EqualValues(t, model.TaskStatusInProgress, latest.Status)
+
+	poll, latest = pollOnce()
+	require.False(t, poll.Active)
+	require.EqualValues(t, model.TaskStatusFailure, latest.Status)
+	require.Equal(t, model.TaskBillingRefunded, latest.PrivateData.BillingState)
+	require.Zero(t, latest.Quota)
+}

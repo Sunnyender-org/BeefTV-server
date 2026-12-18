@@ -404,12 +404,12 @@ func (a *MagiTaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInf
 			return info, nil
 		}
 		if q.Output == nil || strings.TrimSpace(q.Output.VideoURL) == "" {
-			return nil, errors.New("TokenHub MAGI-2 task succeeded without a video output url")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("TokenHub MAGI-2 task succeeded without a video output url")
 		}
 		videoURL := strings.TrimSpace(q.Output.VideoURL)
 		parsed, err := url.Parse(videoURL)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-			return nil, errors.New("TokenHub MAGI-2 result has no valid HTTPS video URL")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("TokenHub MAGI-2 result has no valid HTTPS video URL")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

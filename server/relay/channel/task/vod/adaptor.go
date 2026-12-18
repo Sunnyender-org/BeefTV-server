@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -534,15 +535,27 @@ func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error)
 	if t.Input.ModelName != "Wan" || t.Input.ModelVersion != "3.0" {
 		return nil, errors.New("VOD task model does not match Wan 3.0")
 	}
-	if len(t.Output.Files) != 1 || strings.TrimSpace(t.Output.Files[0].URL) == "" {
-		return nil, errors.New("finished VOD task is missing its video")
+	var (
+		videoURL      string
+		videoDuration float64
+	)
+	for _, f := range t.Output.Files {
+		u := strings.TrimSpace(f.URL)
+		if u == "" || strings.EqualFold(strings.TrimSpace(f.UsageType), "last_frame_url") {
+			continue
+		}
+		videoURL = u
+		if f.MetaData != nil && !math.IsNaN(f.MetaData.VideoDuration) && !math.IsInf(f.MetaData.VideoDuration, 0) && f.MetaData.VideoDuration > 0 {
+			videoDuration = f.MetaData.VideoDuration
+		}
+		break
 	}
-	total := t.Output.Usage.TotalSeconds
-	if math.IsNaN(total) || math.IsInf(total, 0) || total <= 0 {
-		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
+	if videoURL == "" {
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD task is missing its video")
 	}
-	if total > float64(ratio_setting.Wan3MaxBillableSeconds) {
-		return nil, fmt.Errorf("finished VOD task TotalSeconds %.2f exceeds cap %d", total, ratio_setting.Wan3MaxBillableSeconds)
+	parsedURL, urlErr := url.Parse(videoURL)
+	if urlErr != nil || parsedURL.Scheme != "https" || parsedURL.Host == "" || parsedURL.User != nil {
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD task has no valid HTTPS video URL")
 	}
 	if _, ok := ratio_setting.Wan3ResolutionRatio(t.Input.OutputConfig.Resolution); !ok {
 		return nil, errors.New("finished VOD task has an unpriced resolution")
@@ -572,15 +585,41 @@ func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error)
 			noRefVideo = true
 		}
 	}
+	total := t.Output.Usage.TotalSeconds
+	if math.IsNaN(total) || math.IsInf(total, 0) || total < 0 {
+		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
+	}
+	if total == 0 && noRefVideo && videoDuration > 0 {
+		derived := math.Round(videoDuration)
+		if derived < 1 {
+			derived = 1
+		}
+		if derived > maxOut {
+			derived = maxOut
+		}
+		total = derived
+	}
+	if total <= 0 {
+		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
+	}
+	if total > float64(ratio_setting.Wan3MaxBillableSeconds)+0.05 {
+		return nil, fmt.Errorf("finished VOD task TotalSeconds %.2f exceeds cap %d", total, ratio_setting.Wan3MaxBillableSeconds)
+	}
+	if total > float64(ratio_setting.Wan3MaxBillableSeconds) {
+		total = float64(ratio_setting.Wan3MaxBillableSeconds)
+	}
 	maxTotal := maxOut + float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
 	if noRefVideo {
 		maxTotal = maxOut
+	}
+	if total > maxTotal && total <= maxTotal+0.05 {
+		total = maxTotal
 	}
 	r := &relaycommon.TaskInfo{
 		TaskID:            t.TaskID,
 		Status:            model.TaskStatusSuccess,
 		Progress:          "100%",
-		Url:               t.Output.Files[0].URL,
+		Url:               videoURL,
 		BillableSeconds:   total,
 		BillingResolution: t.Input.OutputConfig.Resolution,
 	}
@@ -589,30 +628,44 @@ func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error)
 		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
 			return nil, errors.New("finished VOD task has invalid OutputSeconds")
 		}
-		if outSec > maxOut+1e-6 {
+		if outSec > maxOut+0.05 {
 			return nil, fmt.Errorf("finished VOD task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
 		}
-		var inSec float64
-		if t.Output.Usage.InputSeconds != nil {
-			inSec = *t.Output.Usage.InputSeconds
-		} else {
-			inSec = total - outSec
+		if outSec > maxOut {
+			outSec = maxOut
 		}
-		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
-			return nil, errors.New("finished VOD task has invalid InputSeconds")
-		}
-		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+1e-6 {
-			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
-		}
-		if noRefVideo && inSec > 1e-6 {
-			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f unexpected without reference video", inSec)
-		}
-		if math.Abs((outSec+inSec)-total) <= 1e-6 && (t.Output.Usage.InputSeconds != nil || inSec <= 1e-6) {
-			r.BillableOutputSeconds = &outSec
-			r.BillableInputSeconds = &inSec
+		// Skip split when VOD emits a zero-filled OutputSeconds stub with omitted
+		// InputSeconds so the MetaData.VideoDuration fallback above is preserved.
+		if outSec > 0 || t.Output.Usage.InputSeconds != nil {
+			var inSec float64
+			if t.Output.Usage.InputSeconds != nil {
+				inSec = *t.Output.Usage.InputSeconds
+			} else {
+				inSec = total - outSec
+			}
+			if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
+				return nil, errors.New("finished VOD task has invalid InputSeconds")
+			}
+			if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+0.05 {
+				return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
+			}
+			if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds) {
+				inSec = float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
+			}
+			if noRefVideo && inSec > 1e-6 {
+				return nil, fmt.Errorf("finished VOD task InputSeconds %.2f unexpected without reference video", inSec)
+			}
+			if math.Abs((outSec+inSec)-total) <= 0.05 && (t.Output.Usage.InputSeconds != nil || inSec <= 1e-6) {
+				// Keep BillableSeconds strictly equal to outSec+inSec after clamping
+				// so downstream split-rate billing (<= 1e-4 invariant) never disagrees.
+				total = outSec + inSec
+				r.BillableSeconds = total
+				r.BillableOutputSeconds = &outSec
+				r.BillableInputSeconds = &inSec
+			}
 		}
 	}
-	if total > maxTotal+1e-6 {
+	if total > maxTotal+0.05 {
 		return nil, fmt.Errorf("finished VOD task TotalSeconds %.2f exceeds cap %.0f", total, maxTotal)
 	}
 	return r, nil

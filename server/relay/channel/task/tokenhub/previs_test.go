@@ -337,6 +337,17 @@ func TestPrevisMultiImagesAndSecurePreviousTaskID(t *testing.T) {
 	}
 }
 
+func TestPrevisSuccessWithEmptyVideoURLClassifiesAsTerminalMissingOutput(t *testing.T) {
+	// Exact production shape from task 376120 (channel 405): upstream reports
+	// status="success" with usage & render_duration but all output URLs empty.
+	a := &PrevisTaskAdaptor{}
+	raw := []byte(`{"status":"success","video_url":"","blender_url":"","error_message":"","brief_url":"","usage":{"input_tokens":26593,"cached_read_tokens":17273,"cache_write_tokens":9312,"output_tokens":885,"total_tokens":27478},"render_duration":24}`)
+	res, err := a.ParseTaskResult(raw)
+	require.Nil(t, res)
+	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+	require.ErrorContains(t, err, "TokenHub Previs result has no valid HTTPS video_url")
+}
+
 func bytesReader(s string) *testStringReader { return &testStringReader{data: []byte(s)} }
 
 type testStringReader struct {

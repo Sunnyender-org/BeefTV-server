@@ -53,8 +53,13 @@ func RefundUnresolvedVideoTask(ctx context.Context, publicID, upstreamID, reason
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ?", task.ID).First(&poll).Error; err != nil {
 			return err
 		}
-		if !poll.Active || poll.Failures < 5 || (poll.LastErrorCode != "permission_error" && poll.LastErrorCode != "invalid_request_error") {
-			return errors.New("task lacks repeated permission or request query failures")
+		switch poll.LastErrorCode {
+		case "permission_error", "invalid_request_error", "query_error", "empty_output":
+		default:
+			return errors.New("task lacks repeated non-transient query failures")
+		}
+		if !poll.Active || poll.Failures < 5 {
+			return errors.New("task lacks repeated non-transient query failures")
 		}
 		data, err := common.Marshal(map[string]any{
 			"id": upstreamID, "status": "failed",

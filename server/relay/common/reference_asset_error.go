@@ -1113,7 +1113,8 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		trimmed == InternalTaskPublicMessage ||
 		trimmed == ManagedAudioInternalTaskPublicMessage ||
 		trimmed == NeutralCrowdedTaskPublicMessage ||
-		trimmed == NeutralInternalTaskPublicMessage {
+		trimmed == NeutralInternalTaskPublicMessage ||
+		trimmed == UpstreamEmptyOutputPublicMessage {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
@@ -1174,6 +1175,7 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		lowerCode == "internalserviceerror" ||
 		lowerCode == "content_moderation_rejected" ||
 		lowerCode == "video_canceled" ||
+		lowerCode == UpstreamEmptyOutputErrorCode ||
 		lowerCode == "queue_full"
 }
 
@@ -1276,6 +1278,13 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 			return "The video generation task was canceled; no charge was incurred", "video_canceled"
 		}
 		return "视频生成任务已取消，本次未扣费", "video_canceled"
+	}
+	if strings.EqualFold(code, UpstreamEmptyOutputErrorCode) ||
+		msg == UpstreamEmptyOutputPublicMessage {
+		if !zh {
+			return "Upstream finished the task without returning a usable media file; no charge was incurred, please retry", UpstreamEmptyOutputErrorCode
+		}
+		return UpstreamEmptyOutputPublicMessage, UpstreamEmptyOutputErrorCode
 	}
 	policyInputCode := code
 	if isPlaceholderTaskErrorCode(policyInputCode) && !isPlaceholderTaskErrorCode(envelopeCode) {

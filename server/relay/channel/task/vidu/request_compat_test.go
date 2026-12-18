@@ -63,3 +63,16 @@ func TestViduAspectRatioMapsOnTextAndReferenceAndOmitsOnImage(t *testing.T) {
 		})
 	}
 }
+
+func TestViduParseTaskResultClassifiesMissingURLOnSuccess(t *testing.T) {
+	a := &TaskAdaptor{}
+	for _, body := range []string{
+		`{"state":"success","creations":[]}`,
+		`{"state":"success","creations":[{"url":""}]}`,
+		`{"state":"success","creations":[{"url":"http://example.invalid/out.mp4"}]}`,
+	} {
+		res, err := a.ParseTaskResult([]byte(body))
+		require.Nil(t, res, body)
+		require.ErrorIs(t, err, rc.ErrTerminalSuccessMissingOutput, body)
+	}
+}

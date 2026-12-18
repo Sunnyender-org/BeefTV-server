@@ -477,12 +477,19 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	case "done":
 		taskResult.Status = model.TaskStatusSuccess
 		taskResult.Progress = "100%"
+		videoURL := strings.TrimSpace(resTask.Data.VideoUrl)
+		if !relaycommon.IsDeliverableHTTPSMediaURL(videoURL) {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("jimeng task done without valid HTTPS video_url")
+		}
+		taskResult.Url = videoURL
 	case "not_found", "expired", "failed":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Progress = "100%"
 		taskResult.Reason = taskcommon.DefaultString(resTask.Message, "video task "+resTask.Data.Status)
 	}
-	taskResult.Url = resTask.Data.VideoUrl
+	if taskResult.Url == "" {
+		taskResult.Url = resTask.Data.VideoUrl
+	}
 	return &taskResult, nil
 }
 

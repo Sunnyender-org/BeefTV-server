@@ -545,7 +545,7 @@ func (a *Hy3DTaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInf
 			}
 		}
 		if !validHTTPSMediaURL(primaryURL) {
-			return nil, errors.New("TokenHub 3D result has no valid HTTPS mesh URL")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("TokenHub 3D result has no valid HTTPS mesh URL")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

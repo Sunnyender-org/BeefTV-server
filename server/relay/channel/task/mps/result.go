@@ -256,7 +256,7 @@ func decodeDescribeTaskDetail(raw []byte, expectedTaskID, publicTaskID string) (
 			return snap, nil
 		case "SUCCESS":
 			if se.Output == nil {
-				return nil, errors.New("MPS SmartErase completion is missing Output")
+				return nil, relaycommon.NewTerminalSuccessMissingOutputError("MPS SmartErase completion is missing Output")
 			}
 			rawPath := strings.TrimSpace(se.Output.Path)
 			if rawPath == "" {
@@ -264,7 +264,7 @@ func decodeDescribeTaskDetail(raw []byte, expectedTaskID, publicTaskID string) (
 			}
 			cleanPath, err := validateReturnedOutputPath(rawPath, publicTaskID)
 			if err != nil {
-				return nil, err
+				return nil, relaycommon.NewTerminalSuccessMissingOutputError(err.Error())
 			}
 			snap.Status = "SUCCESS"
 			snap.Progress = 100
@@ -299,11 +299,11 @@ func decodeDescribeTaskDetail(raw []byte, expectedTaskID, publicTaskID string) (
 			return snap, nil
 		case "SUCCESS":
 			if tr.Output == nil {
-				return nil, errors.New("MPS Transcode completion is missing Output")
+				return nil, relaycommon.NewTerminalSuccessMissingOutputError("MPS Transcode completion is missing Output")
 			}
 			cleanPath, err := validateReturnedOutputPath(tr.Output.Path, publicTaskID)
 			if err != nil {
-				return nil, err
+				return nil, relaycommon.NewTerminalSuccessMissingOutputError(err.Error())
 			}
 			dur := metaDuration
 			if tr.Output.Duration != nil && *tr.Output.Duration > 0 {
@@ -391,6 +391,9 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 		// Also accept raw DescribeTaskDetail JSON if passed directly in tests.
 		decoded, rawErr := decodeDescribeTaskDetail(data, "mps-direct-test", "")
 		if rawErr != nil {
+			if errors.Is(rawErr, relaycommon.ErrTerminalSuccessMissingOutput) {
+				return nil, rawErr
+			}
 			return nil, errors.New("invalid MPS status snapshot")
 		}
 		snap = *decoded
@@ -408,7 +411,7 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 		}
 	case "SUCCESS":
 		if !strings.HasPrefix(snap.OutputPath, tencentmps.StagingPrefix) {
-			return nil, errors.New("MPS completion is missing verified staging output path")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("MPS completion is missing verified staging output path")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

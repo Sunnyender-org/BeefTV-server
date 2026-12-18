@@ -302,7 +302,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	case "success":
 		taskInfo.Status = model.TaskStatusSuccess
 		if len(taskResp.Creations) > 0 {
-			taskInfo.Url = taskResp.Creations[0].URL
+			taskInfo.Url = strings.TrimSpace(taskResp.Creations[0].URL)
+		}
+		if !relaycommon.IsDeliverableHTTPSMediaURL(taskInfo.Url) {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("vidu task succeeded without valid HTTPS creation url")
 		}
 	case "failed":
 		taskInfo.Status = model.TaskStatusFailure

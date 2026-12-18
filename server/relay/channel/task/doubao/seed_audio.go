@@ -1072,9 +1072,6 @@ func (a *SeedAudioAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, 
 			Reason:   env.Error,
 		}, nil
 	}
-	if env.UsageDurationMs <= 0 {
-		return nil, errors.New("Seed Audio 1.5 result missing usage duration")
-	}
 	primaryURL := ""
 	switch {
 	case len(env.Stems) > 0 && env.Stems[0].Audio != nil:
@@ -1085,7 +1082,10 @@ func (a *SeedAudioAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, 
 		primaryURL = env.Audio.URL
 	}
 	if !validSeedAudioPublicHTTPS(primaryURL) {
-		return nil, errors.New("Seed Audio 1.5 result missing valid output URL")
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("Seed Audio 1.5 result missing valid output URL")
+	}
+	if env.UsageDurationMs <= 0 {
+		return nil, errors.New("Seed Audio 1.5 result missing usage duration")
 	}
 	return &relaycommon.TaskInfo{
 		TaskID:          env.RequestID,

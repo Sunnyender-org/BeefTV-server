@@ -225,6 +225,9 @@ func (a *TaskAdaptor) ParseTaskResultWithContext(ctx context.Context, respBody [
 	case TaskStatusSuccess:
 		taskResult.Status = model.TaskStatusSuccess
 		taskResult.Progress = "100%"
+		if strings.TrimSpace(resTask.FileID) == "" {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("hailuo task succeeded without file_id")
+		}
 		url, err := a.buildVideoURL(ctx, resTask.FileID)
 		if err != nil {
 			return nil, err
@@ -311,10 +314,14 @@ func (a *TaskAdaptor) buildVideoURL(ctx context.Context, fileID string) (string,
 	if err := common.Unmarshal(body, &result); err != nil {
 		return "", err
 	}
-	if result.BaseResp.StatusCode != StatusSuccess || result.File.DownloadURL == "" {
+	if result.BaseResp.StatusCode != StatusSuccess {
 		return "", errors.New("video retrieve not ready")
 	}
-	return result.File.DownloadURL, nil
+	downloadURL := strings.TrimSpace(result.File.DownloadURL)
+	if !relaycommon.IsDeliverableHTTPSMediaURL(downloadURL) {
+		return "", relaycommon.NewTerminalSuccessMissingOutputError("video retrieve not ready")
+	}
+	return downloadURL, nil
 }
 
 func contains(slice []string, item string) bool {

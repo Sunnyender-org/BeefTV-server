@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -373,6 +374,18 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
 }
 
+func normalizedMediaType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	mediaType, _, err := mime.ParseMediaType(trimmed)
+	if err != nil {
+		return strings.ToLower(trimmed)
+	}
+	return strings.ToLower(strings.TrimSpace(mediaType))
+}
+
 func pendingQueueResponse(q queueResponse, id string) bool {
 	return q.RequestID == id && q.Error == "" && (q.Status == "IN_QUEUE" || q.Status == "IN_PROGRESS")
 }
@@ -399,12 +412,13 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 			return info, nil
 		}
 		if q.Video == nil {
-			return nil, fmt.Errorf("fal queue completed without a video result")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("fal queue completed without a video result")
 		}
 		u, err := url.Parse(q.Video.URL)
 		inline := strings.HasPrefix(q.Video.URL, "data:video/mp4;base64,") && len(q.Video.URL) <= service.MaxInlineVideoBytes
-		if !inline && (err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil) || q.Video.ContentType != "" && q.Video.ContentType != "video/mp4" {
-			return nil, fmt.Errorf("fal result has no valid HTTPS video URL")
+		ct := normalizedMediaType(q.Video.ContentType)
+		if !inline && (err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil) || ct != "" && ct != "video/mp4" {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("fal result has no valid HTTPS video URL")
 		}
 		info.Status, info.Progress, info.Url = model.TaskStatusSuccess, taskcommon.ProgressComplete, q.Video.URL
 		info.SupplierInvoiceNanoUSD = q.InvoiceNanoUSD

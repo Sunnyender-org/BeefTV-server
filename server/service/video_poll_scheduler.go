@@ -15,7 +15,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+)
+
+const (
+	videoPollErrorCodeEmptyOutput     = "empty_output"
+	videoPollEmptyOutputFailThreshold = 8
 )
 
 type ContextTaskPollingAdaptor interface {
@@ -329,11 +335,12 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 			terminal = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		} else if !terminal && task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling {
 			var ch *model.Channel
+			var adaptor TaskPollingAdaptor
 			ch = &model.Channel{}
 			err = model.DB.WithContext(ctx).First(ch, task.ChannelId).Error
 			if err == nil {
 				channelKey = ch.Key
-				adaptor := GetTaskAdaptorFunc(task.Platform)
+				adaptor = GetTaskAdaptorFunc(task.Platform)
 				if adaptor == nil {
 					err = errors.New("missing video poll adaptor")
 				} else if _, ok := adaptor.(ContextTaskPollingAdaptor); !ok {
@@ -345,10 +352,49 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 					err = updateVideoSingleTask(ctx, adaptor, ch, task.GetUpstreamTaskID(), map[string]*model.Task{task.GetUpstreamTaskID(): &task})
 				}
 			}
+			// If the upstream persistently reports terminal success with no
+			// deliverable media URL past the grace window, fail and refund
+			// through the standard CAS billing path instead of polling forever.
+			if err != nil &&
+				adaptor != nil &&
+				errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) &&
+				job.LastErrorCode == videoPollErrorCodeEmptyOutput &&
+				job.Failures >= videoPollEmptyOutputFailThreshold-1 &&
+				taskRefundAllowed(&task) {
+				fromStatus := task.Status
+				if fromStatus != model.TaskStatusSuccess && fromStatus != model.TaskStatusFailure {
+					task.Status = model.TaskStatusFailure
+					task.Progress = taskcommon.ProgressComplete
+					if task.FinishTime == 0 {
+						task.FinishTime = time.Now().Unix()
+					}
+					task.PrivateData.FailureErrorCode = relaycommon.UpstreamEmptyOutputErrorCode
+					task.FailReason = relaycommon.UpstreamEmptyOutputPublicMessage
+					failInfo := &relaycommon.TaskInfo{
+						TaskID:    task.GetUpstreamTaskID(),
+						Status:    model.TaskStatusFailure,
+						Progress:  taskcommon.ProgressComplete,
+						ErrorCode: relaycommon.UpstreamEmptyOutputErrorCode,
+						Reason:    relaycommon.UpstreamEmptyOutputPublicMessage,
+					}
+					if won, settleErr := FinalizePolledTaskBilling(ctx, adaptor, &task, fromStatus, failInfo); settleErr != nil {
+						err = settleErr
+					} else if won {
+						// Delete any pre-allocated managed object only after winning the
+						// terminal CAS so a stale worker can never delete a concurrent winner's output.
+						_ = FinalizeManagedVideoTask(ctx, &task, failInfo)
+						common.SysLog(fmt.Sprintf("video_poll_empty_output_refunded task=%d channel=%d failures=%d", job.TaskID, job.ChannelID, job.Failures+1))
+						err = nil
+					}
+				}
+			}
 			// Read persisted state; a losing CAS or failed settlement is never a success.
 			var persisted model.Task
 			if e := model.DB.WithContext(ctx).Select("status", "platform", "private_data").First(&persisted, job.TaskID).Error; e == nil {
 				terminal = (persisted.Status == model.TaskStatusSuccess || persisted.Status == model.TaskStatusFailure) && !persisted.FalUpscaleInvoicePending()
+				if terminal && err != nil && errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) {
+					err = nil
+				}
 			}
 		}
 	}
@@ -360,6 +406,9 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 	}
 	if err != nil {
 		code = "query_error"
+		if errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) {
+			code = videoPollErrorCodeEmptyOutput
+		}
 		var h *videoPollHTTPError
 		if errors.As(err, &h) {
 			httpCode = h.Status

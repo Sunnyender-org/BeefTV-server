@@ -61,7 +61,7 @@ func TestBytePlusSuccessRequiresUsageWhenResponseModelChanges(t *testing.T) {
 	for _, responseModel := range []string{"seedance-2.5", "", "dreamina-seedance-2-5-unverified"} {
 		t.Run(responseModel, func(t *testing.T) {
 			for _, usage := range []map[string]int{nil, {"completion_tokens": 40594}} {
-				raw, err := common.Marshal(map[string]any{"id": "provider-original", "model": responseModel, "status": "succeeded", "usage": usage})
+				raw, err := common.Marshal(map[string]any{"id": "provider-original", "model": responseModel, "status": "succeeded", "usage": usage, "content": map[string]string{"video_url": "https://example.test/out.mp4"}})
 				require.NoError(t, err)
 				got, err := a.ParseTaskResult(raw)
 				if usage == nil {
@@ -76,7 +76,7 @@ func TestBytePlusSuccessRequiresUsageWhenResponseModelChanges(t *testing.T) {
 }
 
 func TestBytePlusUsageGuardPreservesLegacyProviders(t *testing.T) {
-	raw, err := common.Marshal(map[string]any{"id": "legacy-task", "model": "doubao-seedance-1-0-pro-250528", "status": "succeeded"})
+	raw, err := common.Marshal(map[string]any{"id": "legacy-task", "model": "doubao-seedance-1-0-pro-250528", "status": "succeeded", "content": map[string]string{"video_url": "https://example.test/out.mp4"}})
 	require.NoError(t, err)
 	for _, base := range []string{"https://ark.cn-beijing.volces.com", "https://www.whatstoken.ai"} {
 		a := &TaskAdaptor{baseURL: base}

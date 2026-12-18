@@ -218,3 +218,10 @@ func TestManagedAudioSeedAudioInternal500SanitizesRawBodyAndStaysIdempotent(t *t
 	})
 	require.Equal(t, "音频服务拒绝了这次请求：pitch parameter must be between -12 and 12", actionable55)
 }
+
+func TestManagedAudioParseTaskResultClassifiesMissingURLOnSuccess(t *testing.T) {
+	a := &ManagedAudioTaskAdaptor{}
+	res, err := a.ParseTaskResult([]byte(`{"task_id":"vod-audio-1","status":"SUCCESS","url":""}`))
+	require.Nil(t, res)
+	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+}

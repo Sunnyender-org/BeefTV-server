@@ -107,7 +107,7 @@ func TestOperatorRefundPreservesIdentityFundingAndFencesOldPublishers(t *testing
 }
 
 func TestOperatorRefundRejectsChangedOrIneligibleTasks(t *testing.T) {
-	for _, kind := range []string{"fresh", "wrong_identity", "no_actor", "terminal", "settled", "rate_limited", "transient", "inactive", "online"} {
+	for _, kind := range []string{"fresh", "wrong_identity", "no_actor", "terminal", "settled", "rate_limited", "timeout", "upstream_http", "transient", "inactive", "online"} {
 		t.Run(kind, func(t *testing.T) {
 			task, poll := seedOperatorRefund(t)
 			upstream, actor := "cgt-original", 99
@@ -124,6 +124,10 @@ func TestOperatorRefundRejectsChangedOrIneligibleTasks(t *testing.T) {
 				task.PrivateData.BillingState = model.TaskBillingSettled
 			case "rate_limited":
 				poll.LastErrorCode = "rate_limited"
+			case "timeout":
+				poll.LastErrorCode = "timeout"
+			case "upstream_http":
+				poll.LastErrorCode = "upstream_http"
 			case "transient":
 				poll.Failures = 4
 			case "inactive":
@@ -142,6 +146,18 @@ func TestOperatorRefundRejectsChangedOrIneligibleTasks(t *testing.T) {
 			var count int64
 			require.NoError(t, model.DB.Model(&model.VideoReconciliation{}).Count(&count).Error)
 			require.Zero(t, count)
+		})
+	}
+	for _, errCode := range []string{"query_error", "empty_output"} {
+		t.Run("accepts_"+errCode, func(t *testing.T) {
+			task, poll := seedOperatorRefund(t)
+			poll.LastErrorCode = errCode
+			require.NoError(t, model.DB.Save(&poll).Error)
+			refunded, result, err := model.RefundUnresolvedVideoTask(context.Background(), task.TaskID, "cgt-original", "approved platform exception decision", 99)
+			require.NoError(t, err)
+			require.True(t, result.Won)
+			require.EqualValues(t, model.TaskStatusFailure, refunded.Status)
+			require.Equal(t, model.TaskBillingRefunded, refunded.PrivateData.BillingState)
 		})
 	}
 }

@@ -627,3 +627,37 @@ func TestNormalizeTaskPublicErrorLocalizesSelfHostedQueueFull(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeTaskPublicErrorHandlesUpstreamEmptyOutput(t *testing.T) {
+	require.True(t, ShouldNormalizeTaskPublicError(UpstreamEmptyOutputErrorCode, UpstreamEmptyOutputPublicMessage))
+	require.True(t, ShouldNormalizeTaskPublicError("", UpstreamEmptyOutputPublicMessage))
+	require.True(t, ShouldNormalizeTaskPublicError(UpstreamEmptyOutputErrorCode, "raw message"))
+
+	msgZH, codeZH := NormalizeTaskPublicErrorForLang("", UpstreamEmptyOutputErrorCode, nil, true)
+	require.Equal(t, UpstreamEmptyOutputPublicMessage, msgZH)
+	require.Equal(t, UpstreamEmptyOutputErrorCode, codeZH)
+
+	msgEN, codeEN := NormalizeTaskPublicErrorForLang("", UpstreamEmptyOutputErrorCode, nil, false)
+	require.Equal(t, "Upstream finished the task without returning a usable media file; no charge was incurred, please retry", msgEN)
+	require.Equal(t, UpstreamEmptyOutputErrorCode, codeEN)
+
+	againEN, againCode := NormalizeTaskPublicErrorForLang(UpstreamEmptyOutputPublicMessage, "", nil, false)
+	require.Equal(t, msgEN, againEN)
+	require.Equal(t, UpstreamEmptyOutputErrorCode, againCode)
+}
+
+func TestIsDeliverableHTTPSMediaURL(t *testing.T) {
+	require.True(t, IsDeliverableHTTPSMediaURL("https://cdn.example.com/out.mp4?token=1"))
+	require.True(t, IsDeliverableHTTPSMediaURL("  HTTPS://cdn.example.com:8443/out.mp4  "))
+	for _, bad := range []string{
+		"",
+		"   ",
+		"http://cdn.example.com/out.mp4",
+		"https://user:pass@cdn.example.com/out.mp4",
+		"https://:443/out.mp4",
+		"https://cdn.example.com/out.mp4#frag",
+		"https:opaque",
+	} {
+		require.False(t, IsDeliverableHTTPSMediaURL(bad), bad)
+	}
+}

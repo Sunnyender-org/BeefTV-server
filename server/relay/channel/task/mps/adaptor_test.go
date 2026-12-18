@@ -3,6 +3,7 @@ package mps
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -730,5 +731,31 @@ func TestDoRequestStagesRestoreInputToCOSAndKeepsStandardURLDirect(t *testing.T)
 	}
 	if len(receivedPayloads) != 2 || receivedPayloads[1].InputInfo.Type != "URL" || receivedPayloads[1].InputInfo.UrlInputInfo == nil || receivedPayloads[1].InputInfo.UrlInputInfo.Url != restoreURL {
 		t.Fatalf("expected standard enhance to keep URL InputInfo, got %+v", receivedPayloads[1].InputInfo)
+	}
+}
+
+func TestMPSDecodeDescribeTaskDetailClassifiesMissingOutputOnSuccess(t *testing.T) {
+	pubID := "task_mpsemptyoutput0001"
+	for _, tc := range []struct {
+		taskID string
+		raw    string
+	}{
+		{"wf-1", `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"wf-1","Status":"FINISH","SmartEraseTaskResult":{"Status":"SUCCESS","Output":null}}}}`},
+		{"wf-2", `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"wf-2","Status":"FINISH","SmartEraseTaskResult":{"Status":"SUCCESS","Output":{"Path":""}}}}}`},
+		{"wf-3", `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"wf-3","Status":"FINISH","MediaProcessResultSet":[{"TranscodeTask":{"Status":"SUCCESS","Output":null}}]}}}`},
+		{"wf-4", `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"wf-4","Status":"FINISH","MediaProcessResultSet":[{"TranscodeTask":{"Status":"SUCCESS","Output":{"Path":""}}}]}}}`},
+	} {
+		snap, err := decodeDescribeTaskDetail([]byte(tc.raw), tc.taskID, pubID)
+		if snap != nil {
+			t.Fatalf("expected nil snap for %s, got %+v", tc.taskID, snap)
+		}
+		if !errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) {
+			t.Fatalf("expected ErrTerminalSuccessMissingOutput for %s, got %v", tc.taskID, err)
+		}
+	}
+	// ParseTaskResult raw-detail fallback must preserve ErrTerminalSuccessMissingOutput too.
+	rawDirect := `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"mps-direct-test","Status":"FINISH","SmartEraseTaskResult":{"Status":"SUCCESS","Output":null}}}}`
+	if _, err := (&TaskAdaptor{}).ParseTaskResult([]byte(rawDirect)); !errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) {
+		t.Fatalf("expected ErrTerminalSuccessMissingOutput from ParseTaskResult raw fallback, got %v", err)
 	}
 }

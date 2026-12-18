@@ -538,7 +538,7 @@ func (a *PrevisTaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskI
 	case "success", "succeeded":
 		videoURL := strings.TrimSpace(q.VideoURL)
 		if !validHTTPSMediaURL(videoURL) {
-			return nil, errors.New("TokenHub Previs result has no valid HTTPS video_url")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("TokenHub Previs result has no valid HTTPS video_url")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

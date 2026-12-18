@@ -475,7 +475,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	case "succeeded":
 		taskResult.Status = model.TaskStatusSuccess
 		taskResult.Progress = "100%"
-		taskResult.Url = resTask.Content.VideoURL
+		taskResult.Url = strings.TrimSpace(resTask.Content.VideoURL)
+		if !relaycommon.IsDeliverableHTTPSMediaURL(taskResult.Url) {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("doubao task succeeded without valid HTTPS video_url")
+		}
 		// 解析 usage 信息用于按倍率计费
 		taskResult.CompletionTokens = resTask.Usage.CompletionTokens
 		taskResult.TotalTokens = resTask.Usage.TotalTokens

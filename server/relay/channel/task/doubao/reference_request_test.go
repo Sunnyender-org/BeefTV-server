@@ -222,7 +222,7 @@ func TestWhatsTokenConfiguredModelsUseEveryOutgoingResolutionAndInputTier(t *tes
 					}
 				}
 			}
-			_, err = a.ParseTaskResult([]byte(`{"model":"` + id + `","status":"succeeded"}`))
+			_, err = a.ParseTaskResult([]byte(`{"model":"` + id + `","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"}}`))
 			require.ErrorContains(t, err, "missing billable token usage")
 			draft := true
 			input := map[string]any{"model": id, "prompt": "fixture", "metadata": map[string]any{"draft": draft}}

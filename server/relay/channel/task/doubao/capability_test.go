@@ -99,7 +99,7 @@ func TestSeedanceMappedPublicIDUsesUpstreamCatalogRates(t *testing.T) {
 	require.Equal(t, self.ID, got.Model)
 	require.Equal(t, "720p", got.Resolution)
 	require.InDelta(t, self.Pricing.Rates["720p"].Output, self.Pricing.BaseTokenPrice()*factor, 1e-9)
-	_, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{"model":"` + self.ID + `","status":"succeeded"}`))
+	_, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{"model":"` + self.ID + `","status":"succeeded","content":{"video_url":"https://example.invalid/out.mp4"}}`))
 	require.ErrorContains(t, err, "missing billable token usage")
 }
 

@@ -481,8 +481,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		outputURL := videoOutputURL(task.Outputs)
 		if outputURL == "" {
 			// Publishing this as success would hand the caller an empty video and
-			// settle the charge, so it stays pending until the provider agrees.
-			return nil, errors.New("tokenhub kling task succeeded without a video output url")
+			// settle the charge, so the poller retries through a bounded grace
+			// window before failing and refunding.
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("tokenhub kling task succeeded without a video output url")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

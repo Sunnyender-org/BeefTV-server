@@ -378,11 +378,11 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 		break
 	}
 	if videoURL == "" {
-		return nil, errors.New("finished VOD Kling task is missing its video")
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD Kling task is missing its video")
 	}
 	parsed, err := url.Parse(videoURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return nil, errors.New("finished VOD Kling task has no valid HTTPS video URL")
+		return nil, relaycommon.NewTerminalSuccessMissingOutputError("finished VOD Kling task has no valid HTTPS video URL")
 	}
 
 	isV45 := strings.EqualFold(strings.TrimSpace(t.Input.ModelVersion), "4.5-preview") || common.IsVODKling45PreviewUpstream(expectedUpstream)
@@ -410,11 +410,15 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 		BillingResolution: res,
 	}
 
-	if math.IsNaN(t.Output.Usage.TotalSeconds) || math.IsInf(t.Output.Usage.TotalSeconds, 0) || t.Output.Usage.TotalSeconds < 0 {
+	totalSec := t.Output.Usage.TotalSeconds
+	if math.IsNaN(totalSec) || math.IsInf(totalSec, 0) || totalSec < 0 {
 		return nil, errors.New("finished VOD Kling task has invalid TotalSeconds")
 	}
-	if t.Output.Usage.TotalSeconds > maxOut+1e-6 {
-		return nil, fmt.Errorf("finished VOD Kling task TotalSeconds %.2f exceeds cap %.0f", t.Output.Usage.TotalSeconds, maxOut)
+	if totalSec > maxOut+0.05 {
+		return nil, fmt.Errorf("finished VOD Kling task TotalSeconds %.2f exceeds cap %.0f", totalSec, maxOut)
+	}
+	if totalSec > maxOut {
+		totalSec = maxOut
 	}
 	if t.Output.Usage.InputSeconds != nil {
 		inSec := *t.Output.Usage.InputSeconds
@@ -430,16 +434,19 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
 			return nil, errors.New("finished VOD Kling task has invalid OutputSeconds")
 		}
-		if outSec > maxOut+1e-6 {
+		if outSec > maxOut+0.05 {
 			return nil, fmt.Errorf("finished VOD Kling task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
+		}
+		if outSec > maxOut {
+			outSec = maxOut
 		}
 		if outSec > 0 {
 			r.BillableOutputSeconds = &outSec
 			r.BillableSeconds = outSec
 		}
 	}
-	if r.BillableOutputSeconds == nil && t.Output.Usage.TotalSeconds > 0 {
-		tot := t.Output.Usage.TotalSeconds
+	if r.BillableOutputSeconds == nil && totalSec > 0 {
+		tot := totalSec
 		r.BillableOutputSeconds = &tot
 		r.BillableSeconds = tot
 	}
@@ -457,8 +464,8 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 	if t.Input.OutputConfig.Duration < 0 && r.BillableOutputSeconds == nil {
 		return nil, errors.New("finished VOD Kling smart-duration task is missing billable duration")
 	}
-	if t.Output.Usage.TotalSeconds > 0 {
-		r.BillableSeconds = t.Output.Usage.TotalSeconds
+	if totalSec > 0 {
+		r.BillableSeconds = totalSec
 	}
 	return r, nil
 }

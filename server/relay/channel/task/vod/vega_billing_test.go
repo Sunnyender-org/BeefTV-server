@@ -50,22 +50,77 @@ func TestVegaFractionalReferencesKeepMeasuredRetailSeconds(t *testing.T) {
 	}
 }
 
-func TestVegaReferenceProcurementUsageStillRequiresValidFacts(t *testing.T) {
-	for _, version := range []string{"1.0-pro", "1.5-pro"} {
-		a := &TaskAdaptor{upstream: rc.WandVideoPrefix + version,
-			wandBilling: &rc.WandVideoBilling{Version: version, InputVideoCount: 1, InputVideoSeconds: 3.584}}
-		for _, usage := range []string{
-			`{"OutputSeconds":4,"TotalSeconds":7}`,
-			`{"InputSeconds":0,"OutputSeconds":4,"TotalSeconds":4}`,
-			`{"InputSeconds":-1,"OutputSeconds":4,"TotalSeconds":3}`,
-			`{"InputSeconds":61,"OutputSeconds":4,"TotalSeconds":65}`,
-			`{"InputSeconds":3,"OutputSeconds":4,"TotalSeconds":8}`,
-		} {
-			data := strings.Replace(string(vegaResult(version, usage)), `"OutputConfig":`, `"FileInfos":[{"Category":"Video"}],"OutputConfig":`, 1)
+func TestVegaReferenceBillingToleratesSupplierUsageBackfillGaps(t *testing.T) {
+	// Production regression for tasks 375286 (1.5-flash) and 375383 (1.5-pro):
+	// Tencent VOD finished both edit tasks with valid MP4 + MetaData, but backfilled
+	// Usage with InputSeconds=0 and TotalSeconds=OutputSeconds (Specification="unknown").
+	// Retail billing already uses the frozen measured InputVideoSeconds and must deliver.
+	for _, tc := range []struct {
+		name            string
+		version         string
+		width, height   int
+		measuredSeconds float64
+		outputSeconds   int
+		wantTokens      int
+	}{
+		{"prod_375286_seedance25_flash_edit_backfill", "1.5-flash", 854, 480, 15.083333333333334, 15, 289026},
+		{"prod_375383_seedance25_pro_edit_backfill", "1.5-pro", 844, 484, 15.104, 15, 288220},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := fmt.Sprintf(`{"InputSeconds":0,"OutputSeconds":%d,"TotalSeconds":%d,"CompletionTokens":405000,"SpecificationUsages":[{"Specification":"unknown","Category":""}]}`,
+				tc.outputSeconds, tc.outputSeconds)
+			data := string(vegaResult(tc.version, usage))
+			data = strings.Replace(data, `"OutputConfig":`, `"FileInfos":[{"Category":"Video"}],"OutputConfig":`, 1)
+			data = strings.ReplaceAll(data, `"Width":1280,"Height":720`, fmt.Sprintf(`"Width":%d,"Height":%d`, tc.width, tc.height))
+			data = strings.Replace(data, `"VideoDuration":4.042`, fmt.Sprintf(`"VideoDuration":%.3f`, float64(tc.outputSeconds)+.042), 1)
+			billing := &rc.WandVideoBilling{Version: tc.version, InputVideoCount: 1, InputVideoSeconds: tc.measuredSeconds}
+			a := &TaskAdaptor{upstream: rc.WandVideoPrefix + tc.version, wandBilling: billing}
 			result, err := a.ParseTaskResult([]byte(data))
-			require.Error(t, err, version+": "+usage)
-			require.Nil(t, result)
-		}
+			require.NoError(t, err)
+			require.Equal(t, model.TaskStatusSuccess, result.Status)
+			require.Equal(t, tc.wantTokens, result.TotalTokens)
+			require.NotNil(t, result.BillableOutputSeconds)
+			require.Equal(t, float64(tc.outputSeconds), *result.BillableOutputSeconds)
+			require.NotNil(t, result.BillableInputSeconds)
+			require.Equal(t, tc.measuredSeconds, *result.BillableInputSeconds)
+		})
+	}
+}
+
+func TestVegaFallsBackToVideoMetadataWhenSupplierUsageOmittedOrZeroed(t *testing.T) {
+	// Production regression for task 377085 (and 6 other channel 486 tasks):
+	// Tencent VOD finished the video with valid FileUrl + MetaData (480x854, 30.042s)
+	// while Usage.OutputSeconds was omitted/0 during VOD's usage-pipeline delay.
+	for _, usage := range []string{
+		`{"InputSeconds":0,"OutputSeconds":0,"TotalSeconds":0}`,
+		`{}`,
+	} {
+		data := string(vegaResult("1.5-pro", usage))
+		data = strings.ReplaceAll(data, `"Width":1280,"Height":720`, `"Width":480,"Height":854`)
+		data = strings.Replace(data, `"VideoDuration":4.042`, `"VideoDuration":30.042`, 1)
+		a := &TaskAdaptor{upstream: rc.WandVideoPrefix + "1.5-pro"}
+		result, err := a.ParseTaskResult([]byte(data))
+		require.NoError(t, err, usage)
+		require.Equal(t, model.TaskStatusSuccess, result.Status)
+		require.Equal(t, 288225, result.TotalTokens)
+		require.NotNil(t, result.BillableOutputSeconds)
+		require.Equal(t, 30.0, *result.BillableOutputSeconds)
+	}
+
+	// Non-24fps container metadata, extra stream entries, and minor container
+	// duration padding must not strand a finished video.
+	valid := string(vegaResult("1.5-pro", `{"InputSeconds":0,"OutputSeconds":4,"TotalSeconds":4,"CompletionTokens":475200}`))
+	for _, variant := range []string{
+		strings.Replace(valid, `"Fps":24`, `"Fps":30`, 1),
+		strings.Replace(valid, `"VideoDuration":4.042`, `"VideoDuration":4.25`, 1),
+		strings.Replace(valid, `"VideoStreamSet":[{"Width":1280,"Height":720,"Fps":24}]`, `"VideoStreamSet":[{"Width":1280,"Height":720,"Fps":24},{"Width":320,"Height":180,"Fps":1}]`, 1),
+		strings.Replace(valid, `"Width":1280,"Height":720,"VideoDuration"`, `"Width":0,"Height":0,"VideoDuration"`, 1),
+	} {
+		a := &TaskAdaptor{upstream: rc.WandVideoPrefix + "1.5-pro"}
+		result, err := a.ParseTaskResult([]byte(variant))
+		require.NoError(t, err, variant)
+		require.Equal(t, model.TaskStatusSuccess, result.Status)
+		require.Equal(t, 86400, result.TotalTokens)
 	}
 }
 
@@ -91,25 +146,40 @@ func TestVegaSupplierSettlementUnitsCannotChangeFrozenRetailCharge(t *testing.T)
 	}
 }
 
-func TestVegaMissingOrIncompatibleOutputFactsStayUnsettled(t *testing.T) {
+func TestVegaRealBillingAndSafetyInvariantsStillFailClosed(t *testing.T) {
 	a := &TaskAdaptor{upstream: rc.WandVideoPrefix + "1.5-pro"}
 	valid := string(vegaResult("1.5-pro", `{"InputSeconds":0,"OutputSeconds":4,"TotalSeconds":4,"CompletionTokens":475200}`))
 	for _, body := range []string{
-		strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":0`, 1),
-		strings.Replace(valid, `"InputSeconds":0`, `"InputSeconds":4`, 1),
-		strings.Replace(valid, `"TotalSeconds":4`, `"TotalSeconds":8`, 1),
-		strings.Replace(valid, `"TotalSeconds":4`, `"TotalSeconds":0`, 1),
-		strings.Replace(valid, `"TotalSeconds":4,`, ``, 1),
-		strings.Replace(valid, `"OutputSeconds":4,`, ``, 1),
-		strings.Replace(valid, `"InputSeconds":0,`, ``, 1),
-		strings.Replace(valid, `"Width":1280`, `"Width":0`, 1),
-		strings.Replace(valid, `"Fps":24`, `"Fps":30`, 1),
+		// Missing dimensions on both container and stream.
+		strings.ReplaceAll(valid, `"Width":1280`, `"Width":0`),
+		// Explicit negative OutputSeconds.
+		strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":-1`, 1),
+		// Extreme conflict between Usage OutputSeconds and MetaData VideoDuration.
 		strings.Replace(valid, `"VideoDuration":4.042`, `"VideoDuration":15`, 1),
+		// Out-of-range non-zero (including negative) MetaData VideoDuration when OutputSeconds is omitted
+		// must fail closed instead of silently falling back to OutputConfig.Duration.
+		strings.Replace(strings.Replace(strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":0`, 1), `"VideoDuration":4.042`, `"VideoDuration":-0.5`, 1), `"OutputConfig":{`, `"OutputConfig":{"Duration":5,`, 1),
+		strings.Replace(strings.Replace(strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":0`, 1), `"VideoDuration":4.042`, `"VideoDuration":0.5`, 1), `"OutputConfig":{`, `"OutputConfig":{"Duration":5,`, 1),
+		strings.Replace(strings.Replace(strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":0`, 1), `"VideoDuration":4.042`, `"VideoDuration":60`, 1), `"OutputConfig":{`, `"OutputConfig":{"Duration":5,`, 1),
+		// Missing both Usage OutputSeconds and MetaData VideoDuration (and no fixed OutputConfig.Duration).
+		strings.Replace(strings.Replace(valid, `"OutputSeconds":4`, `"OutputSeconds":0`, 1), `"VideoDuration":4.042`, `"VideoDuration":0`, 1),
+		// Model version mismatch.
 		strings.Replace(valid, `"ModelVersion":"1.5-pro"`, `"ModelVersion":"1.0-pro"`, 1),
+		// Reference video present without frozen WandVideoBilling snapshot.
 		strings.Replace(valid, `"OutputConfig":`, `"FileInfos":[{"Category":"Video"}],"OutputConfig":`, 1),
 	} {
 		r, err := a.ParseTaskResult([]byte(body))
 		require.Error(t, err, body)
+		require.Nil(t, r)
+	}
+
+	// Missing or non-HTTPS output URL must be classified as terminal-success missing output.
+	for _, missingURL := range []string{
+		strings.Replace(valid, `https://example.com/output.mp4`, ``, 1),
+		strings.Replace(valid, `https://example.com/output.mp4`, `http://example.com/output.mp4`, 1),
+	} {
+		r, err := a.ParseTaskResult([]byte(missingURL))
+		require.ErrorIs(t, err, rc.ErrTerminalSuccessMissingOutput, missingURL)
 		require.Nil(t, r)
 	}
 }

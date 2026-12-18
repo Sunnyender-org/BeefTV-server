@@ -3,6 +3,7 @@ package vod
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/model"
@@ -25,12 +26,16 @@ func parseVegaResultWithBilling(t *videoTask, upstream string, billing *rc.WandV
 			if result.Url != "" {
 				return nil, fmt.Errorf("video result contains multiple output videos")
 			}
-			result.Url = file.URL
+			result.Url = strings.TrimSpace(file.URL)
 			outputIndex = i
 		}
 	}
 	if result.Url == "" {
-		return nil, fmt.Errorf("finished video task is missing its video")
+		return nil, rc.NewTerminalSuccessMissingOutputError("finished video task is missing its video")
+	}
+	parsedURL, urlErr := url.Parse(result.Url)
+	if urlErr != nil || parsedURL.Scheme != "https" || parsedURL.Host == "" || parsedURL.User != nil {
+		return nil, rc.NewTerminalSuccessMissingOutputError("finished video task has no valid HTTPS video URL")
 	}
 	switch version {
 	case "1.0-pro", "1.5-pro", "1.5-flash", "2.5-flash":
@@ -66,9 +71,6 @@ func vegaBillingTokens(t *videoTask, outputIndex int, version string, billing *r
 }
 
 func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string, billing *rc.WandVideoBilling) (int, float64, float64, error) {
-	fail := func() (int, float64, float64, error) {
-		return 0, 0, 0, fmt.Errorf("finished video task is missing compatible output billing facts")
-	}
 	videoCount := 0
 	for _, file := range t.Input.Files {
 		if strings.EqualFold(file.Category, "Video") {
@@ -79,40 +81,77 @@ func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string,
 	if videoCount > 0 {
 		if billing == nil || billing.Version != version || billing.InputVideoCount != videoCount ||
 			math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) || billing.InputVideoSeconds < 2 || billing.InputVideoSeconds > 30 {
-			return fail()
+			return 0, 0, 0, fmt.Errorf("finished video task is missing frozen reference video billing facts")
 		}
 		inputSeconds = billing.InputVideoSeconds
 	} else if billing != nil && (billing.Version != version || billing.InputVideoCount != 0 || billing.InputVideoSeconds != 0) {
-		return fail()
+		return 0, 0, 0, fmt.Errorf("finished video task frozen billing context does not match submitted inputs")
 	}
-	u := t.Output.Usage
-	// VOD reports integer procurement seconds; a reference measured as 3.584s
-	// can be reported as 3s. Validate that usage independently, while retail
-	// tokens below continue to use the frozen measured inputSeconds.
-	if u.InputSeconds == nil || u.OutputSeconds == nil || math.IsNaN(*u.InputSeconds) || math.IsInf(*u.InputSeconds, 0) ||
-		videoCount == 0 && *u.InputSeconds != 0 || videoCount > 0 && (*u.InputSeconds <= 0 || *u.InputSeconds > 60) {
-		return fail()
-	}
-	seconds := *u.OutputSeconds
+
 	maxSeconds := 15.0
 	if rc.IsWandSeedance25Version(version) {
 		maxSeconds = 30
 	}
-	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 4 || seconds > maxSeconds ||
-		math.IsNaN(u.TotalSeconds) || math.IsInf(u.TotalSeconds, 0) || math.Abs(u.TotalSeconds-seconds-*u.InputSeconds) > .001 {
-		return fail()
-	}
+
 	m := t.Output.Files[outputIndex].MetaData
-	if m == nil || m.Width <= 0 || m.Height <= 0 || m.Width > 8192 || m.Height > 8192 || len(m.VideoStreams) != 1 {
-		return fail()
+	width, height := 0, 0
+	if m != nil {
+		width, height = m.Width, m.Height
+		if (width <= 0 || height <= 0) && len(m.VideoStreams) > 0 {
+			width, height = m.VideoStreams[0].Width, m.VideoStreams[0].Height
+		}
 	}
-	stream := m.VideoStreams[0]
-	// VOD reports integer procurement OutputSeconds; adaptive outputs (Duration=-1)
-	// can have a fractional stream duration such as 21.708s reported as 21s.
-	if stream.Width != m.Width || stream.Height != m.Height || stream.FPS != 24 ||
-		math.IsNaN(m.VideoDuration) || math.IsInf(m.VideoDuration, 0) ||
-		m.VideoDuration < seconds-2.0/24 || m.VideoDuration >= seconds+1+2.0/24 {
-		return fail()
+	if width <= 0 || height <= 0 || width > 8192 || height > 8192 {
+		return 0, 0, 0, fmt.Errorf("finished video task is missing valid output video dimensions")
 	}
-	return model.WandVegaBillableTokens(m.Width, m.Height, seconds, inputSeconds), seconds, inputSeconds, nil
+
+	// Retail billing uses frozen measured inputSeconds and converts pixel area *
+	// seconds to the standard 24fps pixel-token unit. Do not block delivery on
+	// unused procurement fields (InputSeconds, TotalSeconds, container FPS, or
+	// sub-second container padding). When VOD temporarily omits or zeroes
+	// OutputSeconds, derive billed output seconds from MetaData.VideoDuration or
+	// explicit fixed OutputConfig.Duration.
+	u := t.Output.Usage
+	seconds := 0.0
+	if u.OutputSeconds != nil {
+		if math.IsNaN(*u.OutputSeconds) || math.IsInf(*u.OutputSeconds, 0) || *u.OutputSeconds < 0 {
+			return 0, 0, 0, fmt.Errorf("finished video task has invalid output seconds")
+		}
+		if *u.OutputSeconds > 0 {
+			if *u.OutputSeconds < 4 || *u.OutputSeconds > maxSeconds+0.05 {
+				return 0, 0, 0, fmt.Errorf("finished video task output seconds %.2f out of range [4, %.0f]", *u.OutputSeconds, maxSeconds)
+			}
+			seconds = min(*u.OutputSeconds, maxSeconds)
+		}
+	}
+	if seconds == 0 {
+		if m != nil && (math.IsNaN(m.VideoDuration) || math.IsInf(m.VideoDuration, 0) || m.VideoDuration != 0) {
+			if math.IsNaN(m.VideoDuration) || math.IsInf(m.VideoDuration, 0) || m.VideoDuration < 3.5 || m.VideoDuration > maxSeconds+1.5 {
+				return 0, 0, 0, fmt.Errorf("finished video task metadata duration %.2fs out of range", m.VideoDuration)
+			}
+			derived := math.Floor(m.VideoDuration + 0.1)
+			if derived < 4 {
+				derived = 4
+			}
+			if derived > maxSeconds {
+				derived = maxSeconds
+			}
+			seconds = derived
+		} else if d := t.Input.OutputConfig.Duration; !math.IsNaN(d) && !math.IsInf(d, 0) && d >= 4 && d <= maxSeconds {
+			seconds = d
+		} else {
+			return 0, 0, 0, fmt.Errorf("finished video task is missing valid output duration")
+		}
+	}
+	if u.OutputSeconds != nil && *u.OutputSeconds > 0 && m != nil && !math.IsNaN(m.VideoDuration) && !math.IsInf(m.VideoDuration, 0) && m.VideoDuration > 0 {
+		if math.Abs(m.VideoDuration-seconds) > 2.0 {
+			return 0, 0, 0, fmt.Errorf("finished video task output duration %.2fs conflicts with video metadata %.2fs", seconds, m.VideoDuration)
+		}
+	}
+
+	tokens := model.WandVegaBillableTokens(width, height, seconds, inputSeconds)
+	if tokens <= 0 {
+		return 0, 0, 0, fmt.Errorf("finished video task produced non-positive billable tokens")
+	}
+	return tokens, seconds, inputSeconds, nil
 }

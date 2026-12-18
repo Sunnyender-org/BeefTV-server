@@ -752,7 +752,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Progress = "50%"
 	case "SUCCEEDED":
 		if strings.TrimSpace(aliResp.Output.VideoURL) == "" {
-			return nil, errors.New("successful video task is missing video_url")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("successful video task is missing video_url")
 		}
 		taskResult.Status = model.TaskStatusSuccess
 		taskResult.Progress = "100%"

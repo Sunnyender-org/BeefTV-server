@@ -50,3 +50,16 @@ func TestCanonicalNativeKlingFramesReachSupplierWire(t *testing.T) {
 	}
 	require.Equal(t, 1, calls)
 }
+
+func TestKlingParseTaskResultClassifiesMissingURLOnSucceed(t *testing.T) {
+	a := &TaskAdaptor{}
+	for _, body := range []string{
+		`{"code":0,"data":{"task_id":"k1","task_status":"succeed","task_result":{"videos":[]}}}`,
+		`{"code":0,"data":{"task_id":"k2","task_status":"succeed","task_result":{"videos":[{"url":""}]}}}`,
+		`{"code":0,"data":{"task_id":"k3","task_status":"succeed","task_result":{"videos":[{"url":"http://example.invalid/a.mp4"}]}}}`,
+	} {
+		res, err := a.ParseTaskResult([]byte(body))
+		require.Nil(t, res, body)
+		require.ErrorIs(t, err, rc.ErrTerminalSuccessMissingOutput, body)
+	}
+}

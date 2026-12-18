@@ -419,11 +419,11 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 			return info, nil
 		}
 		if q.Video == nil || strings.TrimSpace(q.Video.URL) == "" {
-			return nil, fmt.Errorf("Higgsfield request completed without a video result")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Higgsfield request completed without a video result")
 		}
 		u, err := url.Parse(strings.TrimSpace(q.Video.URL))
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return nil, fmt.Errorf("Higgsfield result has no valid HTTPS video URL")
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("Higgsfield result has no valid HTTPS video URL")
 		}
 		info.Status = model.TaskStatusSuccess
 		info.Progress = taskcommon.ProgressComplete

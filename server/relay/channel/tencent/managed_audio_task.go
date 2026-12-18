@@ -564,7 +564,7 @@ func (a *ManagedAudioTaskAdaptor) FetchTaskWithContext(ctx context.Context, base
 				result.Reason = describeVODAudioTaskFailure(task.ErrCode, task.ErrCodeExt, task.Message)
 			} else {
 				if len(task.Output.AudioInfos) != 1 || !service.IsDirectImageHTTPS(task.Output.AudioInfos[0].FileURL) {
-					return nil, errors.New("original audio output unavailable")
+					return nil, relaycommon.NewTerminalSuccessMissingOutputError("original audio output unavailable")
 				}
 				result.Status = model.TaskStatusSuccess
 				result.Url = task.Output.AudioInfos[0].FileURL
@@ -582,7 +582,11 @@ func (a *ManagedAudioTaskAdaptor) ParseTaskResult(raw []byte) (*relaycommon.Task
 		return nil, fmt.Errorf("invalid original audio task")
 	}
 	switch model.TaskStatus(result.Status) {
-	case model.TaskStatusSubmitted, model.TaskStatusInProgress, model.TaskStatusSuccess, model.TaskStatusFailure:
+	case model.TaskStatusSubmitted, model.TaskStatusInProgress, model.TaskStatusFailure:
+	case model.TaskStatusSuccess:
+		if !relaycommon.IsDeliverableHTTPSMediaURL(result.Url) {
+			return nil, relaycommon.NewTerminalSuccessMissingOutputError("original audio output unavailable")
+		}
 	default:
 		return nil, errors.New("unknown audio status")
 	}
