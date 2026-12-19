@@ -747,13 +747,21 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	if spec.Payload != "seedance" || spec.Seconds == nil {
 		return
 	}
-	if ratio_setting.SeedancePortraitBase(entry.Id) != "" || entry.Id == "seedance-2.0" || entry.Id == "seedance-2.5" || entry.Id == "seedance-2.5-flash" {
-		entry.DisplayName = spec.Label
+	seedanceNamed := ratio_setting.SeedancePortraitBase(entry.Id) != "" || entry.Id == "seedance-2.0" || entry.Id == "seedance-2.5" || entry.Id == "seedance-2.5-flash" || entry.Id == "seedance-2.0-fast" || entry.Id == "seedance-2.0-mini"
+	if seedanceNamed || len(spec.Pricing.Rates) > 0 {
+		if spec.Label != "" {
+			entry.DisplayName = spec.Label
+		}
+	}
+	if spec.Pricing.Mode != "" && len(spec.Pricing.Rates) > 0 {
 		entry.VideoPricing = map[string]any{
 			"currency":      "CNY",
 			"mode":          spec.Pricing.Mode,
 			"rates":         spec.Pricing.Rates,
 			"display_lines": formatVideoPricingDisplayLines(spec.Pricing),
+		}
+		if spec.Pricing.MinReferenceSeconds > 0 {
+			entry.VideoPricing["min_reference_seconds"] = spec.Pricing.MinReferenceSeconds
 		}
 	}
 	minVideoPixels, maxVideoPixels := relaycommon.SeedanceReferenceVideoPixelBounds(spec.ID, "", true)
@@ -972,6 +980,27 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 		}
 		if inv := pricing.FalReference; inv != nil {
 			lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
+		}
+	case "combined_seconds":
+		sameRate := true
+		for _, res := range resolutions {
+			rate := pricing.Rates[res]
+			referenceRate := rate.Input
+			if referenceRate <= 0 {
+				referenceRate = rate.Output
+			}
+			if math.Abs(referenceRate-rate.Output) > 1e-9 {
+				sameRate = false
+				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒，含参考视频按合计秒数 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(referenceRate)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+			}
+		}
+		if sameRate && len(resolutions) > 0 {
+			lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+		}
+		if pricing.MinReferenceSeconds > 0 {
+			lines = append(lines, fmt.Sprintf("参考视频不足 %d 秒按 %d 秒计费", pricing.MinReferenceSeconds, pricing.MinReferenceSeconds))
 		}
 	case "kling_v4_seconds":
 		for _, res := range resolutions {

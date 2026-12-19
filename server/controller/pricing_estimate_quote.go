@@ -28,6 +28,8 @@ type pricingQuoteTable struct {
 	InputPerMillion     *float64
 	Invoice             *pricingInvoice
 	ReferenceInvoice    *ratio_setting.FalReferencePricing
+	VideoMode           string
+	MinReferenceSeconds int
 }
 
 type pricingImageTable struct {
@@ -158,6 +160,8 @@ func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable
 		InputPerMillion:     row.Input,
 		Invoice:             invoice,
 		ReferenceInvoice:    refInvoice,
+		VideoMode:           strings.ToLower(strings.TrimSpace(row.videoPricingMode)),
+		MinReferenceSeconds: row.minReferenceSeconds,
 	}, true
 }
 
@@ -344,6 +348,16 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 	return pricingUnknown("暂无价格")
 }
 
+func pricingVideoSeconds(target PricingEstimateTarget) (float64, bool) {
+	if target.Seconds > 0 {
+		return target.Seconds, false
+	}
+	if target.SourceDurationSeconds > 0 {
+		return target.SourceDurationSeconds, true
+	}
+	return 0, false
+}
+
 func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
 	isHDR := strings.EqualFold(strings.TrimSpace(target.DynamicRange), "hdr")
 	if table.Unit == "second" && table.PerRequest != nil && *table.PerRequest > 0 {
@@ -352,22 +366,26 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 		}
 		rate := *table.PerRequest
 		isDepth := ratio_setting.IsSelfHostedVideoDepthModel(target.Model)
-		if !(target.Seconds > 0) {
+		seconds, fromSource := pricingVideoSeconds(target)
+		if !(seconds > 0) {
 			if isDepth {
 				return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒，单次最低 %s，最长 %d 秒）", pricingYuan(rate), pricingYuan(ratio_setting.VideoDepthMinChargeCNY), int(ratio_setting.VideoDepthMaxSeconds)))
 			}
 			return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒）", pricingYuan(rate)))
 		}
-		if isDepth && target.Seconds > ratio_setting.VideoDepthMaxSeconds+ratio_setting.VideoDepthMaxDurationTolerance {
+		if isDepth && seconds > ratio_setting.VideoDepthMaxSeconds+ratio_setting.VideoDepthMaxDurationTolerance {
 			return pricingUnknown(fmt.Sprintf("视频最长支持 %d 秒", int(ratio_setting.VideoDepthMaxSeconds)))
 		}
-		unitAmount := pricingRound(rate * target.Seconds)
-		basis := fmt.Sprintf("%s/秒 × %s 秒", pricingYuan(rate), pricingNumber(target.Seconds))
+		unitAmount := pricingRound(rate * seconds)
+		basis := fmt.Sprintf("%s/秒 × %s 秒", pricingYuan(rate), pricingNumber(seconds))
+		if fromSource {
+			basis += "（生成时长随原视频估算）"
+		}
 		if isDepth && unitAmount < ratio_setting.VideoDepthMinChargeCNY {
 			unitAmount = ratio_setting.VideoDepthMinChargeCNY
 			basis += fmt.Sprintf("（最低 %s）", pricingYuan(ratio_setting.VideoDepthMinChargeCNY))
 		}
-		return pricingKnown(unitAmount*float64(count), false, pricingWithCount(basis, count))
+		return pricingKnown(unitAmount*float64(count), fromSource, pricingWithCount(basis, count))
 	}
 	resolution := normalizeVideoResolution(target.Resolution)
 	if resolution == "" {
@@ -381,21 +399,64 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 				return pricingUnknown(resolution + " 不支持 HDR")
 			}
 		}
-		if !(target.Seconds > 0) {
+		seconds, fromSource := pricingVideoSeconds(target)
+		if !(seconds > 0) {
 			return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
 		}
-		seconds := target.Seconds
 		effectiveRate := rate + hdrSurcharge
 		resLabel := resolution
 		if isHDR {
 			resLabel = resolution + " HDR"
 		}
+		approximate := fromSource
+		outputCost := effectiveRate * seconds
+		refCost := 0.0
+		refBasis := ""
 		if target.ReferenceVideos > 0 {
-			if input, declared := table.VideoInputPerSecond[resolution]; !declared || input > 0 {
-				if declared && input > 0 && math.Abs(input-effectiveRate) > 1e-9 {
-					return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", resLabel, pricingYuan(effectiveRate), pricingYuan(input)))
+			input, declared := table.VideoInputPerSecond[resolution]
+			if table.VideoMode == "combined_seconds" && (!declared || input <= 0) {
+				input, declared = rate, true
+			}
+			if !declared || input > 0 {
+				if !declared || target.ReferenceVideoSeconds <= 0 {
+					if declared && input > 0 && math.Abs(input-effectiveRate) > 1e-9 {
+						return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", resLabel, pricingYuan(effectiveRate), pricingYuan(input)))
+					}
+					return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resLabel, pricingYuan(effectiveRate)))
 				}
-				return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resLabel, pricingYuan(effectiveRate)))
+				refSeconds := target.ReferenceVideoSeconds
+				approximate = true
+				switch table.VideoMode {
+				case "combined_seconds":
+					billedRef := refSeconds
+					if table.MinReferenceSeconds > 0 && billedRef < float64(table.MinReferenceSeconds) {
+						billedRef = float64(table.MinReferenceSeconds)
+					}
+					outputCost = input*seconds + hdrSurcharge*seconds
+					refCost = input * billedRef
+					refBasis = fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）", resLabel, pricingYuan(input), pricingNumber(pricingRound(seconds+billedRef)), pricingNumber(seconds), pricingNumber(billedRef))
+					if hdrSurcharge > 0 {
+						refBasis += fmt.Sprintf(" + HDR %s/秒 × %s 秒", pricingYuan(hdrSurcharge), pricingNumber(seconds))
+					}
+				case "kling_v4_seconds":
+					totalSeconds := math.Max(seconds*2, seconds+refSeconds)
+					outputCost = input*totalSeconds + hdrSurcharge*seconds
+					refCost = 0
+					refBasis = fmt.Sprintf("%s 含视频输入 %s/秒：max(生成 %s 秒 × 2, 生成 %s 秒 + 参考视频 %s 秒) = %s 秒",
+						resLabel, pricingYuan(input), pricingNumber(seconds), pricingNumber(seconds), pricingNumber(refSeconds), pricingNumber(totalSeconds))
+					if hdrSurcharge > 0 {
+						refBasis += fmt.Sprintf(" + HDR %s/秒 × %s 秒", pricingYuan(hdrSurcharge), pricingNumber(seconds))
+					}
+				default:
+					refCost = input * refSeconds
+					if math.Abs(input-effectiveRate) <= 1e-9 {
+						refBasis = fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）",
+							resLabel, pricingYuan(effectiveRate), pricingNumber(pricingRound(seconds+refSeconds)), pricingNumber(seconds), pricingNumber(refSeconds))
+					} else {
+						refBasis = fmt.Sprintf("%s 生成 %s/秒 × %s 秒 + 参考视频 %s 秒 × %s/秒",
+							resLabel, pricingYuan(effectiveRate), pricingNumber(seconds), pricingNumber(refSeconds), pricingYuan(input))
+					}
+				}
 			}
 		}
 		if invoice := table.ReferenceInvoice; invoice != nil && (target.ReferenceImages > 0 || target.ReferenceVideos > 0) {
@@ -410,18 +471,24 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 			paid, refPrice = max(target.ReferenceImages-table.FreeReferenceImages, 0), *table.ReferenceImage
 		}
 		basis := fmt.Sprintf("%s %s/秒 × %s 秒", resLabel, pricingYuan(effectiveRate), pricingNumber(seconds))
+		if refBasis != "" {
+			basis = refBasis
+		}
+		if fromSource {
+			basis += "（生成时长随原视频估算）"
+		}
 		if paid > 0 {
 			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", paid, pricingYuan(refPrice))
 		}
-		return pricingKnown((effectiveRate*seconds+refPrice*float64(paid))*float64(count), false, pricingWithCount(basis, count))
+		return pricingKnown((outputCost+refCost+refPrice*float64(paid))*float64(count), approximate, pricingWithCount(basis, count))
 	}
 	if isHDR {
 		return pricingUnknown(resolution + " 不支持 HDR")
 	}
-	if !(target.Seconds > 0) {
+	seconds, fromSource := pricingVideoSeconds(target)
+	if !(seconds > 0) {
 		return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
 	}
-	seconds := target.Seconds
 	tokens := pricingTokenRate(table, resolution)
 	if target.ReferenceVideos > 0 {
 		if tokens != nil {
@@ -431,6 +498,9 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 	}
 	if rate := pricingSecondRate(table, resolution); rate != nil {
 		basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate.Output), pricingNumber(seconds)), count) + "，按 Token 折算"
+		if fromSource {
+			basis += "（生成时长随原视频估算）"
+		}
 		return pricingKnown(rate.Output*seconds*float64(count), true, basis)
 	}
 	if tokens != nil {

@@ -49,6 +49,9 @@ type enterpriseModelPrice struct {
 	SortOrder           *int                               `json:"sort_order,omitempty"`
 	DisplayName         string                             `json:"display_name,omitempty"`
 	FeatureProject      string                             `json:"feature_project,omitempty"`
+	// Internal-only pricing semantics used by /v1/pricing/estimate; never serialized.
+	videoPricingMode    string
+	minReferenceSeconds int
 }
 
 // Supplier-invoiced media models have no fixed sell price: each task is charged
@@ -70,6 +73,10 @@ func applyWan3PerSecondRow(row *enterpriseModelPrice, basePrice float64, include
 	row.PerSecond = map[string]float64{}
 	inputRatio := ratio_setting.AliOmniInputVideoRatio(row.ModelName)
 	hasSeparateInput := inputRatio > 0 && inputRatio != 1.0
+	row.videoPricingMode = "seconds"
+	if !hasSeparateInput {
+		row.videoPricingMode = "combined_seconds"
+	}
 	if hasSeparateInput {
 		row.VideoInputPerSecond = map[string]float64{}
 	}
@@ -239,6 +246,8 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					}
 					row.PerSecond = map[string]float64{}
 					row.VideoInputPerSecond = map[string]float64{}
+					row.videoPricingMode = video.Pricing.Mode
+					row.minReferenceSeconds = video.Pricing.MinReferenceSeconds
 					for resolution, rate := range video.Pricing.Rates {
 						row.PerSecond[resolution] = rate.Output
 						row.VideoInputPerSecond[resolution] = rate.Input
@@ -386,6 +395,8 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			}
 			row.PerSecond = map[string]float64{}
 			row.VideoInputPerSecond = map[string]float64{}
+			row.videoPricingMode = spec.Pricing.Mode
+			row.minReferenceSeconds = spec.Pricing.MinReferenceSeconds
 			for resolution, rate := range spec.Pricing.Rates {
 				row.PerSecond[resolution] = rate.Output
 				row.VideoInputPerSecond[resolution] = rate.Input

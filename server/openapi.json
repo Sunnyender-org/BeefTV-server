@@ -1595,7 +1595,7 @@
           "目录与估价"
         ],
         "summary": "生成前权威人民币价格预估",
-        "description": "只读接口（不建任务、不扣费），按当前API Key 生效的人民币价格簿批量试算 1–2000 个图像、视频或音频计划项的预估费用。\n\n- 适合下游平台在用户点击生成前展示透明价格与做余额预检。\n- 对于生成前张数未知（如图层拆分 `layers: true`）或按实际 Token/账单后结的型号，`items[].amount` 会返回 `null` 并标明 `variable: true` 或 `approx: true`，**绝不把未知价当 0 计入合计**；最终扣费请以调用后 `GET /v1/usage/requests` 返回的实扣 `amount` 为准。",
+        "description": "只读接口（不建任务、不扣费），按当前API Key 生效的人民币价格簿批量试算 1–2000 个图像、视频或音频计划项的预估费用。\n\n- 适合下游平台在用户点击生成前展示透明价格与做余额预检。\n- 对于生成前张数未知（如图层拆分 `layers: true`）或按实际 Token/账单后结的型号，`items[].amount` 会返回 `null` 并标明 `variable: true` 或 `approx: true`，**绝不把未知价当 0 计入合计**；最终扣费请以调用后 `GET /v1/usage/requests` 返回的实扣 `amount` 为准。\n- 字段名统一使用 camelCase（如 `referenceVideoSeconds`、`sourceDurationSeconds`、`dynamicRange`），与 `/v1/media/tasks` 的 snake_case 不同；未声明的未知字段会被 JSON 解析忽略。\n- 全未知或暂无价格时 `items[].amount` 为 `null`、`items[].label` 会省略（请回退展示 `text`），且 `summary.priced` 为 0、`summary.unknown > 0`、`summary.amount` 为 0，**不能仅凭 `summary.amount === 0` 判断免费**。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1699,7 +1699,7 @@
             }
           },
           "400": {
-            "description": "请求参数不合法、所选型号不支持该参数或操作，或素材校验未通过。",
+            "description": "请求参数不合法，或所选型号不支持该参数或操作。",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -6869,7 +6869,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "精确模型 ID。"
+            "description": "精确模型 ID；为空或未知时返回 `amount: null`、`basis: \"暂无价格\"`。"
           },
           "kind": {
             "type": "string",
@@ -6913,7 +6913,24 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000,
-            "description": "输入参考视频条数。当按秒计费模型（如 `happywan` / `happywan-prime`）传入 `referenceVideos > 0` 时，因参考视频实际秒数尚未提供，响应会返回 `amount: null`、`variable: true` 并在 `basis` 列出生成与参考视频各自单价（暂不接受参考视频秒数字段）。"
+            "description": "输入参考视频条数。按秒计费模型（如 `happywan` / `happywan-prime`）传入 `referenceVideos > 0` 时，需同时传 `referenceVideoSeconds` 才能估算参考视频费用；未传秒数时返回 `amount: null`、`variable: true` 并在 `basis` 列出生成与参考视频单价（同价时合并为每秒单价）。"
+          },
+          "referenceVideoSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "输入参考视频总时长（秒，0–86400，可含小数）。按秒计费模型含参考视频时用于按生成秒数与参考视频秒数估算（结果标记 `approx: true`）；传了 `referenceVideos > 0` 但未传或为 0 时返回 `amount: null`、`variable: true`；Token 计费模型仍返回按量结算。"
+          },
+          "sourceDurationSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "输出时长跟随原视频的编辑操作（如 `inpaint`/`replace_element`/`style_transfer`）在 `seconds` 未传或为 0 时的源视频时长（秒，0–86400）；`seconds > 0` 时以 `seconds` 为准。用于按原视频时长估算并标记 `approx: true`。`seconds` 不接受 `-1`；`draft_to_final` 转 1080p 正片请按原样片秒数传 `seconds` 并指定 `resolution: \"1080p\"`。"
+          },
+          "operation": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "可选操作标识（仅 `kind=video` 建议传入，如 `inpaint`、`replace_element`、`style_transfer`、`draft_to_final`），仅做非空/长度（≤64 字符）记录校验，不改变计费公式；`sourceDurationSeconds` 是否生效取决于 `seconds` 未传或为 0，不按 `operation` 枚举分叉。"
           },
           "resolution": {
             "type": "string",
@@ -6931,7 +6948,7 @@
             "type": "number",
             "minimum": 0,
             "maximum": 86400,
-            "description": "视频生成秒数。智能时长 `-1` 试算保守预占上限时请传该模型最大秒数（例如 `happywan` / `happywan-prime` / `kling-4.5-preview` 均传 `45`）；`draft_to_final` 转 1080p 正片与直接生成 `1080p` 同价，按原样片 `usage.output_seconds` + `resolution: \"1080p\"` 试算。"
+            "description": "视频生成秒数（0–86400，可含小数；不接受 `-1`）。智能时长 `-1` 试算保守预占上限时请传该模型最大秒数（从 `GET /v1/models` 的 `video_capabilities.duration` 读取，例如 `happywan` / `happywan-prime` / `kling-4.5-preview` 均传 `45`）；`draft_to_final` 转 1080p 正片与直接生成 `1080p` 同价，按原样片 `usage.output_seconds` + `resolution: \"1080p\"` 试算。"
           },
           "characters": {
             "type": "integer",
@@ -6981,15 +6998,15 @@
           },
           "approx": {
             "type": "boolean",
-            "description": "为 `true` 时表示按 Token 或字符折算的近似估价。"
+            "description": "为 `true` 时表示按 Token/字符折算，或按参考视频秒数/原视频时长估算的近似估价（实际成片时长、分段取整或结算舍入可能存在差异）。"
           },
           "label": {
             "type": "string",
-            "description": "可直接用于 UI 展示的紧凑金额标签（如 `预计 ¥0.0136`、`每层 ¥0.0237`）。"
+            "description": "可直接用于 UI 展示的紧凑金额标签（如 `预计 ¥0.0136`、`每层 ¥0.0237`）；不可定价（`amount: null`）时省略该字段，调用方应回退展示 `text`。"
           },
           "variable": {
             "type": "boolean",
-            "description": "为 `true` 时表示最终费用取决于实际产出量（如图层数或上游账单）。"
+            "description": "为 `true` 时表示最终费用取决于实际产出量（如图层数或上游账单），或包含参考视频但未传 `referenceVideoSeconds` 而无法提前估算。"
           },
           "basis": {
             "type": "string",
@@ -7019,7 +7036,7 @@
         "properties": {
           "amount": {
             "type": "number",
-            "description": "所有已定价项的人民币合计金额。"
+            "description": "所有已定价项的人民币合计金额；`priced` 为 0 时固定为 0（请结合 `priced`/`unknown` 判断，勿误判免费）。"
           },
           "priced": {
             "type": "integer",

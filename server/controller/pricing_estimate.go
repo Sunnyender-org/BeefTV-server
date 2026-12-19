@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -23,6 +24,7 @@ const (
 	maxPricingEstimateCharacters      = 10_000_000
 	maxPricingEstimateReferenceImages = 1000
 	maxPricingEstimateReferenceVideos = 1000
+	maxPricingEstimateOperationLength = 64
 )
 
 type PricingEstimateRequest struct {
@@ -30,20 +32,23 @@ type PricingEstimateRequest struct {
 }
 
 type PricingEstimateTarget struct {
-	Model              string  `json:"model"`
-	Kind               string  `json:"kind"`
-	Size               string  `json:"size,omitempty"`
-	Quality            string  `json:"quality,omitempty"`
-	OutputFormat       string  `json:"outputFormat,omitempty"`
-	Layers             bool    `json:"layers,omitempty"`
-	Count              int     `json:"count,omitempty"`
-	ReferenceImages    int     `json:"referenceImages,omitempty"`
-	ReferenceVideos    int     `json:"referenceVideos,omitempty"`
-	Resolution         string  `json:"resolution,omitempty"`
-	DynamicRange       string  `json:"dynamicRange,omitempty"`
-	Seconds            float64 `json:"seconds,omitempty"`
-	Characters         int     `json:"characters,omitempty"`
-	WeightedCharacters int     `json:"weightedCharacters,omitempty"`
+	Model                 string  `json:"model"`
+	Kind                  string  `json:"kind"`
+	Size                  string  `json:"size,omitempty"`
+	Quality               string  `json:"quality,omitempty"`
+	OutputFormat          string  `json:"outputFormat,omitempty"`
+	Layers                bool    `json:"layers,omitempty"`
+	Count                 int     `json:"count,omitempty"`
+	ReferenceImages       int     `json:"referenceImages,omitempty"`
+	ReferenceVideos       int     `json:"referenceVideos,omitempty"`
+	Resolution            string  `json:"resolution,omitempty"`
+	DynamicRange          string  `json:"dynamicRange,omitempty"`
+	Seconds               float64 `json:"seconds,omitempty"`
+	SourceDurationSeconds float64 `json:"sourceDurationSeconds,omitempty"`
+	ReferenceVideoSeconds float64 `json:"referenceVideoSeconds,omitempty"`
+	Operation             string  `json:"operation,omitempty"`
+	Characters            int     `json:"characters,omitempty"`
+	WeightedCharacters    int     `json:"weightedCharacters,omitempty"`
 }
 
 type PricingEstimateItem struct {
@@ -106,6 +111,10 @@ func EstimatePricing(c *gin.Context) {
 	})
 }
 
+func pricingEstimateSecondsValid(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= maxPricingEstimateSeconds
+}
+
 func writePricingEstimateBadRequest(c *gin.Context, message string) {
 	c.JSON(http.StatusBadRequest, gin.H{
 		"error": gin.H{
@@ -133,8 +142,17 @@ func validatePricingEstimateRequest(req *PricingEstimateRequest) string {
 		if target.ReferenceVideos < 0 || target.ReferenceVideos > maxPricingEstimateReferenceVideos {
 			return fmt.Sprintf("targets[%d].referenceVideos must be between 0 and %d", i, maxPricingEstimateReferenceVideos)
 		}
-		if math.IsNaN(target.Seconds) || math.IsInf(target.Seconds, 0) || target.Seconds < 0 || target.Seconds > maxPricingEstimateSeconds {
+		if !pricingEstimateSecondsValid(target.Seconds) {
 			return fmt.Sprintf("targets[%d].seconds must be finite and between 0 and %d", i, maxPricingEstimateSeconds)
+		}
+		if !pricingEstimateSecondsValid(target.SourceDurationSeconds) {
+			return fmt.Sprintf("targets[%d].sourceDurationSeconds must be finite and between 0 and %d", i, maxPricingEstimateSeconds)
+		}
+		if !pricingEstimateSecondsValid(target.ReferenceVideoSeconds) {
+			return fmt.Sprintf("targets[%d].referenceVideoSeconds must be finite and between 0 and %d", i, maxPricingEstimateSeconds)
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(target.Operation)) > maxPricingEstimateOperationLength {
+			return fmt.Sprintf("targets[%d].operation must be at most %d characters", i, maxPricingEstimateOperationLength)
 		}
 		if target.Characters < 0 || target.Characters > maxPricingEstimateCharacters {
 			return fmt.Sprintf("targets[%d].characters must be between 0 and %d", i, maxPricingEstimateCharacters)
