@@ -215,7 +215,7 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 		{
 			Code:                      BeefTVPlanFree,
 			Name:                      "Free 免费版",
-			Description:               "默认纯本地创作，适合个人体验云同步",
+			Description:               "默认个人创作，含 1 GB 云空间与跨设备云同步",
 			Scope:                     BeefTVMembershipScopePersonal,
 			MonthlyPriceFen:           0,
 			YearlyPriceFen:            0,
@@ -286,7 +286,7 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			FeaturesJSON: encode([]string{
 				"含 5 个可分配的团队云同步席位（超出可按需增购）",
 				"200 GB 团队共享云空间（每月 1 TB 云端下载流量，90 天历史版本）",
-				"云同步席位成员享 Web 版访问与团队画布多人协作",
+				"云同步席位成员可参与团队画布多人协作",
 				"团队共享算力余额池、成员限额与消费明细本身免费不限席位",
 			}),
 			Enabled:   true,
@@ -340,7 +340,63 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 	if err := backfillBeefTVWebEntitlementDefaultsOnce(tx, plans); err != nil {
 		return err
 	}
-	return backfillBeefTVStudioPlanCopyOnce(tx, plans)
+	if err := backfillBeefTVStudioPlanCopyOnce(tx, plans); err != nil {
+		return err
+	}
+	return backfillBeefTVWebCopyOnce(tx, plans)
+}
+
+const beefTVWebCopyV1OptionKey = "beeftv_web_copy_v1"
+
+// backfillBeefTVWebCopyOnce refreshes existing plan rows still carrying the
+// previous built-in web copy while preserving operator-customized copy.
+func backfillBeefTVWebCopyOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
+	if tx == nil || !tx.Migrator().HasTable(&Option{}) {
+		return nil
+	}
+	var done Option
+	err := tx.Where(&Option{Key: beefTVWebCopyV1OptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	oldStudioFeatures, marshalErr := json.Marshal([]string{
+		"含 5 个可分配的团队云同步席位（超出可按需增购）",
+		"200 GB 团队共享云空间（每月 1 TB 云端下载流量，90 天历史版本）",
+		"云同步席位成员享 Web 版访问与团队画布多人协作",
+		"团队共享算力余额池、成员限额与消费明细本身免费不限席位",
+	})
+	if marshalErr != nil {
+		return marshalErr
+	}
+	for _, plan := range plans {
+		switch plan.Code {
+		case BeefTVPlanFree:
+			if err := tx.Model(&BeefTVMembershipPlan{}).
+				Where("code = ? AND description = ?", BeefTVPlanFree, "默认纯本地创作，适合个人体验云同步").
+				Updates(map[string]any{
+					"description": plan.Description,
+					"updated_at":  plan.UpdatedAt,
+				}).Error; err != nil {
+				return err
+			}
+		case BeefTVPlanStudio:
+			if err := tx.Model(&BeefTVMembershipPlan{}).
+				Where("code = ? AND features_json = ?", BeefTVPlanStudio, string(oldStudioFeatures)).
+				Updates(map[string]any{
+					"features_json": plan.FeaturesJSON,
+					"updated_at":    plan.UpdatedAt,
+				}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Save(&Option{
+		Key:   beefTVWebCopyV1OptionKey,
+		Value: "true",
+	}).Error
 }
 
 const beefTVStudioPlanCopyV2OptionKey = "beeftv_studio_plan_copy_v2"

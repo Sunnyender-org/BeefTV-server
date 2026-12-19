@@ -86,11 +86,11 @@ const COPY = {
   },
   confirm: {
     title: '授权登录 BeefTV 网页版',
-    lead: '确认后，BeefTV 网页版将使用当前账号的会员权限与算力余额进行创作。',
+    lead: '确认后，BeefTV 网页版将使用当前账号的套餐权益与算力余额进行创作。',
   },
   upgrade: {
     title: '当前套餐暂未开通网页版',
-    lead: '升级包含网页版权益的套餐后，即可在浏览器同步云空间画布与云端影音成片；免费版仍可使用本地桌面端。',
+    lead: '升级已包含网页版权益的套餐后，即可在浏览器同步云空间画布与云端影音成片。',
   },
   denied: {
     title: '已取消授权',
@@ -165,7 +165,7 @@ export function EnterpriseWebConsentBody({
         </div>
         <div className='enterprise-consent-actions'>
           <Link className='global-button' to='/console/cloud-space'>
-            {t('前往升级 Pro / Studio 云空间')}
+            {t('前往查看云空间套餐')}
           </Link>
           <Button
             theme='outline'

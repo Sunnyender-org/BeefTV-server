@@ -82,7 +82,7 @@ describe('EnterpriseWebAuth', () => {
         />
       </MemoryRouter>,
     );
-    expect(upgradeHtml).toContain('前往升级 Pro / Studio 云空间');
+    expect(upgradeHtml).toContain('前往查看云空间套餐');
     expect(upgradeHtml).toContain('Pro 个人版');
     expect(upgradeHtml).toContain('Studio 团队版');
     expect(upgradeHtml).toContain('/console/cloud-space');
@@ -144,7 +144,7 @@ describe('EnterpriseWebAuth', () => {
             json: async () => ({
               success: false,
               code: 'web_membership_required',
-              message: '网页版仅对 Pro 个人版或 Studio 团队版会员开放',
+              message: '当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐',
             }),
           };
         }
@@ -222,7 +222,7 @@ describe('EnterpriseWebAuth', () => {
         findApproveButton().click();
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(dom.window.document.body.textContent).toContain('前往升级 Pro / Studio 云空间');
+      expect(dom.window.document.body.textContent).toContain('前往查看云空间套餐');
       expect(dom.window.document.body.textContent).toContain('Pro 个人版');
     } finally {
       if (root) {

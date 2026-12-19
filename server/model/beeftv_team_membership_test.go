@@ -49,6 +49,7 @@ func setupBeefTVTeamTestTables(t *testing.T) {
 		require.NoError(t, DB.Exec("DELETE FROM "+tbl).Error)
 	}
 	require.NoError(t, DB.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebCopyV1OptionKey}).Delete(&Option{}).Error)
 	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
 }
 
@@ -1495,4 +1496,33 @@ func TestBeefTVFreeTeamCreationCloudSyncSeatsAndBackfill(t *testing.T) {
 	require.Len(t, adminTeams, 1)
 	require.Equal(t, 120, adminTeams[0].MemberCap)
 	require.Equal(t, int64(500*beefTVGiB), adminTeams[0].StorageLimitBytes)
+}
+
+func TestBeefTVMembershipPlanWebCopyBackfill(t *testing.T) {
+	setupBeefTVTeamTestTables(t)
+	oldStudioFeatures := `["含 5 个可分配的团队云同步席位（超出可按需增购）","200 GB 团队共享云空间（每月 1 TB 云端下载流量，90 天历史版本）","云同步席位成员享 Web 版访问与团队画布多人协作","团队共享算力余额池、成员限额与消费明细本身免费不限席位"]`
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).Where("code = ?", BeefTVPlanFree).Update("description", "默认纯本地创作，适合个人体验云同步").Error)
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).Where("code = ?", BeefTVPlanStudio).Update("features_json", oldStudioFeatures).Error)
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebCopyV1OptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+
+	freePlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
+	require.NoError(t, err)
+	require.Equal(t, "默认个人创作，含 1 GB 云空间与跨设备云同步", freePlan.Description)
+	studioPlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
+	require.NoError(t, err)
+	require.Contains(t, studioPlan.FeaturesJSON, "云同步席位成员可参与团队画布多人协作")
+	require.NotContains(t, studioPlan.FeaturesJSON, "享 Web 版访问")
+
+	// Operator-customized copy must survive re-seeding.
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).Where("code = ?", BeefTVPlanFree).Update("description", "自定义免费版说明").Error)
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).Where("code = ?", BeefTVPlanStudio).Update("features_json", `["自定义权益"]`).Error)
+	require.NoError(t, DB.Where(&Option{Key: beefTVWebCopyV1OptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+	freeCustom, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
+	require.NoError(t, err)
+	require.Equal(t, "自定义免费版说明", freeCustom.Description)
+	studioCustom, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanStudio)
+	require.NoError(t, err)
+	require.Equal(t, `["自定义权益"]`, studioCustom.FeaturesJSON)
 }
