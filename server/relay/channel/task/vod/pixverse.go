@@ -122,11 +122,17 @@ func resolveVODPixVerseVideoSpec(info *relaycommon.RelayInfo) (ratio_setting.Vid
 }
 
 func pixVerseWireResolution(resolution string) string {
-	switch resolution {
+	switch strings.ToLower(strings.TrimSpace(resolution)) {
+	case "480p":
+		return "480P"
+	case "720p":
+		return "720P"
+	case "1080p":
+		return "1080P"
 	case "2k":
 		return "2K"
 	default:
-		return resolution
+		return strings.ToUpper(strings.TrimSpace(resolution))
 	}
 }
 

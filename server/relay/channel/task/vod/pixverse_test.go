@@ -101,7 +101,7 @@ func TestVODPixVerseV7T2V60sWireBillingAndSessionRefresh(t *testing.T) {
 	out := wire["OutputConfig"].(map[string]any)
 	require.Equal(t, "Temporary", out["StorageMode"])
 	require.Equal(t, float64(60), out["Duration"])
-	require.Equal(t, "1080p", out["Resolution"])
+	require.Equal(t, "1080P", out["Resolution"])
 	require.Equal(t, "16:9", out["AspectRatio"])
 	require.Equal(t, "Enabled", out["AudioGeneration"])
 
@@ -136,10 +136,10 @@ func TestVODPixVerseV7DurationsResolutionsRatiosAndAudio(t *testing.T) {
 		wantCost  float64
 		wantAudio string
 	}{
-		{"3s 480p disabled audio", `{"model":"pixverse-v7","prompt":"海浪","duration":3,"resolution":"480p","aspect_ratio":"2:3","generate_audio":false}`, "480p", 3 * 0.188, "Disabled"},
-		{"5s default ratio/audio", `{"model":"pixverse-v7","prompt":"海浪","duration":5,"resolution":"720p"}`, "720p", 5 * 0.3752, "Enabled"},
+		{"3s 480p disabled audio", `{"model":"pixverse-v7","prompt":"海浪","duration":3,"resolution":"480p","aspect_ratio":"2:3","generate_audio":false}`, "480P", 3 * 0.188, "Disabled"},
+		{"5s default ratio/audio", `{"model":"pixverse-v7","prompt":"海浪","duration":5,"resolution":"720p"}`, "720P", 5 * 0.3752, "Enabled"},
 		{"2K wire casing", `{"model":"pixverse-v7","prompt":"海浪","duration":4,"resolution":"2K","aspect_ratio":"21:9"}`, "2K", 4 * 1.408, "Enabled"},
-		{"1080P uppercase input normalized", `{"model":"pixverse-v7","prompt":"海浪","duration":4,"resolution":"1080P"}`, "1080p", 4 * 0.7512, "Enabled"},
+		{"1080P uppercase input normalized", `{"model":"pixverse-v7","prompt":"海浪","duration":4,"resolution":"1080P"}`, "1080P", 4 * 0.7512, "Enabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, info := vodPixVerseContext(t, tc.body, PixVerseV7UpstreamModel)
@@ -155,7 +155,7 @@ func TestVODPixVerseV7DurationsResolutionsRatiosAndAudio(t *testing.T) {
 			out := wire["OutputConfig"].(map[string]any)
 			require.Equal(t, tc.wantRes, out["Resolution"])
 			require.Equal(t, tc.wantAudio, out["AudioGeneration"])
-			if tc.wantRes == "720p" {
+			if tc.wantRes == "720P" {
 				require.Equal(t, "16:9", out["AspectRatio"])
 			}
 		})
