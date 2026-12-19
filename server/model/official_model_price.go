@@ -66,6 +66,7 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 	ratio_setting.KlingV4Model:            {PerRequest: officialPricePointer(0.15), Unit: OfficialPriceUnitSecond, Source: "https://klingai.com/document-api/pricing/base/video", Note: "可灵 Kling 4.0 官方国内原价：720p ¥1.00/秒、1080p ¥1.50/秒（HDR +¥0.30/秒）、4K ¥3.50/秒（HDR +¥0.50/秒）；含输入视频按 max(出×2, 入+出) × 60% 计费。"},
 	ratio_setting.KlingV4FlashModel:       {PerRequest: officialPricePointer(0.09), Unit: OfficialPriceUnitSecond, Source: "https://klingai.com/document-api/pricing/base/video", Note: "可灵 Kling 4.0 Flash 官方国内原价：720p ¥0.60/秒；含输入视频按 max(出×2, 入+出) × ¥0.40/秒计费。"},
 	ratio_setting.KlingV45PreviewModel:    {PerRequest: officialPricePointer(0.21), Unit: OfficialPriceUnitSecond, Source: "https://cloud.tencent.com/document/product/266", Note: "可灵 Kling 4.5 Preview 腾讯云点播/官方标准刊例价：480p 样片 ¥0.40/秒、1080p 正片与样片生正片 ¥1.50/秒。"},
+	ratio_setting.PixVerseV7Model:         {PerRequest: officialPricePointer(0.036), Unit: OfficialPriceUnitSecond, Source: "https://cloud.tencent.com/document/product/266", Note: "PixVerse V7 腾讯云点播刊例价：480P ¥0.235/秒、720P ¥0.469/秒、1080P ¥0.939/秒、2K ¥1.760/秒（国际站 480P $0.036/秒；参考视频输入按输出档同价并向上取整）。"},
 	"kling-image-4.0":                     {PerRequest: officialPricePointer(0.06), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling Image 4.0 官方国内原价：2K ¥0.40/张、4K ¥0.60/张、8K ¥1.00/张，参考图与参考主体 ¥0.02/张。"},
 	"kling-long-image-4.0":                {PerRequest: officialPricePointer(0.45), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling 4.0 长图生成官方国内原价：网页设计 1K ¥3.50 / 2K ¥3.80；电商详情页 短 1K ¥1.50 / 2K ¥1.80、中 1K ¥3.00 / 2K ¥3.50、长 1K ¥5.00 / 2K ¥5.50；参考图 ¥0.02/张。"},
 	ratio_setting.HappyWanVideoModel:      {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 基准价 ¥0.30/秒（输入与输出同价，美元参考值记为 $0.05/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
@@ -535,6 +536,15 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		PerSecond: map[string]float64{
 			"480p":  0.40,
 			"1080p": 1.50,
+		},
+		Source: tencentVODSource,
+	}
+	out[ratio_setting.PixVerseV7Model] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"480p":  0.235,
+			"720p":  0.469,
+			"1080p": 0.939,
+			"2k":    1.76,
 		},
 		Source: tencentVODSource,
 	}

@@ -148,6 +148,9 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 		case KlingV45PreviewModel:
 			spec = KlingV45PreviewTemplate()
 			ok = true
+		case PixVerseV7Model:
+			spec = PixVerseV7Template()
+			ok = true
 		case WandVegaPrevisProModel, WandVegaPrevisFlashModel, WandVegaPrevisLiteModel:
 			spec = WandVegaPrevisTemplate(name)
 			ok = true

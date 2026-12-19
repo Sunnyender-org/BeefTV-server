@@ -34,6 +34,7 @@ func TestClassifyTencentBillRow(t *testing.T) {
 		{"p_vod", "1000000001_aigc_video_vega1pro_720_daily", "", "AI视频处理", "seedance-2.0", "vega1pro"},
 		{"p_vod", "1000000001_aigc_video_vega1lite_768_daily", "", "AI视频处理", "minimax-h3", "vega1lite"},
 		{"p_vod", "1000000001_aigc_video_wan3_720_daily", "", "大模型视频处理", "wan3.0-video", "wan3"},
+		{"p_vod", "1000000001_aigc_video_pixversev7_1080_daily", "", "AI视频处理", "pixverse-v7", "pixversev7"},
 		{"p_vod", "1000000001_aigc_image_ogimage25_medium_1k_daily", "", "大模型图片处理", "gpt-image-2.5", "ogimage25"},
 		{"p_vod", "1000000001_aigc_image_mjv82_1k_daily", "", "大模型图片处理", "midjourney-v8.2", "mjv82"},
 		{"p_vod", "1000000001_aigc_video_futuremodel_1080_daily", "", "AI视频处理", "vod:futuremodel", "futuremodel"},

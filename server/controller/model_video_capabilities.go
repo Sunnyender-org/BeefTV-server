@@ -658,6 +658,92 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		setVideoModelCapabilities(entry, capability)
 		return
 	}
+	if spec.Payload == ratio_setting.PayloadVODPixVerse && spec.Seconds != nil {
+		entry.DisplayName = spec.Label
+		pixPricing := spec.Pricing
+		if pixPricing.Mode == "" {
+			pixPricing.Mode = "seconds"
+		}
+		if len(pixPricing.Rates) > 0 {
+			entry.VideoPricing = map[string]any{
+				"currency":      "CNY",
+				"mode":          "seconds",
+				"rates":         pixPricing.Rates,
+				"display_lines": formatPixVerseV7PricingDisplayLines(pixPricing),
+			}
+		}
+		ratios := make([]string, 0, len(spec.Ratios))
+		for _, r := range spec.Ratios {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				ratios = append(ratios, trimmed)
+			}
+		}
+		defaultRatio := "16:9"
+		if len(ratios) > 0 && !common.StringsContains(ratios, defaultRatio) {
+			defaultRatio = ratios[0]
+		}
+		resolutions := make([]string, 0, len(spec.Resolutions))
+		for _, res := range spec.Resolutions {
+			if norm := strings.ToLower(strings.TrimSpace(res)); norm == "480p" || norm == "720p" || norm == "1080p" || norm == "2k" {
+				if !common.StringsContains(resolutions, norm) {
+					resolutions = append(resolutions, norm)
+				}
+			}
+		}
+		if len(resolutions) == 0 {
+			resolutions = []string{"1080p", "720p", "480p", "2k"}
+		}
+		defaultResolution := spec.DefaultResolution()
+		if !common.StringsContains(resolutions, defaultResolution) {
+			defaultResolution = resolutions[0]
+		}
+		minSec, maxSec := max(spec.Seconds.Min, 3), spec.Seconds.Max
+		if maxSec > 60 || maxSec < minSec {
+			maxSec = 60
+		}
+		defSec := spec.Seconds.Default
+		if defSec < minSec || defSec > maxSec {
+			defSec = 5
+		}
+		refs := map[string]any{
+			"promptMaxChars":               20000,
+			"minImages":                    spec.Images.Min,
+			"maxImages":                    spec.Images.Max,
+			"maxImageBytes":                spec.Images.MaxBytes,
+			"maxVideos":                    spec.Videos.Max,
+			"maxVideoBytes":                spec.Videos.MaxBytes,
+			"minVideoDurationSeconds":      3,
+			"maxVideoDurationSeconds":      30,
+			"maxVideoTotalDurationSeconds": 30,
+			"maxAudios":                    spec.Audios.Max,
+			"maxAudioBytes":                spec.Audios.MaxBytes,
+			"minAudioDurationSeconds":      3,
+			"maxAudioDurationSeconds":      30,
+			"maxAudioTotalDurationSeconds": 30,
+		}
+		applyVideoImageDimensionCapabilities(refs, spec)
+		setVideoModelCapabilities(entry, map[string]any{
+			"references":         refs,
+			"duration":           map[string]any{"selection": "range", "min": minSec, "max": maxSec, "step": 1, "default": defSec},
+			"ratios":             ratios,
+			"defaultRatio":       defaultRatio,
+			"resolutions":        resolutions,
+			"defaultResolution":  defaultResolution,
+			"generateAudio":      map[string]any{"supported": spec.Audio, "default": spec.Audio},
+			"watermark":          map[string]any{"supported": false, "default": false},
+			"operations":         []string{"text_to_video", "image_to_video", "reference_to_video"},
+			"defaultOperation":   "text_to_video",
+			"frameRatioAdaptive": true,
+			"middleFrame":        false,
+			"referenceOrder":     true,
+			"operationReferences": map[string]any{
+				"image_to_video":     map[string]any{"maxImages": 1, "maxVideos": 0, "maxAudios": 0},
+				"reference_to_video": map[string]any{"maxImages": spec.Images.Max, "maxVideos": spec.Videos.Max, "maxAudios": spec.Audios.Max},
+			},
+			"taskTypeConstraints": false,
+		})
+		return
+	}
 	if spec.Payload != "seedance" || spec.Seconds == nil {
 		return
 	}
@@ -904,6 +990,20 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 			rate := pricing.Rates[res]
 			lines = append(lines, fmt.Sprintf("%s：无视频输入 ¥%s，含视频输入 ¥%s / 百万视频 Token", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
 		}
+	}
+	return lines
+}
+
+func formatPixVerseV7PricingDisplayLines(pricing ratio_setting.VideoPricing) []string {
+	resolutions := sortedVideoPricingResolutions(pricing.Rates)
+	lines := make([]string, 0, len(resolutions))
+	for _, res := range resolutions {
+		rate := pricing.Rates[res]
+		line := fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output))
+		if rate.Input > 0 && math.Abs(rate.Input-rate.Output) > 1e-9 {
+			line += fmt.Sprintf("；参考视频输入 ¥%s / 秒", trimFloat4(rate.Input))
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }

@@ -259,6 +259,8 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 						} else {
 							row.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费；开启 HDR 按输出秒数另计 HDR 附加费"
 						}
+					} else if ratio_setting.IsVODPixVersePayload(video.Payload) {
+						row.Note = "按输出秒数与参考视频输入秒数（向上取整）分别计费；支持 3–60 秒、原生音画与多模态参考（30 秒以上为原厂 beta）"
 					} else if ratio_setting.IsMagi2Payload(video.Payload) {
 						row.Note = "按生成视频实际秒数计费（1080p，参考图/参考视频/参考音频不额外计费）"
 					}
@@ -398,6 +400,8 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 				row.Note = "带参考视频时，输出与参考视频合计时长按带视频单价计费"
 			} else if includeEnterpriseNotes && ratio_setting.IsMagi2Payload(spec.Payload) {
 				row.Note = "按生成视频实际秒数计费（1080p，参考图/参考视频/参考音频不额外计费）"
+			} else if includeEnterpriseNotes && ratio_setting.IsVODPixVersePayload(spec.Payload) {
+				row.Note = "按输出秒数与参考视频输入秒数（向上取整）分别计费；支持 3–60 秒、原生音画与多模态参考（30 秒以上为原厂 beta）"
 			}
 		}
 		row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)

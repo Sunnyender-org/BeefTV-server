@@ -433,6 +433,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		task.Platform == constant.TaskPlatformTokenHub3D ||
 		ratio_setting.IsVODMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		ratio_setting.IsVODKlingRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
+		ratio_setting.IsVODPixVerseRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		constant.IsMPSTaskPlatform(task.Platform)) && ch.ChannelInfo.IsMultiKey {
 		return fmt.Errorf("video task is missing its stored channel credential")
 	}
@@ -869,6 +870,11 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			return false, err
 		}
 	}
+	if task.Status == model.TaskStatusSuccess && isPixVerseV7Task(task) {
+		if _, _, err := pixverseV7FinalQuota(task, taskResult); err != nil {
+			return false, err
+		}
+	}
 	if task.Status == model.TaskStatusSuccess {
 		// The billed model is trusted submission state. A supplier may omit or
 		// alias its response model; that must not turn missing usage into a
@@ -956,6 +962,8 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			attachWan3VideoSecondBilling(task, taskResult, actualQuota)
 		} else if isKlingV4Task(task) {
 			attachKlingV4VideoSecondBilling(task, taskResult, actualQuota)
+		} else if isPixVerseV7Task(task) {
+			attachPixVerseV7VideoSecondBilling(task, taskResult, actualQuota)
 		} else if bc != nil && !bc.PerCallBilling && taskResult != nil && taskResult.TotalTokens > 0 {
 			if expectedQuota, tokenReason := taskQuotaByTokens(task, taskResult.TotalTokens); tokenReason != "" && actualQuota == expectedQuota {
 				attachVideoTokenBilling(task, taskResult, actualQuota)
@@ -978,6 +986,10 @@ func taskBillingOnCompleteQuota(adaptor TaskPollingAdaptor, task *model.Task, ta
 	if isKlingV4Task(task) {
 		q, _, _ := klingV4FinalQuota(task, taskResult)
 		return q, "Kling 4.0 actual video seconds"
+	}
+	if isPixVerseV7Task(task) {
+		q, _, _ := pixverseV7FinalQuota(task, taskResult)
+		return q, "PixVerse V7 actual video seconds"
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		if bc.VideoSecondBilling != nil {

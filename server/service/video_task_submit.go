@@ -268,6 +268,7 @@ func MarkVideoDispatch(c *gin.Context, info *relaycommon.RelayInfo) error {
 		ratio_setting.IsTokenHubPrevisRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
 		ratio_setting.IsVODMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
 		ratio_setting.IsVODKlingRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
+		ratio_setting.IsVODPixVerseRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName) ||
 		task.Platform == constant.TaskPlatformTokenHub3D) && strings.TrimSpace(info.ApiKey) != "" {
 		task.PrivateData.Key = info.ApiKey
 	}

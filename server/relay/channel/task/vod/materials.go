@@ -175,7 +175,7 @@ type materialResponse struct {
 		RequestID string `json:"RequestId"`
 		TaskID    string `json:"TaskId"`
 		Status    string `json:"Status"`
-		Error  *struct {
+		Error     *struct {
 			Code    string `json:"Code"`
 			Message string `json:"Message"`
 		} `json:"Error"`
@@ -393,7 +393,7 @@ func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reade
 			return nil, errors.New("missing material owner")
 		}
 		refreshVODTaskSessionFields(body, info)
-	} else if isVODMagi2Request(c, info) || isVODKlingRequest(c, info) {
+	} else if isVODMagi2Request(c, info) || isVODKlingRequest(c, info) || isVODPixVerseRequest(c, info) {
 		refreshVODTaskSessionFields(body, info)
 		if _, hasSubApp := body["SubAppId"]; hasSubApp && strings.TrimSpace(a.key) != "" {
 			if app, _, _, parseErr := tencent.ParseVODCredential(a.key); parseErr == nil {

@@ -35,6 +35,9 @@ const KlingV4Model = constant.KlingV4VideoModel
 const KlingV4FlashModel = constant.KlingV4FlashVideoModel
 const KlingV45PreviewModel = constant.KlingV45PreviewVideoModel
 
+const PayloadVODPixVerse = "vod-pixverse"
+const PixVerseV7Model = constant.PixVerseV7VideoModel
+
 func IsKlingV4Payload(payload string) bool {
 	return payload == PayloadKlingV4
 }
@@ -45,6 +48,14 @@ func IsKlingV4FlashModel(id string) bool {
 
 func IsKlingV45PreviewModel(id string) bool {
 	return constant.IsKlingV45PreviewModel(id)
+}
+
+func IsVODPixVersePayload(payload string) bool {
+	return payload == PayloadVODPixVerse
+}
+
+func IsPixVerseV7Model(id string) bool {
+	return constant.IsPixVerseV7Model(id)
 }
 
 func IsMagi2Payload(payload string) bool {
@@ -389,6 +400,31 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 				return fmt.Errorf("Kling 4.0 HDR pricing is only valid on kling-4.0 1080p and 4k")
 			}
 		}
+	case PayloadVODPixVerse:
+		if s.Seconds == nil || s.Seconds.Min < 3 || s.Seconds.Max > 60 || s.Seconds.Default < s.Seconds.Min || s.Seconds.Default > s.Seconds.Max || s.Seconds.Auto || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
+			return fmt.Errorf("invalid PixVerse V7 duration configuration")
+		}
+		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
+			return fmt.Errorf("PixVerse V7 requires additive second pricing")
+		}
+		if s.Images.Max > 30 || s.Videos.Max > 5 || s.Audios.Max > 5 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+			return fmt.Errorf("invalid PixVerse V7 reference capabilities")
+		}
+		for _, ratio := range s.Ratios {
+			if !common.StringsContains([]string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "2:3", "3:2"}, ratio) {
+				return fmt.Errorf("unsupported PixVerse V7 ratio")
+			}
+		}
+		for _, resolution := range s.Resolutions {
+			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k"}, resolution) {
+				return fmt.Errorf("unsupported PixVerse V7 resolution")
+			}
+		}
+		for resolution, rate := range s.Pricing.Rates {
+			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k"}, resolution) || rate.HDR != 0 {
+				return fmt.Errorf("invalid PixVerse V7 price tier")
+			}
+		}
 	case PayloadTokenHubPrevis:
 		if s.Pricing.Mode != "tokens" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
 			return fmt.Errorf("TokenHub Previs requires token pricing")
@@ -420,6 +456,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 	tokenSeedance := s.Payload == "seedance" && s.Pricing.Mode == "tokens"
 	magi2 := IsMagi2Payload(s.Payload)
 	klingV4 := IsKlingV4Payload(s.Payload)
+	pixverseV7 := IsVODPixVersePayload(s.Payload)
 	maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia := 15, 12, 100*1024*1024, 15.0, 12
 	if tokenSeedance {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 30, 200*1024*1024, 30.0, 50
@@ -430,6 +467,8 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		if IsKlingV45PreviewModel(s.ID) {
 			maxSeconds = 45
 		}
+	} else if pixverseV7 {
+		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 60, 30, 200*1024*1024, 30.0, 40
 	}
 	if !s.InheritsSource {
 		if s.Seconds == nil || s.Seconds.Min < 1 || s.Seconds.Max > maxSeconds {
@@ -483,7 +522,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		}
 	}
 	media := s.Images.Max + s.Videos.Max
-	if tokenSeedance || magi2 {
+	if tokenSeedance || magi2 || pixverseV7 {
 		media += s.Audios.Max
 	}
 	if media > maxMedia {
@@ -766,6 +805,25 @@ func KlingV45PreviewTemplate() VideoModelSpec {
 	return s
 }
 
+func PixVerseV7Template() VideoModelSpec {
+	return VideoModelSpec{
+		ID:          PixVerseV7Model,
+		Label:       "PixVerse V7",
+		Family:      "pixverse",
+		Payload:     PayloadVODPixVerse,
+		SourceGroup: "企业",
+		Images:      VideoReferenceLimits{Max: 30, MaxBytes: 30_000_000},
+		Videos:      VideoReferenceLimits{Max: 5, MaxBytes: 200_000_000, MaxTotalSeconds: 30},
+		Audios:      VideoReferenceLimits{Max: 5, MaxBytes: 15_000_000, MaxTotalSeconds: 30},
+		Seconds:     &VideoSeconds{Min: 3, Max: 60, Default: 5},
+		Resolutions: []string{"1080p", "720p", "480p", "2k"},
+		Ratios:      []string{"16:9", "4:3", "1:1", "3:4", "9:16", "2:3", "3:2", "21:9"},
+		Sizes:       []string{},
+		Audio:       true,
+		Pricing:     VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}},
+	}
+}
+
 // EffectiveImageDimensionBounds returns the canonical image dimension/aspect
 // limits for a video model spec, deriving payload defaults directly from
 // VideoTemplate(s.Payload).Images when the stored spec omits explicit bounds.
@@ -907,6 +965,8 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 		return channelType == constant.ChannelTypeSandAI || channelType == constant.ChannelTypeTencent
 	case PayloadKlingV4:
 		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
+	case PayloadVODPixVerse:
+		return channelType == constant.ChannelTypeTencent
 	case PayloadTokenHubPrevis:
 		return channelType == constant.ChannelTypeTencent
 	}
@@ -1009,6 +1069,36 @@ func IsKlingV4CatalogModel(group string, names ...string) bool {
 		}
 	}
 	return false
+}
+
+// IsVODPixVerseRoute reports whether a request or task targets Tencent Cloud VOD's
+// native PixVerse CreateAigcVideoTask API on ChannelTypeTencent with a "vod|" key.
+func IsVODPixVerseCatalogModel(group string, names ...string) bool {
+	for _, raw := range names {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if constant.IsPixVerseV7Model(m) || common.IsVODPixVerseUpstreamModel(m) {
+			return true
+		}
+		if group != "" {
+			if spec, ok := ResolveVideoCapability(m, group); ok && IsVODPixVersePayload(spec.Payload) {
+				return true
+			}
+		}
+		if spec, ok := ConfiguredVideoModel(m); ok && IsVODPixVersePayload(spec.Payload) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsVODPixVerseRoute(channelType int, apiKey, group string, names ...string) bool {
+	if channelType != constant.ChannelTypeTencent || !strings.HasPrefix(strings.TrimSpace(apiKey), "vod|") {
+		return false
+	}
+	return common.IsVODPixVerseUpstreamModel(names...) || IsVODPixVerseCatalogModel(group, names...)
 }
 
 // IsVODKlingRoute reports whether a request or task targets Tencent Cloud VOD's

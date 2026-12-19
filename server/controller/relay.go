@@ -1360,7 +1360,8 @@ func RelayTask(c *gin.Context) {
 			ratio_setting.IsVODMagiRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName) ||
 			c.GetString("platform") == string(constant.TaskPlatformTokenHub3D)
 		isVODKling := ratio_setting.IsVODKlingRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
-		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTencentMagi || isVODKling) && taskErr.StatusCode == http.StatusTooManyRequests) {
+		isVODPixVerse := ratio_setting.IsVODPixVerseRoute(channel.Type, chKey, relayInfo.UsingGroup, relayInfo.OriginModelName, relayInfo.UpstreamModelName)
+		if !taskErr.LocalError && !((channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isTencentMagi || isVODKling || isVODPixVerse) && taskErr.StatusCode == http.StatusTooManyRequests) {
 			processChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
@@ -1586,6 +1587,7 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 		ratio_setting.IsTokenHubPrevisRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
 		ratio_setting.IsVODMagiRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
 		ratio_setting.IsVODKlingRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
+		ratio_setting.IsVODPixVerseRoute(channelType, chKey, usingGroup, originModel, upstreamModel) ||
 		c.GetString("platform") == string(constant.TaskPlatformTokenHub3D)
 	if isNonIdempotent && !c.GetBool("video_submission_rejected") {
 		return false

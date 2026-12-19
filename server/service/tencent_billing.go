@@ -611,6 +611,9 @@ var tencentVODCodeToModel = map[string]string{
 	"kling4.5-preview": "kling-4.5-preview",
 	"kling45":          "kling-4.5-preview",
 	"kling4.5":         "kling-4.5-preview",
+	"pixversev7":       "pixverse-v7",
+	"pixverse7":        "pixverse-v7",
+	"pixverse-v7":      "pixverse-v7",
 }
 
 // ClassifyTencentBillRow maps a Tencent Cloud DescribeBillDetail row into a

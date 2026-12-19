@@ -43,6 +43,11 @@ func validateCatalogVideoRequest(c *gin.Context, info *relaycommon.RelayInfo) er
 		// HDR/audio flags, role ordering, and media limits inside its task adaptor.
 		return nil
 	}
+	if ratio_setting.IsVODPixVersePayload(spec.Payload) {
+		// PixVerse V7 validates resolutions (case-insensitively), durations,
+		// watermarks, and multimodal reference rules inside its task adaptor.
+		return nil
+	}
 	if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
 		return nil
 	}

@@ -132,10 +132,13 @@ func enterprisePricebookModelMetaFor(
 				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && !ratio_setting.IsMagi2Payload(spec.Payload)) || spec.Payload == "grok-edit" {
 					item.SupportsReferenceVideo = true
 				}
-				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel) {
+				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel || ratio_setting.IsVODPixVersePayload(spec.Payload)) {
 					item.SupportsReferenceImage = true
 				}
 			}
+		} else if resolved, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); ok && ratio_setting.IsVODPixVersePayload(resolved.Payload) {
+			item.SupportsReferenceVideo = true
+			item.SupportsReferenceImage = resolved.Images.Max > 0
 		}
 		if price.VideoPricing.Mode == "kling_v4_seconds" {
 			if ratio_setting.IsKlingV45PreviewModel(name) {
@@ -145,6 +148,9 @@ func enterprisePricebookModelMetaFor(
 			} else {
 				item.Note = "无视频输入按输出秒数计费；含参考视频按 max(输出×2, 输入+输出) 秒 × 带视频单价计费；开启 HDR 按输出秒数另计 HDR 附加费"
 			}
+		}
+		if ratio_setting.IsPixVerseV7Model(name) {
+			item.Note = "按输出秒数与参考视频输入秒数（合计向上取整）分别计费；支持 3–60 秒、原生音画与多模态参考（30 秒以上为原厂 beta）"
 		}
 		if spec, ok := ratio_setting.FalUpscaleForModel(name); ok && spec.SelfHosted && spec.MediaType == "video" {
 			item.Note = "自部署视频超分，按输出分辨率档位与时长固定秒价结算"

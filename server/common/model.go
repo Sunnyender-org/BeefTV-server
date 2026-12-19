@@ -119,6 +119,47 @@ func IsVODKling45PreviewUpstream(names ...string) bool {
 	return false
 }
 
+// VODPixVerseUpstreamModelPrefix and VODPixVerseV7UpstreamModel identify
+// Tencent Cloud VOD's native CreateAigcVideoTask PixVerse upstream mapping.
+const (
+	VODPixVerseUpstreamModelPrefix = "vod/pixverse/"
+	VODPixVerseV7UpstreamModel     = "vod/PixVerse/v7"
+)
+
+// ParseVODPixVerseUpstream parses an explicit Tencent Cloud VOD PixVerse
+// upstream mapping into its canonical CreateAigcVideoTask ModelName and
+// ModelVersion pair.
+func ParseVODPixVerseUpstream(upstream string) (modelName, modelVersion string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(upstream)) {
+	case "vod/pixverse/v7":
+		return "PixVerse", "v7", true
+	default:
+		return "", "", false
+	}
+}
+
+// IsVODPixVerseUpstreamModel reports whether any supplied model name explicitly
+// targets Tencent Cloud VOD's PixVerse video family.
+func IsVODPixVerseUpstreamModel(names ...string) bool {
+	for _, raw := range names {
+		if _, _, ok := ParseVODPixVerseUpstream(raw); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// IsVODPixVerseV7Upstream reports whether any supplied model name explicitly
+// targets Tencent Cloud VOD's PixVerse V7 upstream mapping.
+func IsVODPixVerseV7Upstream(names ...string) bool {
+	for _, raw := range names {
+		if _, version, ok := ParseVODPixVerseUpstream(raw); ok && version == "v7" {
+			return true
+		}
+	}
+	return false
+}
+
 // IsVODMagiUpstreamModel reports whether any supplied model name explicitly
 // targets Tencent Cloud VOD's MAGI video family (e.g. vod/MAGI/2.0).
 func IsVODMagiUpstreamModel(names ...string) bool {
@@ -161,7 +202,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		return "/v1/media-upscale/tasks", true
 	case "grok-imagine-video":
 		return "/v1/videos/edits", true
-	case "wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime", "magi-2", "kling-4.0", "kling-4.0-flash", "kling-4.5-preview", "sora-2", "video-depth-anything-small-beeftv",
+	case "wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime", "magi-2", "kling-4.0", "kling-4.0-flash", "kling-4.5-preview", "pixverse-v7", "sora-2", "video-depth-anything-small-beeftv",
 		"wand-vega-previs-1.0-pro", "wand-vega-previs-1.0-flash", "wand-vega-previs-1.0-lite":
 		return "/v1/videos", true
 	case "hy-3d-3.6", "hy-3d-3.6-flash":
@@ -170,6 +211,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 	if strings.HasPrefix(name, "vod/wan/") ||
 		strings.HasPrefix(name, VODMagiUpstreamModelPrefix) ||
 		strings.HasPrefix(name, VODKlingUpstreamModelPrefix) ||
+		strings.HasPrefix(name, VODPixVerseUpstreamModelPrefix) ||
 		strings.HasPrefix(name, "kling-video-") ||
 		strings.Contains(name, "seedance") ||
 		strings.HasPrefix(name, "minimax-h3") ||

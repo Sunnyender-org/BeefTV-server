@@ -38,6 +38,7 @@ type TaskAdaptor struct {
 	vega          *vegaPlan
 	magi          *tasksandai.SubmitPlan
 	kling         *vodKlingPlan
+	pixverse      *vodPixVersePlan
 	upstream      string
 	action        string
 	materialOwner string
@@ -59,6 +60,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 	if isVODKlingRequest(c, info) || (info != nil && constant.IsKlingV4VideoModel(info.OriginModelName)) {
 		return a.validateVODKling(c, info)
+	}
+	if isVODPixVerseRequest(c, info) || (info != nil && constant.IsPixVerseV7Model(info.OriginModelName)) {
+		return a.validateVODPixVerse(c, info)
 	}
 	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {
 		return err
@@ -120,6 +124,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	if a.kling != nil {
 		return a.estimateVODKling(c, info)
 	}
+	if a.pixverse != nil {
+		return a.estimateVODPixVerse(c, info)
+	}
 	if a.plan == nil {
 		return nil
 	}
@@ -139,6 +146,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 // ReferenceVideoURLsForReserve exposes normalized Wan 3.0 reference_video URLs
 // already parsed into a.plan so managed COS durations can be probed before reservation.
 func (a *TaskAdaptor) ReferenceVideoURLsForReserve(_ *gin.Context, _ *relaycommon.RelayInfo) []string {
+	if a.pixverse != nil {
+		return a.pixverse.ReferenceVideoURL
+	}
 	if a.vega != nil || a.plan == nil {
 		return nil
 	}
@@ -166,6 +176,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	}
 	if a.kling != nil || isVODKlingRequest(c, info) {
 		return a.buildVODKlingBody(c, info)
+	}
+	if a.pixverse != nil || isVODPixVerseRequest(c, info) {
+		return a.buildVODPixVerseBody(c, info)
 	}
 	if a.plan == nil {
 		req, err := relaycommon.GetTaskRequest(c)
@@ -414,7 +427,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 			return "", body, service.TaskErrorWrapperLocal(
 				errors.New(i18n.TForSite(c, i18n.MsgRelayVideoCreateRejected, map[string]any{"Code": code})),
 				"vod_create_error", http.StatusBadRequest)
-		case vodRateLimitRejection(code) && (a.magi != nil || isVODMagi2Request(c, info) || a.kling != nil || isVODKlingRequest(c, info)):
+		case vodRateLimitRejection(code) && (a.magi != nil || isVODMagi2Request(c, info) || a.kling != nil || isVODKlingRequest(c, info) || a.pixverse != nil || isVODPixVerseRequest(c, info)):
 			c.Set("video_submission_rejected", true)
 			cleanupMaterials(a.baseURL, a.key, info.ChannelSetting.Proxy, a.materialOwner)
 			return "", body, service.TaskErrorWrapper(errors.New("Video generation service is temporarily busy; please retry shortly"), "upstream_crowded", http.StatusTooManyRequests)
@@ -523,6 +536,9 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 		}
 		if isVODKlingUpstream(a.upstream) || isVODKlingTaskModel(t.Input.ModelName, t.Input.ModelVersion) {
 			return parseVODKlingResult(t, a.upstream)
+		}
+		if isVODPixVerseUpstream(a.upstream) || isVODPixVerseTaskModel(t.Input.ModelName, t.Input.ModelVersion) {
+			return parseVODPixVerseResult(t, a.upstream)
 		}
 		return parseWan3Result(t, a.action)
 	default:
@@ -714,6 +730,10 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 			}
 			if strings.EqualFold(result.BillingResolution, "480P") {
 				video.SetMetadata("draft", true)
+			}
+		} else if common.IsVODPixVerseUpstreamModel(a.upstream) || constant.IsPixVerseV7Model(task.Properties.OriginModelName) {
+			if strings.TrimSpace(result.BillingResolution) != "" {
+				video.SetMetadata("resolution", strings.ToLower(result.BillingResolution))
 			}
 		}
 	}
