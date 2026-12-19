@@ -420,15 +420,9 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 	if totalSec > maxOut {
 		totalSec = maxOut
 	}
-	if t.Output.Usage.InputSeconds != nil {
-		inSec := *t.Output.Usage.InputSeconds
-		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
-			return nil, errors.New("finished VOD Kling task has invalid InputSeconds")
-		}
-		if inSec > 1e-6 {
-			return nil, fmt.Errorf("finished VOD Kling task unexpectedly reported InputSeconds %.2f", inSec)
-		}
-	}
+	// VOD Kling routes only accept text/keyframe inputs and bill output seconds;
+	// Usage.InputSeconds is an unused procurement field. Ignore any non-zero value
+	// instead of stranding a finished video in retries on upstream usage quirks.
 	if t.Output.Usage.OutputSeconds != nil {
 		outSec := *t.Output.Usage.OutputSeconds
 		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
@@ -463,9 +457,6 @@ func parseVODKlingResult(t *videoTask, expectedUpstream string) (*relaycommon.Ta
 	}
 	if t.Input.OutputConfig.Duration < 0 && r.BillableOutputSeconds == nil {
 		return nil, errors.New("finished VOD Kling smart-duration task is missing billable duration")
-	}
-	if totalSec > 0 {
-		r.BillableSeconds = totalSec
 	}
 	return r, nil
 }

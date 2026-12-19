@@ -184,6 +184,50 @@ func TestVegaRealBillingAndSafetyInvariantsStillFailClosed(t *testing.T) {
 	}
 }
 
+func TestVegaAcceptsTruncatedAutoEditOutputSeconds(t *testing.T) {
+	// Production regression for task 382422 (1.5-flash edit):
+	// measured reference video 4.066s -> Tencent VOD finished a 3.708s 854x480
+	// output and reported integer Usage.OutputSeconds=3. Accept the 3.5-4.0s
+	// auto-duration output with metadata proof and keep the 4s minimum billed
+	// output duration, matching the metadata fallback path.
+	raw := string(vegaResult("1.5-flash", `{"InputSeconds":5,"OutputSeconds":3,"TotalSeconds":8,"CompletionTokens":81000}`))
+	raw = strings.Replace(raw, `"OutputConfig":{"Resolution":"720P"}`, `"FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":-1,"Resolution":"480P"}`, 1)
+	raw = strings.ReplaceAll(raw, `"Width":1280,"Height":720`, `"Width":854,"Height":480`)
+	raw = strings.Replace(raw, `"VideoDuration":4.042`, `"VideoDuration":3.708`, 1)
+	billing := &rc.WandVideoBilling{Version: "1.5-flash", InputVideoCount: 1, InputVideoSeconds: 4.066333333333334}
+	a := &TaskAdaptor{upstream: rc.WandVideoPrefix + "1.5-flash", wandBilling: billing}
+	result, err := a.ParseTaskResult([]byte(raw))
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusSuccess, result.Status)
+	require.Equal(t, 77498, result.TotalTokens)
+	require.NotNil(t, result.BillableOutputSeconds)
+	require.Equal(t, 4.0, *result.BillableOutputSeconds)
+	require.NotNil(t, result.BillableInputSeconds)
+	require.Equal(t, 4.066333333333334, *result.BillableInputSeconds)
+	require.InDelta(t, 8.066333333333334, result.BillableSeconds, 1e-9)
+
+	// The zero/omitted OutputSeconds fallback must bill the same short auto-edit
+	// output at the same 4s minimum.
+	fallback := strings.Replace(raw, `"OutputSeconds":3`, `"OutputSeconds":0`, 1)
+	fallbackResult, err := a.ParseTaskResult([]byte(fallback))
+	require.NoError(t, err)
+	require.Equal(t, 77498, fallbackResult.TotalTokens)
+	require.NotNil(t, fallbackResult.BillableOutputSeconds)
+	require.Equal(t, 4.0, *fallbackResult.BillableOutputSeconds)
+
+	// Fail closed when metadata does not prove a valid >=3.5s output, or when
+	// output seconds fall below 3.
+	for _, bad := range []string{
+		strings.Replace(raw, `"VideoDuration":3.708`, `"VideoDuration":2.4`, 1),
+		strings.Replace(raw, `"VideoDuration":3.708`, `"VideoDuration":0`, 1),
+		strings.Replace(raw, `"OutputSeconds":3`, `"OutputSeconds":2`, 1),
+	} {
+		res, err := a.ParseTaskResult([]byte(bad))
+		require.Error(t, err, bad)
+		require.Nil(t, res)
+	}
+}
+
 func TestWandOnlyMapsApprovedThreeModels(t *testing.T) {
 	for _, name := range []string{"seedance-2.0-fast", "seedance-2.0-mini", "wan3.0-video", "minimax-h3-max", "minimax-h3-max-turbo"} {
 		require.Empty(t, rc.WandVideoMapping(name))

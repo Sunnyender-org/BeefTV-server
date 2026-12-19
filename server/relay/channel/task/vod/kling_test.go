@@ -824,11 +824,6 @@ func TestVODKling40DoResponseFetchAndParseTaskResult(t *testing.T) {
 				want: "exceeds cap",
 			},
 			{
-				name: "unexpected InputSeconds > 0 rejected on keyframe-only VOD Kling",
-				raw:  `{"Response":{"AigcVideoTask":{"TaskId":"t5","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Kling","ModelVersion":"4.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/v.mp4"}],"Usage":{"InputSeconds":3,"OutputSeconds":5,"TotalSeconds":5}}}}}`,
-				want: "unexpectedly reported InputSeconds",
-			},
-			{
 				name: "TotalSeconds exceeding cap rejected even when OutputSeconds is valid",
 				raw:  `{"Response":{"AigcVideoTask":{"TaskId":"t6","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Kling","ModelVersion":"4.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/v.mp4"}],"Usage":{"OutputSeconds":5,"TotalSeconds":12}}}}}`,
 				want: "TotalSeconds",
@@ -846,6 +841,17 @@ func TestVODKling40DoResponseFetchAndParseTaskResult(t *testing.T) {
 				require.Contains(t, parseErr.Error(), bc.want)
 			})
 		}
+
+		// InputSeconds is an unused procurement field on keyframe-only VOD Kling;
+		// non-zero upstream usage must not strand a finished video.
+		ignoredInputBody := []byte(`{"Response":{"AigcVideoTask":{"TaskId":"t5-ignored","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Kling","ModelVersion":"4.0","OutputConfig":{"Duration":5,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://store.vod-qcloud.com/v.mp4"}],"Usage":{"InputSeconds":3,"OutputSeconds":5,"TotalSeconds":5}}}}}`)
+		ignoredRes, err := a.ParseTaskResult(ignoredInputBody)
+		require.NoError(t, err)
+		require.Equal(t, model.TaskStatusSuccess, ignoredRes.Status)
+		require.Nil(t, ignoredRes.BillableInputSeconds)
+		require.NotNil(t, ignoredRes.BillableOutputSeconds)
+		require.Equal(t, 5.0, *ignoredRes.BillableOutputSeconds)
+		require.Equal(t, 5.0, ignoredRes.BillableSeconds)
 
 		// 5. ConvertToOpenAIVideo projects finished VOD Kling task
 		projected, err := a.ConvertToOpenAIVideo(&model.Task{

@@ -601,19 +601,82 @@ func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error)
 			noRefVideo = true
 		}
 	}
-	total := t.Output.Usage.TotalSeconds
+	usage := t.Output.Usage
+	total := usage.TotalSeconds
 	if math.IsNaN(total) || math.IsInf(total, 0) || total < 0 {
 		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
 	}
-	if total == 0 && noRefVideo && videoDuration > 0 {
-		derived := math.Round(videoDuration)
-		if derived < 1 {
-			derived = 1
+	var outSec float64
+	hasOutSec := false
+	if usage.OutputSeconds != nil {
+		outSec = *usage.OutputSeconds
+		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
+			return nil, errors.New("finished VOD task has invalid OutputSeconds")
 		}
-		if derived > maxOut {
-			derived = maxOut
+		if outSec > maxOut+0.05 {
+			return nil, fmt.Errorf("finished VOD task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
 		}
-		total = derived
+		if outSec > maxOut {
+			outSec = maxOut
+		}
+		hasOutSec = outSec > 0
+	}
+	var inSec float64
+	hasInSec := false
+	if !noRefVideo && usage.InputSeconds != nil {
+		inSec = *usage.InputSeconds
+		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
+			return nil, errors.New("finished VOD task has invalid InputSeconds")
+		}
+		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+0.05 {
+			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
+		}
+		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds) {
+			inSec = float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
+		}
+		hasInSec = true
+	}
+
+	// VOD procurement usage can arrive as a zeroed/split stub. Derive a missing
+	// TotalSeconds from the output/input split or output metadata instead of
+	// stranding a finished video in infinite query_error retries.
+	if total == 0 {
+		switch {
+		case noRefVideo && hasOutSec:
+			total = outSec
+		case noRefVideo && videoDuration > 0:
+			derived := math.Round(videoDuration)
+			if derived < 1 {
+				derived = 1
+			}
+			if derived > maxOut {
+				derived = maxOut
+			}
+			total = derived
+		case !noRefVideo && hasOutSec && hasInSec:
+			total = outSec + inSec
+		case !noRefVideo && hasOutSec:
+			total = outSec
+		case !noRefVideo && videoDuration > 0:
+			outSec = math.Round(videoDuration)
+			if outSec < 1 {
+				outSec = 1
+			}
+			if outSec > maxOut {
+				outSec = maxOut
+			}
+			hasOutSec = true
+			if hasInSec {
+				total = outSec + inSec
+			} else {
+				total = outSec
+			}
+		}
+	}
+	if noRefVideo && hasOutSec {
+		// Without a reference video, VOD InputSeconds and any input-inclusive
+		// TotalSeconds are unused procurement fields; bill output seconds only.
+		total = outSec
 	}
 	if total <= 0 {
 		return nil, errors.New("finished VOD task is missing valid TotalSeconds")
@@ -639,46 +702,33 @@ func parseWan3Result(t *videoTask, action string) (*relaycommon.TaskInfo, error)
 		BillableSeconds:   total,
 		BillingResolution: t.Input.OutputConfig.Resolution,
 	}
-	if t.Output.Usage.OutputSeconds != nil {
-		outSec := *t.Output.Usage.OutputSeconds
-		if math.IsNaN(outSec) || math.IsInf(outSec, 0) || outSec < 0 {
-			return nil, errors.New("finished VOD task has invalid OutputSeconds")
+	if noRefVideo {
+		if hasOutSec {
+			zero := 0.0
+			r.BillableOutputSeconds = &outSec
+			r.BillableInputSeconds = &zero
 		}
-		if outSec > maxOut+0.05 {
-			return nil, fmt.Errorf("finished VOD task OutputSeconds %.2f exceeds cap %.0f", outSec, maxOut)
+	} else if hasOutSec || usage.InputSeconds != nil {
+		if !hasInSec {
+			inSec = total - outSec
+			hasInSec = true
 		}
-		if outSec > maxOut {
-			outSec = maxOut
+		if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
+			return nil, errors.New("finished VOD task has invalid InputSeconds")
 		}
-		// Skip split when VOD emits a zero-filled OutputSeconds stub with omitted
-		// InputSeconds so the MetaData.VideoDuration fallback above is preserved.
-		if outSec > 0 || t.Output.Usage.InputSeconds != nil {
-			var inSec float64
-			if t.Output.Usage.InputSeconds != nil {
-				inSec = *t.Output.Usage.InputSeconds
-			} else {
-				inSec = total - outSec
-			}
-			if math.IsNaN(inSec) || math.IsInf(inSec, 0) || inSec < 0 {
-				return nil, errors.New("finished VOD task has invalid InputSeconds")
-			}
-			if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+0.05 {
-				return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
-			}
-			if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds) {
-				inSec = float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
-			}
-			if noRefVideo && inSec > 1e-6 {
-				return nil, fmt.Errorf("finished VOD task InputSeconds %.2f unexpected without reference video", inSec)
-			}
-			if math.Abs((outSec+inSec)-total) <= 0.05 && (t.Output.Usage.InputSeconds != nil || inSec <= 1e-6) {
-				// Keep BillableSeconds strictly equal to outSec+inSec after clamping
-				// so downstream split-rate billing (<= 1e-4 invariant) never disagrees.
-				total = outSec + inSec
-				r.BillableSeconds = total
-				r.BillableOutputSeconds = &outSec
-				r.BillableInputSeconds = &inSec
-			}
+		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds)+0.05 {
+			return nil, fmt.Errorf("finished VOD task InputSeconds %.2f exceeds cap %d", inSec, ratio_setting.Wan3MaxBillableReferenceSeconds)
+		}
+		if inSec > float64(ratio_setting.Wan3MaxBillableReferenceSeconds) {
+			inSec = float64(ratio_setting.Wan3MaxBillableReferenceSeconds)
+		}
+		if math.Abs((outSec+inSec)-total) <= 0.05 && (usage.InputSeconds != nil || inSec <= 1e-6) {
+			// Keep BillableSeconds strictly equal to outSec+inSec after clamping
+			// so downstream split-rate billing (<= 1e-4 invariant) never disagrees.
+			total = outSec + inSec
+			r.BillableSeconds = total
+			r.BillableOutputSeconds = &outSec
+			r.BillableInputSeconds = &inSec
 		}
 	}
 	if total > maxTotal+0.05 {

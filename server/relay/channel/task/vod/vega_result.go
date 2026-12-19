@@ -80,10 +80,10 @@ func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string,
 	inputSeconds := 0.0
 	if videoCount > 0 {
 		if billing == nil || billing.Version != version || billing.InputVideoCount != videoCount ||
-			math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) || billing.InputVideoSeconds < 2 || billing.InputVideoSeconds > 30 {
+			math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) || billing.InputVideoSeconds < 2 || billing.InputVideoSeconds > 30+1e-6 {
 			return 0, 0, 0, fmt.Errorf("finished video task is missing frozen reference video billing facts")
 		}
-		inputSeconds = billing.InputVideoSeconds
+		inputSeconds = min(billing.InputVideoSeconds, 30)
 	} else if billing != nil && (billing.Version != version || billing.InputVideoCount != 0 || billing.InputVideoSeconds != 0) {
 		return 0, 0, 0, fmt.Errorf("finished video task frozen billing context does not match submitted inputs")
 	}
@@ -118,10 +118,25 @@ func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string,
 			return 0, 0, 0, fmt.Errorf("finished video task has invalid output seconds")
 		}
 		if *u.OutputSeconds > 0 {
-			if *u.OutputSeconds < 4 || *u.OutputSeconds > maxSeconds+0.05 {
+			if *u.OutputSeconds > maxSeconds+0.05 {
 				return 0, 0, 0, fmt.Errorf("finished video task output seconds %.2f out of range [4, %.0f]", *u.OutputSeconds, maxSeconds)
 			}
-			seconds = min(*u.OutputSeconds, maxSeconds)
+			switch {
+			case *u.OutputSeconds >= 4:
+				seconds = min(*u.OutputSeconds, maxSeconds)
+			case *u.OutputSeconds >= 3:
+				// VOD reports integer procurement seconds and truncates fractional
+				// output duration: a valid 3.5-4.0s auto-duration edit (e.g. 4.066s
+				// reference video -> 3.708s output) reports OutputSeconds=3. Accept
+				// it with metadata proof and keep the same 4s minimum billed output
+				// duration as the metadata fallback below.
+				if m == nil || math.IsNaN(m.VideoDuration) || math.IsInf(m.VideoDuration, 0) || m.VideoDuration < 3.5 || m.VideoDuration > maxSeconds+1.5 {
+					return 0, 0, 0, fmt.Errorf("finished video task output seconds %.2f requires matching video metadata", *u.OutputSeconds)
+				}
+				seconds = 4
+			default:
+				return 0, 0, 0, fmt.Errorf("finished video task output seconds %.2f out of range [4, %.0f]", *u.OutputSeconds, maxSeconds)
+			}
 		}
 	}
 	if seconds == 0 {
@@ -144,8 +159,9 @@ func vegaBillingTokensWithSeconds(t *videoTask, outputIndex int, version string,
 		}
 	}
 	if u.OutputSeconds != nil && *u.OutputSeconds > 0 && m != nil && !math.IsNaN(m.VideoDuration) && !math.IsInf(m.VideoDuration, 0) && m.VideoDuration > 0 {
-		if math.Abs(m.VideoDuration-seconds) > 2.0 {
-			return 0, 0, 0, fmt.Errorf("finished video task output duration %.2fs conflicts with video metadata %.2fs", seconds, m.VideoDuration)
+		reported := min(*u.OutputSeconds, maxSeconds)
+		if math.Abs(m.VideoDuration-reported) > 2.0 {
+			return 0, 0, 0, fmt.Errorf("finished video task output duration %.2fs conflicts with video metadata %.2fs", reported, m.VideoDuration)
 		}
 	}
 

@@ -171,14 +171,20 @@ func TestWanVODUsesSupplierTotalSecondsAndRetainsUnknown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 31.0, r31Untyped.BillableSeconds)
 
-	// Text-to-video task (empty FileInfos, non-reference action) must reject TotalSeconds exceeding requested Duration.
+	// Text-to-video task (empty FileInfos, non-reference action) must reject TotalSeconds exceeding requested Duration
+	// when OutputSeconds is absent, but must ignore non-zero InputSeconds and bill only the valid output duration.
 	t2v := &TaskAdaptor{action: constant.TaskActionText2Video}
 	rT2VOver, err := t2v.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"TotalSeconds":10}}}}}`))
 	require.Nil(t, rT2VOver)
 	require.ErrorContains(t, err, "TotalSeconds")
 	rT2VUnexpectedIn, err := t2v.ParseTaskResult([]byte(`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Duration":5.0,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"InputSeconds":4,"OutputSeconds":5,"TotalSeconds":9}}}}}`))
-	require.Nil(t, rT2VUnexpectedIn)
-	require.ErrorContains(t, err, "InputSeconds")
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusSuccess, rT2VUnexpectedIn.Status)
+	require.Equal(t, 5.0, rT2VUnexpectedIn.BillableSeconds)
+	require.NotNil(t, rT2VUnexpectedIn.BillableOutputSeconds)
+	require.Equal(t, 5.0, *rT2VUnexpectedIn.BillableOutputSeconds)
+	require.NotNil(t, rT2VUnexpectedIn.BillableInputSeconds)
+	require.Equal(t, 0.0, *rT2VUnexpectedIn.BillableInputSeconds)
 
 	// Over-cap total (47s > 46s) must fail with an explicit message naming observed value and cap.
 	rOverTotal, err := a.ParseTaskResult([]byte(strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":47`, 1)))
@@ -201,10 +207,36 @@ func TestWanVODUsesSupplierTotalSecondsAndRetainsUnknown(t *testing.T) {
 	require.Nil(t, rOverIn)
 	require.ErrorContains(t, err, "InputSeconds")
 
+	// Missing/zeroed TotalSeconds with a usable output/input split or metadata
+	// must derive billable duration instead of stranding a finished video.
+	rZeroTotal, err := a.ParseTaskResult([]byte(strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":0`, 1)))
+	require.NoError(t, err)
+	require.Equal(t, 8.5, rZeroTotal.BillableSeconds)
+	require.NotNil(t, rZeroTotal.BillableOutputSeconds)
+	require.NotNil(t, rZeroTotal.BillableInputSeconds)
+	require.Equal(t, 5.0, *rZeroTotal.BillableOutputSeconds)
+	require.Equal(t, 3.5, *rZeroTotal.BillableInputSeconds)
+
+	wanRefZeroTotal := `{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":15,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4","MetaData":{"VideoDuration":15.042}}],"Usage":{"InputSeconds":0,"OutputSeconds":15,"TotalSeconds":0}}}}}`
+	rRefZeroTotal, err := a.ParseTaskResult([]byte(wanRefZeroTotal))
+	require.NoError(t, err)
+	require.Equal(t, 15.0, rRefZeroTotal.BillableSeconds)
+	require.NotNil(t, rRefZeroTotal.BillableOutputSeconds)
+	require.Equal(t, 15.0, *rRefZeroTotal.BillableOutputSeconds)
+	require.NotNil(t, rRefZeroTotal.BillableInputSeconds)
+	require.Equal(t, 0.0, *rRefZeroTotal.BillableInputSeconds)
+
+	wanRefAllUsageZero := `{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","FileInfos":[{"Category":"Video"}],"OutputConfig":{"Duration":15,"Resolution":"720P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4","MetaData":{"VideoDuration":10.042}}],"Usage":{"InputSeconds":0,"OutputSeconds":0,"TotalSeconds":0}}}}}`
+	rRefAllZero, err := a.ParseTaskResult([]byte(wanRefAllUsageZero))
+	require.NoError(t, err)
+	require.Equal(t, 10.0, rRefAllZero.BillableSeconds)
+	require.NotNil(t, rRefAllZero.BillableOutputSeconds)
+	require.Equal(t, 10.0, *rRefAllZero.BillableOutputSeconds)
+
 	for _, body := range []string{
 		`{"Response":{"Error":{"Code":"AuthFailure","Message":"query failed"}}}`,
 		`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"UNKNOWN"}}}`,
-		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":0`, 1),
+		`{"Response":{"AigcVideoTask":{"TaskId":"original","Status":"FINISH","ErrCode":0,"Input":{"ModelName":"Wan","ModelVersion":"3.0","OutputConfig":{"Resolution":"480P"}},"Output":{"FileInfos":[{"FileUrl":"https://example.com/result.mp4"}],"Usage":{"TotalSeconds":0}}}}}`,
 		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":47`, 1),
 		strings.Replace(wanFinished, `"TotalSeconds":8.5`, `"TotalSeconds":NaN`, 1),
 		strings.Replace(wanFinished, `https://example.com/result.mp4`, "", 1),
