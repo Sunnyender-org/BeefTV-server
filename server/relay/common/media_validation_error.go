@@ -42,7 +42,16 @@ var (
 	localOwnedRefVideoLimitPattern = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+video\s+exceeds\s+(\d+)\s+mib\s+limit\b`)
 	localCatalogDurationPattern    = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?duration\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\s+seconds\b`)
 	localRefAudioDurationPattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+is\s+([0-9]+(?:\.[0-9]+)?)\s+seconds;\s+use\s+audio\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
-	localRefAudioBytesPattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+exceeds\s+the\s+model's\s+(\d+)\s+byte\s+limit\b`)
+	localRefAudioBytesPattern         = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+(\d+)\s+exceeds\s+the\s+model's\s+(\d+)\s+byte\s+limit\b`)
+	localUnsupportedVideoParamPattern = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?unsupported\s+video\s+parameter\s+([a-z][a-z0-9_.-]{1,63})\b`)
+	knownCrossModelVideoParamLabelsZh = map[string]string{
+		"prompt_expansion_mode": "提示词增强",
+		"damage_level":          "画面风格强度",
+		"enable_safety_checker": "安全审核开关",
+		"middle_frame_time":     "中间帧时间",
+		"scene_preset":          "场景预设",
+		"dynamic_range":         "HDR 动态范围",
+	}
 	localRefAudioTotalPattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+audio\s+is\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\s+in\s+total;\s+this\s+model\s+accepts\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\s+of\s+reference\s+audio\b`)
 	localFalDurationRangePattern   = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?duration\s+is\s+outside\s+the\s+model's\s+configured(?:\s+whole-second)?\s+range(?:\s*\(([0-9]+(?:\.[0-9]+)?)[–-]([0-9]+(?:\.[0-9]+)?)s(?:,\s*whole\s+seconds)?\))?`)
 	localFalRefDurPattern          = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?reference\s+(video|audio)\s+#?(\d+)\s+duration\s+is\s+([0-9]+(?:\.[0-9]+)?)s;\s+must\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s+and\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
@@ -1131,6 +1140,13 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 	}
 	if m := localPriorityRangePattern.FindStringSubmatch(cleaned); len(m) == 3 {
 		return fmt.Sprintf("任务优先级需在 %s–%s 之间，本次未扣费，请调整后重试", m[1], m[2]), true
+	}
+
+	if m := localUnsupportedVideoParamPattern.FindStringSubmatch(cleaned); len(m) == 2 {
+		param := strings.TrimSpace(m[1])
+		if label, ok := knownCrossModelVideoParamLabelsZh[strings.ToLower(param)]; ok {
+			return fmt.Sprintf("当前模型不支持「%s」参数（%s），本次未扣费，请先切换到其他模型再切回当前模型以重置不兼容参数，或新建节点后重试", label, param), true
+		}
 	}
 
 	switch {

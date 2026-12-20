@@ -427,6 +427,9 @@ func TestLocalizeMediaValidationError(t *testing.T) {
 		{"happywan image_to_video does not support UHD or DCI ratio", "首尾帧图生视频不支持 UHD / DCI"},
 		{"wan3.0-video does not support dynamic_range", "万相 Wan 3.0 暂不支持 dynamic_range"},
 		{"unsupported happywan size", "happywan-prime 另支持 4K"},
+		{"unsupported video parameter prompt_expansion_mode", "提示词增强"},
+		{"unsupported video parameter damage_level", "画面风格强度"},
+		{"unsupported video parameter middle_frame_time", "中间帧时间"},
 	}
 
 	for _, tc := range zhCases {

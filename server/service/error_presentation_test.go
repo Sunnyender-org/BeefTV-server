@@ -156,6 +156,13 @@ func TestPresentKeepsUnrecognizedUpstreamVideoRejection(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 	require.Contains(t, apiErr.Error(), "unsupported video parameter n")
+
+	crossModelErr := upstreamError("unsupported video parameter prompt_expansion_mode", "api_error", "invalid_video_parameters", http.StatusBadRequest)
+	PresentRelayErrorForUser(c, crossModelErr)
+	require.Equal(t, http.StatusBadRequest, crossModelErr.StatusCode)
+	require.Contains(t, crossModelErr.Error(), "提示词增强")
+	require.Contains(t, crossModelErr.Error(), "prompt_expansion_mode")
+	require.Contains(t, crossModelErr.Error(), "本次未扣费")
 }
 
 func TestPresentLocalizesVideoReferenceCountLimitsByMediaKind(t *testing.T) {
