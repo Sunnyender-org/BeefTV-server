@@ -20,6 +20,7 @@ const (
 	ObjectKindTransientVideo
 	ObjectKindImageReceipt
 	ObjectKindSkillPackage
+	ObjectKindEcosystemPackage
 )
 
 const (
@@ -55,6 +56,8 @@ func objectKindPrefix(kind ObjectKind) (string, error) {
 		return prefixImageReceipt, nil
 	case ObjectKindSkillPackage:
 		return "skillhub/package/v1/", nil
+	case ObjectKindEcosystemPackage:
+		return "ecosystem/package/v1/", nil
 	default:
 		return "", fmt.Errorf("unsupported object kind")
 	}
@@ -85,6 +88,7 @@ func ParseObjectKey(key string) (ObjectKind, []byte, error) {
 		ObjectKindTransientVideo,
 		ObjectKindImageReceipt,
 		ObjectKindSkillPackage,
+		ObjectKindEcosystemPackage,
 	}
 	for _, kind := range kinds {
 		prefix, _ := objectKindPrefix(kind)

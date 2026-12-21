@@ -510,6 +510,7 @@ func primaryMigrationModels() []namedMigrationModel {
 		namedMigrationModel{&SkillHubRelease{}, "SkillHubRelease"},
 		namedMigrationModel{&SkillHubIdempotency{}, "SkillHubIdempotency"},
 		namedMigrationModel{&SkillHubReview{}, "SkillHubReview"},
+		namedMigrationModel{&BeefTVEcosystemSubmission{}, "BeefTVEcosystemSubmission"},
 		namedMigrationModel{&ChatSession{}, "ChatSession"},
 		namedMigrationModel{&ChatMessage{}, "ChatMessage"},
 		namedMigrationModel{&OnlineSessionDraft{}, "OnlineSessionDraft"},

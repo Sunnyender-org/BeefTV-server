@@ -55,6 +55,7 @@ func SetApiRouter(router *gin.Engine) {
 
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	SetSkillHubRouter(apiRouter)
+	SetEcosystemRouter(apiRouter)
 
 	// Dedicated read-only admin analytics MCP (Streamable HTTP).
 	// Authenticated exclusively via ANALYTICS_MCP_TOKENS; fails closed when unset.

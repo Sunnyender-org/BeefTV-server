@@ -74,6 +74,9 @@ func objectPutMaxBytes(key string) int64 {
 	if kind == ObjectKindArtifactFile {
 		return artifactFileObjectCeiling()
 	}
+	if kind == ObjectKindEcosystemPackage {
+		return EcosystemMaxShowArchiveBytes
+	}
 	return MaxArtifactUploadFileSize
 }
 
@@ -318,7 +321,7 @@ func (s *R2ObjectStore) Put(ctx context.Context, key string, r io.Reader, conten
 	var written int64
 	var err error
 	kind, _, _ := ParseObjectKey(key)
-	if seeker, ok := r.(io.ReadSeeker); ok && (kind == ObjectKindImageReceipt || kind == ObjectKindTransientVideo) {
+	if seeker, ok := r.(io.ReadSeeker); ok && (kind == ObjectKindImageReceipt || kind == ObjectKindTransientVideo || kind == ObjectKindEcosystemPackage) {
 		// Receipt and video guards already spooled to private files. Hash and
 		// rewind rather than allocating another complete object per worker.
 		var start int64

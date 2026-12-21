@@ -65,3 +65,46 @@ func enterpriseSkillHubRoute(method, path string) bool {
 	}
 	return false
 }
+
+// enterpriseEcosystemRoute admits only the registered headless ecosystem API
+// routes. Auth remains enforced by SkillHubAuth / SkillHubWriteGate.
+func enterpriseEcosystemRoute(method, path string) bool {
+	prefix := service.EcosystemPrefix + "/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	p := strings.Split(strings.TrimPrefix(path, prefix), "/")
+	for _, part := range p {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	read := method == http.MethodGet
+	write := method == http.MethodPost
+	switch p[0] {
+	case "plugins", "showcases":
+		if len(p) == 1 {
+			return read
+		}
+		return len(p) == 3 && p[2] == "archive" && read
+	case "submissions":
+		if len(p) == 1 {
+			return read || write
+		}
+		if len(p) == 2 {
+			return read
+		}
+		return len(p) == 3 && write && (p[2] == "upload" || p[2] == "submit" || p[2] == "withdraw")
+	case "admin":
+		if len(p) == 2 && p[1] == "submissions" {
+			return read
+		}
+		if len(p) == 4 && p[1] == "submissions" {
+			if p[3] == "archive" {
+				return read
+			}
+			return write && (p[3] == "review" || p[3] == "unlist")
+		}
+	}
+	return false
+}
