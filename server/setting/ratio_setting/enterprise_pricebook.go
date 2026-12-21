@@ -151,6 +151,9 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 		case PixVerseV7Model:
 			spec = PixVerseV7Template()
 			ok = true
+		case WandVegaVideo15LiteModel:
+			spec = WandVegaVideo15LiteTemplate()
+			ok = true
 		case WandVegaPrevisProModel, WandVegaPrevisFlashModel, WandVegaPrevisLiteModel:
 			spec = WandVegaPrevisTemplate(name)
 			ok = true

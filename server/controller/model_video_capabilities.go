@@ -744,6 +744,95 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		})
 		return
 	}
+	if spec.Payload == ratio_setting.PayloadVODVegaLite && spec.Seconds != nil {
+		entry.DisplayName = spec.Label
+		vegaPricing := spec.Pricing
+		if vegaPricing.Mode == "" {
+			vegaPricing.Mode = "seconds"
+		}
+		if len(vegaPricing.Rates) > 0 {
+			entry.VideoPricing = map[string]any{
+				"currency":      "CNY",
+				"mode":          "seconds",
+				"rates":         vegaPricing.Rates,
+				"display_lines": formatPixVerseV7PricingDisplayLines(vegaPricing),
+			}
+		}
+		ratios := make([]string, 0, len(spec.Ratios))
+		for _, r := range spec.Ratios {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				ratios = append(ratios, trimmed)
+			}
+		}
+		defaultRatio := "adaptive"
+		if len(ratios) > 0 && !common.StringsContains(ratios, defaultRatio) {
+			defaultRatio = ratios[0]
+		}
+		resolutions := make([]string, 0, len(spec.Resolutions))
+		for _, res := range spec.Resolutions {
+			if norm := strings.ToLower(strings.TrimSpace(res)); norm == "480p" || norm == "720p" || norm == "1080p" || norm == "2k" || norm == "4k" {
+				if !common.StringsContains(resolutions, norm) {
+					resolutions = append(resolutions, norm)
+				}
+			}
+		}
+		if len(resolutions) == 0 {
+			resolutions = []string{"1080p", "720p", "480p", "2k", "4k"}
+		}
+		defaultResolution := spec.DefaultResolution()
+		if !common.StringsContains(resolutions, defaultResolution) {
+			defaultResolution = resolutions[0]
+		}
+		vegaLimits, _ := relaycommon.WandSeedanceLimitsForVersion("1.5-lite")
+		minSec, maxSec := max(spec.Seconds.Min, vegaLimits.MinSeconds), spec.Seconds.Max
+		if maxSec > vegaLimits.MaxSeconds || maxSec < minSec {
+			maxSec = vegaLimits.MaxSeconds
+		}
+		defSec := spec.Seconds.Default
+		if defSec < minSec || defSec > maxSec {
+			defSec = vegaLimits.DefaultDuration
+		}
+		refs := map[string]any{
+			"promptMaxChars":               20000,
+			"minImages":                    spec.Images.Min,
+			"maxImages":                    spec.Images.Max,
+			"maxImageBytes":                spec.Images.MaxBytes,
+			"maxVideos":                    spec.Videos.Max,
+			"maxVideoBytes":                spec.Videos.MaxBytes,
+			"minVideoDurationSeconds":      vegaLimits.MinSeconds,
+			"maxVideoDurationSeconds":      vegaLimits.MaxInputVideoSeconds,
+			"maxVideoTotalDurationSeconds": vegaLimits.MaxInputVideoSeconds,
+			"maxAudios":                    spec.Audios.Max,
+			"maxAudioBytes":                spec.Audios.MaxBytes,
+			"minAudioDurationSeconds":      vegaLimits.MinSeconds,
+			"maxAudioDurationSeconds":      vegaLimits.MaxInputVideoSeconds,
+			"maxAudioTotalDurationSeconds": vegaLimits.MaxInputVideoSeconds,
+		}
+		applyVideoImageDimensionCapabilities(refs, spec)
+		setVideoModelCapabilities(entry, map[string]any{
+			"references":         refs,
+			"duration":           map[string]any{"selection": "range", "min": minSec, "max": maxSec, "step": 1, "default": defSec, "auto": spec.Seconds.Auto},
+			"ratios":             ratios,
+			"defaultRatio":       defaultRatio,
+			"resolutions":        resolutions,
+			"defaultResolution":  defaultResolution,
+			"generateAudio":      map[string]any{"supported": spec.Audio, "default": spec.Audio},
+			"watermark":          map[string]any{"supported": false, "default": false},
+			"operations":         []string{"text_to_video", "image_to_video", "reference_to_video", "edit", "extend"},
+			"defaultOperation":   "text_to_video",
+			"frameRatioAdaptive": true,
+			"middleFrame":        false,
+			"referenceOrder":     true,
+			"operationReferences": map[string]any{
+				"image_to_video":     map[string]any{"maxImages": 2, "maxVideos": 0, "maxAudios": 0},
+				"reference_to_video": map[string]any{"maxImages": spec.Images.Max, "maxVideos": spec.Videos.Max, "maxAudios": spec.Audios.Max},
+				"edit":               map[string]any{"maxImages": spec.Images.Max, "maxVideos": spec.Videos.Max, "maxAudios": spec.Audios.Max},
+				"extend":             map[string]any{"maxImages": spec.Images.Max, "maxVideos": spec.Videos.Max, "maxAudios": spec.Audios.Max},
+			},
+			"taskTypeConstraints": false,
+		})
+		return
+	}
 	if spec.Payload != "seedance" || spec.Seconds == nil {
 		return
 	}

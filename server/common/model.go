@@ -202,7 +202,7 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 		return "/v1/media-upscale/tasks", true
 	case "grok-imagine-video":
 		return "/v1/videos/edits", true
-	case "wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime", "magi-2", "kling-4.0", "kling-4.0-flash", "kling-4.5-preview", "pixverse-v7", "sora-2", "video-depth-anything-small-beeftv",
+	case "wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime", "magi-2", "kling-4.0", "kling-4.0-flash", "kling-4.5-preview", "pixverse-v7", "wand-vega-video-1.5-lite", "sora-2", "video-depth-anything-small-beeftv",
 		"wand-vega-previs-1.0-pro", "wand-vega-previs-1.0-flash", "wand-vega-previs-1.0-lite":
 		return "/v1/videos", true
 	case "hy-3d-3.6", "hy-3d-3.6-flash":

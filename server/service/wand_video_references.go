@@ -33,8 +33,22 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 	maxImages, maxVideos, maxAudios, maxFiles := 9, 3, 3, 12
 	allowAudioOnly := false
 	var minPixels, maxPixels int64 = 409600, 8295044
+	minSeconds := 2.0
 	if limits, ok := rc.WandSeedanceLimitsForVersion(version); ok {
-		maxSeconds = float64(limits.MaxSeconds)
+		if limits.MaxInputVideoSeconds > 0 {
+			maxSeconds = float64(limits.MaxInputVideoSeconds)
+		} else {
+			maxSeconds = float64(limits.MaxSeconds)
+		}
+		if limits.MinSeconds > 0 {
+			minSeconds = float64(limits.MinSeconds)
+		}
+		if limits.MinDimension > 0 {
+			minDimension = limits.MinDimension
+		}
+		if limits.MaxDimension > 0 {
+			maxDimension = limits.MaxDimension
+		}
 		maxBytes = limits.MaxVideoBytes
 		maxImages, maxVideos, maxAudios, maxFiles = limits.MaxImages, limits.MaxVideos, limits.MaxAudios, limits.MaxFiles
 		allowAudioOnly = limits.AllowAudioOnly
@@ -132,7 +146,7 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 				facts[source] = m
 			}
 			if math.IsNaN(m.DurationSeconds) || math.IsInf(m.DurationSeconds, 0) || m.DurationSeconds <= 0 ||
-				(!deferVideoDuration && (m.DurationSeconds < 2 || m.DurationSeconds > maxSeconds)) || m.SizeBytes > maxBytes ||
+				(!deferVideoDuration && (m.DurationSeconds < minSeconds || m.DurationSeconds > maxSeconds)) || m.SizeBytes > maxBytes ||
 				m.Width < minDimension || m.Height < minDimension || m.Width > maxDimension || m.Height > maxDimension ||
 				float64(m.Width)/float64(m.Height) < .4 || float64(m.Width)/float64(m.Height) > 2.5 ||
 				(m.VideoCodec != "avc1" && m.VideoCodec != "avc3" && m.VideoCodec != "hvc1" && m.VideoCodec != "hev1") {
@@ -178,6 +192,17 @@ func wandVideoReferenceBilling(c *gin.Context, version string, refs []map[string
 }
 
 func ValidateWandEditVideoDuration(c *gin.Context, refs []map[string]string) error {
+	return ValidateWandEditVideoDurationForVersion(c, "", refs)
+}
+
+func ValidateWandEditVideoDurationForVersion(c *gin.Context, version string, refs []map[string]string) error {
+	minDur, maxDur := 4.0, 30.0
+	if limits, ok := rc.WandSeedanceLimitsForVersion(version); ok && limits.MaxInputVideoSeconds > 0 {
+		maxDur = float64(limits.MaxInputVideoSeconds)
+		if limits.MinSeconds > 0 {
+			minDur = float64(limits.MinSeconds)
+		}
+	}
 	cached, _ := c.Get("measured_reference_video_metadata")
 	facts, _ := cached.(map[string]ReferenceVideoMetadata)
 	videos, total := 0, 0.0
@@ -190,16 +215,16 @@ func ValidateWandEditVideoDuration(c *gin.Context, refs []map[string]string) err
 		if !ok || math.IsNaN(meta.DurationSeconds) || math.IsInf(meta.DurationSeconds, 0) || meta.DurationSeconds <= 0 {
 			return fmt.Errorf("第 %d 个参考视频时长无法读取，请重新导入素材后再提交", videos)
 		}
-		if meta.DurationSeconds < 4 || meta.DurationSeconds > 30+1e-6 {
-			return fmt.Errorf("第 %d 个参考视频时长为 %.3f 秒，视频编辑需要 4–30 秒；请裁剪或更换素材后再提交", videos, meta.DurationSeconds)
+		if meta.DurationSeconds < minDur || meta.DurationSeconds > maxDur+1e-6 {
+			return fmt.Errorf("第 %d 个参考视频时长为 %.3f 秒，视频编辑需要 %.0f–%.0f 秒；请裁剪或更换素材后再提交", videos, meta.DurationSeconds, minDur, maxDur)
 		}
 		total += meta.DurationSeconds
 	}
 	if videos == 0 {
 		return fmt.Errorf("edit requires a reference video, ratio adaptive, and duration -1")
 	}
-	if total > 30+1e-6 {
-		return fmt.Errorf("参考视频总时长为 %.3f 秒，当前模型最多支持 30 秒；请裁剪或减少参考视频后再提交", total)
+	if total > maxDur+1e-6 {
+		return fmt.Errorf("参考视频总时长为 %.3f 秒，当前模型最多支持 %.0f 秒；请裁剪或减少参考视频后再提交", total, maxDur)
 	}
 	return nil
 }

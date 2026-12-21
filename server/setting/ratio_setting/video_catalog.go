@@ -38,6 +38,9 @@ const KlingV45PreviewModel = constant.KlingV45PreviewVideoModel
 const PayloadVODPixVerse = "vod-pixverse"
 const PixVerseV7Model = constant.PixVerseV7VideoModel
 
+const PayloadVODVegaLite = "vod-vega-lite"
+const WandVegaVideo15LiteModel = constant.WandVegaVideo15LiteModel
+
 func IsKlingV4Payload(payload string) bool {
 	return payload == PayloadKlingV4
 }
@@ -56,6 +59,14 @@ func IsVODPixVersePayload(payload string) bool {
 
 func IsPixVerseV7Model(id string) bool {
 	return constant.IsPixVerseV7Model(id)
+}
+
+func IsVODVegaLitePayload(payload string) bool {
+	return payload == PayloadVODVegaLite
+}
+
+func IsWandVegaVideo15LiteModel(id string) bool {
+	return constant.IsWandVegaVideo15LiteModel(id)
 }
 
 func IsMagi2Payload(payload string) bool {
@@ -425,6 +436,31 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 				return fmt.Errorf("invalid PixVerse V7 price tier")
 			}
 		}
+	case PayloadVODVegaLite:
+		if s.Seconds == nil || s.Seconds.Min < 2 || s.Seconds.Max > 30 || s.Seconds.Default < s.Seconds.Min || s.Seconds.Default > s.Seconds.Max || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
+			return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite duration configuration")
+		}
+		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite requires additive second pricing")
+		}
+		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max > 5 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
+			return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite reference capabilities")
+		}
+		for _, ratio := range s.Ratios {
+			if !common.StringsContains([]string{"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, ratio) {
+				return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite ratio")
+			}
+		}
+		for _, resolution := range s.Resolutions {
+			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k", "4k"}, resolution) {
+				return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite resolution")
+			}
+		}
+		for resolution, rate := range s.Pricing.Rates {
+			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k", "4k"}, resolution) || rate.HDR != 0 {
+				return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite price tier")
+			}
+		}
 	case PayloadTokenHubPrevis:
 		if s.Pricing.Mode != "tokens" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
 			return fmt.Errorf("TokenHub Previs requires token pricing")
@@ -457,6 +493,7 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 	magi2 := IsMagi2Payload(s.Payload)
 	klingV4 := IsKlingV4Payload(s.Payload)
 	pixverseV7 := IsVODPixVersePayload(s.Payload)
+	vegaLite := IsVODVegaLitePayload(s.Payload)
 	maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia := 15, 12, 100*1024*1024, 15.0, 12
 	if tokenSeedance {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 30, 200*1024*1024, 30.0, 50
@@ -469,6 +506,8 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		}
 	} else if pixverseV7 {
 		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 60, 30, 200*1024*1024, 30.0, 40
+	} else if vegaLite {
+		maxSeconds, maxEach, maxBytes, maxTotalSeconds, maxMedia = 30, 10, 100*1024*1024, 15.0, 20
 	}
 	if !s.InheritsSource {
 		if s.Seconds == nil || s.Seconds.Min < 1 || s.Seconds.Max > maxSeconds {
@@ -556,9 +595,22 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 func validateSeedanceCapabilityFields(s VideoModelSpec, tokenSeedance bool) error {
 	if !tokenSeedance {
 		audioOnlyAllowed := IsMagi2Payload(s.Payload)
-		autoDurationAllowed := IsKlingV4Payload(s.Payload)
-		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || s.FrameRatioAdaptive || (s.Seconds != nil && s.Seconds.Auto && !autoDurationAllowed) || len(s.TaskTypes) > 0 || len(s.OutputFormats) > 0 || len(s.Unsupported) > 0 {
+		vegaLite := IsVODVegaLitePayload(s.Payload)
+		autoDurationAllowed := IsKlingV4Payload(s.Payload) || vegaLite
+		if (s.AudioOnly && !audioOnlyAllowed) || s.WebSearch || (s.FrameRatioAdaptive && !vegaLite) || (s.Seconds != nil && s.Seconds.Auto && !autoDurationAllowed) || (len(s.TaskTypes) > 0 && !vegaLite) || (len(s.OutputFormats) > 0 && !vegaLite) || len(s.Unsupported) > 0 {
 			return fmt.Errorf("extended Seedance token capabilities are not valid for this protocol")
+		}
+		if vegaLite {
+			for _, taskType := range s.TaskTypes {
+				if !common.StringsContains([]string{"auto", "reference", "edit", "extend"}, taskType) {
+					return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite task type: %s", taskType)
+				}
+			}
+			for _, format := range s.OutputFormats {
+				if !common.StringsContains([]string{"mp4", "mov"}, strings.ToLower(strings.TrimSpace(format))) {
+					return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite output format: %s", format)
+				}
+			}
 		}
 		if s.AudioOnly && s.Audios.Max <= 0 {
 			return fmt.Errorf("audio-only generation requires reference audio")
@@ -824,6 +876,28 @@ func PixVerseV7Template() VideoModelSpec {
 	}
 }
 
+func WandVegaVideo15LiteTemplate() VideoModelSpec {
+	return VideoModelSpec{
+		ID:                 WandVegaVideo15LiteModel,
+		Label:              "WAND-Vega Video 1.5 Lite",
+		Family:             "vega",
+		Payload:            PayloadVODVegaLite,
+		SourceGroup:        "企业",
+		Images:             VideoReferenceLimits{Max: 10, MaxBytes: 20_000_000},
+		Videos:             VideoReferenceLimits{Max: 5, MaxBytes: 100_000_000, MaxTotalSeconds: 15},
+		Audios:             VideoReferenceLimits{Max: 5, MaxBytes: 15_000_000, MaxTotalSeconds: 15},
+		Seconds:            &VideoSeconds{Min: 2, Max: 30, Default: 5, Auto: true},
+		Resolutions:        []string{"1080p", "720p", "480p", "2k", "4k"},
+		Ratios:             []string{"adaptive", "16:9", "9:16", "4:3", "3:4", "1:1", "21:9"},
+		Sizes:              []string{},
+		OutputFormats:      []string{"mp4", "mov"},
+		TaskTypes:          []string{"auto", "reference", "edit", "extend"},
+		FrameRatioAdaptive: true,
+		Audio:              true,
+		Pricing:            VideoPricing{Mode: "seconds", Rates: map[string]VideoRate{}},
+	}
+}
+
 // EffectiveImageDimensionBounds returns the canonical image dimension/aspect
 // limits for a video model spec, deriving payload defaults directly from
 // VideoTemplate(s.Payload).Images when the stored spec omits explicit bounds.
@@ -966,6 +1040,8 @@ func VideoSpecAllowsChannel(s VideoModelSpec, channelType int) bool {
 	case PayloadKlingV4:
 		return channelType == constant.ChannelTypeKlingV4 || channelType == constant.ChannelTypeTencent
 	case PayloadVODPixVerse:
+		return channelType == constant.ChannelTypeTencent
+	case PayloadVODVegaLite:
 		return channelType == constant.ChannelTypeTencent
 	case PayloadTokenHubPrevis:
 		return channelType == constant.ChannelTypeTencent

@@ -49,11 +49,92 @@ func parseVegaResultWithBilling(t *videoTask, upstream string, billing *rc.WandV
 		if inSec > 0 {
 			result.BillableInputSeconds = &inSec
 		}
+	case "1.5-lite":
+		outSec, inSec, err := vegaLiteBillingSeconds(t, outputIndex, billing)
+		if err != nil {
+			return nil, err
+		}
+		result.BillableSeconds = outSec + inSec
+		result.BillableOutputSeconds = &outSec
+		if inSec > 0 {
+			result.BillableInputSeconds = &inSec
+		}
 	case "1.0-lite":
 	default:
 		return nil, fmt.Errorf("unsupported video result version")
 	}
 	return result, nil
+}
+
+func vegaLiteBillingSeconds(t *videoTask, outputIndex int, billing *rc.WandVideoBilling) (float64, float64, error) {
+	limits, ok := rc.WandSeedanceLimitsForVersion("1.5-lite")
+	if !ok {
+		return 0, 0, fmt.Errorf("missing WAND-Vega 1.5 Lite limits")
+	}
+	minOut := float64(limits.MinSeconds)
+	maxOut := float64(limits.MaxSeconds)
+	maxIn := float64(limits.MaxInputVideoSeconds)
+
+	videoCount := 0
+	for _, file := range t.Input.Files {
+		if strings.EqualFold(file.Category, "Video") {
+			videoCount++
+		}
+	}
+	inSec := 0.0
+	if videoCount > 0 {
+		if billing == nil || billing.Version != "1.5-lite" || billing.InputVideoCount != videoCount ||
+			math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) ||
+			billing.InputVideoSeconds < minOut || billing.InputVideoSeconds > maxIn+1e-6 {
+			return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task is missing valid frozen reference video billing facts")
+		}
+		inSec = math.Ceil(billing.InputVideoSeconds - 1e-6)
+		if inSec > maxIn {
+			inSec = maxIn
+		}
+	} else if billing != nil && (billing.Version != "1.5-lite" || billing.InputVideoCount != 0 || billing.InputVideoSeconds != 0) {
+		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task frozen billing context does not match submitted inputs")
+	}
+
+	u := t.Output.Usage
+	metaDuration := 0.0
+	if outputIndex >= 0 && outputIndex < len(t.Output.Files) && t.Output.Files[outputIndex].MetaData != nil {
+		metaDuration = t.Output.Files[outputIndex].MetaData.VideoDuration
+	}
+	requestedFixed := t.Input.OutputConfig.Duration
+	hasFixedDuration := !math.IsNaN(requestedFixed) && !math.IsInf(requestedFixed, 0) && requestedFixed >= minOut && requestedFixed <= maxOut
+	outCap := maxOut
+	if hasFixedDuration {
+		outCap = requestedFixed
+	}
+
+	outSec := 0.0
+	if u.OutputSeconds != nil && !math.IsNaN(*u.OutputSeconds) && !math.IsInf(*u.OutputSeconds, 0) && *u.OutputSeconds > 0 {
+		outSec = *u.OutputSeconds
+	} else if !math.IsNaN(metaDuration) && !math.IsInf(metaDuration, 0) && metaDuration > 0 {
+		// Mirror procurement-second derivation from vegaBillingTokensWithSeconds:
+		// avoid ceiling sub-second container padding (e.g. 4.042s -> 4s).
+		derived := math.Floor(metaDuration + 0.1)
+		if derived < minOut {
+			derived = minOut
+		}
+		if derived > outCap {
+			derived = outCap
+		}
+		outSec = derived
+	} else if hasFixedDuration {
+		outSec = outCap
+	}
+	if outSec <= 0 || outSec > maxOut+0.05 {
+		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task output duration %.2fs out of range", outSec)
+	}
+	if outSec > maxOut {
+		outSec = maxOut
+	}
+	if inSec > 0 && outSec+inSec > maxOut+0.05 {
+		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task combined duration %.2fs exceeds %.0fs", outSec+inSec, maxOut)
+	}
+	return outSec, inSec, nil
 }
 
 // ReturnVegaUsage contains supplier settlement units. They must never be

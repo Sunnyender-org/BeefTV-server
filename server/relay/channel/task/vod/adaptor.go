@@ -149,7 +149,21 @@ func (a *TaskAdaptor) ReferenceVideoURLsForReserve(_ *gin.Context, _ *relaycommo
 	if a.pixverse != nil {
 		return a.pixverse.ReferenceVideoURL
 	}
-	if a.vega != nil || a.plan == nil {
+	if a.vega != nil {
+		if relaycommon.IsWandVega15LiteVersion(a.vega.version) {
+			urls := make([]string, 0, len(a.vega.files))
+			for _, f := range a.vega.files {
+				if strings.EqualFold(f["Category"], "Video") {
+					if u := strings.TrimSpace(f["Url"]); u != "" {
+						urls = append(urls, u)
+					}
+				}
+			}
+			return urls
+		}
+		return nil
+	}
+	if a.plan == nil {
 		return nil
 	}
 	urls := make([]string, 0, len(a.plan.Input.Media))
@@ -249,7 +263,7 @@ var vodStandaloneVSTokenPattern = regexp.MustCompile(`\bvs\b`)
 func containsVODSupplierToken(lower string) bool {
 	for _, tok := range []string{
 		"wand-vega", "tencent", "sv25", "vega15", "vega1",
-		"1.5-flash", "2.5-flash", "1.5-pro", "1.0-pro", "1.0-lite",
+		"1.5-flash", "2.5-flash", "1.5-pro", "1.0-pro", "1.0-lite", "1.5-lite",
 	} {
 		if strings.Contains(lower, tok) {
 			return true

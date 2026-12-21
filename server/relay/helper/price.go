@@ -486,7 +486,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 				return types.PriceData{}, fmt.Errorf("%s 仅支持企业算力通道", info.OriginModelName)
 			}
 		}
-		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || ratio_setting.IsMagi2Payload(spec.Payload) || ratio_setting.IsKlingV4Payload(spec.Payload) || ratio_setting.IsVODPixVersePayload(spec.Payload)) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
+		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || ratio_setting.IsMagi2Payload(spec.Payload) || ratio_setting.IsKlingV4Payload(spec.Payload) || ratio_setting.IsVODPixVersePayload(spec.Payload) || ratio_setting.IsVODVegaLitePayload(spec.Payload)) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
 			return types.PriceData{}, fmt.Errorf("video billing rule does not match channel protocol")
 		}
 		if !wand && !(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil) && (((spec.Payload == "grok" || spec.Payload == "grok-edit") && info.ChannelType != constant.ChannelTypeGrokBuild) || (spec.Payload == "seedance" && spec.Pricing.Mode == "tokens" && info.ChannelType != constant.ChannelTypeDoubaoVideo) ||

@@ -548,6 +548,16 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		},
 		Source: tencentVODSource,
 	}
+	out[ratio_setting.WandVegaVideo15LiteModel] = OfficialModelPrice{
+		PerSecond: map[string]float64{
+			"480p":  0.27,
+			"720p":  0.54,
+			"1080p": 1.08,
+			"2k":    1.296,
+			"4k":    1.5552,
+		},
+		Source: tencentVODSource,
+	}
 	for _, previs := range ratio_setting.AllTokenHubPrevisModels() {
 		out[previs.ID] = OfficialModelPrice{
 			Input:  previs.InputCNYPerM,

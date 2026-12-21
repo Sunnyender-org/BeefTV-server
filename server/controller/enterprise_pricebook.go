@@ -132,11 +132,11 @@ func enterprisePricebookModelMetaFor(
 				if (spec.Videos.Max > 0 && spec.Payload != ratio_setting.PayloadFalH3 && !ratio_setting.IsMagi2Payload(spec.Payload)) || spec.Payload == "grok-edit" {
 					item.SupportsReferenceVideo = true
 				}
-				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel || ratio_setting.IsVODPixVersePayload(spec.Payload)) {
+				if spec.Images.Max > 0 && (spec.Payload == "grok" || spec.ID == ratio_setting.FalH3BaseModel || ratio_setting.IsVODPixVersePayload(spec.Payload) || ratio_setting.IsVODVegaLitePayload(spec.Payload)) {
 					item.SupportsReferenceImage = true
 				}
 			}
-		} else if resolved, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); ok && ratio_setting.IsVODPixVersePayload(resolved.Payload) {
+		} else if resolved, ok := ratio_setting.ResolveEnterpriseVideoModelFromPrice(name, price); ok && (ratio_setting.IsVODPixVersePayload(resolved.Payload) || ratio_setting.IsVODVegaLitePayload(resolved.Payload)) {
 			item.SupportsReferenceVideo = true
 			item.SupportsReferenceImage = resolved.Images.Max > 0
 		}
@@ -151,6 +151,9 @@ func enterprisePricebookModelMetaFor(
 		}
 		if ratio_setting.IsPixVerseV7Model(name) {
 			item.Note = "按输出秒数与参考视频输入秒数（合计向上取整）分别计费；支持 3–60 秒、原生音画与多模态参考（30 秒以上为原厂 beta）"
+		}
+		if ratio_setting.IsWandVegaVideo15LiteModel(name) {
+			item.Note = "按输出秒数与参考视频输入秒数（向上取整）分别计费（有参考视频时输入+输出合计 ≤ 30 秒）；支持 2–30 秒、原生音画、多模态参考及视频编辑/延长"
 		}
 		if spec, ok := ratio_setting.FalUpscaleForModel(name); ok && spec.SelfHosted && spec.MediaType == "video" {
 			item.Note = "自部署视频超分，按输出分辨率档位与时长固定秒价结算"

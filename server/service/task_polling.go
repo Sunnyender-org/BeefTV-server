@@ -890,6 +890,11 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			return false, err
 		}
 	}
+	if task.Status == model.TaskStatusSuccess && isWandVega15LiteTask(task) {
+		if _, _, err := vega15LiteFinalQuota(task, taskResult); err != nil {
+			return false, err
+		}
+	}
 	if task.Status == model.TaskStatusSuccess {
 		// The billed model is trusted submission state. A supplier may omit or
 		// alias its response model; that must not turn missing usage into a
@@ -979,6 +984,8 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			attachKlingV4VideoSecondBilling(task, taskResult, actualQuota)
 		} else if isPixVerseV7Task(task) {
 			attachPixVerseV7VideoSecondBilling(task, taskResult, actualQuota)
+		} else if isWandVega15LiteTask(task) {
+			attachVega15LiteVideoSecondBilling(task, taskResult, actualQuota)
 		} else if bc != nil && !bc.PerCallBilling && taskResult != nil && taskResult.TotalTokens > 0 {
 			if expectedQuota, tokenReason := taskQuotaByTokens(task, taskResult.TotalTokens); tokenReason != "" && actualQuota == expectedQuota {
 				attachVideoTokenBilling(task, taskResult, actualQuota)
@@ -1005,6 +1012,10 @@ func taskBillingOnCompleteQuota(adaptor TaskPollingAdaptor, task *model.Task, ta
 	if isPixVerseV7Task(task) {
 		q, _, _ := pixverseV7FinalQuota(task, taskResult)
 		return q, "PixVerse V7 actual video seconds"
+	}
+	if isWandVega15LiteTask(task) {
+		q, _, _ := vega15LiteFinalQuota(task, taskResult)
+		return q, "WAND-Vega Video 1.5 Lite actual video seconds"
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		if bc.VideoSecondBilling != nil {

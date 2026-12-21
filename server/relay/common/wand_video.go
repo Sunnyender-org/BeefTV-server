@@ -20,10 +20,11 @@ const (
 // mapping separate from public capabilities and retail prices.
 func WandVideoMapping(publicModel string) string {
 	versions := map[string]string{
-		"seedance-2.0":       "1.0-pro",
-		"seedance-2.5":       "1.5-pro",
-		"seedance-2.5-flash": "1.5-flash",
-		"minimax-h3":         "1.0-lite",
+		"seedance-2.0":             "1.0-pro",
+		"seedance-2.5":             "1.5-pro",
+		"seedance-2.5-flash":       "1.5-flash",
+		"wand-vega-video-1.5-lite": "1.5-lite",
+		"minimax-h3":               "1.0-lite",
 	}
 	if v := versions[publicModel]; v != "" {
 		return WandVideoPrefix + v
@@ -84,12 +85,16 @@ func IsWandSeedance25FlashVersion(version string) bool {
 	return version == "1.5-flash" || version == "2.5-flash"
 }
 
+func IsWandVega15LiteVersion(version string) bool {
+	return version == "1.5-lite"
+}
+
 // IsVODVegaWireModel reports whether a Tencent VOD task payload belongs to a
 // supported WAND Vega / VOD Seedance wire identity.
 func IsVODVegaWireModel(modelName, modelVersion string) bool {
 	switch modelName {
 	case "wand-vega-video":
-		return modelVersion == "1.0-lite" || IsWandSeedanceVersion(modelVersion)
+		return modelVersion == "1.0-lite" || modelVersion == "1.5-lite" || IsWandSeedanceVersion(modelVersion)
 	case "VS":
 		return modelVersion == "2.5-flash"
 	default:
@@ -124,18 +129,23 @@ func WandVideoChannelEligible(group, publicModel string, channelType int, channe
 }
 
 // WandSeedanceLimits is the single source of truth for per-version Tencent VOD
-// Seedance reference and duration limits shared by option validation and
-// reference-media billing/validation.
+// Seedance / WAND-Vega reference and duration limits shared by option validation,
+// reference-media billing/validation, and capability projection.
 type WandSeedanceLimits struct {
-	MaxSeconds     int
-	MaxImages      int
-	MaxVideos      int
-	MaxAudios      int
-	MaxFiles       int
-	MaxVideoBytes  int64
-	MinVideoPixels int64
-	MaxVideoPixels int64
-	AllowAudioOnly bool
+	MinSeconds           int
+	MaxSeconds           int
+	MaxInputVideoSeconds int
+	DefaultDuration      int
+	MaxImages            int
+	MaxVideos            int
+	MaxAudios            int
+	MaxFiles             int
+	MaxVideoBytes        int64
+	MinDimension         int
+	MaxDimension         int
+	MinVideoPixels       int64
+	MaxVideoPixels       int64
+	AllowAudioOnly       bool
 }
 
 func WandSeedanceLimitsForVersion(version string) (WandSeedanceLimits, bool) {
@@ -175,6 +185,23 @@ func WandSeedanceLimitsForVersion(version string) (WandSeedanceLimits, bool) {
 			MinVideoPixels: 407696,
 			MaxVideoPixels: 8847360,
 			AllowAudioOnly: true,
+		}, true
+	case IsWandVega15LiteVersion(version):
+		return WandSeedanceLimits{
+			MinSeconds:           2,
+			MaxSeconds:           30,
+			MaxInputVideoSeconds: 15,
+			DefaultDuration:      5,
+			MaxImages:            10,
+			MaxVideos:            5,
+			MaxAudios:            5,
+			MaxFiles:             20,
+			MaxVideoBytes:        100 << 20,
+			MinDimension:         240,
+			MaxDimension:         4096,
+			MinVideoPixels:       57600,
+			MaxVideoPixels:       16777216,
+			AllowAudioOnly:       false,
 		}, true
 	default:
 		return WandSeedanceLimits{}, false
@@ -277,7 +304,8 @@ func wandProAutoDuration(c *gin.Context, info *RelayInfo) bool {
 	if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != "enterprise" {
 		return false
 	}
-	return IsWandSeedanceVersion(ResolveWandVideoVersion(c, info))
+	version := ResolveWandVideoVersion(c, info)
+	return IsWandSeedanceVersion(version) || IsWandVega15LiteVersion(version)
 }
 
 // Keep unsupported requests on the existing supplier. Never silently discard
@@ -287,7 +315,11 @@ func ValidateWandProOptions(version string, eff SeedanceEffective) error {
 	if !ok {
 		return fmt.Errorf("unsupported video route")
 	}
-	if eff.Duration != nil && *eff.Duration != -1 && (*eff.Duration < 4 || *eff.Duration > limits.MaxSeconds) {
+	minSeconds := limits.MinSeconds
+	if minSeconds <= 0 {
+		minSeconds = 4
+	}
+	if eff.Duration != nil && *eff.Duration != -1 && (*eff.Duration < minSeconds || *eff.Duration > limits.MaxSeconds) {
 		return fmt.Errorf("video duration requires another compatible route")
 	}
 	images, videos, audios, _, _ := eff.MediaCounts()
@@ -315,7 +347,7 @@ func ValidateWandProOptions(version string, eff SeedanceEffective) error {
 	if eff.OmniReferenceTaskType != nil {
 		taskType = *eff.OmniReferenceTaskType
 	}
-	if !IsWandSeedance25Version(version) && ((taskType != "" && taskType != "reference" && taskType != "auto") ||
+	if !IsWandSeedance25Version(version) && !IsWandVega15LiteVersion(version) && ((taskType != "" && taskType != "reference" && taskType != "auto") ||
 		(eff.OutputFormat != nil && *eff.OutputFormat != "" && *eff.OutputFormat != "mp4")) {
 		return fmt.Errorf("video operation requires another compatible route")
 	}
@@ -340,7 +372,7 @@ func ValidateSeedanceFrameReferenceMix(eff SeedanceEffective) error {
 
 func ValidateWandProTaskInvariants(version string, eff SeedanceEffective) error {
 	_, videos, _, firstFrame, lastFrame := eff.MediaCounts()
-	if IsWandSeedance25Version(version) && (firstFrame || lastFrame) && eff.Ratio != nil && *eff.Ratio != "" && *eff.Ratio != "adaptive" {
+	if (IsWandSeedance25Version(version) || IsWandVega15LiteVersion(version)) && (firstFrame || lastFrame) && eff.Ratio != nil && *eff.Ratio != "" && *eff.Ratio != "adaptive" {
 		return fmt.Errorf("this frame task requires ratio adaptive")
 	}
 	taskType := ""

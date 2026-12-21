@@ -48,6 +48,11 @@ func validateCatalogVideoRequest(c *gin.Context, info *relaycommon.RelayInfo) er
 		// watermarks, and multimodal reference rules inside its task adaptor.
 		return nil
 	}
+	if ratio_setting.IsVODVegaLitePayload(spec.Payload) {
+		// WAND-Vega Video 1.5 Lite validates resolutions, durations, edit/extend,
+		// and multimodal reference rules inside its VOD task adaptor.
+		return nil
+	}
 	if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
 		return nil
 	}

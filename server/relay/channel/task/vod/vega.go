@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	rc "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -185,7 +187,7 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		p.additional["omni_reference_task_type"] = body.OmniReferenceTaskType
 	}
 	if body.OutputFormat != "" {
-		p.additional["output_format"] = body.OutputFormat
+		p.additional["output_format"] = strings.ToLower(strings.TrimSpace(body.OutputFormat))
 	}
 	var texts []string
 	for _, item := range body.Content {
@@ -239,7 +241,7 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		if err != nil {
 			return err
 		}
-		if err := service.ValidateWandEditVideoDuration(c, p.files); err != nil {
+		if err := service.ValidateWandEditVideoDurationForVersion(c, p.version, p.files); err != nil {
 			return err
 		}
 	} else {
@@ -249,6 +251,79 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		}
 	}
 	c.Set("wand_video_billing", billing)
+	if rc.IsWandVega15LiteVersion(p.version) {
+		spec, specOK := ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName)
+		if !specOK || !ratio_setting.IsVODVegaLitePayload(spec.Payload) {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite model %s is not configured in the video pricebook", info.OriginModelName)
+		}
+		limits, _ := rc.WandSeedanceLimitsForVersion(p.version)
+		if body.Watermark != nil && *body.Watermark {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support watermark")
+		}
+		if body.Ratio != "" && len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, body.Ratio) {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support ratio %q", body.Ratio)
+		}
+		if body.OmniReferenceTaskType != "" && len(spec.TaskTypes) > 0 && !common.StringsContains(spec.TaskTypes, body.OmniReferenceTaskType) {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support task type %q", body.OmniReferenceTaskType)
+		}
+		if body.OutputFormat != "" && len(spec.OutputFormats) > 0 && !common.StringsContains(spec.OutputFormats, strings.ToLower(strings.TrimSpace(body.OutputFormat))) {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support output_format %q", body.OutputFormat)
+		}
+		rate, priced := spec.Pricing.Rates[p.resolution]
+		if !priced || rate.Output <= 0 {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite resolution %s is missing output price", p.resolution)
+		}
+		if billing != nil && billing.InputVideoCount > 0 && rate.Input <= 0 {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite resolution %s is missing reference video input price", p.resolution)
+		}
+		inSec := 0.0
+		if billing != nil && billing.InputVideoSeconds > 0 {
+			inSec = math.Ceil(billing.InputVideoSeconds - 1e-6)
+		}
+		defaultDur := limits.DefaultDuration
+		if defaultDur <= 0 {
+			defaultDur = 5
+		}
+		// Ensure advertised defaults are sent explicitly on the wire so VOD never
+		// picks a silent or unexpected-duration fallback.
+		if body.Duration == nil {
+			out["Duration"] = defaultDur
+		}
+		if body.GenerateAudio == nil {
+			out["AudioGeneration"] = enabled(true)
+		}
+		isAutoDuration := false
+		outSec := float64(defaultDur)
+		if body.Duration != nil {
+			if int(*body.Duration) == -1 {
+				isAutoDuration = true
+				if body.OmniReferenceTaskType == "edit" && inSec > 0 {
+					outSec = inSec
+				} else {
+					outSec = math.Max(float64(limits.MinSeconds), float64(limits.MaxSeconds)-inSec)
+				}
+			} else {
+				outSec = float64(int(*body.Duration))
+			}
+		}
+		if inSec > 0 && outSec+inSec > float64(limits.MaxSeconds)+1e-6 {
+			return fmt.Errorf("WAND-Vega Video 1.5 Lite combined input and output duration must not exceed %ds (got %.0fs + %.0fs)", limits.MaxSeconds, inSec, outSec)
+		}
+		p.seconds = outSec
+		p.cost = outSec*rate.Output + inSec*rate.Input
+		c.Set("video_second_billing", map[string]any{
+			"billing_mode":          "video_seconds",
+			"resolution":            p.resolution,
+			"output_seconds":        outSec,
+			"input_video_seconds":   inSec,
+			"total_seconds":         outSec + inSec,
+			"is_auto_duration":      isAutoDuration,
+			"output_price_cny":      rate.Output,
+			"video_input_price_cny": rate.Input,
+			"per_second_cny":        rate.Output,
+			"currency":              "CNY",
+		})
+	}
 	p.body["Prompt"], p.body["OutputConfig"] = strings.Join(texts, "\n"), out
 	return nil
 }
@@ -372,6 +447,8 @@ func (a *TaskAdaptor) estimateVega(c *gin.Context, info *rc.RelayInfo) map[strin
 	switch p.version {
 	case "1.0-lite":
 		c.Set("video_second_billing", map[string]any{"billing_mode": "video_seconds", "resolution": p.resolution, "output_seconds": p.seconds, "currency": "CNY", "per_second_cny": p.cost / p.seconds})
+		return map[string]float64{"billable_units": p.cost}
+	case "1.5-lite":
 		return map[string]float64{"billable_units": p.cost}
 	default:
 		return (&doubao.TaskAdaptor{}).EstimateBilling(c, publicPricingInfo(info))
