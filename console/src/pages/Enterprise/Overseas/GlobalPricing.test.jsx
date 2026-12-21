@@ -1722,4 +1722,123 @@ describe('GlobalPricing', () => {
     expect(rows.map((r) => r.resolution)).toEqual(['480p', '720p', '1080p', '4k']);
     expect(rows.map((r) => r.outputPrice)).toEqual(['¥0.4', '¥0.8', '¥1.6', '¥2.95']);
   });
+
+  test('data-driven single standard image_price_table expands unknown future models inline with 8K and reference fee', () => {
+    const table = imageTable({
+      model_name: 'future-image-v2',
+      image_price_table: {
+        currency: 'CNY',
+        default_quality: 'standard',
+        default_size: '2K',
+        reference: 0.05,
+        free_reference_images: 1,
+        output: {
+          standard: { '8K': 3.2, '1K': 0.2, '4K': 1.1, '2K': 0.45 },
+        },
+      },
+    });
+    expect(table.querySelector('details')).toBeNull();
+    expect(table.textContent).toContain('1K图像生成');
+    expect(table.textContent).toContain('2K图像生成');
+    expect(table.textContent).toContain('4K图像生成');
+    expect(table.textContent).toContain('8K图像生成');
+    expect(table.textContent).toContain('首张免费，第2张起');
+    expect(table.textContent).toContain('¥0.05');
+    expect(table.textContent.indexOf('1K图像生成')).toBeLessThan(table.textContent.indexOf('2K图像生成'));
+    expect(table.textContent.indexOf('4K图像生成')).toBeLessThan(table.textContent.indexOf('8K图像生成'));
+  });
+
+  test('ImageBillingDetails dynamically expands 8K columns and custom quality rows', () => {
+    const table = imageTable({
+      model_name: 'future-matrix-v1',
+      image_price_table: {
+        default_quality: 'ultra',
+        default_size: '4K',
+        output: {
+          low: { '1K': 0.1 },
+          ultra: { '4K': 1.5, '8K': 2.8 },
+        },
+      },
+    });
+    const details = table.querySelector('.workspace-image-pricing-details');
+    expect(details).not.toBeNull();
+    const headers = [...details.querySelectorAll('thead th')].map((th) => th.textContent);
+    expect(headers).toEqual(['质量', '1K', '2K', '4K', '8K']);
+    const rowHeads = [...details.querySelectorAll('.workspace-image-tier-table > tbody > tr > th')].map((th) => th.textContent);
+    expect(rowHeads).toEqual(['低 low', 'ultra ultra']);
+    expect(details.textContent).toContain('¥2.8');
+  });
+
+  test('flat image model falls back to image_capabilities.size in spec column and all sections render pricing_note', () => {
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        <GlobalPricingView
+          loading={false}
+          error={false}
+          rows={[
+            {
+              model_name: 'new-flat-image',
+              display_kind: 'image',
+              mode: 'per_request',
+              unit: 'image',
+              per_request_cny: 0.12,
+              pricing_note: '普通新图模说明',
+            },
+            {
+              model_name: 'happywan-prime',
+              display_kind: 'video',
+              mode: 'per_request',
+              per_second_cny: { '1080p': 0.6 },
+              pricing_note: '视频计费说明',
+            },
+            {
+              model_name: 'new-audio-tts',
+              display_kind: 'audio',
+              mode: 'per_request',
+              unit: 'request',
+              per_request_cny: 0.05,
+              pricing_note: '音频计费说明',
+            },
+            {
+              model_name: 'new-text-llm',
+              display_kind: 'text',
+              mode: 'tokens',
+              input_cny: 1,
+              output_cny: 2,
+              pricing_note: '文本长上下文说明',
+            },
+            {
+              model_name: 'beeftv-web-search',
+              display_kind: 'web_tools',
+              mode: 'per_request',
+              unit: 'request',
+              per_request_cny: 0.01,
+              pricing_note: '联网搜索失败不计费',
+            },
+          ]}
+          capabilities={{
+            'new-flat-image': {
+              image_capabilities: {
+                size: { tiers: ['1K', '2K'], default: '2K' },
+              },
+            },
+            'new-audio-tts': {
+              media_capabilities: {
+                audio: { operations: ['stem_separation'], reference_kinds: ['audio'], output_formats: ['mp3', 'wav'] },
+              },
+            },
+          }}
+        />,
+      ),
+    );
+    const doc = dom.window.document;
+    expect(doc.querySelector('[aria-label="图像模型价格"]').textContent).toContain('1K / 2K · 默认 2K');
+    expect(doc.body.textContent).toContain('new-flat-image：普通新图模说明');
+    expect(doc.body.textContent).toContain('happywan-prime：视频计费说明');
+    expect(doc.body.textContent).toContain('new-audio-tts：音频计费说明');
+    expect(doc.body.textContent).toContain('new-text-llm：文本长上下文说明');
+    expect(doc.body.textContent).toContain('联网搜索：联网搜索失败不计费');
+    expect(doc.querySelector('[aria-label="音频模型价格"]').textContent).toContain('音频分轨');
+    expect(doc.querySelector('[aria-label="音频模型价格"]').textContent).toContain('MP3/WAV');
+  });
 });

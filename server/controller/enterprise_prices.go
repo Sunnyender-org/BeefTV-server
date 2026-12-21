@@ -162,11 +162,11 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					row.Mode = "per_request"
 					if spec.MediaType == "video" {
 						row.PerSecond = ratio_setting.FalUpscaleSelfHostedRates(spec.ID)
-						row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
+						row.Note = "按输出分辨率档位（1080p / 2K / 4K）与视频时长按秒固定计费，最长 60 秒。"
 					} else {
 						row.Unit = "image"
 						row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
-						row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
+						row.Note = "按张固定计费，支持 1–4× 图片高清放大。"
 					}
 				} else {
 					// Topaz upscaling is billed from the supplier invoice, so the
@@ -447,13 +447,13 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			if spec.MediaType == "video" {
 				row.PerSecond = ratio_setting.FalUpscaleSelfHostedRates(spec.ID)
 				if includeEnterpriseNotes {
-					row.Note = "自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。"
+					row.Note = "按输出分辨率档位（1080p / 2K / 4K）与视频时长按秒固定计费，最长 60 秒。"
 				}
 			} else {
 				row.Unit = "image"
 				row.PerRequest = ptr(ratio_setting.FalUpscaleSelfHostedImagePriceCNY(spec.ID))
 				if includeEnterpriseNotes {
-					row.Note = "自部署单步扩散图片超分，按张固定人民币计费。"
+					row.Note = "按张固定计费，支持 1–4× 图片高清放大。"
 				}
 			}
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)

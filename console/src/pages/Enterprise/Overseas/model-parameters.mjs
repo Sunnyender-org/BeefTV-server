@@ -210,6 +210,20 @@ function formatImageSizes(size) {
   return size.default ? `默认 ${size.default}` : '自定义尺寸';
 }
 
+export function sortImageTierKeys(keys = []) {
+  const unique = [...new Set(keys.map((k) => String(k || '').trim()).filter(Boolean))];
+  return unique.sort((a, b) => {
+    const rankA = parseImageTier(a)?.rank ?? Infinity;
+    const rankB = parseImageTier(b)?.rank ?? Infinity;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.localeCompare(b, undefined, { numeric: true });
+  });
+}
+
+export function formatImageSizeSummary(size) {
+  return formatImageSizes(size) || '';
+}
+
 export function formatUpscaleFactorLabel(factor) {
   if (!factor || typeof factor !== 'object') return '';
   const min = Number(factor.min);
@@ -310,6 +324,60 @@ export function summarizeModelCapabilities(capability) {
       ? upscale.output_formats.map((fmt) => String(fmt).trim().toUpperCase()).filter(Boolean)
       : [];
     if (formats.length > 0 && tags.length < 4) {
+      tags.push({ label: formats.slice(0, 2).join('/'), primary: false });
+    }
+    return { tags, flags };
+  }
+
+  const mediaCap = capability.media_capabilities;
+  if (mediaCap && typeof mediaCap === 'object') {
+    const taskCap = mediaCap.video || mediaCap.audio || mediaCap.image || Object.values(mediaCap).find((v) => v && typeof v === 'object');
+    if (taskCap) {
+      const ops = Array.isArray(taskCap.operations)
+        ? taskCap.operations.map((op) => String(op).trim().toLowerCase()).filter(Boolean)
+        : [];
+      const refKinds = Array.isArray(taskCap.reference_kinds)
+        ? taskCap.reference_kinds.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
+        : [];
+      const formats = Array.isArray(taskCap.output_formats)
+        ? taskCap.output_formats.map((fmt) => String(fmt).trim().toUpperCase()).filter(Boolean)
+        : [];
+      const opLabels = {
+        depth_capture: '深度捕捉',
+        subtitle_erase: '字幕擦除',
+        watermark_erase: '水印擦除',
+        privacy_protect: '隐私打码',
+        enhance: '画质增强',
+        restore: '画质修复',
+        remove_background: '抠图去背景',
+        stem_separation: '音频分轨',
+        video_dubbing: '视频配音',
+        video_translation: '视频翻译',
+      };
+      const matchedOp = ops.map((op) => opLabels[op]).find(Boolean);
+      if (matchedOp) {
+        tags.push({ label: matchedOp, primary: true });
+      }
+      if (refKinds.includes('video') && tags.length < 4) tags.push({ label: '视频输入', primary: false });
+      if (refKinds.includes('image') && tags.length < 4) tags.push({ label: '图片输入', primary: false });
+      if (refKinds.includes('audio') && tags.length < 4) tags.push({ label: '音频输入', primary: false });
+      if (formats.length > 0 && tags.length < 4) {
+        tags.push({ label: formats.slice(0, 2).join('/'), primary: false });
+      }
+      return { tags, flags };
+    }
+  }
+
+  const audioOrThreeDCap =
+    (capability.audio_capabilities && typeof capability.audio_capabilities === 'object' && capability.audio_capabilities) ||
+    (capability.three_d_capabilities && typeof capability.three_d_capabilities === 'object' && capability.three_d_capabilities) ||
+    (capability['3d_capabilities'] && typeof capability['3d_capabilities'] === 'object' && capability['3d_capabilities']) ||
+    null;
+  if (audioOrThreeDCap) {
+    const formats = Array.isArray(audioOrThreeDCap.output_formats || audioOrThreeDCap.outputFormat?.values)
+      ? (audioOrThreeDCap.output_formats || audioOrThreeDCap.outputFormat.values).map((fmt) => String(fmt).trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (formats.length > 0) {
       tags.push({ label: formats.slice(0, 2).join('/'), primary: false });
     }
     return { tags, flags };

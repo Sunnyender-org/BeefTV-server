@@ -34,8 +34,10 @@ import './enterprise-video-pricing.css';
 import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
 import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
 import {
+  formatImageSizeSummary,
   formatUpscaleFactorLabel,
   parseVideoResolution,
+  sortImageTierKeys,
   summarizeModelCapabilities,
 } from './model-parameters.mjs';
 
@@ -833,12 +835,13 @@ export function videoPriceItems(row) {
   }
   if (items.length === 0) {
     if (row.mode === 'tokens' && TOKEN_PROJECTS.some(([key]) => isPositivePrice(row[key]))) {
+      const isPrevis = /^wand-vega-previs-/i.test(String(row.model_name || '').trim());
       for (const [key, project] of TOKEN_PROJECTS) {
         if (isPositivePrice(row[key])) {
-          items.push({ spec: '720p', project, value: row[key], unit: TOKEN_UNIT });
+          items.push({ spec: isPrevis ? '720p' : '—', project, value: row[key], unit: TOKEN_UNIT });
         }
       }
-      if (/^wand-vega-previs-/i.test(String(row.model_name || '').trim())) {
+      if (isPrevis) {
         items.push({ spec: '云端渲染', project: '3D 预演渲染', value: 0.21, unit: '分钟' });
       }
     } else {
@@ -917,10 +920,37 @@ function ModelCapabilityTags({ capability }) {
   );
 }
 
+function SectionPricingNotes({ items = [] }) {
+  const seen = new Set();
+  const visible = items
+    .map((item) => ({
+      key: item.key,
+      label: item.label,
+      note: String(item.note || '').trim(),
+    }))
+    .filter((item) => {
+      if (!item.note || isDemoNote(item.note)) return false;
+      const dedupeKey = `${item.label}::${item.note}`;
+      if (seen.has(dedupeKey)) return false;
+      seen.add(dedupeKey);
+      return true;
+    });
+  return visible.map((item) => (
+    <p key={item.key} className='workspace-pricing-section-note'>
+      {item.label}：{item.note}
+    </p>
+  ));
+}
+
 function VideoTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
   const hasTokenVideoRef = rows.some(row =>
     (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
   );
+  const noteItems = rows.map((row) => ({
+    key: row.model_name,
+    label: row.display_name?.trim() || seedanceDisplayName(row.model_name) || row.model_name,
+    note: row.pricing_note,
+  }));
   return <>
     <PriceTable label='视频模型价格' columns={['模型', '单价', '单位', '分辨率', '计费项目']} specs>
       {rows.map(row => {
@@ -944,6 +974,7 @@ function VideoTable({ rows, capabilities, editMode = false, editDisabled = false
       })}
     </PriceTable>
     {hasTokenVideoRef && <p className='workspace-pricing-section-note'>{VIDEO_TOKEN_REFERENCE_NOTE}</p>}
+    <SectionPricingNotes items={noteItems.filter((item) => item.note !== VIDEO_TOKEN_REFERENCE_NOTE)} />
   </>;
 }
 
@@ -955,9 +986,6 @@ function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = fal
     const cap = capabilities?.[row.model_name];
     return { row, fallbackName, label, cap, items: upscalePriceItems(row, cap) };
   });
-  const notes = preparedRows
-    .map(({ row, label }) => ({ key: row.model_name, label, note: String(row.pricing_note || '').trim() }))
-    .filter((item) => item.note && !isDemoNote(item.note));
   return <>
     <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
       {preparedRows.map(({ row, fallbackName, label, cap, items }) => (
@@ -980,26 +1008,15 @@ function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = fal
         </tr>)}</tbody>
       ))}
     </PriceTable>
-    {notes.map((item) => (
-      <p key={item.key} className='workspace-pricing-section-note'>
-        {item.label}：{item.note}
-      </p>
-    ))}
+    <SectionPricingNotes items={preparedRows.map(({ row, label }) => ({ key: row.model_name, label, note: row.pricing_note }))} />
   </>;
 }
 
-function MediaProcessingTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
-  const notes = entries
-    .map((entry) => ({
-      key: entry.key,
-      featureName: entry.featureName,
-      note: String(entry.row?.pricing_note || '').trim(),
-    }))
-    .filter((item) => item.note && !isDemoNote(item.note));
+function MediaProcessingTable({ entries, capabilities = {}, editMode = false, editDisabled = false, onEditModel }) {
   return <>
     <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
       {entries.map(entry => <tbody key={entry.key} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{entry.items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <ModelName row={entry.row} fallbackName={entry.featureName} /> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
+        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <><ModelName row={entry.row} fallbackName={entry.featureName} /><ModelCapabilityTags capability={capabilities?.[entry.row.model_name]} /></> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
         <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
         {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}>
           <ComparisonCellContent
@@ -1019,32 +1036,31 @@ function MediaProcessingTable({ entries, editMode = false, editDisabled = false,
         </td>}
       </tr>)}</tbody>)}
     </PriceTable>
-    {notes.map((item) => (
-      <p key={item.key} className='workspace-pricing-section-note'>
-        {item.featureName}：{item.note}
-      </p>
-    ))}
+    <SectionPricingNotes items={entries.map((entry) => ({ key: entry.key, label: entry.featureName, note: entry.row?.pricing_note }))} />
   </>;
 }
 
 function WebToolsTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
-  return <PriceTable label='联网搜索价格' columns={['功能', '单价', '单位', '计费项目']}>
-    <tbody>{entries.map(entry => <tr key={entry.key} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
-      <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
-      <td><Price value={entry.value} /></td>
-      <td>{entry.unit}</td>
-      <td>{entry.project}</td>
-      <td className='workspace-pricing-comparison-cell'>
-        <ComparisonCellContent
-          row={entry.row}
-          editMode={editMode}
-          editDisabled={editDisabled}
-          editLabel={entry.featureName}
-          onEdit={() => onEditModel?.([{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }])}
-        />
-      </td>
-    </tr>)}</tbody>
-  </PriceTable>;
+  return <>
+    <PriceTable label='联网搜索价格' columns={['功能', '单价', '单位', '计费项目']}>
+      <tbody>{entries.map(entry => <tr key={entry.key} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
+        <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
+        <td><Price value={entry.value} /></td>
+        <td>{entry.unit}</td>
+        <td>{entry.project}</td>
+        <td className='workspace-pricing-comparison-cell'>
+          <ComparisonCellContent
+            row={entry.row}
+            editMode={editMode}
+            editDisabled={editDisabled}
+            editLabel={entry.featureName}
+            onEdit={() => onEditModel?.([{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }])}
+          />
+        </td>
+      </tr>)}</tbody>
+    </PriceTable>
+    <SectionPricingNotes items={entries.map((entry) => ({ key: entry.key, label: entry.featureName, note: entry.row?.pricing_note }))} />
+  </>;
 }
 
 const TOKEN_PROJECTS = [
@@ -1103,19 +1119,60 @@ function defaultImageTier(table) {
   };
 }
 
+function singleStandardImageItems(row) {
+  const table = row?.image_price_table;
+  const output = table?.output;
+  if (!output || typeof output !== 'object') return null;
+  const qualities = Object.keys(output).filter((q) => output[q] && typeof output[q] === 'object');
+  if (qualities.length !== 1 || qualities[0] !== 'standard') return null;
+  if (table.default_quality && table.default_quality !== 'standard') return null;
+  const standard = output.standard;
+  const sizes = sortImageTierKeys(Object.keys(standard).filter((size) => isPrice(standard[size])));
+  if (sizes.length === 0) return null;
+  const items = sizes.map((size) => ({
+    spec: size,
+    project: '图像生成',
+    unit: '张',
+    value: Number(standard[size]),
+  }));
+  if (isPrice(table.reference)) {
+    const freeRefs = Number(table.free_reference_images ?? row.free_reference_images ?? 0);
+    const refSpec = freeRefs === 1
+      ? '首张免费，第2张起'
+      : freeRefs > 1
+        ? `前${freeRefs}张免费，第${freeRefs + 1}张起`
+        : '每张';
+    items.push({
+      spec: refSpec,
+      project: row.model_name === 'kling-image-4.0' ? '参考图 / 主体' : '参考图',
+      unit: '张',
+      value: Number(table.reference),
+      freeLabel: true,
+    });
+  }
+  return items;
+}
+
 function ImageBillingDetails({ row }) {
   const table = row.image_price_table;
   const tier = defaultImageTier(table);
-  const labels = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致' };
+  const labels = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致', standard: '标准' };
+  const preferredQualities = ['low', 'medium', 'high', 'xhigh', 'max', 'standard'];
+  const qualityKeys = [
+    ...preferredQualities.filter((quality) => table.output[quality]),
+    ...Object.keys(table.output).filter((quality) => !preferredQualities.includes(quality) && table.output[quality]),
+  ];
+  const outputSizes = qualityKeys.flatMap((quality) => Object.keys(table.output[quality] || {}));
+  const tierSizes = sortImageTierKeys(['1K', '2K', '4K', ...outputSizes, table.default_size]);
   return <details className='workspace-pricing-details workspace-image-pricing-details'>
     <summary aria-label={`${row.model_name} 质量与尺寸价格`}>质量与尺寸价格</summary>
     <div>
       <table className='workspace-image-tier-table'>
         <caption>{tier.spec} · 每张输出图像</caption>
-        <thead><tr><th scope='col'>质量</th>{['1K', '2K', '4K'].map(size => <th scope='col' key={size}>{size}</th>)}</tr></thead>
-        <tbody>{['low', 'medium', 'high', 'xhigh', 'max'].filter(quality => table.output[quality]).map(quality => <tr key={quality}>
+        <thead><tr><th scope='col'>质量</th>{tierSizes.map(size => <th scope='col' key={size}>{size}</th>)}</tr></thead>
+        <tbody>{qualityKeys.map(quality => <tr key={quality}>
           <th scope='row'>{labels[quality] || quality} <small>{quality}</small></th>
-          {['1K', '2K', '4K'].map(size => <td key={size}>{isPrice(table.output[quality]?.[size]) ? <Price value={table.output[quality][size]} /> : '未开放'}</td>)}
+          {tierSizes.map(size => <td key={size}>{isPrice(table.output[quality]?.[size]) ? <Price value={table.output[quality][size]} /> : '未开放'}</td>)}
         </tr>)}</tbody>
       </table>
       {table.default_quality === 'auto' && table.auto_quality && <p>auto 按 {table.auto_quality} 计费。</p>}
@@ -1125,59 +1182,9 @@ function ImageBillingDetails({ row }) {
   </details>;
 }
 
-function itemPrices(row, kind) {
+function itemPrices(row, kind, capability = null) {
   const seedreamItems = kind === 'image' && seedreamPriceItems(row);
   if (seedreamItems) return seedreamItems;
-  if (kind === 'image' && row.model_name === 'kling-image-4.0') {
-    const table = row.image_price_table;
-    const standard = table?.output?.standard;
-    const klingItems = [];
-    for (const size of ['2K', '4K', '8K']) {
-      if (isPrice(standard?.[size])) {
-        klingItems.push({
-          spec: size,
-          project: '图像生成',
-          unit: '张',
-          value: Number(standard[size]),
-        });
-      }
-    }
-    if (isPrice(table?.reference)) {
-      klingItems.push({
-        spec: '每张',
-        project: '参考图 / 主体',
-        unit: '张',
-        value: Number(table.reference),
-        freeLabel: true,
-      });
-    }
-    if (klingItems.length > 0) return klingItems;
-  }
-  if (kind === 'image' && row.model_name === 'nano-banana-3') {
-    const table = row.image_price_table;
-    const standard = table?.output?.standard;
-    const nbItems = [];
-    for (const size of ['1K', '2K', '4K', '8K']) {
-      if (isPrice(standard?.[size])) {
-        nbItems.push({
-          spec: size,
-          project: '图像生成',
-          unit: '张',
-          value: Number(standard[size]),
-        });
-      }
-    }
-    if (isPrice(table?.reference)) {
-      nbItems.push({
-        spec: '每张',
-        project: '参考图',
-        unit: '张',
-        value: Number(table.reference),
-        freeLabel: true,
-      });
-    }
-    if (nbItems.length > 0) return nbItems;
-  }
   if (kind === 'image' && row.model_name === 'kling-long-image-4.0') {
     const table = row.image_price_table;
     const output = table?.output || {};
@@ -1227,6 +1234,8 @@ function itemPrices(row, kind) {
     return [{ project: '图像生成（4 张）', unit: '次',
       value: isPrice(row.per_request_cny) ? Number(row.per_request_cny) * 4 : undefined }];
   }
+  const standardItems = kind === 'image' && singleStandardImageItems(row);
+  if (standardItems) return standardItems;
   const tier = kind === 'image' && defaultImageTier(row.image_price_table);
   if (tier) {
     const items = [{ project: '图像生成', spec: tier.spec, value: tier.value, unit: '张', tiered: true,
@@ -1255,7 +1264,9 @@ function itemPrices(row, kind) {
       : row.unit === 'song' || /music/i.test(row.model_name)
         ? '音乐生成'
         : audioProject || (kind === 'audio' ? '音频处理' : '模型调用');
+  const sizeSpec = kind === 'image' ? formatImageSizeSummary(capability?.image_capabilities?.size) : '';
   return [{
+    spec: sizeSpec || undefined,
     project: customProject || defaultProject,
     value: row.per_request_cny,
     unit: unitLabel(row.unit, fallbackUnit),
@@ -1263,13 +1274,38 @@ function itemPrices(row, kind) {
 }
 
 function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = false, onEditModel }) {
-  const hasSpecs = rows.some(row => row.resolution || row.quality || (kind === 'image' && (SEEDREAM_MODELS[row.model_name] || defaultImageTier(row.image_price_table))));
+  const isInlineStandardImage = (row) =>
+    kind === 'image' && Boolean(singleStandardImageItems(row));
+  const rowHasTierDetails = (row) =>
+    kind === 'image' &&
+    !SEEDREAM_MODELS[row.model_name] &&
+    row.model_name !== 'midjourney-v8.2' &&
+    row.model_name !== 'kling-long-image-4.0' &&
+    !isInlineStandardImage(row) &&
+    Boolean(defaultImageTier(row.image_price_table));
+  const hasSpecs = rows.some(row =>
+    row.resolution ||
+    row.quality ||
+    (kind === 'image' && (
+      SEEDREAM_MODELS[row.model_name] ||
+      isInlineStandardImage(row) ||
+      defaultImageTier(row.image_price_table) ||
+      Boolean(formatImageSizeSummary(capabilities?.[row.model_name]?.image_capabilities?.size))
+    )),
+  );
   const columns = ['模型', '单价', '单位', ...(hasSpecs ? ['规格'] : []), '计费项目'];
+  const noteItems = rows
+    .filter((row) => !rowHasTierDetails(row))
+    .map((row) => ({
+      key: row.model_name,
+      label: row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name,
+      note: row.pricing_note,
+    }));
   return <><PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
     {rows.map(row => {
-      const items = itemPrices(row, kind);
-      const hasTiers = kind === 'image' && !SEEDREAM_MODELS[row.model_name] && row.model_name !== 'midjourney-v8.2' && row.model_name !== 'kling-image-4.0' && row.model_name !== 'kling-long-image-4.0' && row.model_name !== 'nano-banana-3' && Boolean(defaultImageTier(row.image_price_table));
       const cap = capabilities?.[row.model_name];
+      const items = itemPrices(row, kind, cap);
+      const hasTiers = rowHasTierDetails(row);
       const label = row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
       return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
         {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} /><ModelCapabilityTags capability={cap} />
@@ -1291,11 +1327,7 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
       </td></tr>}</tbody>;
     })}
   </PriceTable>
-  {kind === '3d' && rows.filter((row) => String(row.pricing_note || '').trim() && !isDemoNote(row.pricing_note)).map((row) => (
-    <p key={row.model_name} className='workspace-pricing-section-note'>
-      {row.display_name?.trim() || row.model_name}：{row.pricing_note}
-    </p>
-  ))}
+  <SectionPricingNotes items={noteItems} />
   </>;
 }
 
@@ -1304,25 +1336,28 @@ function TextTable({ groups, editMode = false, editDisabled = false, onEditModel
   const tokens = rows.filter(row => row.mode !== 'per_request');
   const requests = rows.filter(row => row.mode === 'per_request');
   return <>
-    {tokens.length > 0 && <PriceTable label='文本模型价格' columns={['模型', '输入', '输出', '缓存读取', '缓存写入', '单位']} text>
-      <tbody>{tokens.map(row => {
-        const label = row.display_name?.trim() || row.model_name;
-        return <tr key={row.model_name} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
-          <th scope='row'><ModelName row={row} /></th>
-          {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
-          <td>{TOKEN_UNIT}</td>
-          <td className='workspace-pricing-comparison-cell'>
-            <ComparisonCellContent
-              row={row}
-              editMode={editMode}
-              editDisabled={editDisabled}
-              editLabel={label}
-              onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
-            />
-          </td>
-        </tr>;
-      })}</tbody>
-    </PriceTable>}
+    {tokens.length > 0 && <>
+      <PriceTable label='文本模型价格' columns={['模型', '输入', '输出', '缓存读取', '缓存写入', '单位']} text>
+        <tbody>{tokens.map(row => {
+          const label = row.display_name?.trim() || row.model_name;
+          return <tr key={row.model_name} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
+            <th scope='row'><ModelName row={row} /></th>
+            {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
+            <td>{TOKEN_UNIT}</td>
+            <td className='workspace-pricing-comparison-cell'>
+              <ComparisonCellContent
+                row={row}
+                editMode={editMode}
+                editDisabled={editDisabled}
+                editLabel={label}
+                onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+              />
+            </td>
+          </tr>;
+        })}</tbody>
+      </PriceTable>
+      <SectionPricingNotes items={tokens.map((row) => ({ key: row.model_name, label: row.display_name?.trim() || row.model_name, note: row.pricing_note }))} />
+    </>}
     {requests.length > 0 && <ItemTable rows={requests} kind='text' editMode={editMode} editDisabled={editDisabled} onEditModel={onEditModel} />}
   </>;
 }
@@ -1611,7 +1646,7 @@ export function GlobalPricingView({
                   {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} /> : kind === 'upscale' ? (
                     <UpscaleTable rows={sections.upscale} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'mediaProcessing' ? (
-                    <MediaProcessingTable entries={sections.mediaProcessing} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
+                    <MediaProcessingTable entries={sections.mediaProcessing} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'webTools' ? (
                     <WebToolsTable entries={sections.webTools} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
                   ) : kind === 'text' ? (
