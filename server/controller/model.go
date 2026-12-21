@@ -295,6 +295,7 @@ func ListModels(c *gin.Context, modelType int) {
 			applyDeclaredModelContextWindow(&userOpenAiModels[i])
 			applyDeclaredModelInputModalities(&userOpenAiModels[i])
 			applyDeclaredModelReasoningEfforts(&userOpenAiModels[i])
+			applyDeclaredModelType(&userOpenAiModels[i])
 		}
 	}
 
@@ -370,6 +371,7 @@ func ListPublicModels(c *gin.Context) {
 		return
 	}
 	names := model.GetGroupEnabledModels(ratio_setting.GlobalUSDPricebookGroup)
+	resolveEndpoints := model.ResolveSupportEndpointTypesForGroups([]string{ratio_setting.GlobalUSDPricebookGroup})
 	out := make([]dto.OpenAIModels, 0, len(names))
 	created := int64(1626777600) // 与 ListModels 默认 OwnedBy=custom 路径一致
 	for _, name := range names {
@@ -380,10 +382,11 @@ func ListPublicModels(c *gin.Context) {
 			continue
 		}
 		entry := dto.OpenAIModels{
-			Id:      name,
-			Object:  "model",
-			Created: int(created),
-			OwnedBy: "beefapi",
+			Id:                     name,
+			Object:                 "model",
+			Created:                int(created),
+			OwnedBy:                "beefapi",
+			SupportedEndpointTypes: resolveEndpoints(name),
 		}
 		if oai, ok := openAIModelsMap[name]; ok {
 			entry.OwnedBy = oai.OwnedBy
@@ -396,6 +399,7 @@ func ListPublicModels(c *gin.Context) {
 		applyDeclaredModelContextWindow(&entry)
 		applyDeclaredModelInputModalities(&entry)
 		applyDeclaredModelReasoningEfforts(&entry)
+		applyDeclaredModelType(&entry)
 		out = append(out, entry)
 	}
 	c.JSON(http.StatusOK, gin.H{

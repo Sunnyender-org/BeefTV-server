@@ -129,6 +129,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 		applyDeclaredModelContextWindow(&entry)
 		applyDeclaredModelInputModalities(&entry)
 		applyDeclaredModelReasoningEfforts(&entry)
+		applyDeclaredModelType(&entry)
 		applyEnterpriseModelDisplayNameWithOverrides(&entry, displayOverrides)
 		out = append(out, entry)
 	}
