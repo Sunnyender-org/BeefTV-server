@@ -78,7 +78,7 @@ func TestWandVega15LiteMarginAndMediaHelpers(t *testing.T) {
 	oldPB := ratio_setting.EnterpriseCNYPricebookJSON()
 	t.Cleanup(func() { _ = ratio_setting.UpdateEnterpriseCNYPricebook(oldPB) })
 	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
-		"wand-vega-video-1.5-lite": {
+		"happywan-lite": {
 			"video_pricing": {
 				"mode": "seconds",
 				"rates": {

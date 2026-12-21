@@ -589,7 +589,7 @@ var tencentVODCodeToModel = map[string]string{
 	"vega15pro":        "seedance-2.5",
 	"vega15flash":      "seedance-2.5-flash",
 	"sv25flash":        "seedance-2.5-flash",
-	"vega15lite":       "wand-vega-video-1.5-lite",
+	"vega15lite":       "happywan-lite",
 	"vega1pro":         "seedance-2.0",
 	"vega1lite":        "minimax-h3",
 	"wan3":             "wan3.0-video",

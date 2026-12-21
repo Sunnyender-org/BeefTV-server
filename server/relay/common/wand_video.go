@@ -23,7 +23,7 @@ func WandVideoMapping(publicModel string) string {
 		"seedance-2.0":             "1.0-pro",
 		"seedance-2.5":             "1.5-pro",
 		"seedance-2.5-flash":       "1.5-flash",
-		"wand-vega-video-1.5-lite": "1.5-lite",
+		"happywan-lite": "1.5-lite",
 		"minimax-h3":               "1.0-lite",
 	}
 	if v := versions[publicModel]; v != "" {

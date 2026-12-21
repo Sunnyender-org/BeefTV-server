@@ -69,7 +69,7 @@ func parseVegaResultWithBilling(t *videoTask, upstream string, billing *rc.WandV
 func vegaLiteBillingSeconds(t *videoTask, outputIndex int, billing *rc.WandVideoBilling) (float64, float64, error) {
 	limits, ok := rc.WandSeedanceLimitsForVersion("1.5-lite")
 	if !ok {
-		return 0, 0, fmt.Errorf("missing WAND-Vega 1.5 Lite limits")
+		return 0, 0, fmt.Errorf("missing HappyWan Lite limits")
 	}
 	minOut := float64(limits.MinSeconds)
 	maxOut := float64(limits.MaxSeconds)
@@ -86,14 +86,14 @@ func vegaLiteBillingSeconds(t *videoTask, outputIndex int, billing *rc.WandVideo
 		if billing == nil || billing.Version != "1.5-lite" || billing.InputVideoCount != videoCount ||
 			math.IsNaN(billing.InputVideoSeconds) || math.IsInf(billing.InputVideoSeconds, 0) ||
 			billing.InputVideoSeconds < minOut || billing.InputVideoSeconds > maxIn+1e-6 {
-			return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task is missing valid frozen reference video billing facts")
+			return 0, 0, fmt.Errorf("finished HappyWan Lite task is missing valid frozen reference video billing facts")
 		}
 		inSec = math.Ceil(billing.InputVideoSeconds - 1e-6)
 		if inSec > maxIn {
 			inSec = maxIn
 		}
 	} else if billing != nil && (billing.Version != "1.5-lite" || billing.InputVideoCount != 0 || billing.InputVideoSeconds != 0) {
-		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task frozen billing context does not match submitted inputs")
+		return 0, 0, fmt.Errorf("finished HappyWan Lite task frozen billing context does not match submitted inputs")
 	}
 
 	u := t.Output.Usage
@@ -126,13 +126,13 @@ func vegaLiteBillingSeconds(t *videoTask, outputIndex int, billing *rc.WandVideo
 		outSec = outCap
 	}
 	if outSec <= 0 || outSec > maxOut+0.05 {
-		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task output duration %.2fs out of range", outSec)
+		return 0, 0, fmt.Errorf("finished HappyWan Lite task output duration %.2fs out of range", outSec)
 	}
 	if outSec > maxOut {
 		outSec = maxOut
 	}
 	if inSec > 0 && outSec+inSec > maxOut+0.05 {
-		return 0, 0, fmt.Errorf("finished WAND-Vega 1.5 Lite task combined duration %.2fs exceeds %.0fs", outSec+inSec, maxOut)
+		return 0, 0, fmt.Errorf("finished HappyWan Lite task combined duration %.2fs exceeds %.0fs", outSec+inSec, maxOut)
 	}
 	return outSec, inSec, nil
 }

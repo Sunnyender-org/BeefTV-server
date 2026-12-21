@@ -24,14 +24,14 @@ func TestWandVega15LiteRoutingAndLimits(t *testing.T) {
 		constant.WandVegaVideo15LiteModel,
 		constant.ChannelTypeTencent,
 		"vod|1500000001|sid|skey",
-		`{"wand-vega-video-1.5-lite":"vod/wand-vega-video/1.5-lite"}`,
+		`{"happywan-lite":"vod/wand-vega-video/1.5-lite"}`,
 	))
 	require.False(t, rc.WandVideoChannelEligible(
 		ratio_setting.EnterpriseBillingGroup,
 		constant.WandVegaVideo15LiteModel,
 		constant.ChannelTypeTencent,
 		"sk-tokenhub",
-		`{"wand-vega-video-1.5-lite":"vod/wand-vega-video/1.5-lite"}`,
+		`{"happywan-lite":"vod/wand-vega-video/1.5-lite"}`,
 	))
 
 	dur2 := 2
@@ -51,9 +51,9 @@ func TestWandVega15LiteRoutingAndLimits(t *testing.T) {
 
 	// Catalog validation must accept both WAND-Vega 1.5 Lite (adaptive + 4k) and PixVerse V7 (2:3 + max 2k).
 	_, err := ratio_setting.ParseVideoCatalog(`{
-		"wand-vega-video-1.5-lite": {
-			"id": "wand-vega-video-1.5-lite",
-			"label": "WAND-Vega Video 1.5 Lite",
+		"happywan-lite": {
+			"id": "happywan-lite",
+			"label": "HappyWan Lite",
 			"family": "vega",
 			"payload": "vod-vega-lite",
 			"source_group": "企业",
@@ -212,7 +212,7 @@ func TestWandVega15LiteAdmissionAndWireDefaults(t *testing.T) {
 	oldPB := ratio_setting.EnterpriseCNYPricebookJSON()
 	t.Cleanup(func() { _ = ratio_setting.UpdateEnterpriseCNYPricebook(oldPB) })
 	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
-		"wand-vega-video-1.5-lite": {
+		"happywan-lite": {
 			"video_pricing": {
 				"mode": "seconds",
 				"rates": {
@@ -254,7 +254,7 @@ func TestWandVega15LiteAdmissionAndWireDefaults(t *testing.T) {
 		"https://example.com/ref.mp4": {DurationSeconds: 7.2, Width: 1280, Height: 720, SizeBytes: 1024, VideoCodec: "avc1", FrameRate: 24},
 	}
 	adaptor := &TaskAdaptor{key: "vod|1500000001|sid|skey"}
-	c, info := newCtx("/v1/videos", `{"model":"wand-vega-video-1.5-lite","operation":"edit","prompt":"swap background","duration":-1,"resolution":"480p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`, refMeta)
+	c, info := newCtx("/v1/videos", `{"model":"happywan-lite","operation":"edit","prompt":"swap background","duration":-1,"resolution":"480p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`, refMeta)
 	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 	outCfg := adaptor.vega.body["OutputConfig"].(map[string]any)
 	require.Equal(t, -1, outCfg["Duration"])
@@ -268,7 +268,7 @@ func TestWandVega15LiteAdmissionAndWireDefaults(t *testing.T) {
 
 	// 2) T2V omitting duration and generate_audio must explicitly serialize defaults (5s + Enabled).
 	adaptor2 := &TaskAdaptor{key: "vod|1500000001|sid|skey"}
-	c2, info2 := newCtx("/v1/videos", `{"model":"wand-vega-video-1.5-lite","operation":"text_to_video","prompt":"rainy rooftop"}`, nil)
+	c2, info2 := newCtx("/v1/videos", `{"model":"happywan-lite","operation":"text_to_video","prompt":"rainy rooftop"}`, nil)
 	require.Nil(t, adaptor2.ValidateRequestAndSetAction(c2, info2))
 	outCfg2 := adaptor2.vega.body["OutputConfig"].(map[string]any)
 	require.Equal(t, 5, outCfg2["Duration"])
@@ -276,17 +276,17 @@ func TestWandVega15LiteAdmissionAndWireDefaults(t *testing.T) {
 
 	// 3) watermark: true must be rejected.
 	adaptor3 := &TaskAdaptor{key: "vod|1500000001|sid|skey"}
-	c3, info3 := newCtx("/v1/videos", `{"model":"wand-vega-video-1.5-lite","operation":"text_to_video","prompt":"rainy rooftop","watermark":true}`, nil)
+	c3, info3 := newCtx("/v1/videos", `{"model":"happywan-lite","operation":"text_to_video","prompt":"rainy rooftop","watermark":true}`, nil)
 	require.NotNil(t, adaptor3.ValidateRequestAndSetAction(c3, info3))
 
 	// 4) empty prompt must be rejected to match documented contract.
 	adaptor4 := &TaskAdaptor{key: "vod|1500000001|sid|skey"}
-	c4, info4 := newCtx("/v1/videos", `{"model":"wand-vega-video-1.5-lite","operation":"edit","prompt":"","duration":-1,"resolution":"480p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`, refMeta)
+	c4, info4 := newCtx("/v1/videos", `{"model":"happywan-lite","operation":"edit","prompt":"","duration":-1,"resolution":"480p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`, refMeta)
 	require.NotNil(t, adaptor4.ValidateRequestAndSetAction(c4, info4))
 
 	// 5) output_format: mov accepted on valid request.
 	adaptor5 := &TaskAdaptor{key: "vod|1500000001|sid|skey"}
-	c5, info5 := newCtx("/v1/videos", `{"model":"wand-vega-video-1.5-lite","operation":"text_to_video","prompt":"rainy rooftop","output_format":"mov"}`, nil)
+	c5, info5 := newCtx("/v1/videos", `{"model":"happywan-lite","operation":"text_to_video","prompt":"rainy rooftop","output_format":"mov"}`, nil)
 	require.Nil(t, adaptor5.ValidateRequestAndSetAction(c5, info5))
 	require.Equal(t, "mov", adaptor5.vega.additional["output_format"])
 }
@@ -296,7 +296,7 @@ func TestWandVega15LiteSubmitRejectsCombinedOver30s(t *testing.T) {
 	oldPB := ratio_setting.EnterpriseCNYPricebookJSON()
 	t.Cleanup(func() { _ = ratio_setting.UpdateEnterpriseCNYPricebook(oldPB) })
 	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
-		"wand-vega-video-1.5-lite": {
+		"happywan-lite": {
 			"video_pricing": {
 				"mode": "seconds",
 				"rates": {
@@ -312,7 +312,7 @@ func TestWandVega15LiteSubmitRejectsCombinedOver30s(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	body := `{"model":"wand-vega-video-1.5-lite","prompt":"test","duration":20,"resolution":"720p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`
+	body := `{"model":"happywan-lite","prompt":"test","duration":20,"resolution":"720p","ratio":"adaptive","content":[{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`
 	c.Request = httptest.NewRequest("POST", "/v1/videos", strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("token_site_scope", model.WalletMarketEnterprise)

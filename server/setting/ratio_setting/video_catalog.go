@@ -438,27 +438,27 @@ func validateVideoModelSpec(id string, s VideoModelSpec) error {
 		}
 	case PayloadVODVegaLite:
 		if s.Seconds == nil || s.Seconds.Min < 2 || s.Seconds.Max > 30 || s.Seconds.Default < s.Seconds.Min || s.Seconds.Default > s.Seconds.Max || s.Seconds.FractionalMin != 0 || s.Seconds.Step != 0 {
-			return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite duration configuration")
+			return fmt.Errorf("invalid HappyWan Lite duration configuration")
 		}
 		if s.Pricing.Mode != "seconds" || s.Pricing.MinReferenceSeconds != 0 || s.Pricing.FalReference != nil || s.Pricing.ReferenceImage != 0 || s.Pricing.FreeReferenceImages != 0 {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite requires additive second pricing")
+			return fmt.Errorf("HappyWan Lite requires additive second pricing")
 		}
 		if s.Images.Max > 10 || s.Videos.Max > 5 || s.Audios.Max > 5 || len(s.Ratios) == 0 || len(s.Resolutions) == 0 {
-			return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite reference capabilities")
+			return fmt.Errorf("invalid HappyWan Lite reference capabilities")
 		}
 		for _, ratio := range s.Ratios {
 			if !common.StringsContains([]string{"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, ratio) {
-				return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite ratio")
+				return fmt.Errorf("unsupported HappyWan Lite ratio")
 			}
 		}
 		for _, resolution := range s.Resolutions {
 			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k", "4k"}, resolution) {
-				return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite resolution")
+				return fmt.Errorf("unsupported HappyWan Lite resolution")
 			}
 		}
 		for resolution, rate := range s.Pricing.Rates {
 			if !common.StringsContains([]string{"480p", "720p", "1080p", "2k", "4k"}, resolution) || rate.HDR != 0 {
-				return fmt.Errorf("invalid WAND-Vega Video 1.5 Lite price tier")
+				return fmt.Errorf("invalid HappyWan Lite price tier")
 			}
 		}
 	case PayloadTokenHubPrevis:
@@ -603,12 +603,12 @@ func validateSeedanceCapabilityFields(s VideoModelSpec, tokenSeedance bool) erro
 		if vegaLite {
 			for _, taskType := range s.TaskTypes {
 				if !common.StringsContains([]string{"auto", "reference", "edit", "extend"}, taskType) {
-					return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite task type: %s", taskType)
+					return fmt.Errorf("unsupported HappyWan Lite task type: %s", taskType)
 				}
 			}
 			for _, format := range s.OutputFormats {
 				if !common.StringsContains([]string{"mp4", "mov"}, strings.ToLower(strings.TrimSpace(format))) {
-					return fmt.Errorf("unsupported WAND-Vega Video 1.5 Lite output format: %s", format)
+					return fmt.Errorf("unsupported HappyWan Lite output format: %s", format)
 				}
 			}
 		}
@@ -879,7 +879,7 @@ func PixVerseV7Template() VideoModelSpec {
 func WandVegaVideo15LiteTemplate() VideoModelSpec {
 	return VideoModelSpec{
 		ID:                 WandVegaVideo15LiteModel,
-		Label:              "WAND-Vega Video 1.5 Lite",
+		Label:              "HappyWan Lite",
 		Family:             "vega",
 		Payload:            PayloadVODVegaLite,
 		SourceGroup:        "企业",

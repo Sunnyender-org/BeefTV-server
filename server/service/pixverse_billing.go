@@ -57,7 +57,7 @@ func vega15LiteFinalQuota(task *model.Task, result *rc.TaskInfo) (int, map[strin
 	if maxIn <= 0 {
 		maxIn = 15.0
 	}
-	return additiveSecondVideoFinalQuota(task, result, maxOut, maxIn, vega15LiteAllowedResolutions, "WAND-Vega Video 1.5 Lite")
+	return additiveSecondVideoFinalQuota(task, result, maxOut, maxIn, vega15LiteAllowedResolutions, "HappyWan Lite")
 }
 
 func additiveSecondVideoFinalQuota(task *model.Task, result *rc.TaskInfo, maxOutputSeconds, maxInputSeconds float64, allowedResolutions []string, label string) (int, map[string]any, error) {

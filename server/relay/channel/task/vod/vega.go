@@ -254,27 +254,27 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 	if rc.IsWandVega15LiteVersion(p.version) {
 		spec, specOK := ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName)
 		if !specOK || !ratio_setting.IsVODVegaLitePayload(spec.Payload) {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite model %s is not configured in the video pricebook", info.OriginModelName)
+			return fmt.Errorf("HappyWan Lite model %s is not configured in the video pricebook", info.OriginModelName)
 		}
 		limits, _ := rc.WandSeedanceLimitsForVersion(p.version)
 		if body.Watermark != nil && *body.Watermark {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support watermark")
+			return fmt.Errorf("HappyWan Lite does not support watermark")
 		}
 		if body.Ratio != "" && len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, body.Ratio) {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support ratio %q", body.Ratio)
+			return fmt.Errorf("HappyWan Lite does not support ratio %q", body.Ratio)
 		}
 		if body.OmniReferenceTaskType != "" && len(spec.TaskTypes) > 0 && !common.StringsContains(spec.TaskTypes, body.OmniReferenceTaskType) {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support task type %q", body.OmniReferenceTaskType)
+			return fmt.Errorf("HappyWan Lite does not support task type %q", body.OmniReferenceTaskType)
 		}
 		if body.OutputFormat != "" && len(spec.OutputFormats) > 0 && !common.StringsContains(spec.OutputFormats, strings.ToLower(strings.TrimSpace(body.OutputFormat))) {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite does not support output_format %q", body.OutputFormat)
+			return fmt.Errorf("HappyWan Lite does not support output_format %q", body.OutputFormat)
 		}
 		rate, priced := spec.Pricing.Rates[p.resolution]
 		if !priced || rate.Output <= 0 {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite resolution %s is missing output price", p.resolution)
+			return fmt.Errorf("HappyWan Lite resolution %s is missing output price", p.resolution)
 		}
 		if billing != nil && billing.InputVideoCount > 0 && rate.Input <= 0 {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite resolution %s is missing reference video input price", p.resolution)
+			return fmt.Errorf("HappyWan Lite resolution %s is missing reference video input price", p.resolution)
 		}
 		inSec := 0.0
 		if billing != nil && billing.InputVideoSeconds > 0 {
@@ -307,7 +307,7 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 			}
 		}
 		if inSec > 0 && outSec+inSec > float64(limits.MaxSeconds)+1e-6 {
-			return fmt.Errorf("WAND-Vega Video 1.5 Lite combined input and output duration must not exceed %ds (got %.0fs + %.0fs)", limits.MaxSeconds, inSec, outSec)
+			return fmt.Errorf("HappyWan Lite combined input and output duration must not exceed %ds (got %.0fs + %.0fs)", limits.MaxSeconds, inSec, outSec)
 		}
 		p.seconds = outSec
 		p.cost = outSec*rate.Output + inSec*rate.Input

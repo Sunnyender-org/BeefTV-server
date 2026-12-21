@@ -1015,7 +1015,7 @@ func taskBillingOnCompleteQuota(adaptor TaskPollingAdaptor, task *model.Task, ta
 	}
 	if isWandVega15LiteTask(task) {
 		q, _, _ := vega15LiteFinalQuota(task, taskResult)
-		return q, "WAND-Vega Video 1.5 Lite actual video seconds"
+		return q, "HappyWan Lite actual video seconds"
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		if bc.VideoSecondBilling != nil {
