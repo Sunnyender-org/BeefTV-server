@@ -1196,6 +1196,7 @@ describe('GlobalPricing', () => {
         display_kind: 'upscale',
         mode: 'per_request',
         per_second_cny: { '1080p': 0.05, '2k': 0.08, '4k': 0.15 },
+        pricing_note: '自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。',
         video_official: [
           { resolution: '1080p', output_ratio: 0.2963 },
           { resolution: '2k', output_ratio: 0.2666 },
@@ -1208,7 +1209,8 @@ describe('GlobalPricing', () => {
         display_kind: 'upscale',
         mode: 'per_request',
         unit: 'image',
-        per_request_cny: 0.03,
+        per_request_cny: 0.08,
+        pricing_note: '自部署单步扩散图片超分，按张固定人民币计费。',
       },
       {
         model_name: 'topaz-proteus',
@@ -1263,8 +1265,28 @@ describe('GlobalPricing', () => {
       'video-depth-anything-small-beeftv',
     ]);
 
+    const capabilities = {
+      'flashvsr-plus-beeftv': {
+        media_capabilities: {
+          upscale: {
+            reference_kinds: ['video'],
+            output_formats: ['mp4'],
+            controls: { upscale_factor: { type: 'number', min: 1, max: 4, default: 2 } },
+          },
+        },
+      },
+      'seedvr2-beeftv': {
+        media_capabilities: {
+          upscale: {
+            reference_kinds: ['image'],
+            output_formats: ['png', 'jpeg'],
+            controls: { upscale_factor: { type: 'number', min: 1, max: 4, default: 2 } },
+          },
+        },
+      },
+    };
     const dom = new JSDOM(renderToStaticMarkup(
-      <GlobalPricingView loading={false} error={false} rows={rows} />,
+      <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} />,
     ));
     const headings = [...dom.window.document.querySelectorAll('.workspace-pricing-heading')].map((el) => el.textContent);
     expect(headings).toEqual(['视频模型', '音频模型', '超分模型', '媒体处理']);
@@ -1294,10 +1316,21 @@ describe('GlobalPricing', () => {
     expect(upscaleTable.textContent).toContain('flashvsr-plus-beeftv');
     expect(upscaleTable.textContent).toContain('官方 2.3–3 折');
     expect(upscaleTable.textContent).toContain('SeedVR2 图片超分');
-    expect(upscaleTable.textContent).toContain('¥0.03');
+    expect(upscaleTable.textContent).toContain('¥0.08');
+    expect(upscaleTable.textContent).toContain('1–4× 超分');
+    expect(upscaleTable.textContent).toContain('视频超分');
+    expect(upscaleTable.textContent).toContain('图片超分');
+    expect(upscaleTable.textContent).toContain('PNG/JPEG');
     expect(upscaleTable.textContent).toContain('Topaz Proteus');
     expect(upscaleTable.textContent).toContain('按上游实账');
     expect(upscaleTable.textContent).toContain('按实账结算');
+    const seedvr2Row = [...upscaleTable.querySelectorAll('tbody')]
+      .find((tb) => tb.textContent.includes('seedvr2-beeftv'))
+      ?.querySelector('tr');
+    expect(seedvr2Row.querySelectorAll('td')[2].textContent).toBe('1–4× 超分');
+    const upscaleNotes = [...dom.window.document.querySelectorAll('.workspace-pricing-section-note')].map((el) => el.textContent);
+    expect(upscaleNotes).toContain('FlashVSR+ 视频超分：自部署视频超分，按输出分辨率档位（1080p / 2K / 4K）与视频时长固定人民币秒价结算，最长 60 秒。');
+    expect(upscaleNotes).toContain('SeedVR2 图片超分：自部署单步扩散图片超分，按张固定人民币计费。');
     const invoiceMoney = [...upscaleTable.querySelectorAll('.workspace-pricing-money')].find((el) => el.textContent === '按实账结算');
     expect(invoiceMoney.getAttribute('title')).toContain('¥27.13');
 
@@ -1350,8 +1383,28 @@ describe('GlobalPricing', () => {
     expect(split.image.map((r) => r.model_name)).toEqual(['birefnet-beeftv']);
     expect(split.mediaProcessing).toEqual([]);
 
+    const capabilities = {
+      'flashvsr-plus-beeftv': {
+        media_capabilities: {
+          upscale: {
+            reference_kinds: ['video'],
+            output_formats: ['mp4'],
+            controls: { upscale_factor: { type: 'number', min: 1, max: 4, default: 2 } },
+          },
+        },
+      },
+      'seedvr2-beeftv': {
+        media_capabilities: {
+          upscale: {
+            reference_kinds: ['image'],
+            output_formats: ['png', 'jpeg'],
+            controls: { upscale_factor: { type: 'number', min: 1, max: 4, default: 2 } },
+          },
+        },
+      },
+    };
     const dom = new JSDOM(renderToStaticMarkup(
-      <GlobalPricingView loading={false} error={false} rows={rows} />,
+      <GlobalPricingView loading={false} error={false} rows={rows} capabilities={capabilities} />,
     ));
     const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
     expect(videoTable.textContent).toContain('Kling V3 精选');

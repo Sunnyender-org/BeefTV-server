@@ -210,6 +210,14 @@ function formatImageSizes(size) {
   return size.default ? `默认 ${size.default}` : '自定义尺寸';
 }
 
+export function formatUpscaleFactorLabel(factor) {
+  if (!factor || typeof factor !== 'object') return '';
+  const min = Number(factor.min);
+  const max = Number(factor.max);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min <= 0 || max <= 0) return '';
+  return min === max ? `${min}× 超分` : `${min}–${max}× 超分`;
+}
+
 export function summarizeModelCapabilities(capability) {
   const flags = {
     image4k: false,
@@ -279,6 +287,30 @@ export function summarizeModelCapabilities(capability) {
     if (cap.references?.maxVideos > 0) {
       flags.videoRefVideo = true;
       tags.push({ label: '参考视频', primary: false });
+    }
+    return { tags, flags };
+  }
+
+  const upscale = capability.media_capabilities?.upscale;
+  if (upscale && typeof upscale === 'object') {
+    const factorLabel = formatUpscaleFactorLabel(upscale.controls?.upscale_factor);
+    if (factorLabel) {
+      tags.push({ label: factorLabel, primary: true });
+    }
+    const refKinds = Array.isArray(upscale.reference_kinds)
+      ? upscale.reference_kinds.map((k) => String(k).trim().toLowerCase())
+      : [];
+    if (refKinds.includes('video')) {
+      tags.push({ label: '视频超分', primary: false });
+    }
+    if (refKinds.includes('image') && tags.length < 4) {
+      tags.push({ label: '图片超分', primary: false });
+    }
+    const formats = Array.isArray(upscale.output_formats)
+      ? upscale.output_formats.map((fmt) => String(fmt).trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (formats.length > 0 && tags.length < 4) {
+      tags.push({ label: formats.slice(0, 2).join('/'), primary: false });
     }
     return { tags, flags };
   }

@@ -34,7 +34,9 @@ import './enterprise-video-pricing.css';
 import { formatOfficialDiscountRange } from '../../../helpers/official-price-comparison';
 import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
 import {
-  parseVideoResolution, summarizeModelCapabilities,
+  formatUpscaleFactorLabel,
+  parseVideoResolution,
+  summarizeModelCapabilities,
 } from './model-parameters.mjs';
 
 export const GLOBAL_PRICING_COPY = {
@@ -848,7 +850,7 @@ export function videoPriceItems(row) {
   return items;
 }
 
-export function upscalePriceItems(row) {
+export function upscalePriceItems(row, capability) {
   const key = String(row?.model_name || '').trim().toLowerCase();
   const specMeta = UPSCALE_MODELS[key];
   const customProject = typeof row?.feature_project === 'string' ? row.feature_project.trim() : '';
@@ -889,8 +891,9 @@ export function upscalePriceItems(row) {
     }));
   }
   const defaultProject = specMeta?.project || (row.unit === 'image' ? '图片超分' : '超分处理');
+  const factorLabel = formatUpscaleFactorLabel(capability?.media_capabilities?.upscale?.controls?.upscale_factor);
   return [{
-    spec: '—',
+    spec: factorLabel || '—',
     project: customProject || defaultProject,
     value: row.per_request_cny,
     unit: unitLabel(row.unit, row.unit === 'image' ? '张' : '次'),
@@ -945,32 +948,44 @@ function VideoTable({ rows, capabilities, editMode = false, editDisabled = false
 }
 
 function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
-  return <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
-    {rows.map(row => {
-      const items = upscalePriceItems(row);
-      const key = String(row.model_name || '').trim().toLowerCase();
-      const fallbackName = UPSCALE_MODELS[key]?.name || '';
-      const label = row.display_name?.trim() || fallbackName || row.model_name;
-      const cap = capabilities?.[row.model_name];
-      return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
-        <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
-        <td>{item.unit}</td>
-        <td>{item.spec}</td>
-        <td>{item.project}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
-          <ComparisonCellContent
-            row={row}
-            video
-            editMode={editMode}
-            editDisabled={editDisabled}
-            editLabel={label}
-            onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
-          />
-        </td>}
-      </tr>)}</tbody>;
-    })}
-  </PriceTable>;
+  const preparedRows = rows.map((row) => {
+    const key = String(row.model_name || '').trim().toLowerCase();
+    const fallbackName = UPSCALE_MODELS[key]?.name || '';
+    const label = row.display_name?.trim() || fallbackName || row.model_name;
+    const cap = capabilities?.[row.model_name];
+    return { row, fallbackName, label, cap, items: upscalePriceItems(row, cap) };
+  });
+  const notes = preparedRows
+    .map(({ row, label }) => ({ key: row.model_name, label, note: String(row.pricing_note || '').trim() }))
+    .filter((item) => item.note && !isDemoNote(item.note));
+  return <>
+    <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
+      {preparedRows.map(({ row, fallbackName, label, cap, items }) => (
+        <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
+          {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
+          <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
+          <td>{item.unit}</td>
+          <td>{item.spec}</td>
+          <td>{item.project}</td>
+          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
+            <ComparisonCellContent
+              row={row}
+              video
+              editMode={editMode}
+              editDisabled={editDisabled}
+              editLabel={label}
+              onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+            />
+          </td>}
+        </tr>)}</tbody>
+      ))}
+    </PriceTable>
+    {notes.map((item) => (
+      <p key={item.key} className='workspace-pricing-section-note'>
+        {item.label}：{item.note}
+      </p>
+    ))}
+  </>;
 }
 
 function MediaProcessingTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
