@@ -135,6 +135,7 @@ type TaskPrivateData struct {
 	CredentialFingerprint         string                `json:"credential_fingerprint,omitempty"`
 	UpstreamTaskID                string                `json:"upstream_task_id,omitempty"` // 上游真实 task ID
 	UpstreamRequestID             string                `json:"upstream_request_id,omitempty"`
+	QueuePosition                 *int                  `json:"queue_position,omitempty"`
 	ResultURL                     string                `json:"result_url,omitempty"`           // 任务成功后的结果 URL（视频地址等）
 	LastFrameURL                  string                `json:"last_frame_url,omitempty"`       // 可选：任务成功后的尾帧图片 URL
 	ResultObjectKey               string                `json:"result_object_key,omitempty"`    // 受管对象存储 key；禁止返回给用户
@@ -1013,13 +1014,15 @@ func (Task *Task) Insert() error {
 }
 
 type taskSnapshot struct {
-	Status     TaskStatus
-	Progress   string
-	StartTime  int64
-	FinishTime int64
-	FailReason string
-	ResultURL  string
-	Data       json.RawMessage
+	Status           TaskStatus
+	Progress         string
+	StartTime        int64
+	FinishTime       int64
+	FailReason       string
+	ResultURL        string
+	HasQueuePosition bool
+	QueuePosition    int
+	Data             json.RawMessage
 }
 
 func (s taskSnapshot) Equal(other taskSnapshot) bool {
@@ -1029,18 +1032,27 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 		s.FinishTime == other.FinishTime &&
 		s.FailReason == other.FailReason &&
 		s.ResultURL == other.ResultURL &&
+		s.HasQueuePosition == other.HasQueuePosition &&
+		s.QueuePosition == other.QueuePosition &&
 		bytes.Equal(s.Data, other.Data)
 }
 
 func (t *Task) Snapshot() taskSnapshot {
+	hasQueuePos := t.PrivateData.QueuePosition != nil
+	queuePos := 0
+	if hasQueuePos {
+		queuePos = *t.PrivateData.QueuePosition
+	}
 	return taskSnapshot{
-		Status:     t.Status,
-		Progress:   t.Progress,
-		StartTime:  t.StartTime,
-		FinishTime: t.FinishTime,
-		FailReason: t.FailReason,
-		ResultURL:  t.PrivateData.ResultURL,
-		Data:       t.Data,
+		Status:           t.Status,
+		Progress:         t.Progress,
+		StartTime:        t.StartTime,
+		FinishTime:       t.FinishTime,
+		FailReason:       t.FailReason,
+		ResultURL:        t.PrivateData.ResultURL,
+		HasQueuePosition: hasQueuePos,
+		QueuePosition:    queuePos,
+		Data:             t.Data,
 	}
 }
 
@@ -1245,6 +1257,9 @@ func (t *Task) ToPublicOpenAIVideo() *dto.OpenAIVideo {
 		video.SetMetadata("url", "/v1/videos/"+t.TaskID+"/content")
 	} else {
 		video.Metadata = nil
+		if video.Status == dto.VideoStatusQueued && t.PrivateData.QueuePosition != nil && *t.PrivateData.QueuePosition > 0 {
+			video.SetMetadata("queue_position", *t.PrivateData.QueuePosition)
+		}
 	}
 	if t.FinishTime > 0 {
 		video.CompletedAt = t.FinishTime

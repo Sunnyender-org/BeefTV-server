@@ -1234,6 +1234,7 @@ type TaskInfo struct {
 	LastFrameURL     string `json:"last_frame_url,omitempty"`
 	RemoteUrl        string `json:"remote_url,omitempty"`
 	Progress         string `json:"progress,omitempty"`
+	QueuePosition    *int   `json:"queue_position,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
 	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
 }

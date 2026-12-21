@@ -552,15 +552,29 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	switch taskResult.Status {
 	case model.TaskStatusSubmitted:
 		task.Progress = taskcommon.ProgressSubmitted
+		if taskResult.QueuePosition != nil && *taskResult.QueuePosition > 0 {
+			pos := *taskResult.QueuePosition
+			task.PrivateData.QueuePosition = &pos
+		} else {
+			task.PrivateData.QueuePosition = nil
+		}
 	case model.TaskStatusQueued:
 		task.Progress = taskcommon.ProgressQueued
+		if taskResult.QueuePosition != nil && *taskResult.QueuePosition > 0 {
+			pos := *taskResult.QueuePosition
+			task.PrivateData.QueuePosition = &pos
+		} else {
+			task.PrivateData.QueuePosition = nil
+		}
 	case model.TaskStatusInProgress:
 		task.Progress = taskcommon.ProgressInProgress
+		task.PrivateData.QueuePosition = nil
 		if task.StartTime == 0 {
 			task.StartTime = now
 		}
 	case model.TaskStatusSuccess:
 		task.Progress = taskcommon.ProgressComplete
+		task.PrivateData.QueuePosition = nil
 		task.PrivateData.FailureErrorCode = ""
 		if task.FinishTime == 0 {
 			task.FinishTime = now
@@ -586,6 +600,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
+		task.PrivateData.QueuePosition = nil
 		if task.FinishTime == 0 {
 			task.FinishTime = now
 		}

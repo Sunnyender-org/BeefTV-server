@@ -27,6 +27,9 @@ func FalUpscaleReceipt(ctx context.Context, task *model.Task) map[string]any {
 	if task.Status == model.TaskStatusSubmitting {
 		out["status"] = "queued"
 	}
+	if out["status"] == "queued" && task.PrivateData.QueuePosition != nil && *task.PrivateData.QueuePosition > 0 {
+		out["queue_position"] = *task.PrivateData.QueuePosition
+	}
 	if task.Status == model.TaskStatusReconciling {
 		out["status"] = "unknown"
 	}

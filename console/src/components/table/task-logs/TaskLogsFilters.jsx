@@ -155,7 +155,7 @@ const TaskLogsFilters = ({
                 <Form.Select.Option value='SUCCESS'>{t('成功')}</Form.Select.Option>
                 <Form.Select.Option value='IN_PROGRESS'>{t('执行中')}</Form.Select.Option>
                 <Form.Select.Option value='QUEUED'>{t('排队中')}</Form.Select.Option>
-                <Form.Select.Option value='SUBMITTED'>{t('队列中')}</Form.Select.Option>
+                <Form.Select.Option value='SUBMITTED'>{t('排队中')}</Form.Select.Option>
                 <Form.Select.Option value='NOT_START'>{t('未启动')}</Form.Select.Option>
                 <Form.Select.Option value='RECONCILING'>{t('核对中')}</Form.Select.Option>
               </Form.Select>

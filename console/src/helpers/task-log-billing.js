@@ -50,6 +50,65 @@ export const taskLogDurationSeconds = (record) => {
   return finish - submit;
 };
 
+const QUEUED_TASK_STATUSES = new Set([
+  'QUEUED',
+  'SUBMITTED',
+  'SUBMITTING',
+  'NOT_START',
+]);
+
+export const formatTaskDuration = (seconds) => {
+  const total = Math.max(0, Math.floor(Number(seconds)));
+  if (!Number.isFinite(total)) return '';
+  if (total < 60) return `${total}秒`;
+  const pad = (n) => String(n).padStart(2, '0');
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}分${pad(total % 60)}秒`;
+  return `${Math.floor(minutes / 60)}时${pad(minutes % 60)}分`;
+};
+
+export const taskLogTimingBreakdown = (
+  record,
+  nowUnix = Math.floor(Date.now() / 1000),
+) => {
+  const submit = Number(record?.submit_time || 0);
+  const start = Number(record?.start_time || 0);
+  const finish = Number(record?.finish_time || 0);
+  const status = String(record?.status || '');
+  const isQueued = QUEUED_TASK_STATUSES.has(status);
+  const inFlight = isTaskInFlight(record);
+  const now = Number(nowUnix || 0);
+
+  let totalSeconds = null;
+  if (submit > 0 && finish >= submit) {
+    totalSeconds = finish - submit;
+  } else if (inFlight && submit > 0 && now >= submit) {
+    totalSeconds = now - submit;
+  }
+
+  let queueSeconds = null;
+  if (submit > 0 && start > submit && (finish === 0 || start <= finish)) {
+    queueSeconds = start - submit;
+  } else if (isQueued && submit > 0 && now >= submit) {
+    queueSeconds = now - submit;
+  }
+
+  let runSeconds = null;
+  if (start > 0 && finish >= start) {
+    runSeconds = finish - start;
+  } else if (status === 'IN_PROGRESS' && start > 0 && now >= start) {
+    runSeconds = now - start;
+  }
+
+  return {
+    totalSeconds,
+    queueSeconds,
+    runSeconds,
+    isQueued,
+    isInFlight: inFlight,
+  };
+};
+
 export const isTaskInFlight = (record) => {
   const status = String(record?.status || '');
   return status !== 'SUCCESS' && status !== 'FAILURE';
@@ -102,6 +161,36 @@ export const taskLogUsageFromRecord = (record) => {
 
 const label = (t, key) => (typeof t === 'function' ? t(key) : key);
 
+export const buildTaskLogTimingItems = (
+  record,
+  { t, nowUnix } = {},
+) => {
+  const timing = taskLogTimingBreakdown(record, nowUnix);
+  const items = [];
+  if (timing.totalSeconds != null) {
+    items.push({
+      key: label(
+        t,
+        timing.isInFlight ? (timing.isQueued ? '已排队' : '已用时') : '总用时',
+      ),
+      value: formatTaskDuration(timing.totalSeconds),
+    });
+  }
+  if (!timing.isQueued && timing.queueSeconds != null && timing.queueSeconds > 0) {
+    items.push({
+      key: label(t, '排队时长'),
+      value: formatTaskDuration(timing.queueSeconds),
+    });
+  }
+  if (timing.runSeconds != null && timing.queueSeconds != null && timing.queueSeconds > 0) {
+    items.push({
+      key: label(t, '执行时长'),
+      value: formatTaskDuration(timing.runSeconds),
+    });
+  }
+  return items;
+};
+
 export const buildTaskLogExpandItems = ({
   record,
   formatQuota,
@@ -114,7 +203,6 @@ export const buildTaskLogExpandItems = ({
   const taskId = String(record?.task_id || '').trim();
   const official = String(record?.official_task_id || '').trim();
   const platform = String(record?.platform || '').trim();
-  const seconds = taskLogDurationSeconds(record);
   const items = [];
 
   if (taskId) {
@@ -131,9 +219,7 @@ export const buildTaskLogExpandItems = ({
   if (platform) {
     items.push({ key: label(t, '平台'), value: platform });
   }
-  if (seconds != null) {
-    items.push({ key: label(t, '用时'), value: `${seconds} s` });
-  }
+  items.push(...buildTaskLogTimingItems(record, { t }));
 
   const secondBilling = videoSecondBillingLabel(
     record?.video_second_billing,

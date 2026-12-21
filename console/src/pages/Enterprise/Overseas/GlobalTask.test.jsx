@@ -81,7 +81,7 @@ test('enterprise task receipt keeps original reserve after settlement', () => {
   expect(html).not.toContain('platform');
   expect(html).not.toContain('doubao');
   expect(html).toContain('用时');
-  expect(html).toContain('60 s');
+  expect(html).toContain('1分00秒');
   expect(html).not.toContain('已预扣');
 });
 
@@ -374,4 +374,106 @@ test('enterprise task view shows summary strip separating settled and pending am
   )?.[0];
   expect(decoupledSummary).toContain('—');
   expect(decoupledSummary).not.toContain('¥0');
+});
+
+test('enterprise task timing shows queue and run breakdown without fabricating missing queue time', () => {
+  const splitHtml = renderToStaticMarkup(
+    <GlobalTaskReceipt
+      record={{
+        ...settled,
+        submit_time: 1000,
+        start_time: 1200,
+        finish_time: 1275,
+      }}
+      id='split'
+      nowUnix={1500}
+    />,
+  );
+  expect(splitHtml).toContain('总用时');
+  expect(splitHtml).toContain('4分35秒');
+  expect(splitHtml).toContain('排队时长');
+  expect(splitHtml).toContain('3分20秒');
+  expect(splitHtml).toContain('执行时长');
+  expect(splitHtml).toContain('1分15秒');
+
+  const noQueueHtml = renderToStaticMarkup(
+    <GlobalTaskReceipt
+      record={{
+        ...settled,
+        submit_time: 1000,
+        start_time: 0,
+        finish_time: 1045,
+      }}
+      id='no-queue'
+      nowUnix={1500}
+    />,
+  );
+  expect(noQueueHtml).toContain('45秒');
+  expect(noQueueHtml).not.toContain('排队时长');
+  expect(noQueueHtml).not.toContain('执行时长');
+
+  const queuedRowHtml = renderToStaticMarkup(
+    <GlobalTaskView
+      tasks={[
+        {
+          id: 2,
+          task_id: 'task_queued',
+          model_name: 'flashvsr-plus-beeftv',
+          submit_time: Math.floor(Date.now() / 1000) - 135,
+          status: 'SUBMITTED',
+          action: 'upscale_video',
+          usage_state: 'pending',
+          reserved_quota: 500000,
+        },
+      ]}
+    />,
+  );
+  expect(queuedRowHtml).toContain('排队中');
+  expect(queuedRowHtml).toContain('已排队');
+
+  const runningRowHtml = renderToStaticMarkup(
+    <GlobalTaskView
+      tasks={[
+        {
+          id: 3,
+          task_id: 'task_running_queued',
+          model_name: 'flashvsr-plus-beeftv',
+          submit_time: Math.floor(Date.now() / 1000) - 165,
+          start_time: Math.floor(Date.now() / 1000) - 65,
+          status: 'IN_PROGRESS',
+          progress: '40%',
+          action: 'upscale_video',
+          usage_state: 'pending',
+          reserved_quota: 500000,
+        },
+      ]}
+    />,
+  );
+  expect(runningRowHtml).toContain('40%');
+  expect(runningRowHtml).toContain('曾排队');
+  expect(runningRowHtml).toContain('已执行');
+
+  const runningWithQueueHtml = renderToStaticMarkup(
+    <GlobalTaskReceipt
+      record={{
+        id: 3,
+        task_id: 'task_running_queued',
+        model_name: 'flashvsr-plus-beeftv',
+        submit_time: 1000,
+        start_time: 1100,
+        status: 'IN_PROGRESS',
+        action: 'upscale_video',
+        usage_state: 'pending',
+        reserved_quota: 500000,
+      }}
+      id='running-queued'
+      nowUnix={1165}
+    />,
+  );
+  expect(runningWithQueueHtml).toContain('已用时');
+  expect(runningWithQueueHtml).toContain('2分45秒');
+  expect(runningWithQueueHtml).toContain('排队时长');
+  expect(runningWithQueueHtml).toContain('1分40秒');
+  expect(runningWithQueueHtml).toContain('执行时长');
+  expect(runningWithQueueHtml).toContain('1分05秒');
 });

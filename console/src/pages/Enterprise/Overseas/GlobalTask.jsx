@@ -33,7 +33,9 @@ import {
   isTaskInFlight,
   taskLogModelName,
   taskLogUsageFromRecord,
-  taskLogDurationSeconds,
+  taskLogTimingBreakdown,
+  buildTaskLogTimingItems,
+  formatTaskDuration,
   taskLogTypeLabel,
   taskLogResultUrl,
   taskLogResultLabel,
@@ -74,7 +76,9 @@ const COPY = {
   extra: '补扣',
   return: '退回',
   final: '最终费用',
-  duration: '用时',
+  duration: '总用时',
+  queueDuration: '排队时长',
+  runDuration: '执行时长',
   taskId: '任务编号',
   apiKey: 'API Key',
   reason: '失败原因',
@@ -102,7 +106,7 @@ const STATUS_LABEL = {
   FAILURE: '失败',
   IN_PROGRESS: '进行中',
   QUEUED: '排队中',
-  SUBMITTED: '已提交',
+  SUBMITTED: '排队中',
   SUBMITTING: '正在提交',
   RECONCILING: '核对中',
   NOT_START: '未开始',
@@ -142,8 +146,9 @@ const shouldToggleFromRowClick = (event) => {
 
 
 
-export const GlobalTaskReceipt = ({ record, id }) => {
+export const GlobalTaskReceipt = ({ record, id, nowUnix }) => {
   const usage = taskLogUsageFromRecord(record);
+  const timingItems = buildTaskLogTimingItems(record, { nowUnix });
   const secondBilling =
     usage.state === TASK_USAGE_FAILED
       ? null
@@ -267,7 +272,12 @@ export const GlobalTaskReceipt = ({ record, id }) => {
                 <dd>{tokenName}</dd>
               </div>
             )}
-            {taskLogDurationSeconds(record) != null && <div><dt>{COPY.duration}</dt><dd>{taskLogDurationSeconds(record)} s</dd></div>}
+            {timingItems.map((item) => (
+              <div key={item.key}>
+                <dt>{item.key}</dt>
+                <dd className='tabular-nums'>{item.value}</dd>
+              </div>
+            ))}
             {resultUrl && (
               <div>
                 <dt>{COPY.result}</dt>
@@ -310,7 +320,17 @@ export const GlobalTaskView = ({
   onPageChange,
 }) => {
   const [expanded, setExpanded] = useState(() => new Set());
+  const [nowUnix, setNowUnix] = useState(() => Math.floor(Date.now() / 1000));
+  const hasInFlight = tasks.some(isTaskInFlight);
   useEffect(() => setExpanded(new Set()), [tasks]);
+  useEffect(() => {
+    if (!hasInFlight) return undefined;
+    setNowUnix(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowUnix(Math.floor(Date.now() / 1000));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [hasInFlight]);
   const toggle = (id) =>
     setExpanded((current) => {
       const next = new Set(current);
@@ -460,8 +480,26 @@ export const GlobalTaskView = ({
                 <div className='global-usage-list'>
                   {tasks.map((record) => {
                     const usage = taskLogUsageFromRecord(record);
+                    const timing = taskLogTimingBreakdown(record, nowUnix);
                     const isOpen = expanded.has(record.id);
                     const receiptId = `task-receipt-${record.id}`;
+                    const statusSubline = timing.isQueued && timing.queueSeconds != null
+                      ? `已排队 ${formatTaskDuration(timing.queueSeconds)}`
+                      : timing.isInFlight && record.status === 'IN_PROGRESS'
+                        ? [
+                            record.progress ? progressLabel(record.progress) : '',
+                            timing.queueSeconds != null && timing.queueSeconds > 0
+                              ? `曾排队 ${formatTaskDuration(timing.queueSeconds)}`
+                              : '',
+                            timing.runSeconds != null
+                              ? `已执行 ${formatTaskDuration(timing.runSeconds)}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : timing.isInFlight && record.progress
+                          ? progressLabel(record.progress)
+                          : '';
                     return (
                       <div className='global-usage-item' key={record.id}>
                         <article
@@ -491,9 +529,9 @@ export const GlobalTaskView = ({
                           </span>
                           <strong data-label='状态'>
                             {statusLabel(record.status)}
-                            {isTaskInFlight(record) && record.progress ? (
-                              <small className='global-task-kind'>
-                                {progressLabel(record.progress)}
+                            {statusSubline ? (
+                              <small className='global-task-kind tabular-nums'>
+                                {statusSubline}
                               </small>
                             ) : null}
                           </strong>
@@ -531,7 +569,7 @@ export const GlobalTaskView = ({
                           </button>
                         </article>
                         {isOpen ? (
-                          <GlobalTaskReceipt id={receiptId} record={record} />
+                          <GlobalTaskReceipt id={receiptId} record={record} nowUnix={nowUnix} />
                         ) : null}
                       </div>
                     );

@@ -43,6 +43,24 @@ func isOfficialFalHost(rawBase string) bool {
 	return ratio_setting.IsOfficialFalHost(rawBase)
 }
 
+func normalizeFalQueuePosition(base string, raw *int) *int {
+	if raw == nil {
+		return nil
+	}
+	if isOfficialFalHost(base) {
+		if *raw < 0 {
+			return nil
+		}
+		pos := *raw + 1
+		return &pos
+	}
+	if *raw <= 0 {
+		return nil
+	}
+	pos := *raw
+	return &pos
+}
+
 func validateFalH3ChannelBaseURL(originModel, upstreamModel, rawBase string) error {
 	if (originModel == ratio_setting.FalH3BeefTVModel || upstreamModel == ratio_setting.FalH3BeefTVModel) && isOfficialFalHost(rawBase) {
 		return fmt.Errorf("minimax-h3-beeftv cannot route to official fal.ai")
@@ -186,6 +204,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 type queueResponse struct {
 	RequestID          string             `json:"request_id"`
 	Status             string             `json:"status"`
+	QueuePosition      *int               `json:"queue_position,omitempty"`
 	Error              string             `json:"error,omitempty"`
 	ExpandedPrompt     *string            `json:"expanded_prompt,omitempty"`
 	ScenePresetApplied *string            `json:"scene_preset_applied,omitempty"`
@@ -210,6 +229,11 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 	video := dto.NewOpenAIVideo()
 	video.ID, video.TaskID, video.Model, video.CreatedAt = info.PublicTaskID, info.PublicTaskID, info.OriginModelName, time.Now().Unix()
+	if q.Status == "" || q.Status == "IN_QUEUE" {
+		if qPos := normalizeFalQueuePosition(a.baseURL, q.QueuePosition); qPos != nil {
+			video.SetMetadata("queue_position", *qPos)
+		}
+	}
 	c.JSON(http.StatusOK, video)
 	return q.RequestID, body, nil
 }
@@ -367,6 +391,11 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string
 			}
 		}
 	}
+	if q.Status == "IN_QUEUE" {
+		q.QueuePosition = normalizeFalQueuePosition(base, q.QueuePosition)
+	} else {
+		q.QueuePosition = nil
+	}
 	data, err = common.Marshal(q)
 	if err != nil {
 		return nil, err
@@ -399,6 +428,10 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 	switch q.Status {
 	case "IN_QUEUE":
 		info.Status, info.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted
+		if q.QueuePosition != nil && *q.QueuePosition > 0 {
+			pos := *q.QueuePosition
+			info.QueuePosition = &pos
+		}
 	case "IN_PROGRESS":
 		info.Status, info.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
 	case "ERROR":
@@ -432,6 +465,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	v.ID, v.TaskID, v.Model = task.TaskID, task.TaskID, task.Properties.OriginModelName
 	v.Status, v.CreatedAt, v.CompletedAt = task.Status.ToVideoStatus(), task.CreatedAt, task.UpdatedAt
 	v.SetProgressStr(task.Progress)
+	if v.Status == dto.VideoStatusQueued && task.PrivateData.QueuePosition != nil && *task.PrivateData.QueuePosition > 0 {
+		v.SetMetadata("queue_position", *task.PrivateData.QueuePosition)
+	}
 	if task.Status == model.TaskStatusSuccess {
 		v.SetMetadata("url", taskcommon.BuildProxyURL(task.TaskID))
 		var result queueResponse

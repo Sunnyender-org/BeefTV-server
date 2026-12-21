@@ -401,11 +401,12 @@ func (a *UpscaleAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 }
 
 type upscaleResult struct {
-	RequestID string       `json:"request_id"`
-	Status    string       `json:"status"`
-	Error     string       `json:"error,omitempty"`
-	Image     *upscaleFile `json:"image,omitempty"`
-	Video     *upscaleFile `json:"video,omitempty"`
+	RequestID     string       `json:"request_id"`
+	Status        string       `json:"status"`
+	QueuePosition *int         `json:"queue_position,omitempty"`
+	Error         string       `json:"error,omitempty"`
+	Image         *upscaleFile `json:"image,omitempty"`
+	Video         *upscaleFile `json:"video,omitempty"`
 }
 type upscaleFile struct {
 	URL         string `json:"url"`
@@ -426,8 +427,12 @@ func (a *UpscaleAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *r
 	}
 	// Store only the identity and status; supplier URLs and logs do not belong in
 	// the create receipt. Queries always reconstruct the trusted application URL.
-	data, _ = common.Marshal(upscaleResult{RequestID: q.RequestID, Status: q.Status})
-	c.JSON(http.StatusAccepted, service.FalUpscaleReceipt(c.Request.Context(), &model.Task{TaskID: info.PublicTaskID, Status: model.TaskStatusSubmitted, Properties: model.Properties{OriginModelName: info.OriginModelName}, SubmitTime: time.Now().Unix()}))
+	var qPos *int
+	if q.Status == "IN_QUEUE" {
+		qPos = normalizeFalQueuePosition(a.baseURL, q.QueuePosition)
+	}
+	data, _ = common.Marshal(upscaleResult{RequestID: q.RequestID, Status: q.Status, QueuePosition: qPos})
+	c.JSON(http.StatusAccepted, service.FalUpscaleReceipt(c.Request.Context(), &model.Task{TaskID: info.PublicTaskID, Status: model.TaskStatusSubmitted, Properties: model.Properties{OriginModelName: info.OriginModelName}, PrivateData: model.TaskPrivateData{QueuePosition: qPos}, SubmitTime: time.Now().Unix()}))
 	return q.RequestID, data, nil
 }
 
@@ -494,6 +499,11 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 			// durable task poll reconciles the original invoice after completion.
 		}
 	}
+	if q.Status == "IN_QUEUE" {
+		q.QueuePosition = normalizeFalQueuePosition(base, q.QueuePosition)
+	} else {
+		q.QueuePosition = nil
+	}
 	data, err := common.Marshal(q)
 	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, err
 }
@@ -529,6 +539,10 @@ func (a *UpscaleAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, er
 	switch q.Status {
 	case "IN_QUEUE":
 		result.Status, result.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted
+		if q.QueuePosition != nil && *q.QueuePosition > 0 {
+			pos := *q.QueuePosition
+			result.QueuePosition = &pos
+		}
 	case "IN_PROGRESS", "CANCELLATION_REQUESTED":
 		result.Status, result.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
 	case "ERROR", "FAILED":

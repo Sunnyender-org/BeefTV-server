@@ -268,6 +268,12 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 	switch task.Status {
 	case model.TaskStatusNotStart, model.TaskStatusQueued, model.TaskStatusSubmitted, model.TaskStatusSubmitting:
 		out.Status = "queued"
+		if task.PrivateData.QueuePosition != nil && *task.PrivateData.QueuePosition > 0 {
+			if out.Metadata == nil {
+				out.Metadata = map[string]json.RawMessage{}
+			}
+			out.Metadata["queue_position"] = json.RawMessage(strconv.Itoa(*task.PrivateData.QueuePosition))
+		}
 	case model.TaskStatusInProgress:
 		out.Status = "in_progress"
 	case model.TaskStatusFailure:

@@ -48,6 +48,8 @@ import {
   taskLogResultUrl,
   taskLogResultLabel,
   taskLogUsageFromRecord,
+  taskLogTimingBreakdown,
+  formatTaskDuration,
   formatReconcileDeadline,
 } from '../../../helpers/task-log-billing';
 import TaskImagePreview from './TaskImagePreview';
@@ -85,16 +87,57 @@ const renderTimestamp = (timestampInSeconds) => {
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`; // 格式化输出
 };
 
-function renderDuration(submit_time, finishTime) {
-  if (!submit_time || !finishTime) return 'N/A';
-  const durationSec = finishTime - submit_time;
-  const color = durationSec > 60 ? 'red' : 'green';
-
-  // 返回带有样式的颜色标签
+function renderTaskTiming(record, t) {
+  const timing = taskLogTimingBreakdown(record);
+  if (timing.isInFlight) {
+    if (timing.isQueued && timing.queueSeconds != null) {
+      return (
+        <Tag color='orange' shape='circle' className='tabular-nums'>
+          {t('已排队')} {formatTaskDuration(timing.queueSeconds)}
+        </Tag>
+      );
+    }
+    if (timing.runSeconds != null) {
+      return (
+        <div className='tabular-nums text-xs text-gray-500'>
+          <Tag color='blue' shape='circle' size='small'>
+            {t('已执行')} {formatTaskDuration(timing.runSeconds)}
+          </Tag>
+          {timing.queueSeconds != null && timing.queueSeconds > 0 ? (
+            <div className='mt-0.5'>
+              {t('曾排队')} {formatTaskDuration(timing.queueSeconds)}
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+    if (timing.totalSeconds != null) {
+      return (
+        <Tag color='blue' shape='circle' size='small' className='tabular-nums'>
+          {t('已用时')} {formatTaskDuration(timing.totalSeconds)}
+        </Tag>
+      );
+    }
+    return '-';
+  }
+  if (timing.totalSeconds == null) return '-';
+  const isSlow =
+    (timing.queueSeconds != null && timing.queueSeconds >= 180) ||
+    timing.totalSeconds >= 600;
   return (
-    <Tag color={color} shape='circle'>
-      {durationSec} s
-    </Tag>
+    <div className='tabular-nums text-xs text-gray-500'>
+      <Tag color={isSlow ? 'orange' : 'grey'} shape='circle' size='small'>
+        {t('总用时')} {formatTaskDuration(timing.totalSeconds)}
+      </Tag>
+      {timing.queueSeconds != null && timing.queueSeconds > 0 ? (
+        <div className='mt-0.5'>
+          {t('排队')} {formatTaskDuration(timing.queueSeconds)}
+          {timing.runSeconds != null
+            ? ` · ${t('执行')} ${formatTaskDuration(timing.runSeconds)}`
+            : ''}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -175,7 +218,7 @@ const renderStatus = (type, t) => {
     case 'SUBMITTED':
       return (
         <Tag color='yellow' shape='circle' prefixIcon={<Clock size={14} />}>
-          {t('队列中')}
+          {t('排队中')}
         </Tag>
       );
     case 'IN_PROGRESS':
@@ -238,8 +281,9 @@ export const getTaskLogsColumns = ({
       key: COLUMN_KEYS.SUBMIT_TIME,
       title: t('时间'),
       dataIndex: 'submit_time',
-      width: 168,
+      width: 196,
       render: (text, record) => {
+        const timingNode = renderTaskTiming(record, t);
         return (
           <div>
             <div>{text ? renderTimestamp(text) : '-'}</div>
@@ -247,6 +291,9 @@ export const getTaskLogsColumns = ({
               <div className='text-xs text-gray-500'>
                 {renderTimestamp(record.finish_time)}
               </div>
+            ) : null}
+            {timingNode !== '-' ? (
+              <div className='mt-1'>{timingNode}</div>
             ) : null}
           </div>
         );
@@ -264,9 +311,7 @@ export const getTaskLogsColumns = ({
       key: COLUMN_KEYS.DURATION,
       title: t('用时'),
       dataIndex: 'finish_time',
-      render: (finish, record) => {
-        return <>{finish ? renderDuration(record.submit_time, finish) : '-'}</>;
-      },
+      render: (_finish, record) => renderTaskTiming(record, t),
     },
     {
       key: COLUMN_KEYS.CHANNEL,
@@ -364,10 +409,11 @@ export const getTaskLogsColumns = ({
       dataIndex: 'status',
       width: 96,
       render: (text, record) => {
+        const hideQueuedProgress = taskLogTimingBreakdown(record).isQueued;
         return (
           <div>
             {renderStatus(text, t)}
-            {isTaskInFlight(record) && record.progress ? (
+            {isTaskInFlight(record) && !hideQueuedProgress && record.progress ? (
               <div className='text-xs text-gray-500 mt-1'>
                 {record.progress}
               </div>
