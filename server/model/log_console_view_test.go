@@ -103,6 +103,36 @@ func TestConsoleOverviewLogsFoldTasksAndKeepTopupManage(t *testing.T) {
 	require.EqualValues(t, 1, reqTotal)
 	require.Len(t, reqRows, 1)
 	require.Equal(t, LogTypeConsume, reqRows[0].Type)
+
+	// Admin view=overview hides same-owner/same-request error rows paired with a video-reserve row,
+	// while keeping unrelated error rows (and another user's error row reusing the same request_id).
+	require.NoError(t, db.Create(&Log{
+		UserId: 7, Username: "alice", Market: WalletMarketEnterprise,
+		CreatedAt: 1003, RequestId: "vid-overview-1", Type: LogTypeError, Quota: 0,
+		Content: "paired video submission error",
+	}).Error)
+	require.NoError(t, db.Create(&Log{
+		UserId: 7, Username: "alice", Market: WalletMarketEnterprise,
+		CreatedAt: 1004, RequestId: "unrelated-err-1", Type: LogTypeError, Quota: 0,
+		Content: "unrelated error",
+	}).Error)
+	require.NoError(t, db.Create(&Log{
+		UserId: 8, Username: "bob", Market: WalletMarketEnterprise,
+		CreatedAt: 1005, RequestId: "vid-overview-1", Type: LogTypeError, Quota: 0,
+		Content: "different user error",
+	}).Error)
+
+	adminErrRows, adminErrTotal, err := GetAllConsoleLogs(LogTypeUnknown, 0, 0, "", "", "", 0, 20, 0, "", "", false, WalletMarketEnterprise)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, adminErrTotal)
+	require.Len(t, adminErrRows, 6)
+	var errContents []string
+	for _, row := range adminErrRows {
+		if row.Type == LogTypeError {
+			errContents = append(errContents, row.Content)
+		}
+	}
+	require.ElementsMatch(t, []string{"unrelated error", "different user error"}, errContents)
 }
 
 func TestBusinessAnalyticsIncludesBeefTVMembershipOrders(t *testing.T) {

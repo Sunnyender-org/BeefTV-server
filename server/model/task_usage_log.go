@@ -43,13 +43,15 @@ func excludeTaskAdjustmentsForUser(tx *gorm.DB, userID int) *gorm.DB {
 		videoTerminalBillingKeyMin, videoTerminalBillingKeyMax,
 		videoDeliveryRefundBillingKeyMin, videoDeliveryRefundBillingKeyMax)
 	// Failed submissions also write a same-request error row with empty other.
-	// Materialize the small reserve-key set once via a unique-index range, then
-	// match error rows by owner and request_id. Do not LIKE-scan the log table.
+	// Single-user queries materialize the user's reserve-key set via IN; admin
+	// queries use EXISTS so PostgreSQL can hash the reserve-key SubPlan once
+	// instead of re-scanning all video-reserve rows per error row.
+	// Do not LIKE-scan the log table.
 	if userID > 0 {
 		return tx.Where(`NOT (logs.type = ? AND logs.user_id = ? AND logs.request_id <> '' AND logs.request_id IN (SELECT reservation.request_id FROM logs AS reservation WHERE reservation.user_id = ? AND reservation.request_id <> '' AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
 			LogTypeError, userID, userID, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
 	}
-	return tx.Where(`NOT (logs.type = ? AND logs.request_id <> '' AND (logs.user_id, logs.request_id) IN (SELECT reservation.user_id, reservation.request_id FROM logs AS reservation WHERE reservation.request_id <> '' AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
+	return tx.Where(`NOT (logs.type = ? AND logs.request_id <> '' AND EXISTS (SELECT 1 FROM logs AS reservation WHERE reservation.request_id = logs.request_id AND reservation.user_id = logs.user_id AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
 		LogTypeError, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
 }
 
