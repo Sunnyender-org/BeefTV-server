@@ -344,3 +344,21 @@ func TestEnterprisePricesOfficialComparisonsClassificationAndAdminOverrides(t *t
 	applyEnterpriseModelDisplayName(&untouchedVideo)
 	require.Equal(t, "Wan 3.0", untouchedVideo.DisplayName)
 }
+
+func TestWandVegaPrevisDefaultsTo3DDisplayKindAndAllowsOverride(t *testing.T) {
+	oldMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() { common.OptionMap = oldMap })
+
+	row := enterpriseModelPrice{
+		ModelName: "wand-vega-previs-1.0-flash",
+		Mode:      "tokens",
+	}
+	require.Equal(t, "3d", enterpriseDisplayKind(row.ModelName, row))
+
+	applyEnterpriseDisplayOverride(&row, map[string]model.EnterprisePricingDisplayOverride{
+		"wand-vega-previs-1.0-flash": {DisplayKind: "video"},
+	})
+	require.Equal(t, "video", row.DisplayKind)
+	require.True(t, row.DisplayKindOverride)
+}

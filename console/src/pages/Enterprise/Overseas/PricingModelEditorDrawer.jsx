@@ -75,6 +75,7 @@ export default function PricingModelEditorDrawer({
   onRefreshPublicPrices,
   onPricebookSynced,
   onOptionsSynced,
+  onStageDraft,
 }) {
   const [selectedModelName, setSelectedModelName] = useState(initialModelName);
   const reloadNonce = adminState?.reloadNonce || 0;
@@ -452,6 +453,48 @@ export default function PricingModelEditorDrawer({
 
   const handleSave = async () => {
     if (!canSave) return;
+    if (onStageDraft) {
+      setError('');
+      let nextPrices = null;
+      let nextOfficialDraft = null;
+      let nextDisplayOverrides = null;
+      if (priceChanged) {
+        nextPrices = mergeModelPriceDraftIntoPricebook(
+          prices,
+          modelDraft,
+          trackedKeys,
+        );
+      }
+      if (officialChanged) {
+        nextOfficialDraft = applyModelOfficialEdit({
+          modelName: activeModelName,
+          savedOfficialDraftMap: savedOfficialDraft,
+          localEntry: officialEntry,
+          resetToDefault: officialReset,
+        });
+      }
+      if (displayChanged) {
+        nextDisplayOverrides = applyModelDisplayEdit(
+          activeModelName,
+          savedDisplayOverrides,
+          displayEntry,
+        );
+        const validationErr =
+          validateEnterprisePricingDisplayDraft(nextDisplayOverrides);
+        if (validationErr) {
+          setError(validationErr);
+          return;
+        }
+      }
+      onStageDraft({
+        modelName: activeModelName,
+        prices: nextPrices,
+        officialDraft: nextOfficialDraft,
+        displayOverrides: nextDisplayOverrides,
+      });
+      onClose?.();
+      return;
+    }
     setSaving(true);
     setError('');
     let savedAnySection = false;
@@ -611,7 +654,9 @@ export default function PricingModelEditorDrawer({
         <div className='pricing-editor-footer'>
           <span className='pricing-editor-footer-status'>
             {changedSections.length > 0
-              ? `已修改：${changedSections.join('、')}`
+              ? onStageDraft
+                ? `已修改：${changedSections.join('、')} · 暂存后点击页面顶部「保存改动」统一生效`
+                : `已修改：${changedSections.join('、')}`
               : '未修改'}
           </span>
           <div className='pricing-editor-footer-actions'>
@@ -641,7 +686,7 @@ export default function PricingModelEditorDrawer({
               onClick={handleSave}
               className='pricing-editor-save-btn'
             >
-              保存并生效
+              {onStageDraft ? '应用到草稿' : '保存并生效'}
             </Button>
           </div>
         </div>

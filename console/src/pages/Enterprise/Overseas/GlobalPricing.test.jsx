@@ -329,29 +329,39 @@ describe('GlobalPricing', () => {
     ).toBe('约官方价 1x');
   });
 
-  test('orders video models with Seedance Fast/Mini first, then 2.0/2.5, MiniMax H3, and Kling V3', () => {
+  test('orders video models with MiniMax H3 BeefTV, HappyWan, Wan3, Kling, then Seedance', () => {
     const { video } = splitPricingRows([
       { model_name: 'wan3.0-video', display_kind: 'video' },
+      { model_name: 'wan3.0-video-prime', display_kind: 'video' },
+      { model_name: 'kling-4.5-preview', display_kind: 'video' },
       { model_name: 'kling-video-v3', display_kind: 'video' },
       { model_name: 'minimax-h3-max-turbo', display_kind: 'video' },
       { model_name: 'seedance-2.5', display_kind: 'video' },
       { model_name: 'seedance-2.0', display_kind: 'video' },
       { model_name: 'seedance-2.0-mini', display_kind: 'video' },
       { model_name: 'minimax-h3', display_kind: 'video' },
+      { model_name: 'happywan-prime', display_kind: 'video' },
+      { model_name: 'happywan', display_kind: 'video' },
       { model_name: 'seedance-2.0-fast', display_kind: 'video' },
+      { model_name: 'minimax-h3-beeftv', display_kind: 'video' },
       { model_name: 'minimax-h3-max', display_kind: 'video' },
     ]);
 
     expect(video.map((row) => row.model_name)).toEqual([
+      'minimax-h3-beeftv',
+      'happywan',
+      'happywan-prime',
+      'wan3.0-video',
+      'wan3.0-video-prime',
+      'kling-4.5-preview',
+      'kling-video-v3',
+      'seedance-2.5',
       'seedance-2.0-fast',
       'seedance-2.0-mini',
       'seedance-2.0',
-      'seedance-2.5',
       'minimax-h3',
       'minimax-h3-max',
       'minimax-h3-max-turbo',
-      'kling-video-v3',
-      'wan3.0-video',
     ]);
   });
 
@@ -403,17 +413,13 @@ describe('GlobalPricing', () => {
     expect(html).not.toContain('免费');
     expect(html).not.toContain('参考视频输入');
     expect(html).not.toContain('workspace-pricing-section-note');
-    const h3Slice = html.slice(
-      html.indexOf('minimax-h3'),
-      html.indexOf('kling-video-v3'),
-    );
-    expect(h3Slice).toContain('参考图片');
-    expect(h3Slice).toContain('¥0.81');
-    const klingSlice = html.slice(
-      html.indexOf('kling-video-v3'),
-      html.indexOf('hy-asr-3.0-preview'),
-    );
-    expect(klingSlice).not.toContain('参考图片');
+    const dom = new JSDOM(html);
+    const videoBodies = [...dom.window.document.querySelectorAll('[aria-label="视频模型价格"] tbody')];
+    const h3Body = videoBodies.find((el) => el.textContent.includes('minimax-h3'));
+    const klingBody = videoBodies.find((el) => el.textContent.includes('kling-video-v3'));
+    expect(h3Body?.textContent).toContain('参考图片');
+    expect(h3Body?.textContent).toContain('¥0.81');
+    expect(klingBody?.textContent).not.toContain('参考图片');
     const asrSlice = html.slice(html.indexOf('hy-asr-3.0-preview'));
     expect(asrSlice).toContain('输入');
     expect(asrSlice).toContain('¥13.2');
@@ -1515,7 +1521,7 @@ describe('GlobalPricing', () => {
         <GlobalPricingView loading={false} error={false} rows={rows} canEdit editMode={false} />,
       ),
     );
-    expect(adminIdleDom.window.document.querySelector('.workspace-pricing-mode-btn')?.textContent).toContain('编辑价格');
+    expect(adminIdleDom.window.document.querySelector('.workspace-pricing-mode-btn')?.textContent).toContain('编辑价目表');
     expect(adminIdleDom.window.document.querySelector('.workspace-pricing-admin-bar')).toBeNull();
     expect(adminIdleDom.window.document.querySelector('.workspace-pricing-edit-btn')).toBeNull();
 
@@ -1525,8 +1531,11 @@ describe('GlobalPricing', () => {
           loading={false}
           error={false}
           rows={rows}
+          sectionOrder={['image', 'video']}
           canEdit
           editMode
+          hasAnyDraftChanges
+          stagedModelNames={new Set(['wan3.0-video'])}
           hiddenModels={{
             hiddenPriced: [{ model_name: 'hidden-model', kind: 'single', keyCount: 1 }],
             unpricedItems: [{ model_name: 'new-unpriced', billing: 'tokens' }],
@@ -1538,9 +1547,17 @@ describe('GlobalPricing', () => {
     );
     expect(adminEditDom.window.document.querySelector('.workspace-pricing-mode-btn')?.textContent).toContain('退出编辑');
     expect(adminEditDom.window.document.querySelector('.workspace-pricing-admin-bar')?.textContent).toContain('未展示 / 待定价');
+    expect(adminEditDom.window.document.querySelector('.workspace-pricing-save-layout-btn')?.textContent).toContain('保存改动');
     expect(adminEditDom.window.document.querySelector('.workspace-pricing-admin-link')?.getAttribute('href')).toBe('/console/setting?tab=ratio');
     const editButtons = [...adminEditDom.window.document.querySelectorAll('.workspace-pricing-edit-btn')];
     expect(editButtons).toHaveLength(5);
+    expect(editButtons.every((btn) => !btn.disabled)).toBe(true);
+    expect(adminEditDom.window.document.querySelectorAll('.workspace-pricing-staged-badge')).toHaveLength(1);
+    expect(adminEditDom.window.document.querySelectorAll('.workspace-pricing-section-controls').length).toBeGreaterThan(0);
+    expect(adminEditDom.window.document.querySelectorAll('.workspace-pricing-sort-controls').length).toBe(5);
+    expect(adminEditDom.window.document.querySelectorAll('.workspace-pricing-kind-select').length).toBe(5);
+    const sectionTitles = [...adminEditDom.window.document.querySelectorAll('.workspace-pricing-heading')].map((el) => el.textContent.trim());
+    expect(sectionTitles.slice(0, 2)).toEqual(['图像模型', '视频模型']);
     const imgTable = adminEditDom.window.document.querySelector('[aria-label="图像模型价格"] table');
     const imgDetailsColSpan = imgTable.querySelector('.workspace-pricing-details-row td').colSpan;
     expect(imgDetailsColSpan).toBe(imgTable.querySelector('thead tr').cells.length);
@@ -1604,7 +1621,7 @@ describe('GlobalPricing', () => {
     expect(summary.tags.map((t) => t.label)).toContain('透明底');
   });
 
-  test('renders Hunyuan 3D under dedicated 3D section with credit unit and WAND Previs under video with token + render rows', () => {
+  test('renders Hunyuan 3D and WAND Previs under dedicated 3D section with specs and render rows', () => {
     const dom = new JSDOM(
       renderToStaticMarkup(
         <GlobalPricingView
@@ -1623,7 +1640,7 @@ describe('GlobalPricing', () => {
             {
               model_name: 'wand-vega-previs-1.0-pro',
               display_name: 'WAND-Vega-Previs 1.0 Pro',
-              display_kind: 'video',
+              display_kind: '3d',
               mode: 'tokens',
               input_cny: 70,
               output_cny: 350,
@@ -1641,14 +1658,13 @@ describe('GlobalPricing', () => {
     expect(table3d.textContent).toContain('积分');
     expect(table3d.textContent).toContain('¥0.12');
     expect(table3d.textContent).toContain('3D 模型生成');
-
-    const videoTable = dom.window.document.querySelector('[aria-label="视频模型价格"]');
-    expect(videoTable).not.toBeNull();
-    expect(videoTable.textContent).toContain('wand-vega-previs-1.0-pro');
-    expect(videoTable.textContent).toContain('¥70');
-    expect(videoTable.textContent).toContain('¥350');
-    expect(videoTable.textContent).toContain('¥0.21');
-    expect(videoTable.textContent).toContain('3D 预演渲染');
+    expect(table3d.textContent).toContain('wand-vega-previs-1.0-pro');
+    expect(table3d.textContent).toContain('¥70');
+    expect(table3d.textContent).toContain('¥350');
+    expect(table3d.textContent).toContain('¥0.21');
+    expect(table3d.textContent).toContain('云端渲染');
+    expect(table3d.textContent).toContain('3D 预演渲染');
+    expect(dom.window.document.querySelector('[aria-label="视频模型价格"]')).toBeNull();
   });
 
   test('renders 4k HDR surcharge row on video pricing table when hdr_per_second_cny is provided', () => {

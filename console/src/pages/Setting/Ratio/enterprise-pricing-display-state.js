@@ -18,8 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 export const ENTERPRISE_PRICING_DISPLAY_OPTION_KEY = 'EnterprisePricingDisplay';
+export const ENTERPRISE_PRICING_SECTION_ORDER_OPTION_KEY = 'EnterprisePricingSectionOrder';
 
 export const ENTERPRISE_PRICING_PREVIEW_URL = '/api/option/enterprise_pricing_preview';
+
+export const DEFAULT_ENTERPRISE_SECTION_ORDER = [
+  'video',
+  'image',
+  '3d',
+  'audio',
+  'text',
+  'upscale',
+  'media_processing',
+  'web_tools',
+];
 
 export const ENTERPRISE_DISPLAY_KIND_OPTIONS = [
   { value: 'video', label: '视频模型' },
@@ -200,4 +212,54 @@ export const buildEnterprisePricingDisplayValue = (draft = {}) => {
       }
     });
   return JSON.stringify(output, null, 2);
+};
+
+export const parseEnterprisePricingSectionOrder = (raw) => {
+  if (!raw) return [];
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of parsed) {
+    const kind = String(item || '')
+      .trim()
+      .toLowerCase();
+    if (!kind || !VALID_DISPLAY_KINDS.has(kind) || seen.has(kind)) continue;
+    seen.add(kind);
+    out.push(kind);
+  }
+  return out;
+};
+
+export const resolveOrderedDisplayKinds = (customOrder = []) => {
+  const normalized = parseEnterprisePricingSectionOrder(customOrder);
+  const seen = new Set(normalized);
+  const out = [...normalized];
+  for (const kind of DEFAULT_ENTERPRISE_SECTION_ORDER) {
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      out.push(kind);
+    }
+  }
+  return out;
+};
+
+export const buildEnterprisePricingSectionOrderValue = (order = []) => {
+  const normalized = parseEnterprisePricingSectionOrder(order);
+  if (normalized.length === 0) return '';
+  const resolved = resolveOrderedDisplayKinds(normalized);
+  const matchesDefault =
+    resolved.length === DEFAULT_ENTERPRISE_SECTION_ORDER.length &&
+    resolved.every((kind, index) => kind === DEFAULT_ENTERPRISE_SECTION_ORDER[index]);
+  if (matchesDefault) return '';
+  return JSON.stringify(resolved);
 };

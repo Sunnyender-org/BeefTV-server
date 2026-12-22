@@ -63,7 +63,7 @@ func TestTokenHub3DAndPrevisModelCapabilitiesAndPricingProjection(t *testing.T) 
 	require.Equal(t, "3d", enterpriseDisplayKind(ratio_setting.Hy3DModel, enterpriseModelPrice{Mode: "per_request", Unit: "credit"}))
 	require.Equal(t, "每积分", officialPerRequestRatioLabel(&enterpriseModelPrice{ModelName: ratio_setting.Hy3DModel, Unit: "credit"}))
 
-	// WAND Previs Pro defaults to 16:9, supports 30 images, multi-turn previousTaskId, outputsBlender=true, and display_kind="video".
+	// WAND Previs Pro defaults to 16:9, supports 30 images, multi-turn previousTaskId, outputsBlender=true, and display_kind="3d".
 	proEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisProModel}
 	applyEnterpriseVideoModelCapabilities(&proEntry)
 	require.Equal(t, "16:9", proEntry.VideoCapabilities["defaultRatio"])
@@ -72,7 +72,7 @@ func TestTokenHub3DAndPrevisModelCapabilitiesAndPricingProjection(t *testing.T) 
 	previsMeta := proEntry.VideoCapabilities["previs"].(map[string]any)
 	require.Equal(t, true, previsMeta["outputsBlender"])
 	require.Equal(t, true, previsMeta["previousTaskId"])
-	require.Equal(t, "video", enterpriseDisplayKind(ratio_setting.WandVegaPrevisProModel, enterpriseModelPrice{Mode: "tokens"}))
+	require.Equal(t, "3d", enterpriseDisplayKind(ratio_setting.WandVegaPrevisProModel, enterpriseModelPrice{Mode: "tokens"}))
 
 	// WAND Previs Lite reports outputsBlender=false.
 	liteEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisLiteModel}

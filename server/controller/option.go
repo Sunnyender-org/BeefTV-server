@@ -370,6 +370,22 @@ func UpdateOption(c *gin.Context) {
 			})
 			return
 		}
+	case model.EnterprisePricingSectionOrderOptionKey:
+		valStr, ok := option.Value.(string)
+		if !ok {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "价格页分类排序配置必须是 JSON 字符串",
+			})
+			return
+		}
+		if err := model.ValidateEnterprisePricingSectionOrderJSON(valStr); err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
 	case model.OfficialUSDPriceReferencesOptionKey:
 		valStr, _ := option.Value.(string)
 		if err := model.ValidateOfficialUSDPriceReferencesJSON(valStr); err != nil {

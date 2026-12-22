@@ -8,7 +8,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-const EnterprisePricingDisplayOptionKey = "EnterprisePricingDisplay"
+const (
+	EnterprisePricingDisplayOptionKey      = "EnterprisePricingDisplay"
+	EnterprisePricingSectionOrderOptionKey = "EnterprisePricingSectionOrder"
+)
 
 const (
 	enterprisePricingDisplayMaxEntries = 512
@@ -123,6 +126,55 @@ func GetEnterprisePricingDisplayOverrides() map[string]EnterprisePricingDisplayO
 	if err != nil {
 		common.SysLog("parse EnterprisePricingDisplay error: " + err.Error())
 		return map[string]EnterprisePricingDisplayOverride{}
+	}
+	return parsed
+}
+
+func ParseEnterprisePricingSectionOrder(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return []string{}, nil
+	}
+	var parsed []string
+	if err := common.UnmarshalJsonStr(trimmed, &parsed); err != nil {
+		return nil, fmt.Errorf("价格页分类排序配置必须是合法的 JSON 字符串数组: %v", err)
+	}
+	out := make([]string, 0, len(parsed))
+	seen := make(map[string]struct{}, len(parsed))
+	for _, entry := range parsed {
+		kind := strings.ToLower(strings.TrimSpace(entry))
+		if kind == "" {
+			return nil, fmt.Errorf("价格页分类排序配置包含空分类名")
+		}
+		if !ValidEnterprisePricingDisplayKind(kind) {
+			return nil, fmt.Errorf("价格页分类排序配置包含无效分类: %q", entry)
+		}
+		if _, dup := seen[kind]; dup {
+			return nil, fmt.Errorf("价格页分类排序配置存在重复分类: %s", kind)
+		}
+		seen[kind] = struct{}{}
+		out = append(out, kind)
+	}
+	return out, nil
+}
+
+func ValidateEnterprisePricingSectionOrderJSON(raw string) error {
+	_, err := ParseEnterprisePricingSectionOrder(raw)
+	return err
+}
+
+func GetEnterprisePricingSectionOrder() []string {
+	raw := strings.TrimSpace(common.Interface2String(optionMapValue(EnterprisePricingSectionOrderOptionKey)))
+	if raw == "" {
+		return nil
+	}
+	parsed, err := ParseEnterprisePricingSectionOrder(raw)
+	if err != nil {
+		common.SysLog("parse EnterprisePricingSectionOrder error: " + err.Error())
+		return nil
+	}
+	if len(parsed) == 0 {
+		return nil
 	}
 	return parsed
 }

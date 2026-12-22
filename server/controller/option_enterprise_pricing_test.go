@@ -81,6 +81,20 @@ func TestUpdateOptionRejectsBuiltinWriteAndInvalidDisplayOverride(t *testing.T) 
 	require.Equal(t, http.StatusOK, rec2.Code)
 	require.Contains(t, rec2.Body.String(), `"success":false`)
 	require.Contains(t, rec2.Body.String(), "展示分类无效")
+
+	// Invalid EnterprisePricingSectionOrder is rejected before touching DB.
+	badOrderPayload, err := common.Marshal(OptionUpdateRequest{
+		Key:   model.EnterprisePricingSectionOrderOptionKey,
+		Value: `["video","video"]`,
+	})
+	require.NoError(t, err)
+	rec3 := httptest.NewRecorder()
+	ctx3, _ := gin.CreateTestContext(rec3)
+	ctx3.Request = httptest.NewRequest(http.MethodPut, "/api/option/", bytes.NewReader(badOrderPayload))
+	UpdateOption(ctx3)
+	require.Equal(t, http.StatusOK, rec3.Code)
+	require.Contains(t, rec3.Body.String(), `"success":false`)
+	require.Contains(t, rec3.Body.String(), "重复分类")
 }
 
 func TestGetEnterprisePricingPreviewReturnsSuccessFromNonEnterpriseHost(t *testing.T) {

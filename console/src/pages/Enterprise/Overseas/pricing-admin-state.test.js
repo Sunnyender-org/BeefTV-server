@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  applyLayoutOverridesToRows,
   applyModelDisplayEdit,
   applyModelOfficialEdit,
   collectHiddenAdminModels,
@@ -7,12 +8,17 @@ import {
   createModelPriceDraft,
   extractAdminPricingOptions,
   groupEnterprisePricebookItems,
+  hasLayoutDraftChanges,
   hasModelDisplayChanges,
   hasModelOfficialChanges,
   hasModelPriceDraftChanges,
   mergeModelPriceDraftIntoPricebook,
+  moveModelGroupToSection,
+  moveSectionByStep,
   officialEditorKind,
   officialPerSecondResolutionsForModel,
+  reorderModelsInSection,
+  reorderSectionList,
   resolveEditableModelPrice,
   validateModelPriceDraft,
 } from './pricing-admin-state';
@@ -379,5 +385,90 @@ describe('pricing-admin-state', () => {
     });
     expect(mixedTokenPreview.discountLabel).toBe('官方 5 折');
     expect(mixedTokenPreview.tiers).toHaveLength(2);
+  });
+
+  test('extracts section order and supports inline layout reordering and category switching', () => {
+    const extracted = extractAdminPricingOptions([
+      {
+        key: 'EnterprisePricingSectionOrder',
+        value: JSON.stringify(['3d', 'video', 'image']),
+      },
+    ]);
+    expect(extracted.sectionOrder).toEqual(['3d', 'video', 'image']);
+
+    expect(reorderSectionList(['video', 'image', '3d'], '3d', 'video')).toEqual([
+      '3d',
+      'video',
+      'image',
+    ]);
+    expect(reorderSectionList(['video', 'image', '3d'], 'video', 'image', 'before')).toEqual([
+      'video',
+      'image',
+      '3d',
+    ]);
+    expect(reorderSectionList(['video', 'image', '3d'], 'video', 'image', 'after')).toEqual([
+      'image',
+      'video',
+      '3d',
+    ]);
+    expect(reorderSectionList(['video', 'image', '3d'], '3d', 'image', 'before')).toEqual([
+      'video',
+      '3d',
+      'image',
+    ]);
+    expect(reorderSectionList(['video', 'image', '3d'], '3d', 'image', 'after')).toEqual([
+      'video',
+      'image',
+      '3d',
+    ]);
+    expect(moveSectionByStep(['video', 'image', '3d'], 'image', -1)).toEqual([
+      'image',
+      'video',
+      '3d',
+    ]);
+    expect(moveSectionByStep(['video', 'image', '3d'], 'video', -1)).toEqual([
+      'video',
+      'image',
+      '3d',
+    ]);
+
+    const initialOverrides = {
+      'model-a': { display_kind: '', sort_order: '', display_name: 'Model A', feature_project: '' },
+    };
+    const reordered = reorderModelsInSection(
+      initialOverrides,
+      [['model-a'], ['model-b', 'model-b2'], ['model-c']],
+      2,
+      0,
+      'media_processing',
+    );
+    expect(reordered['model-c'].sort_order).toBe(10);
+    expect(reordered['model-a'].sort_order).toBe(20);
+    expect(reordered['model-a'].display_name).toBe('Model A');
+    expect(reordered['model-b'].sort_order).toBe(30);
+    expect(reordered['model-b2'].sort_order).toBe(30);
+
+    const moved = moveModelGroupToSection(
+      reordered,
+      ['model-c'],
+      '3d',
+      [['hy-3d-3.6']],
+      0,
+    );
+    expect(moved['model-c'].display_kind).toBe('3d');
+    expect(moved['model-c'].sort_order).toBe(10);
+    expect(moved['hy-3d-3.6'].sort_order).toBe(20);
+
+    const previewed = applyLayoutOverridesToRows(
+      [{ model_name: 'model-c', display_kind: 'video' }],
+      moved,
+    );
+    expect(previewed[0].display_kind).toBe('3d');
+    expect(previewed[0].display_kind_override).toBe(true);
+    expect(previewed[0].sort_order).toBe(10);
+
+    expect(hasLayoutDraftChanges(initialOverrides, moved, [], [])).toBe(true);
+    expect(hasLayoutDraftChanges(initialOverrides, initialOverrides, [], ['video', 'image', '3d'])).toBe(false);
+    expect(hasLayoutDraftChanges(initialOverrides, initialOverrides, [], ['3d', 'video', 'image'])).toBe(true);
   });
 });

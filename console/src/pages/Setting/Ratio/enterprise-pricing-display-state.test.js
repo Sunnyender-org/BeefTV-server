@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  DEFAULT_ENTERPRISE_SECTION_ORDER,
   buildEnterprisePricingDisplayValue,
+  buildEnterprisePricingSectionOrderValue,
   hasCustomDisplayOverride,
   parseEnterprisePricingDisplayValue,
+  parseEnterprisePricingSectionOrder,
+  resolveOrderedDisplayKinds,
   validateEnterprisePricingDisplayDraft,
 } from './enterprise-pricing-display-state';
 
@@ -65,5 +69,26 @@ describe('enterprise-pricing-display-state', () => {
         'flashvsr-plus-beeftv': { sort_order: 10001 },
       }),
     ).toContain('超出范围');
+  });
+
+  test('parses, resolves, and serializes EnterprisePricingSectionOrder', () => {
+    expect(parseEnterprisePricingSectionOrder('["3D","video","video","bad"]')).toEqual(['3d', 'video']);
+    expect(parseEnterprisePricingSectionOrder('{broken')).toEqual([]);
+    expect(resolveOrderedDisplayKinds(['3d', 'video'])).toEqual([
+      '3d',
+      'video',
+      ...DEFAULT_ENTERPRISE_SECTION_ORDER.filter((k) => k !== '3d' && k !== 'video'),
+    ]);
+    expect(buildEnterprisePricingSectionOrderValue(DEFAULT_ENTERPRISE_SECTION_ORDER)).toBe('');
+    expect(JSON.parse(buildEnterprisePricingSectionOrderValue(['image', 'video']))).toEqual([
+      'image',
+      'video',
+      '3d',
+      'audio',
+      'text',
+      'upscale',
+      'media_processing',
+      'web_tools',
+    ]);
   });
 });

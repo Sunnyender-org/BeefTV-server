@@ -66,3 +66,41 @@ func TestGetEnterprisePricingDisplayOverridesGracefullyHandlesBrokenOption(t *te
 	require.Equal(t, "media_processing", overrides["birefnet-beeftv"].DisplayKind)
 	require.Equal(t, 2, *overrides["birefnet-beeftv"].SortOrder)
 }
+
+func TestParseAndGetEnterprisePricingSectionOrder(t *testing.T) {
+	parsed, err := ParseEnterprisePricingSectionOrder(`["3D", "video", "image", "audio", "text", "upscale", "media_processing", "web_tools"]`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"3d", "video", "image", "audio", "text", "upscale", "media_processing", "web_tools"}, parsed)
+
+	empty, err := ParseEnterprisePricingSectionOrder("   ")
+	require.NoError(t, err)
+	require.Empty(t, empty)
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"non-array json", `{"video":1}`},
+		{"invalid kind", `["video","unknown"]`},
+		{"duplicate kind", `["video","VIDEO"]`},
+		{"empty item", `["video",""]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseEnterprisePricingSectionOrder(tc.raw)
+			require.Error(t, err)
+			require.Error(t, ValidateEnterprisePricingSectionOrderJSON(tc.raw))
+		})
+	}
+
+	oldMap := common.OptionMap
+	common.OptionMap = map[string]string{
+		EnterprisePricingSectionOrderOptionKey: `{broken`,
+	}
+	t.Cleanup(func() { common.OptionMap = oldMap })
+
+	require.Nil(t, GetEnterprisePricingSectionOrder())
+
+	common.OptionMap[EnterprisePricingSectionOrderOptionKey] = `["image","video"]`
+	require.Equal(t, []string{"image", "video"}, GetEnterprisePricingSectionOrder())
+}

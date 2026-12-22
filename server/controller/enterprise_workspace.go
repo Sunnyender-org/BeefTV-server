@@ -135,6 +135,9 @@ func GetEnterpriseCatalog(c *gin.Context) {
 	}
 	snapshot := getEnterpriseCatalogSnapshot(c)
 	body := gin.H{"models": snapshot.PriceRows, "currency": "CNY"}
+	if sectionOrder := model.GetEnterprisePricingSectionOrder(); len(sectionOrder) > 0 {
+		body["section_order"] = sectionOrder
+	}
 	if capabilities := enterpriseCatalogCapabilities(snapshot.Models); len(capabilities) > 0 {
 		body["capabilities"] = capabilities
 	}
@@ -155,8 +158,12 @@ func GetEnterpriseCatalog(c *gin.Context) {
 // inspect live categories, ordering, and discounts from any admin host.
 func GetEnterprisePricingPreview(c *gin.Context) {
 	rows := enterprisePriceRows(enterpriseAvailablePricing(c))
-	common.ApiSuccess(c, gin.H{
+	body := gin.H{
 		"models":   rows,
 		"currency": "CNY",
-	})
+	}
+	if sectionOrder := model.GetEnterprisePricingSectionOrder(); len(sectionOrder) > 0 {
+		body["section_order"] = sectionOrder
+	}
+	common.ApiSuccess(c, body)
 }

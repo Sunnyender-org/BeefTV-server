@@ -632,7 +632,7 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 		return "3d"
 	}
 	if _, ok := ratio_setting.TokenHubPrevisPricingFor(lower); ok {
-		return "video"
+		return "3d"
 	}
 	if row.Mode == "video_tokens" || len(row.VideoTokenRates) > 0 || len(row.PerSecond) > 0 {
 		return "video"

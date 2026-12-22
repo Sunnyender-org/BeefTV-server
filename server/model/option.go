@@ -543,6 +543,10 @@ func validateOptionValue(key, value string) error {
 		if err := ValidateEnterprisePricingDisplayJSON(value); err != nil {
 			return err
 		}
+	case EnterprisePricingSectionOrderOptionKey:
+		if err := ValidateEnterprisePricingSectionOrderJSON(value); err != nil {
+			return err
+		}
 	case OfficialUSDPriceReferencesOptionKey:
 		if err := ValidateOfficialUSDPriceReferencesJSON(value); err != nil {
 			return err

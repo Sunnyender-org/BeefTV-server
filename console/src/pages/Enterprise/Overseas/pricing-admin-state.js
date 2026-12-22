@@ -8,10 +8,15 @@ import { videoTokenSecondCNY } from '../../../helpers/video-token-pricing';
 import { groupImageTierKeys } from '../../Setting/Ratio/image-tier-pricing';
 import {
   ENTERPRISE_PRICING_DISPLAY_OPTION_KEY,
+  ENTERPRISE_PRICING_SECTION_ORDER_OPTION_KEY,
+  buildEnterprisePricingDisplayValue,
+  buildEnterprisePricingSectionOrderValue,
   hasCustomDisplayOverride,
   normalizeDisplayModelKey,
   normalizeDisplayOverrideRow,
   parseEnterprisePricingDisplayValue,
+  parseEnterprisePricingSectionOrder,
+  resolveOrderedDisplayKinds,
 } from '../../Setting/Ratio/enterprise-pricing-display-state';
 import {
   OFFICIAL_MODEL_PRICES_BUILTIN_KEY,
@@ -56,6 +61,9 @@ export function extractAdminPricingOptions(rawOptions) {
   return {
     displayOverrides: parseEnterprisePricingDisplayValue(
       optionMap[ENTERPRISE_PRICING_DISPLAY_OPTION_KEY],
+    ),
+    sectionOrder: parseEnterprisePricingSectionOrder(
+      optionMap[ENTERPRISE_PRICING_SECTION_ORDER_OPTION_KEY],
     ),
     officialDraft: parseOfficialModelPricesValue(
       optionMap[OFFICIAL_MODEL_PRICES_OPTION_KEY],
@@ -703,4 +711,199 @@ export function computeLiveOfficialPreview({
   }
 
   return null;
+}
+
+export const SECTION_KEY_TO_DISPLAY_KIND = {
+  video: 'video',
+  image: 'image',
+  '3d': '3d',
+  audio: 'audio',
+  text: 'text',
+  upscale: 'upscale',
+  mediaProcessing: 'media_processing',
+  webTools: 'web_tools',
+};
+
+export const DISPLAY_KIND_TO_SECTION_KEY = Object.fromEntries(
+  Object.entries(SECTION_KEY_TO_DISPLAY_KIND).map(([k, v]) => [v, k]),
+);
+
+function cloneDisplayOverridesMap(overrides = {}) {
+  const next = {};
+  for (const [key, value] of Object.entries(overrides || {})) {
+    const normalized = normalizeDisplayModelKey(key);
+    if (!normalized) continue;
+    next[normalized] = normalizeDisplayOverrideRow(value);
+  }
+  return next;
+}
+
+export function applyLayoutOverridesToRows(rows = [], displayOverrides = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const overrides = displayOverrides || {};
+  return rows.map((row) => {
+    const key = normalizeDisplayModelKey(row?.model_name);
+    if (!key) return row;
+    const ov = overrides[key];
+    if (!ov) return row;
+    const normalized = normalizeDisplayOverrideRow(ov);
+    const next = { ...row };
+    if (normalized.display_kind) {
+      next.display_kind = normalized.display_kind;
+      next.display_kind_override = true;
+    }
+    if (normalized.sort_order !== '' && normalized.sort_order !== null && normalized.sort_order !== undefined) {
+      next.sort_order = normalized.sort_order;
+    } else if ('sort_order' in next) {
+      delete next.sort_order;
+    }
+    if (normalized.display_name && normalized.display_name.trim()) {
+      next.display_name = normalized.display_name.trim();
+    }
+    if (normalized.feature_project && normalized.feature_project.trim()) {
+      next.feature_project = normalized.feature_project.trim();
+    }
+    return next;
+  });
+}
+
+export function reorderSectionList(kinds = [], fromKind, toKind, position = null) {
+  const list = [...kinds];
+  const fromIdx = list.indexOf(fromKind);
+  const toIdx = list.indexOf(toKind);
+  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return list;
+  const [moved] = list.splice(fromIdx, 1);
+  if (position === 'before' || position === 'after') {
+    const anchorIdx = list.indexOf(toKind);
+    const insertIdx = position === 'after' ? anchorIdx + 1 : anchorIdx;
+    list.splice(insertIdx, 0, moved);
+  } else {
+    list.splice(toIdx, 0, moved);
+  }
+  return list;
+}
+
+export function moveSectionByStep(kinds = [], kind, delta) {
+  const list = [...kinds];
+  const idx = list.indexOf(kind);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= list.length || nextIdx === idx) {
+    return list;
+  }
+  const [moved] = list.splice(idx, 1);
+  list.splice(nextIdx, 0, moved);
+  return list;
+}
+
+function writeDisplayEntry(map, modelName, patch) {
+  const key = normalizeDisplayModelKey(modelName);
+  if (!key) return;
+  const current = normalizeDisplayOverrideRow(map[key]);
+  const updated = normalizeDisplayOverrideRow({ ...current, ...patch });
+  if (hasCustomDisplayOverride(updated)) {
+    map[key] = updated;
+  } else {
+    delete map[key];
+  }
+}
+
+export function reorderModelsInSection(
+  displayOverrides = {},
+  sectionModelGroups = [],
+  fromGroupIdx,
+  toGroupIdx,
+  sectionDisplayKind = '',
+) {
+  const groups = (sectionModelGroups || []).map((g) =>
+    Array.isArray(g) ? g.filter(Boolean) : g?.modelNames ? [...g.modelNames].filter(Boolean) : [g].filter(Boolean),
+  );
+  if (
+    fromGroupIdx < 0 ||
+    toGroupIdx < 0 ||
+    fromGroupIdx >= groups.length ||
+    toGroupIdx >= groups.length ||
+    fromGroupIdx === toGroupIdx
+  ) {
+    return cloneDisplayOverridesMap(displayOverrides);
+  }
+  const [moved] = groups.splice(fromGroupIdx, 1);
+  groups.splice(toGroupIdx, 0, moved);
+
+  const next = cloneDisplayOverridesMap(displayOverrides);
+  groups.forEach((modelNames, idx) => {
+    const sortOrder = (idx + 1) * 10;
+    for (const modelName of modelNames) {
+      const patch = { sort_order: sortOrder };
+      if (sectionDisplayKind) {
+        const currentKind = normalizeDisplayOverrideRow(next[normalizeDisplayModelKey(modelName)]).display_kind;
+        if (currentKind) {
+          patch.display_kind = currentKind;
+        }
+      }
+      writeDisplayEntry(next, modelName, patch);
+    }
+  });
+  return next;
+}
+
+export function moveModelGroupToSection(
+  displayOverrides = {},
+  modelNames = [],
+  targetDisplayKind,
+  targetSectionGroups = [],
+  insertIndex = null,
+) {
+  const moving = (Array.isArray(modelNames) ? modelNames : [modelNames])
+    .map((m) => String(m || '').trim())
+    .filter(Boolean);
+  if (moving.length === 0 || !targetDisplayKind) {
+    return cloneDisplayOverridesMap(displayOverrides);
+  }
+  const movingSet = new Set(moving.map(normalizeDisplayModelKey));
+  const groups = (targetSectionGroups || [])
+    .map((g) =>
+      Array.isArray(g)
+        ? g.filter(Boolean)
+        : g?.modelNames
+          ? [...g.modelNames].filter(Boolean)
+          : [g].filter(Boolean),
+    )
+    .filter((names) => names.length > 0 && !names.every((n) => movingSet.has(normalizeDisplayModelKey(n))));
+
+  const boundedIdx =
+    insertIndex === null || insertIndex === undefined || !Number.isInteger(insertIndex)
+      ? groups.length
+      : Math.max(0, Math.min(groups.length, insertIndex));
+  groups.splice(boundedIdx, 0, moving);
+
+  const next = cloneDisplayOverridesMap(displayOverrides);
+  groups.forEach((names, idx) => {
+    const sortOrder = (idx + 1) * 10;
+    for (const name of names) {
+      const isMoved = movingSet.has(normalizeDisplayModelKey(name));
+      writeDisplayEntry(next, name, {
+        ...(isMoved ? { display_kind: targetDisplayKind } : {}),
+        sort_order: sortOrder,
+      });
+    }
+  });
+  return next;
+}
+
+export function hasLayoutDraftChanges(
+  savedDisplayOverrides = {},
+  draftDisplayOverrides = {},
+  savedSectionOrder = [],
+  draftSectionOrder = [],
+) {
+  const displayChanged =
+    buildEnterprisePricingDisplayValue(savedDisplayOverrides) !==
+    buildEnterprisePricingDisplayValue(draftDisplayOverrides);
+  const savedOrderVal = buildEnterprisePricingSectionOrderValue(
+    resolveOrderedDisplayKinds(savedSectionOrder),
+  );
+  const draftOrderVal = buildEnterprisePricingSectionOrderValue(
+    resolveOrderedDisplayKinds(draftSectionOrder),
+  );
+  return displayChanged || savedOrderVal !== draftOrderVal;
 }

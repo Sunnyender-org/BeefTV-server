@@ -16,14 +16,42 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Check, Copy, Pencil, RefreshCw } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  GripVertical,
+  Pencil,
+  RefreshCw,
+} from 'lucide-react';
 import { UserContext } from '../../../context/User';
 import { ENTERPRISE_PRICEBOOK_URL } from '../../Setting/Ratio/enterprise-cny-pricebook-state';
 import {
+  ENTERPRISE_DISPLAY_KIND_OPTIONS,
+  ENTERPRISE_PRICING_DISPLAY_OPTION_KEY,
+  ENTERPRISE_PRICING_SECTION_ORDER_OPTION_KEY,
+  buildEnterprisePricingDisplayValue,
+  buildEnterprisePricingSectionOrderValue,
+  resolveOrderedDisplayKinds,
+} from '../../Setting/Ratio/enterprise-pricing-display-state';
+import {
+  DISPLAY_KIND_TO_SECTION_KEY,
+  SECTION_KEY_TO_DISPLAY_KIND,
+  applyLayoutOverridesToRows,
   collectHiddenAdminModels,
   extractAdminPricingOptions,
   groupEnterprisePricebookItems,
+  hasLayoutDraftChanges,
+  moveModelGroupToSection,
+  moveSectionByStep,
+  reorderModelsInSection,
+  reorderSectionList,
 } from './pricing-admin-state';
+import {
+  buildOfficialModelPricesOptionValue,
+  OFFICIAL_MODEL_PRICES_OPTION_KEY,
+} from '../../Setting/Ratio/official-model-price-state';
 import { API, invalidateAPIGetCache } from './runtime';
 
 const PricingModelEditorDrawer = lazy(() =>
@@ -182,17 +210,6 @@ export function formatOfficialComparison(row) {
     title: parts.join('; '),
   };
 }
-
-const DISPLAY_KIND_TO_SECTION = {
-  video: 'video',
-  image: 'image',
-  audio: 'audio',
-  text: 'text',
-  '3d': '3d',
-  upscale: 'upscale',
-  media_processing: 'mediaProcessing',
-  web_tools: 'webTools',
-};
 
 const UPSCALE_MODELS = {
   'flashvsr-plus-beeftv': { order: 1, name: 'FlashVSR+ 视频超分', project: '视频超分' },
@@ -353,7 +370,7 @@ export function webToolSpec(row) {
 
 export function pricingKind(row) {
   if (row?.display_kind_override) {
-    const overridden = DISPLAY_KIND_TO_SECTION[row.display_kind];
+    const overridden = DISPLAY_KIND_TO_SECTION_KEY[row.display_kind];
     if (overridden) return overridden;
   }
   const key = String(row?.model_name || '').trim().toLowerCase();
@@ -366,8 +383,8 @@ export function pricingKind(row) {
   }
   if (mediaProcessingSpec(row)) return 'mediaProcessing';
   if (webToolSpec(row)) return 'webTools';
-  if (DISPLAY_KIND_TO_SECTION[row?.display_kind]) {
-    return DISPLAY_KIND_TO_SECTION[row.display_kind];
+  if (DISPLAY_KIND_TO_SECTION_KEY[row?.display_kind]) {
+    return DISPLAY_KIND_TO_SECTION_KEY[row.display_kind];
   }
   if (row?.video_token_rates?.length) return 'video';
   if (/music|speech|asr|-tts/.test(key)) return 'audio';
@@ -398,25 +415,34 @@ export function groupPricingRows(rows = []) {
   return groups;
 }
 
-const VIDEO_MODEL_PRIORITY = [
-  'minimax-h3-beeftv',
-  'seedance-2.0-fast',
-  'seedance-2.0-mini',
-  'seedance-2.0',
-  'seedance-2.0-portrait',
-  'seedance-2.5',
-  'seedance-2.5-portrait',
-];
+const VIDEO_MODEL_PRIORITY = {
+  'minimax-h3-beeftv': 0,
+  happywan: 10,
+  'happywan-prime': 11,
+  'happywan-lite': 12,
+  'wan3.0-video': 20,
+  'wan3.0-video-prime': 21,
+  'kling-4.5-preview': 30,
+  'seedance-2.5': 40,
+  'seedance-2.5-flash': 41,
+  'seedance-2.0-fast': 42,
+  'seedance-2.0-mini': 43,
+  'seedance-2.0': 44,
+  'seedance-2.0-portrait': 45,
+  'seedance-2.5-portrait': 46,
+};
 
 export function videoModelRank(modelName = '') {
   const name = String(modelName).trim().toLowerCase();
-  const exact = VIDEO_MODEL_PRIORITY.indexOf(name);
-  if (exact >= 0) return exact;
-  if (name.startsWith('seedance')) return VIDEO_MODEL_PRIORITY.length;
-  if (name.startsWith('minimax-h3') || name.startsWith('minimax'))
-    return VIDEO_MODEL_PRIORITY.length + 1;
-  if (name.startsWith('kling')) return VIDEO_MODEL_PRIORITY.length + 2;
-  return VIDEO_MODEL_PRIORITY.length + 3;
+  if (Object.prototype.hasOwnProperty.call(VIDEO_MODEL_PRIORITY, name)) {
+    return VIDEO_MODEL_PRIORITY[name];
+  }
+  if (name.startsWith('happywan')) return 19;
+  if (name.startsWith('wan3')) return 29;
+  if (name.startsWith('kling')) return 39;
+  if (name.startsWith('seedance')) return 49;
+  if (name.startsWith('minimax-h3') || name.startsWith('minimax')) return 50;
+  return 60;
 }
 
 export function upscaleModelRank(modelName = '') {
@@ -449,12 +475,11 @@ export function buildMediaProcessingEntries(rows = []) {
   const mergeBuckets = new Map();
   for (const item of candidates) {
     const hasCustomPresentation = Boolean(
-      item.row?.display_name?.trim() ||
-        item.row?.feature_project?.trim() ||
-        customSortRank(item.row) !== null,
+      item.row?.display_name?.trim() || item.row?.feature_project?.trim(),
     );
+    const sortBucket = customSortRank(item.row) ?? 'default';
     if (item.spec.mergeGroup && !hasCustomPresentation) {
-      const sig = `${item.spec.mergeGroup}::${mediaProcessingRateKey(item.row)}`;
+      const sig = `${item.spec.mergeGroup}::${sortBucket}::${mediaProcessingRateKey(item.row)}`;
       let bucket = mergeBuckets.get(sig);
       if (!bucket) {
         bucket = { items: [] };
@@ -667,30 +692,121 @@ function OfficialComparison({ row, video = false }) {
   </span>;
 }
 
+function isPrevisModel(modelName = '') {
+  return /^wand-vega-previs-/i.test(String(modelName || '').trim());
+}
+
+function previsPriceItems(row) {
+  if (!isPrevisModel(row?.model_name) || row?.mode !== 'tokens') return null;
+  if (!TOKEN_PROJECTS.some(([key]) => isPositivePrice(row[key]))) return null;
+  const items = [];
+  for (const [key, project] of TOKEN_PROJECTS) {
+    if (isPositivePrice(row[key])) {
+      items.push({ spec: '720p', project, value: row[key], unit: TOKEN_UNIT });
+    }
+  }
+  items.push({ spec: '云端渲染', project: '3D 预演渲染', value: 0.21, unit: '分钟' });
+  return items;
+}
+
+function ModelSortControls({
+  label,
+  index,
+  total,
+  disabled = false,
+  dragDisabled = false,
+  onMoveUp,
+  onMoveDown,
+}) {
+  const sortHint = dragDisabled ? '清除筛选后可调整排序' : undefined;
+  return (
+    <div className='workspace-pricing-sort-controls' aria-label={`${label} 排序`}>
+      <span
+        className={`workspace-pricing-drag-handle${dragDisabled || disabled ? ' is-disabled' : ''}`}
+        title={sortHint || '拖拽调整顺序或跨分类移动'}
+        aria-hidden='true'
+      >
+        <GripVertical size={13} strokeWidth={1.75} />
+      </span>
+      <button
+        type='button'
+        className='workspace-pricing-move-btn'
+        disabled={disabled || dragDisabled || index <= 0}
+        onClick={onMoveUp}
+        aria-label={`上移 ${label}`}
+        title={sortHint || '上移'}
+      >
+        <ArrowUp size={12} strokeWidth={1.75} aria-hidden='true' />
+      </button>
+      <button
+        type='button'
+        className='workspace-pricing-move-btn'
+        disabled={disabled || dragDisabled || index >= total - 1}
+        onClick={onMoveDown}
+        aria-label={`下移 ${label}`}
+        title={sortHint || '下移'}
+      >
+        <ArrowDown size={12} strokeWidth={1.75} aria-hidden='true' />
+      </button>
+    </div>
+  );
+}
+
 function ComparisonCellContent({
   row,
   video = false,
   editMode = false,
   editDisabled = false,
+  dragDisabled = false,
+  staged = false,
+  currentDisplayKind = '',
+  onChangeKind,
   onEdit,
   editLabel = '',
 }) {
   if (!editMode || !onEdit) {
     return <OfficialComparison row={row} video={video} />;
   }
+  const kindTitle = dragDisabled ? '清除筛选后可调整分类' : undefined;
   return (
     <div className='workspace-pricing-comparison-edit'>
-      <OfficialComparison row={row} video={video} />
-      <button
-        type='button'
-        className='workspace-pricing-edit-btn'
-        disabled={editDisabled}
-        onClick={onEdit}
-        aria-label={`编辑 ${editLabel || row?.model_name || '价格'}`}
-      >
-        <Pencil size={12} strokeWidth={1.75} aria-hidden='true' />
-        <span>编辑</span>
-      </button>
+      <div className='workspace-pricing-comparison-edit-top'>
+        <OfficialComparison row={row} video={video} />
+        <span className='workspace-pricing-comparison-edit-actions'>
+          {staged ? <span className='workspace-pricing-staged-badge'>已改</span> : null}
+          <button
+            type='button'
+            className='workspace-pricing-edit-btn'
+            disabled={editDisabled}
+            onClick={onEdit}
+            aria-label={`编辑 ${editLabel || row?.model_name || '价格'}`}
+          >
+            <Pencil size={12} strokeWidth={1.75} aria-hidden='true' />
+            <span>编辑</span>
+          </button>
+        </span>
+      </div>
+      {onChangeKind && currentDisplayKind ? (
+        <select
+          className='workspace-pricing-kind-select'
+          value={currentDisplayKind}
+          disabled={editDisabled || dragDisabled}
+          title={kindTitle}
+          aria-label={`调整 ${editLabel || row?.model_name || '模型'} 分类`}
+          onChange={(event) => {
+            const nextKind = event.target.value;
+            if (nextKind && nextKind !== currentDisplayKind) {
+              onChangeKind(nextKind);
+            }
+          }}
+        >
+          {ENTERPRISE_DISPLAY_KIND_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
     </div>
   );
 }
@@ -834,15 +950,14 @@ export function videoPriceItems(row) {
     }
   }
   if (items.length === 0) {
-    if (row.mode === 'tokens' && TOKEN_PROJECTS.some(([key]) => isPositivePrice(row[key]))) {
-      const isPrevis = /^wand-vega-previs-/i.test(String(row.model_name || '').trim());
+    const previsItems = previsPriceItems(row);
+    if (previsItems) {
+      items.push(...previsItems);
+    } else if (row.mode === 'tokens' && TOKEN_PROJECTS.some(([key]) => isPositivePrice(row[key]))) {
       for (const [key, project] of TOKEN_PROJECTS) {
         if (isPositivePrice(row[key])) {
-          items.push({ spec: isPrevis ? '720p' : '—', project, value: row[key], unit: TOKEN_UNIT });
+          items.push({ spec: '—', project, value: row[key], unit: TOKEN_UNIT });
         }
-      }
-      if (isPrevis) {
-        items.push({ spec: '云端渲染', project: '3D 预演渲染', value: 0.21, unit: '分钟' });
       }
     } else {
       const customProject = typeof row.feature_project === 'string' ? row.feature_project.trim() : '';
@@ -942,7 +1057,87 @@ function SectionPricingNotes({ items = [] }) {
   ));
 }
 
-function VideoTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
+function modelRowClassName({ editMode, isDragging, dropPosition }) {
+  const classes = [];
+  if (editMode) classes.push('workspace-pricing-group--editable');
+  if (isDragging) classes.push('is-dragging');
+  if (dropPosition === 'before') classes.push('is-drop-before');
+  if (dropPosition === 'after') classes.push('is-drop-after');
+  return classes.length > 0 ? classes.join(' ') : undefined;
+}
+
+function modelTrClassName({ editMode, isDragging, dropPosition }) {
+  const classes = [];
+  if (editMode) classes.push('workspace-pricing-row--editable');
+  if (isDragging) classes.push('is-dragging');
+  if (dropPosition === 'before') classes.push('is-drop-before');
+  if (dropPosition === 'after') classes.push('is-drop-after');
+  return classes.length > 0 ? classes.join(' ') : undefined;
+}
+
+function dragRowProps({
+  editMode,
+  dragDisabled,
+  editDisabled,
+  sectionKey,
+  modelNames,
+  groupIndex,
+  dragHandlers,
+}) {
+  if (!editMode || !dragHandlers) return {};
+  const isDragging =
+    dragHandlers.dragging?.type === 'model' &&
+    dragHandlers.dragging?.sectionKey === sectionKey &&
+    dragHandlers.dragging?.groupIndex === groupIndex;
+  const isOver =
+    dragHandlers.dropTarget?.type === 'model' &&
+    dragHandlers.dropTarget?.sectionKey === sectionKey &&
+    dragHandlers.dropTarget?.groupIndex === groupIndex;
+  const dropPosition = isOver ? dragHandlers.dropTarget.position : null;
+  const canDrag = !dragDisabled && !editDisabled;
+  return {
+    isDragging,
+    dropPosition,
+    handlers: {
+      draggable: canDrag,
+      onDragStart: canDrag
+        ? (event) => dragHandlers.onModelDragStart(event, { sectionKey, modelNames, groupIndex })
+        : undefined,
+      onDragOver: canDrag
+        ? (event) => dragHandlers.onModelDragOver(event, { sectionKey, groupIndex })
+        : undefined,
+      onDrop: canDrag
+        ? (event) => dragHandlers.onModelDrop(event, { sectionKey, groupIndex })
+        : undefined,
+      onDragEnd: dragHandlers.onDragEnd,
+    },
+  };
+}
+
+function isModelGroupStaged(stagedModelNames, modelNames = []) {
+  if (!stagedModelNames || stagedModelNames.size === 0) return false;
+  return modelNames.some((name) => stagedModelNames.has(name));
+}
+
+function stableJSONString(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJSONString).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJSONString(value[k])}`).join(',')}}`;
+}
+
+function VideoTable({
+  rows,
+  capabilities,
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   const hasTokenVideoRef = rows.some(row =>
     (row.video_token_rates || []).some(rate => isPositivePrice(rate?.input_cny)),
   );
@@ -953,12 +1148,40 @@ function VideoTable({ rows, capabilities, editMode = false, editDisabled = false
   }));
   return <>
     <PriceTable label='视频模型价格' columns={['模型', '单价', '单位', '分辨率', '计费项目']} specs>
-      {rows.map(row => {
+      {rows.map((row, rowIndex) => {
         const items = videoPriceItems(row);
         const cap = capabilities?.[row.model_name];
         const label = row.display_name?.trim() || seedanceDisplayName(row.model_name) || row.model_name;
-        return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
-          {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} video /><ModelCapabilityTags capability={cap} /></th>}
+        const modelNames = [row.model_name];
+        const drag = dragRowProps({
+          editMode,
+          dragDisabled,
+          editDisabled,
+          sectionKey: 'video',
+          modelNames,
+          groupIndex: rowIndex,
+          dragHandlers,
+        });
+        return <tbody
+          key={row.model_name}
+          className={modelRowClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+          {...drag.handlers}
+        >{items.map((item, index) => <tr key={index}>
+          {index === 0 && <th scope='rowgroup' rowSpan={items.length}>
+            <ModelName row={row} video />
+            <ModelCapabilityTags capability={cap} />
+            {editMode && (
+              <ModelSortControls
+                label={label}
+                index={rowIndex}
+                total={rows.length}
+                disabled={editDisabled}
+                dragDisabled={dragDisabled}
+                onMoveUp={() => onMoveModel?.('video', rowIndex, -1)}
+                onMoveDown={() => onMoveModel?.('video', rowIndex, 1)}
+              />
+            )}
+          </th>}
           <td><Price value={item.value} title={item.title} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
           {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
             <ComparisonCellContent
@@ -966,6 +1189,10 @@ function VideoTable({ rows, capabilities, editMode = false, editDisabled = false
               video
               editMode={editMode}
               editDisabled={editDisabled}
+              dragDisabled={dragDisabled}
+              staged={isModelGroupStaged(stagedModelNames, modelNames)}
+              currentDisplayKind='video'
+              onChangeKind={(nextKind) => onChangeModelKind?.('video', modelNames, nextKind)}
               editLabel={label}
               onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
             />
@@ -978,7 +1205,18 @@ function VideoTable({ rows, capabilities, editMode = false, editDisabled = false
   </>;
 }
 
-function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = false, onEditModel }) {
+function UpscaleTable({
+  rows,
+  capabilities,
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   const preparedRows = rows.map((row) => {
     const key = String(row.model_name || '').trim().toLowerCase();
     const fallbackName = UPSCALE_MODELS[key]?.name || '';
@@ -988,76 +1226,199 @@ function UpscaleTable({ rows, capabilities, editMode = false, editDisabled = fal
   });
   return <>
     <PriceTable label='超分模型价格' columns={['模型', '单价', '单位', '规格', '计费项目']} specs>
-      {preparedRows.map(({ row, fallbackName, label, cap, items }) => (
-        <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
-          {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} fallbackName={fallbackName} /><ModelCapabilityTags capability={cap} /></th>}
-          <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
-          <td>{item.unit}</td>
-          <td>{item.spec}</td>
-          <td>{item.project}</td>
-          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
-            <ComparisonCellContent
-              row={row}
-              video
-              editMode={editMode}
-              editDisabled={editDisabled}
-              editLabel={label}
-              onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
-            />
-          </td>}
-        </tr>)}</tbody>
-      ))}
+      {preparedRows.map(({ row, fallbackName, label, cap, items }, rowIndex) => {
+        const modelNames = [row.model_name];
+        const drag = dragRowProps({
+          editMode,
+          dragDisabled,
+          editDisabled,
+          sectionKey: 'upscale',
+          modelNames,
+          groupIndex: rowIndex,
+          dragHandlers,
+        });
+        return (
+          <tbody
+            key={row.model_name}
+            className={modelRowClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+            {...drag.handlers}
+          >{items.map((item, index) => <tr key={index}>
+            {index === 0 && <th scope='rowgroup' rowSpan={items.length}>
+              <ModelName row={row} fallbackName={fallbackName} />
+              <ModelCapabilityTags capability={cap} />
+              {editMode && (
+                <ModelSortControls
+                  label={label}
+                  index={rowIndex}
+                  total={preparedRows.length}
+                  disabled={editDisabled}
+                  dragDisabled={dragDisabled}
+                  onMoveUp={() => onMoveModel?.('upscale', rowIndex, -1)}
+                  onMoveDown={() => onMoveModel?.('upscale', rowIndex, 1)}
+                />
+              )}
+            </th>}
+            <td>{item.invoiceBilling ? <span className='workspace-pricing-money' title={item.title}>按实账结算</span> : <Price value={item.value} title={item.title} />}</td>
+            <td>{item.unit}</td>
+            <td>{item.spec}</td>
+            <td>{item.project}</td>
+            {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={items.length}>
+              <ComparisonCellContent
+                row={row}
+                video
+                editMode={editMode}
+                editDisabled={editDisabled}
+                dragDisabled={dragDisabled}
+                staged={isModelGroupStaged(stagedModelNames, modelNames)}
+                currentDisplayKind='upscale'
+                onChangeKind={(nextKind) => onChangeModelKind?.('upscale', modelNames, nextKind)}
+                editLabel={label}
+                onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
+              />
+            </td>}
+          </tr>)}</tbody>
+        );
+      })}
     </PriceTable>
     <SectionPricingNotes items={preparedRows.map(({ row, label }) => ({ key: row.model_name, label, note: row.pricing_note }))} />
   </>;
 }
 
-function MediaProcessingTable({ entries, capabilities = {}, editMode = false, editDisabled = false, onEditModel }) {
+function MediaProcessingTable({
+  entries,
+  capabilities = {},
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   return <>
     <PriceTable label='媒体处理价格' columns={['功能', '单价', '单位', '分辨率', '计费项目']} specs>
-      {entries.map(entry => <tbody key={entry.key} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{entry.items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>{entry.showModelId ? <><ModelName row={entry.row} fallbackName={entry.featureName} /><ModelCapabilityTags capability={capabilities?.[entry.row.model_name]} /></> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}</th>}
-        <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
-        {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}>
-          <ComparisonCellContent
-            row={entry.row}
-            video
-            editMode={editMode}
-            editDisabled={editDisabled}
-            editLabel={entry.featureName}
-            onEdit={() =>
-              onEditModel?.(
-                entry.modelOptions?.length
-                  ? entry.modelOptions
-                  : [{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }],
-              )
-            }
-          />
-        </td>}
-      </tr>)}</tbody>)}
+      {entries.map((entry, entryIndex) => {
+        const modelNames = entry.modelOptions?.length
+          ? entry.modelOptions.map((o) => o.modelName)
+          : [entry.row.model_name];
+        const drag = dragRowProps({
+          editMode,
+          dragDisabled,
+          editDisabled,
+          sectionKey: 'mediaProcessing',
+          modelNames,
+          groupIndex: entryIndex,
+          dragHandlers,
+        });
+        return <tbody
+          key={entry.key}
+          className={modelRowClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+          {...drag.handlers}
+        >{entry.items.map((item, index) => <tr key={index}>
+          {index === 0 && <th scope='rowgroup' rowSpan={entry.items.length}>
+            {entry.showModelId ? <><ModelName row={entry.row} fallbackName={entry.featureName} /><ModelCapabilityTags capability={capabilities?.[entry.row.model_name]} /></> : <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>}
+            {editMode && (
+              <ModelSortControls
+                label={entry.featureName}
+                index={entryIndex}
+                total={entries.length}
+                disabled={editDisabled}
+                dragDisabled={dragDisabled}
+                onMoveUp={() => onMoveModel?.('mediaProcessing', entryIndex, -1)}
+                onMoveDown={() => onMoveModel?.('mediaProcessing', entryIndex, 1)}
+              />
+            )}
+          </th>}
+          <td><Price value={item.value} /></td><td>{item.unit}</td><td>{item.spec}</td><td>{item.project}</td>
+          {index === 0 && <td className='workspace-pricing-comparison-cell' rowSpan={entry.items.length}>
+            <ComparisonCellContent
+              row={entry.row}
+              video
+              editMode={editMode}
+              editDisabled={editDisabled}
+              dragDisabled={dragDisabled}
+              staged={isModelGroupStaged(stagedModelNames, modelNames)}
+              currentDisplayKind='media_processing'
+              onChangeKind={(nextKind) => onChangeModelKind?.('mediaProcessing', modelNames, nextKind)}
+              editLabel={entry.featureName}
+              onEdit={() =>
+                onEditModel?.(
+                  entry.modelOptions?.length
+                    ? entry.modelOptions
+                    : [{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }],
+                )
+              }
+            />
+          </td>}
+        </tr>)}</tbody>;
+      })}
     </PriceTable>
     <SectionPricingNotes items={entries.map((entry) => ({ key: entry.key, label: entry.featureName, note: entry.row?.pricing_note }))} />
   </>;
 }
 
-function WebToolsTable({ entries, editMode = false, editDisabled = false, onEditModel }) {
+function WebToolsTable({
+  entries,
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   return <>
     <PriceTable label='联网搜索价格' columns={['功能', '单价', '单位', '计费项目']}>
-      <tbody>{entries.map(entry => <tr key={entry.key} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
-        <th scope='row'><div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div></th>
-        <td><Price value={entry.value} /></td>
-        <td>{entry.unit}</td>
-        <td>{entry.project}</td>
-        <td className='workspace-pricing-comparison-cell'>
-          <ComparisonCellContent
-            row={entry.row}
-            editMode={editMode}
-            editDisabled={editDisabled}
-            editLabel={entry.featureName}
-            onEdit={() => onEditModel?.([{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }])}
-          />
-        </td>
-      </tr>)}</tbody>
+      <tbody>{entries.map((entry, entryIndex) => {
+        const modelNames = [entry.row.model_name];
+        const drag = dragRowProps({
+          editMode,
+          dragDisabled,
+          editDisabled,
+          sectionKey: 'webTools',
+          modelNames,
+          groupIndex: entryIndex,
+          dragHandlers,
+        });
+        return <tr
+          key={entry.key}
+          className={modelTrClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+          {...drag.handlers}
+        >
+          <th scope='row'>
+            <div className='workspace-pricing-model'><strong>{entry.featureName}</strong></div>
+            {editMode && (
+              <ModelSortControls
+                label={entry.featureName}
+                index={entryIndex}
+                total={entries.length}
+                disabled={editDisabled}
+                dragDisabled={dragDisabled}
+                onMoveUp={() => onMoveModel?.('webTools', entryIndex, -1)}
+                onMoveDown={() => onMoveModel?.('webTools', entryIndex, 1)}
+              />
+            )}
+          </th>
+          <td><Price value={entry.value} /></td>
+          <td>{entry.unit}</td>
+          <td>{entry.project}</td>
+          <td className='workspace-pricing-comparison-cell'>
+            <ComparisonCellContent
+              row={entry.row}
+              editMode={editMode}
+              editDisabled={editDisabled}
+              dragDisabled={dragDisabled}
+              staged={isModelGroupStaged(stagedModelNames, modelNames)}
+              currentDisplayKind='web_tools'
+              onChangeKind={(nextKind) => onChangeModelKind?.('webTools', modelNames, nextKind)}
+              editLabel={entry.featureName}
+              onEdit={() => onEditModel?.([{ modelName: entry.row.model_name, label: entry.featureName, row: entry.row }])}
+            />
+          </td>
+        </tr>;
+      })}</tbody>
     </PriceTable>
     <SectionPricingNotes items={entries.map((entry) => ({ key: entry.key, label: entry.featureName, note: entry.row?.pricing_note }))} />
   </>;
@@ -1183,6 +1544,8 @@ function ImageBillingDetails({ row }) {
 }
 
 function itemPrices(row, kind, capability = null) {
+  const previsItems = previsPriceItems(row);
+  if (previsItems) return previsItems;
   const seedreamItems = kind === 'image' && seedreamPriceItems(row);
   if (seedreamItems) return seedreamItems;
   if (kind === 'image' && row.model_name === 'kling-long-image-4.0') {
@@ -1273,7 +1636,21 @@ function itemPrices(row, kind, capability = null) {
   }];
 }
 
-function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = false, onEditModel }) {
+function ItemTable({
+  rows,
+  kind,
+  capabilities,
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  indexOffset = 0,
+  totalCount = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   const isInlineStandardImage = (row) =>
     kind === 'image' && Boolean(singleStandardImageItems(row));
   const rowHasTierDetails = (row) =>
@@ -1286,6 +1663,7 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
   const hasSpecs = rows.some(row =>
     row.resolution ||
     row.quality ||
+    isPrevisModel(row.model_name) ||
     (kind === 'image' && (
       SEEDREAM_MODELS[row.model_name] ||
       isInlineStandardImage(row) ||
@@ -1301,14 +1679,44 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
       label: row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name,
       note: row.pricing_note,
     }));
+  const displayKind = SECTION_KEY_TO_DISPLAY_KIND[kind] || kind;
+  const total = totalCount ?? rows.length;
   return <><PriceTable label={`${GLOBAL_PRICING_COPY.sections[kind].title}价格`} columns={columns} specs={hasSpecs}>
-    {rows.map(row => {
+    {rows.map((row, rowIndex) => {
+      const groupIndex = indexOffset + rowIndex;
       const cap = capabilities?.[row.model_name];
       const items = itemPrices(row, kind, cap);
       const hasTiers = rowHasTierDetails(row);
       const label = row.display_name?.trim() || SEEDREAM_MODELS[row.model_name]?.name || row.model_name;
-      return <tbody key={row.model_name} className={editMode ? 'workspace-pricing-group--editable' : undefined}>{items.map((item, index) => <tr key={index}>
-        {index === 0 && <th scope='rowgroup' rowSpan={items.length}><ModelName row={row} /><ModelCapabilityTags capability={cap} />
+      const modelNames = [row.model_name];
+      const drag = dragRowProps({
+        editMode,
+        dragDisabled,
+        editDisabled,
+        sectionKey: kind,
+        modelNames,
+        groupIndex,
+        dragHandlers,
+      });
+      return <tbody
+        key={row.model_name}
+        className={modelRowClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+        {...drag.handlers}
+      >{items.map((item, index) => <tr key={index}>
+        {index === 0 && <th scope='rowgroup' rowSpan={items.length}>
+          <ModelName row={row} />
+          <ModelCapabilityTags capability={cap} />
+          {editMode && (
+            <ModelSortControls
+              label={label}
+              index={rowIndex}
+              total={total}
+              disabled={editDisabled}
+              dragDisabled={dragDisabled}
+              onMoveUp={() => onMoveModel?.(kind, groupIndex, -1)}
+              onMoveDown={() => onMoveModel?.(kind, groupIndex, 1)}
+            />
+          )}
         </th>}
         <td>{item.tiered && !isPrice(item.value) ? '未开放' : item.freeLabel && isPrice(item.value) && Number(item.value) === 0 ? <span className='workspace-pricing-money'>免费</span> : <Price value={item.value} />}</td><td>{item.unit}</td>
         {hasSpecs && <td>{item.spec || [row.resolution, row.quality].filter(Boolean).join(' / ') || '—'}{item.autoQuality && <small className='workspace-image-auto-note'>按 {item.autoQuality} 计费</small>}{item.defaultNote && <small className='workspace-image-auto-note'>{item.defaultNote}</small>}</td>}
@@ -1318,6 +1726,10 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
             row={row}
             editMode={editMode}
             editDisabled={editDisabled}
+            dragDisabled={dragDisabled}
+            staged={isModelGroupStaged(stagedModelNames, modelNames)}
+            currentDisplayKind={displayKind}
+            onChangeKind={(nextKind) => onChangeModelKind?.(kind, modelNames, nextKind)}
             editLabel={label}
             onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
           />
@@ -1331,17 +1743,55 @@ function ItemTable({ rows, kind, capabilities, editMode = false, editDisabled = 
   </>;
 }
 
-function TextTable({ groups, editMode = false, editDisabled = false, onEditModel }) {
+function TextTable({
+  groups,
+  editMode = false,
+  editDisabled = false,
+  stagedModelNames = null,
+  dragDisabled = false,
+  dragHandlers = null,
+  onMoveModel,
+  onChangeModelKind,
+  onEditModel,
+}) {
   const rows = groups.flatMap(group => group.rows);
   const tokens = rows.filter(row => row.mode !== 'per_request');
   const requests = rows.filter(row => row.mode === 'per_request');
+  const tokensTotal = tokens.length;
   return <>
     {tokens.length > 0 && <>
       <PriceTable label='文本模型价格' columns={['模型', '输入', '输出', '缓存读取', '缓存写入', '单位']} text>
-        <tbody>{tokens.map(row => {
+        <tbody>{tokens.map((row, rowIndex) => {
           const label = row.display_name?.trim() || row.model_name;
-          return <tr key={row.model_name} className={editMode ? 'workspace-pricing-row--editable' : undefined}>
-            <th scope='row'><ModelName row={row} /></th>
+          const modelNames = [row.model_name];
+          const drag = dragRowProps({
+            editMode,
+            dragDisabled,
+            editDisabled,
+            sectionKey: 'text',
+            modelNames,
+            groupIndex: rowIndex,
+            dragHandlers,
+          });
+          return <tr
+            key={row.model_name}
+            className={modelTrClassName({ editMode, isDragging: drag.isDragging, dropPosition: drag.dropPosition })}
+            {...drag.handlers}
+          >
+            <th scope='row'>
+              <ModelName row={row} />
+              {editMode && (
+                <ModelSortControls
+                  label={label}
+                  index={rowIndex}
+                  total={tokensTotal}
+                  disabled={editDisabled}
+                  dragDisabled={dragDisabled}
+                  onMoveUp={() => onMoveModel?.('text', rowIndex, -1)}
+                  onMoveDown={() => onMoveModel?.('text', rowIndex, 1)}
+                />
+              )}
+            </th>
             {TOKEN_PROJECTS.map(([key]) => <td key={key}><Price value={row[key]} /></td>)}
             <td>{TOKEN_UNIT}</td>
             <td className='workspace-pricing-comparison-cell'>
@@ -1349,6 +1799,10 @@ function TextTable({ groups, editMode = false, editDisabled = false, onEditModel
                 row={row}
                 editMode={editMode}
                 editDisabled={editDisabled}
+                dragDisabled={dragDisabled}
+                staged={isModelGroupStaged(stagedModelNames, modelNames)}
+                currentDisplayKind='text'
+                onChangeKind={(nextKind) => onChangeModelKind?.('text', modelNames, nextKind)}
                 editLabel={label}
                 onEdit={() => onEditModel?.([{ modelName: row.model_name, label, row }])}
               />
@@ -1358,7 +1812,22 @@ function TextTable({ groups, editMode = false, editDisabled = false, onEditModel
       </PriceTable>
       <SectionPricingNotes items={tokens.map((row) => ({ key: row.model_name, label: row.display_name?.trim() || row.model_name, note: row.pricing_note }))} />
     </>}
-    {requests.length > 0 && <ItemTable rows={requests} kind='text' editMode={editMode} editDisabled={editDisabled} onEditModel={onEditModel} />}
+    {requests.length > 0 && (
+      <ItemTable
+        rows={requests}
+        kind='text'
+        editMode={editMode}
+        editDisabled={editDisabled}
+        stagedModelNames={stagedModelNames}
+        dragDisabled={dragDisabled}
+        dragHandlers={dragHandlers}
+        indexOffset={tokens.length}
+        totalCount={requests.length}
+        onMoveModel={onMoveModel}
+        onChangeModelKind={onChangeModelKind}
+        onEditModel={onEditModel}
+      />
+    )}
   </>;
 }
 
@@ -1374,11 +1843,32 @@ const PRICING_FILTERS = [
   { id: 'mediaProcessing', label: '媒体处理模型', kind: 'mediaProcessing' },
 ];
 
+function sectionGroupModelNames(sections, sectionKey) {
+  if (sectionKey === 'mediaProcessing') {
+    return (sections.mediaProcessing || []).map((entry) =>
+      entry.modelOptions?.length
+        ? entry.modelOptions.map((o) => o.modelName)
+        : [entry.row.model_name],
+    );
+  }
+  if (sectionKey === 'webTools') {
+    return (sections.webTools || []).map((entry) => [entry.row.model_name]);
+  }
+  if (sectionKey === 'text') {
+    const rows = (sections.text || []).flatMap((group) => group.rows);
+    const tokens = rows.filter((row) => row.mode !== 'per_request');
+    const requests = rows.filter((row) => row.mode === 'per_request');
+    return [...tokens, ...requests].map((row) => [row.model_name]);
+  }
+  return (sections[sectionKey] || []).map((row) => [row.model_name]);
+}
+
 export function GlobalPricingView({
   loading,
   error,
   rows = [],
   capabilities = {},
+  sectionOrder = [],
   initialFilter = 'all',
   onRetry,
   canEdit = false,
@@ -1386,6 +1876,18 @@ export function GlobalPricingView({
   adminLoading = false,
   adminError = '',
   hiddenModels = null,
+  hasAnyDraftChanges = false,
+  stagedModelNames = null,
+  savingLayout = false,
+  layoutError = '',
+  onSaveLayout,
+  onDiscardLayout,
+  onMoveSection,
+  onReorderSections,
+  onMoveModelInSection,
+  onReorderModelsInSection,
+  onChangeModelKind,
+  onMoveModelToSection,
   onToggleEditMode,
   onReloadAdmin,
   onEditModel,
@@ -1393,6 +1895,10 @@ export function GlobalPricingView({
   const [activeFilter, setActiveFilter] = useState(initialFilter);
   const [showHiddenPanel, setShowHiddenPanel] = useState(false);
   const [hiddenSearch, setHiddenSearch] = useState('');
+  const dragRef = useRef(null);
+  const [dragging, setDragging] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null);
+
   const visibleRows = useMemo(() => visibleSeedanceModels(rows), [rows]);
   const filterChips = useMemo(() => PRICING_FILTERS.map(filter => {
     const matches = visibleRows.filter(row =>
@@ -1405,14 +1911,194 @@ export function GlobalPricingView({
   const activeChip = filterChips.find(chip => chip.id === activeFilter && chip.matches.length > 0);
   const filteredRows = activeChip?.matches ?? visibleRows;
 
-  const sections = useMemo(() => splitPricingRows(filteredRows), [filteredRows]);
-  const kinds = ['video', 'image', '3d', 'audio', 'text', 'upscale', 'mediaProcessing', 'webTools'];
+  const allSections = useMemo(() => splitPricingRows(visibleRows), [visibleRows]);
+  const sections = useMemo(
+    () => (activeChip ? splitPricingRows(filteredRows) : allSections),
+    [activeChip, filteredRows, allSections],
+  );
+  const orderedDisplayKinds = useMemo(
+    () => resolveOrderedDisplayKinds(sectionOrder),
+    [sectionOrder],
+  );
+  const kinds = useMemo(
+    () =>
+      orderedDisplayKinds
+        .map((dk) => DISPLAY_KIND_TO_SECTION_KEY[dk])
+        .filter((key) => Boolean(key && GLOBAL_PRICING_COPY.sections[key])),
+    [orderedDisplayKinds],
+  );
   const availableKinds = kinds.filter(kind => sections[kind].length > 0);
   const hasDemoPrices = rows.some(row => isDemoNote(row.pricing_note));
   const docsSpecHref = `${beefTVDocsOrigin()}/docs/api/model-specs`;
   const effectiveEditMode = Boolean(canEdit && editMode);
-  const editDisabled = adminLoading || Boolean(adminError);
+  const editDisabled = adminLoading || Boolean(adminError) || savingLayout;
+  const sortDisabled = Boolean(activeChip) || editDisabled;
   const hiddenTotal = hiddenModels?.total || 0;
+
+  const clearDragState = useCallback(() => {
+    dragRef.current = null;
+    setDragging(null);
+    setDropTarget(null);
+  }, []);
+
+  const dragHandlers = useMemo(() => {
+    if (!effectiveEditMode) return null;
+    return {
+      dragging,
+      dropTarget,
+      onDragEnd: clearDragState,
+      onModelDragStart: (event, payload) => {
+        if (sortDisabled) {
+          event.preventDefault();
+          return;
+        }
+        event.stopPropagation();
+        const next = { type: 'model', ...payload };
+        dragRef.current = next;
+        setDragging(next);
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          try {
+            event.dataTransfer.setData('text/plain', payload.modelNames.join(','));
+          } catch {
+            // Ignore restricted dataTransfer environments.
+          }
+        }
+      },
+      onModelDragOver: (event, { sectionKey, groupIndex }) => {
+        const current = dragRef.current;
+        if (!current || current.type !== 'model' || sortDisabled) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        const rect = event.currentTarget.getBoundingClientRect();
+        const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        if (
+          dropTarget?.type !== 'model' ||
+          dropTarget?.sectionKey !== sectionKey ||
+          dropTarget?.groupIndex !== groupIndex ||
+          dropTarget?.position !== position
+        ) {
+          setDropTarget({ type: 'model', sectionKey, groupIndex, position });
+        }
+      },
+      onModelDrop: (event, { sectionKey, groupIndex }) => {
+        const current = dragRef.current;
+        if (!current || current.type !== 'model' || sortDisabled) {
+          clearDragState();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        const targetGroups = sectionGroupModelNames(sections, sectionKey);
+        if (current.sectionKey === sectionKey) {
+          let toIndex = position === 'before' ? groupIndex : groupIndex + 1;
+          if (current.groupIndex < toIndex) toIndex -= 1;
+          toIndex = Math.max(0, Math.min(targetGroups.length - 1, toIndex));
+          if (toIndex !== current.groupIndex) {
+            onReorderModelsInSection?.(sectionKey, current.groupIndex, toIndex, targetGroups);
+          }
+        } else {
+          const insertIndex = position === 'before' ? groupIndex : groupIndex + 1;
+          const targetDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey];
+          onMoveModelToSection?.(current.modelNames, targetDisplayKind, targetGroups, insertIndex);
+        }
+        clearDragState();
+      },
+      onSectionDragStart: (event, sectionKey) => {
+        if (sortDisabled) {
+          event.preventDefault();
+          return;
+        }
+        const displayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey];
+        const next = { type: 'section', sectionKey, displayKind };
+        dragRef.current = next;
+        setDragging(next);
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          try {
+            event.dataTransfer.setData('text/plain', displayKind);
+          } catch {
+            // Ignore restricted dataTransfer environments.
+          }
+        }
+      },
+      onSectionDragOver: (event, sectionKey) => {
+        const current = dragRef.current;
+        if (!current || sortDisabled) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        if (current.type === 'section') {
+          if (current.sectionKey === sectionKey) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          if (
+            dropTarget?.type !== 'section' ||
+            dropTarget?.sectionKey !== sectionKey ||
+            dropTarget?.position !== position
+          ) {
+            setDropTarget({ type: 'section', sectionKey, position });
+          }
+        } else if (current.type === 'model' && current.sectionKey !== sectionKey) {
+          if (
+            dropTarget?.type !== 'section-model' ||
+            dropTarget?.sectionKey !== sectionKey
+          ) {
+            setDropTarget({ type: 'section-model', sectionKey });
+          }
+        }
+      },
+      onSectionDrop: (event, sectionKey) => {
+        const current = dragRef.current;
+        if (!current || sortDisabled) {
+          clearDragState();
+          return;
+        }
+        event.preventDefault();
+        if (current.type === 'section' && current.sectionKey !== sectionKey) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          const toDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey];
+          onReorderSections?.(current.displayKind, toDisplayKind, position);
+        } else if (current.type === 'model' && current.sectionKey !== sectionKey) {
+          const targetDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey];
+          const targetGroups = sectionGroupModelNames(allSections, sectionKey);
+          onMoveModelToSection?.(current.modelNames, targetDisplayKind, targetGroups, null);
+        }
+        clearDragState();
+      },
+    };
+  }, [
+    effectiveEditMode,
+    dragging,
+    dropTarget,
+    sortDisabled,
+    sections,
+    allSections,
+    clearDragState,
+    onReorderModelsInSection,
+    onMoveModelToSection,
+    onReorderSections,
+  ]);
+
+  const handleMoveModel = useCallback(
+    (sectionKey, groupIndex, delta) => {
+      const targetGroups = sectionGroupModelNames(sections, sectionKey);
+      onMoveModelInSection?.(sectionKey, groupIndex, delta, targetGroups);
+    },
+    [sections, onMoveModelInSection],
+  );
+
+  const handleChangeModelKind = useCallback(
+    (fromSectionKey, modelNames, nextDisplayKind) => {
+      const targetSectionKey = DISPLAY_KIND_TO_SECTION_KEY[nextDisplayKind];
+      const targetGroups = targetSectionKey ? sectionGroupModelNames(allSections, targetSectionKey) : [];
+      onChangeModelKind?.(fromSectionKey, modelNames, nextDisplayKind, targetGroups);
+    },
+    [allSections, onChangeModelKind],
+  );
   const hiddenNeedle = hiddenSearch.trim().toLowerCase();
   const filteredUnpriced = useMemo(
     () =>
@@ -1446,12 +2132,41 @@ export function GlobalPricingView({
                 加载管理员价目失败：{adminError}
               </span>
             ) : (
-              <span>
-                编辑模式 · 点击任意模型右侧「编辑」可修改售价、官方参考价或分类排序
-              </span>
+              <div className='workspace-pricing-admin-status-stack'>
+                <span>
+                  {hasAnyDraftChanges
+                    ? '有未保存的改动（价格 / 排序 / 分类）· 点击右侧「保存改动」统一生效'
+                    : '编辑模式 · 可直接拖拽或上下排序、切换分类、点「编辑」改价，完成后统一点击顶部「保存改动」'}
+                </span>
+                {layoutError ? (
+                  <span className='workspace-pricing-admin-error' role='alert'>
+                    保存失败：{layoutError}
+                  </span>
+                ) : null}
+              </div>
             )}
           </div>
           <div className='workspace-pricing-admin-actions'>
+            {hasAnyDraftChanges && !adminLoading && !adminError ? (
+              <>
+                <button
+                  type='button'
+                  className='workspace-pricing-filter-btn'
+                  disabled={savingLayout}
+                  onClick={onDiscardLayout}
+                >
+                  放弃改动
+                </button>
+                <button
+                  type='button'
+                  className='workspace-pricing-save-layout-btn'
+                  disabled={savingLayout}
+                  onClick={onSaveLayout}
+                >
+                  {savingLayout ? '正在保存…' : '保存改动'}
+                </button>
+              </>
+            ) : null}
             {hiddenTotal > 0 && !adminLoading && !adminError ? (
               <button
                 type='button'
@@ -1591,10 +2306,11 @@ export function GlobalPricingView({
                       : 'global-button workspace-pricing-mode-btn'
                   }
                   aria-pressed={effectiveEditMode}
+                  disabled={savingLayout}
                   onClick={onToggleEditMode}
                 >
                   <Pencil size={15} strokeWidth={1.75} aria-hidden='true' />
-                  <span>{effectiveEditMode ? '退出编辑' : '编辑价格'}</span>
+                  <span>{effectiveEditMode ? '退出编辑' : '编辑价目表'}</span>
                 </button>
               </div>
             )}
@@ -1641,18 +2357,104 @@ export function GlobalPricingView({
                     </a>
                   </span>
                 </div>
-                {availableKinds.map(kind => <section key={kind} aria-labelledby={`pricing-${kind}-title`}>
-                  <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>{GLOBAL_PRICING_COPY.sections[kind].title}</h2>
-                  {kind === 'video' ? <VideoTable rows={sections.video} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} /> : kind === 'upscale' ? (
-                    <UpscaleTable rows={sections.upscale} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
-                  ) : kind === 'mediaProcessing' ? (
-                    <MediaProcessingTable entries={sections.mediaProcessing} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
-                  ) : kind === 'webTools' ? (
-                    <WebToolsTable entries={sections.webTools} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
-                  ) : kind === 'text' ? (
-                    <TextTable groups={sections.text} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />
-                  ) : <ItemTable rows={sections[kind]} kind={kind} capabilities={capabilities} editMode={effectiveEditMode} editDisabled={editDisabled} onEditModel={onEditModel} />}
-                </section>)}
+                {availableKinds.map((kind, sectionIndex) => {
+                  const sectionDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[kind] || kind;
+                  const sectionIsDragging =
+                    dragHandlers?.dragging?.type === 'section' &&
+                    dragHandlers?.dragging?.sectionKey === kind;
+                  const sectionDropBefore =
+                    dragHandlers?.dropTarget?.type === 'section' &&
+                    dragHandlers?.dropTarget?.sectionKey === kind &&
+                    dragHandlers?.dropTarget?.position === 'before';
+                  const sectionDropAfter =
+                    dragHandlers?.dropTarget?.type === 'section' &&
+                    dragHandlers?.dropTarget?.sectionKey === kind &&
+                    dragHandlers?.dropTarget?.position === 'after';
+                  const sectionModelDrop =
+                    dragHandlers?.dropTarget?.type === 'section-model' &&
+                    dragHandlers?.dropTarget?.sectionKey === kind;
+                  const sectionClasses = [
+                    'workspace-pricing-section',
+                    sectionIsDragging ? 'is-dragging' : '',
+                    sectionDropBefore ? 'is-drop-before' : '',
+                    sectionDropAfter ? 'is-drop-after' : '',
+                    sectionModelDrop ? 'is-section-drop-target' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const tableSharedProps = {
+                    editMode: effectiveEditMode,
+                    editDisabled,
+                    stagedModelNames,
+                    dragDisabled: sortDisabled,
+                    dragHandlers,
+                    onMoveModel: handleMoveModel,
+                    onChangeModelKind: handleChangeModelKind,
+                    onEditModel,
+                  };
+                  return (
+                    <section
+                      key={kind}
+                      className={sectionClasses}
+                      aria-labelledby={`pricing-${kind}-title`}
+                      onDragOver={effectiveEditMode ? (event) => dragHandlers?.onSectionDragOver(event, kind) : undefined}
+                      onDrop={effectiveEditMode ? (event) => dragHandlers?.onSectionDrop(event, kind) : undefined}
+                    >
+                      <div className='workspace-pricing-section-head'>
+                        <h2 id={`pricing-${kind}-title`} className='workspace-pricing-heading'>
+                          {GLOBAL_PRICING_COPY.sections[kind].title}
+                        </h2>
+                        {effectiveEditMode && (
+                          <div className='workspace-pricing-section-controls' aria-label={`${GLOBAL_PRICING_COPY.sections[kind].title} 分类排序`}>
+                            <span
+                              className={`workspace-pricing-drag-handle${sortDisabled ? ' is-disabled' : ''}`}
+                              draggable={!sortDisabled}
+                              onDragStart={!sortDisabled ? (event) => dragHandlers?.onSectionDragStart(event, kind) : undefined}
+                              onDragEnd={dragHandlers?.onDragEnd}
+                              title={sortDisabled ? '清除筛选后可调整分类顺序' : '拖拽调整分类顺序'}
+                              aria-hidden='true'
+                            >
+                              <GripVertical size={13} strokeWidth={1.75} />
+                            </span>
+                            <button
+                              type='button'
+                              className='workspace-pricing-move-btn'
+                              disabled={sortDisabled || sectionIndex <= 0}
+                              onClick={() => onMoveSection?.(sectionDisplayKind, -1, availableKinds.map((k) => SECTION_KEY_TO_DISPLAY_KIND[k] || k))}
+                              aria-label={`上移分类 ${GLOBAL_PRICING_COPY.sections[kind].title}`}
+                              title={sortDisabled ? '清除筛选后可调整分类顺序' : '上移分类'}
+                            >
+                              <ArrowUp size={12} strokeWidth={1.75} aria-hidden='true' />
+                            </button>
+                            <button
+                              type='button'
+                              className='workspace-pricing-move-btn'
+                              disabled={sortDisabled || sectionIndex >= availableKinds.length - 1}
+                              onClick={() => onMoveSection?.(sectionDisplayKind, 1, availableKinds.map((k) => SECTION_KEY_TO_DISPLAY_KIND[k] || k))}
+                              aria-label={`下移分类 ${GLOBAL_PRICING_COPY.sections[kind].title}`}
+                              title={sortDisabled ? '清除筛选后可调整分类顺序' : '下移分类'}
+                            >
+                              <ArrowDown size={12} strokeWidth={1.75} aria-hidden='true' />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {kind === 'video' ? (
+                        <VideoTable rows={sections.video} capabilities={capabilities} {...tableSharedProps} />
+                      ) : kind === 'upscale' ? (
+                        <UpscaleTable rows={sections.upscale} capabilities={capabilities} {...tableSharedProps} />
+                      ) : kind === 'mediaProcessing' ? (
+                        <MediaProcessingTable entries={sections.mediaProcessing} capabilities={capabilities} {...tableSharedProps} />
+                      ) : kind === 'webTools' ? (
+                        <WebToolsTable entries={sections.webTools} {...tableSharedProps} />
+                      ) : kind === 'text' ? (
+                        <TextTable groups={sections.text} {...tableSharedProps} />
+                      ) : (
+                        <ItemTable rows={sections[kind]} kind={kind} capabilities={capabilities} {...tableSharedProps} />
+                      )}
+                    </section>
+                  );
+                })}
               </div>}
             </section>
           </div>
@@ -1672,6 +2474,7 @@ const EMPTY_ADMIN_STATE = {
   unpriced: [],
   version: null,
   displayOverrides: {},
+  sectionOrder: [],
   officialDraft: {},
   officialBuiltin: {},
   reloadNonce: 0,
@@ -1688,8 +2491,16 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
   const [error, setError] = useState(false);
   const [rows, setRows] = useState([]);
   const [capabilities, setCapabilities] = useState({});
+  const [sectionOrder, setSectionOrder] = useState([]);
   const [editMode, setEditMode] = useState(false);
   const [adminState, setAdminState] = useState(EMPTY_ADMIN_STATE);
+  const [draftPrices, setDraftPrices] = useState({});
+  const [draftOfficialDraft, setDraftOfficialDraft] = useState({});
+  const [draftDisplayOverrides, setDraftDisplayOverrides] = useState({});
+  const [draftSectionOrder, setDraftSectionOrder] = useState([]);
+  const [stagedModelNames, setStagedModelNames] = useState(() => new Set());
+  const [savingLayout, setSavingLayout] = useState(false);
+  const [layoutError, setLayoutError] = useState('');
   const [editingTarget, setEditingTarget] = useState(null);
 
   const load = useCallback(({ silent = false, force = false } = {}) => {
@@ -1710,6 +2521,7 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
         setRows(models);
         const caps = response?.data?.capabilities;
         setCapabilities(caps && typeof caps === 'object' ? caps : {});
+        setSectionOrder(resolveOrderedDisplayKinds(response?.data?.section_order));
         setError(false);
       })
       .catch(() => {
@@ -1717,6 +2529,7 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
           setError(true);
           setRows([]);
           setCapabilities({});
+          setSectionOrder([]);
         }
       })
       .finally(() => {
@@ -1768,10 +2581,17 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
           : [],
         version: pb.data.version,
         displayOverrides: extracted.displayOverrides,
+        sectionOrder: extracted.sectionOrder,
         officialDraft: extracted.officialDraft,
         officialBuiltin: extracted.officialBuiltin,
         reloadNonce: incrementNonce ? prev.reloadNonce + 1 : prev.reloadNonce,
       }));
+      setDraftPrices(nextPrices);
+      setDraftOfficialDraft(extracted.officialDraft);
+      setDraftDisplayOverrides(extracted.displayOverrides);
+      setDraftSectionOrder(resolveOrderedDisplayKinds(extracted.sectionOrder));
+      setStagedModelNames(new Set());
+      setLayoutError('');
       return true;
     } catch (err) {
       setAdminState((prev) => ({
@@ -1796,20 +2616,110 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
     if (!canEdit) {
       setEditMode(false);
       setEditingTarget(null);
+      setLayoutError('');
     }
   }, [canEdit]);
+
+  const priceDirty = useMemo(() => {
+    if (!canEdit || !editMode || !adminState.loaded) return false;
+    return stableJSONString(adminState.prices) !== stableJSONString(draftPrices);
+  }, [canEdit, editMode, adminState.loaded, adminState.prices, draftPrices]);
+
+  const officialDirty = useMemo(() => {
+    if (!canEdit || !editMode || !adminState.loaded) return false;
+    return (
+      buildOfficialModelPricesOptionValue(adminState.officialDraft) !==
+      buildOfficialModelPricesOptionValue(draftOfficialDraft)
+    );
+  }, [canEdit, editMode, adminState.loaded, adminState.officialDraft, draftOfficialDraft]);
+
+  const layoutDirty = useMemo(() => {
+    if (!canEdit || !editMode || !adminState.loaded) return false;
+    return hasLayoutDraftChanges(
+      adminState.displayOverrides,
+      draftDisplayOverrides,
+      adminState.sectionOrder,
+      draftSectionOrder,
+    );
+  }, [
+    canEdit,
+    editMode,
+    adminState.loaded,
+    adminState.displayOverrides,
+    adminState.sectionOrder,
+    draftDisplayOverrides,
+    draftSectionOrder,
+  ]);
+
+  const hasAnyDraftChanges = priceDirty || officialDirty || layoutDirty;
+
+  const resetAllDrafts = useCallback(() => {
+    setDraftPrices(adminState.prices);
+    setDraftOfficialDraft(adminState.officialDraft);
+    setDraftDisplayOverrides(adminState.displayOverrides);
+    setDraftSectionOrder(resolveOrderedDisplayKinds(adminState.sectionOrder));
+    setStagedModelNames(new Set());
+    setLayoutError('');
+  }, [
+    adminState.prices,
+    adminState.officialDraft,
+    adminState.displayOverrides,
+    adminState.sectionOrder,
+  ]);
 
   const handleToggleEditMode = () => {
     if (!canEdit) return;
     const next = !editMode;
     setEditMode(next);
-    if (next && !adminState.loaded && !adminState.loading) {
-      loadAdminData();
-    }
-    if (!next) {
+    if (next) {
+      if (!adminState.loaded && !adminState.loading) {
+        loadAdminData();
+      } else if (adminState.loaded) {
+        resetAllDrafts();
+      }
+    } else {
       setEditingTarget(null);
+      resetAllDrafts();
     }
   };
+
+  const handleStageDraft = useCallback(({ modelName, prices: nextPrices, officialDraft: nextOfficialDraft, displayOverrides: nextDisplayOverrides }) => {
+    setLayoutError('');
+    if (nextPrices) {
+      setDraftPrices(nextPrices);
+    }
+    if (nextOfficialDraft) {
+      setDraftOfficialDraft(nextOfficialDraft);
+    }
+    if (nextDisplayOverrides) {
+      setDraftDisplayOverrides(nextDisplayOverrides);
+    }
+    if (modelName && (nextPrices || nextOfficialDraft || nextDisplayOverrides)) {
+      setStagedModelNames((prev) => {
+        const next = new Set(prev);
+        next.add(modelName);
+        return next;
+      });
+    }
+  }, []);
+
+  const draftAdminState = useMemo(() => {
+    if (!adminState.loaded) return adminState;
+    return {
+      ...adminState,
+      prices: draftPrices,
+      grouped: groupEnterprisePricebookItems(draftPrices),
+      officialDraft: draftOfficialDraft,
+      displayOverrides: draftDisplayOverrides,
+      sectionOrder: draftSectionOrder,
+    };
+  }, [
+    adminState,
+    draftPrices,
+    draftOfficialDraft,
+    draftDisplayOverrides,
+    draftSectionOrder,
+  ]);
 
   const handlePricebookSynced = useCallback((pbData) => {
     if (!pbData?.prices || typeof pbData.version !== 'string') return;
@@ -1834,6 +2744,12 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
       ...prev,
       ...patch,
     }));
+    if (patch.displayOverrides) {
+      setDraftDisplayOverrides(patch.displayOverrides);
+    }
+    if (patch.sectionOrder) {
+      setDraftSectionOrder(resolveOrderedDisplayKinds(patch.sectionOrder));
+    }
   }, []);
 
   const handleRefreshPublicPrices = useCallback(async () => {
@@ -1843,6 +2759,204 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
   const handleAfterSave = useCallback(async () => {
     await Promise.all([load({ silent: true, force: true }), loadAdminData()]);
   }, [load, loadAdminData]);
+
+  const handleMoveSection = useCallback((displayKind, delta, availableDisplayKinds = []) => {
+    setLayoutError('');
+    setDraftSectionOrder((prev) => {
+      const fullOrder = resolveOrderedDisplayKinds(prev);
+      const visible = availableDisplayKinds.length > 0 ? availableDisplayKinds : fullOrder;
+      const pos = visible.indexOf(displayKind);
+      const neighbor = visible[pos + delta];
+      if (pos < 0 || !neighbor) return moveSectionByStep(fullOrder, displayKind, delta);
+      return reorderSectionList(fullOrder, displayKind, neighbor);
+    });
+  }, []);
+
+  const handleReorderSections = useCallback((fromDisplayKind, toDisplayKind, position = null) => {
+    if (!fromDisplayKind || !toDisplayKind || fromDisplayKind === toDisplayKind) return;
+    setLayoutError('');
+    setDraftSectionOrder((prev) =>
+      reorderSectionList(resolveOrderedDisplayKinds(prev), fromDisplayKind, toDisplayKind, position),
+    );
+  }, []);
+
+  const handleMoveModelInSection = useCallback((sectionKey, groupIndex, delta, sectionGroups) => {
+    const nextIdx = groupIndex + delta;
+    if (nextIdx < 0 || nextIdx >= sectionGroups.length) return;
+    setLayoutError('');
+    const sectionDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey] || '';
+    setDraftDisplayOverrides((prev) =>
+      reorderModelsInSection(prev, sectionGroups, groupIndex, nextIdx, sectionDisplayKind),
+    );
+  }, []);
+
+  const handleReorderModelsInSection = useCallback((sectionKey, fromIndex, toIndex, sectionGroups) => {
+    if (fromIndex === toIndex) return;
+    setLayoutError('');
+    const sectionDisplayKind = SECTION_KEY_TO_DISPLAY_KIND[sectionKey] || '';
+    setDraftDisplayOverrides((prev) =>
+      reorderModelsInSection(prev, sectionGroups, fromIndex, toIndex, sectionDisplayKind),
+    );
+  }, []);
+
+  const handleChangeModelKind = useCallback((_fromSectionKey, modelNames, nextDisplayKind, targetGroups) => {
+    if (!nextDisplayKind || !modelNames?.length) return;
+    setLayoutError('');
+    setDraftDisplayOverrides((prev) =>
+      moveModelGroupToSection(prev, modelNames, nextDisplayKind, targetGroups, null),
+    );
+  }, []);
+
+  const handleMoveModelToSection = useCallback((modelNames, targetDisplayKind, targetGroups, insertIndex) => {
+    if (!targetDisplayKind || !modelNames?.length) return;
+    setLayoutError('');
+    setDraftDisplayOverrides((prev) =>
+      moveModelGroupToSection(prev, modelNames, targetDisplayKind, targetGroups, insertIndex),
+    );
+  }, []);
+
+  const handleDiscardLayout = resetAllDrafts;
+
+  const handleSaveLayout = useCallback(async () => {
+    if (!canEdit || !adminState.loaded || savingLayout) return;
+    const savedDisplayVal = buildEnterprisePricingDisplayValue(adminState.displayOverrides);
+    const nextDisplayVal = buildEnterprisePricingDisplayValue(draftDisplayOverrides);
+    const savedOrderVal = buildEnterprisePricingSectionOrderValue(
+      resolveOrderedDisplayKinds(adminState.sectionOrder),
+    );
+    const nextOrderVal = buildEnterprisePricingSectionOrderValue(
+      resolveOrderedDisplayKinds(draftSectionOrder),
+    );
+    const pricesChanged = stableJSONString(adminState.prices) !== stableJSONString(draftPrices);
+    const officialChanged =
+      buildOfficialModelPricesOptionValue(adminState.officialDraft) !==
+      buildOfficialModelPricesOptionValue(draftOfficialDraft);
+    const displayChanged = savedDisplayVal !== nextDisplayVal;
+    const orderChanged = savedOrderVal !== nextOrderVal;
+    if (!pricesChanged && !officialChanged && !displayChanged && !orderChanged) return;
+
+    setSavingLayout(true);
+    setLayoutError('');
+    let savedAny = false;
+    try {
+      const [{ API: AdminAPI }, { showSuccess }] = await Promise.all([
+        import('../../../helpers/api'),
+        import('../../../helpers'),
+      ]);
+      if (pricesChanged) {
+        const res = await AdminAPI.put(
+          ENTERPRISE_PRICEBOOK_URL,
+          {
+            prices: draftPrices,
+            expected_version: adminState.version,
+          },
+          { skipErrorHandler: true },
+        );
+        if (!res?.data?.success || !res?.data?.data?.prices) {
+          throw new Error(res?.data?.message || '保存企业售价失败');
+        }
+        savedAny = true;
+        handlePricebookSynced(res.data.data);
+      }
+      if (officialChanged) {
+        const res = await AdminAPI.put(
+          '/api/option/',
+          {
+            key: OFFICIAL_MODEL_PRICES_OPTION_KEY,
+            value: buildOfficialModelPricesOptionValue(draftOfficialDraft),
+          },
+          { skipErrorHandler: true },
+        );
+        if (!res?.data?.success) {
+          throw new Error(res?.data?.message || '保存官方参考价失败');
+        }
+        savedAny = true;
+        setAdminState((prev) => ({
+          ...prev,
+          officialDraft: draftOfficialDraft,
+        }));
+      }
+      if (displayChanged) {
+        const res = await AdminAPI.put(
+          '/api/option/',
+          {
+            key: ENTERPRISE_PRICING_DISPLAY_OPTION_KEY,
+            value: nextDisplayVal,
+          },
+          { skipErrorHandler: true },
+        );
+        if (!res?.data?.success) {
+          throw new Error(res?.data?.message || '保存模型排序与分类失败');
+        }
+        savedAny = true;
+        setAdminState((prev) => ({
+          ...prev,
+          displayOverrides: draftDisplayOverrides,
+        }));
+      }
+      if (orderChanged) {
+        const res = await AdminAPI.put(
+          '/api/option/',
+          {
+            key: ENTERPRISE_PRICING_SECTION_ORDER_OPTION_KEY,
+            value: nextOrderVal,
+          },
+          { skipErrorHandler: true },
+        );
+        if (!res?.data?.success) {
+          throw new Error(res?.data?.message || '保存分类顺序失败');
+        }
+        savedAny = true;
+        setAdminState((prev) => ({
+          ...prev,
+          sectionOrder: resolveOrderedDisplayKinds(draftSectionOrder),
+        }));
+      }
+      showSuccess?.('已保存全部改动');
+      await Promise.all([load({ silent: true, force: true }), loadAdminData()]);
+    } catch (err) {
+      if (savedAny) {
+        await load({ silent: true, force: true });
+      }
+      if (err?.response?.status === 409) {
+        setLayoutError('企业价目表已被其他管理员更新，请刷新后重试');
+      } else {
+        setLayoutError(
+          err?.response?.data?.message ||
+            err?.message ||
+            '保存改动失败，请稍后重试',
+        );
+      }
+    } finally {
+      setSavingLayout(false);
+    }
+  }, [
+    canEdit,
+    adminState.loaded,
+    adminState.prices,
+    adminState.version,
+    adminState.officialDraft,
+    adminState.displayOverrides,
+    adminState.sectionOrder,
+    draftPrices,
+    draftOfficialDraft,
+    draftDisplayOverrides,
+    draftSectionOrder,
+    savingLayout,
+    handlePricebookSynced,
+    load,
+    loadAdminData,
+  ]);
+
+  const effectiveRows = useMemo(() => {
+    if (canEdit && editMode && adminState.loaded && layoutDirty) {
+      return applyLayoutOverridesToRows(rows, draftDisplayOverrides);
+    }
+    return rows;
+  }, [canEdit, editMode, adminState.loaded, layoutDirty, rows, draftDisplayOverrides]);
+
+  const effectiveSectionOrder =
+    canEdit && editMode && adminState.loaded ? draftSectionOrder : sectionOrder;
 
   const hiddenModels = useMemo(() => {
     if (!canEdit || !editMode || !adminState.loaded) return null;
@@ -1859,14 +2973,27 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
       <GlobalPricingView
         loading={loading}
         error={error}
-        rows={rows}
+        rows={effectiveRows}
         capabilities={capabilities}
+        sectionOrder={effectiveSectionOrder}
         onRetry={() => load()}
         canEdit={canEdit}
         editMode={editMode}
         adminLoading={adminState.loading || (editMode && !adminState.loaded && !adminState.error)}
         adminError={adminState.error}
         hiddenModels={hiddenModels}
+        hasAnyDraftChanges={hasAnyDraftChanges}
+        stagedModelNames={stagedModelNames}
+        savingLayout={savingLayout}
+        layoutError={layoutError}
+        onSaveLayout={handleSaveLayout}
+        onDiscardLayout={handleDiscardLayout}
+        onMoveSection={handleMoveSection}
+        onReorderSections={handleReorderSections}
+        onMoveModelInSection={handleMoveModelInSection}
+        onReorderModelsInSection={handleReorderModelsInSection}
+        onChangeModelKind={handleChangeModelKind}
+        onMoveModelToSection={handleMoveModelToSection}
         onToggleEditMode={handleToggleEditMode}
         onReloadAdmin={() => loadAdminData({ incrementNonce: true })}
         onEditModel={(modelOptions) => {
@@ -1883,13 +3010,14 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
             visible={Boolean(editingTarget)}
             modelOptions={editingTarget.modelOptions}
             initialModelName={editingTarget.initialModelName}
-            adminState={adminState}
+            adminState={draftAdminState}
             onClose={() => setEditingTarget(null)}
             onReloadAdmin={() => loadAdminData({ incrementNonce: true })}
             onAfterSave={handleAfterSave}
             onRefreshPublicPrices={handleRefreshPublicPrices}
             onPricebookSynced={handlePricebookSynced}
             onOptionsSynced={handleOptionsSynced}
+            onStageDraft={handleStageDraft}
           />
         </Suspense>
       ) : null}
