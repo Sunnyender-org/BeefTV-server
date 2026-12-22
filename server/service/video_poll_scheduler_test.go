@@ -581,3 +581,54 @@ func TestVideoPollOrdinaryQueryErrorNeverAutoRefundsAndMigratedEmptyOutputWaitsO
 	require.Equal(t, model.TaskBillingRefunded, latest.PrivateData.BillingState)
 	require.Zero(t, latest.Quota)
 }
+
+func TestExecuteVideoPollSkipsUnacceptedSyncImageWithoutQueryError(t *testing.T) {
+	setupPollSchedulerTest(t)
+	now := time.Now().Unix()
+	cases := []struct {
+		name           string
+		status         model.TaskStatus
+		upstreamTaskID string
+	}{
+		{name: "submitting without upstream id", status: model.TaskStatusSubmitting, upstreamTaskID: ""},
+		{name: "reconciling without upstream id", status: model.TaskStatusReconciling, upstreamTaskID: ""},
+		{name: "in_progress without upstream id", status: model.TaskStatusInProgress, upstreamTaskID: ""},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			task := model.Task{
+				UserId:     1,
+				TaskID:     fmt.Sprintf("task_unaccepted_img_%d", i),
+				Platform:   constant.TaskPlatformSyncImage,
+				ChannelId:  455 + i,
+				Status:     tc.status,
+				SubmitTime: now,
+				PrivateData: model.TaskPrivateData{
+					UpstreamTaskID: tc.upstreamTaskID,
+					ImageRecovery:  &model.ImageRecovery{BaseURL: "https://vod.example", ModelName: "seedream"},
+				},
+			}
+			require.NoError(t, model.DB.Create(&task).Error)
+			poll := model.VideoPoll{
+				TaskID:     task.ID,
+				ChannelID:  task.ChannelId,
+				Active:     true,
+				NextPollAt: 0,
+			}
+			require.NoError(t, model.DB.Create(&poll).Error)
+
+			job, err := model.ClaimVideoPoll(context.Background(), task.ChannelId, time.Now().UnixMilli(), time.Minute, 8, 4, time.Millisecond)
+			require.NoError(t, err)
+			require.NotNil(t, job)
+
+			executeVideoPoll(context.Background(), videoPollConfig{Interval: time.Second, Timeout: time.Second}, *job)
+
+			var got model.VideoPoll
+			require.NoError(t, model.DB.First(&got, "task_id = ?", task.ID).Error)
+			require.True(t, got.Active)
+			require.Zero(t, got.Failures)
+			require.Empty(t, got.LastErrorCode)
+			require.Empty(t, got.LastErrorDetail)
+		})
+	}
+}

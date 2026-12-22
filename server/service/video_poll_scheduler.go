@@ -323,16 +323,20 @@ func executeVideoPoll(parent context.Context, cfg videoPollConfig, job model.Vid
 			err = reconcileFalUpscaleInvoice(ctx, &task)
 			terminal = !task.FalUpscaleInvoicePending()
 		} else if !terminal && task.PrivateData.ImageRecovery != nil {
-			imageCtx, imageCancel := context.WithTimeout(parent, 2*time.Minute)
-			imageCtx = model.WithVideoPollLease(imageCtx, job)
-			var ch model.Channel
-			err = model.DB.WithContext(imageCtx).First(&ch, task.ChannelId).Error
-			if err == nil {
-				channelKey = ch.Key
-				err = PollSyncImage(imageCtx, &task, &ch)
+			// Skip polling while acceptance is still unresolved so local
+			// reconciliation guards do not masquerade as upstream query errors.
+			if task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling && strings.TrimSpace(task.PrivateData.UpstreamTaskID) != "" {
+				imageCtx, imageCancel := context.WithTimeout(parent, 2*time.Minute)
+				imageCtx = model.WithVideoPollLease(imageCtx, job)
+				var ch model.Channel
+				err = model.DB.WithContext(imageCtx).First(&ch, task.ChannelId).Error
+				if err == nil {
+					channelKey = ch.Key
+					err = PollSyncImage(imageCtx, &task, &ch)
+				}
+				imageCancel()
+				terminal = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 			}
-			imageCancel()
-			terminal = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		} else if !terminal && task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling {
 			var ch *model.Channel
 			var adaptor TaskPollingAdaptor
