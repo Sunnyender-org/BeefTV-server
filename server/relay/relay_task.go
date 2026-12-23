@@ -548,7 +548,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PriceData.Quota = quota
 	}
 
-	if err := service.AdmitVideoRequest(c, info.ChannelId, requestedVideoCount); err != nil {
+	if err := service.AdmitVideoRequestForModel(c, info.ChannelId, requestedVideoCount, info.OriginModelName); err != nil {
 		if errors.Is(err, model.ErrExternalVideoConcurrency) {
 			return nil, ExternalAPIConcurrencyTaskError(c)
 		}

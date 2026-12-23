@@ -49,6 +49,7 @@ import { Nav, Divider, Button } from '@douyinfe/semi-ui';
 const routerMap = {
   home: '/',
   channel: '/console/channel',
+  concurrency: '/console/concurrency',
   risk: '/console/risk',
   token: '/console/token',
   redemption: '/console/redemption',
@@ -96,6 +97,7 @@ const analyticsEntryMap = {
   admin_log: 'admin_usage_logs',
   admin_task: 'admin_task_logs',
   admin_topup: 'admin_topup_orders',
+  concurrency: 'admin_concurrency',
   risk: 'risk_control',
   playground: 'online_experience',
   pricing: 'pricing',
@@ -340,6 +342,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('渠道管理'),
         itemKey: 'channel',
         to: '/channel',
+        className: hasAdminRole ? '' : 'tableHiddle',
+      },
+      {
+        text: t('并发管理'),
+        itemKey: 'concurrency',
+        to: '/console/concurrency',
         className: hasAdminRole ? '' : 'tableHiddle',
       },
       {

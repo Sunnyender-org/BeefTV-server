@@ -21,30 +21,31 @@ const (
 // adds the market-scoped facts that must never be inferred from users.quota.
 type AdminUserView struct {
 	User
-	DomesticWallet                  WalletSnapshot                      `json:"domestic_wallet"`
-	GlobalWallet                    WalletSnapshot                      `json:"global_wallet"`
-	EnterpriseWallet                WalletSnapshot                      `json:"enterprise_wallet"`
-	SignupMarket                    string                              `json:"signup_market"`
-	SignupEntryHost                 string                              `json:"signup_entry_host"`
-	DomesticKeyCount                int64                               `json:"domestic_key_count"`
-	GlobalKeyCount                  int64                               `json:"global_key_count"`
-	EnterpriseKeyCount              int64                               `json:"enterprise_key_count"`
-	Markets                         []string                            `json:"markets"`
-	AffRateOverrides                map[string]*float64                 `json:"aff_rate_overrides,omitempty"`
-	AffiliateBalances               map[string]AffiliateBalanceSnapshot `json:"affiliate_balances,omitempty"`
-	RelayMaxConcurrent              int                                 `json:"relay_max_concurrent"`
-	DefaultRelayMaxConcurrent       int                                 `json:"default_relay_max_concurrent"`
-	ExternalAPIMaxConcurrent        int                                 `json:"external_api_max_concurrent"`
-	DefaultExternalAPIMaxConcurrent int                                 `json:"default_external_api_max_concurrent"`
-	ExternalAPIImageIPM             int                                 `json:"external_api_image_ipm"`
-	DefaultExternalAPIImageIPM      int                                 `json:"default_external_api_image_ipm"`
-	ExternalAPIRequestRPM           int                                 `json:"external_api_request_rpm"`
-	DefaultExternalAPIRequestRPM    int                                 `json:"default_external_api_request_rpm"`
-	PaymentRiskExempt               bool                                `json:"payment_risk_exempt"`
-	PaymentRiskResetAt              int64                               `json:"payment_risk_reset_at"`
-	PaymentRiskPaused               bool                                `json:"payment_risk_paused"`
-	PaymentRiskPausedMethod         string                              `json:"payment_risk_paused_method,omitempty"`
-	PaymentRiskPayers30d            int                                 `json:"payment_risk_payers_30d"`
+	DomesticWallet                  WalletSnapshot                                     `json:"domestic_wallet"`
+	GlobalWallet                    WalletSnapshot                                     `json:"global_wallet"`
+	EnterpriseWallet                WalletSnapshot                                     `json:"enterprise_wallet"`
+	SignupMarket                    string                                             `json:"signup_market"`
+	SignupEntryHost                 string                                             `json:"signup_entry_host"`
+	DomesticKeyCount                int64                                              `json:"domestic_key_count"`
+	GlobalKeyCount                  int64                                              `json:"global_key_count"`
+	EnterpriseKeyCount              int64                                              `json:"enterprise_key_count"`
+	Markets                         []string                                           `json:"markets"`
+	AffRateOverrides                map[string]*float64                                `json:"aff_rate_overrides,omitempty"`
+	AffiliateBalances               map[string]AffiliateBalanceSnapshot                `json:"affiliate_balances,omitempty"`
+	RelayMaxConcurrent              int                                                `json:"relay_max_concurrent"`
+	DefaultRelayMaxConcurrent       int                                                `json:"default_relay_max_concurrent"`
+	ExternalAPIMaxConcurrent        int                                                `json:"external_api_max_concurrent"`
+	DefaultExternalAPIMaxConcurrent int                                                `json:"default_external_api_max_concurrent"`
+	ExternalAPIImageIPM             int                                                `json:"external_api_image_ipm"`
+	DefaultExternalAPIImageIPM      int                                                `json:"default_external_api_image_ipm"`
+	ExternalAPIRequestRPM           int                                                `json:"external_api_request_rpm"`
+	DefaultExternalAPIRequestRPM    int                                                `json:"default_external_api_request_rpm"`
+	ExternalAPIModelLimits          map[string]operation_setting.ExternalAPIModelLimit `json:"external_api_model_limits,omitempty"`
+	PaymentRiskExempt               bool                                               `json:"payment_risk_exempt"`
+	PaymentRiskResetAt              int64                                              `json:"payment_risk_reset_at"`
+	PaymentRiskPaused               bool                                               `json:"payment_risk_paused"`
+	PaymentRiskPausedMethod         string                                             `json:"payment_risk_paused_method,omitempty"`
+	PaymentRiskPayers30d            int                                                `json:"payment_risk_payers_30d"`
 }
 
 type adminTokenScopeCount struct {
@@ -177,6 +178,27 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 		enterpriseWallet := enterpriseByUser[user.Id]
 		attribution := attrByUser[user.Id]
 		userSetting := user.GetSetting()
+		var userModelLimits map[string]operation_setting.ExternalAPIModelLimit
+		if len(userSetting.ExternalAPIModelLimits) > 0 {
+			for k, v := range userSetting.ExternalAPIModelLimits {
+				normKey, kErr := operation_setting.ValidateExternalAPIModelName(k)
+				if kErr != nil || (v.MaxConcurrent <= 0 && v.RequestRPM <= 0) {
+					continue
+				}
+				mc := max(0, min(v.MaxConcurrent, operation_setting.MaxExternalAPIMaxConcurrentPerUser))
+				rpm := max(0, min(v.RequestRPM, operation_setting.MaxExternalAPIRateLimitPerMinute))
+				if mc == 0 && rpm == 0 {
+					continue
+				}
+				if userModelLimits == nil {
+					userModelLimits = make(map[string]operation_setting.ExternalAPIModelLimit)
+				}
+				userModelLimits[normKey] = operation_setting.ExternalAPIModelLimit{
+					MaxConcurrent: mc,
+					RequestRPM:    rpm,
+				}
+			}
+		}
 		view := &AdminUserView{
 			User:                            sanitized,
 			DomesticWallet:                  WalletSnapshot{UserID: user.Id, Market: WalletMarketDomestic, Quota: user.Quota, UsedQuota: user.UsedQuota, RequestCount: user.RequestCount},
@@ -195,6 +217,7 @@ func BuildAdminUserViews(users []*User) ([]*AdminUserView, error) {
 			DefaultExternalAPIImageIPM:      defaultExternalAPIImageIPM,
 			ExternalAPIRequestRPM:           max(0, userSetting.ExternalAPIRequestRPM),
 			DefaultExternalAPIRequestRPM:    defaultExternalAPIRequestRPM,
+			ExternalAPIModelLimits:          userModelLimits,
 			PaymentRiskExempt:               user.PaymentRiskExempt,
 			PaymentRiskResetAt:              user.PaymentRiskResetAt,
 		}

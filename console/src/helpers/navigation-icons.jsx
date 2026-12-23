@@ -48,6 +48,7 @@ import {
   Cloud,
   Users,
   Film,
+  Gauge,
 } from 'lucide-react';
 
 // 获取侧边栏Lucide图标组件
@@ -92,6 +93,8 @@ export function getLucideIcon(key, selected = false) {
       return <HandHeart {...commonProps} color={iconColor} />;
     case 'channel':
       return <Layers {...commonProps} color={iconColor} />;
+    case 'concurrency':
+      return <Gauge {...commonProps} color={iconColor} />;
     case 'risk':
       return <ShieldAlert {...commonProps} color={iconColor} />;
     case 'redemption':

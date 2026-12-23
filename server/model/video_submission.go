@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -24,6 +26,7 @@ type VideoSubmission struct {
 	PublicTaskID string `gorm:"type:varchar(191);index"`
 	RequestID    string `gorm:"type:varchar(191)"`
 	ChannelID    int    `gorm:"index"`
+	ModelName    string `gorm:"type:varchar(128);index"`
 	CreatedAt    int64  `gorm:"index"`
 	UpdatedAt    int64
 	State        string `gorm:"type:varchar(20);index"`
@@ -93,21 +96,33 @@ var ErrVideoCapacity = errors.New("video in-flight capacity reached")
 var ErrVideoChannelCapacity = fmt.Errorf("channel %w", ErrVideoCapacity)
 var ErrExternalVideoConcurrency = errors.New("external api video concurrency limit reached")
 
-func desktopManagedTokenIDSet(tx *gorm.DB, userID int) map[int]bool {
+func firstPartyManagedTokenIDSet(tx *gorm.DB, userID int) map[int]bool {
 	out := map[int]bool{}
 	if tx == nil || userID <= 0 {
 		return out
 	}
-	var ids []int
+	var desktopIDs []int
 	if err := tx.Model(&DesktopAuthDevice{}).
 		Where("user_id = ? AND client_id = ? AND token_id > ?", userID, DesktopAuthBeefTVClientID, 0).
 		Distinct("token_id").
-		Pluck("token_id", &ids).Error; err != nil {
-		return out
+		Pluck("token_id", &desktopIDs).Error; err == nil {
+		for _, id := range desktopIDs {
+			if id > 0 {
+				out[id] = true
+			}
+		}
 	}
-	for _, id := range ids {
-		if id > 0 {
-			out[id] = true
+	if tx.Dialector.Name() != "sqlite" || tx.Migrator().HasTable(&WebAuthCode{}) {
+		var webIDs []int
+		if err := tx.Unscoped().Model(&WebAuthCode{}).
+			Where("user_id = ? AND client_id = ? AND used_time > 0 AND token_id > ?", userID, WebAuthBeefTVClientID, 0).
+			Distinct("token_id").
+			Pluck("token_id", &webIDs).Error; err == nil {
+			for _, id := range webIDs {
+				if id > 0 {
+					out[id] = true
+				}
+			}
 		}
 	}
 	return out
@@ -124,15 +139,47 @@ func unlinkedInflightVideoSubmissions(db *gorm.DB) *gorm.DB {
 		Where("NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = s.public_task_id AND t.user_id = s.user_id)")
 }
 
-func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionID string) (int64, error) {
+// ExternalVideoConcurrencyScope scopes external manual API key video counting
+// between the shared generic pool and an isolated per-(user, model) bucket.
+type ExternalVideoConcurrencyScope struct {
+	IsolatedModel   string
+	ExcludedModels  map[string]struct{}
+	SubmissionModel string
+}
+
+func canonicalVideoModelKey(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" {
+		return ""
+	}
+	if base, ok := ratio_setting.CompactBaseModelName(norm); ok && base != "" {
+		return base
+	}
+	return norm
+}
+
+func videoModelMatchesScope(rawModel string, scope ExternalVideoConcurrencyScope) bool {
+	canon := canonicalVideoModelKey(rawModel)
+	if isolated := canonicalVideoModelKey(scope.IsolatedModel); isolated != "" {
+		return canon != "" && canon == isolated
+	}
+	if len(scope.ExcludedModels) > 0 && canon != "" {
+		if _, excluded := scope.ExcludedModels[canon]; excluded {
+			return false
+		}
+	}
+	return true
+}
+
+func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionID string, scope ExternalVideoConcurrencyScope) (int64, error) {
 	if tx == nil || userID <= 0 {
 		return 0, nil
 	}
-	desktopSet := desktopManagedTokenIDSet(tx, userID)
+	managedSet := firstPartyManagedTokenIDSet(tx, userID)
 
 	var activeTasks []Task
 	if err := videoPollingTasks(tx).
-		Select("id", "task_id", "private_data").
+		Select("id", "task_id", "properties", "private_data").
 		Where("user_id = ?", userID).
 		Find(&activeTasks).Error; err != nil {
 		return 0, err
@@ -140,9 +187,17 @@ func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionI
 	var count int64
 	for _, t := range activeTasks {
 		tid := t.PrivateData.TokenId
-		if tid > 0 && !desktopSet[tid] {
-			count++
+		if tid <= 0 || managedSet[tid] {
+			continue
 		}
+		taskModel := t.Properties.OriginModelName
+		if strings.TrimSpace(taskModel) == "" {
+			taskModel = t.Properties.UpstreamModelName
+		}
+		if !videoModelMatchesScope(taskModel, scope) {
+			continue
+		}
+		count++
 	}
 
 	q := unlinkedInflightVideoSubmissions(tx).
@@ -150,16 +205,30 @@ func countExternalInflightVideoSlots(tx *gorm.DB, userID int, excludeSubmissionI
 	if excludeSubmissionID != "" {
 		q = q.Where("s.id <> ?", excludeSubmissionID)
 	}
-	if len(desktopSet) > 0 {
-		desktopIDs := make([]int, 0, len(desktopSet))
-		for id := range desktopSet {
-			desktopIDs = append(desktopIDs, id)
+	if len(managedSet) > 0 {
+		managedIDs := make([]int, 0, len(managedSet))
+		for id := range managedSet {
+			managedIDs = append(managedIDs, id)
 		}
-		q = q.Where("s.token_id NOT IN ?", desktopIDs)
+		q = q.Where("s.token_id NOT IN ?", managedIDs)
+	}
+	var unlinkedRows []struct {
+		ModelName      string
+		RequestedCount int
+	}
+	if err := q.Select("s.model_name, COALESCE(s.requested_count, 1) AS requested_count").Scan(&unlinkedRows).Error; err != nil {
+		return 0, err
 	}
 	var reserved int64
-	if err := q.Select("COALESCE(SUM(COALESCE(s.requested_count, 1)), 0)").Scan(&reserved).Error; err != nil {
-		return 0, err
+	for _, r := range unlinkedRows {
+		if !videoModelMatchesScope(r.ModelName, scope) {
+			continue
+		}
+		slots := r.RequestedCount
+		if slots < 1 {
+			slots = 1
+		}
+		reserved += int64(slots)
 	}
 	return count + reserved, nil
 }
@@ -193,10 +262,33 @@ func CountChannelInflightVideoSlots(ctx context.Context, channelID int) (int64, 
 // async video/audio/upscale generation slots held by external manual API keys
 // for userID, excluding BeefTV desktop-managed and web sessions.
 func CountUserExternalInflightVideos(ctx context.Context, userID int) int {
+	return CountUserExternalInflightVideosExcludingModels(ctx, userID, nil)
+}
+
+// CountUserExternalInflightVideosExcludingModels returns external in-flight
+// video slots excluding models that enforce their own isolated concurrency bucket.
+func CountUserExternalInflightVideosExcludingModels(ctx context.Context, userID int, excludedModels map[string]struct{}) int {
 	if DB == nil || userID <= 0 {
 		return 0
 	}
-	n, err := countExternalInflightVideoSlots(DB.WithContext(ctx), userID, "")
+	n, err := countExternalInflightVideoSlots(DB.WithContext(ctx), userID, "", ExternalVideoConcurrencyScope{
+		ExcludedModels: excludedModels,
+	})
+	if err != nil || n < 0 {
+		return 0
+	}
+	return int(n)
+}
+
+// CountUserExternalInflightVideosForModel returns external in-flight video slots
+// belonging to one isolated canonical model.
+func CountUserExternalInflightVideosForModel(ctx context.Context, userID int, canonicalModel string) int {
+	if DB == nil || userID <= 0 || canonicalVideoModelKey(canonicalModel) == "" {
+		return 0
+	}
+	n, err := countExternalInflightVideoSlots(DB.WithContext(ctx), userID, "", ExternalVideoConcurrencyScope{
+		IsolatedModel: canonicalModel,
+	})
 	if err != nil || n < 0 {
 		return 0
 	}
@@ -218,20 +310,26 @@ func AdmitVideoBatchSubmission(ctx context.Context, row *VideoSubmission, channe
 	if len(globalLimits) > 0 {
 		globalLimit = globalLimits[0]
 	}
-	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, 0, 0)
+	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, 0, 0, ExternalVideoConcurrencyScope{})
 }
 
 // AdmitVideoBatchSubmissionWithExternalLimit enforces both standard video
 // admission limits and an external-API-only combined concurrency cap across
 // active external async video tasks plus other in-flight external sync/image leases.
 func AdmitVideoBatchSubmissionWithExternalLimit(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int) error {
+	return AdmitVideoBatchSubmissionWithExternalScope(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight, ExternalVideoConcurrencyScope{})
+}
+
+// AdmitVideoBatchSubmissionWithExternalScope enforces external concurrency using
+// either an isolated per-(user, model) bucket or the shared generic pool.
+func AdmitVideoBatchSubmissionWithExternalScope(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int, scope ExternalVideoConcurrencyScope) error {
 	if count < 1 {
 		count = 1
 	}
-	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight)
+	return admitVideoSubmission(ctx, row, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight, scope)
 }
 
-func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int) error {
+func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, count, userLimit, channelLimit, globalLimit, externalUserLimit, externalOtherInflight int, scope ExternalVideoConcurrencyScope) error {
 	db := DB.WithContext(ctx)
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&VideoAdmissionGate{ID: 1}).Error; err != nil {
 		return err
@@ -251,8 +349,14 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 		}
 		tasks := videoPollingTasks(tx)
 		// Record what this claim occupies before anyone counts it, so a batch in
-		// flight holds N slots rather than one.
-		if err := tx.Model(&VideoSubmission{}).Where("id = ?", row.ID).Update("requested_count", need).Error; err != nil {
+		// flight holds N slots rather than one. Persist model_name atomically for
+		// isolated per-model concurrency accounting in the pre-task POST gap.
+		claimUpdates := map[string]any{"requested_count": need}
+		if normModel := canonicalVideoModelKey(scope.SubmissionModel); normModel != "" {
+			claimUpdates["model_name"] = normModel
+			row.ModelName = normModel
+		}
+		if err := tx.Model(&VideoSubmission{}).Where("id = ?", row.ID).Updates(claimUpdates).Error; err != nil {
 			return err
 		}
 		// Unlinked submissions still waiting for their tasks count the videos they
@@ -282,7 +386,7 @@ func admitVideoSubmission(ctx context.Context, row *VideoSubmission, channelID, 
 			}
 		}
 		if externalUserLimit > 0 {
-			extSlots, err := countExternalInflightVideoSlots(tx, row.UserID, row.ID)
+			extSlots, err := countExternalInflightVideoSlots(tx, row.UserID, row.ID, scope)
 			if err != nil {
 				return err
 			}

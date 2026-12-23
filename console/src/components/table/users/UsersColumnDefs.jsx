@@ -99,6 +99,28 @@ const renderUsername = (
           </Tag>
         </Tooltip>
       ) : null}
+      {record.external_api_model_limits &&
+      Object.keys(record.external_api_model_limits).length > 0 ? (
+        <Tooltip
+          content={Object.entries(record.external_api_model_limits)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([m, lim]) => {
+              const parts = [];
+              if (Number(lim?.max_concurrent || 0) > 0) parts.push(`并发 ${lim.max_concurrent}`);
+              if (Number(lim?.request_rpm || 0) > 0) parts.push(`RPM ${lim.request_rpm}`);
+              return `${m}: ${parts.join('/')}`;
+            })
+            .join('；')}
+          position='top'
+          showArrow
+        >
+          <Tag color='cyan' shape='circle' size='small'>
+            {t('模型特例 {{n}} 个', {
+              n: Object.keys(record.external_api_model_limits).length,
+            })}
+          </Tag>
+        </Tooltip>
+      ) : null}
       {granted ? (
         <Tag color='red' shape='circle' size='small'>
           {t('永久 8 折')}

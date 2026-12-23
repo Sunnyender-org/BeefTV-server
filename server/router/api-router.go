@@ -404,6 +404,13 @@ func SetApiRouter(router *gin.Engine) {
 			riskRootRoute.POST("/moderation_provider/test", controller.AdminTestRiskModerationProvider)
 		}
 
+		externalAPIConcurrencyRoute := apiRouter.Group("/admin/external-api-concurrency")
+		{
+			externalAPIConcurrencyRoute.GET("", middleware.AdminAuth(), controller.GetExternalAPIConcurrency)
+			externalAPIConcurrencyRoute.GET("/", middleware.AdminAuth(), controller.GetExternalAPIConcurrency)
+			externalAPIConcurrencyRoute.PUT("/models", middleware.RootAuth(), controller.UpsertExternalAPIModelLimit)
+		}
+
 		businessRoute := apiRouter.Group("/business")
 		businessRoute.Use(middleware.AdminAuth())
 		{

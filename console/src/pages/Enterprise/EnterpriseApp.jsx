@@ -65,6 +65,7 @@ const Pricing = lazy(() => import('./Overseas/GlobalPricing'));
 const Task = lazy(() => import('./Overseas/GlobalTask'));
 const Compute = lazy(() => import('./Overseas/GlobalCompute'));
 const Channel = lazy(() => import('../Channel'));
+const Concurrency = lazy(() => import('../Concurrency'));
 const User = lazy(() => import('../User'));
 const Model = lazy(() => import('../Model'));
 const ModelDeployment = lazy(() => import('../ModelDeployment'));
@@ -419,6 +420,11 @@ export default function EnterpriseApp() {
                     element={adminGated(<Channel />)}
                   />
                   <Route path='/channel' element={adminGated(<Channel />)} />
+                  <Route
+                    path='/console/concurrency'
+                    element={adminGated(<Concurrency />)}
+                  />
+                  <Route path='/concurrency' element={adminGated(<Concurrency />)} />
                   <Route path='/console/user' element={adminGated(<User />)} />
                   <Route path='/user' element={adminGated(<User />)} />
                   <Route

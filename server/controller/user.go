@@ -807,7 +807,7 @@ func sanitizeSelfUserSetting(raw string, parsed dto.UserSetting) string {
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil {
 		// Fall back to struct marshal only if raw JSON was somehow malformed.
-		if parsed.RelayMaxConcurrent == 0 && parsed.ExternalAPIMaxConcurrent == 0 && parsed.ExternalAPIImageIPM == 0 && parsed.ExternalAPIRequestRPM == 0 {
+		if parsed.RelayMaxConcurrent == 0 && parsed.ExternalAPIMaxConcurrent == 0 && parsed.ExternalAPIImageIPM == 0 && parsed.ExternalAPIRequestRPM == 0 && len(parsed.ExternalAPIModelLimits) == 0 {
 			return raw
 		}
 		cleaned := parsed
@@ -815,6 +815,7 @@ func sanitizeSelfUserSetting(raw string, parsed dto.UserSetting) string {
 		cleaned.ExternalAPIMaxConcurrent = 0
 		cleaned.ExternalAPIImageIPM = 0
 		cleaned.ExternalAPIRequestRPM = 0
+		cleaned.ExternalAPIModelLimits = nil
 		out, mErr := json.Marshal(cleaned)
 		if mErr != nil {
 			return ""
@@ -827,6 +828,7 @@ func sanitizeSelfUserSetting(raw string, parsed dto.UserSetting) string {
 		"external_api_max_concurrent",
 		"external_api_image_ipm",
 		"external_api_request_rpm",
+		"external_api_model_limits",
 	} {
 		if _, exists := fields[key]; exists {
 			delete(fields, key)
@@ -1147,7 +1149,29 @@ func SetUserConcurrency(c *gin.Context) {
 		}
 		return
 	}
-	if !hasRelay && !hasExternal && !hasIPM && !hasRPM {
+	hasModelLimits, fullModelLimits, err := parseOptionalExternalAPIModelLimitsField(raw, "external_api_model_limits")
+	if err != nil {
+		if err.Error() == "invalid_params" {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		} else {
+			common.ApiError(c, err)
+		}
+		return
+	}
+	hasModelPatch, modelPatch, err := parseOptionalExternalAPIModelLimitPatchField(raw, "external_api_model_limit_patch")
+	if err != nil {
+		if err.Error() == "invalid_params" {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		} else {
+			common.ApiError(c, err)
+		}
+		return
+	}
+	if hasModelLimits && hasModelPatch {
+		common.ApiError(c, errors.New("cannot specify both external_api_model_limits and external_api_model_limit_patch"))
+		return
+	}
+	if !hasRelay && !hasExternal && !hasIPM && !hasRPM && !hasModelLimits && !hasModelPatch {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
@@ -1180,6 +1204,60 @@ func SetUserConcurrency(c *gin.Context) {
 		if hasRPM && current.ExternalAPIRequestRPM != rpmLimit {
 			current.ExternalAPIRequestRPM = rpmLimit
 			changed = true
+		}
+		if hasModelLimits {
+			if len(fullModelLimits) == 0 {
+				if len(current.ExternalAPIModelLimits) > 0 {
+					current.ExternalAPIModelLimits = nil
+					changed = true
+				}
+			} else if !externalAPIModelLimitsEqual(current.ExternalAPIModelLimits, fullModelLimits) {
+				current.ExternalAPIModelLimits = fullModelLimits
+				changed = true
+			}
+		}
+		if hasModelPatch {
+			next := make(map[string]operation_setting.ExternalAPIModelLimit, len(current.ExternalAPIModelLimits)+1)
+			hadTarget := false
+			prevEntry := operation_setting.ExternalAPIModelLimit{}
+			for k, v := range current.ExternalAPIModelLimits {
+				normKey, kErr := operation_setting.ValidateExternalAPIModelName(k)
+				if kErr != nil || (v.MaxConcurrent <= 0 && v.RequestRPM <= 0) {
+					continue
+				}
+				canon := service.CanonicalExternalAPIModelKey(normKey)
+				if canon == modelPatch.Model {
+					if !hadTarget || normKey == modelPatch.Model {
+						prevEntry = v
+					}
+					hadTarget = true
+					changed = changed || normKey != modelPatch.Model
+					continue
+				}
+				next[normKey] = v
+			}
+			if modelPatch.MaxConcurrent == 0 && modelPatch.RequestRPM == 0 {
+				if hadTarget {
+					changed = true
+				}
+			} else {
+				entry := operation_setting.ExternalAPIModelLimit{
+					MaxConcurrent: modelPatch.MaxConcurrent,
+					RequestRPM:    modelPatch.RequestRPM,
+				}
+				if !hadTarget || prevEntry != entry {
+					if !hadTarget && len(next) >= operation_setting.MaxExternalAPIModelLimitUserEntries {
+						return false, fmt.Errorf("external API model limits exceed maximum of %d entries", operation_setting.MaxExternalAPIModelLimitUserEntries)
+					}
+					changed = true
+				}
+				next[modelPatch.Model] = entry
+			}
+			if len(next) == 0 {
+				current.ExternalAPIModelLimits = nil
+			} else {
+				current.ExternalAPIModelLimits = next
+			}
 		}
 		return changed, nil
 	})
@@ -1254,6 +1332,20 @@ func SetUserConcurrency(c *gin.Context) {
 		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
 		common.SysLog(logMsg)
 	}
+	if hasModelPatch {
+		logMsg := fmt.Sprintf("admin set user %s external_api_model_limit %s (max_concurrent=%d, request_rpm=%d)", originUser.Username, modelPatch.Model, modelPatch.MaxConcurrent, modelPatch.RequestRPM)
+		if modelPatch.MaxConcurrent == 0 && modelPatch.RequestRPM == 0 {
+			logMsg = fmt.Sprintf("admin cleared user %s external_api_model_limit %s", originUser.Username, modelPatch.Model)
+		}
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
+	if hasModelLimits {
+		logMsg := fmt.Sprintf("admin replaced user %s external_api_model_limits (%d models)", originUser.Username, len(updatedSettings.ExternalAPIModelLimits))
+		model.RecordLog(auditUserID, model.LogTypeManage, logMsg)
+		common.SysLog(logMsg)
+	}
+	responseModelLimits := cloneExternalAPIModelLimitsMap(updatedSettings.ExternalAPIModelLimits)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -1271,6 +1363,7 @@ func SetUserConcurrency(c *gin.Context) {
 			"external_api_request_rpm":              finalRPM,
 			"default_external_api_request_rpm":      defaultRPM,
 			"effective_external_api_request_rpm":    effectiveRPM,
+			"external_api_model_limits":             responseModelLimits,
 		},
 	})
 }

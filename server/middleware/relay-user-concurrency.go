@@ -38,18 +38,15 @@ var currentRelayUserConcurrencyStoreFn = defaultCurrentRelayUserConcurrencyStore
 
 func init() {
 	service.ExternalAPIActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeases
+	service.ExternalAPIModelActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeasesForModel
 }
 
-func countActiveExternalAPIConcurrencyLeases(ctx context.Context, userID int) int {
-	if userID <= 0 {
-		return 0
-	}
+func countActiveExternalAPIConcurrencyLeasesBySubject(ctx context.Context, subjectKey string) int {
 	store := currentRelayUserConcurrencyStoreFn()
 	counter, ok := store.(relayConcurrencyLeaseCounter)
 	if !ok {
 		return 0
 	}
-	subjectKey := "ext:" + strconv.Itoa(userID)
 	n, err := counter.Count(ctx, subjectKey)
 	if err != nil && store != fallbackRelayUserConcurrencyStore {
 		n, err = fallbackRelayUserConcurrencyStore.Count(ctx, subjectKey)
@@ -58,6 +55,24 @@ func countActiveExternalAPIConcurrencyLeases(ctx context.Context, userID int) in
 		return 0
 	}
 	return n
+}
+
+func countActiveExternalAPIConcurrencyLeases(ctx context.Context, userID int) int {
+	if userID <= 0 {
+		return 0
+	}
+	return countActiveExternalAPIConcurrencyLeasesBySubject(ctx, "ext:"+strconv.Itoa(userID))
+}
+
+func countActiveExternalAPIConcurrencyLeasesForModel(ctx context.Context, userID int, scopeModel string) int {
+	if userID <= 0 {
+		return 0
+	}
+	canon := service.CanonicalExternalAPIModelKey(scopeModel)
+	if canon == "" {
+		return countActiveExternalAPIConcurrencyLeases(ctx, userID)
+	}
+	return countActiveExternalAPIConcurrencyLeasesBySubject(ctx, "extm:"+strconv.Itoa(userID)+":"+canon)
 }
 
 func defaultCurrentRelayUserConcurrencyStore() relayConcurrencyLeaseStore {
@@ -298,16 +313,31 @@ func RelayUserConcurrencyLimit() gin.HandlerFunc {
 		var extLease *relayUserConcurrencyLease
 		isExternalCaller := service.IsExternalAPIKeyContext(c)
 		isReplay := isExternalCaller && isConfirmedIdempotentReplay(c)
-		if isExternalCaller && !isReplay && !isVideoSubmissionAdmittedPath(c) {
-			if extLimit := service.EffectiveExternalAPIMaxConcurrent(c, userID); extLimit > 0 {
-				activeVideos := model.CountUserExternalInflightVideos(c.Request.Context(), userID)
-				remainingExt := extLimit - activeVideos
+		if isExternalCaller && !isReplay && !isVideoSubmissionAdmittedPath(c) && service.HasAnyExternalAPIRateOrConcurrencyLimits(c, userID) {
+			modelName, modelErr := resolveExternalAPIRequestModel(c)
+			if modelErr != nil && common.IsRequestBodyTooLargeError(modelErr) {
+				abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, modelErr.Error(), types.ErrorCodeInvalidRequest)
+				return
+			}
+			concRes := service.ResolveExternalAPIMaxConcurrent(c, userID, modelName)
+			if concRes.Limit > 0 {
+				var activeVideos int
+				var subjectKey string
+				if concRes.Isolated && concRes.ScopeModel != "" {
+					activeVideos = model.CountUserExternalInflightVideosForModel(c.Request.Context(), userID, concRes.ScopeModel)
+					subjectKey = "extm:" + userKey + ":" + concRes.ScopeModel
+				} else {
+					excludedModels := service.IsolatedExternalAPIConcurrencyModels(c, userID)
+					activeVideos = model.CountUserExternalInflightVideosExcludingModels(c.Request.Context(), userID, excludedModels)
+					subjectKey = "ext:" + userKey
+				}
+				remainingExt := concRes.Limit - activeVideos
 				if remainingExt <= 0 {
 					abortExternalAPIConcurrencyLimited(c)
 					return
 				}
 				var acquired, aborted bool
-				extLease, acquired, aborted = acquireRelayConcurrencyLease(c, "ext:"+userKey, requestID, remainingExt)
+				extLease, acquired, aborted = acquireRelayConcurrencyLease(c, subjectKey, requestID, remainingExt)
 				if aborted {
 					return
 				}

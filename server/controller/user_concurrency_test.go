@@ -538,3 +538,120 @@ func TestGetSelfStripsAdminLimitOverridesAndAuditLogUsesOperator(t *testing.T) {
 	require.NotContains(t, selfResp.Data.Setting, "relay_max_concurrent")
 	require.Contains(t, selfResp.Data.Setting, `"record_ip_log":true`)
 }
+
+func TestSetUserConcurrencyModelOverridesSanitizationAndPreservation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupUserConcurrencyTestDB(t)
+
+	target := &model.User{
+		Id:       81,
+		Username: "batch_customer",
+		AffCode:  "batch81",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "企业",
+	}
+	target.SetSetting(dto.UserSetting{
+		RecordIpLog: true,
+		Language:    "zh",
+	})
+	require.NoError(t, db.Create(target).Error)
+
+	router := gin.New()
+	router.PUT("/api/user/:id/concurrency", func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleAdminUser)
+		SetUserConcurrency(c)
+	})
+	router.GET("/api/user/self", func(c *gin.Context) {
+		c.Set("id", target.Id)
+		GetSelf(c)
+	})
+	router.PUT("/api/user/setting", func(c *gin.Context) {
+		c.Set("id", target.Id)
+		UpdateUserSetting(c)
+	})
+
+	// 1. Patch one model override (case-folded to lowercase).
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/user/81/concurrency", bytes.NewBufferString(`{"external_api_model_limit_patch":{"model":"Video-Depth-Anything-Small-BeefTV","max_concurrent":50,"request_rpm":120}}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ModelLimits map[string]operation_setting.ExternalAPIModelLimit `json:"external_api_model_limits"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.Success)
+	require.Equal(t, operation_setting.ExternalAPIModelLimit{MaxConcurrent: 50, RequestRPM: 120}, resp.Data.ModelLimits["video-depth-anything-small-beeftv"])
+
+	// 2. Reject invalid patch and simultaneous full map + patch.
+	for _, bad := range []string{
+		`{"external_api_model_limit_patch":{"model":"bad model","max_concurrent":1}}`,
+		`{"external_api_model_limit_patch":{"model":"ok","max_concurrent":-1}}`,
+		`{"external_api_model_limits":{},"external_api_model_limit_patch":{"model":"ok","max_concurrent":1}}`,
+		`{"external_api_model_limits":{"foo":{"max_concurrent":1},"FOO":{"max_concurrent":2}}}`,
+	} {
+		bRec := httptest.NewRecorder()
+		bReq := httptest.NewRequest(http.MethodPut, "/api/user/81/concurrency", bytes.NewBufferString(bad))
+		bReq.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(bRec, bReq)
+		var bResp struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, json.Unmarshal(bRec.Body.Bytes(), &bResp))
+		require.False(t, bResp.Success, "expected failure for %s", bad)
+	}
+
+	// 3. GET /api/user/self strips external_api_model_limits.
+	selfRec := httptest.NewRecorder()
+	selfReq := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/api/user/self", nil)
+	router.ServeHTTP(selfRec, selfReq)
+	require.Equal(t, http.StatusOK, selfRec.Code)
+	require.NotContains(t, selfRec.Body.String(), "external_api_model_limits")
+	require.NotContains(t, selfRec.Body.String(), "video-depth-anything-small-beeftv")
+
+	// 4. PUT /api/user/setting preserves external_api_model_limits untouched.
+	updRec := httptest.NewRecorder()
+	updReq := httptest.NewRequest(http.MethodPut, "/api/user/setting", bytes.NewBufferString(`{"record_ip_log":false}`))
+	updReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(updRec, updReq)
+	require.Equal(t, http.StatusOK, updRec.Code)
+
+	afterUpd, err := model.GetUserSetting(81, true)
+	require.NoError(t, err)
+	require.False(t, afterUpd.RecordIpLog)
+	require.Equal(t, 50, afterUpd.ExternalAPIModelLimits["video-depth-anything-small-beeftv"].MaxConcurrent)
+
+	// 5. Patching both to 0 deletes the model key cleanly.
+	delRec := httptest.NewRecorder()
+	delReq := httptest.NewRequest(http.MethodPut, "/api/user/81/concurrency", bytes.NewBufferString(`{"external_api_model_limit_patch":{"model":"video-depth-anything-small-beeftv","max_concurrent":0,"request_rpm":0}}`))
+	delReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(delRec, delReq)
+	require.Equal(t, http.StatusOK, delRec.Code)
+
+	afterDel, err := model.GetUserSetting(81, true)
+	require.NoError(t, err)
+	require.Empty(t, afterDel.ExternalAPIModelLimits)
+
+	// 6. Full replace then null clear.
+	fullRec := httptest.NewRecorder()
+	fullReq := httptest.NewRequest(http.MethodPut, "/api/user/81/concurrency", bytes.NewBufferString(`{"external_api_model_limits":{"flashvsr-plus-beeftv":{"max_concurrent":20,"request_rpm":60}}}`))
+	fullReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(fullRec, fullReq)
+	require.Equal(t, http.StatusOK, fullRec.Code)
+
+	clearRec := httptest.NewRecorder()
+	clearReq := httptest.NewRequest(http.MethodPut, "/api/user/81/concurrency", bytes.NewBufferString(`{"external_api_model_limits":null}`))
+	clearReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(clearRec, clearReq)
+	require.Equal(t, http.StatusOK, clearRec.Code)
+
+	afterClear, err := model.GetUserSetting(81, true)
+	require.NoError(t, err)
+	require.Empty(t, afterClear.ExternalAPIModelLimits)
+}

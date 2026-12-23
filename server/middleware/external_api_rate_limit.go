@@ -28,13 +28,16 @@ import (
 )
 
 const (
-	externalAPIRateWindowMs        int64 = 60_000
-	externalAPIRateRedisTTLMs      int64 = 130_000
-	externalAPIRateMemoryIdleTTL         = 5 * time.Minute
-	externalAPIRateRedisKeyPrefix        = "extapi:rate:user:"
-	externalAPIMaxFormProbeBytes   int64 = 4 << 20
-	externalAPIMaxMultipartField         = 4096
-	externalAPIMidjourneyGridUnits       = 4
+	externalAPIRateWindowMs           int64 = 60_000
+	externalAPIRateRedisTTLMs         int64 = 130_000
+	externalAPIRateMemoryIdleTTL            = 5 * time.Minute
+	externalAPIRateRedisKeyPrefix           = "extapi:rate:user:"
+	externalAPIMaxFormProbeBytes      int64 = 4 << 20
+	externalAPIMaxMultipartField            = 4096
+	externalAPIMidjourneyGridUnits          = 4
+	externalAPIResolvedModelKey             = "_extapi_resolved_model"
+	externalAPIResolvedModelCachedKey       = "_extapi_resolved_model_cached"
+	externalAPIMultipartProbeKey            = "_extapi_multipart_probe"
 )
 
 type externalAPIRateBlockedKind int
@@ -53,13 +56,16 @@ type externalAPIRateResult struct {
 
 type externalAPIRateStore interface {
 	CheckAndConsume(ctx context.Context, userKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error)
+	CheckAndConsumeSplit(ctx context.Context, ipmUserKey, rpmUserKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error)
 }
 
-// Single-key atomic 2-window sliding counter across both IPM and RPM.
+// Atomic 2-window sliding counter across IPM (KEYS[1]) and RPM (KEYS[2]).
+// When KEYS[1] == KEYS[2] both counters share a single hash key (default path).
+// When KEYS[1] ~= KEYS[2] (isolated per-model RPM), both are checked before
+// either key is mutated so rejections never burn quota in the other bucket.
 // Uses Redis server TIME (unless ARGV[1] > 0 test clock override) and monotonic
 // bucket clamping so clock skew / NTP step backward can never wipe active counters.
 // Uses exact integer arithmetic: prev*(W-e) + (curr+cost)*W <= limit*W.
-// If either IPM or RPM would exceed its cap, neither counter is mutated.
 var redisExternalAPIRateScript = redis.NewScript(`
 local now_ms = tonumber(ARGV[1])
 if not now_ms or now_ms <= 0 then
@@ -72,27 +78,18 @@ local img_cost = tonumber(ARGV[4])
 local ipm_limit = tonumber(ARGV[5])
 local rpm_limit = tonumber(ARGV[6])
 
-local bucket = math.floor(now_ms / window_ms)
-local elapsed = now_ms - bucket * window_ms
-local rem = window_ms - elapsed
+local base_bucket = math.floor(now_ms / window_ms)
+local base_elapsed = now_ms - base_bucket * window_ms
+local base_rem = window_ms - base_elapsed
 
-local vals = redis.call('HMGET', KEYS[1], 'ipm_b', 'ipm_c', 'ipm_p', 'rpm_b', 'rpm_c', 'rpm_p')
-local ipm_b = tonumber(vals[1])
-local rpm_b = tonumber(vals[4])
-
--- Monotonic guard: never step backward across a minute boundary on clock skew.
-if ipm_b and ipm_b > bucket then
-  bucket = ipm_b
-  elapsed = 0
-  rem = window_ms
-end
-if rpm_b and rpm_b > bucket then
-  bucket = rpm_b
-  elapsed = 0
-  rem = window_ms
+local function clamp_bucket(prev_b)
+  if prev_b and prev_b > base_bucket then
+    return prev_b, window_ms
+  end
+  return base_bucket, base_rem
 end
 
-local function advance(b, c_raw, p_raw)
+local function advance(b, c_raw, p_raw, bucket)
   local c = tonumber(c_raw) or 0
   local p = tonumber(p_raw) or 0
   if b == bucket then
@@ -104,7 +101,7 @@ local function advance(b, c_raw, p_raw)
   end
 end
 
-local function retry_ms(curr, prev, cost, limit)
+local function retry_ms(curr, prev, cost, limit, rem)
   if cost > limit then
     return window_ms, 1
   end
@@ -131,35 +128,79 @@ local function retry_ms(curr, prev, cost, limit)
   return wait, 0
 end
 
-local ipm_c, ipm_p = advance(ipm_b, vals[2], vals[3])
-local rpm_c, rpm_p = advance(rpm_b, vals[5], vals[6])
+local same_key = (KEYS[1] == KEYS[2])
+local ipm_vals = redis.call('HMGET', KEYS[1], 'ipm_b', 'ipm_c', 'ipm_p')
+local rpm_vals
+if same_key then
+  rpm_vals = redis.call('HMGET', KEYS[1], 'rpm_b', 'rpm_c', 'rpm_p')
+else
+  rpm_vals = redis.call('HMGET', KEYS[2], 'rpm_b', 'rpm_c', 'rpm_p')
+end
+
+local ipm_b = tonumber(ipm_vals[1])
+local rpm_b = tonumber(rpm_vals[1])
+local ipm_bucket, ipm_rem
+local rpm_bucket, rpm_rem
+
+if same_key then
+  local bucket = base_bucket
+  local rem = base_rem
+  if ipm_b and ipm_b > bucket then
+    bucket = ipm_b
+    rem = window_ms
+  end
+  if rpm_b and rpm_b > bucket then
+    bucket = rpm_b
+    rem = window_ms
+  end
+  ipm_bucket, ipm_rem = bucket, rem
+  rpm_bucket, rpm_rem = bucket, rem
+else
+  ipm_bucket, ipm_rem = clamp_bucket(ipm_b)
+  rpm_bucket, rpm_rem = clamp_bucket(rpm_b)
+end
+
+local ipm_c, ipm_p = advance(ipm_b, ipm_vals[2], ipm_vals[3], ipm_bucket)
+local rpm_c, rpm_p = advance(rpm_b, rpm_vals[2], rpm_vals[3], rpm_bucket)
 
 if ipm_limit > 0 and img_cost > 0 then
-  if ipm_p * rem + (ipm_c + img_cost) * window_ms > ipm_limit * window_ms then
-    local wait, oversized = retry_ms(ipm_c, ipm_p, img_cost, ipm_limit)
+  if ipm_p * ipm_rem + (ipm_c + img_cost) * window_ms > ipm_limit * window_ms then
+    local wait, oversized = retry_ms(ipm_c, ipm_p, img_cost, ipm_limit, ipm_rem)
     return {1, wait, oversized}
   end
 end
 
 if rpm_limit > 0 then
-  if rpm_p * rem + (rpm_c + 1) * window_ms > rpm_limit * window_ms then
-    local wait, oversized = retry_ms(rpm_c, rpm_p, 1, rpm_limit)
+  if rpm_p * rpm_rem + (rpm_c + 1) * window_ms > rpm_limit * window_ms then
+    local wait, oversized = retry_ms(rpm_c, rpm_p, 1, rpm_limit, rpm_rem)
     return {2, wait, oversized}
   end
 end
 
-if ipm_limit > 0 and img_cost > 0 then
-  ipm_c = ipm_c + img_cost
+if same_key then
+  if ipm_limit > 0 and img_cost > 0 then
+    ipm_c = ipm_c + img_cost
+  end
+  if rpm_limit > 0 then
+    rpm_c = rpm_c + 1
+  end
+  redis.call('HSET', KEYS[1],
+    'ipm_b', ipm_bucket, 'ipm_c', ipm_c, 'ipm_p', ipm_p,
+    'rpm_b', rpm_bucket, 'rpm_c', rpm_c, 'rpm_p', rpm_p
+  )
+  redis.call('PEXPIRE', KEYS[1], ttl_ms)
+else
+  if ipm_limit > 0 and img_cost > 0 then
+    ipm_c = ipm_c + img_cost
+    redis.call('HSET', KEYS[1], 'ipm_b', ipm_bucket, 'ipm_c', ipm_c, 'ipm_p', ipm_p)
+    redis.call('PEXPIRE', KEYS[1], ttl_ms)
+  end
+  if rpm_limit > 0 then
+    rpm_c = rpm_c + 1
+    redis.call('HSET', KEYS[2], 'rpm_b', rpm_bucket, 'rpm_c', rpm_c, 'rpm_p', rpm_p)
+    redis.call('PEXPIRE', KEYS[2], ttl_ms)
+  end
 end
-if rpm_limit > 0 then
-  rpm_c = rpm_c + 1
-end
-
-redis.call('HSET', KEYS[1],
-  'ipm_b', bucket, 'ipm_c', ipm_c, 'ipm_p', ipm_p,
-  'rpm_b', bucket, 'rpm_c', rpm_c, 'rpm_p', rpm_p
-)
-redis.call('PEXPIRE', KEYS[1], ttl_ms)
 return {0, 0, 0}
 `)
 
@@ -171,6 +212,10 @@ type redisExternalAPIRateStore struct {
 }
 
 func (s *redisExternalAPIRateStore) CheckAndConsume(ctx context.Context, userKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error) {
+	return s.CheckAndConsumeSplit(ctx, userKey, userKey, imageCost, ipmLimit, rpmLimit)
+}
+
+func (s *redisExternalAPIRateStore) CheckAndConsumeSplit(ctx context.Context, ipmUserKey, rpmUserKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error) {
 	var nowOverrideMs int64
 	if s.now != nil {
 		nowOverrideMs = s.now().UnixMilli()
@@ -178,7 +223,7 @@ func (s *redisExternalAPIRateStore) CheckAndConsume(ctx context.Context, userKey
 	raw, err := redisExternalAPIRateScript.Run(
 		ctx,
 		s.client,
-		[]string{externalAPIRateRedisKeyPrefix + userKey},
+		[]string{externalAPIRateRedisKeyPrefix + ipmUserKey, externalAPIRateRedisKeyPrefix + rpmUserKey},
 		nowOverrideMs,
 		externalAPIRateWindowMs,
 		externalAPIRateRedisTTLMs,
@@ -275,12 +320,16 @@ func slidingWindowRetryMs(curr, prev, cost, limit, rem int64) (int64, bool) {
 	return wait, false
 }
 
-func (s *memoryExternalAPIRateStore) CheckAndConsume(_ context.Context, userKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error) {
+func (s *memoryExternalAPIRateStore) CheckAndConsume(ctx context.Context, userKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error) {
+	return s.CheckAndConsumeSplit(ctx, userKey, userKey, imageCost, ipmLimit, rpmLimit)
+}
+
+func (s *memoryExternalAPIRateStore) CheckAndConsumeSplit(_ context.Context, ipmUserKey, rpmUserKey string, imageCost, ipmLimit, rpmLimit int) (externalAPIRateResult, error) {
 	now := s.now()
 	nowMs := now.UnixMilli()
-	bucket := nowMs / externalAPIRateWindowMs
-	elapsed := nowMs - bucket*externalAPIRateWindowMs
-	rem := externalAPIRateWindowMs - elapsed
+	baseBucket := nowMs / externalAPIRateWindowMs
+	baseElapsed := nowMs - baseBucket*externalAPIRateWindowMs
+	baseRem := externalAPIRateWindowMs - baseElapsed
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,27 +343,56 @@ func (s *memoryExternalAPIRateStore) CheckAndConsume(_ context.Context, userKey 
 		s.sweptAt = now
 	}
 
-	entry := s.entries[userKey]
-	if entry == nil {
-		entry = &memoryExternalAPIRateEntry{}
-		s.entries[userKey] = entry
+	sameKey := ipmUserKey == rpmUserKey
+	ipmEntry := s.entries[ipmUserKey]
+	if ipmEntry == nil {
+		ipmEntry = &memoryExternalAPIRateEntry{}
+		if ipmLimit > 0 && imageCost > 0 || sameKey {
+			s.entries[ipmUserKey] = ipmEntry
+		}
 	}
-	if entry.ipmBucket > bucket {
-		bucket = entry.ipmBucket
-		rem = externalAPIRateWindowMs
+	rpmEntry := ipmEntry
+	if !sameKey {
+		rpmEntry = s.entries[rpmUserKey]
+		if rpmEntry == nil {
+			rpmEntry = &memoryExternalAPIRateEntry{}
+			if rpmLimit > 0 {
+				s.entries[rpmUserKey] = rpmEntry
+			}
+		}
 	}
-	if entry.rpmBucket > bucket {
-		bucket = entry.rpmBucket
-		rem = externalAPIRateWindowMs
+
+	ipmBucket, ipmRem := baseBucket, baseRem
+	rpmBucket, rpmRem := baseBucket, baseRem
+	if sameKey {
+		if ipmEntry.ipmBucket > ipmBucket {
+			ipmBucket = ipmEntry.ipmBucket
+			ipmRem = externalAPIRateWindowMs
+		}
+		if ipmEntry.rpmBucket > ipmBucket {
+			ipmBucket = ipmEntry.rpmBucket
+			ipmRem = externalAPIRateWindowMs
+		}
+		rpmBucket, rpmRem = ipmBucket, ipmRem
+	} else {
+		if ipmEntry.ipmBucket > ipmBucket {
+			ipmBucket = ipmEntry.ipmBucket
+			ipmRem = externalAPIRateWindowMs
+		}
+		if rpmEntry.rpmBucket > rpmBucket {
+			rpmBucket = rpmEntry.rpmBucket
+			rpmRem = externalAPIRateWindowMs
+		}
 	}
-	ipmCurr, ipmPrev := advanceSlidingWindow(entry.ipmBucket, entry.ipmCurr, entry.ipmPrev, bucket)
-	rpmCurr, rpmPrev := advanceSlidingWindow(entry.rpmBucket, entry.rpmCurr, entry.rpmPrev, bucket)
+
+	ipmCurr, ipmPrev := advanceSlidingWindow(ipmEntry.ipmBucket, ipmEntry.ipmCurr, ipmEntry.ipmPrev, ipmBucket)
+	rpmCurr, rpmPrev := advanceSlidingWindow(rpmEntry.rpmBucket, rpmEntry.rpmCurr, rpmEntry.rpmPrev, rpmBucket)
 
 	if ipmLimit > 0 && imageCost > 0 {
 		cost64 := int64(imageCost)
 		limit64 := int64(ipmLimit)
-		if ipmPrev*rem+(ipmCurr+cost64)*externalAPIRateWindowMs > limit64*externalAPIRateWindowMs {
-			wait, oversized := slidingWindowRetryMs(ipmCurr, ipmPrev, cost64, limit64, rem)
+		if ipmPrev*ipmRem+(ipmCurr+cost64)*externalAPIRateWindowMs > limit64*externalAPIRateWindowMs {
+			wait, oversized := slidingWindowRetryMs(ipmCurr, ipmPrev, cost64, limit64, ipmRem)
 			return externalAPIRateResult{
 				Blocked:      externalAPIRateBlockedIPM,
 				RetryAfterMs: wait,
@@ -324,8 +402,8 @@ func (s *memoryExternalAPIRateStore) CheckAndConsume(_ context.Context, userKey 
 	}
 	if rpmLimit > 0 {
 		limit64 := int64(rpmLimit)
-		if rpmPrev*rem+(rpmCurr+1)*externalAPIRateWindowMs > limit64*externalAPIRateWindowMs {
-			wait, oversized := slidingWindowRetryMs(rpmCurr, rpmPrev, 1, limit64, rem)
+		if rpmPrev*rpmRem+(rpmCurr+1)*externalAPIRateWindowMs > limit64*externalAPIRateWindowMs {
+			wait, oversized := slidingWindowRetryMs(rpmCurr, rpmPrev, 1, limit64, rpmRem)
 			return externalAPIRateResult{
 				Blocked:      externalAPIRateBlockedRPM,
 				RetryAfterMs: wait,
@@ -334,15 +412,28 @@ func (s *memoryExternalAPIRateStore) CheckAndConsume(_ context.Context, userKey 
 		}
 	}
 
-	if ipmLimit > 0 && imageCost > 0 {
-		ipmCurr += int64(imageCost)
+	if sameKey {
+		if ipmLimit > 0 && imageCost > 0 {
+			ipmCurr += int64(imageCost)
+		}
+		if rpmLimit > 0 {
+			rpmCurr++
+		}
+		ipmEntry.ipmBucket, ipmEntry.ipmCurr, ipmEntry.ipmPrev = ipmBucket, ipmCurr, ipmPrev
+		ipmEntry.rpmBucket, ipmEntry.rpmCurr, ipmEntry.rpmPrev = rpmBucket, rpmCurr, rpmPrev
+		ipmEntry.updatedAt = now
+	} else {
+		if ipmLimit > 0 && imageCost > 0 {
+			ipmCurr += int64(imageCost)
+			ipmEntry.ipmBucket, ipmEntry.ipmCurr, ipmEntry.ipmPrev = ipmBucket, ipmCurr, ipmPrev
+			ipmEntry.updatedAt = now
+		}
+		if rpmLimit > 0 {
+			rpmCurr++
+			rpmEntry.rpmBucket, rpmEntry.rpmCurr, rpmEntry.rpmPrev = rpmBucket, rpmCurr, rpmPrev
+			rpmEntry.updatedAt = now
+		}
 	}
-	if rpmLimit > 0 {
-		rpmCurr++
-	}
-	entry.ipmBucket, entry.ipmCurr, entry.ipmPrev = bucket, ipmCurr, ipmPrev
-	entry.rpmBucket, entry.rpmCurr, entry.rpmPrev = bucket, rpmCurr, rpmPrev
-	entry.updatedAt = now
 	return externalAPIRateResult{Blocked: externalAPIRateAllowed}, nil
 }
 
@@ -485,6 +576,13 @@ func readBoundedFormValues(c *gin.Context) (url.Values, error) {
 }
 
 func extractMultipartImageProbe(c *gin.Context) (map[string]string, error) {
+	if c != nil {
+		if cached, ok := c.Get(externalAPIMultipartProbeKey); ok {
+			if m, ok := cached.(map[string]string); ok {
+				return m, nil
+			}
+		}
+	}
 	fields := map[string]string{}
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return fields, nil
@@ -525,16 +623,17 @@ func extractMultipartImageProbe(c *gin.Context) (map[string]string, error) {
 		}
 		_ = part.Close()
 	}
+	c.Set(externalAPIMultipartProbeKey, fields)
 	return fields, nil
 }
 
 type externalAPIImageJSONProbe struct {
-	Model                       string          `json:"model"`
-	N                           int             `json:"n"`
-	ResultType                  string          `json:"result_type"`
-	SeriesAmount                json.RawMessage `json:"series_amount"`
-	SequentialImageGeneration   string          `json:"sequential_image_generation"`
-	SequentialImageGenOptions   *struct {
+	Model                     string          `json:"model"`
+	N                         int             `json:"n"`
+	ResultType                string          `json:"result_type"`
+	SeriesAmount              json.RawMessage `json:"series_amount"`
+	SequentialImageGeneration string          `json:"sequential_image_generation"`
+	SequentialImageGenOptions *struct {
 		MaxImages *int `json:"max_images"`
 	} `json:"sequential_image_generation_options"`
 	LayerDecomposition        bool `json:"layer_decomposition"`
@@ -861,12 +960,209 @@ func classifyExternalAPIImageRequest(c *gin.Context, inspectChatModel bool) (boo
 	return false, 0, nil
 }
 
+func extractRemixOriginVideoID(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	path := c.Request.URL.Path
+	if !strings.Contains(path, "/v1/videos/") || !strings.HasSuffix(path, "/remix") {
+		return ""
+	}
+	if vid := strings.TrimSpace(c.Param("video_id")); vid != "" {
+		return vid
+	}
+	const prefix = "/v1/videos/"
+	idx := strings.Index(path, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSuffix(path[idx+len(prefix):], "/remix")
+	rest = strings.Trim(rest, "/")
+	if rest == "" || strings.Contains(rest, "/") {
+		return ""
+	}
+	return rest
+}
+
+func resolveRemixOriginModel(c *gin.Context) string {
+	videoID := extractRemixOriginVideoID(c)
+	userID := c.GetInt("id")
+	if videoID == "" || userID <= 0 || model.DB == nil {
+		return ""
+	}
+	originTask, exist, err := model.GetByTaskId(userID, videoID)
+	if err != nil || !exist || originTask == nil {
+		return ""
+	}
+	if !model.TaskMatchesEnterpriseBoundary(originTask, service.ResolveSiteContext(c.Request.Host).Market) {
+		return ""
+	}
+	if m := strings.TrimSpace(originTask.Properties.OriginModelName); m != "" {
+		return m
+	}
+	if m := strings.TrimSpace(originTask.Properties.UpstreamModelName); m != "" {
+		return m
+	}
+	var taskData map[string]any
+	if len(originTask.Data) > 0 && common.Unmarshal(originTask.Data, &taskData) == nil {
+		if m, ok := taskData["model"].(string); ok && strings.TrimSpace(m) != "" {
+			return strings.TrimSpace(m)
+		}
+	}
+	return ""
+}
+
+// resolveExternalAPIRequestModel extracts and caches the requested model ID
+// non-destructively so concurrency & RPM checks probe the request body at most once.
+func resolveExternalAPIRequestModel(c *gin.Context) (string, error) {
+	if c == nil || c.Request == nil {
+		return "", nil
+	}
+	if c.GetBool(externalAPIResolvedModelCachedKey) {
+		return c.GetString(externalAPIResolvedModelKey), nil
+	}
+	cache := func(modelName string) (string, error) {
+		norm := strings.TrimSpace(modelName)
+		c.Set(externalAPIResolvedModelKey, norm)
+		c.Set(externalAPIResolvedModelCachedKey, true)
+		return norm, nil
+	}
+
+	if m := strings.TrimSpace(c.GetString("original_model")); m != "" {
+		return cache(m)
+	}
+	if m := strings.TrimSpace(c.GetString("model")); m != "" {
+		return cache(m)
+	}
+
+	path := c.Request.URL.Path
+	if strings.Contains(path, "/mj/") {
+		relayMode := relayconstant.Path2RelayModeMidjourney(path)
+		if relayMode != relayconstant.RelayModeMidjourneyTaskFetch &&
+			relayMode != relayconstant.RelayModeMidjourneyTaskFetchByCondition &&
+			relayMode != relayconstant.RelayModeMidjourneyNotify &&
+			relayMode != relayconstant.RelayModeMidjourneyTaskImageSeed {
+			var mjReq dto.MidjourneyRequest
+			if err := decodeReusableJSON(c, &mjReq); err != nil {
+				return "", err
+			}
+			mjModel, mjErr, _ := service.GetMjRequestModel(relayMode, &mjReq)
+			if mjErr == nil && strings.TrimSpace(mjModel) != "" {
+				return cache(mjModel)
+			}
+		}
+		return cache("")
+	}
+	if strings.Contains(path, "/suno/") {
+		relayMode := relayconstant.Path2RelaySuno(c.Request.Method, path)
+		if relayMode != relayconstant.RelayModeSunoFetch &&
+			relayMode != relayconstant.RelayModeSunoFetchByID {
+			action := strings.TrimSpace(c.Param("action"))
+			if action == "" {
+				if idx := strings.Index(path, "/submit/"); idx >= 0 {
+					rest := strings.Trim(path[idx+len("/submit/"):], "/")
+					if slash := strings.Index(rest, "/"); slash >= 0 {
+						rest = rest[:slash]
+					}
+					action = strings.TrimSpace(rest)
+				}
+			}
+			if m := strings.TrimSpace(service.CoverTaskActionToModelName(constant.TaskPlatformSuno, action)); m != "" {
+				return cache(m)
+			}
+		}
+		return cache("")
+	}
+	if strings.HasPrefix(path, "/v1/realtime") {
+		if m := strings.TrimSpace(c.Query("model")); m != "" {
+			return cache(m)
+		}
+	}
+	if strings.Contains(path, "/v1/videos/") && strings.HasSuffix(path, "/remix") {
+		return cache(resolveRemixOriginModel(c))
+	}
+	if path == "/v1/media/tasks" {
+		if raw, ok := c.Get(service.MediaTaskRequestContextKey); ok {
+			if data, ok := raw.([]byte); ok && len(data) > 0 {
+				var probe struct {
+					Model string `json:"model"`
+				}
+				if json.Unmarshal(data, &probe) == nil && strings.TrimSpace(probe.Model) != "" {
+					return cache(probe.Model)
+				}
+			}
+		}
+		return cache("")
+	}
+	if strings.HasPrefix(path, "/v1beta/models/") || strings.HasPrefix(path, "/v1/models/") {
+		if m := strings.TrimSpace(extractModelNameFromGeminiPath(path)); m != "" {
+			return cache(m)
+		}
+	}
+
+	fallbackModel := func(decoded string) (string, error) {
+		if strings.TrimSpace(decoded) != "" {
+			return cache(decoded)
+		}
+		if strings.HasPrefix(path, "/v1/moderations") {
+			return cache("text-moderation-stable")
+		}
+		if strings.HasSuffix(path, "embeddings") {
+			if m := strings.TrimSpace(c.Param("model")); m != "" {
+				return cache(m)
+			}
+		}
+		return cache("")
+	}
+
+	if c.Request.Body == nil {
+		return fallbackModel("")
+	}
+	contentType := strings.ToLower(strings.TrimSpace(c.Request.Header.Get("Content-Type")))
+	switch {
+	case strings.Contains(contentType, gin.MIMEMultipartPOSTForm):
+		fields, err := extractMultipartImageProbe(c)
+		if err != nil {
+			return "", err
+		}
+		return fallbackModel(fields["model"])
+	case strings.Contains(contentType, gin.MIMEPOSTForm):
+		values, err := readBoundedFormValues(c)
+		if err != nil {
+			return "", err
+		}
+		return fallbackModel(values.Get("model"))
+	case contentType == "" || strings.Contains(contentType, "json"):
+		var probe struct {
+			Model string `json:"model"`
+		}
+		if err := decodeReusableJSON(c, &probe); err != nil {
+			return "", err
+		}
+		return fallbackModel(probe.Model)
+	default:
+		return fallbackModel("")
+	}
+}
+
 func enforceExternalAPIRateLimits(c *gin.Context, userID int) bool {
 	if !service.IsExternalAPIKeyContext(c) || userID <= 0 {
 		return true
 	}
+	if !service.HasAnyExternalAPIRateOrConcurrencyLimits(c, userID) {
+		return true
+	}
+	modelName, modelErr := resolveExternalAPIRequestModel(c)
+	if modelErr != nil {
+		if common.IsRequestBodyTooLargeError(modelErr) {
+			abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, modelErr.Error(), types.ErrorCodeInvalidRequest)
+			return false
+		}
+		// Non-413 body read error: fall through so downstream validation reports it.
+	}
 	ipmLimit := service.EffectiveExternalAPIImageIPM(c, userID)
-	rpmLimit := service.EffectiveExternalAPIRequestRPM(c, userID)
+	rpmRes := service.ResolveExternalAPIRequestRPM(c, userID, modelName)
+	rpmLimit := rpmRes.Limit
 	if ipmLimit <= 0 && rpmLimit <= 0 {
 		return true
 	}
@@ -889,8 +1185,17 @@ func enforceExternalAPIRateLimits(c *gin.Context, userID int) bool {
 	}
 
 	userKey := strconv.Itoa(userID)
+	ipmKey := userKey
+	rpmKey := userKey
+	if rpmRes.Isolated && rpmRes.ScopeModel != "" {
+		rpmKey = userKey + ":m:" + rpmRes.ScopeModel
+		if imageCost == 0 || ipmLimit <= 0 {
+			// Single-key path when only isolated model RPM is charged.
+			ipmKey = rpmKey
+		}
+	}
 	store := currentExternalAPIRateStoreFn()
-	res, err := store.CheckAndConsume(c.Request.Context(), userKey, imageCost, ipmLimit, rpmLimit)
+	res, err := store.CheckAndConsumeSplit(c.Request.Context(), ipmKey, rpmKey, imageCost, ipmLimit, rpmLimit)
 	if err != nil {
 		if c.Request.Context().Err() != nil {
 			c.Abort()
@@ -898,7 +1203,7 @@ func enforceExternalAPIRateLimits(c *gin.Context, userID int) bool {
 		}
 		if store != fallbackExternalAPIRateStore {
 			common.SysLog(fmt.Sprintf("external api rate limit Redis check failed, using local fallback: %v", err))
-			res, err = fallbackExternalAPIRateStore.CheckAndConsume(c.Request.Context(), userKey, imageCost, ipmLimit, rpmLimit)
+			res, err = fallbackExternalAPIRateStore.CheckAndConsumeSplit(c.Request.Context(), ipmKey, rpmKey, imageCost, ipmLimit, rpmLimit)
 		}
 	}
 	if err != nil {

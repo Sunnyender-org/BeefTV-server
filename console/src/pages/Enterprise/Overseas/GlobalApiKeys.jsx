@@ -8,7 +8,6 @@ import { showSuccess } from '../../../helpers/utils.jsx';
 import { formatRevealedApiKey } from './global-console-state';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import AgentSetupCard from './AgentSetupCard';
-import ExternalApiAdminBar from './ExternalApiAdminBar';
 import {
   buildAgentSetupPrompt,
 } from './agent-setup-prompt.mjs';
@@ -94,7 +93,6 @@ export default function GlobalApiKeys({ initialItems, requestedTeamId } = {}) {
   const userState = Array.isArray(userContext) ? userContext[0] : userContext?.state;
   const sessionRole = userState?.user?.role;
   const isAdminUser = Number(sessionRole || 0) >= 10;
-  const isRootUser = sessionRole != null && sessionRole !== '' && Number(sessionRole) >= 100;
   const externalApiDisabled = Boolean(statusState?.status?.external_api_disabled);
   const manualCreationDisabled = Boolean(statusState?.status?.manual_token_creation_disabled);
   const createBlocked = manualCreationDisabled && !isAdminUser;
@@ -396,7 +394,6 @@ export default function GlobalApiKeys({ initialItems, requestedTeamId } = {}) {
             </div>
           </header>
           <div className='global-workspace-content'>
-            {isRootUser && <ExternalApiAdminBar />}
             <div className='api-key-connection'>
               <div className='api-key-endpoint'>
                 <span>Base URL</span>

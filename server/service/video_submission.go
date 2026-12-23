@@ -19,6 +19,10 @@ const VideoSubmissionSentKey = "video_submission_sent"
 // managed-image concurrency leases held by userID (wired by middleware).
 var ExternalAPIActiveConcurrencyCountFn func(ctx context.Context, userID int) int
 
+// ExternalAPIModelActiveConcurrencyCountFn returns the active isolated
+// per-(user, model) external concurrency leases held by userID (wired by middleware).
+var ExternalAPIModelActiveConcurrencyCountFn func(ctx context.Context, userID int, scopeModel string) int
+
 func VideoSubmissionFromContext(c *gin.Context) *model.VideoSubmission {
 	v, ok := c.Get(VideoSubmissionContextKey)
 	if !ok {
@@ -34,6 +38,13 @@ func VideoSubmissionFromContext(c *gin.Context) *model.VideoSubmission {
 // slot per video, so `in flight + count <= limit` is checked, never a threshold
 // multiplied by the request count.
 func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
+	return AdmitVideoRequestForModel(c, channelID, count, "")
+}
+
+// AdmitVideoRequestForModel reserves count video generation slots using resolvedModel
+// (when supplied by RelayTaskSubmit after ResolveOriginTask) as the single source
+// of truth for remix/draft/standard per-model concurrency bucketing.
+func AdmitVideoRequestForModel(c *gin.Context, channelID int, count int, resolvedModel string) error {
 	row := VideoSubmissionFromContext(c)
 	if row == nil {
 		return nil
@@ -43,21 +54,43 @@ func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
 	}
 	cfg := common.GetRelayIngressLimitConfig()
 	userLimit := max(0, cfg.VideoInflightPerUserLimit)
+	modelName := resolvedModel
+	if modelName == "" {
+		modelName = c.GetString("original_model")
+	}
+	if modelName == "" {
+		modelName = c.GetString("model")
+	}
+	if modelName == "" {
+		modelName = row.ModelName
+	}
+	scope := model.ExternalVideoConcurrencyScope{
+		SubmissionModel: CanonicalExternalAPIModelKey(modelName),
+	}
 	extLimit := 0
 	extOtherInflight := 0
 	if IsExternalAPIKeyContext(c) {
-		extLimit = EffectiveExternalAPIMaxConcurrent(c, row.UserID)
-		if extLimit > 0 && ExternalAPIActiveConcurrencyCountFn != nil {
-			// Video-admitted paths do not hold an ext sync/image lease, so this count
-			// reflects only other active external sync/managed-image executions.
-			extOtherInflight = max(0, ExternalAPIActiveConcurrencyCountFn(c.Request.Context(), row.UserID))
+		concRes := ResolveExternalAPIMaxConcurrent(c, row.UserID, modelName)
+		extLimit = concRes.Limit
+		if concRes.Isolated && concRes.ScopeModel != "" {
+			scope.IsolatedModel = concRes.ScopeModel
+			if extLimit > 0 && ExternalAPIModelActiveConcurrencyCountFn != nil {
+				extOtherInflight = max(0, ExternalAPIModelActiveConcurrencyCountFn(c.Request.Context(), row.UserID, concRes.ScopeModel))
+			}
+		} else {
+			scope.ExcludedModels = IsolatedExternalAPIConcurrencyModels(c, row.UserID)
+			if extLimit > 0 && ExternalAPIActiveConcurrencyCountFn != nil {
+				// Video-admitted paths do not hold an ext sync/image lease, so this count
+				// reflects only other active external sync/managed-image executions.
+				extOtherInflight = max(0, ExternalAPIActiveConcurrencyCountFn(c.Request.Context(), row.UserID))
+			}
 		}
 	}
 	channelLimit, err := VideoChannelInflightLimit(channelID)
 	if err != nil {
 		return err
 	}
-	return model.AdmitVideoBatchSubmissionWithExternalLimit(
+	return model.AdmitVideoBatchSubmissionWithExternalScope(
 		c.Request.Context(),
 		row,
 		channelID,
@@ -67,6 +100,7 @@ func AdmitVideoRequest(c *gin.Context, channelID int, count int) error {
 		max(0, cfg.VideoInflightGlobalLimit),
 		extLimit,
 		extOtherInflight,
+		scope,
 	)
 }
 

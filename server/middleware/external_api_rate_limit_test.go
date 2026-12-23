@@ -1084,3 +1084,482 @@ func TestExternalAPILimitMessagesDoNotRevealConfiguredNumbers(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalAPIModelConcurrencyAndRPMIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clock := time.Unix(1_700_000_000, 0)
+	useIsolatedExternalAPIStores(t, &clock)
+
+	prevDB := model.DB
+	prevRedis := common.RedisEnabled
+	prevCfg := common.GetRelayIngressLimitConfig()
+	prevModels := operation_setting.GetExternalAPIModelLimits()
+	prevCountFn := service.ExternalAPIActiveConcurrencyCountFn
+	prevModelCountFn := service.ExternalAPIModelActiveConcurrencyCountFn
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.Task{}, &model.DesktopAuthDevice{}))
+	model.DB = db
+	common.RedisEnabled = false
+	cfg := prevCfg
+	cfg.UserConcurrencyEnabled = false
+	common.SetRelayIngressLimitConfig(cfg)
+	service.ExternalAPIActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeases
+	service.ExternalAPIModelActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeasesForModel
+
+	t.Cleanup(func() {
+		model.DB = prevDB
+		common.RedisEnabled = prevRedis
+		common.SetRelayIngressLimitConfig(prevCfg)
+		operation_setting.GetTokenSetting().ExternalAPIModelLimits = prevModels
+		operation_setting.RefreshTokenSettingSnapshot()
+		service.ExternalAPIActiveConcurrencyCountFn = prevCountFn
+		service.ExternalAPIModelActiveConcurrencyCountFn = prevModelCountFn
+	})
+
+	// Global defaults: 2 concurrent, 2 IPM, 2 RPM; model override: video-depth = 4 concurrent / 5 RPM.
+	setExternalAPILimitsForTest(t, false, 2, 2, 2)
+	operation_setting.GetTokenSetting().ExternalAPIModelLimits = map[string]operation_setting.ExternalAPIModelLimit{
+		"video-depth-anything-small-beeftv": {MaxConcurrent: 4, RequestRPM: 5},
+		"seedance-2.5":                      {MaxConcurrent: 1},
+	}
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	// 1. 4-tier precedence resolution (including -compact fallback).
+	baseCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	baseCtx.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+	baseCtx.Set("id", 501)
+	baseCtx.Set("token_id", 9001)
+	common.SetContextKey(baseCtx, constant.ContextKeyUserSetting, dto.UserSetting{
+		ExternalAPIMaxConcurrent: 3,
+		ExternalAPIRequestRPM:    4,
+		ExternalAPIModelLimits: map[string]operation_setting.ExternalAPIModelLimit{
+			"video-depth-anything-small-beeftv": {MaxConcurrent: 6, RequestRPM: 8},
+		},
+	})
+	// user×model wins over global model.
+	res := service.ResolveExternalAPIMaxConcurrent(baseCtx, 501, "video-depth-anything-small-beeftv")
+	require.Equal(t, 6, res.Limit)
+	require.True(t, res.Isolated)
+	require.Equal(t, "video-depth-anything-small-beeftv", res.ScopeModel)
+
+	rpmRes := service.ResolveExternalAPIRequestRPM(baseCtx, 501, "Video-Depth-Anything-Small-BeefTV")
+	require.Equal(t, 8, rpmRes.Limit)
+	require.True(t, rpmRes.Isolated)
+
+	// global model wins over user generic (even with -openai-compact suffix).
+	res = service.ResolveExternalAPIMaxConcurrent(baseCtx, 501, "seedance-2.5-openai-compact")
+	require.Equal(t, 1, res.Limit)
+	require.True(t, res.Isolated)
+	require.Equal(t, "seedance-2.5", res.ScopeModel)
+
+	// user generic wins over global default for unconfigured models.
+	res = service.ResolveExternalAPIMaxConcurrent(baseCtx, 501, "deepseek-v4.1-flash")
+	require.Equal(t, 3, res.Limit)
+	require.False(t, res.Isolated)
+
+	// 2. Async video isolated bucket: user 502 has global=2, video-depth=4.
+	// Submit 4 video-depth tasks -> all admitted; 5th rejected; 2 generic video tasks still admitted!
+	admit := func(userID, tokenID int, modelName, subID string, desktop bool) error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+		c.Set("id", userID)
+		c.Set("token_id", tokenID)
+		c.Set("original_model", modelName)
+		if desktop {
+			common.SetContextKey(c, constant.ContextKeyTokenDesktopManaged, true)
+		}
+		sub := &model.VideoSubmission{
+			ID:      subID,
+			UserID:  userID,
+			TokenID: tokenID,
+			Market:  model.WalletMarketEnterprise,
+			State:   "submitting",
+		}
+		require.NoError(t, db.Create(sub).Error)
+		c.Set(service.VideoSubmissionContextKey, sub)
+		return service.AdmitVideoRequest(c, 1, 1)
+	}
+
+	for i := 0; i < 4; i++ {
+		require.NoError(t, admit(502, 9002, "video-depth-anything-small-beeftv", fmt.Sprintf("vd-%d", i), false))
+	}
+	require.ErrorIs(t, admit(502, 9002, "video-depth-anything-small-beeftv", "vd-overflow", false), model.ErrExternalVideoConcurrency)
+
+	// Generic models are NOT consumed by isolated video-depth tasks.
+	require.NoError(t, admit(502, 9002, "kling-4.5-preview", "gen-0", false))
+	require.NoError(t, admit(502, 9002, "kling-4.5-preview", "gen-1", false))
+	require.ErrorIs(t, admit(502, 9002, "kling-4.5-preview", "gen-overflow", false), model.ErrExternalVideoConcurrency)
+
+	// Desktop-managed token for the SAME user 502 stays exempt on video-depth and generic models.
+	require.NoError(t, admit(502, 9003, "video-depth-anything-small-beeftv", "vd-desk", true))
+	require.NoError(t, admit(502, 9003, "kling-4.5-preview", "gen-desk", true))
+
+	// 3. Isolated RPM check via middleware: global RPM=2, video-depth RPM=5.
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 503)
+		c.Set("token_id", 9004)
+		c.Next()
+	}, RelayUserConcurrencyLimit())
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	r.POST("/v1/images/generations", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	postModel := func(path, body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn"+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 5 calls to video-depth pass (above global RPM=2), 6th hits 429 RPM.
+	for i := 0; i < 5; i++ {
+		require.Equal(t, http.StatusOK, postModel("/v1/chat/completions", `{"model":"video-depth-anything-small-beeftv"}`))
+	}
+	require.Equal(t, http.StatusTooManyRequests, postModel("/v1/chat/completions", `{"model":"video-depth-anything-small-beeftv"}`))
+
+	// Generic model still has its full 2 RPM untouched.
+	require.Equal(t, http.StatusOK, postModel("/v1/chat/completions", `{"model":"deepseek-v4.1-flash"}`))
+	require.Equal(t, http.StatusOK, postModel("/v1/chat/completions", `{"model":"deepseek-v4.1-flash"}`))
+	require.Equal(t, http.StatusTooManyRequests, postModel("/v1/chat/completions", `{"model":"deepseek-v4.1-flash"}`))
+
+	// 4. Atomic split-key check: image request exceeding isolated model RPM does NOT burn global IPM.
+	operation_setting.GetTokenSetting().ExternalAPIModelLimits = map[string]operation_setting.ExternalAPIModelLimit{
+		"gpt-image-1": {RequestRPM: 1},
+	}
+	operation_setting.RefreshTokenSettingSnapshot()
+	clock = clock.Add(2 * time.Minute)
+	// First gpt-image-1 (n=1): consumes 1 IPM (of 2) and 1 isolated RPM (of 1).
+	require.Equal(t, http.StatusOK, postModel("/v1/images/generations", `{"model":"gpt-image-1","n":1}`))
+	// Second gpt-image-1 (n=1): blocked by isolated RPM=1; MUST NOT burn remaining 1 IPM!
+	require.Equal(t, http.StatusTooManyRequests, postModel("/v1/images/generations", `{"model":"gpt-image-1","n":1}`))
+	// Another image model (n=1) should still consume the remaining 1 IPM successfully.
+	require.Equal(t, http.StatusOK, postModel("/v1/images/generations", `{"model":"seedream-5.0","n":1}`))
+	// Now global IPM (2/2) is exhausted.
+	require.Equal(t, http.StatusTooManyRequests, postModel("/v1/images/generations", `{"model":"seedream-5.0","n":1}`))
+}
+
+func TestExternalAPIRateStoreSplitRedisParity(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	baseTime := time.Unix(1_700_000_000, 0)
+	now := baseTime
+	redisStore := &redisExternalAPIRateStore{
+		client: rdb,
+		now:    func() time.Time { return now },
+	}
+	memStore := newMemoryExternalAPIRateStore()
+	memStore.now = func() time.Time { return now }
+
+	ctx := context.Background()
+	ipmKey := "777"
+	rpmKey := "777:m:gpt-image-1"
+
+	checkBoth := func(imgCost, ipmLim, rpmLim int) externalAPIRateResult {
+		t.Helper()
+		rRes, rErr := redisStore.CheckAndConsumeSplit(ctx, ipmKey, rpmKey, imgCost, ipmLim, rpmLim)
+		require.NoError(t, rErr)
+		mRes, mErr := memStore.CheckAndConsumeSplit(ctx, ipmKey, rpmKey, imgCost, ipmLim, rpmLim)
+		require.NoError(t, mErr)
+		require.Equal(t, mRes, rRes, "redis and memory split-key stores diverged at %v", now)
+		return rRes
+	}
+
+	// 1. Consume 1 IPM (of 2) and 1 isolated RPM (of 1).
+	require.Equal(t, externalAPIRateAllowed, checkBoth(1, 2, 1).Blocked)
+	// 2. Verify TTL was applied to both split keys.
+	require.True(t, mr.TTL(externalAPIRateRedisKeyPrefix+ipmKey) > 0)
+	require.True(t, mr.TTL(externalAPIRateRedisKeyPrefix+rpmKey) > 0)
+
+	// 3. RPM rejection must NOT burn the remaining 1 IPM slot.
+	require.Equal(t, externalAPIRateBlockedRPM, checkBoth(1, 2, 1).Blocked)
+	// Advance clock backwards slightly (skew) -> clamping keeps counters intact.
+	now = baseTime.Add(-15 * time.Second)
+	require.Equal(t, externalAPIRateBlockedRPM, checkBoth(1, 2, 1).Blocked)
+	// A different model using only the shared IPM key still gets its remaining 1 IPM slot.
+	rOther, err := redisStore.CheckAndConsumeSplit(ctx, ipmKey, "777:m:seedream-5.0", 1, 2, 5)
+	require.NoError(t, err)
+	mOther, err := memStore.CheckAndConsumeSplit(ctx, ipmKey, "777:m:seedream-5.0", 1, 2, 5)
+	require.NoError(t, err)
+	require.Equal(t, mOther, rOther)
+	require.Equal(t, externalAPIRateAllowed, rOther.Blocked)
+
+	// 4. Advance past the sliding window: IPM (2/2) blocks before RPM is mutated.
+	now = baseTime.Add(125 * time.Second)
+	require.Equal(t, externalAPIRateBlockedIPM, checkBoth(3, 2, 10).Blocked)
+	// RPM key still untouched in the new window (can accept 1 call with imgCost=0).
+	require.Equal(t, externalAPIRateAllowed, checkBoth(0, 2, 1).Blocked)
+}
+
+func TestExternalAPIRemixModelAttribution(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clock := time.Unix(1_700_001_000, 0)
+	useIsolatedExternalAPIStores(t, &clock)
+
+	prevDB := model.DB
+	prevRedis := common.RedisEnabled
+	prevCfg := common.GetRelayIngressLimitConfig()
+	prevModels := operation_setting.GetExternalAPIModelLimits()
+	prevCountFn := service.ExternalAPIActiveConcurrencyCountFn
+	prevModelCountFn := service.ExternalAPIModelActiveConcurrencyCountFn
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.Task{}, &model.DesktopAuthDevice{}, &model.WebAuthCode{}))
+	model.DB = db
+	common.RedisEnabled = false
+	cfg := prevCfg
+	cfg.UserConcurrencyEnabled = false
+	common.SetRelayIngressLimitConfig(cfg)
+	service.ExternalAPIActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeases
+	service.ExternalAPIModelActiveConcurrencyCountFn = countActiveExternalAPIConcurrencyLeasesForModel
+
+	t.Cleanup(func() {
+		model.DB = prevDB
+		common.RedisEnabled = prevRedis
+		common.SetRelayIngressLimitConfig(prevCfg)
+		operation_setting.GetTokenSetting().ExternalAPIModelLimits = prevModels
+		operation_setting.RefreshTokenSettingSnapshot()
+		service.ExternalAPIActiveConcurrencyCountFn = prevCountFn
+		service.ExternalAPIModelActiveConcurrencyCountFn = prevModelCountFn
+	})
+
+	// Global defaults: 2 concurrent, 5 RPM; video-depth override: 1 concurrent, 1 RPM.
+	setExternalAPILimitsForTest(t, false, 2, 0, 5)
+	operation_setting.GetTokenSetting().ExternalAPIModelLimits = map[string]operation_setting.ExternalAPIModelLimit{
+		"video-depth-anything-small-beeftv": {MaxConcurrent: 1, RequestRPM: 1},
+	}
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	origin := &model.Task{
+		TaskID: "task_remix_origin_1",
+		UserId: 601,
+		Status: model.TaskStatusSuccess,
+		Properties: model.Properties{
+			OriginModelName: "video-depth-anything-small-beeftv",
+		},
+		PrivateData: model.TaskPrivateData{
+			WalletMarket: model.WalletMarketEnterprise,
+			TokenId:      9101,
+		},
+	}
+	require.NoError(t, db.Create(origin).Error)
+
+	// 1. Middleware resolves remix model from origin task (no model field in body) and enforces RPM=1.
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 601)
+		c.Set("token_id", 9101)
+		c.Next()
+	}, RelayUserConcurrencyLimit())
+	r.POST("/v1/videos/:video_id/remix", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	postRemix := func() int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos/task_remix_origin_1/remix", bytes.NewBufferString(`{"prompt":"remix me"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, postRemix())
+	require.Equal(t, http.StatusTooManyRequests, postRemix())
+
+	// 2. AdmitVideoRequestForModel enforces isolated model concurrency=1 and persists model_name on VideoSubmission.
+	admitRemix := func(subID string) error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos/task_remix_origin_1/remix", nil)
+		c.Set("id", 601)
+		c.Set("token_id", 9101)
+		sub := &model.VideoSubmission{
+			ID:      subID,
+			UserID:  601,
+			TokenID: 9101,
+			Market:  model.WalletMarketEnterprise,
+			State:   "submitting",
+		}
+		require.NoError(t, db.Create(sub).Error)
+		c.Set(service.VideoSubmissionContextKey, sub)
+		return service.AdmitVideoRequestForModel(c, 1, 1, "video-depth-anything-small-beeftv")
+	}
+	require.NoError(t, admitRemix("remix-sub-1"))
+	var saved model.VideoSubmission
+	require.NoError(t, db.First(&saved, "id = ?", "remix-sub-1").Error)
+	require.Equal(t, "video-depth-anything-small-beeftv", saved.ModelName)
+	require.ErrorIs(t, admitRemix("remix-sub-2"), model.ErrExternalVideoConcurrency)
+}
+
+func TestExternalAPIWebManagedTokenExemption(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clock := time.Unix(1_700_002_000, 0)
+	useIsolatedExternalAPIStores(t, &clock)
+
+	prevDB := model.DB
+	prevRedis := common.RedisEnabled
+	prevModels := operation_setting.GetExternalAPIModelLimits()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.VideoSubmission{}, &model.VideoAdmissionGate{}, &model.Task{}, &model.DesktopAuthDevice{}, &model.WebAuthCode{}))
+	model.DB = db
+	common.RedisEnabled = false
+
+	t.Cleanup(func() {
+		model.DB = prevDB
+		common.RedisEnabled = prevRedis
+		operation_setting.GetTokenSetting().ExternalAPIModelLimits = prevModels
+		operation_setting.RefreshTokenSettingSnapshot()
+	})
+
+	setExternalAPILimitsForTest(t, false, 1, 0, 0)
+	operation_setting.GetTokenSetting().ExternalAPIModelLimits = map[string]operation_setting.ExternalAPIModelLimit{
+		"video-depth-anything-small-beeftv": {MaxConcurrent: 1},
+	}
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	// Seed a minted beeftv-web session token (used_time > 0).
+	webTokID := 9200
+	manualTokID := 9201
+	require.NoError(t, db.Create(&model.WebAuthCode{
+		CodeHash:            model.HashWebAuthCode("web-code-9200"),
+		ClientID:            model.WebAuthBeefTVClientID,
+		UserID:              602,
+		RedirectURI:         "direct-login",
+		CodeChallenge:       "direct-login",
+		CodeChallengeMethod: model.WebAuthCodeChallengeS256,
+		TokenID:             webTokID,
+		CreatedTime:         100,
+		ExpiresTime:         200,
+		UsedTime:            150,
+	}).Error)
+
+	// Seed an active task AND an unlinked submission on the web-managed token for both isolated and generic models.
+	require.NoError(t, db.Create(&model.Task{
+		TaskID: "task_web_depth",
+		UserId: 602,
+		Status: model.TaskStatusInProgress,
+		Action: constant.TaskActionGenerate,
+		Properties: model.Properties{
+			OriginModelName: "video-depth-anything-small-beeftv",
+		},
+		PrivateData: model.TaskPrivateData{TokenId: webTokID},
+	}).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID:             "sub_web_generic",
+		UserID:         602,
+		TokenID:        webTokID,
+		ChannelID:      1,
+		ModelName:      "kling-4.5-preview",
+		State:          "submitting",
+		RequestedCount: 2,
+	}).Error)
+
+	// External counts MUST completely ignore beeftv-web managed tasks & unlinked submissions.
+	require.Zero(t, model.CountUserExternalInflightVideosForModel(context.Background(), 602, "video-depth-anything-small-beeftv"))
+	require.Zero(t, model.CountUserExternalInflightVideosExcludingModels(context.Background(), 602, map[string]struct{}{
+		"video-depth-anything-small-beeftv": {},
+	}))
+
+	// Manual external API key still gets its full capacity on both isolated and generic buckets.
+	admitManual := func(modelName, subID string) error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "https://beeftv.cn/v1/videos", nil)
+		c.Set("id", 602)
+		c.Set("token_id", manualTokID)
+		sub := &model.VideoSubmission{
+			ID:      subID,
+			UserID:  602,
+			TokenID: manualTokID,
+			Market:  model.WalletMarketEnterprise,
+			State:   "submitting",
+		}
+		require.NoError(t, db.Create(sub).Error)
+		c.Set(service.VideoSubmissionContextKey, sub)
+		return service.AdmitVideoRequestForModel(c, 1, 1, modelName)
+	}
+	require.NoError(t, admitManual("video-depth-anything-small-beeftv", "manual-depth-1"))
+	require.ErrorIs(t, admitManual("video-depth-anything-small-beeftv", "manual-depth-2"), model.ErrExternalVideoConcurrency)
+	require.NoError(t, admitManual("kling-4.5-preview", "manual-gen-1"))
+	require.ErrorIs(t, admitManual("kling-4.5-preview", "manual-gen-2"), model.ErrExternalVideoConcurrency)
+}
+
+func TestExternalAPISunoMidjourneyRealtimeModelResolution(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clock := time.Unix(1_700_003_000, 0)
+	useIsolatedExternalAPIStores(t, &clock)
+
+	prevModels := operation_setting.GetExternalAPIModelLimits()
+	prevCfg := common.GetRelayIngressLimitConfig()
+	cfg := prevCfg
+	cfg.UserConcurrencyEnabled = false
+	common.SetRelayIngressLimitConfig(cfg)
+	t.Cleanup(func() {
+		common.SetRelayIngressLimitConfig(prevCfg)
+		operation_setting.GetTokenSetting().ExternalAPIModelLimits = prevModels
+		operation_setting.RefreshTokenSettingSnapshot()
+	})
+
+	// Global defaults: 0 (unlimited), per-model RPM=1 on suno/mj/realtime models.
+	setExternalAPILimitsForTest(t, false, 0, 0, 0)
+	operation_setting.GetTokenSetting().ExternalAPIModelLimits = map[string]operation_setting.ExternalAPIModelLimit{
+		"suno_music":              {RequestRPM: 1},
+		"mj_imagine":              {RequestRPM: 1},
+		"gpt-4o-realtime-preview": {RequestRPM: 1},
+	}
+	operation_setting.RefreshTokenSettingSnapshot()
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("id", 603)
+		c.Set("token_id", 9301)
+		c.Next()
+	}, RelayUserConcurrencyLimit())
+	r.POST("/suno/submit/:action", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.POST("/mj/submit/imagine", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/v1/realtime", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	// 1. Suno action-derived model (body has no model field).
+	callSuno := func() int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/suno/submit/music", bytes.NewBufferString(`{"prompt":"rainy jazz"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, callSuno())
+	require.Equal(t, http.StatusTooManyRequests, callSuno())
+
+	// 2. Midjourney path-derived model (body has no model field).
+	callMJ := func() int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "https://beeftv.cn/mj/submit/imagine", bytes.NewBufferString(`{"prompt":"cyberpunk cat"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, callMJ())
+	require.Equal(t, http.StatusTooManyRequests, callMJ())
+
+	// 3. Realtime websocket query-derived model.
+	callRT := func() int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/realtime?model=gpt-4o-realtime-preview", nil)
+		req.Header.Set("Upgrade", "websocket")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, callRT())
+	require.Equal(t, http.StatusTooManyRequests, callRT())
+}

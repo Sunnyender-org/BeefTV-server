@@ -48,6 +48,7 @@ import {
   Row,
   Col,
   InputNumber,
+  Select,
   TextArea,
   RadioGroup,
   Radio,
@@ -202,6 +203,14 @@ const EditUserModal = (props) => {
   const [defaultExternalApiIpm, setDefaultExternalApiIpm] = useState(0);
   const [defaultExternalApiRpm, setDefaultExternalApiRpm] = useState(0);
   const [externalApiRateLoading, setExternalApiRateLoading] = useState(false);
+  const [externalApiModelLimitsLocal, setExternalApiModelLimitsLocal] =
+    useState({});
+  const [externalApiModelOptions, setExternalApiModelOptions] = useState([]);
+  const [modelLimitDraftName, setModelLimitDraftName] = useState('');
+  const [modelLimitDraftConc, setModelLimitDraftConc] = useState(null);
+  const [modelLimitDraftRpm, setModelLimitDraftRpm] = useState(null);
+  const [externalApiModelLimitLoading, setExternalApiModelLimitLoading] =
+    useState(false);
 
   const isEdit = Boolean(userId);
 
@@ -230,6 +239,25 @@ const EditUserModal = (props) => {
       setGroupOptions(res.data.data.map((g) => ({ label: g, value: g })));
     } catch (e) {
       showError(e.message);
+    }
+  };
+
+  const fetchExternalApiModelOptions = async () => {
+    try {
+      const res = await API.get('/api/channel/models_enabled');
+      const list = res?.data?.data;
+      if (Array.isArray(list)) {
+        const sorted = [
+          ...new Set(
+            list
+              .map((m) => String(m || '').trim().toLowerCase())
+              .filter(Boolean),
+          ),
+        ].sort();
+        setExternalApiModelOptions(sorted.map((m) => ({ value: m, label: m })));
+      }
+    } catch {
+      // Non-fatal: admins can still type a custom model ID manually.
     }
   };
 
@@ -291,6 +319,15 @@ const EditUserModal = (props) => {
       setDefaultExternalApiRpm(
         Number(data.default_external_api_request_rpm || 0),
       );
+      setExternalApiModelLimitsLocal(
+        data.external_api_model_limits &&
+          typeof data.external_api_model_limits === 'object'
+          ? data.external_api_model_limits
+          : {},
+      );
+      setModelLimitDraftName('');
+      setModelLimitDraftConc(null);
+      setModelLimitDraftRpm(null);
     } else {
       showError(message);
     }
@@ -370,7 +407,82 @@ const EditUserModal = (props) => {
   const anyConcurrencySaving =
     concurrencyLoading ||
     externalApiConcurrencyLoading ||
-    externalApiRateLoading;
+    externalApiRateLoading ||
+    externalApiModelLimitLoading;
+
+  const saveExternalApiModelLimitPatch = async (
+    modelName,
+    maxConc,
+    reqRpm,
+    clearDraft = false,
+  ) => {
+    if (!userId || anyConcurrencySaving) return;
+    const normModel = String(modelName || '').trim().toLowerCase();
+    if (!normModel) {
+      showError(t('请选择或输入模型 ID'));
+      return;
+    }
+    const cleanConc =
+      maxConc === '' || maxConc === null || maxConc === undefined
+        ? 0
+        : Math.trunc(Number(maxConc));
+    const cleanRpm =
+      reqRpm === '' || reqRpm === null || reqRpm === undefined
+        ? 0
+        : Math.trunc(Number(reqRpm));
+    if (
+      !Number.isInteger(cleanConc) ||
+      cleanConc < 0 ||
+      cleanConc > 10000 ||
+      !Number.isInteger(cleanRpm) ||
+      cleanRpm < 0 ||
+      cleanRpm > 100000
+    ) {
+      showError(t('并发须在 0–10000 之间，RPM 须在 0–100000 之间'));
+      return;
+    }
+    setExternalApiModelLimitLoading(true);
+    try {
+      const res = await API.put(`/api/user/${userId}/concurrency`, {
+        external_api_model_limit_patch: {
+          model: normModel,
+          max_concurrent: cleanConc,
+          request_rpm: cleanRpm,
+        },
+      });
+      const { success, message, data } = res.data;
+      if (success) {
+        const nextMap =
+          data?.external_api_model_limits &&
+          typeof data.external_api_model_limits === 'object'
+            ? data.external_api_model_limits
+            : {};
+        setExternalApiModelLimitsLocal(nextMap);
+        setInputs((prev) =>
+          prev
+            ? { ...prev, external_api_model_limits: nextMap }
+            : prev,
+        );
+        if (clearDraft) {
+          setModelLimitDraftName('');
+          setModelLimitDraftConc(null);
+          setModelLimitDraftRpm(null);
+        }
+        showSuccess(
+          cleanConc === 0 && cleanRpm === 0
+            ? t('已撤销 {{m}} 的单独覆盖', { m: normModel })
+            : t('已保存 {{m}} 的单独覆盖', { m: normModel }),
+        );
+        props.refresh && props.refresh();
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.response?.data?.message || e.message);
+    } finally {
+      setExternalApiModelLimitLoading(false);
+    }
+  };
 
   const saveUserConcurrency = async (overrideValue = relayMaxConcurrentLocal) => {
     if (!userId || anyConcurrencySaving) return;
@@ -662,7 +774,10 @@ const EditUserModal = (props) => {
 
   useEffect(() => {
     loadUser();
-    if (userId) fetchGroups();
+    if (userId) {
+      fetchGroups();
+      fetchExternalApiModelOptions();
+    }
     setBindingModalVisible(false);
     setBeeftvTeamModalVisible(false);
   }, [props.editingUser.id]);
@@ -1409,6 +1524,197 @@ const EditUserModal = (props) => {
                           </>
                         );
                       })()}
+                    </div>
+
+                    <div
+                      className='mt-4 pt-4'
+                      style={{
+                        borderTop: '1px solid var(--semi-color-border)',
+                      }}
+                    >
+                      <div className='flex items-center justify-between mb-2 gap-2 flex-wrap'>
+                        <div>
+                          <Text strong>{t('按模型单独覆盖')}</Text>
+                          <div className='text-xs text-gray-600'>
+                            {t(
+                              '优先级高于模型全站默认与上方通用外部限制；仅影响指定模型且单独计数，两项填 0 可撤销',
+                            )}
+                          </div>
+                        </div>
+                        <Tag
+                          color={
+                            Object.keys(externalApiModelLimitsLocal || {})
+                              .length > 0
+                              ? 'blue'
+                              : 'grey'
+                          }
+                          shape='circle'
+                        >
+                          {Object.keys(externalApiModelLimitsLocal || {})
+                            .length > 0
+                            ? t('已配置 {{n}} 个模型', {
+                                n: Object.keys(externalApiModelLimitsLocal)
+                                  .length,
+                              })
+                            : t('暂无模型特例')}
+                        </Tag>
+                      </div>
+
+                      {Object.keys(externalApiModelLimitsLocal || {}).length >
+                        0 && (
+                        <div className='flex flex-col gap-2 mb-3'>
+                          {Object.entries(externalApiModelLimitsLocal)
+                            .sort(([a], [b]) => a.localeCompare(b))
+                            .map(([modelKey, entry]) => (
+                              <div
+                                key={modelKey}
+                                className='flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-lg'
+                                style={{
+                                  border: '1px solid var(--semi-color-border)',
+                                  background: 'var(--semi-color-fill-0)',
+                                }}
+                              >
+                                <div className='flex items-center gap-2 flex-wrap min-w-0'>
+                                  <code className='text-xs'>{modelKey}</code>
+                                  {Number(entry?.max_concurrent || 0) > 0 && (
+                                    <Tag size='small' color='blue'>
+                                      {t('并发 {{n}}', {
+                                        n: Number(entry.max_concurrent),
+                                      })}
+                                    </Tag>
+                                  )}
+                                  {Number(entry?.request_rpm || 0) > 0 && (
+                                    <Tag size='small' color='cyan'>
+                                      {t('RPM {{n}}', {
+                                        n: Number(entry.request_rpm),
+                                      })}
+                                    </Tag>
+                                  )}
+                                </div>
+                                <Space spacing={6}>
+                                  <Button
+                                    size='small'
+                                    disabled={anyConcurrencySaving}
+                                    onClick={() => {
+                                      setModelLimitDraftName(modelKey);
+                                      setModelLimitDraftConc(
+                                        Number(entry?.max_concurrent || 0) > 0
+                                          ? Number(entry.max_concurrent)
+                                          : null,
+                                      );
+                                      setModelLimitDraftRpm(
+                                        Number(entry?.request_rpm || 0) > 0
+                                          ? Number(entry.request_rpm)
+                                          : null,
+                                      );
+                                    }}
+                                  >
+                                    {t('编辑')}
+                                  </Button>
+                                  <Button
+                                    size='small'
+                                    type='danger'
+                                    theme='borderless'
+                                    disabled={anyConcurrencySaving}
+                                    onClick={() =>
+                                      saveExternalApiModelLimitPatch(
+                                        modelKey,
+                                        0,
+                                        0,
+                                      )
+                                    }
+                                  >
+                                    {t('删除')}
+                                  </Button>
+                                </Space>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
+                      <Row gutter={[8, 8]} align='bottom'>
+                        <Col span={10}>
+                          <Form.Slot label={t('模型 ID')}>
+                            <Select
+                              filter
+                              allowCreate
+                              showClear
+                              placeholder={t('选择或输入模型')}
+                              optionList={externalApiModelOptions}
+                              value={modelLimitDraftName || undefined}
+                              onChange={(v) =>
+                                setModelLimitDraftName(v || '')
+                              }
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Slot>
+                        </Col>
+                        <Col span={5}>
+                          <Form.Slot label={t('并发上限')}>
+                            <InputNumber
+                              value={modelLimitDraftConc}
+                              min={0}
+                              max={10000}
+                              precision={0}
+                              placeholder={t('0=默认')}
+                              onChange={(v) => {
+                                if (v === '' || v === null || v === undefined) {
+                                  setModelLimitDraftConc(null);
+                                  return;
+                                }
+                                const parsed = Number(v);
+                                if (!Number.isFinite(parsed)) return;
+                                setModelLimitDraftConc(Math.trunc(parsed));
+                              }}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Slot>
+                        </Col>
+                        <Col span={5}>
+                          <Form.Slot label={t('RPM')}>
+                            <InputNumber
+                              value={modelLimitDraftRpm}
+                              min={0}
+                              max={100000}
+                              precision={0}
+                              placeholder={t('0=默认')}
+                              onChange={(v) => {
+                                if (v === '' || v === null || v === undefined) {
+                                  setModelLimitDraftRpm(null);
+                                  return;
+                                }
+                                const parsed = Number(v);
+                                if (!Number.isFinite(parsed)) return;
+                                setModelLimitDraftRpm(Math.trunc(parsed));
+                              }}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Slot>
+                        </Col>
+                        <Col span={4}>
+                          <Form.Slot label=' '>
+                            <Button
+                              theme='solid'
+                              loading={externalApiModelLimitLoading}
+                              disabled={
+                                anyConcurrencySaving ||
+                                !String(modelLimitDraftName || '').trim()
+                              }
+                              onClick={() =>
+                                saveExternalApiModelLimitPatch(
+                                  modelLimitDraftName,
+                                  modelLimitDraftConc,
+                                  modelLimitDraftRpm,
+                                  true,
+                                )
+                              }
+                              style={{ width: '100%' }}
+                            >
+                              {t('保存')}
+                            </Button>
+                          </Form.Slot>
+                        </Col>
+                      </Row>
                     </div>
                   </Card>
                 )}

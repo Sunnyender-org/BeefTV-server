@@ -87,15 +87,164 @@ func externalAPIUserOverrides(c *gin.Context, userID int) dto.UserSetting {
 	return userSetting
 }
 
+// ExternalAPILimitResolution describes the resolved cap and whether it runs in
+// an isolated per-(user, model) bucket rather than the shared generic pool.
+type ExternalAPILimitResolution struct {
+	Limit      int
+	Isolated   bool
+	ScopeModel string
+}
+
+// CanonicalExternalAPIModelKey normalizes a model ID for external API limit
+// map lookup and isolated bucket keying (trimmed, lowercase, -openai-compact stripped).
+func CanonicalExternalAPIModelKey(modelName string) string {
+	norm := strings.ToLower(strings.TrimSpace(modelName))
+	if norm == "" {
+		return ""
+	}
+	if base, ok := ratio_setting.CompactBaseModelName(norm); ok && base != "" {
+		return base
+	}
+	return norm
+}
+
+func lookupExternalAPIModelLimit(limits map[string]operation_setting.ExternalAPIModelLimit, modelName string) (operation_setting.ExternalAPIModelLimit, string, bool) {
+	if len(limits) == 0 {
+		return operation_setting.ExternalAPIModelLimit{}, "", false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(modelName))
+	if trimmed == "" {
+		return operation_setting.ExternalAPIModelLimit{}, "", false
+	}
+	canonTarget := CanonicalExternalAPIModelKey(trimmed)
+	// Exact trimmed lowercase match first.
+	if entry, ok := limits[trimmed]; ok {
+		return entry, canonTarget, true
+	}
+	// Exact canonical match (handles base lookup when legacy DB stores *-openai-compact).
+	if canonTarget != trimmed {
+		if entry, ok := limits[canonTarget]; ok {
+			return entry, canonTarget, true
+		}
+	}
+	// Fallback canonicalized scan for case-insensitive or compact-suffix legacy entries.
+	for k, entry := range limits {
+		if CanonicalExternalAPIModelKey(k) == canonTarget {
+			return entry, canonTarget, true
+		}
+	}
+	return operation_setting.ExternalAPIModelLimit{}, "", false
+}
+
+// HasAnyExternalAPIRateOrConcurrencyLimits reports whether any global default,
+// global model rule, or per-user override could apply to userID, allowing
+// middleware to skip probing request bodies when no external limits are active.
+func HasAnyExternalAPIRateOrConcurrencyLimits(c *gin.Context, userID int) bool {
+	snap := operation_setting.GetTokenSettingSnapshot()
+	if snap.ExternalAPIMaxConcurrentPerUser > 0 ||
+		snap.ExternalAPIImageIPMPerUser > 0 ||
+		snap.ExternalAPIRequestRPMPerUser > 0 ||
+		len(snap.ExternalAPIModelLimits) > 0 {
+		return true
+	}
+	userOverrides := externalAPIUserOverrides(c, userID)
+	return userOverrides.ExternalAPIMaxConcurrent > 0 ||
+		userOverrides.ExternalAPIImageIPM > 0 ||
+		userOverrides.ExternalAPIRequestRPM > 0 ||
+		len(userOverrides.ExternalAPIModelLimits) > 0
+}
+
+// ResolveExternalAPIMaxConcurrent resolves the external manual API key
+// concurrency cap with 4-tier precedence:
+//  1. user × model override (isolated bucket)
+//  2. global model default (isolated bucket)
+//  3. user generic override (shared pool)
+//  4. global generic default (shared pool)
+func ResolveExternalAPIMaxConcurrent(c *gin.Context, userID int, modelName string) ExternalAPILimitResolution {
+	userOverrides := externalAPIUserOverrides(c, userID)
+	if entry, matchedKey, ok := lookupExternalAPIModelLimit(userOverrides.ExternalAPIModelLimits, modelName); ok && entry.MaxConcurrent > 0 {
+		return ExternalAPILimitResolution{
+			Limit:      entry.MaxConcurrent,
+			Isolated:   true,
+			ScopeModel: CanonicalExternalAPIModelKey(matchedKey),
+		}
+	}
+	globalModels := operation_setting.GetExternalAPIModelLimits()
+	if entry, matchedKey, ok := lookupExternalAPIModelLimit(globalModels, modelName); ok && entry.MaxConcurrent > 0 {
+		return ExternalAPILimitResolution{
+			Limit:      entry.MaxConcurrent,
+			Isolated:   true,
+			ScopeModel: CanonicalExternalAPIModelKey(matchedKey),
+		}
+	}
+	if override := max(0, userOverrides.ExternalAPIMaxConcurrent); override > 0 {
+		return ExternalAPILimitResolution{Limit: override}
+	}
+	return ExternalAPILimitResolution{Limit: operation_setting.GetExternalAPIMaxConcurrentPerUser()}
+}
+
+// ResolveExternalAPIRequestRPM resolves the external manual API key per-minute
+// request cap with the same 4-tier precedence as concurrency.
+func ResolveExternalAPIRequestRPM(c *gin.Context, userID int, modelName string) ExternalAPILimitResolution {
+	userOverrides := externalAPIUserOverrides(c, userID)
+	if entry, matchedKey, ok := lookupExternalAPIModelLimit(userOverrides.ExternalAPIModelLimits, modelName); ok && entry.RequestRPM > 0 {
+		return ExternalAPILimitResolution{
+			Limit:      entry.RequestRPM,
+			Isolated:   true,
+			ScopeModel: CanonicalExternalAPIModelKey(matchedKey),
+		}
+	}
+	globalModels := operation_setting.GetExternalAPIModelLimits()
+	if entry, matchedKey, ok := lookupExternalAPIModelLimit(globalModels, modelName); ok && entry.RequestRPM > 0 {
+		return ExternalAPILimitResolution{
+			Limit:      entry.RequestRPM,
+			Isolated:   true,
+			ScopeModel: CanonicalExternalAPIModelKey(matchedKey),
+		}
+	}
+	if override := max(0, userOverrides.ExternalAPIRequestRPM); override > 0 {
+		return ExternalAPILimitResolution{Limit: override}
+	}
+	return ExternalAPILimitResolution{Limit: operation_setting.GetExternalAPIRequestRPMPerUser()}
+}
+
+// IsolatedExternalAPIConcurrencyModels returns the union of canonical model keys
+// that carry a positive max_concurrent override at either global-model or
+// user×model scope. Active video tasks/submissions for these models are excluded
+// from the shared generic external concurrency bucket.
+func IsolatedExternalAPIConcurrencyModels(c *gin.Context, userID int) map[string]struct{} {
+	userOverrides := externalAPIUserOverrides(c, userID)
+	globalModels := operation_setting.GetExternalAPIModelLimits()
+	var out map[string]struct{}
+	add := func(k string) {
+		canon := CanonicalExternalAPIModelKey(k)
+		if canon == "" {
+			return
+		}
+		if out == nil {
+			out = make(map[string]struct{})
+		}
+		out[canon] = struct{}{}
+	}
+	for k, v := range globalModels {
+		if v.MaxConcurrent > 0 {
+			add(k)
+		}
+	}
+	for k, v := range userOverrides.ExternalAPIModelLimits {
+		if v.MaxConcurrent > 0 {
+			add(k)
+		}
+	}
+	return out
+}
+
 // EffectiveExternalAPIMaxConcurrent resolves the active external manual API key
 // concurrency cap for userID. A positive admin per-user override wins over the
 // global setting; zero falls back to token_setting.external_api_max_concurrent_per_user
 // (where 0 means no extra external-API-only concurrency cap).
 func EffectiveExternalAPIMaxConcurrent(c *gin.Context, userID int) int {
-	if override := max(0, externalAPIUserOverrides(c, userID).ExternalAPIMaxConcurrent); override > 0 {
-		return override
-	}
-	return operation_setting.GetExternalAPIMaxConcurrentPerUser()
+	return ResolveExternalAPIMaxConcurrent(c, userID, "").Limit
 }
 
 // EffectiveExternalAPIImageIPM resolves the per-minute image cap for userID:
@@ -110,10 +259,7 @@ func EffectiveExternalAPIImageIPM(c *gin.Context, userID int) int {
 // EffectiveExternalAPIRequestRPM resolves the per-minute request cap for userID:
 // a positive admin per-user override wins, zero follows the global setting.
 func EffectiveExternalAPIRequestRPM(c *gin.Context, userID int) int {
-	if override := max(0, externalAPIUserOverrides(c, userID).ExternalAPIRequestRPM); override > 0 {
-		return override
-	}
-	return operation_setting.GetExternalAPIRequestRPMPerUser()
+	return ResolveExternalAPIRequestRPM(c, userID, "").Limit
 }
 
 // ChannelAllowsTokenID checks whether channel may serve a deferred/background

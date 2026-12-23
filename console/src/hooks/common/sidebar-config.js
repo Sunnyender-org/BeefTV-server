@@ -42,6 +42,7 @@ export const DEFAULT_ADMIN_CONFIG = {
     admin_data: true,
     admin_showcase: true,
     channel: true,
+    concurrency: true,
     risk: true,
     models: true,
     deployment: true,

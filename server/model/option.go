@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -292,6 +294,22 @@ func validateOptionValue(key, value string) error {
 		limit, err := strconv.Atoi(value)
 		if err != nil || limit < 0 || limit > operation_setting.MaxExternalAPIRateLimitPerMinute {
 			return fmt.Errorf("%s must be an integer in [0, %d]: %q", key, operation_setting.MaxExternalAPIRateLimitPerMinute, value)
+		}
+	case operation_setting.ExternalAPIModelLimitsOptionKey:
+		parsed, err := operation_setting.ParseExternalAPIModelLimitsJSON(value)
+		if err != nil {
+			return err
+		}
+		seenCanon := make(map[string]struct{}, len(parsed))
+		for k := range parsed {
+			canon := k
+			if base, ok := ratio_setting.CompactBaseModelName(k); ok && base != "" {
+				canon = base
+			}
+			if _, dup := seenCanon[canon]; dup {
+				return fmt.Errorf("duplicate canonical model key: %q", canon)
+			}
+			seenCanon[canon] = struct{}{}
 		}
 	case operation_setting.ZpayConfigName + ".alipay_topup_mode", operation_setting.ZpayConfigName + ".alipay_subscription_mode",
 		operation_setting.ZpayConfigName + ".topup_mode", operation_setting.ZpayConfigName + ".subscription_mode",
@@ -933,6 +951,8 @@ func seedDouble11TopupCampaignOptions() {
 	}
 }
 
+var externalAPIModelLimitsMu sync.Mutex
+
 func loadOptionsFromDatabase() {
 	options, _ := AllOption()
 	globalAnywayConfig := setting.GetGlobalAnywayConfiguration()
@@ -973,6 +993,21 @@ func loadOptionsFromDatabase() {
 				globalAnywayConfig.CryptoPaymentLinkID = strings.TrimSpace(option.Value)
 			case "GlobalAnywayCryptoPaymentLink":
 				globalAnywayConfig.CryptoPaymentLink = strings.TrimSpace(option.Value)
+			}
+			continue
+		}
+		if option.Key == operation_setting.ExternalAPIModelLimitsOptionKey {
+			externalAPIModelLimitsMu.Lock()
+			if DB != nil {
+				var fresh Option
+				if qErr := DB.Where("key = ?", operation_setting.ExternalAPIModelLimitsOptionKey).First(&fresh).Error; qErr == nil {
+					option.Value = fresh.Value
+				}
+			}
+			err := updateOptionMap(option.Key, option.Value)
+			externalAPIModelLimitsMu.Unlock()
+			if err != nil {
+				common.SysLog("failed to update option map: " + err.Error())
 			}
 			continue
 		}
@@ -1059,6 +1094,25 @@ func UpdateOption(key string, value string) error {
 		return err
 	}
 
+	if key == operation_setting.ExternalAPIModelLimitsOptionKey {
+		externalAPIModelLimitsMu.Lock()
+		defer externalAPIModelLimitsMu.Unlock()
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Option{Key: key, Value: "{}"}).Error; err != nil {
+				return err
+			}
+			var option Option
+			if err := forUpdateTx(tx).Where("key = ?", key).First(&option).Error; err != nil {
+				return err
+			}
+			return tx.Model(&Option{}).Where("key = ?", key).Update("value", value).Error
+		})
+		if err != nil {
+			return fmt.Errorf("Save option %s: %w", key, err)
+		}
+		return updateOptionMap(key, value)
+	}
+
 	// Save to database first
 	option := Option{
 		Key: key,
@@ -1076,6 +1130,68 @@ func UpdateOption(key string, value string) error {
 	}
 	// Update OptionMap
 	return updateOptionMap(key, value)
+}
+
+// MutateExternalAPIModelLimitsOption atomically updates token_setting.external_api_model_limits
+// under a database row lock (SELECT ... FOR UPDATE on Postgres/MySQL, writer txn on SQLite)
+// so concurrent admin edits and Root PUT /api/option/ writes cannot lose updates.
+// The in-memory snapshot is updated only after the DB transaction commits.
+func MutateExternalAPIModelLimitsOption(mutate func(current map[string]operation_setting.ExternalAPIModelLimit) (map[string]operation_setting.ExternalAPIModelLimit, error)) (map[string]operation_setting.ExternalAPIModelLimit, error) {
+	if DB == nil {
+		return nil, errors.New("database is nil")
+	}
+	externalAPIModelLimitsMu.Lock()
+	defer externalAPIModelLimitsMu.Unlock()
+	var finalMap map[string]operation_setting.ExternalAPIModelLimit
+	var encoded string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Option{Key: operation_setting.ExternalAPIModelLimitsOptionKey, Value: "{}"}).Error; err != nil {
+			return err
+		}
+		var option Option
+		if err := forUpdateTx(tx).Where("key = ?", operation_setting.ExternalAPIModelLimitsOptionKey).First(&option).Error; err != nil {
+			return err
+		}
+		current := map[string]operation_setting.ExternalAPIModelLimit{}
+		if trimmed := strings.TrimSpace(option.Value); trimmed != "" {
+			parsed, parseErr := operation_setting.ParseExternalAPIModelLimitsJSON(trimmed)
+			if parseErr != nil {
+				return parseErr
+			}
+			current = parsed
+		}
+
+		updated, mutateErr := mutate(current)
+		if mutateErr != nil {
+			return mutateErr
+		}
+		normalized, normErr := operation_setting.ValidateAndNormalizeExternalAPIModelLimits(updated, operation_setting.MaxExternalAPIModelLimitEntries)
+		if normErr != nil {
+			return normErr
+		}
+		rawBytes, marshalErr := json.Marshal(normalized)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		encoded = string(rawBytes)
+		if err := validateOptionValue(operation_setting.ExternalAPIModelLimitsOptionKey, encoded); err != nil {
+			return err
+		}
+		if err := tx.Model(&Option{}).
+			Where("key = ?", operation_setting.ExternalAPIModelLimitsOptionKey).
+			Update("value", encoded).Error; err != nil {
+			return err
+		}
+		finalMap = normalized
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := updateOptionMap(operation_setting.ExternalAPIModelLimitsOptionKey, encoded); err != nil {
+		return nil, err
+	}
+	return finalMap, nil
 }
 
 // UpdateWorkBuddyCNYPricebookOption performs a database-backed compare-and-swap.

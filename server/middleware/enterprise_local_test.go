@@ -324,12 +324,12 @@ func TestEnterpriseDesktopAuthAndConnectionRoutesAreAdmitted(t *testing.T) {
 }
 
 func TestEnterpriseNestedDocsAreReadOnlyWebRoutes(t *testing.T) {
-	for _, path := range []string{"/console/docs/quickstart", "/console/docs/reference-create-video"} {
+	for _, path := range []string{"/console/docs/quickstart", "/console/docs/reference-create-video", "/console/concurrency", "/concurrency"} {
 		if !enterpriseWebRoute("GET", path) || !enterpriseWebRoute("HEAD", path) {
-			t.Errorf("nested docs read rejected: %s", path)
+			t.Errorf("read-only web route rejected: %s", path)
 		}
 		if enterpriseWebRoute("POST", path) || enterpriseWebRoute("DELETE", path) {
-			t.Errorf("nested docs write allowed: %s", path)
+			t.Errorf("read-only web route write allowed: %s", path)
 		}
 	}
 	if enterpriseWebRoute("GET", "/console/docs-other/keys") {

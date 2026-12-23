@@ -213,6 +213,11 @@ export default function SettingsSidebarModulesAdmin(props) {
           description: t('管理创建页「一秒做同款」案例墙目录与预览配置'),
         },
         {
+          key: 'concurrency',
+          title: t('并发管理'),
+          description: t('按模型与用户管理外部 API Key 并发上限与 RPM'),
+        },
+        {
           key: 'admin_log',
           title: t('全站日志'),
           description: t('全平台使用与消费日志查询'),

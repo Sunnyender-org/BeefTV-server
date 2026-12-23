@@ -1,5 +1,11 @@
 package dto
 
+import "github.com/QuantumNous/new-api/setting/operation_setting"
+
+// ExternalAPIModelLimit mirrors operation_setting.ExternalAPIModelLimit so user
+// overrides and global model limits share one definition.
+type ExternalAPIModelLimit = operation_setting.ExternalAPIModelLimit
+
 type UserSetting struct {
 	NotifyType                       string  `json:"notify_type,omitempty"`                          // QuotaWarningType 额度预警类型
 	QuotaWarningDisabled             bool    `json:"quota_warning_disabled,omitempty"`               // QuotaWarningDisabled 是否关闭额度预警
@@ -32,6 +38,9 @@ type UserSetting struct {
 	// Zero follows the global setting.
 	ExternalAPIImageIPM   int `json:"external_api_image_ipm,omitempty"`
 	ExternalAPIRequestRPM int `json:"external_api_request_rpm,omitempty"`
+	// ExternalAPIModelLimits overrides per-model external manual API key
+	// concurrency and RPM caps for this user (admin-only).
+	ExternalAPIModelLimits map[string]ExternalAPIModelLimit `json:"external_api_model_limits,omitempty"`
 }
 
 var (
