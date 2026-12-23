@@ -24,33 +24,40 @@ const (
 // while enforcing team-bound API key scope (TokenAuth sets ContextKeyTeamPublicId
 // when a token belongs to a fixed Studio team) and rejecting conflicting team
 // selectors between query and header.
-func resolveCloudSyncTeamID(c *gin.Context) (string, bool) {
+func parseCloudSyncTeamID(c *gin.Context) (string, *service.CloudSyncError) {
 	ctxTeam := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTeamPublicId))
 	queryTeam := strings.TrimSpace(c.Query("team_id"))
 	headerTeam := strings.TrimSpace(c.GetHeader(constant.HeaderBeefTVTeamID))
 	if queryTeam != "" && headerTeam != "" && queryTeam != headerTeam {
-		writeCloudSyncError(c, &service.CloudSyncError{
+		return "", &service.CloudSyncError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       "invalid_request",
 			Message:    "请求头与查询参数中的 team_id 不一致",
-		})
-		return "", false
+		}
 	}
 	if ctxTeam != "" {
 		if (queryTeam != "" && queryTeam != ctxTeam) || (headerTeam != "" && headerTeam != ctxTeam) {
-			writeCloudSyncError(c, &service.CloudSyncError{
+			return "", &service.CloudSyncError{
 				HTTPStatus: http.StatusForbidden,
 				Code:       "sync_team_access_denied",
 				Message:    "当前 API Key 已绑定固定团队空间，不允许切换至其他团队",
-			})
-			return "", false
+			}
 		}
-		return ctxTeam, true
+		return ctxTeam, nil
 	}
 	if queryTeam != "" {
-		return queryTeam, true
+		return queryTeam, nil
 	}
-	return headerTeam, true
+	return headerTeam, nil
+}
+
+func resolveCloudSyncTeamID(c *gin.Context) (string, bool) {
+	teamID, syncErr := parseCloudSyncTeamID(c)
+	if syncErr != nil {
+		writeCloudSyncError(c, syncErr)
+		return "", false
+	}
+	return teamID, true
 }
 
 func writeCloudSyncOK(c *gin.Context, data any) {

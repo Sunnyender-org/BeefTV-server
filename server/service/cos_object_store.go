@@ -77,6 +77,7 @@ type cosObjectPresigner interface {
 // remain provider-specific; COS never uses R2's Worker URL or CF copy header.
 type COSObjectStore struct {
 	*R2ObjectStore
+	region                 string
 	getPresigner           cosObjectPresigner
 	acceleratePutPresigner r2S3PresignAPI
 	accelerateGetPresigner cosObjectPresigner
@@ -128,6 +129,7 @@ func initCOSObjectStore(ctx context.Context) error {
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 	store := newCOSObjectStore(client, s3.NewPresignClient(client), bucket)
+	store.region = region
 	accelPresigner := newCOSAcceleratePutPresigner(cfg)
 	store.acceleratePutPresigner = accelPresigner
 	store.accelerateGetPresigner = accelPresigner
@@ -364,6 +366,13 @@ func (s *COSObjectStore) SignStaticReadURL(ctx context.Context, key string, ttl 
 	return s.presignGetObjectURL(ctx, key, ttl, "")
 }
 
+func (s *COSObjectStore) Region() string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.region)
+}
+
 func (s *COSObjectStore) Copy(ctx context.Context, source, target, mime string) error {
 	_, err := s.copyCOSObject(ctx, source, target, mime, false)
 	return err
@@ -371,6 +380,35 @@ func (s *COSObjectStore) Copy(ctx context.Context, source, target, mime string) 
 
 func (s *COSObjectStore) CopyIfAbsent(ctx context.Context, source, target, mime string) (bool, error) {
 	return s.copyCOSObject(ctx, source, target, mime, true)
+}
+
+func (s *COSObjectStore) CopyFromExternalBucket(ctx context.Context, sourceBucket, sourceKey, targetKey, mime string) error {
+	if s == nil || s.R2ObjectStore == nil || s.api == nil {
+		return errVideoReferenceUploadUnavailable
+	}
+	sourceBucket = strings.TrimSpace(sourceBucket)
+	if !cosVideoBucket.MatchString(sourceBucket) || !IsValidCloudSyncObjectKey(sourceKey) || !isCOSObjectKey(targetKey) {
+		return fmt.Errorf("invalid COS external copy request")
+	}
+	if err := s.retain(ctx, targetKey, 0); err != nil {
+		return err
+	}
+	_, err := s.api.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:            aws.String(s.bucket),
+		Key:               aws.String(targetKey),
+		CopySource:        aws.String(sourceBucket + "/" + sourceKey),
+		ContentType:       aws.String(mime),
+		MetadataDirective: types.MetadataDirectiveReplace,
+	})
+	if err != nil {
+		var nsk *types.NoSuchKey
+		var apiErr smithy.APIError
+		if errors.As(err, &nsk) || (errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchKey") {
+			return errVideoReferenceSyncBlobNotFound
+		}
+		return classifyObjectStoreError(err)
+	}
+	return nil
 }
 
 func (s *COSObjectStore) copyCOSObject(ctx context.Context, source, target, mime string, absent bool) (bool, error) {

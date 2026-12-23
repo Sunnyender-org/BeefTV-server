@@ -49,9 +49,11 @@ var (
 	errVideoReferenceUploadInvalid     = errors.New("video reference upload is invalid")
 	errVideoReferenceUploadExpired     = errors.New("video reference upload has expired")
 	errVideoReferenceUploadMissing     = errors.New("video reference upload is incomplete")
-	errVideoReferenceUploadMismatch    = errors.New("video reference upload does not match")
-	errVideoReferenceUploadFormat      = errors.New("video reference upload format is invalid")
-	videoReferenceNow                  = time.Now
+	errVideoReferenceUploadMismatch         = errors.New("video reference upload does not match")
+	errVideoReferenceUploadFormat           = errors.New("video reference upload format is invalid")
+	errVideoReferenceSyncBlobNotFound       = errors.New("cloud sync blob not found")
+	errVideoReferenceSyncHandoffUnavailable = errors.New("cloud sync blob handoff is unavailable")
+	videoReferenceNow                       = time.Now
 	videoReferenceCompletionSlots      = make(chan struct{}, 2)
 )
 
@@ -1026,7 +1028,26 @@ func VideoReferenceUploadErrorStatus(err error) (int, string, string) {
 		return http.StatusBadRequest, "video_reference_upload_mismatch", "文件内容和声明不一致，请重新上传"
 	case errors.Is(err, errVideoReferenceUploadFormat):
 		return http.StatusBadRequest, "video_reference_upload_invalid", "无法识别文件。图片用 PNG、JPEG、WebP、GIF、BMP 或 TIFF。视频用 MP4 或 MOV。音频用 MP3 或 WAV。"
+	case errors.Is(err, errVideoReferenceSyncBlobNotFound):
+		return http.StatusNotFound, "sync_blob_not_found", "云端素材记录不存在或尚未就绪"
+	case errors.Is(err, errVideoReferenceSyncHandoffUnavailable):
+		return http.StatusServiceUnavailable, "sync_handoff_unavailable", "同区素材直转暂不可用，请改用常规上传"
 	default:
+		var syncErr *CloudSyncError
+		if errors.As(err, &syncErr) {
+			if syncErr.HTTPStatus == http.StatusServiceUnavailable && (syncErr.Code == "sync_not_configured" || syncErr.Code == "sync_disabled") {
+				return http.StatusServiceUnavailable, "sync_handoff_unavailable", "同区素材直转暂不可用，请改用常规上传"
+			}
+			status := syncErr.HTTPStatus
+			if status <= 0 {
+				status = http.StatusBadRequest
+			}
+			code := strings.TrimSpace(syncErr.Code)
+			if code == "" {
+				code = "invalid_request_error"
+			}
+			return status, code, syncErr.Message
+		}
 		return http.StatusBadRequest, "invalid_request_error", "请检查文件类型、大小和校验后再上传"
 	}
 }

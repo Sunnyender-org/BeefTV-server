@@ -186,6 +186,7 @@ type COSCloudSyncStore struct {
 	api          cloudSyncS3API
 	presigner    cloudSyncS3Presigner
 	bucket       string
+	region       string
 	maxBlobBytes int64
 	cdn          *cosCDNSigner
 	ciEnabled    bool
@@ -319,6 +320,7 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		storeCeiling = CloudSyncHardMaxBlobBytes
 	}
 	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, storeCeiling)
+	store.region = region
 	store.cdn = syncCDN
 	store.ciEnabled = ciEnabled
 	cloudSyncStoreMu.Lock()
@@ -339,6 +341,20 @@ func NewCOSCloudSyncStoreWithClients(api cloudSyncS3API, presigner cloudSyncS3Pr
 		bucket:       strings.TrimSpace(bucket),
 		maxBlobBytes: maxBlobBytes,
 	}
+}
+
+func (s *COSCloudSyncStore) Bucket() string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.bucket)
+}
+
+func (s *COSCloudSyncStore) Region() string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.region)
 }
 
 func GetCloudSyncBlobStore() CloudSyncBlobStore {

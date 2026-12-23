@@ -349,6 +349,7 @@ func SetRelayRouter(router *gin.Engine) {
 	mediaRouter.POST("/uploads/complete", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.CompleteVideoReferenceUpload)
 	mediaRouter.POST("/uploads/resume", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.ResumeVideoReferenceUpload)
 	mediaRouter.POST("/uploads/abort", middleware.TokenAuth(), controller.AbortVideoReferenceUpload)
+	mediaRouter.POST("/uploads/from-sync-blob", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.CreateVideoReferenceFromSyncBlob)
 
 	// Async image-job status/result endpoints — read-only DB lookups by
 	// job_id. They must NOT go through Distribute() because there is no

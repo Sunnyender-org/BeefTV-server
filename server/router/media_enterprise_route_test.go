@@ -35,6 +35,7 @@ func TestEnterpriseManagedMediaRoutesReachValidationAndTokenAuth(t *testing.T) {
 				{"POST", "/v1/media/uploads/complete", `{}`, 401},
 				{"POST", "/v1/media/uploads/resume", `{}`, 401},
 				{"POST", "/v1/media/uploads/abort", `{}`, 401},
+				{"POST", "/v1/media/uploads/from-sync-blob", `{}`, 401},
 				{"GET", "/v1/media/refs/opaque.k1.sig", "", 403},
 				{"HEAD", "/v1/media/refs/opaque.k1.sig", "", 403},
 				{"POST", "/v1/media/refs/opaque.k1.sig", `{}`, 503},

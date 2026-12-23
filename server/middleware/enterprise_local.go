@@ -244,7 +244,7 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 		return read || write
 	case "/v1/video-references/uploads", "/v1/video-references/uploads/complete", "/v1/video-references/uploads/resume", "/v1/video-references/uploads/abort":
 		return write
-	case "/v1/media/tasks", "/v1/media/uploads", "/v1/media/uploads/complete", "/v1/media/uploads/resume", "/v1/media/uploads/abort":
+	case "/v1/media/tasks", "/v1/media/uploads", "/v1/media/uploads/complete", "/v1/media/uploads/resume", "/v1/media/uploads/abort", "/v1/media/uploads/from-sync-blob":
 		return write
 	case "/v1/media-upscale/capabilities", "/v1/video-subtitle-erase/capabilities", "/v1/video-smart-erase/capabilities", "/v1/3d/capabilities":
 		return read

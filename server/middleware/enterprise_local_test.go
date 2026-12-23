@@ -232,7 +232,7 @@ func TestEnterpriseVideoReferenceUploadsUseRelayGate(t *testing.T) {
 	t.Setenv("ENTERPRISE_ENABLED", "true")
 	for _, enabled := range []string{"false", "true"} {
 		t.Setenv("ENTERPRISE_RELAY_ENABLED", enabled)
-		for _, path := range []string{"/v1/video-references/uploads", "/v1/video-references/uploads/complete", "/v1/video-references/uploads/resume", "/v1/video-references/uploads/abort", "/v1/video-references/uploads/delete", "/v1/video-references/other"} {
+		for _, path := range []string{"/v1/video-references/uploads", "/v1/video-references/uploads/complete", "/v1/video-references/uploads/resume", "/v1/video-references/uploads/abort", "/v1/video-references/uploads/delete", "/v1/video-references/other", "/v1/media/uploads/from-sync-blob"} {
 			for _, method := range []string{"POST", "OPTIONS", "GET", "PUT", "DELETE"} {
 				r := gin.New()
 				r.Use(SiteContext(), EnterpriseLocalBoundary())
@@ -240,7 +240,7 @@ func TestEnterpriseVideoReferenceUploadsUseRelayGate(t *testing.T) {
 				w := httptest.NewRecorder()
 				r.ServeHTTP(w, httptest.NewRequest(method, "https://enterprise.beefapi.com"+path, nil))
 				want := 503
-				if enabled == "true" && (method == "POST" || method == "OPTIONS") && (path == "/v1/video-references/uploads" || path == "/v1/video-references/uploads/complete" || path == "/v1/video-references/uploads/resume" || path == "/v1/video-references/uploads/abort") {
+				if enabled == "true" && (method == "POST" || method == "OPTIONS") && (path == "/v1/video-references/uploads" || path == "/v1/video-references/uploads/complete" || path == "/v1/video-references/uploads/resume" || path == "/v1/video-references/uploads/abort" || path == "/v1/media/uploads/from-sync-blob") {
 					want = 200
 				}
 				require.Equal(t, want, w.Code, enabled+method+path)
