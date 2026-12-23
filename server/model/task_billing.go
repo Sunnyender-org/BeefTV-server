@@ -140,6 +140,9 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 		if current.PrivateData.ResultObjectKey == "" {
 			committed.PrivateData.ResultObjectKey = task.PrivateData.ResultObjectKey
 		}
+		if execPool := strings.TrimSpace(task.PrivateData.ExecPool); execPool != "" {
+			committed.PrivateData.ExecPool = execPool
+		}
 		if task.PrivateData.VideoSubmissionDiagnostic != "" {
 			committed.PrivateData.VideoSubmissionDiagnostic = task.PrivateData.VideoSubmissionDiagnostic
 			committed.PrivateData.VideoSubmissionHTTPStatus = task.PrivateData.VideoSubmissionHTTPStatus
@@ -297,11 +300,18 @@ func CompleteTaskBillingWithDB(tx *gorm.DB, task *Task, fromStatus TaskStatus, a
 // post-commit checks (such as low-balance alerts) after a paid task settles.
 var TaskBillingSettledHook func(event QuotaSettlementEvent)
 
+// TaskTerminalHook is registered by the relay dispatcher to wake durable
+// video submit queues immediately when an upstream slot becomes free.
+var TaskTerminalHook func(channelID int)
+
 // PublishTaskBillingCommit publishes derived state only after a successful
 // outer commit. No wallet or token quota is written here.
 func PublishTaskBillingCommit(task *Task, result TaskBillingResult) {
 	if task == nil || !result.Won {
 		return
+	}
+	if (task.Status == TaskStatusSuccess || task.Status == TaskStatusFailure) && TaskTerminalHook != nil {
+		TaskTerminalHook(task.ChannelId)
 	}
 	if task.Status == TaskStatusSuccess && task.ID > 0 && strings.TrimSpace(task.TaskID) != "" {
 		// A submitted/queued task is never a successful model call. This owner

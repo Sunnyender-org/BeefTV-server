@@ -65,6 +65,36 @@ func sampleUpstreamTelemetryBody() map[string]any {
 				"est_revenue_cny":     10.08,
 				"est_cost_cny":        100.00,
 				"gpu_utilization_pct": 7.4,
+				"pools": []map[string]any{
+					{
+						"pool":                "pro5000",
+						"label":               "ignored-upstream-label",
+						"gpu_count":           2,
+						"jobs":                12,
+						"succeeded":           11,
+						"failed":              1,
+						"seconds":             86,
+						"est_revenue_cny":     6.88,
+						"est_cost_cny":        193.19,
+						"gpu_utilization_pct": 9.2,
+					},
+					{
+						"pool":                "b70",
+						"label":               "B70",
+						"gpu_count":           2,
+						"jobs":                7,
+						"succeeded":           7,
+						"failed":              0,
+						"seconds":             40,
+						"est_revenue_cny":     3.20,
+						"est_cost_cny":        -5.0,
+						"gpu_utilization_pct": 140.0,
+					},
+					{
+						"pool":      "secret-internal-node",
+						"gpu_count": 1,
+					},
+				},
 			},
 			"yesterday": map[string]any{
 				"date":                "2026-11-27",
@@ -79,6 +109,7 @@ func sampleUpstreamTelemetryBody() map[string]any {
 			"host_ram_used_gb":  108.4,
 			"host_ram_total_gb": 192.0,
 			"rejected_429":      2,
+			"low_rejected_429":  5,
 		},
 	}
 }
@@ -134,8 +165,15 @@ func TestComputeH3StatusSeparatesPublicAndAdminProjectionsAndCaches(t *testing.T
 		"est_cost_cny",
 		"host_ram_used_gb",
 		"rejected_429",
+		"low_rejected_429",
+		"pools",
+		"pro5000",
+		"Pro 5000",
+		"b70",
+		"B70",
 		"secret-h3-token",
 		"leaked-when-idle",
+		"secret-internal-node",
 		srv.URL,
 	} {
 		require.NotContains(t, pubBody, forbidden, "public compute payload leaked %q", forbidden)
@@ -175,12 +213,20 @@ func TestComputeH3StatusSeparatesPublicAndAdminProjectionsAndCaches(t *testing.T
 	require.InDelta(t, 10.08, admEnvelope.Data.Admin.Today.EstRevenueCNY, 0.001)
 	require.InDelta(t, 100.00, admEnvelope.Data.Admin.Today.EstCostCNY, 0.001)
 	require.Equal(t, 2, admEnvelope.Data.Admin.Rejected429)
+	require.Equal(t, 5, admEnvelope.Data.Admin.LowRejected429)
+	require.Len(t, admEnvelope.Data.Admin.Today.Pools, 2)
+	require.Equal(t, "pro5000", admEnvelope.Data.Admin.Today.Pools[0].Pool)
+	require.Equal(t, "Pro 5000", admEnvelope.Data.Admin.Today.Pools[0].Label)
+	require.Equal(t, "b70", admEnvelope.Data.Admin.Today.Pools[1].Pool)
+	require.Equal(t, "B70", admEnvelope.Data.Admin.Today.Pools[1].Label)
+	require.Equal(t, 0.0, admEnvelope.Data.Admin.Today.Pools[1].EstCostCNY)
+	require.Equal(t, 100.0, admEnvelope.Data.Admin.Today.Pools[1].GPUUtilizationPct)
 	// 3. Public request AFTER admin-populated cache still omits all admin fields.
 	pubAfterCtx, pubAfterRec := newAuthenticatedContext(t, http.MethodGet, "/api/compute/h3", nil, 2)
 	GetComputeH3Status(pubAfterCtx)
 	require.Equal(t, http.StatusOK, pubAfterRec.Code)
 	require.Equal(t, int32(1), upstreamHits.Load())
-	for _, forbidden := range []string{"admin", "est_revenue_cny", "est_cost_cny", "host_ram_used_gb", "rejected_429"} {
+	for _, forbidden := range []string{"admin", "est_revenue_cny", "est_cost_cny", "host_ram_used_gb", "rejected_429", "low_rejected_429", "pools", "pro5000", "Pro 5000", "b70", "B70"} {
 		require.NotContains(t, pubAfterRec.Body.String(), forbidden)
 	}
 }

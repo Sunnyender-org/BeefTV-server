@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,12 +29,39 @@ import (
 
 func init() {
 	service.RegisterVideoSubmitDispatcher(EnqueueReservedVideoSubmit)
+	videoSubmitHasParked.Store(true) // ensure first terminal hook / startup sweep checks durable plans
+	model.TaskTerminalHook = func(_ int) {
+		if videoSubmitHasParked.Load() {
+			scheduleVideoSubmitPump(0)
+		}
+	}
+}
+
+type cachedTokenExternalEntry struct {
+	external  bool
+	expiresAt time.Time
 }
 
 var (
 	videoSubmitDispatchMu              sync.Mutex
 	videoSubmitDispatchActive          int
 	videoSubmitDispatchObserverForTest func() func()
+	videoSubmitLastUserByBucket        = map[submitDispatchBucket]int{}
+	videoSubmitBackoffUntil            = map[int64]time.Time{}
+	videoSubmitClaimingTasks           = map[int64]int{}
+	videoSubmitTokenExternalCache      = map[int]cachedTokenExternalEntry{}
+	videoSubmitPumpTimer               *time.Timer
+	videoSubmitPumpRunning             bool
+	videoSubmitPumpDirty               bool
+	videoSubmitHasParked               atomic.Bool
+	videoSubmitEnqueueSeq              atomic.Uint64
+	videoSubmitPlanTableReady          atomic.Bool
+)
+
+const (
+	videoSubmitHeldBackWakeInterval = 2 * time.Second
+	videoSubmitTokenCacheTTL        = 60 * time.Second
+	videoSubmitTokenCacheMaxEntries = 2048
 )
 
 // SetVideoSubmitDispatchObserverForTest observes the full worker lifetime,
@@ -66,25 +94,35 @@ func VideoSubmitDispatchConcurrency() int {
 	return configured
 }
 
-// EnqueueReservedVideoSubmit starts a send if a slot is free. Otherwise the
-// durable plan stays queued for the recovery pump; the caller already has a receipt.
+// EnqueueReservedVideoSubmit runs the priority/watermark scheduler immediately
+// so eligible work starts without waiting for a timer while excess low-priority
+// self-hosted batch plans stay durably parked in VideoSubmitPlan (no 429).
+// On transient DB failure it schedules a wake retry rather than bypassing the
+// channel watermark.
 func EnqueueReservedVideoSubmit(taskID int64) {
 	if taskID <= 0 {
 		return
 	}
-	if tryStartVideoSubmitDispatch(taskID) {
-		return
+	videoSubmitEnqueueSeq.Add(1)
+	videoSubmitHasParked.Store(true)
+	if !pumpVideoSubmitDispatchSync() {
+		scheduleVideoSubmitPump(videoSubmitHeldBackWakeInterval)
 	}
 }
 
-func tryStartVideoSubmitDispatch(taskID int64) bool {
+func tryStartVideoSubmitDispatch(taskID int64, channelID int) bool {
 	limit := VideoSubmitDispatchConcurrency()
 	videoSubmitDispatchMu.Lock()
 	if videoSubmitDispatchActive >= limit {
 		videoSubmitDispatchMu.Unlock()
 		return false
 	}
+	if _, already := videoSubmitClaimingTasks[taskID]; already {
+		videoSubmitDispatchMu.Unlock()
+		return true
+	}
 	videoSubmitDispatchActive++
+	videoSubmitClaimingTasks[taskID] = channelID
 	var done func()
 	if videoSubmitDispatchObserverForTest != nil {
 		done = videoSubmitDispatchObserverForTest()
@@ -97,29 +135,244 @@ func tryStartVideoSubmitDispatch(taskID int64) bool {
 		defer func() {
 			videoSubmitDispatchMu.Lock()
 			videoSubmitDispatchActive--
+			delete(videoSubmitClaimingTasks, taskID)
 			videoSubmitDispatchMu.Unlock()
-			pumpVideoSubmitDispatch()
+			scheduleVideoSubmitPump(0)
 		}()
 		DispatchReservedVideoSubmit(context.Background(), taskID)
 	}()
 	return true
 }
 
-func pumpVideoSubmitDispatch() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if model.DB == nil || !model.DB.WithContext(ctx).Migrator().HasTable(&model.VideoSubmitPlan{}) {
-		return
-	}
-	ids, err := model.UndispatchedVideoSubmitTaskIDs(ctx, VideoSubmitDispatchConcurrency())
-	if err != nil {
-		return
-	}
-	for _, id := range ids {
-		if !tryStartVideoSubmitDispatch(id) {
+func scheduleVideoSubmitPump(delay time.Duration) {
+	videoSubmitDispatchMu.Lock()
+	if delay <= 0 {
+		if videoSubmitPumpRunning {
+			videoSubmitPumpDirty = true
+			videoSubmitDispatchMu.Unlock()
 			return
 		}
+		videoSubmitDispatchMu.Unlock()
+		go pumpVideoSubmitDispatch()
+		return
 	}
+	if videoSubmitPumpTimer != nil {
+		videoSubmitDispatchMu.Unlock()
+		return
+	}
+	videoSubmitPumpTimer = time.AfterFunc(delay, func() {
+		videoSubmitDispatchMu.Lock()
+		videoSubmitPumpTimer = nil
+		videoSubmitDispatchMu.Unlock()
+		pumpVideoSubmitDispatch()
+	})
+	videoSubmitDispatchMu.Unlock()
+}
+
+func pumpVideoSubmitDispatch() {
+	_ = pumpVideoSubmitDispatchSync()
+}
+
+func pumpVideoSubmitDispatchSync() bool {
+	videoSubmitDispatchMu.Lock()
+	if videoSubmitPumpRunning {
+		videoSubmitPumpDirty = true
+		videoSubmitDispatchMu.Unlock()
+		return true
+	}
+	videoSubmitPumpRunning = true
+	videoSubmitPumpDirty = false
+	videoSubmitDispatchMu.Unlock()
+
+	ok := true
+	for {
+		ok = runVideoSubmitPumpPass()
+		videoSubmitDispatchMu.Lock()
+		if !videoSubmitPumpDirty {
+			videoSubmitPumpRunning = false
+			videoSubmitDispatchMu.Unlock()
+			return ok
+		}
+		videoSubmitPumpDirty = false
+		videoSubmitDispatchMu.Unlock()
+	}
+}
+
+func isExternalAPIKeyTokenCached(tokenID int) bool {
+	if tokenID <= 0 {
+		return false
+	}
+	now := time.Now()
+	videoSubmitDispatchMu.Lock()
+	if entry, ok := videoSubmitTokenExternalCache[tokenID]; ok && now.Before(entry.expiresAt) {
+		videoSubmitDispatchMu.Unlock()
+		return entry.external
+	}
+	videoSubmitDispatchMu.Unlock()
+	ext := service.IsExternalAPIKeyTokenID(tokenID)
+	videoSubmitDispatchMu.Lock()
+	if len(videoSubmitTokenExternalCache) >= videoSubmitTokenCacheMaxEntries {
+		clear(videoSubmitTokenExternalCache)
+	}
+	videoSubmitTokenExternalCache[tokenID] = cachedTokenExternalEntry{
+		external:  ext,
+		expiresAt: now.Add(videoSubmitTokenCacheTTL),
+	}
+	videoSubmitDispatchMu.Unlock()
+	return ext
+}
+
+func runVideoSubmitPumpPass() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db := model.DB
+	if db == nil {
+		return false
+	}
+	if !videoSubmitPlanTableReady.Load() {
+		if !db.WithContext(ctx).Migrator().HasTable(&model.VideoSubmitPlan{}) {
+			return false
+		}
+		videoSubmitPlanTableReady.Store(true)
+	}
+	seqBefore := videoSubmitEnqueueSeq.Load()
+	maxConcurrency := VideoSubmitDispatchConcurrency()
+	scanMax := max(256, maxConcurrency*8)
+	rawPlans, err := model.UndispatchedVideoSubmitPlans(ctx, 4, scanMax, ratio_setting.SelfHostedBatchToolModelIDs())
+	if err != nil {
+		return false
+	}
+	if len(rawPlans) == 0 {
+		if videoSubmitEnqueueSeq.Load() == seqBefore {
+			videoSubmitHasParked.Store(false)
+		}
+		return true
+	}
+
+	now := time.Now()
+	videoSubmitDispatchMu.Lock()
+	for tid, until := range videoSubmitBackoffUntil {
+		if !now.Before(until) {
+			delete(videoSubmitBackoffUntil, tid)
+		}
+	}
+	claimingCopy := make(map[int64]int, len(videoSubmitClaimingTasks))
+	claimingByChannel := make(map[int]int)
+	for tid, cid := range videoSubmitClaimingTasks {
+		claimingCopy[tid] = cid
+		if cid > 0 {
+			claimingByChannel[cid]++
+		}
+	}
+	lastUserCopy := make(map[submitDispatchBucket]int, len(videoSubmitLastUserByBucket))
+	for k, v := range videoSubmitLastUserByBucket {
+		lastUserCopy[k] = v
+	}
+	backoffCopy := make(map[int64]time.Time, len(videoSubmitBackoffUntil))
+	for k, v := range videoSubmitBackoffUntil {
+		backoffCopy[k] = v
+	}
+	videoSubmitDispatchMu.Unlock()
+
+	channelIDSet := make(map[int]struct{})
+	candidates := make([]classifiedSubmitPlan, 0, len(rawPlans))
+	heldBack := false
+	for _, p := range rawPlans {
+		if _, active := claimingCopy[p.TaskID]; active {
+			continue
+		}
+		if until, waiting := backoffCopy[p.TaskID]; waiting && now.Before(until) {
+			heldBack = true
+			continue
+		}
+		prio := classifyVideoSubmitPriorityWithLookup(p.TokenID, p.ModelName, p.UpstreamModelName, p.SubmitPriority, isExternalAPIKeyTokenCached)
+		candidates = append(candidates, classifiedSubmitPlan{
+			VideoSubmitPlanSummary: p,
+			priority:               prio,
+			tier:                   submitPriorityTier(prio),
+		})
+		if p.ChannelID > 0 {
+			channelIDSet[p.ChannelID] = struct{}{}
+		}
+	}
+	if len(candidates) == 0 {
+		if heldBack {
+			videoSubmitHasParked.Store(true)
+			scheduleVideoSubmitPump(videoSubmitHeldBackWakeInterval)
+		}
+		return true
+	}
+
+	channelIDs := make([]int, 0, len(channelIDSet))
+	for cid := range channelIDSet {
+		channelIDs = append(channelIDs, cid)
+	}
+	watermarks := make(map[int]int, len(channelIDs))
+	if len(channelIDs) > 0 {
+		var channels []model.Channel
+		if err := db.WithContext(ctx).Find(&channels, channelIDs).Error; err != nil {
+			common.SysLog(fmt.Sprintf("video dispatch channel load failed err=%v", err))
+			videoSubmitHasParked.Store(true)
+			scheduleVideoSubmitPump(videoSubmitHeldBackWakeInterval)
+			return false
+		}
+		for i := range channels {
+			limit, resolveErr := ResolveVideoDispatchMaxInflight(&channels[i])
+			if resolveErr != nil {
+				common.SysLog(fmt.Sprintf("video dispatch watermark config error channel=%d err=%v", channels[i].Id, resolveErr))
+				if IsSelfHostedFalChannel(&channels[i]) {
+					limit = DefaultSelfHostedDispatchMaxInflight
+				} else {
+					limit = 0
+				}
+			}
+			watermarks[channels[i].Id] = limit
+		}
+	}
+
+	inflightCounts, err := model.ChannelDispatchedVideoInflightCounts(ctx, channelIDs)
+	if err != nil {
+		return false
+	}
+	for cid, pending := range claimingByChannel {
+		inflightCounts[cid] += pending
+	}
+
+	ordered := orderVideoSubmitPlans(candidates, lastUserCopy)
+	for _, plan := range ordered {
+		limit, exists := watermarks[plan.ChannelID]
+		if !exists {
+			// The channel query succeeded, so this channel row is genuinely gone.
+			// Dispatch it into dispatchReservedVideoSubmit so it exits SUBMITTING
+			// and releases its reservation via FinishFailedVideoSubmit instead of
+			// hanging indefinitely in the reservoir.
+			common.SysLog(fmt.Sprintf("video dispatch channel missing, failing task=%d channel=%d", plan.TaskID, plan.ChannelID))
+			if !tryStartVideoSubmitDispatch(plan.TaskID, plan.ChannelID) {
+				heldBack = true
+				break
+			}
+			continue
+		}
+		current := inflightCounts[plan.ChannelID]
+		if !canDispatchForWatermark(plan.priority, current, limit) {
+			heldBack = true
+			continue
+		}
+		if !tryStartVideoSubmitDispatch(plan.TaskID, plan.ChannelID) {
+			heldBack = true
+			break
+		}
+		inflightCounts[plan.ChannelID] = current + 1
+		bucket := submitDispatchBucket{channelID: plan.ChannelID, tier: plan.tier}
+		videoSubmitDispatchMu.Lock()
+		videoSubmitLastUserByBucket[bucket] = plan.UserID
+		videoSubmitDispatchMu.Unlock()
+	}
+	if heldBack {
+		videoSubmitHasParked.Store(true)
+		scheduleVideoSubmitPump(videoSubmitHeldBackWakeInterval)
+	}
+	return true
 }
 
 // DispatchReservedVideoSubmit sends one reserved video whose caller already has
@@ -137,6 +390,11 @@ func DispatchReservedVideoSubmit(ctx context.Context, taskID int64) {
 	claimCtx, claimCancel := context.WithTimeout(context.WithoutCancel(ctx), service.VideoSubmitTimeout())
 	won, plan, task, err := model.ClaimVideoSubmitPlan(claimCtx, taskID)
 	claimCancel()
+	// Release claiming slot immediately after DB claim commits so this task is
+	// counted strictly by DB dispatched_at/status rather than double-counted.
+	videoSubmitDispatchMu.Lock()
+	delete(videoSubmitClaimingTasks, taskID)
+	videoSubmitDispatchMu.Unlock()
 	if err != nil || !won || plan == nil || task == nil {
 		return
 	}
@@ -182,6 +440,31 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 		ratio_setting.IsVODPixVerseRoute(channel.Type, key, plan.RoutingGroup, plan.ModelName, plan.UpstreamModelName)
 	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isVODRateLimitFailover) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
 		result, taskErr = tryVideoSubmitRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
+	}
+	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && IsSelfHostedFalChannel(channel) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+		retryAfter := parseRetryAfterSeconds(relayCtx.GetString("video_provider_retry_after"))
+		provisionalBackoff := max(selfHosted429RequeueBackoff(task.PrivateData.VideoSubmitAttempt+1), retryAfter)
+		videoSubmitDispatchMu.Lock()
+		videoSubmitBackoffUntil[task.ID] = time.Now().Add(provisionalBackoff)
+		videoSubmitDispatchMu.Unlock()
+		requeueCtx, requeueCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		requeued, nextAttempt, reqErr := model.RequeueRejectedVideoSubmitPlan(requeueCtx, task.ID, maxSelfHosted429Requeues)
+		requeueCancel()
+		if reqErr == nil && requeued {
+			backoff := max(selfHosted429RequeueBackoff(nextAttempt), retryAfter)
+			videoSubmitDispatchMu.Lock()
+			videoSubmitBackoffUntil[task.ID] = time.Now().Add(backoff)
+			videoSubmitDispatchMu.Unlock()
+			videoSubmitHasParked.Store(true)
+			scheduleVideoSubmitPump(backoff)
+			common.SysLog(fmt.Sprintf("video submit requeued after gateway 429 task=%s request_id=%s attempt=%d backoff=%s", task.TaskID, plan.RequestID, nextAttempt, backoff))
+			return
+		}
+		videoSubmitDispatchMu.Lock()
+		delete(videoSubmitBackoffUntil, task.ID)
+		videoSubmitDispatchMu.Unlock()
+		service.FinishFailedVideoSubmit(relayCtx, "视频服务当前排队已满，请稍后重试")
+		return
 	}
 	if taskErr != nil {
 		common.SysLog(fmt.Sprintf("video submit dispatch failed task=%s request_id=%s code=%s", task.TaskID, plan.RequestID, taskErr.Code))
@@ -479,6 +762,8 @@ func newVideoSubmitRelayContext(ctx context.Context, plan *model.VideoSubmitPlan
 	relayCtx.Set("token_site_scope", plan.Market)
 	relayCtx.Set("market", plan.Market)
 	relayCtx.Set(videoSubmitDeferredDispatchKey, true)
+	priority := ClassifyVideoSubmitPriority(plan.TokenID, plan.ModelName, plan.UpstreamModelName, task.PrivateData.SubmitPriority)
+	common.SetContextKey(relayCtx, constant.ContextKeySubmitPriority, priority)
 	applyVideoSiteLanguage(relayCtx, plan.Market)
 	if billing := task.PrivateData.BillingContext; billing != nil {
 		if billing.WandVideoBilling != nil {

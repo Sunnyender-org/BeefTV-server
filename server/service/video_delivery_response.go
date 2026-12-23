@@ -166,11 +166,36 @@ func setVideoDeliveryResult(body []byte, task *model.Task, source, status string
 	return sjson.DeleteBytes(body, "metadata.stage")
 }
 
-// Provider payloads can contain a credential-bearing URI. Public responses
-// retain protocol fields, but never return the task's server-held credential.
-func PublicVideoTaskData(body []byte, task *model.Task) []byte {
-	if task == nil || !model.IsVideoTaskPlatform(task.Platform) || task.PrivateData.Key == "" || len(body) == 0 {
+// StripSelfHostedInternalJSONFields removes gateway-internal attribution fields
+// from JSON payloads before returning them to end users.
+func StripSelfHostedInternalJSONFields(body []byte) []byte {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return body
+	}
+	cleaned := body
+	for _, path := range []string{"exec_pool", "worker_node", "gateway_meta.exec_pool", "gateway_meta.worker_node"} {
+		if gjson.GetBytes(cleaned, path).Exists() {
+			if next, err := sjson.DeleteBytes(cleaned, path); err == nil {
+				cleaned = next
+			}
+		}
+	}
+	return cleaned
+}
+
+func stripGatewayMetaInternalFields(body []byte) []byte {
+	return StripSelfHostedInternalJSONFields(body)
+}
+
+// Provider payloads can contain a credential-bearing URI or internal routing
+// attribution. Public responses retain protocol fields, but never return the
+// task's server-held credential or internal execution pool fields.
+func PublicVideoTaskData(body []byte, task *model.Task) []byte {
+	if len(body) == 0 {
+		return body
+	}
+	if task == nil || !model.IsVideoTaskPlatform(task.Platform) || task.PrivateData.Key == "" {
+		return StripSelfHostedInternalJSONFields(body)
 	}
 	var value any
 	if common.Unmarshal(body, &value) != nil {
@@ -185,6 +210,8 @@ func PublicVideoTaskData(body []byte, task *model.Task) []byte {
 				return ""
 			}
 		case map[string]any:
+			delete(x, "exec_pool")
+			delete(x, "worker_node")
 			for k, item := range x {
 				x[k] = clean(item)
 			}

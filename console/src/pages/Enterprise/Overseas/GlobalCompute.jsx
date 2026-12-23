@@ -744,6 +744,9 @@ export const GlobalComputeView = ({
                         {Number(admin.rejected_429 || 0) > 0 ? (
                           <span>429 限流 {admin.rejected_429} 次</span>
                         ) : null}
+                        {Number(admin.low_rejected_429 || 0) > 0 ? (
+                          <span>低优限流 {admin.low_rejected_429} 次</span>
+                        ) : null}
                       </div>
                     </header>
                     <dl className='compute-admin-grid'>
@@ -783,6 +786,72 @@ export const GlobalComputeView = ({
                         </dd>
                       </div>
                     </dl>
+                    {(() => {
+                      const todayPools = Array.isArray(admin.today?.pools) ? admin.today.pools : [];
+                      const yestPools = Array.isArray(admin.yesterday?.pools) ? admin.yesterday.pools : [];
+                      if (todayPools.length === 0 && yestPools.length === 0) return null;
+                      const byPool = new Map();
+                      todayPools.forEach((item) => {
+                        if (item?.pool) byPool.set(item.pool, { pool: item.pool, today: item, yesterday: null });
+                      });
+                      yestPools.forEach((item) => {
+                        if (!item?.pool) return;
+                        const prev = byPool.get(item.pool) || { pool: item.pool, today: null, yesterday: null };
+                        prev.yesterday = item;
+                        byPool.set(item.pool, prev);
+                      });
+                      const rows = Array.from(byPool.values());
+                      return (
+                        <div className='compute-admin-pools-wrap'>
+                          <table className='compute-admin-pools'>
+                            <thead>
+                              <tr>
+                                <th scope='col'>卡池</th>
+                                <th scope='col' className='is-num'>今日完成</th>
+                                <th scope='col' className='is-num'>今日营收</th>
+                                <th scope='col' className='is-num'>今日利用率</th>
+                                <th scope='col' className='is-num'>昨日</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows.map(({ pool, today, yesterday }) => {
+                                const label = today?.label || yesterday?.label || pool;
+                                const gpuCount = Number(today?.gpu_count || yesterday?.gpu_count || 0);
+                                const succeeded = Number(today?.succeeded || 0);
+                                const failed = Number(today?.failed || 0);
+                                const cost = Number(today?.est_cost_cny || 0);
+                                return (
+                                  <tr key={pool}>
+                                    <td>
+                                      <span className='compute-pool-name'>{label}</span>
+                                      {gpuCount > 0 ? (
+                                        <span className='compute-pool-count'>{gpuCount}卡</span>
+                                      ) : null}
+                                    </td>
+                                    <td className='is-num'>
+                                      {succeeded} 条
+                                      {failed > 0 ? <small className='compute-pool-sub'>{failed} 失败</small> : null}
+                                    </td>
+                                    <td className='is-num'>
+                                      {formatMoneyCNY(today?.est_revenue_cny)}
+                                      <small className='compute-pool-sub'>成本 {formatMoneyCNY(cost)}</small>
+                                    </td>
+                                    <td className='is-num'>
+                                      {Number(today?.gpu_utilization_pct || 0).toFixed(1)}%
+                                    </td>
+                                    <td className='is-num'>
+                                      {yesterday
+                                        ? `${Number(yesterday?.succeeded || 0)} 条 · ${formatMoneyCNY(yesterday?.est_revenue_cny)}`
+                                        : '—'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
                   </section>
                 ) : null}
               </>

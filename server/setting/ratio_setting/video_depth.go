@@ -54,6 +54,68 @@ func IsSelfHostedVideoDepthModel(id string) bool {
 	return ok && spec.SelfHosted
 }
 
+// IsSelfHostedFalModel reports whether id is a BeefTV self-hosted model served
+// over the FAL-compatible gateway protocol.
+func IsSelfHostedFalModel(id string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(id))
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == FalH3BeefTVModel || IsSelfHostedVideoDepthModel(trimmed) {
+		return true
+	}
+	if spec, ok := FalUpscaleForModel(trimmed); ok && spec.SelfHosted {
+		return true
+	}
+	return false
+}
+
+// IsSelfHostedBatchToolModel reports whether id is a self-hosted batchable
+// utility model (depth capture, video/image upscaling) that defaults to low
+// priority for external API callers.
+func IsSelfHostedBatchToolModel(id string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(id))
+	if trimmed == "" {
+		return false
+	}
+	if IsSelfHostedVideoDepthModel(trimmed) {
+		return true
+	}
+	if spec, ok := FalUpscaleForModel(trimmed); ok && spec.SelfHosted {
+		return true
+	}
+	return false
+}
+
+// SelfHostedBatchToolModelIDs returns the lowercase model IDs classified as
+// self-hosted batchable tools for priority-aware queue slicing.
+func SelfHostedBatchToolModelIDs() []string {
+	seen := make(map[string]struct{})
+	var ids []string
+	add := func(raw string) {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, spec := range VideoDepthModels() {
+		if spec.SelfHosted {
+			add(spec.ID)
+		}
+	}
+	for _, spec := range AllFalUpscaleModels() {
+		if spec.SelfHosted {
+			add(spec.ID)
+		}
+	}
+	return ids
+}
+
 // VideoDepthRateCNY returns the code-owned per-second CNY sell rate for a
 // self-hosted video depth model.
 func VideoDepthRateCNY(id string) float64 {

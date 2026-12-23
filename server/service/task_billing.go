@@ -52,6 +52,16 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = info.UpstreamModelName
 	}
+	if c != nil {
+		if execPool := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyExecPool)); execPool != "" {
+			adminInfo, _ := other["admin_info"].(map[string]interface{})
+			if adminInfo == nil {
+				adminInfo = make(map[string]interface{})
+			}
+			adminInfo["exec_pool"] = execPool
+			other["admin_info"] = adminInfo
+		}
+	}
 	appendBillingInfo(info, other)
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
 		ChannelId: info.ChannelId,
@@ -132,6 +142,14 @@ func appendTaskBillingInfo(task *model.Task, logQuota int, other map[string]inte
 	}
 	if task.PrivateData.BillingShortfallQuota > 0 {
 		other["billing_shortfall_quota"] = task.PrivateData.BillingShortfallQuota
+	}
+	if pool := strings.TrimSpace(task.PrivateData.ExecPool); pool != "" {
+		adminInfo, _ := other["admin_info"].(map[string]interface{})
+		if adminInfo == nil {
+			adminInfo = make(map[string]interface{})
+		}
+		adminInfo["exec_pool"] = pool
+		other["admin_info"] = adminInfo
 	}
 
 	if logQuota < 0 {

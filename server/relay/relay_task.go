@@ -44,6 +44,7 @@ type TaskSubmitResult struct {
 	DirectVideoDelivery          bool
 	DirectVideoDeliveryByChannel bool
 	VideoDeliveryManaged         bool
+	ExecPool                     string
 	// A batch accepts every item before any provider call, so the submit result
 	// carries the batch identity instead of one upstream task.
 	Batch      *model.VideoBatch
@@ -675,6 +676,9 @@ func deferReservedVideoSubmit(c *gin.Context, info *relaycommon.RelayInfo, paylo
 	if strings.TrimSpace(upstreamModel) == "" {
 		upstreamModel = info.OriginModelName
 	}
+	if requestedPriority := extractRequestedSubmitPriority(c.GetHeader(constant.HeaderBeefTVPriority), payload); requestedPriority != "" {
+		common.SetContextKey(c, constant.ContextKeySubmitPriority, requestedPriority)
+	}
 	plan := &model.VideoSubmitPlan{
 		SubmissionID:          submission.ID,
 		UserID:                submission.UserID,
@@ -763,6 +767,11 @@ func SendReservedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, adap
 	if err := service.MarkVideoDispatch(c, info); err != nil {
 		return nil, service.TaskErrorWrapperLocal(errors.New("video dispatch unavailable"), "video_dispatch_unavailable", 503)
 	}
+	if info != nil && common.GetContextKeyString(c, constant.ContextKeySubmitPriority) == "" {
+		requested := extractRequestedSubmitPriority(c.GetHeader(constant.HeaderBeefTVPriority), nil)
+		prio := ClassifyVideoSubmitPriority(info.TokenId, info.OriginModelName, info.UpstreamModelName, requested)
+		common.SetContextKey(c, constant.ContextKeySubmitPriority, prio)
+	}
 	return sendDispatchedVideoTaskBody(c, info, adaptor, platform, requestBody)
 }
 
@@ -803,6 +812,9 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		responseBody, responseReadErr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 		c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(responseBody)))
 		c.Set(service.VideoProviderStatusKey, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			c.Set("video_provider_retry_after", resp.Header.Get("Retry-After"))
+		}
 		if service.VideoProviderExplicitlyUnavailable(info.ChannelBaseUrl, resp.StatusCode, responseBody) ||
 			(platform == constant.TaskPlatformManagedAudio && service.ManagedAudioExplicitlyRejected(resp.StatusCode, responseBody)) ||
 			isSelfHostedManagedAudio {
@@ -919,6 +931,7 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		DirectVideoDelivery:          info.DirectVideoDelivery,
 		DirectVideoDeliveryByChannel: directByChannel,
 		VideoDeliveryManaged:         videoDeliveryManaged,
+		ExecPool:                     relaycommon.NormalizeSelfHostedExecPool(common.GetContextKeyString(c, constant.ContextKeyExecPool)),
 	}, nil
 }
 
@@ -1208,6 +1221,9 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 	}
 
+	if execPool := relaycommon.NormalizeSelfHostedExecPool(ti.ExecPool); execPool != "" {
+		task.PrivateData.ExecPool = execPool
+	}
 	var won bool
 	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
 		task.Progress = "100%"

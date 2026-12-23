@@ -155,6 +155,9 @@ func snapshotVideoTask(c *gin.Context, info *relaycommon.RelayInfo, platform con
 	}
 	task.Quota = info.PriceData.Quota
 	task.PrivateData.TokenId = info.TokenId
+	if prio := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeySubmitPriority)); prio != "" {
+		task.PrivateData.SubmitPriority = prio
+	}
 	_, task.PrivateData.VideoRoutePinned = c.Get("specific_channel_id")
 	pref, prefErr := VideoDeliveryPreference(c)
 	if prefErr == nil && pref == VideoDeliveryPreferenceManaged {
@@ -313,6 +316,9 @@ func AcceptVideoTask(c *gin.Context, info *relaycommon.RelayInfo, upstreamID str
 	}
 	task.PrivateData.VideoAcceptanceQuota = common.GetPointer(quota)
 	task.PrivateData.UpstreamTaskID = upstreamID
+	if execPool := relaycommon.NormalizeSelfHostedExecPool(common.GetContextKeyString(c, constant.ContextKeyExecPool)); execPool != "" {
+		task.PrivateData.ExecPool = execPool
+	}
 	task.Data = data
 	acceptedBilling := snapshotVideoTask(c, info, task.Platform).PrivateData.BillingContext
 	if task.PrivateData.VideoFaceFallback != nil {

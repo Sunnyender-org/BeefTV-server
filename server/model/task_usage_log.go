@@ -203,6 +203,16 @@ func projectTaskUsageLogsWithMode(logs []*Log, customerFacing bool) error {
 		}
 		reserved := log.Quota
 		projectTaskUsageChannel(log, other, task.ChannelId, VideoFallbackHistory(task))
+		if !customerFacing {
+			if pool := strings.TrimSpace(task.PrivateData.ExecPool); pool != "" {
+				admin, _ := other["admin_info"].(map[string]interface{})
+				if admin == nil {
+					admin = map[string]interface{}{}
+				}
+				admin["exec_pool"] = pool
+				other["admin_info"] = admin
+			}
+		}
 		other["task_id"] = task.TaskID
 		if official := OfficialVideoTaskID(task); official != "" {
 			other["official_task_id"] = official

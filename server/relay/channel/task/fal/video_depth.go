@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -100,10 +101,16 @@ func buildVideoDepthPlan(c *gin.Context, info *relaycommon.RelayInfo, modelName 
 		"prompt":            true,
 		"clientOperationId": true,
 		"metadata":          true,
+		"priority":          true,
 	}
 	for key := range raw {
 		if !allowed[key] {
 			return nil, fmt.Errorf("unsupported video depth parameter: %s", key)
+		}
+	}
+	if rawPrio, ok := raw["priority"].(string); ok {
+		if trimmed := strings.ToLower(strings.TrimSpace(rawPrio)); trimmed == "low" || trimmed == "batch" {
+			common.SetContextKey(c, constant.ContextKeySubmitPriority, "low")
 		}
 	}
 	if rawPrompt, exists := raw["prompt"]; exists && rawPrompt != nil {

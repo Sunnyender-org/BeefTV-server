@@ -222,6 +222,15 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 	if info.ChannelType == constant.ChannelTypeOpenAI && "" != info.Organization {
 		header.Set("OpenAI-Organization", info.Organization)
 	}
+	if info.ChannelType == constant.ChannelTypeOpenAI &&
+		service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" &&
+		service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
+		if service.IsExternalAPIKeyContext(c) {
+			header.Set(constant.HeaderBeefTVPriority, "low")
+		} else {
+			header.Set(constant.HeaderBeefTVPriority, "high")
+		}
+	}
 	// 检查 Header Override 是否已设置 Authorization，如果已设置则跳过默认设置
 	// 这样可以避免在 Header Override 应用时被覆盖（虽然 Header Override 会在之后应用，但这里作为额外保护）
 	hasAuthOverride := false
@@ -765,6 +774,17 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if resp != nil {
+		if info != nil && info.ChannelMeta != nil &&
+			info.ChannelType == constant.ChannelTypeOpenAI &&
+			service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" &&
+			service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
+			if pool := relaycommon.NormalizeSelfHostedExecPool(resp.Header.Get(constant.HeaderBeefTVExecPool)); pool != "" {
+				common.SetContextKey(c, constant.ContextKeyExecPool, pool)
+			}
+		}
+		resp.Header.Del(constant.HeaderBeefTVExecPool)
+	}
 	if restoreErr := relaycommon.RestoreResponsesNamespaces(c, resp); restoreErr != nil {
 		return nil, types.NewError(restoreErr, types.ErrorCodeBadResponseBody)
 	}

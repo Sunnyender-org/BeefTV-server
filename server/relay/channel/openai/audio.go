@@ -31,6 +31,9 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	usage.PromptTokens = info.GetEstimatePromptTokens()
 	usage.TotalTokens = info.GetEstimatePromptTokens()
 	for k, v := range resp.Header {
+		if strings.EqualFold(k, constant.HeaderBeefTVExecPool) {
+			continue
+		}
 		c.Writer.Header().Set(k, v[0])
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
@@ -60,6 +63,12 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			logger.LogError(c, fmt.Sprintf("failed to read TTS response body: %v", err))
 			c.Writer.WriteHeaderNow()
 			return usage
+		}
+
+		// Strip gateway-internal attribution fields on JSON utility responses
+		// (e.g. qwen3-tts output_format=url) without touching binary audio streams.
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
+			bodyBytes = service.StripSelfHostedInternalJSONFields(bodyBytes)
 		}
 
 		// 写入响应到客户端

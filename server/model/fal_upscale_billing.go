@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -64,6 +65,9 @@ func PublishFalUpscaleResult(ctx context.Context, task *Task, from TaskStatus, i
 		committed.Status, committed.Progress = TaskStatusSuccess, "100%"
 		committed.FinishTime, committed.Data = task.FinishTime, task.Data
 		committed.PrivateData.ResultURL = task.PrivateData.ResultURL
+		if execPool := strings.TrimSpace(task.PrivateData.ExecPool); execPool != "" {
+			committed.PrivateData.ExecPool = execPool
+		}
 		if err := enqueueFalUpscaleDelivery(tx, &committed, imageTransfer); err != nil {
 			return err
 		}

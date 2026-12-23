@@ -929,6 +929,13 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		}
 	}
 
+	// Strip gateway-internal attribution fields before writing any image response.
+	if info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI &&
+		service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) != "" &&
+		service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
+		responseBody = service.StripSelfHostedInternalJSONFields(responseBody)
+	}
+
 	// 写入新的 response body. WorkBuddy's stable contract owns settlement:
 	// a downstream delivery failure must not be reported as successful usage.
 	if stableRequired {

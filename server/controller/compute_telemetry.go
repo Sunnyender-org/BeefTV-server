@@ -77,8 +77,10 @@ type computeH3PublicPayload struct {
 	UpdatedAt  int64             `json:"updated_at,omitempty"`
 }
 
-type computeH3AdminDay struct {
-	Date              string  `json:"date"`
+type computeH3AdminPool struct {
+	Pool              string  `json:"pool"`
+	Label             string  `json:"label"`
+	GPUCount          int     `json:"gpu_count"`
 	Jobs              int     `json:"jobs"`
 	Succeeded         int     `json:"succeeded"`
 	Failed            int     `json:"failed"`
@@ -88,12 +90,25 @@ type computeH3AdminDay struct {
 	GPUUtilizationPct float64 `json:"gpu_utilization_pct"`
 }
 
+type computeH3AdminDay struct {
+	Date              string               `json:"date"`
+	Jobs              int                  `json:"jobs"`
+	Succeeded         int                  `json:"succeeded"`
+	Failed            int                  `json:"failed"`
+	Seconds           int                  `json:"seconds"`
+	EstRevenueCNY     float64              `json:"est_revenue_cny"`
+	EstCostCNY        float64              `json:"est_cost_cny"`
+	GPUUtilizationPct float64              `json:"gpu_utilization_pct"`
+	Pools             []computeH3AdminPool `json:"pools,omitempty"`
+}
+
 type computeH3AdminPayload struct {
 	Today          computeH3AdminDay `json:"today"`
 	Yesterday      computeH3AdminDay `json:"yesterday"`
 	HostRAMUsedGB  *float64          `json:"host_ram_used_gb,omitempty"`
 	HostRAMTotalGB *float64          `json:"host_ram_total_gb,omitempty"`
 	Rejected429    int               `json:"rejected_429"`
+	LowRejected429 int               `json:"low_rejected_429,omitempty"`
 }
 
 // computeH3InternalPayload extends the user projection with operator-only daily
@@ -236,6 +251,53 @@ func clampInt(val, minVal, maxVal int) int {
 	return val
 }
 
+func sanitizeComputeAdminPools(raw []computeH3AdminPool) []computeH3AdminPool {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]computeH3AdminPool, 0, len(raw))
+	for _, p := range raw {
+		pool := strings.ToLower(strings.TrimSpace(p.Pool))
+		var label string
+		switch pool {
+		case "pro5000":
+			label = "Pro 5000"
+		case "b70":
+			label = "B70"
+		default:
+			continue
+		}
+		item := computeH3AdminPool{
+			Pool:              pool,
+			Label:             label,
+			GPUCount:          clampInt(p.GPUCount, 0, 1024),
+			Jobs:              clampInt(p.Jobs, 0, 1<<30),
+			Succeeded:         clampInt(p.Succeeded, 0, 1<<30),
+			Failed:            clampInt(p.Failed, 0, 1<<30),
+			Seconds:           clampInt(p.Seconds, 0, 1<<30),
+			EstRevenueCNY:     p.EstRevenueCNY,
+			EstCostCNY:        p.EstCostCNY,
+			GPUUtilizationPct: p.GPUUtilizationPct,
+		}
+		if item.EstRevenueCNY < 0 {
+			item.EstRevenueCNY = 0
+		}
+		if item.EstCostCNY < 0 {
+			item.EstCostCNY = 0
+		}
+		if item.GPUUtilizationPct < 0 {
+			item.GPUUtilizationPct = 0
+		} else if item.GPUUtilizationPct > 100 {
+			item.GPUUtilizationPct = 100
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func normalizeRawComputeH3Response(raw *rawComputeH3Response) (*computeH3InternalPayload, error) {
 	if raw == nil || raw.Cluster == nil || raw.Queue == nil || raw.GPUs == nil || raw.UpdatedAt <= 0 {
 		return nil, errors.New("upstream telemetry response missing required fields")
@@ -325,6 +387,11 @@ func normalizeRawComputeH3Response(raw *rawComputeH3Response) (*computeH3Interna
 		if adminCopy.Rejected429 < 0 {
 			adminCopy.Rejected429 = 0
 		}
+		if adminCopy.LowRejected429 < 0 {
+			adminCopy.LowRejected429 = 0
+		}
+		adminCopy.Today.Pools = sanitizeComputeAdminPools(adminCopy.Today.Pools)
+		adminCopy.Yesterday.Pools = sanitizeComputeAdminPools(adminCopy.Yesterday.Pools)
 		out.Admin = &adminCopy
 	}
 	return out, nil

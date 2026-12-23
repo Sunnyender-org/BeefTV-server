@@ -163,10 +163,25 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	}
 	return target, nil
 }
-func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
+func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	setHeaders(req, a.apiKey)
 	req.Header.Set("Content-Type", "application/json")
+	applySelfHostedPriorityHeader(c, req, a.baseURL, info)
 	return nil
+}
+func applySelfHostedPriorityHeader(c *gin.Context, req *http.Request, baseURL string, info *relaycommon.RelayInfo) {
+	if c == nil || req == nil || info == nil {
+		return
+	}
+	if ratio_setting.ValidateSelfHostedFalBaseURL(baseURL) != nil {
+		return
+	}
+	if !ratio_setting.IsSelfHostedFalModel(info.OriginModelName) && !ratio_setting.IsSelfHostedFalModel(info.UpstreamModelName) {
+		return
+	}
+	if prio := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeySubmitPriority)); prio != "" {
+		req.Header.Set(constant.HeaderBeefTVPriority, prio)
+	}
 }
 func setHeaders(req *http.Request, key string) {
 	req.Header.Set("Authorization", "Key "+key)
@@ -210,6 +225,7 @@ type queueResponse struct {
 	ScenePresetApplied *string            `json:"scene_preset_applied,omitempty"`
 	Seed               *int               `json:"seed,omitempty"`
 	Timings            map[string]float64 `json:"timings,omitempty"`
+	ExecPool           string             `json:"exec_pool,omitempty"`
 	InvoiceNanoUSD     *int64             `json:"invoice_nano_usd,omitempty"`
 	Video              *struct {
 		URL         string `json:"url"`
@@ -380,6 +396,9 @@ func (a *TaskAdaptor) FetchTaskWithContext(ctx context.Context, base, key string
 			q.Video = output.Video
 			q.Error = output.Error
 			q.ExpandedPrompt, q.ScenePresetApplied, q.Seed, q.Timings = output.ExpandedPrompt, output.ScenePresetApplied, output.Seed, output.Timings
+			if pool := relaycommon.NormalizeSelfHostedExecPool(output.ExecPool); pool != "" {
+				q.ExecPool = pool
+			}
 			if billing, ok := body["fal_billing"].(map[string]any); ok && billing["billing_mode"] == "fal_invoice" && q.Error == "" {
 				channelID, _ := body["channel_id"].(int)
 				submittedAt, _ := body["submit_time"].(int64)
@@ -424,7 +443,10 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 	if err := common.Unmarshal(data, &q); err != nil {
 		return nil, err
 	}
-	info := &relaycommon.TaskInfo{TaskID: q.RequestID}
+	info := &relaycommon.TaskInfo{
+		TaskID:   q.RequestID,
+		ExecPool: relaycommon.NormalizeSelfHostedExecPool(q.ExecPool),
+	}
 	switch q.Status {
 	case "IN_QUEUE":
 		info.Status, info.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted

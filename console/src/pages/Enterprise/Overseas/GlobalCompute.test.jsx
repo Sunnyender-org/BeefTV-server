@@ -217,6 +217,96 @@ describe('GlobalComputeView', () => {
     expect(html).toContain('7.4%');
     expect(html).toContain('108 / 192 GB');
     expect(html).toContain('429 限流 2 次');
+    expect(html).not.toContain('compute-admin-pools');
+
+    const htmlWithPools = renderToStaticMarkup(
+      <GlobalComputeView
+        data={{
+          ...samplePublicData,
+          admin: {
+            today: {
+              date: '2026-12-23',
+              jobs: 19,
+              succeeded: 18,
+              failed: 1,
+              seconds: 126,
+              est_revenue_cny: 10.08,
+              est_cost_cny: 193.19,
+              gpu_utilization_pct: 7.4,
+              pools: [
+                {
+                  pool: 'pro5000',
+                  label: 'Pro 5000',
+                  gpu_count: 2,
+                  succeeded: 11,
+                  failed: 1,
+                  est_revenue_cny: 6.88,
+                  est_cost_cny: 193.19,
+                  gpu_utilization_pct: 9.2,
+                },
+                {
+                  pool: 'b70',
+                  label: 'B70',
+                  gpu_count: 2,
+                  succeeded: 7,
+                  failed: 0,
+                  est_revenue_cny: 3.2,
+                  est_cost_cny: 0,
+                  gpu_utilization_pct: 5.6,
+                },
+              ],
+            },
+            yesterday: {
+              date: '2026-12-22',
+              jobs: 22,
+              succeeded: 21,
+              failed: 1,
+              seconds: 140,
+              est_revenue_cny: 11.2,
+              est_cost_cny: 193.19,
+              gpu_utilization_pct: 8.9,
+              pools: [
+                {
+                  pool: 'pro5000',
+                  label: 'Pro 5000',
+                  gpu_count: 2,
+                  succeeded: 16,
+                  failed: 1,
+                  est_revenue_cny: 8.0,
+                  est_cost_cny: 193.19,
+                  gpu_utilization_pct: 12.1,
+                },
+                {
+                  pool: 'b70',
+                  label: 'B70',
+                  gpu_count: 2,
+                  succeeded: 5,
+                  failed: 0,
+                  est_revenue_cny: 3.2,
+                  est_cost_cny: 0,
+                  gpu_utilization_pct: 3.5,
+                },
+              ],
+            },
+            host_ram_used_gb: 108.4,
+            host_ram_total_gb: 192.0,
+            rejected_429: 2,
+            low_rejected_429: 3,
+          },
+        }}
+      />,
+    );
+    expect(htmlWithPools).toContain('Pro 5000');
+    expect(htmlWithPools).toContain('B70');
+    expect(htmlWithPools).toContain('11 条');
+    expect(htmlWithPools).toContain('7 条');
+    expect(htmlWithPools).toContain('低优限流 3 次');
+    expect(htmlWithPools).toContain('成本 ¥193.19');
+
+    const pubHtml = renderToStaticMarkup(<GlobalComputeView data={samplePublicData} />);
+    expect(pubHtml).not.toContain('Pro 5000');
+    expect(pubHtml).not.toContain('B70');
+    expect(pubHtml).not.toContain('compute-admin-pools');
   });
 
   test('renders unconfigured and error states cleanly without faking idle', () => {

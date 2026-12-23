@@ -1447,6 +1447,9 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.DirectVideoDelivery = result.DirectVideoDelivery
 		task.PrivateData.DirectVideoDeliveryByChannel = result.DirectVideoDeliveryByChannel
 		task.PrivateData.VideoDeliveryManaged = result.VideoDeliveryManaged
+		if result.ExecPool != "" {
+			task.PrivateData.ExecPool = result.ExecPool
+		}
 		task.PrivateData.ReferenceVideoObjectKeys = append([]string(nil), relayInfo.ReferenceVideoObjectKeys...)
 		if len(relayInfo.ReferenceMediaKinds) > 0 {
 			task.PrivateData.ReferenceMediaKinds = append([]string(nil), relayInfo.ReferenceMediaKinds...)

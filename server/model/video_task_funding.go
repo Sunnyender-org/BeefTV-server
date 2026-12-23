@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -329,6 +330,9 @@ func applyVideoTaskAcceptanceWithDB(tx *gorm.DB, pending *Task, quota int, fromS
 	task.PrivateData.DirectVideoDelivery = pending.PrivateData.DirectVideoDelivery
 	task.PrivateData.DirectVideoDeliveryByChannel = pending.PrivateData.DirectVideoDeliveryByChannel
 	task.PrivateData.VideoDeliveryManaged = pending.PrivateData.VideoDeliveryManaged
+	if execPool := strings.TrimSpace(pending.PrivateData.ExecPool); execPool != "" {
+		task.PrivateData.ExecPool = execPool
+	}
 	task.PrivateData.ReferenceVideoObjectKeys = pending.PrivateData.ReferenceVideoObjectKeys
 	if len(pending.PrivateData.ReferenceMediaKinds) > 0 {
 		task.PrivateData.ReferenceMediaKinds = append([]string(nil), pending.PrivateData.ReferenceMediaKinds...)

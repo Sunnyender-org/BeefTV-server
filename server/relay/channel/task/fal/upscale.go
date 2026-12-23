@@ -156,7 +156,7 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 	if err := common.UnmarshalBodyReusable(c, &raw); err != nil {
 		return nil, fmt.Errorf("invalid upscale request")
 	}
-	allowed := map[string]bool{"model": true, "clientOperationId": true, "image_url": true, "video_url": true, "upscale_factor": true, "output_format": true, "face_enhancement": true, "enhancement_strength": true, "H264_output": true}
+	allowed := map[string]bool{"model": true, "clientOperationId": true, "image_url": true, "video_url": true, "upscale_factor": true, "output_format": true, "face_enhancement": true, "enhancement_strength": true, "H264_output": true, "priority": true}
 	if estimateOnly {
 		allowed["width"] = true
 		allowed["height"] = true
@@ -168,6 +168,11 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 	for name := range raw {
 		if !allowed[name] {
 			return nil, fmt.Errorf("unsupported upscale field: %s", name)
+		}
+	}
+	if rawPrio, ok := raw["priority"].(string); ok {
+		if trimmed := strings.ToLower(strings.TrimSpace(rawPrio)); trimmed == "low" || trimmed == "batch" {
+			common.SetContextKey(c, constant.ContextKeySubmitPriority, "low")
 		}
 	}
 	var req upscaleRequest
@@ -379,9 +384,10 @@ func (a *UpscaleAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, e
 	return a.baseURL + "/" + spec.Endpoint, nil
 }
 
-func (a *UpscaleAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
+func (a *UpscaleAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	setHeaders(req, a.key)
 	req.Header.Set("Content-Type", "application/json")
+	applySelfHostedPriorityHeader(c, req, a.baseURL, info)
 	return nil
 }
 
@@ -407,6 +413,7 @@ type upscaleResult struct {
 	Error         string       `json:"error,omitempty"`
 	Image         *upscaleFile `json:"image,omitempty"`
 	Video         *upscaleFile `json:"video,omitempty"`
+	ExecPool      string       `json:"exec_pool,omitempty"`
 }
 type upscaleFile struct {
 	URL         string `json:"url"`
@@ -491,6 +498,9 @@ func (a *UpscaleAdaptor) FetchTaskWithContext(ctx context.Context, base, key str
 				q.Error = output.Error
 			} else {
 				q.Image, q.Video = output.Image, output.Video
+				if pool := relaycommon.NormalizeSelfHostedExecPool(output.ExecPool); pool != "" {
+					q.ExecPool = pool
+				}
 				if (spec.MediaType == "image" && (q.Image == nil || q.Video != nil)) || (spec.MediaType == "video" && (q.Video == nil || q.Image != nil)) {
 					return nil, relaycommon.NewTerminalSuccessMissingOutputError("Topaz result media type mismatch")
 				}
@@ -535,7 +545,10 @@ func (a *UpscaleAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, er
 	if common.Unmarshal(data, &q) != nil || !validID(q.RequestID) {
 		return nil, fmt.Errorf("invalid Topaz status")
 	}
-	result := &relaycommon.TaskInfo{TaskID: q.RequestID}
+	result := &relaycommon.TaskInfo{
+		TaskID:   q.RequestID,
+		ExecPool: relaycommon.NormalizeSelfHostedExecPool(q.ExecPool),
+	}
 	switch q.Status {
 	case "IN_QUEUE":
 		result.Status, result.Progress = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted

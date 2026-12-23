@@ -557,6 +557,63 @@ html.dark .global-compute-page .compute-queue-text.is-queuing {
   font-variant-numeric: tabular-nums;
 }
 
+.global-compute-page .compute-admin-pools-wrap {
+  border-top: 1px solid var(--global-line);
+  overflow-x: auto;
+}
+
+.global-compute-page .compute-admin-pools {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-admin-pools th,
+.global-compute-page .compute-admin-pools td {
+  padding: 10px 20px;
+  text-align: left;
+  font-size: var(--global-text-xs);
+  border-bottom: 1px solid var(--global-line);
+  white-space: nowrap;
+}
+
+.global-compute-page .compute-admin-pools tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.global-compute-page .compute-admin-pools th {
+  font-weight: 500;
+  color: var(--global-dim);
+  background: color-mix(in srgb, var(--global-card) 55%, transparent);
+}
+
+.global-compute-page .compute-admin-pools td {
+  font-size: var(--global-text-sm);
+  color: var(--global-ink);
+  background: var(--global-card);
+}
+
+.global-compute-page .compute-admin-pools .is-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.global-compute-page .compute-pool-name {
+  font-weight: 500;
+  color: var(--global-ink);
+}
+
+.global-compute-page .compute-pool-count {
+  margin-left: 8px;
+  font-size: var(--global-text-xs);
+  color: var(--global-dim);
+}
+
+.global-compute-page .compute-pool-sub {
+  margin-left: 6px;
+  font-size: var(--global-text-xs);
+  color: var(--global-soft);
+}
+
 @media (max-width: 900px) {
   .global-compute-page .compute-admin-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -603,7 +660,9 @@ html.dark .global-compute-page .compute-queue-text.is-queuing {
   .global-compute-page .compute-panel-head,
   .global-compute-page .compute-gpu-row-item,
   .global-compute-page .compute-admin-head,
-  .global-compute-page .compute-admin-metric {
+  .global-compute-page .compute-admin-metric,
+  .global-compute-page .compute-admin-pools th,
+  .global-compute-page .compute-admin-pools td {
     padding-inline: 16px;
   }
 

@@ -25,7 +25,12 @@ const (
 	ContextKeyTeamId                 ContextKey = "beeftv_team_id"
 	ContextKeyTeamPublicId           ContextKey = "beeftv_team_public_id"
 
-	HeaderBeefTVTeamID = "X-BeefTV-Team-ID"
+	HeaderBeefTVTeamID   = "X-BeefTV-Team-ID"
+	HeaderBeefTVPriority = "X-BeefTV-Priority"
+	HeaderBeefTVExecPool = "X-BeefTV-Exec-Pool"
+
+	ContextKeySubmitPriority ContextKey = "beeftv_submit_priority"
+	ContextKeyExecPool       ContextKey = "beeftv_exec_pool"
 
 	/* channel related keys */
 	ContextKeyChannelId                ContextKey = "channel_id"

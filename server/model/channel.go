@@ -1190,6 +1190,9 @@ func (channel *Channel) ValidateSettings() error {
 	if channelParams.VideoMaxConcurrent < 0 {
 		return errors.New("视频渠道并发上限不能为负数")
 	}
+	if channelParams.VideoDispatchMaxInflight < 0 {
+		return errors.New("视频渠道上游派发水位上限不能为负数")
+	}
 	return nil
 }
 

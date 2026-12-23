@@ -273,12 +273,19 @@ func (a *ManagedAudioTaskAdaptor) BuildRequestBody(_ *gin.Context, info *relayco
 	}
 	return bytes.NewReader(a.body), nil
 }
-func (a *ManagedAudioTaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
+func (a *ManagedAudioTaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	req.Header.Set("Content-Type", "application/json")
 	if a.vod {
 		return SignVODRequest(req, info.ApiKey, "CreateAigcAudioTask", a.body, time.Now().Unix())
 	}
 	req.Header.Set("Authorization", "Bearer "+info.ApiKey)
+	if a.selfHosted && service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
+		if service.IsExternalAPIKeyContext(c) {
+			req.Header.Set(constant.HeaderBeefTVPriority, "low")
+		} else {
+			req.Header.Set(constant.HeaderBeefTVPriority, "high")
+		}
+	}
 	return nil
 }
 func (a *ManagedAudioTaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, reader io.Reader) (*http.Response, error) {
@@ -400,6 +407,12 @@ func extractOptionalJSONString(topLevel []byte, metadata []byte, key string) str
 	return ""
 }
 func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (string, []byte, *dto.TaskError) {
+	if a.selfHosted && resp != nil {
+		if pool := relaycommon.NormalizeSelfHostedExecPool(resp.Header.Get(constant.HeaderBeefTVExecPool)); pool != "" {
+			common.SetContextKey(c, constant.ContextKeyExecPool, pool)
+		}
+		resp.Header.Del(constant.HeaderBeefTVExecPool)
+	}
 	fail := func(message string) (string, []byte, *dto.TaskError) {
 		return "", nil, service.TaskErrorWrapperLocal(errors.New(message), "audio_result_unknown", 502)
 	}

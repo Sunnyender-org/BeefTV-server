@@ -1225,6 +1225,7 @@ type TaskInfo struct {
 	BillingResolution      string   `json:"billing_resolution,omitempty"`
 	BillingDynamicRange    string   `json:"billing_dynamic_range,omitempty"`
 	ServedModel            string   `json:"served_model,omitempty"`
+	ExecPool               string   `json:"exec_pool,omitempty"`
 
 	Code             int    `json:"code"`
 	TaskID           string `json:"task_id"`
@@ -1243,6 +1244,17 @@ func FailTaskInfo(reason string) *TaskInfo {
 	return &TaskInfo{
 		Status: "FAILURE",
 		Reason: reason,
+	}
+}
+
+// NormalizeSelfHostedExecPool restricts execution pool attribution to known
+// internal self-hosted pool keys so arbitrary upstream strings never enter DB or logs.
+func NormalizeSelfHostedExecPool(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pro5000", "b70":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
 	}
 }
 

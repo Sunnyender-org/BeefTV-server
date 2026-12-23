@@ -151,6 +151,7 @@ func NormalizeDirectImageResponse(ctx context.Context, requestID string, body []
 	if err := ValidateDirectImageResponse(body); err != nil {
 		return nil, err
 	}
+	body = stripGatewayMetaInternalFields(body)
 	if !COSImageTransferEnabled() {
 		return body, nil
 	}

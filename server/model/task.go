@@ -129,6 +129,8 @@ type TaskPrivateData struct {
 	VideoAcceptanceQuota          *int                  `json:"video_acceptance_quota,omitempty"`
 	VideoAcceptanceBillingContext *TaskBillingContext   `json:"video_acceptance_billing_context,omitempty"`
 	VideoSubmissionID             string                `json:"video_submission_id,omitempty"`
+	SubmitPriority                string                `json:"submit_priority,omitempty"`
+	ExecPool                      string                `json:"exec_pool,omitempty"`
 	VideoDispatchStarted          bool                  `json:"video_dispatch_started,omitempty"`
 	VideoDispatchStartedAt        int64                 `json:"video_dispatch_started_at,omitempty"`
 	Key                           string                `json:"key,omitempty"`

@@ -109,6 +109,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
+	if execPool := strings.TrimSpace(common.GetContextKeyString(ctx, constant.ContextKeyExecPool)); execPool != "" {
+		adminInfo["exec_pool"] = execPool
+	}
 
 	other["admin_info"] = adminInfo
 	appendRequestPath(ctx, relayInfo, other)

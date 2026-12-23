@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -109,6 +110,19 @@ func ClaimVideoSubmitPlan(ctx context.Context, taskID int64) (bool, *VideoSubmit
 // on terminal video submit plans for post-mortem debugging before being cleared.
 const VideoSubmitPlanPayloadRetention = 72 * time.Hour
 
+// VideoSubmitPlanSummary holds scheduling metadata for one parked send plan
+// without reading the outbound request body BLOB.
+type VideoSubmitPlanSummary struct {
+	TaskID            int64
+	ChannelID         int
+	UserID            int
+	TokenID           int
+	ModelName         string
+	UpstreamModelName string
+	CreatedAt         int64
+	SubmitPriority    string
+}
+
 // UndispatchedVideoSubmitTaskIDs lists reserved videos nobody has sent yet.
 // A process that died after the local receipt would otherwise only be refunded
 // by the stale sweep, after the caller already holds a task id.
@@ -124,6 +138,207 @@ func UndispatchedVideoSubmitTaskIDs(ctx context.Context, limit int) ([]int64, er
 		Limit(limit).
 		Pluck("p.task_id", &ids).Error
 	return ids, err
+}
+
+// UndispatchedVideoSubmitPlans returns a priority-aware fair slice of parked
+// plans without letting one customer's large batch (or many batch users) hide
+// real-time tasks behind per-user or global LIMIT caps:
+//   - slice 0: non-batch-tool models without explicit submit_priority="low"
+//   - slice 1: batch-tool models without explicit submit_priority="low"
+//   - slice 2: explicitly downgraded submit_priority="low"
+// Within each slice, rows are partitioned by (channel_id, user_id, token_id) so
+// a user's desktop/web token is never hidden behind their own external API batch.
+func UndispatchedVideoSubmitPlans(ctx context.Context, perUserLimit, maxRows int, batchToolModels []string) ([]VideoSubmitPlanSummary, error) {
+	if perUserLimit <= 0 {
+		perUserLimit = 4
+	}
+	if maxRows <= 0 {
+		maxRows = 128
+	}
+	db := DB
+	if db == nil {
+		return nil, nil
+	}
+	normalizedTools := make([]string, 0, len(batchToolModels))
+	for _, m := range batchToolModels {
+		if trimmed := strings.ToLower(strings.TrimSpace(m)); trimmed != "" {
+			normalizedTools = append(normalizedTools, trimmed)
+		}
+	}
+	type rawRow struct {
+		TaskID            int64           `gorm:"column:task_id"`
+		ChannelID         int             `gorm:"column:channel_id"`
+		UserID            int             `gorm:"column:user_id"`
+		TokenID           int             `gorm:"column:token_id"`
+		ModelName         string          `gorm:"column:model_name"`
+		UpstreamModelName string          `gorm:"column:upstream_model_name"`
+		CreatedAt         int64           `gorm:"column:created_at"`
+		PrivateData       TaskPrivateData `gorm:"column:private_data"`
+	}
+	perChannelCap := max(16, maxRows/4)
+	lowDowngradeSQL := `(COALESCE(CAST(t.private_data AS TEXT), '') LIKE '%"submit_priority":"low"%' OR COALESCE(CAST(t.private_data AS TEXT), '') LIKE '%"submit_priority": "low"%')`
+	fetchSlice := func(extraWhere string, extraArgs ...any) ([]rawRow, error) {
+		var rows []rawRow
+		query := `
+			SELECT task_id, channel_id, user_id, token_id, model_name, upstream_model_name, created_at, private_data
+			FROM (
+				SELECT
+					task_id, channel_id, user_id, token_id, model_name, upstream_model_name, created_at, private_data, rn,
+					ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY rn ASC, created_at ASC, task_id ASC) AS ch_rn
+				FROM (
+					SELECT
+						p.task_id,
+						p.channel_id,
+						p.user_id,
+						p.token_id,
+						p.model_name,
+						p.upstream_model_name,
+						p.created_at,
+						t.private_data,
+						ROW_NUMBER() OVER (PARTITION BY p.channel_id, p.user_id, p.token_id ORDER BY p.created_at ASC, p.task_id ASC) AS rn
+					FROM video_submit_plans AS p
+					JOIN tasks t ON t.id = p.task_id
+					WHERE p.dispatched_at = 0 AND t.status = ? AND ` + extraWhere + `
+				) per_user
+				WHERE rn <= ?
+			) per_channel
+			WHERE ch_rn <= ?
+			ORDER BY rn ASC, created_at ASC, task_id ASC
+			LIMIT ?
+		`
+		args := make([]any, 0, 4+len(extraArgs))
+		args = append(args, TaskStatusSubmitting)
+		args = append(args, extraArgs...)
+		args = append(args, perUserLimit, perChannelCap, maxRows)
+		if err := db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+	var combined []rawRow
+	if len(normalizedTools) == 0 {
+		rtRows, err := fetchSlice("NOT " + lowDowngradeSQL)
+		if err != nil {
+			return nil, err
+		}
+		combined = append(combined, rtRows...)
+	} else {
+		rtRows, err := fetchSlice("NOT "+lowDowngradeSQL+" AND LOWER(COALESCE(p.model_name,'')) NOT IN ? AND LOWER(COALESCE(p.upstream_model_name,'')) NOT IN ?", normalizedTools, normalizedTools)
+		if err != nil {
+			return nil, err
+		}
+		toolRows, err := fetchSlice("NOT "+lowDowngradeSQL+" AND (LOWER(COALESCE(p.model_name,'')) IN ? OR LOWER(COALESCE(p.upstream_model_name,'')) IN ?)", normalizedTools, normalizedTools)
+		if err != nil {
+			return nil, err
+		}
+		combined = append(combined, rtRows...)
+		combined = append(combined, toolRows...)
+	}
+	lowRows, err := fetchSlice(lowDowngradeSQL)
+	if err != nil {
+		return nil, err
+	}
+	combined = append(combined, lowRows...)
+
+	seen := make(map[int64]struct{}, len(combined))
+	out := make([]VideoSubmitPlanSummary, 0, len(combined))
+	for _, row := range combined {
+		if _, dup := seen[row.TaskID]; dup {
+			continue
+		}
+		seen[row.TaskID] = struct{}{}
+		out = append(out, VideoSubmitPlanSummary{
+			TaskID:            row.TaskID,
+			ChannelID:         row.ChannelID,
+			UserID:            row.UserID,
+			TokenID:           row.TokenID,
+			ModelName:         row.ModelName,
+			UpstreamModelName: row.UpstreamModelName,
+			CreatedAt:         row.CreatedAt,
+			SubmitPriority:    row.PrivateData.SubmitPriority,
+		})
+	}
+	return out, nil
+}
+
+// ChannelDispatchedVideoInflightCounts counts upstream-dispatched tasks per
+// channel (accepted active statuses plus claimed SUBMITTING rows already sent
+// upstream). Parked plans (SUBMITTING with dispatched_at = 0) are excluded.
+func ChannelDispatchedVideoInflightCounts(ctx context.Context, channelIDs []int) (map[int]int, error) {
+	out := make(map[int]int, len(channelIDs))
+	db := DB
+	if len(channelIDs) == 0 || db == nil {
+		return out, nil
+	}
+	type countRow struct {
+		ChannelID int `gorm:"column:channel_id"`
+		Cnt       int `gorm:"column:cnt"`
+	}
+	var rows []countRow
+	activeStatuses := []TaskStatus{TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusNotStart}
+	recentReconcilingCutoff := time.Now().Add(-5 * time.Minute).Unix()
+	err := db.WithContext(ctx).Table("tasks AS t").
+		Select("t.channel_id AS channel_id, COUNT(*) AS cnt").
+		Joins("LEFT JOIN video_submit_plans p ON p.task_id = t.id").
+		Where("t.channel_id IN ? AND (t.status IN ? OR (t.status = ? AND p.dispatched_at > 0) OR (t.status = ? AND p.dispatched_at >= ?))",
+			channelIDs, activeStatuses, TaskStatusSubmitting, TaskStatusReconciling, recentReconcilingCutoff).
+		Group("t.channel_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ChannelID] = r.Cnt
+	}
+	return out, nil
+}
+
+// RequeueRejectedVideoSubmitPlan atomically re-parks a deferred plan after an
+// explicit pre-creation rejection (such as HTTP 429 queue_full from a
+// self-hosted gateway) so the durable reservoir can retry safely without
+// losing or refunding the task. Both plan.Attempt and task.VideoSubmitAttempt
+// advance together to keep claim fencing and reconciliation clocks aligned.
+func RequeueRejectedVideoSubmitPlan(ctx context.Context, taskID int64, maxAttempts int) (bool, int, error) {
+	db := DB
+	if taskID <= 0 || maxAttempts <= 0 || db == nil {
+		return false, 0, nil
+	}
+	requeued := false
+	nextAttempt := 0
+	err := db.WithContext(ctx).Session(&gorm.Session{Logger: db.Logger.LogMode(gormlogger.Silent)}).Transaction(func(tx *gorm.DB) error {
+		var task Task
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, taskID).Error; err != nil {
+			return err
+		}
+		if task.Status != TaskStatusSubmitting || task.PrivateData.UpstreamTaskID != "" {
+			return nil
+		}
+		var plan VideoSubmitPlan
+		if err := tx.First(&plan, "task_id = ?", taskID).Error; err != nil {
+			return err
+		}
+		if plan.Attempt != task.PrivateData.VideoSubmitAttempt || plan.Attempt >= maxAttempts-1 {
+			return nil
+		}
+		nextAttempt = plan.Attempt + 1
+		if err := tx.Model(&VideoSubmitPlan{}).
+			Where("task_id = ? AND attempt = ?", taskID, plan.Attempt).
+			Updates(map[string]any{
+				"attempt":       nextAttempt,
+				"dispatched_at": 0,
+			}).Error; err != nil {
+			return err
+		}
+		task.PrivateData.VideoSubmitAttempt = nextAttempt
+		task.PrivateData.VideoDispatchStarted = false
+		task.PrivateData.VideoDispatchStartedAt = 0
+		if err := tx.Model(&Task{}).Where("id = ?", taskID).Update("private_data", task.PrivateData).Error; err != nil {
+			return err
+		}
+		requeued = true
+		return nil
+	})
+	return requeued, nextAttempt, err
 }
 
 // PruneTerminalVideoSubmitPlanPayloads clears outbound request payloads on

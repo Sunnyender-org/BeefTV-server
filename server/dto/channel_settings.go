@@ -188,6 +188,13 @@ type ChannelSettings struct {
 	// channel exists in the same routing group, pre-selection overflows excess
 	// requests to the fallback channel instead of failing or returning 429.
 	VideoMaxConcurrent int `json:"video_max_concurrent,omitempty"`
+
+	// VideoDispatchMaxInflight caps how many upstream video/tool tasks may be
+	// simultaneously dispatched to this channel before excess low-priority
+	// deferred VideoSubmitPlan entries wait in the durable reservoir queue
+	// without returning 429. 0 uses VIDEO_DISPATCH_CHANNEL_LIMITS or the
+	// self-hosted FAL default (6); non-self-hosted channels default to uncapped.
+	VideoDispatchMaxInflight int `json:"video_dispatch_max_inflight,omitempty"`
 }
 
 // Reservations are operator-reviewed ceilings, not supplier invoices or prices.

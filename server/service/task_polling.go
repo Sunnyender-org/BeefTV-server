@@ -617,6 +617,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	default:
 		return fmt.Errorf("unknown task status %s for task %s", taskResult.Status, task.TaskID)
 	}
+	if execPool := relaycommon.NormalizeSelfHostedExecPool(taskResult.ExecPool); execPool != "" {
+		task.PrivateData.ExecPool = execPool
+	}
 	if taskResult.Progress != "" {
 		task.Progress = taskResult.Progress
 	}
