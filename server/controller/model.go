@@ -475,7 +475,10 @@ func declaredModelInputModalities(modelName string) []string {
 	case "deepseek-v4.1-flash",
 		"wand-vega-vl-1.0-lite":
 		return []string{"text", "image"}
-	case "minimax-m4":
+	case "glm-5.3-flash",
+		"glm-5.4",
+		"kimi-k3.1-pro",
+		"minimax-m4":
 		return []string{"text", "image", "video"}
 	case "qwen3.8-omni-flash",
 		"wand-vega-vl-1.0-flash",

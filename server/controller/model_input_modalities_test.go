@@ -15,6 +15,9 @@ func TestDeclaredModelInputModalities(t *testing.T) {
 	}{
 		{model: "deepseek-v4-pro", want: []string{"text"}},
 		{model: "deepseek-v4.1-flash", want: []string{"text", "image"}},
+		{model: "glm-5.3-flash", want: []string{"text", "image", "video"}},
+		{model: "glm-5.4", want: []string{"text", "image", "video"}},
+		{model: "kimi-k3.1-pro", want: []string{"text", "image", "video"}},
 		{model: "minimax-m4", want: []string{"text", "image", "video"}},
 		{model: "qwen3.8-omni-flash", want: []string{"text", "image", "audio", "video"}},
 		{model: "wand-vega-vl-1.0-lite", want: []string{"text", "image"}},
