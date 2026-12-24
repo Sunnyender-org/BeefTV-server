@@ -441,6 +441,8 @@ func TestIsBeefTVCatalogChannel(t *testing.T) {
 	require.False(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeOpenAI, "https://selfhosted-image.example", `{"beeftv_catalog_enabled":false}`))
 	require.False(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeOpenAI, "https://selfhosted-image.example", `{malformed`))
 	require.False(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeOpenAI, "https://upstream-provider.example", `{}`))
+	require.True(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeAli, "https://custom-ali-gateway.example/tenant", `{"beeftv_catalog_enabled":true}`))
+	require.False(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeAli, "https://custom-ali-gateway.example/tenant", `{}`))
 	require.False(t, model.IsBeefTVCatalogChannelWithSetting(constant.ChannelTypeAnthropic, "https://upstream-provider.example", `{"beeftv_catalog_enabled":true}`))
 }
 

@@ -626,6 +626,9 @@ func pricingImageTier(image *pricingImageTable, modelName, rawSize, rawQuality s
 	if constant.IsNanoBanana3Model(trimmedModel) {
 		return dto.NanoBanana3TierForRequest(rawSize, rawQuality)
 	}
+	if image.TierMode == "area_1k_2k" {
+		return dto.AliAsyncImageTierForRequest(rawSize, rawQuality)
+	}
 	size := strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(rawSize, "×", "x")))
 	if size == "" || size == "AUTO" {
 		size = strings.ToUpper(image.DefaultSize)

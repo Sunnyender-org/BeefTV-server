@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
@@ -22,6 +24,15 @@ import (
 
 type Adaptor struct {
 	IsSyncImageModel bool
+	asyncImageV2     bool
+	requestID        string
+	modelName        string
+	outputCount      int
+	resultFormat     string
+	baseURL          string
+	apiKey           string
+	pollInterval     time.Duration
+	pollTimeout      time.Duration
 }
 
 /*
@@ -69,6 +80,25 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
+	if info == nil || info.ChannelMeta == nil {
+		return
+	}
+	a.asyncImageV2 = appconstant.IsAliDashScopeAsyncImageProtocol(
+		info.ChannelType,
+		info.OriginModelName,
+		info.UpstreamModelName,
+		info.ChannelSetting.AliImageProtocol,
+	)
+	if a.asyncImageV2 {
+		a.baseURL = strings.TrimRight(strings.TrimSpace(info.ChannelBaseUrl), "/")
+		a.apiKey = strings.TrimSpace(info.ApiKey)
+		if a.pollInterval <= 0 {
+			a.pollInterval = 2 * time.Second
+		}
+		if a.pollTimeout <= 0 {
+			a.pollTimeout = service.SyncImageWait
+		}
+	}
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
@@ -90,13 +120,17 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		case constant.RelayModeResponses:
 			fullRequestURL = fmt.Sprintf("%s/compatible-mode/v1/responses", baseURL)
 		case constant.RelayModeImagesGenerations:
-			if isSyncImageModel(info.OriginModelName) {
+			if a.isAsyncImageV2(info) {
+				fullRequestURL = fmt.Sprintf("%s%s", baseURL, aliAsyncImageCreatePath)
+			} else if isSyncImageModel(info.OriginModelName) {
 				fullRequestURL = fmt.Sprintf("%s/api/v1/services/aigc/multimodal-generation/generation", baseURL)
 			} else {
 				fullRequestURL = fmt.Sprintf("%s/api/v1/services/aigc/text2image/image-synthesis", baseURL)
 			}
 		case constant.RelayModeImagesEdits:
-			if isOldWanModel(info.OriginModelName) {
+			if a.isAsyncImageV2(info) {
+				fullRequestURL = fmt.Sprintf("%s%s", baseURL, aliAsyncImageCreatePath)
+			} else if isOldWanModel(info.OriginModelName) {
 				fullRequestURL = fmt.Sprintf("%s/api/v1/services/aigc/image2image/image-synthesis", baseURL)
 			} else if isWanModel(info.OriginModelName) {
 				fullRequestURL = fmt.Sprintf("%s/api/v1/services/aigc/image-generation/generation", baseURL)
@@ -123,14 +157,25 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 		req.Set("X-DashScope-Plugin", c.GetString("plugin"))
 	}
 	if info.RelayMode == constant.RelayModeImagesGenerations {
-		if isSyncImageModel(info.OriginModelName) {
+		if a.isAsyncImageV2(info) {
+			req.Set("X-DashScope-Async", "enable")
+			req.Set("Content-Type", "application/json")
+			if a.requestID != "" {
+				req.Set("X-Request-ID", a.requestID)
+			}
+		} else if isSyncImageModel(info.OriginModelName) {
 
 		} else {
 			req.Set("X-DashScope-Async", "enable")
 		}
 	}
 	if info.RelayMode == constant.RelayModeImagesEdits {
-		if isWanModel(info.OriginModelName) {
+		if a.isAsyncImageV2(info) {
+			req.Set("X-DashScope-Async", "enable")
+			if a.requestID != "" {
+				req.Set("X-Request-ID", a.requestID)
+			}
+		} else if isWanModel(info.OriginModelName) {
 			req.Set("X-DashScope-Async", "enable")
 		}
 		req.Set("Content-Type", "application/json")
@@ -162,6 +207,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
+	if a.isAsyncImageV2(info) && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) {
+		return a.convertAsyncImageV2Request(c, info, request)
+	}
 	if info.RelayMode == constant.RelayModeImagesGenerations {
 		if isSyncImageModel(info.OriginModelName) {
 			a.IsSyncImageModel = true
@@ -219,6 +267,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
+	if a.isAsyncImageV2(info) && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) {
+		return a.doAsyncImageV2Request(c, info, requestBody)
+	}
 	return channel.DoApiRequest(a, c, info, requestBody)
 }
 
@@ -235,8 +286,14 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	default:
 		switch info.RelayMode {
 		case constant.RelayModeImagesGenerations:
+			if a.isAsyncImageV2(info) {
+				return a.doAsyncImageV2Response(c, resp, info)
+			}
 			err, usage = aliImageHandler(a, c, resp, info)
 		case constant.RelayModeImagesEdits:
+			if a.isAsyncImageV2(info) {
+				return a.doAsyncImageV2Response(c, resp, info)
+			}
 			err, usage = aliImageHandler(a, c, resp, info)
 		case constant.RelayModeRerank:
 			err, usage = RerankHandler(c, resp, info)

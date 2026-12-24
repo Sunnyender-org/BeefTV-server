@@ -262,6 +262,13 @@ func enterpriseHasImageOutputPrice(prices map[string]ratio_setting.EnterpriseCNY
 			}
 		}
 	}
+	if len(qualities) == 0 {
+		for _, size := range []string{"1K", "2K"} {
+			if p, ok := prices[name+"/standard/"+size]; ok && p.FixedCNY != nil && *p.FixedCNY > 0 {
+				return true
+			}
+		}
+	}
 	return false
 }
 

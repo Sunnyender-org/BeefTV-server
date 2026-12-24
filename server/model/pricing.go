@@ -205,22 +205,22 @@ func updatePricing() {
 	modelBeefTVGroupsMap := make(map[string]*types.Set[string])
 
 	dedicatedBeefTV := common.IsDedicatedBeefTVServer()
-	var openAISettings map[int]string
+	var optInSettings map[int]string
 	if !dedicatedBeefTV {
-		openAIChannelSet := make(map[int]struct{})
+		optInChannelSet := make(map[int]struct{})
 		for _, ability := range enableAbilities {
-			if ability.ChannelType == constant.ChannelTypeOpenAI {
-				openAIChannelSet[ability.ChannelId] = struct{}{}
+			if ability.ChannelType == constant.ChannelTypeOpenAI || ability.ChannelType == constant.ChannelTypeAli {
+				optInChannelSet[ability.ChannelId] = struct{}{}
 			}
 		}
-		openAIChannelIDs := make([]int, 0, len(openAIChannelSet))
-		for id := range openAIChannelSet {
-			openAIChannelIDs = append(openAIChannelIDs, id)
+		optInChannelIDs := make([]int, 0, len(optInChannelSet))
+		for id := range optInChannelSet {
+			optInChannelIDs = append(optInChannelIDs, id)
 		}
 		var settingsErr error
-		openAISettings, settingsErr = GetOpenAIChannelSettings(openAIChannelIDs)
+		optInSettings, settingsErr = GetCatalogOptInChannelSettings(optInChannelIDs)
 		if settingsErr != nil {
-			common.SysLog(fmt.Sprintf("GetOpenAIChannelSettings error: %v", settingsErr))
+			common.SysLog(fmt.Sprintf("GetCatalogOptInChannelSettings error: %v", settingsErr))
 		}
 	}
 
@@ -231,7 +231,7 @@ func updatePricing() {
 			modelGroupsMap[ability.Model] = groups
 		}
 		groups.Add(ability.Group)
-		if dedicatedBeefTV || IsBeefTVCatalogChannelWithSetting(ability.ChannelType, ability.ChannelBaseURL, openAISettings[ability.ChannelId]) {
+		if dedicatedBeefTV || IsBeefTVCatalogChannelWithSetting(ability.ChannelType, ability.ChannelBaseURL, optInSettings[ability.ChannelId]) {
 			beeftvGroups, ok := modelBeefTVGroupsMap[ability.Model]
 			if !ok {
 				beeftvGroups = types.NewSet[string]()

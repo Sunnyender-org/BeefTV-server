@@ -278,13 +278,19 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			if inputFidelity := formData.Get("input_fidelity"); inputFidelity != "" {
 				imageRequest.InputFidelity, _ = json.Marshal(inputFidelity)
 			}
-			for _, extraKey := range []string{"aspect_ratio", "resolution", "thinking_level", "task", "result_type", "series_amount", "skill", "length", "style_refer_image", "subject_refer_image", "elements"} {
+			for _, extraKey := range []string{"aspect_ratio", "resolution", "thinking_level", "task", "result_type", "series_amount", "skill", "length", "style_refer_image", "subject_refer_image", "elements", "prompt_extend", "prompt_extend_mode", "enable_thinking", "consistent_edit", "negative_prompt", "force_rgba", "seed"} {
 				if val := strings.TrimSpace(formData.Get(extraKey)); val != "" {
 					if imageRequest.Extra == nil {
 						imageRequest.Extra = map[string]json.RawMessage{}
 					}
-					if extraKey == "series_amount" {
+					if extraKey == "series_amount" || extraKey == "seed" {
 						if parsed, err := strconv.Atoi(val); err == nil {
+							imageRequest.Extra[extraKey], _ = json.Marshal(parsed)
+							continue
+						}
+					}
+					if extraKey == "prompt_extend" || extraKey == "enable_thinking" || extraKey == "consistent_edit" || extraKey == "force_rgba" {
+						if parsed, err := strconv.ParseBool(val); err == nil {
 							imageRequest.Extra[extraKey], _ = json.Marshal(parsed)
 							continue
 						}

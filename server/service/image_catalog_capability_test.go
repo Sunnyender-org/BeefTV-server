@@ -321,4 +321,28 @@ func TestNativeImageCatalogCapabilityForVODGG40(t *testing.T) {
 	require.Error(t, err)
 	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"nano-banana-3","operation":"generate","input":{"prompt":"cat"},"options":{"thinking_level":"high","task":"svg_layering"}}`))
 	require.NoError(t, err)
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"dashscope-image-sample","operation":"generate","input":{"prompt":"cat"},"options":{"prompt_extend":true,"prompt_extend_mode":"agent","enable_thinking":false,"negative_prompt":"blurry","force_rgba":true}}`))
+	require.NoError(t, err)
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"media_type":"image","model":"dashscope-image-sample","operation":"edit","input":{"prompt":"change coat","references":[{"kind":"image","role":"reference","url":"https://example.com/in.png"}]},"options":{"consistent_edit":true}}`))
+	require.NoError(t, err)
+}
+
+func TestAliAsyncImageCatalogCapability(t *testing.T) {
+	capCfg := aliAsyncImageCatalogCapability()
+	require.Equal(t, 10, capCfg.References.MaxImages)
+	require.False(t, capCfg.References.MaskSupported)
+	require.Equal(t, 6, capCfg.MaxOutputs)
+	require.True(t, capCfg.TransparentBackground.Supported)
+	require.False(t, capCfg.TransparentBackground.Default)
+	require.Equal(t, []string{"1K", "2K"}, capCfg.Size.Tiers)
+	require.True(t, capCfg.Size.AllowCustom)
+	require.Equal(t, int64(512*512), capCfg.Size.MinPixels)
+	require.Equal(t, int64(2048*2048), capCfg.Size.MaxPixels)
+	require.Len(t, capCfg.Size.Presets, 22)
+	require.Equal(t, false, capCfg.Controls["prompt_extend"].Default)
+	require.Equal(t, map[string]any{"prompt_extend": true}, capCfg.Controls["prompt_extend_mode"].VisibleWhen)
+	require.Equal(t, map[string]any{"prompt_extend": true}, capCfg.Controls["enable_thinking"].VisibleWhen)
+	require.Equal(t, false, capCfg.Controls["enable_thinking"].Default)
+	require.Equal(t, false, capCfg.Controls["consistent_edit"].Default)
+	require.Equal(t, 500, capCfg.Controls["negative_prompt"].MaxChars)
 }

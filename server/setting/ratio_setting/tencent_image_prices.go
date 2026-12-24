@@ -230,7 +230,36 @@ func ImagePrices(model, bookID string) *types.ImagePriceTable {
 		family = alias
 	}
 	if constant.TencentImageFamily(family) == "" {
-		return nil
+		// Generic 1K/2K area-tiered image pricebook fallback (e.g. DashScope async image models).
+		fixed, _, currency := imageFixedPriceSnapshot(bookID)
+		output := map[string]float64{}
+		for _, tier := range []string{"1K", "2K"} {
+			if amount, ok := fixed(model + "/standard/" + tier); ok && amount > 0 {
+				output[tier] = amount
+			}
+		}
+		if len(output) == 0 {
+			return nil
+		}
+		defaultSize := "1K"
+		if _, has1K := output["1K"]; !has1K {
+			defaultSize = "2K"
+		}
+		table := &types.ImagePriceTable{
+			PricebookID:      bookID,
+			Currency:         currency,
+			Output:           map[string]map[string]float64{"standard": output},
+			LowTierMaxPixels: constant.AliAsyncImageLowTierMaxPixels,
+			TierMode:         "area_1k_2k",
+			DefaultQuality:   "standard",
+			DefaultSize:      defaultSize,
+		}
+		if amount, ok := fixed(model + "/reference"); ok && amount >= 0 {
+			table.Reference = &amount
+		}
+		freeRefs := 0
+		table.FreeReferenceImages = &freeRefs
+		return table
 	}
 	fixed, _, currency := imageFixedPriceSnapshot(bookID)
 	table := &types.ImagePriceTable{PricebookID: bookID, Currency: currency, Output: map[string]map[string]float64{}, DefaultQuality: "medium", DefaultSize: "1K"}

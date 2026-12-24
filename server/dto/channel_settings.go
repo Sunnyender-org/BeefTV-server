@@ -67,6 +67,10 @@ type ChannelSettings struct {
 	// ImageMediaProtocol is an operator-verified upstream/default declaration for
 	// ordinary OpenAI JSON image routes. Native adapters still verify each route.
 	ImageMediaProtocol          map[string]string                `json:"image_media_protocol,omitempty"`
+	// AliImageProtocol selects an explicit DashScope image protocol per public/upstream
+	// model or "default" on Alibaba Cloud channels. "dashscope_async_v2" opts into the
+	// multimodal asynchronous endpoint with durable task recovery.
+	AliImageProtocol            map[string]string                `json:"ali_image_protocol,omitempty"`
 	ImageCapabilities           map[string]ImageCapabilityConfig `json:"image_capabilities,omitempty"`
 	FalUpscale                  *FalUpscaleSettings              `json:"fal_upscale,omitempty"`
 	MPSUpscale                  *MPSUpscaleSettings              `json:"mps_upscale,omitempty"`
@@ -110,8 +114,8 @@ type ChannelSettings struct {
 	//     (recommended only for fast domestic direct upstreams). Explicit caller managed/b64_json overrides still win.
 	MediaDeliveryMode string `json:"media_delivery_mode,omitempty"`
 	// BeefTVCatalogEnabled explicitly opts an operator-verified OpenAI-compatible
-	// first-party/self-hosted channel into the BeefTV catalog without opening
-	// third-party OpenAI relays by default.
+	// first-party/self-hosted channel (or custom Alibaba Cloud gateway endpoint)
+	// into the BeefTV catalog without opening third-party relays by default.
 	BeefTVCatalogEnabled bool `json:"beeftv_catalog_enabled,omitempty"`
 
 	CodexFingerprint            *CodexFingerprintSettings `json:"codex_fingerprint,omitempty"`

@@ -792,9 +792,25 @@ func GenRelayInfoImage(c *gin.Context, request dto.Request) *RelayInfo {
 	info := genBaseRelayInfo(c, request)
 	info.RelayFormat = types.RelayFormatOpenAIImage
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	channelSetting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	originModel := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	if originModel == "" {
+		originModel = strings.TrimSpace(info.OriginModelName)
+	}
+	upstreamModel := originModel
+	if rawMapping := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyChannelModelMapping)); rawMapping != "" && originModel != "" {
+		var mapping map[string]string
+		if err := common.Unmarshal([]byte(rawMapping), &mapping); err == nil {
+			if mapped := strings.TrimSpace(mapping[originModel]); mapped != "" {
+				upstreamModel = mapped
+			}
+		}
+	}
+	aliDurable := constant.IsAliDashScopeAsyncImageProtocol(channelType, originModel, upstreamModel, channelSetting.AliImageProtocol)
 	info.PreConsumeDurableSyncImage = (channelType == constant.ChannelTypeTencent &&
 		strings.HasPrefix(common.GetContextKeyString(c, constant.ContextKeyChannelKey), "vod|")) ||
-		channelType == constant.ChannelTypeKlingV4
+		channelType == constant.ChannelTypeKlingV4 ||
+		aliDurable
 	return info
 }
 

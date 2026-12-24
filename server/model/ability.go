@@ -51,7 +51,7 @@ func IsBeefTVCatalogChannelWithSetting(channelType int, baseURL, settingRaw stri
 	case constant.ChannelTypeVolcEngine, constant.ChannelTypeDoubaoVideo:
 		return isOfficialVolcengineOrBytePlusBaseURL(baseURL)
 	case constant.ChannelTypeAli:
-		return isOfficialAliyunModelStudioBaseURL(baseURL)
+		return isOfficialAliyunModelStudioBaseURL(baseURL) || isBeefTVCatalogOptInSetting(settingRaw)
 	case constant.ChannelTypeOpenAI:
 		return isBeefTVCatalogOptInSetting(settingRaw)
 	default:
@@ -75,8 +75,19 @@ func isBeefTVCatalogOptInSetting(settingRaw string) bool {
 // distinct OpenAI channel ID so callers can evaluate IsBeefTVCatalogChannelWithSetting
 // as a single policy source without attaching raw settings JSON to AbilityWithChannel.
 func GetOpenAIChannelSettings(channelIDs []int) (map[int]string, error) {
+	return getCatalogChannelSettingsByTypes(channelIDs, constant.ChannelTypeOpenAI)
+}
+
+// GetCatalogOptInChannelSettings returns raw channels.setting JSON for channel types
+// that support operator opt-in via ChannelSettings.BeefTVCatalogEnabled (OpenAI-compatible
+// self-hosted channels and custom Alibaba Cloud gateway endpoints).
+func GetCatalogOptInChannelSettings(channelIDs []int) (map[int]string, error) {
+	return getCatalogChannelSettingsByTypes(channelIDs, constant.ChannelTypeOpenAI, constant.ChannelTypeAli)
+}
+
+func getCatalogChannelSettingsByTypes(channelIDs []int, channelTypes ...int) (map[int]string, error) {
 	settingsByID := make(map[int]string)
-	if len(channelIDs) == 0 || DB == nil {
+	if len(channelIDs) == 0 || len(channelTypes) == 0 || DB == nil {
 		return settingsByID, nil
 	}
 	var rows []struct {
@@ -85,7 +96,7 @@ func GetOpenAIChannelSettings(channelIDs []int) (map[int]string, error) {
 	}
 	err := DB.Table("channels").
 		Select("id, COALESCE(setting, '') as setting").
-		Where("id IN ? AND type = ?", channelIDs, constant.ChannelTypeOpenAI).
+		Where("id IN ? AND type IN ?", channelIDs, channelTypes).
 		Scan(&rows).Error
 	if err != nil {
 		return settingsByID, err

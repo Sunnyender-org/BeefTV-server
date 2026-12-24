@@ -7,6 +7,7 @@ type ImagePricing struct {
 	PricebookID      string             `json:"pricebook_id,omitempty"`
 	PricingVersion   string             `json:"pricing_version"`
 	Currency         string             `json:"currency"`
+	TierMode         string             `json:"tier_mode,omitempty"`
 	OutputPrice      float64            `json:"output_price"`
 	Model            string             `json:"model"`
 	Quality          string             `json:"quality"`

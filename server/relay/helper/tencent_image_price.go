@@ -48,7 +48,30 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		return midjourneyPrice(c, info, request, book, group, promptTokens, meta)
 	}
 	dedicated := dto.TencentImageFamily(info.OriginModelName) != ""
-	if !dedicated && ratio_setting.ImagePrices(info.OriginModelName, book) == nil {
+	priceTable := ratio_setting.ImagePrices(info.OriginModelName, book)
+	if !dedicated && priceTable != nil && priceTable.TierMode == "area_1k_2k" {
+		sel, err := request.NormalizeAliAsyncImage()
+		if err != nil {
+			return types.PriceData{}, err
+		}
+		inputs := len(sel.References)
+		if request.PriceReferenceCount != nil {
+			inputs = *request.PriceReferenceCount
+			if inputs < 0 || inputs > constant.AliAsyncImageMaxReferences {
+				return types.PriceData{}, errors.New("invalid image reference count")
+			}
+		}
+		priceData, err := settleStandardImageTierPrice(c, info, request, "standard", sel.Tier, inputs, sel.N, book, group)
+		if err != nil {
+			return types.PriceData{}, err
+		}
+		if priceData.ImagePricing != nil {
+			priceData.ImagePricing.TierMode = priceTable.TierMode
+			c.Set("image_pricing", *priceData.ImagePricing)
+		}
+		return priceData, nil
+	}
+	if !dedicated && priceTable == nil {
 		return modelPriceHelper(c, info, promptTokens, meta)
 	}
 	selection := *request

@@ -88,6 +88,7 @@ func directImageRequestError(err error) *types.NewAPIError {
 var managedImageExtraKeys = [...]string{"seed", "revise", "footnote", "aspect_ratio", "resolution", "result_type", "series_amount"}
 var managedKlingExtraKeys = [...]string{"skill", "length", "style_refer_image", "subject_refer_image", "elements"}
 var managedNanoBanana3ExtraKeys = [...]string{"aspect_ratio", "resolution", "thinking_level", "task"}
+var managedAliAsyncImageExtraKeys = [...]string{"prompt_extend", "prompt_extend_mode", "enable_thinking", "consistent_edit", "negative_prompt", "force_rgba"}
 
 // ImageRequest's legacy marshal intentionally drops arbitrary Extra fields.
 // Keep only supported managed controls while cloning; never enable a blanket
@@ -97,48 +98,38 @@ func copyImageRequestForRoute(c *gin.Context, original *dto.ImageRequest) (*dto.
 	if err != nil {
 		return request, err
 	}
+	copyManagedKeys := func(keys ...string) {
+		if len(original.Extra) == 0 {
+			return
+		}
+		if request.Extra == nil {
+			request.Extra = map[string]json.RawMessage{}
+		}
+		for _, key := range keys {
+			if value, exists := original.Extra[key]; exists {
+				request.Extra[key] = append(json.RawMessage(nil), value...)
+			}
+		}
+	}
 	if !service.DirectImageMedia(c) {
 		if constant.IsKlingV4ImageModel(original.Model) && len(original.Extra) > 0 {
 			request.Extra = map[string]json.RawMessage{}
-			for _, key := range managedImageExtraKeys {
-				if value, exists := original.Extra[key]; exists {
-					request.Extra[key] = append(json.RawMessage(nil), value...)
-				}
-			}
-			for _, key := range managedKlingExtraKeys {
-				if value, exists := original.Extra[key]; exists {
-					request.Extra[key] = append(json.RawMessage(nil), value...)
-				}
-			}
+			copyManagedKeys(managedImageExtraKeys[:]...)
+			copyManagedKeys(managedKlingExtraKeys[:]...)
 		} else if constant.IsNanoBanana3Model(original.Model) && len(original.Extra) > 0 {
 			request.Extra = map[string]json.RawMessage{}
-			for _, key := range managedNanoBanana3ExtraKeys {
-				if value, exists := original.Extra[key]; exists {
-					request.Extra[key] = append(json.RawMessage(nil), value...)
-				}
-			}
+			copyManagedKeys(managedNanoBanana3ExtraKeys[:]...)
 		}
 		return request, nil
 	}
 	request.Extra = map[string]json.RawMessage{}
-	for _, key := range managedImageExtraKeys {
-		if value, exists := original.Extra[key]; exists {
-			request.Extra[key] = append(json.RawMessage(nil), value...)
-		}
-	}
+	copyManagedKeys(managedImageExtraKeys[:]...)
+	copyManagedKeys(managedAliAsyncImageExtraKeys[:]...)
 	if constant.IsKlingV4ImageModel(original.Model) {
-		for _, key := range managedKlingExtraKeys {
-			if value, exists := original.Extra[key]; exists {
-				request.Extra[key] = append(json.RawMessage(nil), value...)
-			}
-		}
+		copyManagedKeys(managedKlingExtraKeys[:]...)
 	}
 	if constant.IsNanoBanana3Model(original.Model) {
-		for _, key := range managedNanoBanana3ExtraKeys {
-			if value, exists := original.Extra[key]; exists {
-				request.Extra[key] = append(json.RawMessage(nil), value...)
-			}
-		}
+		copyManagedKeys(managedNanoBanana3ExtraKeys[:]...)
 	}
 	return request, nil
 }

@@ -46,7 +46,8 @@ func IsDurableSyncImage(info *relaycommon.RelayInfo) bool {
 	if info.ChannelMeta != nil {
 		return (info.RelayFormat == "" || info.RelayFormat == types.RelayFormatOpenAIImage) &&
 			((info.ApiType == constant.APITypeTencent && strings.HasPrefix(info.ApiKey, "vod|")) ||
-				info.ApiType == constant.APITypeKlingV4)
+				info.ApiType == constant.APITypeKlingV4 ||
+				(info.ApiType == constant.APITypeAli && constant.IsAliDashScopeAsyncImageProtocol(info.ChannelType, info.OriginModelName, info.UpstreamModelName, info.ChannelSetting.AliImageProtocol)))
 	}
 	return info.RelayFormat == types.RelayFormatOpenAIImage && info.PreConsumeDurableSyncImage
 }

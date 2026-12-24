@@ -71,6 +71,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if info.PriceData.ImagePricing != nil && info.PriceData.ImagePricing.TierMode == "area_1k_2k" &&
+		!constant.IsAliDashScopeAsyncImageProtocol(info.ChannelType, info.OriginModelName, info.UpstreamModelName, info.ChannelSetting.AliImageProtocol) {
+		return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: fmt.Errorf("priced area_1k_2k image tiers require an opted-in DashScope async v2 channel")}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {

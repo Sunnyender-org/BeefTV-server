@@ -153,7 +153,7 @@ func DecodeMediaTaskRequest(body []byte) (dto.MediaTaskRequest, []byte, string, 
 			}
 			// Delivery preference is gateway-only; never forward it to upstream providers.
 			continue
-		case "n", "size", "quality", "style", "background", "output_format", "output_compression", "moderation", "partial_images", "stream", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation", "sequential_image_generation_options", "optimize_prompt_options", "safety_identifier", "logo_add", "watermark", "input_fidelity", "seed", "revise", "footnote", "complexity", "frame_count", "frame_duration_ms", "svg", "aspect_ratio", "resolution", "result_type", "series_amount":
+		case "n", "size", "quality", "style", "background", "output_format", "output_compression", "moderation", "partial_images", "stream", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation", "sequential_image_generation_options", "optimize_prompt_options", "safety_identifier", "logo_add", "watermark", "input_fidelity", "seed", "revise", "footnote", "complexity", "frame_count", "frame_duration_ms", "svg", "aspect_ratio", "resolution", "result_type", "series_amount", "prompt_extend", "prompt_extend_mode", "enable_thinking", "consistent_edit", "negative_prompt", "force_rgba":
 		case "thinking_level", "task":
 			if !constant.IsNanoBanana3Model(req.Model) {
 				return req, nil, "", fmt.Errorf("unsupported media option %s", key)

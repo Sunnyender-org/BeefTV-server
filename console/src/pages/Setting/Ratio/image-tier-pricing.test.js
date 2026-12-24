@@ -163,6 +163,21 @@ describe('image tier key parsing and grouping', () => {
     expect(shouldAutoExpandImageTierGroup(group, '')).toBe(false);
   });
 
+  test('groups generic DashScope 1K/2K standard tier keys cleanly', () => {
+    const keys = [
+      'dashscope-image-sample/standard/1K',
+      'dashscope-image-sample/standard/2K',
+      'dashscope-image-sample/reference',
+    ];
+    const { groups, items } = groupImageTierKeys(keys);
+    expect(items).toHaveLength(1);
+    const group = groups.get('dashscope-image-sample');
+    expect(group).toBeDefined();
+    expect(group.qualities).toEqual(['standard']);
+    expect(group.resolutions).toEqual(['1K', '2K']);
+    expect(group.referenceKey).toBe('dashscope-image-sample/reference');
+  });
+
   test('summarizes price range, reference, and fallback prices cleanly', () => {
     const { groups } = groupImageTierKeys([
       'gpt-image-2',

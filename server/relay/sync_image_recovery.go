@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/ali"
 	"github.com/QuantumNous/new-api/relay/channel/klingv4"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -32,6 +33,9 @@ type durableImageRecoverable interface {
 func ResumeSyncImage(ctx context.Context, task *model.Task, ch *model.Channel) ([]byte, *types.NewAPIError, error) {
 	if ch != nil && ch.Type == constant.ChannelTypeKlingV4 {
 		return klingv4.QueryKlingV4ImageTask(ctx, task, ch)
+	}
+	if ch != nil && ch.Type == constant.ChannelTypeAli {
+		return ali.QueryAliAsyncImageTask(ctx, task, ch)
 	}
 	return tencent.QueryVODImageTask(ctx, task, ch)
 }

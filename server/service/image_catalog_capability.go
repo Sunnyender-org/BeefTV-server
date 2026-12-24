@@ -120,6 +120,10 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 		if ResolveSelfHostedUtilityOpenAIModel(row.Model, upstream) == SelfHostedBiRefNetModel && !SelfHostedOpenAIChannelReady(row.ChannelId) {
 			continue
 		}
+		if constant.IsAliDashScopeAsyncImageProtocol(row.ChannelType, row.Model, upstream, settings.AliImageProtocol) {
+			mergeImageCatalogCapability(out, row.Model, aliAsyncImageCatalogCapability())
+			continue
+		}
 		mergeImageCatalogCapability(out, row.Model, nativeImageCatalogCapabilityForRoute(row.ChannelType, row.Model, upstream))
 	}
 	return out, nil
@@ -127,6 +131,71 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 
 func validImageCatalogCapability(c dto.ImageCapabilityConfig) bool {
 	return c.MaxOutputs > 0 && c.MaxOutputs <= dto.MaxImageN && c.References.MaxImages >= 0 && c.References.PromptMaxChars >= 0 && c.Size.Parameter != "" && (c.Size.Parameter == "none" || (len(c.Size.Values) > 0 && c.Size.Default != ""))
+}
+
+func aliAsyncImageCatalogCapability() *dto.ImageCapabilityConfig {
+	presets := dto.AliAsyncImageSizePresets()
+	values := expandImageCatalogPresetValues([]string{"auto", "1K", "2K"}, presets, false)
+	return &dto.ImageCapabilityConfig{
+		References: dto.ImageReferenceConfig{
+			PromptMaxChars: 0,
+			MaxImages:      constant.AliAsyncImageMaxReferences,
+			MaskSupported:  false,
+		},
+		Size: dto.ImageSizeConfig{
+			Parameter:   "size",
+			Values:      values,
+			Default:     "1024x1024",
+			AllowCustom: true,
+			Tiers:       []string{"1K", "2K"},
+			MinPixels:   constant.AliAsyncImageMinPixels,
+			MaxPixels:   constant.AliAsyncImageMaxPixels,
+			Presets:     presets,
+		},
+		Quality: dto.ImageQualityConfig{
+			Supported: false,
+			Values:    []string{},
+			Default:   "standard",
+		},
+		TransparentBackground: dto.ImageBooleanConfig{
+			Supported: true,
+			Default:   false,
+		},
+		Background: &dto.ImageBackgroundConfig{
+			Supported: true,
+			Values:    []string{"auto", "transparent", "opaque"},
+			Default:   "auto",
+		},
+		OutputFormat: dto.ImageOutputFormatConfig{
+			Supported: true,
+			Values:    []string{"png"},
+			Default:   "png",
+		},
+		ResponseFormat: dto.ImageResponseFormat{
+			Supported: true,
+			Value:     "url",
+		},
+		DirectDelivery: &dto.ImageParameterSupport{Supported: true},
+		MaxOutputs:     constant.AliAsyncImageMaxOutputs,
+		Controls: map[string]dto.MediaTaskControl{
+			"consistent_edit": {Type: "boolean", Default: false},
+			"prompt_extend":   {Type: "boolean", Default: false},
+			"prompt_extend_mode": {
+				Type:        "string",
+				Enum:        []any{"direct", "agent"},
+				Default:     "direct",
+				VisibleWhen: map[string]any{"prompt_extend": true},
+			},
+			"enable_thinking": {
+				Type:        "boolean",
+				Default:     false,
+				VisibleWhen: map[string]any{"prompt_extend": true},
+			},
+			"negative_prompt": {Type: "string", MaxChars: constant.AliAsyncImageNegativePromptMaxRunes},
+			"seed":            {Type: "integer", Min: floatPtr(0), Max: floatPtr(2147483647), Step: floatPtr(1)},
+			"watermark":       {Type: "boolean", Default: false},
+		},
+	}
 }
 
 func nativeImageCatalogCapabilityForRoute(channelType int, publicModel, upstream string) *dto.ImageCapabilityConfig {
