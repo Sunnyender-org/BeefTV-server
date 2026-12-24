@@ -896,6 +896,9 @@ func (a *SeedAudioAdaptor) DoResponse(c *gin.Context, resp *http.Response, info 
 	}
 	if upstream.Error != nil && (strings.TrimSpace(upstream.Error.Code) != "" || strings.TrimSpace(upstream.Error.Message) != "") {
 		c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(data)))
+		if service.ArkSeedAudioResponseHasOutputOrUsage(data) {
+			return failUnknown("Seed Audio 1.5 response contained both error and output metadata; retain the original task")
+		}
 		c.Set("video_submission_rejected", true)
 		return "", nil, service.TaskErrorWrapperLocal(errors.New(service.DescribeArkSeedAudioError(http.StatusBadRequest, data)), "seed_audio_rejected", http.StatusBadRequest)
 	}

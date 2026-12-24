@@ -572,3 +572,52 @@ func TestArkSeedAudioRejectsInstructionsOnlyEmptyPromptAndStripsImageMentions(t 
 	require.Contains(t, service.DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"The input video does not contain a valid audio stream."}}`)), "不包含有效音轨")
 	require.Contains(t, service.DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"No speech was detected in the input audio."}}`)), "未检测到清晰人声")
 }
+
+func TestArkSeedAudioDoResponseErrorWithOutputStaysUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		body         string
+		wantRejected bool
+		wantCode     string
+	}{
+		{
+			name:         "pure_error_rejects",
+			body:         `{"error":{"code":"InvalidParameter","message":"bad input"}}`,
+			wantRejected: true,
+			wantCode:     "seed_audio_rejected",
+		},
+		{
+			name:         "error_with_subtitles_stays_unknown",
+			body:         `{"content":{"subtitles":[{"format":"srt","url":"https://media.example/s.srt"}]},"error":{"code":"InternalServiceError","message":"boom"}}`,
+			wantRejected: false,
+			wantCode:     "seed_audio_result_unknown",
+		},
+		{
+			name:         "error_with_usage_stays_unknown",
+			body:         `{"usage":{"duration_ms":1500},"error":{"code":"InternalServiceError","message":"boom"}}`,
+			wantRejected: false,
+			wantCode:     "seed_audio_result_unknown",
+		},
+		{
+			name:         "error_with_id_stays_unknown",
+			body:         `{"id":"ark-123","error":{"code":"InternalServiceError","message":"boom"}}`,
+			wantRejected: false,
+			wantCode:     "seed_audio_result_unknown",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := newSeedAudioTestContext(t, ratio_setting.SeedAudio15, `{}`)
+			a := &SeedAudioAdaptor{}
+			a.Init(info)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+			_, _, taskErr := a.DoResponse(c, resp, info)
+			require.NotNil(t, taskErr)
+			require.Equal(t, tc.wantCode, taskErr.Code)
+			require.Equal(t, tc.wantRejected, c.GetBool("video_submission_rejected"))
+		})
+	}
+}

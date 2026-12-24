@@ -123,4 +123,9 @@ func TestDescribeArkSeedAudioErrorSanitizesRequestID(t *testing.T) {
 
 	subtitleDecodeMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter","message":"The subtitle file could not be read or decoded","param":"subtitle_url","type":"BadRequest"}}`))
 	require.Contains(t, subtitleDecodeMsg, "SRT 字幕")
+
+	bindingMsg := DescribeArkSeedAudioError(400, []byte(`{"error":{"code":"InvalidParameter.ReferenceAudioBindingMismatch","message":"The prompt does not refer to all of the uploaded reference audio. Add a reference to each one, for example \"@Audio1\" and \"@Audio2\", or remove the unused audio and try again. Request id: 0217980995910000","param":"","type":"BadRequest"}}`))
+	require.Contains(t, bindingMsg, "@音频1、@音频2")
+	require.NotContains(t, bindingMsg, "Request id")
+	require.NotContains(t, bindingMsg, "0217980995910000")
 }

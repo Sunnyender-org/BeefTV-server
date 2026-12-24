@@ -195,6 +195,7 @@ func TestSendDispatchedVideoTaskBodyArkSeedAudioErrorRouting(t *testing.T) {
 		{http.StatusPaymentRequired, `{"error":{"message":"insufficient balance"}}`, false, "seed_audio_upstream_error", true},
 		{http.StatusForbidden, `{"error":{"message":"account suspended"}}`, false, "seed_audio_upstream_error", true},
 		{http.StatusInternalServerError, `{"error":{"message":"upstream panic"}}`, false, "seed_audio_upstream_error", false},
+		{http.StatusInternalServerError, `{"error":{"code":"InternalServiceError","message":"The service encountered an unexpected internal error. Request id: 021798101430005","param":"","type":"InternalServerError"}}`, false, "seed_audio_upstream_error", true},
 		{http.StatusBadGateway, `{"error":{"message":"bad gateway"}}`, false, "seed_audio_upstream_error", false},
 		{http.StatusBadRequest, `{"error":{"message":"unsupported format"}}`, true, "seed_audio_rejected", true},
 	} {

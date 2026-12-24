@@ -555,6 +555,8 @@ func DescribeArkSeedAudioError(statusCode int, body []byte) string {
 		return "输入或生成内容可能涉及版权限制，请更换参考素材或调整内容后重试"
 	case strings.Contains(lower, "sensitive") || strings.Contains(lower, "moderation") || strings.Contains(lower, "safety") || strings.Contains(lower, "policy"):
 		return "内容未通过安全审核，请调整提示词或参考素材后重试"
+	case strings.Contains(lower, "referenceaudiobindingmismatch") || strings.Contains(lower, "does not refer to all of the uploaded reference audio"):
+		return "提示词未引用全部上传的参考音频，请在提示词中用 @音频1、@音频2 等标明每段参考音频用途，或移除未使用的参考音频后重试"
 	case strings.Contains(lower, "speechcontentnotspecifiedbyprompt") || strings.Contains(lower, "speech content") || strings.Contains(lower, "readabletext") || strings.Contains(lower, "no readable text") || strings.Contains(lower, "dialogue"):
 		return "提示词中缺少完整的朗读台词，请在提示词中写明要说出的具体文本后重试"
 	case strings.Contains(lower, "duration"):

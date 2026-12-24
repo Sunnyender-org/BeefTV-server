@@ -817,6 +817,7 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		}
 		if service.VideoProviderExplicitlyUnavailable(info.ChannelBaseUrl, resp.StatusCode, responseBody) ||
 			(platform == constant.TaskPlatformManagedAudio && service.ManagedAudioExplicitlyRejected(resp.StatusCode, responseBody)) ||
+			(platform == constant.TaskPlatformArkSeedAudio && responseReadErr == nil && len(responseBody) <= 1<<20 && service.ArkSeedAudioExplicitlyRejected(resp.StatusCode, responseBody)) ||
 			isSelfHostedManagedAudio {
 			c.Set("video_submission_rejected", true)
 		}

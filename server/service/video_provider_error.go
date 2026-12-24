@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -88,6 +90,89 @@ func ManagedAudioExplicitlyRejected(status int, body []byte) bool {
 		strings.TrimSpace(envelope.Error.Code) == "502001" &&
 		strings.TrimSpace(envelope.Error.Type) == "CodeUpstreamError" &&
 		(strings.TrimSpace(envelope.Error.Message) != "" || strings.TrimSpace(envelope.Error.MessageZH) != "")
+}
+
+// ArkSeedAudioResponseHasOutputOrUsage reports whether an Ark Seed Audio 1.5
+// response body carries any upstream identity, output payload, or non-zero usage
+// metadata. Invalid JSON fails closed by returning true so callers never refund
+// on an unreadable payload.
+func ArkSeedAudioResponseHasOutputOrUsage(body []byte) bool {
+	var raw map[string]json.RawMessage
+	if core.Unmarshal(body, &raw) != nil || raw == nil {
+		return true
+	}
+	if idRaw, ok := raw["id"]; ok && jsonHasNonEmptyValue(idRaw) {
+		return true
+	}
+	for _, key := range []string{"content", "output", "data"} {
+		if field, ok := raw[key]; ok && jsonHasNonEmptyValue(field) {
+			return true
+		}
+	}
+	if usageRaw, ok := raw["usage"]; ok && jsonHasNonEmptyValue(usageRaw) {
+		return true
+	}
+	return false
+}
+
+func jsonHasNonEmptyValue(data json.RawMessage) bool {
+	var v any
+	if core.Unmarshal(data, &v) != nil {
+		return true
+	}
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case string:
+		return strings.TrimSpace(x) != ""
+	case []any:
+		for _, item := range x {
+			if encoded, err := core.Marshal(item); err != nil || jsonHasNonEmptyValue(encoded) {
+				return true
+			}
+		}
+		return false
+	case map[string]any:
+		for _, item := range x {
+			if encoded, err := core.Marshal(item); err != nil || jsonHasNonEmptyValue(encoded) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// ArkSeedAudioExplicitlyRejected reports whether a synchronous BytePlus/Volcengine
+// Ark Seed Audio 1.5 HTTP 500 response is an explicit structured Ark
+// InternalServiceError with no generated output or billable usage. Generic 5xx,
+// gateway 502/503/504, and 408 timeouts remain unknown for reconciliation.
+func ArkSeedAudioExplicitlyRejected(status int, body []byte) bool {
+	if status != http.StatusInternalServerError {
+		return false
+	}
+	if ArkSeedAudioResponseHasOutputOrUsage(body) {
+		return false
+	}
+	var envelope struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if core.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	return envelope.Error != nil &&
+		strings.TrimSpace(envelope.Error.Code) == "InternalServiceError" &&
+		strings.TrimSpace(envelope.Error.Type) == "InternalServerError" &&
+		strings.TrimSpace(envelope.Error.Message) != ""
 }
 
 // videoProviderDiagnostic returns the provider's own words recorded for this
