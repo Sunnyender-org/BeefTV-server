@@ -38,7 +38,7 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 			enterpriseVoicePreviewRoute(c.Request.Method, path) ||
 			enterpriseArtifactDownloadRoute(c.Request.Method, path) ||
 			(c.Request.Method == http.MethodPost && (path == "/api/user/login" || path == "/api/user/register")) ||
-			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseWebAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVMediaRoute(c.Request.Method, path) || enterpriseBeefTVRealtimeVoiceRoute(site.Brand, c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseEcosystemRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
+			enterpriseTokenControlRoute(c.Request.Method, path) || enterpriseAccountControlRoute(c.Request.Method, path) || enterpriseAffiliateControlRoute(c.Request.Method, path) || enterpriseDesktopAuthRoute(c.Request.Method, path) || enterpriseWebAuthRoute(c.Request.Method, path) || enterpriseCloudSyncRoute(c.Request.Method, path) || enterpriseBeefTVMediaRoute(c.Request.Method, path) || enterpriseBeefTVRealtimeVoiceRoute(site.Brand, c.Request.Method, path) || enterpriseBeefTVTeamMembershipRoute(c.Request.Method, path) || enterpriseBeefTVPartnerRoute(site.Brand, c.Request.Method, path) || enterpriseSkillHubRoute(c.Request.Method, path) || enterpriseEcosystemRoute(c.Request.Method, path) || enterpriseAdminControlRoute(site.Brand, c.Request.Method, path) || enterpriseWeComKFRoute(site.Brand, c.Request.Method, path)
 		if service.EnterpriseEnabled() || os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
 			allowed = allowed ||
 				(c.Request.Method == http.MethodGet && (path == "/api/user/topup/info" || path == "/api/payments/enterprise/topup-launch" || path == "/api/payments/enterprise/topup-launch/status" || path == "/api/payments/alipay/return" || path == "/api/payments/alipay/return/embed" || path == "/v1/beeftv/topup/info" || path == "/v1/beeftv/topup/status" || path == "/v1/beeftv/membership" || path == "/v1/beeftv/membership/orders/status" || path == "/api/user/epay/return" || path == "/api/user/epay/notify")) ||
@@ -55,6 +55,20 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 			return
 		}
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "此服务尚未开放", "error": gin.H{"code": "enterprise_service_not_configured", "message": "此服务尚未开放"}})
+	}
+}
+
+func enterpriseBeefTVPartnerRoute(brand, method, path string) bool {
+	if brand != "beeftv" {
+		return false
+	}
+	switch {
+	case method == http.MethodPost && path == "/api/beeftv/partner/exchange":
+		return true
+	case method == http.MethodGet && (path == "/api/beeftv/partner/reconciliation" || path == "/api/beeftv/partner/orders"):
+		return true
+	default:
+		return false
 	}
 }
 

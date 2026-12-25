@@ -72,6 +72,23 @@ func appendBeefTVWalletFields(payload gin.H, userID int) {
 	if payload == nil || userID <= 0 || common.QuotaPerUnit <= 0 {
 		return
 	}
+	now := time.Now()
+	if common.IsBizCreditsEnabled() {
+		summary, sumErr := model.GetBizCreditSummaryForUser(userID, now)
+		if sumErr == nil {
+			payload["billing_unit"] = common.BizBillingUnitCredits
+			payload["credits_per_cny"] = common.BizCreditsPerCNY()
+			payload["credits_balance"] = summary.CreditsBalance
+			payload["next_expiring_credits"] = summary.NextExpiringCredits
+			payload["next_expiring_at"] = summary.NextExpiringAt
+			payload["expiring_soon"] = summary.ExpiringSoon
+			payload["credits_expiry_policy"] = common.BizExpiryPolicyNextMonth
+		}
+	}
+	if common.IsBizEdition() {
+		payload["edition"] = common.BizEditionName
+		payload["allow_custom_channels"] = common.BizAllowCustomChannels()
+	}
 	wallet, err := model.GetUserWalletForMarket(userID, model.WalletMarketEnterprise)
 	if err != nil {
 		return

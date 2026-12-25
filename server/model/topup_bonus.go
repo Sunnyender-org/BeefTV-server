@@ -65,7 +65,7 @@ func ApplyTopupBonus(userId int, baseQuota int64, moneyDesc string, tradeNo stri
 			// 后者只在配置错误下才会发生，统一不报错跳过。
 			return errAlreadyGranted
 		}
-		if err := IncreaseUserQuotaForMarketWithDB(tx, userId, market, int(bonus)); err != nil {
+		if err := IncreaseUserQuotaWithBizLotTx(tx, userId, market, int(bonus), "", BizCreditLotSourceBonus, "bonus:"+tradeNo); err != nil {
 			return err
 		}
 		return nil

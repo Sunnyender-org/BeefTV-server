@@ -818,6 +818,9 @@ func TransferBeefTVTeamWallet(teamPublicID string, ownerUserID int, direction st
 
 		var entryType string
 		var delta int64
+		if common.IsBizEdition() {
+			return fmt.Errorf("%w: 企业积分版暂不支持个人积分与团队余额池互转", ErrBeefTVInvalidInput)
+		}
 		if direction == "to_team" {
 			if team.Status != BeefTVTeamStatusActive {
 				return ErrBeefTVTeamInactive

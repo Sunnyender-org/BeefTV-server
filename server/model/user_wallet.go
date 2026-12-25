@@ -2,7 +2,9 @@ package model
 
 import (
 	"errors"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -115,8 +117,16 @@ func IncreaseUserQuotaForMarketWithDB(tx *gorm.DB, userID int, market string, qu
 	if err := ensureUserWalletWithDB(tx, userID, market); err != nil {
 		return err
 	}
-	return tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", userID, market).
-		Update("quota", gorm.Expr("quota + ?", quota)).Error
+	if err := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", userID, market).
+		Update("quota", gorm.Expr("quota + ?", quota)).Error; err != nil {
+		return err
+	}
+	if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise && quota > 0 {
+		if err := RefundBizCreditLotsWithDB(tx, userID, int64(quota), "", time.Now()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DecreaseUserQuotaForMarket applies a settle-time debit without a zero floor.
@@ -171,6 +181,11 @@ func DecreaseUserQuotaForMarketWithDB(tx *gorm.DB, userID int, market string, qu
 	if err := ensureUserWalletWithDB(tx, userID, market); err != nil {
 		return err
 	}
+	if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+		if _, err := ExpireDueBizCreditLotsForUserWithDB(tx, userID, time.Now()); err != nil {
+			return err
+		}
+	}
 	result := tx.Model(&UserWallet{}).
 		Where("user_id = ? AND market = ?", userID, market).
 		Update("quota", gorm.Expr("quota - ?", quota))
@@ -179,6 +194,11 @@ func DecreaseUserQuotaForMarketWithDB(tx *gorm.DB, userID int, market string, qu
 	}
 	if result.RowsAffected != 1 {
 		return gorm.ErrRecordNotFound
+	}
+	if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+		if err := ConsumeBizCreditLotsWithDB(tx, userID, int64(quota), "", time.Now()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -192,19 +212,7 @@ func DecreaseUserQuotaStrictForMarket(userID int, market string, quota int) erro
 		return DecreaseUserQuotaStrict(userID, quota)
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := ensureUserWalletWithDB(tx, userID, market); err != nil {
-			return err
-		}
-		result := tx.Model(&UserWallet{}).
-			Where("user_id = ? AND market = ? AND quota >= ?", userID, market, quota).
-			Update("quota", gorm.Expr("quota - ?", quota))
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return ErrInsufficientWalletQuota
-		}
-		return nil
+		return DecreaseUserQuotaStrictForMarketWithDB(tx, userID, market, quota)
 	})
 }
 
@@ -220,12 +228,22 @@ func DecreaseUserQuotaStrictForMarketWithDB(tx *gorm.DB, userID int, market stri
 	if err := ensureUserWalletWithDB(tx, userID, market); err != nil {
 		return err
 	}
+	if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+		if _, err := ExpireDueBizCreditLotsForUserWithDB(tx, userID, time.Now()); err != nil {
+			return err
+		}
+	}
 	result := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ? AND quota >= ?", userID, market, quota).Update("quota", gorm.Expr("quota - ?", quota))
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
 		return ErrInsufficientWalletQuota
+	}
+	if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+		if err := ConsumeBizCreditLotsWithDB(tx, userID, int64(quota), "", time.Now()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -245,6 +263,11 @@ func DecreaseUserQuotaCappedForMarket(userID int, market string, quota int) (app
 		if err := ensureUserWalletWithDB(tx, userID, market); err != nil {
 			return err
 		}
+		if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+			if _, expErr := ExpireDueBizCreditLotsForUserWithDB(tx, userID, time.Now()); expErr != nil {
+				return expErr
+			}
+		}
 		var wallet UserWallet
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND market = ?", userID, market).First(&wallet).Error; err != nil {
 			return err
@@ -257,7 +280,15 @@ func DecreaseUserQuotaCappedForMarket(userID int, market string, quota int) (app
 		if applied == 0 {
 			return nil
 		}
-		return tx.Model(&UserWallet{}).Where("id = ?", wallet.Id).Update("quota", gorm.Expr("quota - ?", applied)).Error
+		if err := tx.Model(&UserWallet{}).Where("id = ?", wallet.Id).Update("quota", gorm.Expr("quota - ?", applied)).Error; err != nil {
+			return err
+		}
+		if common.IsBizCreditsEnabled() && market == WalletMarketEnterprise {
+			if err := ConsumeBizCreditLotsWithDB(tx, userID, int64(applied), "", time.Now()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return applied, shortfall, err
 }

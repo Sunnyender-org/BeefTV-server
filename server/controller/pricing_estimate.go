@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -70,8 +72,10 @@ type PricingEstimateSummary struct {
 }
 
 type PricingEstimateResponse struct {
-	Items   []PricingEstimateItem  `json:"items"`
-	Summary PricingEstimateSummary `json:"summary"`
+	Items         []PricingEstimateItem  `json:"items"`
+	Summary       PricingEstimateSummary `json:"summary"`
+	DisplayUnit   string                 `json:"display_unit,omitempty"`
+	CreditsPerCNY int                    `json:"credits_per_cny,omitempty"`
 }
 
 // EstimatePricing handles POST /v1/pricing/estimate.
@@ -103,12 +107,85 @@ func EstimatePricing(c *gin.Context) {
 		items = append(items, quotePricingTarget(table, target))
 	}
 
-	c.Header("Cache-Control", "private, no-store")
-	setEnterpriseCatalogETagHeader(c)
-	c.JSON(http.StatusOK, PricingEstimateResponse{
+	resp := PricingEstimateResponse{
 		Items:   items,
 		Summary: summarizePricingEstimates(items),
+	}
+	if middleware.GetSiteContext(c).Market == service.SiteMarketEnterprise && common.IsBizCreditsEnabled() {
+		applyBizCreditsPricingEstimate(&resp, common.BizCreditsPerCNY())
+	}
+
+	c.Header("Cache-Control", "private, no-store")
+	setEnterpriseCatalogETagHeader(c)
+	c.JSON(http.StatusOK, resp)
+}
+
+var pricingYuanTokenRe = regexp.MustCompile(`¥(\d+(?:\.\d+)?)`)
+
+func formatBizCreditsAmount(cny float64, creditsPerCNY int) string {
+	if creditsPerCNY <= 0 {
+		creditsPerCNY = common.DefaultBizCreditsPerCNY
+	}
+	credits := math.Round(cny*float64(creditsPerCNY)*100) / 100
+	if credits == 0 {
+		credits = 0
+	}
+	return pricingNumber(credits) + " 积分"
+}
+
+func replaceYuanTokensWithBizCredits(text string, creditsPerCNY int) string {
+	if !strings.Contains(text, "¥") {
+		return text
+	}
+	return pricingYuanTokenRe.ReplaceAllStringFunc(text, func(match string) string {
+		raw := strings.TrimPrefix(match, "¥")
+		val, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !pricingFinite(val) {
+			return match
+		}
+		return formatBizCreditsAmount(val, creditsPerCNY)
 	})
+}
+
+func applyBizCreditsPricingEstimate(resp *PricingEstimateResponse, creditsPerCNY int) {
+	if resp == nil {
+		return
+	}
+	if creditsPerCNY <= 0 {
+		creditsPerCNY = common.DefaultBizCreditsPerCNY
+	}
+	resp.DisplayUnit = common.BizBillingUnitCredits
+	resp.CreditsPerCNY = creditsPerCNY
+	for i := range resp.Items {
+		item := &resp.Items[i]
+		item.Basis = replaceYuanTokensWithBizCredits(item.Basis, creditsPerCNY)
+		switch {
+		case item.Amount != nil:
+			prefix := "预计 "
+			if item.Approx {
+				prefix = "约 "
+			}
+			item.Label = prefix + formatBizCreditsAmount(*item.Amount, creditsPerCNY)
+			item.Text = fmt.Sprintf("%s（%s）", item.Label, item.Basis)
+		case item.Reserve != nil:
+			item.Label = "先扣 " + formatBizCreditsAmount(*item.Reserve, creditsPerCNY)
+			item.Text = replaceYuanTokensWithBizCredits(item.Text, creditsPerCNY)
+		default:
+			item.Label = replaceYuanTokensWithBizCredits(item.Label, creditsPerCNY)
+			item.Text = replaceYuanTokensWithBizCredits(item.Text, creditsPerCNY)
+		}
+	}
+	if resp.Summary.Priced > 0 {
+		prefix := ""
+		if resp.Summary.Approx {
+			prefix = "约 "
+		}
+		if resp.Summary.Unknown == 0 {
+			resp.Summary.Text = "预计费用：" + prefix + formatBizCreditsAmount(resp.Summary.Amount, creditsPerCNY)
+		} else {
+			resp.Summary.Text = fmt.Sprintf("预计费用：已知部分%s%s，另有 %d 项暂无价格", prefix, formatBizCreditsAmount(resp.Summary.Amount, creditsPerCNY), resp.Summary.Unknown)
+		}
+	}
 }
 
 func pricingEstimateSecondsValid(value float64) bool {

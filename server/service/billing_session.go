@@ -277,7 +277,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	effectiveQuota := quota
 
 	// ---- 信任额度旁路 ----
-	if s.shouldTrust(c) {
+	if !common.IsBizCreditsEnabled() && s.shouldTrust(c) {
 		effectiveQuota = 0
 		logger.LogInfo(c, fmt.Sprintf("用户 %d 额度充足, 信任且不需要预扣费 (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
 	} else if effectiveQuota > 0 {
@@ -597,6 +597,11 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 	// 钱包路径需要先检查用户额度
 	tryWallet := func() (*BillingSession, *types.NewAPIError) {
+		if common.IsBizCreditsEnabled() && relayInfo.WalletMarket == model.WalletMarketEnterprise {
+			if _, expErr := model.ExpireDueBizCreditLotsForUser(relayInfo.UserId, time.Now()); expErr != nil {
+				return nil, types.NewError(expErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+			}
+		}
 		userQuota, err := model.GetUserQuotaForMarket(relayInfo.UserId, relayInfo.WalletMarket, false)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())

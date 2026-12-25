@@ -18,16 +18,33 @@ const (
 )
 
 type SiteContext struct {
-	Brand           string `json:"brand"`
-	Market          string `json:"market"`
-	SiteVariant     string `json:"site_variant"`
-	Locale          string `json:"locale"`
-	DisplayCurrency string `json:"display_currency"`
-	PublicOrigin    string `json:"public_origin"`
-	AppOrigin       string `json:"app_origin"`
-	APIBase         string `json:"api_base"`
-	PricebookID     string `json:"pricebook_id"`
-	EntryHost       string `json:"entry_host"`
+	Brand               string `json:"brand"`
+	Market              string `json:"market"`
+	SiteVariant         string `json:"site_variant"`
+	Locale              string `json:"locale"`
+	DisplayCurrency     string `json:"display_currency"`
+	PublicOrigin        string `json:"public_origin"`
+	AppOrigin           string `json:"app_origin"`
+	APIBase             string `json:"api_base"`
+	PricebookID         string `json:"pricebook_id"`
+	EntryHost           string `json:"entry_host"`
+	Edition             string `json:"edition,omitempty"`
+	BillingUnit         string `json:"billing_unit,omitempty"`
+	CreditsPerCNY       int    `json:"credits_per_cny,omitempty"`
+	AllowCustomChannels *bool  `json:"allow_custom_channels,omitempty"`
+}
+
+func applyBizSiteFields(ctx SiteContext) SiteContext {
+	if common.IsBizEdition() {
+		ctx.Edition = common.BizEditionName
+		allow := common.BizAllowCustomChannels()
+		ctx.AllowCustomChannels = &allow
+	}
+	if common.IsBizCreditsEnabled() {
+		ctx.BillingUnit = common.BizBillingUnitCredits
+		ctx.CreditsPerCNY = common.BizCreditsPerCNY()
+	}
+	return ctx
 }
 
 func parseHostAllowlistEnv(key string) []string {
@@ -77,7 +94,7 @@ func IsAllowedDedicatedHTTPHost(host string) bool {
 
 func isBeefTVHost(host string) bool {
 	switch host {
-	case constant.BeefTVHost, "www.beeftv.app", "beeftv.cn", "www.beeftv.cn", "beeftv.xyz", "www.beeftv.xyz":
+	case constant.BeefTVHost, "www.beeftv.app", "beeftv.cn", "www.beeftv.cn", "biz.beeftv.cn", "beeftv.xyz", "www.beeftv.xyz":
 		return true
 	}
 	return hostInList(host, parseHostAllowlistEnv("BEEFTV_ALLOWED_HOSTS"))
@@ -131,14 +148,14 @@ func ResolveSiteContext(rawHost string) SiteContext {
 			target = host
 		}
 		origin := "http://" + target
-		return SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: origin + "/", AppOrigin: origin + "/", APIBase: origin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host}
+		return applyBizSiteFields(SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: origin + "/", AppOrigin: origin + "/", APIBase: origin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host})
 	}
 	if isBeefTVHost(host) {
 		origin := "https://" + strings.TrimPrefix(host, "www.")
-		return SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: origin + "/", AppOrigin: origin + "/", APIBase: origin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host}
+		return applyBizSiteFields(SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: origin + "/", AppOrigin: origin + "/", APIBase: origin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host})
 	}
 	if host == "beeftv.localhost" && os.Getenv("ENTERPRISE_LOCAL_PREVIEW") == "true" {
-		return SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: "http://" + rawHost + "/", AppOrigin: "http://" + rawHost + "/", APIBase: "http://" + rawHost + "/v1", EntryHost: host}
+		return applyBizSiteFields(SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: "http://" + rawHost + "/", AppOrigin: "http://" + rawHost + "/", APIBase: "http://" + rawHost + "/v1", EntryHost: host})
 	}
 	if host == constant.EnterpriseHost {
 		return SiteContext{Market: SiteMarketEnterprise, SiteVariant: "enterprise", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: constant.EnterpriseOrigin + "/", AppOrigin: constant.EnterpriseOrigin + "/", APIBase: constant.EnterpriseOrigin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host}

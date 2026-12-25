@@ -480,7 +480,7 @@ func ManualCompleteTopUp(tradeNo string) error {
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
-		if err := IncreaseUserQuotaForMarketWithDB(tx, topUp.UserId, topUp.WalletMarket(), quotaToAdd); err != nil {
+		if err := IncreaseUserQuotaWithBizLotTx(tx, topUp.UserId, topUp.WalletMarket(), quotaToAdd, "", BizCreditLotSourceTopUp, topUp.TradeNo); err != nil {
 			return err
 		}
 
@@ -516,6 +516,7 @@ func ManualCompleteTopUp(tradeNo string) error {
 		RewardInviterForTopup(completedTopUp.UserId, TopUpAffiliateBaseQuota(&completedTopUp, quotaToAdd))
 	}
 	RecordAnalyticsTopUpSuccess(&completedTopUp, int64(quotaToAdd))
+	NotifyBizTopUpCompleted(&completedTopUp, int64(quotaToAdd))
 	return nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string) (err error) {

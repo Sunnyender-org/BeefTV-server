@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -329,8 +330,21 @@ func AdjustUserWalletByAdmin(userID int, market string, mode string, value int, 
 			if err := tx.Model(&User{}).Where("id = ?", userID).Update("quota", after).Error; err != nil {
 				return err
 			}
-		} else if err := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", userID, market).Update("quota", after).Error; err != nil {
-			return err
+		} else {
+			if err := tx.Model(&UserWallet{}).Where("user_id = ? AND market = ?", userID, market).Update("quota", after).Error; err != nil {
+				return err
+			}
+			if market == WalletMarketEnterprise && common.IsBizCreditsEnabled() {
+				if after > before {
+					if _, _, lotErr := GrantBizCreditLotWithDB(tx, userID, "", BizCreditLotSourceAdmin, "admin_adj:"+idempotencyKey, int64(after-before), time.Now()); lotErr != nil {
+						return lotErr
+					}
+				} else if after < before {
+					if lotErr := ConsumeBizCreditLotsWithDB(tx, userID, int64(before-after), "admin_adj:"+idempotencyKey, time.Now()); lotErr != nil {
+						return lotErr
+					}
+				}
+			}
 		}
 
 		adjustment := &AdminWalletAdjustment{

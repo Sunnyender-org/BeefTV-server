@@ -394,7 +394,7 @@ func applyPaymentCompletionEvent(provider string, input PaymentCompletionEventIn
 			return tx.Save(event).Error
 		}
 		now := common.GetTimestamp()
-		if err := IncreaseUserQuotaForMarketWithDB(tx, payment.UserID, payment.Market, int(payment.QuotaGranted)); err != nil {
+		if err := IncreaseUserQuotaWithBizLotTx(tx, payment.UserID, payment.Market, int(payment.QuotaGranted), "", BizCreditLotSourceTopUp, "topup:"+topUp.TradeNo); err != nil {
 			return err
 		}
 		if err := tx.Model(&TopUp{}).Where("id = ?", topUp.Id).Updates(map[string]interface{}{
@@ -489,6 +489,7 @@ func applyPaymentCompletionBonusesByTransactionID(transactionID int) {
 		ApplyTopupBonus(payment.UserID, payment.QuotaGranted, moneyDesc, topUp.TradeNo)
 	}
 	RecordFirstTopupReferralReward(payment.UserID, payment.QuotaGranted, topUp.TradeNo)
+	NotifyBizTopUpCompleted(&topUp, payment.QuotaGranted)
 }
 
 type PaymentRefundEventInput struct {

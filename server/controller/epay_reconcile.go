@@ -363,7 +363,7 @@ func completeEpayTopUpWithMeta(tradeNo, paymentMethod, paidMoney string, expecte
 		if err := tx.Save(&topUp).Error; err != nil {
 			return err
 		}
-		if err := model.IncreaseUserQuotaForMarketWithDB(tx, topUp.UserId, topUp.WalletMarket(), quotaToAdd); err != nil {
+		if err := model.IncreaseUserQuotaWithBizLotTx(tx, topUp.UserId, topUp.WalletMarket(), quotaToAdd, "", model.BizCreditLotSourceTopUp, topUp.TradeNo); err != nil {
 			return err
 		}
 		if model.IsOverseasAffiliateMarket(topUp.WalletMarket()) {
@@ -402,6 +402,7 @@ func completeEpayTopUpWithMeta(tradeNo, paymentMethod, paidMoney string, expecte
 		model.RewardInviterForTopup(topUp.UserId, model.TopUpAffiliateBaseQuota(&topUp, quotaToAdd))
 	}
 	model.RecordAnalyticsTopUpSuccess(&topUp, int64(quotaToAdd))
+	model.NotifyBizTopUpCompleted(&topUp, int64(quotaToAdd))
 	if topUp.WalletMarket() == model.WalletMarketDomestic || topUp.WalletMarket() == model.WalletMarketEnterprise {
 		sendTopUpReceiptForOrder(topUp.UserId, topUp.Money, topUp.Amount, topUp.TradeNo)
 	}

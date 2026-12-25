@@ -124,6 +124,11 @@ func main() {
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
+	model.RegisterBizTopUpCompletedHook(service.NotifyBizPartnerTopUpSucceeded)
+	if err := model.SyncBizPartnersFromEnv(); err != nil {
+		common.SysError("SyncBizPartnersFromEnv failed: " + err.Error())
+	}
+	go service.RunBizCreditExpirySweeper()
 
 	// Subscription expiry reminder task: hourly scan, emails subscriptions
 	// expiring within the next 3 days exactly once each.

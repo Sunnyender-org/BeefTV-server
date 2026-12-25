@@ -7071,6 +7071,14 @@
           },
           "summary": {
             "$ref": "#/components/schemas/PricingEstimateSummary"
+          },
+          "display_unit": {
+            "type": "string",
+            "description": "文案展示单位（企业积分版返回 credits，表示 label/basis/text 以积分展示，数值字段 amount/reserve 仍以人民币 CNY 计价）。"
+          },
+          "credits_per_cny": {
+            "type": "integer",
+            "description": "1 元人民币对应的积分数量（企业积分版默认 100）。"
           }
         }
       },

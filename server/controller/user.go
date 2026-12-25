@@ -28,6 +28,7 @@ import (
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 	"github.com/shopspring/decimal"
 )
 
@@ -2130,9 +2131,22 @@ func ManageUser(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的钱包市场"})
 			return
 		}
-		if err := model.IncreaseUserQuotaForMarket(user.Id, market, quota); err != nil {
-			common.ApiError(c, err)
-			return
+		if common.IsBizEdition() {
+			if err := model.DB.Transaction(func(tx *gorm.DB) error {
+				return model.IncreaseUserQuotaWithBizLotTx(tx, user.Id, market, quota, "", model.BizCreditLotSourceManual, "")
+			}); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			if market == model.WalletMarketDomestic {
+				_ = model.InvalidateUserCache(user.Id)
+			}
+			model.ResetWalletQuotaAlertIfRecovered(user.Id, market)
+		} else {
+			if err := model.IncreaseUserQuotaForMarket(user.Id, market, quota); err != nil {
+				common.ApiError(c, err)
+				return
+			}
 		}
 		title := "新用户体验额度已到账"
 		if market == model.WalletMarketGlobal {

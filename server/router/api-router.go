@@ -73,6 +73,9 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.GET("/enterprise/workspace", middleware.UserAuth(), controller.GetEnterpriseWorkspace)
 
 	apiRouter.GET("/beeftv/showcase", controller.GetBeefTVShowcaseCatalog)
+	apiRouter.POST("/beeftv/partner/exchange", middleware.DesktopAuthCodeRateLimit(), anonymousRequestBodyLimit, controller.ExchangeBizPartnerTicket)
+	apiRouter.GET("/beeftv/partner/reconciliation", middleware.DesktopAuthCodeRateLimit(), controller.GetBizPartnerReconciliation)
+	apiRouter.GET("/beeftv/partner/orders", middleware.DesktopAuthCodeRateLimit(), controller.ListBizPartnerOrders)
 	beeftvRoute := apiRouter.Group("/beeftv")
 	beeftvRoute.Use(middleware.UserAuth())
 	{
@@ -125,6 +128,8 @@ func SetApiRouter(router *gin.Engine) {
 		beeftvRootRoute.PUT("/users/:user_id/cloud-sync-override", controller.AdminSetUserCloudSyncOverride)
 		beeftvRootRoute.PUT("/cloud-sync/config", controller.AdminUpdateCloudSyncConfig)
 		beeftvRootRoute.POST("/cloud-sync/gc", controller.AdminRunCloudSyncGC)
+		beeftvRootRoute.POST("/partners", controller.AdminUpsertBizPartner)
+		beeftvRootRoute.POST("/partners/:code/migrations", controller.AdminImportBizPartnerMigrations)
 	}
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
