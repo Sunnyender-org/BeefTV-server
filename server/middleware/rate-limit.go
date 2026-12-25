@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -334,10 +335,16 @@ func RealtimeVoiceMintRateLimit() gin.HandlerFunc {
 }
 
 // BeefTVCloudSyncIngressRateLimit provides a dedicated coarse per-IP floor
-// before TokenAuth for /v1/beeftv/sync so background sync traffic never
-// starves shared /api rate-limit budgets behind NAT.
+// before TokenAuth shared by /v1/beeftv/sync/* and /v1/beeftv/media/* so
+// background sync traffic never starves shared /api rate-limit budgets behind
+// NAT. Trusted Web BFF egress IPs/CIDRs listed in BEEFTV_CLOUD_SYNC_TRUSTED_IPS
+// receive a higher shared ingress safety valve (default 24000/min) while still
+// enforcing strict per-user read (600/min) and write (240/min) limits after
+// TokenAuth.
 func BeefTVCloudSyncIngressRateLimit() gin.HandlerFunc {
-	return BeefTVCloudSyncIngressRateLimitWithBudget(600, 60)
+	untrusted := parsePositiveEnvInt("BEEFTV_CLOUD_SYNC_INGRESS_RATE_LIMIT", defaultCloudSyncIngressRateLimit)
+	trusted := parsePositiveEnvInt("BEEFTV_CLOUD_SYNC_TRUSTED_INGRESS_RATE_LIMIT", defaultCloudSyncTrustedIngressRateLimit)
+	return newCloudSyncIngressLimiter(untrusted, trusted, 60, os.Getenv("BEEFTV_CLOUD_SYNC_TRUSTED_IPS"))
 }
 
 func BeefTVCloudSyncIngressRateLimitWithBudget(maxRequestNum int, duration int64) gin.HandlerFunc {
@@ -347,11 +354,13 @@ func BeefTVCloudSyncIngressRateLimitWithBudget(maxRequestNum int, duration int64
 }
 
 func BeefTVCloudSyncReadRateLimit() gin.HandlerFunc {
-	return operationUserRateLimit(240, 60, "beeftv-cloud-sync-read")
+	budget := parsePositiveEnvInt("BEEFTV_CLOUD_SYNC_READ_RATE_LIMIT", defaultCloudSyncReadRateLimit)
+	return operationUserRateLimit(budget, 60, "beeftv-cloud-sync-read")
 }
 
 func BeefTVCloudSyncWriteRateLimit() gin.HandlerFunc {
-	return operationUserRateLimit(120, 60, "beeftv-cloud-sync-write")
+	budget := parsePositiveEnvInt("BEEFTV_CLOUD_SYNC_WRITE_RATE_LIMIT", defaultCloudSyncWriteRateLimit)
+	return operationUserRateLimit(budget, 60, "beeftv-cloud-sync-write")
 }
 
 func WebAuthAuthorizeRateLimit() gin.HandlerFunc {
