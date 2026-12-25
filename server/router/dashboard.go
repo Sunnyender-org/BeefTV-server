@@ -89,4 +89,15 @@ func SetDashboardRouter(router *gin.Engine) {
 		mediaRouter.GET("/jobs/:job_id", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaJob)
 		mediaRouter.GET("/quota", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaQuota)
 	}
+
+	voiceRouter := router.Group("/v1/beeftv/realtime/voice")
+	voiceRouter.Use(middleware.RouteTag("old_api"))
+	voiceRouter.Use(middleware.DisableCache())
+	voiceRouter.Use(middleware.CORS())
+	voiceRouter.Use(middleware.TokenAuth())
+	voiceRouter.Use(middleware.RequireEnterpriseSite())
+	{
+		voiceRouter.GET("/status", controller.GetDesktopRealtimeVoiceStatus)
+		voiceRouter.POST("/token", middleware.RealtimeVoiceMintRateLimit(), controller.CreateDesktopRealtimeVoiceToken)
+	}
 }

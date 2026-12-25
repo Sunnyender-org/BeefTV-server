@@ -327,6 +327,12 @@ func BeefTVDesktopReconcileRateLimit() gin.HandlerFunc {
 	return operationUserRateLimit(20, 60, "desktop-topup-reconcile")
 }
 
+// RealtimeVoiceMintRateLimit isolates ephemeral voice token minting from the
+// shared critical budget used by payments and team mutations.
+func RealtimeVoiceMintRateLimit() gin.HandlerFunc {
+	return operationUserRateLimit(10, 60, "realtime-voice-mint")
+}
+
 // BeefTVCloudSyncIngressRateLimit provides a dedicated coarse per-IP floor
 // before TokenAuth for /v1/beeftv/sync so background sync traffic never
 // starves shared /api rate-limit budgets behind NAT.

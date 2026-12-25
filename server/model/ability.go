@@ -135,6 +135,12 @@ func isOfficialVolcengineOrBytePlusBaseURL(baseURL string) bool {
 	return false
 }
 
+// IsOfficialAliyunModelStudioBaseURL reports whether baseURL is empty or points to
+// an official Aliyun DashScope / Model Studio host (rejecting userinfo tricks).
+func IsOfficialAliyunModelStudioBaseURL(baseURL string) bool {
+	return isOfficialAliyunModelStudioBaseURL(baseURL)
+}
+
 func isOfficialAliyunModelStudioBaseURL(baseURL string) bool {
 	raw := strings.TrimSpace(baseURL)
 	if raw == "" {

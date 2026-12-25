@@ -96,6 +96,8 @@ func SetApiRouter(router *gin.Engine) {
 		beeftvRoute.PUT("/teams/:public_id/members/:user_id", controller.UpdateBeefTVTeamMember)
 		beeftvRoute.DELETE("/teams/:public_id/members/:user_id", controller.RemoveBeefTVTeamMember)
 		beeftvRoute.POST("/cloud-sync/trash/purge", middleware.AuthenticatedCriticalRateLimit(), controller.PurgeCloudSyncTrashWeb)
+		beeftvRoute.GET("/realtime/voice/status", middleware.DisableCache(), controller.GetRealtimeVoiceStatus)
+		beeftvRoute.POST("/realtime/voice/token", middleware.DisableCache(), middleware.RealtimeVoiceMintRateLimit(), controller.CreateRealtimeVoiceToken)
 	}
 	beeftvAdminRoute := apiRouter.Group("/beeftv/admin")
 	beeftvAdminRoute.Use(middleware.AdminAuth())
