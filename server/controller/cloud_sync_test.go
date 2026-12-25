@@ -222,6 +222,7 @@ func setupCloudSyncHTTPTest(t *testing.T, enabled bool, quotaBytes, maxBlobBytes
 		g.GET("/status", GetCloudSyncStatus)
 		g.POST("/blobs/presign-upload", PresignCloudSyncBlobUpload)
 		g.POST("/blobs/confirm", ConfirmCloudSyncBlobs)
+		g.POST("/blobs/import", ImportCloudSyncBlob)
 		g.POST("/blobs/presign-download", PresignCloudSyncBlobDownload)
 		g.GET("/canvases", ListCloudSyncCanvases)
 		g.GET("/canvases/:canvas_id", GetCloudSyncCanvas)
@@ -1186,4 +1187,21 @@ func TestCloudSyncPreferencesAndSessionsHTTP(t *testing.T) {
 	delBobByAlice := env.do(t, http.MethodDelete, "/v1/beeftv/sync/canvases/canvas_http_1/sessions/durable:22222222-2222-2222-2222-222222222222?team_id="+team.PublicID, env.tokenA, nil)
 	require.Equal(t, http.StatusOK, delBobByAlice.Code, delBobByAlice.Body.String())
 	require.Contains(t, delBobByAlice.Body.String(), `"deleted":false`)
+}
+
+func TestCloudSyncImportBlobHTTP(t *testing.T) {
+	env := setupCloudSyncHTTPTest(t, true, 10<<20, 5<<20)
+
+	// Mock store doesn't implement cloudSyncBlobImportStore -> returns clean 501 sync_import_unavailable.
+	rec := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/import", env.tokenA, map[string]any{
+		"source_type": "mps_output",
+		"job_id":      "mjob_missing",
+		"object_key":  "sync/mps-out/v1/u1/mjob_missing/out.mp4",
+	})
+	require.Equal(t, http.StatusNotImplemented, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "sync_import_unavailable")
+
+	// Trailing garbage JSON returns 400.
+	bad := env.do(t, http.MethodPost, "/v1/beeftv/sync/blobs/import", env.tokenA, `{"source_type":"mps_output"}{}`)
+	require.Equal(t, http.StatusBadRequest, bad.Code, bad.Body.String())
 }

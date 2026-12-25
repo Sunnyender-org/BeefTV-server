@@ -194,6 +194,23 @@ func ConfirmCloudSyncBlobs(c *gin.Context) {
 	writeCloudSyncOK(c, resp)
 }
 
+func ImportCloudSyncBlob(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
+	var req service.CloudSyncBlobImportRequest
+	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
+		return
+	}
+	resp, err := service.ImportCloudSyncBlobForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
+	if err != nil {
+		writeCloudSyncError(c, err)
+		return
+	}
+	writeCloudSyncOK(c, resp)
+}
+
 func PresignCloudSyncBlobDownload(c *gin.Context) {
 	teamID, ok := resolveCloudSyncTeamID(c)
 	if !ok {

@@ -495,8 +495,8 @@ func TestCloudSyncEveryRegisteredRoutePassesEnterpriseBoundary(t *testing.T) {
 		}
 		count++
 	}
-	if count != 16 {
-		t.Fatalf("expected 16 registered /v1/beeftv/sync/ routes, got %d", count)
+	if count != 17 {
+		t.Fatalf("expected 17 registered /v1/beeftv/sync/ routes, got %d", count)
 	}
 }
 

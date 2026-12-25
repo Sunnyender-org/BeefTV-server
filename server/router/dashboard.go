@@ -55,6 +55,7 @@ func SetDashboardRouter(router *gin.Engine) {
 		syncRouter.GET("/status", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncStatus)
 		syncRouter.POST("/blobs/presign-upload", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PresignCloudSyncBlobUpload)
 		syncRouter.POST("/blobs/confirm", middleware.BeefTVCloudSyncWriteRateLimit(), controller.ConfirmCloudSyncBlobs)
+		syncRouter.POST("/blobs/import", middleware.BeefTVCloudSyncWriteRateLimit(), controller.ImportCloudSyncBlob)
 		syncRouter.POST("/blobs/presign-download", middleware.BeefTVCloudSyncReadRateLimit(), controller.PresignCloudSyncBlobDownload)
 		syncRouter.GET("/canvases", middleware.BeefTVCloudSyncReadRateLimit(), controller.ListCloudSyncCanvases)
 		syncRouter.GET("/canvases/:canvas_id", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncCanvas)

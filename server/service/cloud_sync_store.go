@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,6 +22,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	awsmiddleware "github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
@@ -42,8 +46,9 @@ const (
 )
 
 var (
-	cloudSyncSHA256Regex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	cloudSyncObjectKeyRegex = regexp.MustCompile(`^sync/blobs/v1/(?:u[1-9][0-9]*|t[1-9][0-9]*)/([0-9a-f]{2})/([0-9a-f]{64})$`)
+	cloudSyncSHA256Regex        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	cloudSyncObjectKeyRegex     = regexp.MustCompile(`^sync/blobs/v1/(?:u[1-9][0-9]*|t[1-9][0-9]*)/([0-9a-f]{2})/([0-9a-f]{64})$`)
+	cloudSyncImportTempKeyRegex = regexp.MustCompile(`^sync/import-tmp/v1/(?:u[1-9][0-9]*|t[1-9][0-9]*)/[0-9a-f]{32}$`)
 )
 
 // CloudSyncConfig holds runtime limits for BeefTV cloud sync storage.
@@ -170,9 +175,17 @@ type CloudSyncBlobStore interface {
 	CIEnabled() bool
 }
 
+type cloudSyncBlobImportStore interface {
+	PresignImportTempPut(ctx context.Context, tempKey string, ttl time.Duration) (string, error)
+	HeadImportTempObject(ctx context.Context, tempKey string) (exists bool, sizeBytes int64, contentType string, err error)
+	DeleteImportTempObject(ctx context.Context, tempKey string) error
+	CopyObjectIfAbsent(ctx context.Context, srcKey, dstKey, mimeType string) (created bool, err error)
+}
+
 type cloudSyncS3API interface {
 	HeadObject(ctx context.Context, params *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 	DeleteObject(ctx context.Context, params *s3.DeleteObjectInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
+	CopyObject(ctx context.Context, params *s3.CopyObjectInput, optFns ...func(*s3.Options)) (*s3.CopyObjectOutput, error)
 }
 
 type cloudSyncS3Presigner interface {
@@ -480,6 +493,174 @@ func IsValidCloudSyncObjectKey(objectKey string) bool {
 		return false
 	}
 	return matches[1] == matches[2][:2]
+}
+
+// IsValidCloudSyncImportTempKey validates transient server-side import staging keys.
+func IsValidCloudSyncImportTempKey(objectKey string) bool {
+	return !strings.Contains(objectKey, "..") && cloudSyncImportTempKeyRegex.MatchString(objectKey)
+}
+
+// BuildCloudSyncImportTempKey allocates an opaque transient staging object key
+// scoped to the caller's personal or team cloud-sync namespace.
+func BuildCloudSyncImportTempKey(teamID, ownerUserID int) (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate import temp key: %w", err)
+	}
+	id := hex.EncodeToString(raw[:])
+	if teamID > 0 {
+		return fmt.Sprintf("sync/import-tmp/v1/t%d/%s", teamID, id), nil
+	}
+	if ownerUserID <= 0 {
+		return "", fmt.Errorf("invalid cloud sync user id")
+	}
+	return fmt.Sprintf("sync/import-tmp/v1/u%d/%s", ownerUserID, id), nil
+}
+
+func (s *COSCloudSyncStore) PresignImportTempPut(ctx context.Context, tempKey string, ttl time.Duration) (string, error) {
+	if s == nil || s.presigner == nil || s.bucket == "" {
+		return "", errors.New("cloud sync storage is not configured")
+	}
+	if !IsValidCloudSyncImportTempKey(tempKey) {
+		return "", fmt.Errorf("invalid cloud sync import temp key")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	if ttl > 10*time.Minute {
+		return "", fmt.Errorf("cloud sync import temp presign ttl exceeds limit")
+	}
+	req, err := s.presigner.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(tempKey),
+	}, func(o *s3.PresignOptions) {
+		o.Expires = ttl
+		o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
+			options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
+				return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSForbidOverwrite", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
+					in.Request.(*smithyhttp.Request).Header.Set("x-cos-forbid-overwrite", "true")
+					return next.HandleBuild(ctx, in)
+				}), awsmiddleware.After)
+			})
+		})
+	})
+	if err != nil {
+		return "", classifyObjectStoreError(err)
+	}
+	if req == nil || strings.TrimSpace(req.URL) == "" {
+		return "", errors.New("cloud sync import temp presign returned empty url")
+	}
+	forbidSigned := false
+	for name, values := range req.SignedHeader {
+		if strings.EqualFold(name, "x-cos-forbid-overwrite") && len(values) == 1 && values[0] == "true" {
+			forbidSigned = true
+		}
+	}
+	signedURL, parseErr := url.Parse(req.URL)
+	signedHeaders := ""
+	if parseErr == nil {
+		signedHeaders = ";" + strings.ToLower(signedURL.Query().Get("X-Amz-SignedHeaders")) + ";"
+	}
+	if parseErr != nil || signedURL.Query().Get("X-Amz-Signature") == "" ||
+		!forbidSigned || !strings.Contains(signedHeaders, ";x-cos-forbid-overwrite;") {
+		return "", errors.New("cloud sync import temp presign missing required headers")
+	}
+	return req.URL, nil
+}
+
+func (s *COSCloudSyncStore) HeadImportTempObject(ctx context.Context, tempKey string) (bool, int64, string, error) {
+	if s == nil || s.api == nil || s.bucket == "" {
+		return false, 0, "", errors.New("cloud sync storage is not configured")
+	}
+	if !IsValidCloudSyncImportTempKey(tempKey) {
+		return false, 0, "", fmt.Errorf("invalid cloud sync import temp key")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, 0, "", err
+	}
+	out, err := s.api.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(tempKey),
+	})
+	if err != nil {
+		if isCloudSyncObjectNotFound(err) {
+			return false, 0, "", nil
+		}
+		return false, 0, "", classifyObjectStoreError(err)
+	}
+	var size int64
+	var contentType string
+	if out != nil {
+		size = aws.ToInt64(out.ContentLength)
+		contentType = aws.ToString(out.ContentType)
+	}
+	return true, size, contentType, nil
+}
+
+func (s *COSCloudSyncStore) DeleteImportTempObject(ctx context.Context, tempKey string) error {
+	if s == nil || s.api == nil || s.bucket == "" {
+		return errors.New("cloud sync storage is not configured")
+	}
+	if !IsValidCloudSyncImportTempKey(tempKey) {
+		return fmt.Errorf("invalid cloud sync import temp key")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := s.api.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(tempKey),
+	})
+	if err != nil {
+		if isCloudSyncObjectNotFound(err) {
+			return nil
+		}
+		return classifyObjectStoreError(err)
+	}
+	return nil
+}
+
+func (s *COSCloudSyncStore) CopyObjectIfAbsent(ctx context.Context, srcKey, dstKey, mimeType string) (bool, error) {
+	if s == nil || s.api == nil || s.bucket == "" {
+		return false, errors.New("cloud sync storage is not configured")
+	}
+	if !IsValidCloudSyncObjectKey(dstKey) {
+		return false, fmt.Errorf("invalid cloud sync destination object key")
+	}
+	if !isValidBeefTVMediaOutputKey(srcKey) && !IsValidCloudSyncImportTempKey(srcKey) {
+		return false, fmt.Errorf("invalid cloud sync copy source object key")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	cleanMime := strings.TrimSpace(mimeType)
+	if cleanMime == "" {
+		cleanMime = "application/octet-stream"
+	}
+	_, err := s.api.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:            aws.String(s.bucket),
+		Key:               aws.String(dstKey),
+		CopySource:        aws.String(s.bucket + "/" + srcKey),
+		ContentType:       aws.String(cleanMime),
+		MetadataDirective: types.MetadataDirectiveReplace,
+	}, func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, smithyhttp.SetHeaderValue("x-cos-forbid-overwrite", "true"))
+	})
+	if err != nil {
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && (apiErr.ErrorCode() == "PreconditionFailed" || apiErr.ErrorCode() == "ObjectAlreadyExists" || apiErr.ErrorCode() == "FileAlreadyExists") {
+			return false, nil
+		}
+		var respErr *smithyhttp.ResponseError
+		if errors.As(err, &respErr) && (respErr.HTTPStatusCode() == http.StatusConflict || respErr.HTTPStatusCode() == http.StatusPreconditionFailed) {
+			return false, nil
+		}
+		return false, classifyObjectStoreError(err)
+	}
+	return true, nil
 }
 
 func (s *COSCloudSyncStore) PresignPut(ctx context.Context, objectKey, mimeType string, sizeBytes int64, ttl time.Duration) (string, map[string]string, error) {

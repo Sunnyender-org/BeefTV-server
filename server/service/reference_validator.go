@@ -413,8 +413,17 @@ func NewReferenceValidatorHandler(keys, allowedHost string) (http.Handler, error
 		return nil, fmt.Errorf("invalid validator COS host")
 	}
 	slots := make(chan struct{}, 2)
+	importSlots := make(chan struct{}, 4)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path == "/internal/cloud-sync-inspect" {
+			handleValidatorCloudSyncInspect(w, r, keyring, allowedHost, importSlots)
+			return
+		}
+		if r.URL.Path == "/internal/cloud-sync-import" {
+			handleValidatorCloudSyncImport(w, r, keyring, allowedHost, importSlots)
+			return
+		}
 		if r.URL.Path == "/internal/cos-image-transfer" || r.URL.Path == "/internal/cos-video-transfer" || r.URL.Path == "/internal/mps-stage-transfer" {
 			handleValidatorCOSTransfer(w, r, keyring, allowedHost)
 			return

@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -56,6 +57,25 @@ func (f *fakeCloudSyncS3API) DeleteObject(_ context.Context, in *s3.DeleteObject
 	delete(f.objects, key)
 	f.deleted = append(f.deleted, key)
 	return &s3.DeleteObjectOutput{}, nil
+}
+
+func (f *fakeCloudSyncS3API) CopyObject(_ context.Context, in *s3.CopyObjectInput, _ ...func(*s3.Options)) (*s3.CopyObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src := aws.ToString(in.CopySource)
+	if idx := strings.IndexByte(src, '/'); idx >= 0 {
+		src = src[idx+1:]
+	}
+	size, ok := f.objects[src]
+	if !ok {
+		return nil, &types.NoSuchKey{}
+	}
+	dst := aws.ToString(in.Key)
+	if _, exists := f.objects[dst]; exists {
+		return nil, &smithy.GenericAPIError{Code: "PreconditionFailed", Message: "object already exists"}
+	}
+	f.objects[dst] = size
+	return &s3.CopyObjectOutput{}, nil
 }
 
 type fakeCloudSyncPresigner struct {

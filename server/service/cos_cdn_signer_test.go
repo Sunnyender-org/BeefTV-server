@@ -609,3 +609,42 @@ func TestSyncCOSCDNEnvValidationAndDualTrackPresignWithCI(t *testing.T) {
 	require.False(t, parsedDisabled.Query().Has(cloudSyncPreviewImageProcess))
 	require.NotContains(t, directCIDisabledURL, "imageMogr2")
 }
+
+func TestCOSCDNSignerVerify(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	signer, err := newCOSCDNSigner("https://cdn-media.beeftv.cn", "SecretCDNKey2026ForTencentTypeD1", []string{"transient/"}, 900)
+	require.NoError(t, err)
+	signer.now = func() time.Time { return now }
+
+	validURL, matched, err := signer.Sign("transient/image/v1/abc.png", 600*time.Second)
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	key, ok := signer.Verify(validURL)
+	require.True(t, ok)
+	require.Equal(t, "transient/image/v1/abc.png", key)
+
+	// Expired URL rejected.
+	signer.now = func() time.Time { return now.Add(601 * time.Second) }
+	_, ok = signer.Verify(validURL)
+	require.False(t, ok)
+	signer.now = func() time.Time { return now }
+
+	// Tampered path, sign, timestamp, host, and prefix rejected.
+	_, ok = signer.Verify(strings.Replace(validURL, "abc.png", "def.png", 1))
+	require.False(t, ok)
+	_, ok = signer.Verify(strings.Replace(validURL, "sign=", "sign=0", 1))
+	require.False(t, ok)
+	_, ok = signer.Verify(strings.Replace(validURL, "cdn-media.beeftv.cn", "evil.example.com", 1))
+	require.False(t, ok)
+	_, ok = signer.Verify("http://" + strings.TrimPrefix(validURL, "https://"))
+	require.False(t, ok)
+	_, ok = signer.Verify(validURL + "&extra=1")
+	require.True(t, ok) // extra benign query params ignored when sign+t match
+
+	otherSigner, err := newCOSCDNSigner("https://cdn-media.beeftv.cn", "SecretCDNKey2026ForTencentTypeD1", []string{"other/"}, 900)
+	require.NoError(t, err)
+	otherSigner.now = func() time.Time { return now }
+	_, ok = otherSigner.Verify(validURL)
+	require.False(t, ok)
+}

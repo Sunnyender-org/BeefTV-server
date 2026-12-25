@@ -1,9 +1,11 @@
 package service
 
 import (
+	"crypto/hmac"
 	"crypto/md5" // #nosec G501 -- Tencent Cloud CDN Type D URL auth protocol mandates MD5.
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -349,4 +351,60 @@ func (c *cosCDNSigner) Sign(key string, ttl time.Duration) (string, bool, error)
 	sum := md5.Sum([]byte(c.signingKey + rawPath + tStr)) // #nosec G401 -- Tencent Cloud CDN Type D protocol mandates MD5.
 	sign := hex.EncodeToString(sum[:])
 	return c.baseURL + rawPath + "?sign=" + sign + "&t=" + tStr, true, nil
+}
+
+// Verify validates a Tencent Cloud CDN Type D authenticated URL issued by this
+// signer and returns the canonical COS object key when the origin, prefix,
+// expiration window, and MD5 signature all match.
+func (c *cosCDNSigner) Verify(rawURL string) (string, bool) {
+	if c == nil || c.baseURL == "" || c.signingKey == "" {
+		return "", false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return "", false
+	}
+	if u.Port() != "" || !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), c.host) {
+		return "", false
+	}
+	q := u.Query()
+	signValues := q["sign"]
+	tValues := q["t"]
+	if len(signValues) != 1 || len(tValues) != 1 {
+		return "", false
+	}
+	sign := strings.ToLower(strings.TrimSpace(signValues[0]))
+	tStr := strings.TrimSpace(tValues[0])
+	if len(sign) != md5.Size*2 || tStr == "" {
+		return "", false
+	}
+	tVal, err := strconv.ParseInt(tStr, 10, 64)
+	if err != nil || tVal <= 0 || strconv.FormatInt(tVal, 10) != tStr {
+		return "", false
+	}
+	nowFn := c.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if tVal > math.MaxInt64-c.validDurationSeconds || nowFn().Unix() > tVal+c.validDurationSeconds {
+		return "", false
+	}
+	rawPath := u.EscapedPath()
+	if rawPath == "" || !strings.HasPrefix(rawPath, "/") {
+		return "", false
+	}
+	objectKey, err := url.PathUnescape(strings.TrimPrefix(rawPath, "/"))
+	if err != nil {
+		return "", false
+	}
+	canonicalPath, err := encodeCOSCDNObjectPath(objectKey)
+	if err != nil || canonicalPath != rawPath || !c.MatchesKey(objectKey) {
+		return "", false
+	}
+	expected := md5.Sum([]byte(c.signingKey + rawPath + tStr)) // #nosec G401 -- Tencent Cloud CDN Type D protocol mandates MD5.
+	gotBytes, err := hex.DecodeString(sign)
+	if err != nil || len(gotBytes) != md5.Size || !hmac.Equal(gotBytes, expected[:]) {
+		return "", false
+	}
+	return objectKey, true
 }
