@@ -476,3 +476,34 @@ func TestEnterpriseLocalBoundarySetsAPIXRobotsTag(t *testing.T) {
 		require.Empty(t, w.Header().Get("X-Robots-Tag"), path)
 	}
 }
+
+func TestEnterpriseLocalBoundaryAllowsBeefTVRealtimeVoiceRoutes(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	r := gin.New()
+	r.Use(SiteContext(), EnterpriseLocalBoundary())
+	r.GET("/api/beeftv/realtime/voice/status", func(c *gin.Context) { c.Status(200) })
+	r.POST("/api/beeftv/realtime/voice/token", func(c *gin.Context) { c.Status(200) })
+	r.GET("/v1/beeftv/realtime/voice/status", func(c *gin.Context) { c.Status(200) })
+	r.POST("/v1/beeftv/realtime/voice/token", func(c *gin.Context) { c.Status(200) })
+
+	for _, tc := range []struct {
+		host   string
+		method string
+		path   string
+		status int
+	}{
+		{"beeftv.cn", "GET", "/api/beeftv/realtime/voice/status", 200},
+		{"beeftv.cn", "POST", "/api/beeftv/realtime/voice/token", 200},
+		{"beeftv.cn", "GET", "/v1/beeftv/realtime/voice/status", 200},
+		{"beeftv.cn", "POST", "/v1/beeftv/realtime/voice/token", 200},
+		{"beeftv.cn", "POST", "/api/beeftv/realtime/voice/status", 503},
+		{"beeftv.cn", "GET", "/api/beeftv/realtime/voice/token", 503},
+		{"beeftv.cn", "DELETE", "/v1/beeftv/realtime/voice/token", 503},
+		{"beeftv.app", "GET", "/v1/beeftv/realtime/voice/status", 200},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
+	}
+}
