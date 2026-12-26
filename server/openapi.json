@@ -1595,7 +1595,7 @@
           "目录与估价"
         ],
         "summary": "生成前权威人民币价格预估",
-        "description": "只读接口（不建任务、不扣费），按当前API Key 生效的人民币价格簿批量试算 1–2000 个图像、视频或音频计划项的预估费用。\n\n- 适合下游平台在用户点击生成前展示透明价格与做余额预检。\n- 对于生成前张数未知（如图层拆分 `layers: true`）或按实际 Token/账单后结的型号，`items[].amount` 会返回 `null` 并标明 `variable: true` 或 `approx: true`，**绝不把未知价当 0 计入合计**；最终扣费请以调用后 `GET /v1/usage/requests` 返回的实扣 `amount` 为准。\n- 字段名统一使用 camelCase（如 `referenceVideoSeconds`、`sourceDurationSeconds`、`dynamicRange`），与 `/v1/media/tasks` 的 snake_case 不同；未声明的未知字段会被 JSON 解析忽略。\n- 全未知或暂无价格时 `items[].amount` 为 `null`、`items[].label` 会省略（请回退展示 `text`），且 `summary.priced` 为 0、`summary.unknown > 0`、`summary.amount` 为 0，**不能仅凭 `summary.amount === 0` 判断免费**。",
+        "description": "只读接口（不建任务、不扣费），按当前API Key 生效的人民币价格簿批量试算 1–2000 个图像、视频或音频计划项的预估费用。\n\n- 适合下游平台在用户点击生成前展示透明价格与做余额预检。\n- 对于生成前产出量或参考时长未知（如图层拆分 `layers: true`、未传 `referenceVideoSeconds` 或按账单后结）的型号，`items[].amount` 返回 `null` 并标明 `variable: true`，**绝不把未知价当 0 计入合计**；按已知时长与折算率推算的 Token/字数预估会返回非空 `amount` 并标明 `approx: true`；最终扣费请以调用后 `GET /v1/usage/requests` 返回的实扣 `amount` 为准。\n- 字段名统一使用 camelCase（如 `referenceVideoSeconds`、`sourceDurationSeconds`、`dynamicRange`），与 `/v1/media/tasks` 的 snake_case 不同；未声明的未知字段会被 JSON 解析忽略。\n- 全未知或暂无价格时 `items[].amount` 为 `null`、`items[].label` 会省略（请回退展示 `text`），且 `summary.priced` 为 0、`summary.unknown > 0`、`summary.amount` 为 0，**不能仅凭 `summary.amount === 0` 判断免费**。",
         "requestBody": {
           "required": true,
           "content": {
@@ -6913,13 +6913,13 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000,
-            "description": "输入参考视频条数。按秒计费模型（如 `happywan` / `happywan-prime`）传入 `referenceVideos > 0` 时，需同时传 `referenceVideoSeconds` 才能估算参考视频费用；未传秒数时返回 `amount: null`、`variable: true` 并在 `basis` 列出生成与参考视频单价（同价时合并为每秒单价）。"
+            "description": "输入参考视频条数。按秒计费模型（如 `happywan` / `happywan-prime`）以及具备每秒折算率的按 Token 计费模型传入 `referenceVideos > 0` 时，需同时传 `referenceVideoSeconds` 才能估算参考视频费用；未传秒数或缺少折算率时返回 `amount: null`、`variable: true` 并在 `basis` 列出单价说明。"
           },
           "referenceVideoSeconds": {
             "type": "number",
             "minimum": 0,
             "maximum": 86400,
-            "description": "输入参考视频总时长（秒，0–86400，可含小数）。按秒计费模型含参考视频时用于按生成秒数与参考视频秒数估算（结果标记 `approx: true`）；传了 `referenceVideos > 0` 但未传或为 0 时返回 `amount: null`、`variable: true`；Token 计费模型仍返回按量结算。"
+            "description": "输入参考视频总时长（秒，0–86400，可含小数）。按秒计费模型以及具备每秒折算率的按 Token 计费模型含参考视频时，均按生成秒数与参考视频秒数合并估算（结果标记 `approx: true`）；传了 `referenceVideos > 0` 但未传、为 0 或缺少折算率时，返回 `amount: null`、`variable: true`。"
           },
           "sourceDurationSeconds": {
             "type": "number",

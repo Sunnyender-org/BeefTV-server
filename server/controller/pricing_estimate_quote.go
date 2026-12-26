@@ -491,6 +491,32 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 	}
 	tokens := pricingTokenRate(table, resolution)
 	if target.ReferenceVideos > 0 {
+		if target.ReferenceVideoSeconds > 0 {
+			if rate := pricingSecondRate(table, resolution); rate != nil && rate.Input > 0 {
+				// Upstream Ark/BytePlus Seedance enforces an anti-arbitrage minimum token floor
+				// (~output * 5/3) on short reference videos so total cost never undercuts
+				// no-reference generation; match that floor in pre-submit estimates.
+				unitCost := rate.Input * (seconds + target.ReferenceVideoSeconds)
+				floored := false
+				if rate.Output > 0 {
+					if noRef := rate.Output * seconds; noRef > unitCost {
+						unitCost = noRef
+						floored = true
+					}
+				}
+				basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）",
+					resolution, pricingYuan(rate.Input),
+					pricingNumber(pricingRound(seconds+target.ReferenceVideoSeconds)),
+					pricingNumber(seconds), pricingNumber(target.ReferenceVideoSeconds)), count) + "，按 Token 折算"
+				if floored {
+					basis += "（不低于无参考视频保底）"
+				}
+				if fromSource {
+					basis += "（生成时长随原视频估算）"
+				}
+				return pricingKnown(unitCost*float64(count), true, basis)
+			}
+		}
 		if tokens != nil {
 			return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，生成与参考视频合并按实际视频 Token 结算（%s %s/百万 Token）；参考视频较短时按最低时长保底，总价不低于无参考视频", resolution, pricingYuan(tokens.Input)))
 		}

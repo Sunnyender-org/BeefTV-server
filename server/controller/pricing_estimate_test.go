@@ -616,6 +616,78 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.Equal(t, "720p 按实际视频 Token 结算（¥47.4698/百万 Token）", noConv.Basis)
 	})
 
+	t.Run("video_tokens with reference video quotes combined duration with no-ref floor", func(t *testing.T) {
+		outSec, inSec := 0.9072, 0.54
+		row := enterpriseModelPrice{
+			ModelName: "seedance-2.5-flash",
+			Mode:      "video_tokens",
+			VideoTokenRates: []ratio_setting.VideoTokenRate{
+				{Resolution: "720p", OutputCNY: 42, InputCNY: 25},
+			},
+			VideoOfficial: []enterpriseVideoOfficial{
+				{Resolution: "720p", OutputPerSecondCNY: &outSec, InputPerSecondCNY: &inSec},
+			},
+		}
+		table, ok := pricingTableFromEnterpriseRow(row)
+		require.True(t, ok)
+
+		// Normal case: 10s output + 10.03s reference video -> 20.03 * 0.54 = 10.8162
+		normal := quotePricingTarget(table, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 10, ReferenceVideos: 1, ReferenceVideoSeconds: 10.03,
+		})
+		require.NotNil(t, normal.Amount)
+		require.True(t, normal.Approx)
+		require.InDelta(t, 10.8162, *normal.Amount, 0.001)
+		require.Contains(t, normal.Basis, "生成 10 秒 + 参考视频 10.03 秒")
+		require.NotContains(t, normal.Basis, "保底")
+
+		// Short reference video: 10s output + 2s ref -> 12 * 0.54 = 6.48 < 10 * 0.9072 = 9.072 (floored!)
+		shortRef := quotePricingTarget(table, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 10, ReferenceVideos: 1, ReferenceVideoSeconds: 2,
+		})
+		require.NotNil(t, shortRef.Amount)
+		require.True(t, shortRef.Approx)
+		require.InDelta(t, 9.072, *shortRef.Amount, 0.001)
+		require.Contains(t, shortRef.Basis, "不低于无参考视频保底")
+
+		// Count > 1 keeps ", 按 Token 折算" after count suffix
+		multi := quotePricingTarget(table, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 10, ReferenceVideos: 1, ReferenceVideoSeconds: 10.03, Count: 2,
+		})
+		require.NotNil(t, multi.Amount)
+		require.True(t, multi.Approx)
+		require.InDelta(t, 21.6324, *multi.Amount, 0.001)
+		require.True(t, strings.HasPrefix(multi.Basis, "每个 "), multi.Basis)
+		require.True(t, strings.HasSuffix(multi.Basis, "，共 2 个，按 Token 折算"), multi.Basis)
+
+		// SourceDurationSeconds fallback appends source-duration note
+		fromSrc := quotePricingTarget(table, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 0, SourceDurationSeconds: 10, ReferenceVideos: 1, ReferenceVideoSeconds: 10.03,
+		})
+		require.NotNil(t, fromSrc.Amount)
+		require.True(t, fromSrc.Approx)
+		require.InDelta(t, 10.8162, *fromSrc.Amount, 0.001)
+		require.True(t, strings.HasSuffix(fromSrc.Basis, "，按 Token 折算（生成时长随原视频估算）"), fromSrc.Basis)
+
+		// Unknown reference video duration stays variable unknown
+		noDur := quotePricingTarget(table, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 10, ReferenceVideos: 1,
+		})
+		require.Nil(t, noDur.Amount)
+		require.True(t, noDur.Variable)
+
+		// Missing VideoOfficial conversion stays variable unknown
+		rowNoOfficial := row
+		rowNoOfficial.VideoOfficial = nil
+		tableNoOff, ok := pricingTableFromEnterpriseRow(rowNoOfficial)
+		require.True(t, ok)
+		noOff := quotePricingTarget(tableNoOff, PricingEstimateTarget{
+			Kind: "video", Resolution: "720p", Seconds: 10, ReferenceVideos: 1, ReferenceVideoSeconds: 10.03,
+		})
+		require.Nil(t, noOff.Amount)
+		require.True(t, noOff.Variable)
+	})
+
 	t.Run("image table validation rejects invalid negative prices", func(t *testing.T) {
 		neg := -1.0
 		_, ok := pricingTableFromEnterpriseRow(enterpriseModelPrice{
