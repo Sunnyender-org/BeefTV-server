@@ -352,4 +352,207 @@ describe('ConcurrencyPage', () => {
       dom.window.close();
     }
   });
+
+  it('shows async-loaded model options in user override modal even when opened before fetch resolves', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'https://beeftv.cn/console/concurrency',
+    });
+    const keys = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'Element',
+      'Node',
+      'SVGElement',
+      'HTMLInputElement',
+      'getComputedStyle',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'ResizeObserver',
+      'MutationObserver',
+      'localStorage',
+      'sessionStorage',
+      'IS_REACT_ACT_ENVIRONMENT',
+    ];
+    const previous = Object.fromEntries(keys.map(k => [k, globalThis[k]]));
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    globalThis.navigator = dom.window.navigator;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.Element = dom.window.Element;
+    globalThis.Node = dom.window.Node;
+    globalThis.SVGElement = dom.window.SVGElement;
+    globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+    globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+    globalThis.requestAnimationFrame = cb => setTimeout(() => cb(Date.now()), 0);
+    globalThis.cancelAnimationFrame = id => clearTimeout(id);
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = dom.window.MutationObserver;
+    globalThis.localStorage = dom.window.localStorage;
+    globalThis.sessionStorage = dom.window.sessionStorage;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    dom.window.matchMedia = () => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return false;
+      },
+    });
+    if (dom.window.HTMLCanvasElement) {
+      dom.window.HTMLCanvasElement.prototype.getContext = () => ({
+        fillStyle: '',
+        fillRect() {},
+        clearRect() {},
+        getImageData: () => ({ data: [] }),
+        putImageData() {},
+        createImageData: () => [],
+        setTransform() {},
+        drawImage() {},
+        save() {},
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        closePath() {},
+        stroke() {},
+        translate() {},
+        scale() {},
+        rotate() {},
+        arc() {},
+        fill() {},
+        measureText: () => ({ width: 0 }),
+        transform() {},
+        rect() {},
+        clip() {},
+      });
+    }
+
+    const { StatusContext } = await import('../src/context/Status');
+    const { API } = await import('../src/helpers/api');
+    const { default: ConcurrencyPage } = await import('../src/pages/Concurrency/index.jsx');
+
+    let resolveLoad;
+    const loadDeferred = new Promise(resolve => {
+      resolveLoad = resolve;
+    });
+    const prevAdapter = API.defaults.adapter;
+    API.defaults.adapter = async config => {
+      const url = String(config.url || '');
+      if (url.includes('/api/admin/external-api-concurrency')) {
+        await loadDeferred;
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+          data: {
+            success: true,
+            data: {
+              global: {
+                external_api_disabled: false,
+                manual_token_creation_disabled: false,
+                max_concurrent_per_user: 5,
+                image_ipm_per_user: 20,
+                request_rpm_per_user: 20,
+                can_edit_global_switches: true,
+                can_edit_global_limits: true,
+                can_edit_model_limits: true,
+              },
+              models: [
+                {
+                  model: 'video-depth-anything-small-beeftv',
+                  display_name: 'Video Depth Anything Small',
+                  category: 'video',
+                  self_hosted: true,
+                  external_api_blocked: false,
+                  channel_external_api_disabled: false,
+                  max_concurrent: 30,
+                  request_rpm: 120,
+                  effective_max_concurrent: 30,
+                  effective_request_rpm: 120,
+                  user_override_count: 0,
+                },
+              ],
+              user_overrides: [],
+            },
+          },
+        };
+      }
+      return { status: 200, statusText: 'OK', headers: {}, config, data: { success: true, data: {} } };
+    };
+
+    const root = createRoot(dom.window.document.getElementById('root'));
+    try {
+      await act(async () => {
+        root.render(
+          <StatusContext.Provider value={[{ status: {} }, () => {}]}>
+            <ConcurrencyPage />
+          </StatusContext.Provider>,
+        );
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+      });
+
+      // Switch to user overrides tab and open modal BEFORE the API resolves.
+      const userTab = Array.from(dom.window.document.querySelectorAll('button[role="tab"], .semi-tabs-tab')).find(
+        el => el.textContent?.includes('用户特例'),
+      );
+      expect(userTab).toBeTruthy();
+      await act(async () => {
+        userTab.click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+      const addUserBtn = Array.from(dom.window.document.querySelectorAll('button')).find(
+        b => b.textContent?.includes('添加用户特例'),
+      );
+      expect(addUserBtn).toBeTruthy();
+      await act(async () => {
+        addUserBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 30));
+      });
+
+      // Resolve options AFTER modal Select is already mounted with [].
+      await act(async () => {
+        resolveLoad();
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+
+      const modelSelects = Array.from(dom.window.document.querySelectorAll('.semi-modal .semi-select'));
+      const modelSelect = modelSelects[modelSelects.length - 1];
+      expect(modelSelect).toBeTruthy();
+      await act(async () => {
+        modelSelect.click();
+        await new Promise(resolve => setTimeout(resolve, 50));
+      });
+
+      const dropdownText = Array.from(
+        dom.window.document.querySelectorAll('.semi-select-option-list, .semi-popover'),
+      )
+        .map(el => el.textContent || '')
+        .join('\n');
+      expect(dropdownText).toContain('video-depth-anything-small-beeftv');
+      expect(dropdownText).not.toContain('暂无数据');
+    } finally {
+      API.defaults.adapter = prevAdapter;
+      await act(async () => {
+        root.unmount();
+      });
+      for (const k of keys) {
+        if (previous[k] === undefined) delete globalThis[k];
+        else globalThis[k] = previous[k];
+      }
+      dom.window.close();
+    }
+  });
 });

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useContext, useEffect, useState, useRef } from 'react';
+import React, { useContext, useEffect, useMemo, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess, isRoot } from '../../../../helpers';
 import { StatusContext } from '../../../../context/Status';
@@ -206,6 +206,10 @@ const EditUserModal = (props) => {
   const [externalApiModelLimitsLocal, setExternalApiModelLimitsLocal] =
     useState({});
   const [externalApiModelOptions, setExternalApiModelOptions] = useState([]);
+  const externalApiModelOptionsKey = useMemo(
+    () => externalApiModelOptions.map((o) => o.value).join('\n'),
+    [externalApiModelOptions],
+  );
   const [modelLimitDraftName, setModelLimitDraftName] = useState('');
   const [modelLimitDraftConc, setModelLimitDraftConc] = useState(null);
   const [modelLimitDraftRpm, setModelLimitDraftRpm] = useState(null);
@@ -776,11 +780,16 @@ const EditUserModal = (props) => {
     loadUser();
     if (userId) {
       fetchGroups();
-      fetchExternalApiModelOptions();
     }
     setBindingModalVisible(false);
     setBeeftvTeamModalVisible(false);
   }, [props.editingUser.id]);
+
+  useEffect(() => {
+    if (props.visible && userId) {
+      fetchExternalApiModelOptions();
+    }
+  }, [props.visible, userId]);
 
   useEffect(() => {
     if (!props.visible) {
@@ -1636,6 +1645,7 @@ const EditUserModal = (props) => {
                         <Col span={10}>
                           <Form.Slot label={t('模型 ID')}>
                             <Select
+                              key={`external-api-model-select:${externalApiModelOptionsKey}`}
                               filter
                               allowCreate
                               showClear

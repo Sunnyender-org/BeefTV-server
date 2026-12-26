@@ -555,6 +555,10 @@ export default function ConcurrencyPage() {
       })),
     [models],
   );
+  const modelSelectOptionsKey = useMemo(
+    () => modelSelectOptions.map(o => o.value).join('\n'),
+    [modelSelectOptions],
+  );
 
   const renderLimitCell = (record, field, unit, globalDefault) => {
     const isEditing = editingModel === record.model && globalState.can_edit_model_limits;
@@ -1163,6 +1167,7 @@ export default function ConcurrencyPage() {
           <label className='concurrency-modal-field'>
             <span>模型 ID</span>
             <Select
+              key={`user-override-model-select:${modelSelectOptionsKey}`}
               filter
               allowCreate
               placeholder='选择或输入模型 ID'
