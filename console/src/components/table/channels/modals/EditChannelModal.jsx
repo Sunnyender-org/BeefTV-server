@@ -68,6 +68,7 @@ import JSONEditor from '../../../common/ui/JSONEditor';
 import SecureVerificationModal from '../../../common/modals/SecureVerificationModal';
 import StatusCodeRiskGuardModal from './StatusCodeRiskGuardModal';
 import ChannelKeyDisplay from '../../../common/ui/ChannelKeyDisplay';
+import { FormAllowCreateSelect } from '../../../common/ui/AllowCreateSelect';
 import { useSecureVerification } from '../../../../hooks/common/useSecureVerification';
 import { parseChannelConnectionString } from '../../../../helpers/token';
 import { createApiCalls } from '../../../../services/secureVerification';
@@ -3868,7 +3869,7 @@ const EditChannelModal = (props) => {
                       )}
 
                       {/* Model Selection - Part of Core Config */}
-                      <Form.Select
+                      <FormAllowCreateSelect
                         field='models'
                         label={t('模型')}
                         placeholder={t('请选择该渠道所支持的模型')}

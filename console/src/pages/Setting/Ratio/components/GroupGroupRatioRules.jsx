@@ -4,11 +4,11 @@ import {
   Collapsible,
   Input,
   InputNumber,
-  Select,
   Tag,
   Typography,
   Popconfirm,
 } from '@douyinfe/semi-ui';
+import AllowCreateSelect from '../../../../components/common/ui/AllowCreateSelect';
 import {
   IconPlus,
   IconDelete,
@@ -117,7 +117,7 @@ function GroupSection({ groupName, items, groupOptions, onUpdate, onRemove, onAd
               className='flex items-center gap-2'
               style={{ marginBottom: 6 }}
             >
-              <Select
+              <AllowCreateSelect
                 size='small'
                 filter
                 value={rule.usingGroup || undefined}
@@ -233,7 +233,7 @@ export default function GroupGroupRatioRules({
           {t('暂无规则，点击下方按钮添加')}
         </Text>
         <div className='mt-2 flex justify-center gap-2'>
-          <Select
+          <AllowCreateSelect
             size='small'
             filter
             allowCreate
@@ -267,7 +267,7 @@ export default function GroupGroupRatioRules({
         />
       ))}
       <div className='mt-3 flex justify-center gap-2'>
-        <Select
+        <AllowCreateSelect
           size='small'
           filter
           allowCreate

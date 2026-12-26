@@ -1,11 +1,11 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import {
   Button,
-  Select,
   Typography,
   Popconfirm,
   Tag,
 } from '@douyinfe/semi-ui';
+import AllowCreateSelect from '../../../../components/common/ui/AllowCreateSelect';
 import {
   IconPlus,
   IconDelete,
@@ -119,7 +119,7 @@ export default function AutoGroupList({ value, groupNames = [], onChange }) {
             <Tag size='small' color='blue' className='shrink-0'>
               {index + 1}
             </Tag>
-            <Select
+            <AllowCreateSelect
               size='small'
               filter
               value={item.name || undefined}

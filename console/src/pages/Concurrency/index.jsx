@@ -17,6 +17,7 @@ import { Plus, RefreshCw, Search } from 'lucide-react';
 import { StatusContext } from '../../context/Status';
 import { API } from '../../helpers/api';
 import { showError, showSuccess } from '../../helpers/utils.jsx';
+import AllowCreateSelect from '../../components/common/ui/AllowCreateSelect';
 import './concurrency.css';
 
 const EXTERNAL_API_DISABLED_KEY = 'token_setting.external_api_disabled';
@@ -554,10 +555,6 @@ export default function ConcurrencyPage() {
         label: m.display_name ? `${m.model} (${m.display_name})` : m.model,
       })),
     [models],
-  );
-  const modelSelectOptionsKey = useMemo(
-    () => modelSelectOptions.map(o => o.value).join('\n'),
-    [modelSelectOptions],
   );
 
   const renderLimitCell = (record, field, unit, globalDefault) => {
@@ -1166,8 +1163,7 @@ export default function ConcurrencyPage() {
           </label>
           <label className='concurrency-modal-field'>
             <span>模型 ID</span>
-            <Select
-              key={`user-override-model-select:${modelSelectOptionsKey}`}
+            <AllowCreateSelect
               filter
               allowCreate
               placeholder='选择或输入模型 ID'

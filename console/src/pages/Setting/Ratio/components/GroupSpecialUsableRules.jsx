@@ -26,6 +26,7 @@ import {
   Typography,
   Popconfirm,
 } from '@douyinfe/semi-ui';
+import AllowCreateSelect from '../../../../components/common/ui/AllowCreateSelect';
 import {
   IconPlus,
   IconDelete,
@@ -297,7 +298,7 @@ export default function GroupSpecialUsableRules({
           {t('暂无规则，点击下方按钮添加')}
         </Text>
         <div className='mt-2 flex justify-center gap-2'>
-          <Select
+          <AllowCreateSelect
             size='small'
             filter
             allowCreate
@@ -331,7 +332,7 @@ export default function GroupSpecialUsableRules({
         />
       ))}
       <div className='mt-3 flex justify-center gap-2'>
-        <Select
+        <AllowCreateSelect
           size='small'
           filter
           allowCreate
