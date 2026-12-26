@@ -182,11 +182,17 @@ func ReadVideoHealth(ctx context.Context, now time.Time) (VideoHealth, error) {
 		}
 	}
 	terminalSQL, terminalArgs := TaskTerminalLogReadySQL("t")
+	cutoff := now.Add(-time.Minute).Unix()
+	backlogSQL := "SELECT COUNT(*) FROM (" +
+		"SELECT s.id FROM video_submissions AS s JOIN tasks t ON t.id = s.task_id WHERE s.task_id > 0 AND s.log_version > s.published_log_version AND s.updated_at < ? " +
+		"UNION " +
+		"SELECT s.id FROM video_submissions AS s JOIN tasks t ON t.id = s.task_id WHERE s.task_id > 0 AND s.published_log_version < ? AND " + terminalSQL + " AND t.finish_time < ?" +
+		") AS backlog"
 	backlogArgs := make([]any, 0, len(terminalArgs)+3)
-	backlogArgs = append(backlogArgs, now.Add(-time.Minute).Unix(), 3)
+	backlogArgs = append(backlogArgs, cutoff, 3)
 	backlogArgs = append(backlogArgs, terminalArgs...)
-	backlogArgs = append(backlogArgs, now.Add(-time.Minute).Unix())
-	if err := db.Table("video_submissions AS s").Joins("JOIN tasks t ON t.id = s.task_id").Where("(s.log_version > s.published_log_version AND s.updated_at < ?) OR (s.published_log_version < ? AND "+terminalSQL+" AND t.finish_time < ?)", backlogArgs...).Count(&h.BillingLogBacklog).Error; err != nil {
+	backlogArgs = append(backlogArgs, cutoff)
+	if err := db.Raw(backlogSQL, backlogArgs...).Scan(&h.BillingLogBacklog).Error; err != nil {
 		return h, err
 	}
 	var samples []struct{ Seconds int64 }

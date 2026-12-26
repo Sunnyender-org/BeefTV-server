@@ -329,3 +329,76 @@ func TestPublishVideoSubmissionLogsHandlesPostSettlementDeliveryRefund(t *testin
 		})
 	}
 }
+
+func TestRecoverVideoSubmissionLogsCoversAllThreeSplitBranches(t *testing.T) {
+	db := setupVideoBatchLogDB(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "owner", Quota: 5000000}).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 2, UserId: 1, Name: "vid-token", Key: "sk-vid-key", Status: common.TokenStatusEnabled}).Error)
+
+	// Branch 1: log_version > published_log_version (accepted, still running).
+	t1 := model.Task{
+		TaskID: "task_split_lag", Platform: constant.TaskPlatform("54"),
+		UserId: 1, ChannelId: 343, Group: "企业", Quota: 1000, Status: model.TaskStatusInProgress,
+		PrivateData: model.TaskPrivateData{TokenId: 2, FundingRequestID: "req-lag", OriginalReservedQuota: 1000},
+	}
+	require.NoError(t, db.Create(&t1).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID: "sub-lag", TaskID: t1.ID, Market: "enterprise", RequestID: "req-lag",
+		CreatedAt: now - 30, UpdatedAt: now - 30, ReservedQuota: 1000, AcceptedQuota: 1000,
+		LogVersion: 2, PublishedLogVersion: 0,
+	}).Error)
+
+	// Branch 2: published_log_version < 3 and terminal task ready.
+	t2 := model.Task{
+		TaskID: "task_split_term", Platform: constant.TaskPlatform("54"),
+		UserId: 1, ChannelId: 343, Group: "企业", Quota: 800, Status: model.TaskStatusSuccess, FinishTime: now - 20,
+		PrivateData: model.TaskPrivateData{TokenId: 2, FundingRequestID: "req-term", OriginalReservedQuota: 1000, BillingState: model.TaskBillingSettled, BillingAppliedDelta: -200},
+	}
+	require.NoError(t, db.Create(&t2).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID: "sub-term", TaskID: t2.ID, Market: "enterprise", RequestID: "req-term",
+		CreatedAt: now - 20, UpdatedAt: now - 20, ReservedQuota: 1000, AcceptedQuota: 1000,
+		LogVersion: 2, PublishedLogVersion: 2,
+	}).Error)
+
+	// Branch 3: published_log_version < 4 and post-settlement delivery refund ready.
+	t3 := model.Task{
+		TaskID: "task_split_refund", Platform: constant.TaskPlatform("54"),
+		UserId: 1, ChannelId: 343, Group: "企业", Quota: 0, Status: model.TaskStatusFailure, FinishTime: now - 10,
+		PrivateData: model.TaskPrivateData{TokenId: 2, FundingRequestID: "req-refund", OriginalReservedQuota: 1000, BillingState: model.TaskBillingRefunded, BillingAppliedDelta: -1000, VideoDeliveryState: "failed"},
+	}
+	require.NoError(t, db.Create(&t3).Error)
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID: "sub-refund", TaskID: t3.ID, Market: "enterprise", RequestID: "req-refund",
+		CreatedAt: now - 10, UpdatedAt: now - 10, ReservedQuota: 1000, AcceptedQuota: 1000,
+		LogVersion: 2, PublishedLogVersion: 3,
+	}).Error)
+
+	// Rejected row with task_id = 0 must be ignored cleanly.
+	require.NoError(t, db.Create(&model.VideoSubmission{
+		ID: "sub-rejected", TaskID: 0, Market: "enterprise", RequestID: "req-rej",
+		CreatedAt: now - 5, UpdatedAt: now - 5, ReservedQuota: 0, AcceptedQuota: 0,
+		LogVersion: 0, PublishedLogVersion: 0, State: "rejected",
+	}).Error)
+
+	// Run twice to confirm idempotency and zero duplicate receipts.
+	require.NoError(t, RecoverVideoSubmissionLogs(ctx))
+	var firstLogs []model.Log
+	require.NoError(t, db.Find(&firstLogs).Error)
+	require.NoError(t, RecoverVideoSubmissionLogs(ctx))
+	var secondLogs []model.Log
+	require.NoError(t, db.Find(&secondLogs).Error)
+	require.Len(t, secondLogs, len(firstLogs))
+
+	var s1, s2, s3, sRej model.VideoSubmission
+	require.NoError(t, db.First(&s1, "id = ?", "sub-lag").Error)
+	require.NoError(t, db.First(&s2, "id = ?", "sub-term").Error)
+	require.NoError(t, db.First(&s3, "id = ?", "sub-refund").Error)
+	require.NoError(t, db.First(&sRej, "id = ?", "sub-rejected").Error)
+	require.Equal(t, 2, s1.PublishedLogVersion)
+	require.Equal(t, 3, s2.PublishedLogVersion)
+	require.Equal(t, 4, s3.PublishedLogVersion)
+	require.Equal(t, 0, sRej.PublishedLogVersion)
+}

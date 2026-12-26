@@ -241,3 +241,102 @@ func TestVideoPollFinishBeforeClaimWritePreservesBackoff(t *testing.T) {
 	require.Empty(t, row.LeaseID)
 	require.Equal(t, now+120000, row.NextPollAt)
 }
+
+func TestVideoPollingPartialIndexDefsAndNonPGNoOp(t *testing.T) {
+	pollDB(t)
+	defs := videoPollingPartialIndexDefs()
+	require.Len(t, defs, 5)
+	byName := make(map[string]pgPartialIndexDef, len(defs))
+	for _, d := range defs {
+		byName[d.name] = d
+	}
+
+	active, ok := byName["idx_tasks_video_polling_active"]
+	require.True(t, ok)
+	require.Equal(t, "tasks", active.table)
+	require.Equal(t, "id, status, channel_id, submit_time", active.keyCols)
+	for _, p := range nonVideoTaskPlatforms {
+		require.Contains(t, active.predicate, sqlQuoteLiteral(string(p)))
+	}
+
+	refund, ok := byName["idx_tasks_delivery_refund_ready"]
+	require.True(t, ok)
+	require.Equal(t, "tasks", refund.table)
+	require.Equal(t, "id", refund.keyCols)
+	refundSQL, refundArgs := TaskDeliveryRefundLogReadySQL("t")
+	require.Contains(t, refundSQL, "status = ?")
+	require.Equal(t, TaskStatusFailure, refundArgs[0])
+	require.Contains(t, refund.predicate, `status = 'FAILURE'`)
+	require.Contains(t, refund.predicate, `%"billing_state":"refunded"%`)
+	require.Contains(t, refund.predicate, `%"video_delivery_state":"failed"%`)
+
+	lag, ok := byName["idx_video_submissions_log_lag"]
+	require.True(t, ok)
+	require.Equal(t, "video_submissions", lag.table)
+	require.Equal(t, "created_at, task_id, id", lag.keyCols)
+
+	pending, ok := byName["idx_video_submissions_pending_terminal"]
+	require.True(t, ok)
+	require.Equal(t, "video_submissions", pending.table)
+	require.Equal(t, "created_at, task_id, id", pending.keyCols)
+
+	due, ok := byName["idx_video_polls_active_due"]
+	require.True(t, ok)
+	require.Equal(t, "video_polls", due.table)
+	require.Equal(t, "next_poll_at, channel_id, lease_until, task_id", due.keyCols)
+
+	// Nil and non-PostgreSQL (SQLite) handles safely no-op.
+	require.NoError(t, EnsureVideoPollingIndexesWithDB(nil))
+	require.NoError(t, EnsureVideoPollingIndexesWithDB(DB))
+}
+
+func TestReadVideoHealthBillingLogBacklogDeduplicatesUnion(t *testing.T) {
+	pollDB(t)
+	require.NoError(t, DB.AutoMigrate(&VideoSubmission{}, &VideoSubmitPlan{}))
+	ctx := context.Background()
+	now := time.Now()
+	oldTime := now.Add(-10 * time.Minute).Unix()
+
+	// Matches BOTH branches (log_version > published_log_version AND published_log_version < 3 terminal).
+	bothTask := Task{
+		TaskID: "backlog-both", Platform: constant.TaskPlatform("54"),
+		UserId: 1, ChannelId: 1, Status: TaskStatusFailure, FinishTime: oldTime,
+	}
+	require.NoError(t, DB.Create(&bothTask).Error)
+	require.NoError(t, DB.Create(&VideoSubmission{
+		ID: "sub-both", TaskID: bothTask.ID, CreatedAt: oldTime, UpdatedAt: oldTime,
+		LogVersion: 2, PublishedLogVersion: 1,
+	}).Error)
+
+	// Matches ONLY log_version > published_log_version (still in progress).
+	lagTask := Task{
+		TaskID: "backlog-lag", Platform: constant.TaskPlatform("54"),
+		UserId: 1, ChannelId: 1, Status: TaskStatusInProgress, FinishTime: 0,
+	}
+	require.NoError(t, DB.Create(&lagTask).Error)
+	require.NoError(t, DB.Create(&VideoSubmission{
+		ID: "sub-lag", TaskID: lagTask.ID, CreatedAt: oldTime, UpdatedAt: oldTime,
+		LogVersion: 2, PublishedLogVersion: 1,
+	}).Error)
+
+	// Pending Topaz invoice must be skipped.
+	pendingTask := Task{
+		TaskID: "backlog-pending-fal", Platform: constant.TaskPlatformFalUpscale,
+		UserId: 1, ChannelId: 1, Status: TaskStatusSuccess, FinishTime: oldTime,
+	}
+	require.NoError(t, DB.Create(&pendingTask).Error)
+	require.NoError(t, DB.Create(&VideoSubmission{
+		ID: "sub-pending-fal", TaskID: pendingTask.ID, CreatedAt: oldTime, UpdatedAt: oldTime,
+		LogVersion: 2, PublishedLogVersion: 2,
+	}).Error)
+
+	// Rejected row with task_id = 0 must be ignored.
+	require.NoError(t, DB.Create(&VideoSubmission{
+		ID: "sub-rejected-zero", TaskID: 0, CreatedAt: oldTime, UpdatedAt: oldTime,
+		LogVersion: 1, PublishedLogVersion: 0, State: "rejected",
+	}).Error)
+
+	health, err := ReadVideoHealth(ctx, now)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, health.BillingLogBacklog)
+}

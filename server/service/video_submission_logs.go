@@ -225,10 +225,23 @@ func RecoverVideoSubmissionLogs(ctx context.Context) error {
 	}
 	terminalSQL, terminalArgs := model.TaskTerminalLogReadySQL("t")
 	deliveryRefundSQL, deliveryRefundArgs := model.TaskDeliveryRefundLogReadySQL("t")
-	singleArgs := append(append([]any{3}, terminalArgs...), append([]any{4}, deliveryRefundArgs...)...)
 	if err := collect(model.DB.WithContext(ctx).Table("video_submissions AS s").
 		Joins("JOIN tasks t ON t.id = s.task_id").Select("s.id").
-		Where("s.log_version > s.published_log_version OR (s.published_log_version < ? AND "+terminalSQL+") OR (s.published_log_version < ? AND "+deliveryRefundSQL+")", singleArgs...).
+		Where("s.task_id > 0 AND s.log_version > s.published_log_version").
+		Order("s.created_at")); err != nil {
+		return err
+	}
+	terminalArgsWithVer := append([]any{3}, terminalArgs...)
+	if err := collect(model.DB.WithContext(ctx).Table("video_submissions AS s").
+		Joins("JOIN tasks t ON t.id = s.task_id").Select("s.id").
+		Where("s.task_id > 0 AND s.published_log_version < ? AND "+terminalSQL, terminalArgsWithVer...).
+		Order("s.created_at")); err != nil {
+		return err
+	}
+	deliveryArgsWithVer := append([]any{4}, deliveryRefundArgs...)
+	if err := collect(model.DB.WithContext(ctx).Table("tasks AS t").
+		Joins("JOIN video_submissions s ON s.task_id = t.id").Select("s.id").
+		Where("s.task_id > 0 AND s.published_log_version < ? AND "+deliveryRefundSQL, deliveryArgsWithVer...).
 		Order("s.created_at")); err != nil {
 		return err
 	}

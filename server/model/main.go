@@ -216,7 +216,17 @@ func InitDB() (err error) {
 		}
 		common.SysLog("database migration started")
 		err = migrateDB()
-		return err
+		if err != nil {
+			return err
+		}
+		// Run partial-index creation asynchronously so a slow concurrent build
+		// cannot block startup or trigger blue-green deploy timeouts.
+		go func(primaryDB *gorm.DB) {
+			if indexErr := EnsureVideoPollingIndexesWithDB(primaryDB); indexErr != nil {
+				common.SysError("background PostgreSQL video polling partial index check failed: " + indexErr.Error())
+			}
+		}(DB)
+		return nil
 	} else {
 		common.FatalLog(err)
 	}

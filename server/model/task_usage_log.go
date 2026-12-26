@@ -38,30 +38,35 @@ const (
 	logPartialIndexAdvisoryLockID    int64 = 0x6265656674766c69
 )
 
-type logPartialIndexDef struct {
+type pgPartialIndexDef struct {
+	table     string
 	name      string
 	keyCols   string
 	predicate string
 }
 
-func logPartialIndexDefs() []logPartialIndexDef {
-	return []logPartialIndexDef{
+func logPartialIndexDefs() []pgPartialIndexDef {
+	return []pgPartialIndexDef{
 		{
+			table:     "logs",
 			name:      "idx_logs_video_reserve_user_req",
 			keyCols:   "user_id, request_id",
 			predicate: videoReserveBillingKeyRangeSQL,
 		},
 		{
+			table:     "logs",
 			name:      "idx_logs_usage_deferred_created_at",
 			keyCols:   "created_at, type, id",
 			predicate: deferredUsagePredicateCols,
 		},
 		{
+			table:     "logs",
 			name:      "idx_logs_legacy_task_adj_created_at",
 			keyCols:   "created_at, type, id",
 			predicate: legacyTaskAdjPredicateCols,
 		},
 		{
+			table:     "logs",
 			name:      "idx_logs_video_adj_created_at",
 			keyCols:   "created_at, type, id",
 			predicate: typedVideoAdjPredicateCols,
@@ -73,67 +78,84 @@ func quotePGIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-// EnsureLogQueryIndexesWithDB creates PostgreSQL partial indexes supporting
-// fast admin/user log filtering and exclusion counting without blocking writes.
-// Uses a single dedicated *sql.Conn with a non-blocking session advisory lock,
-// schema-qualified DDL, indrelid/key-column verification, and active-build
-// detection so concurrent blue-green slots never race or drop active builds.
-func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
-	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" {
+type pgResolvedTable struct {
+	schemaName string
+	tableName  string
+	tableOID   int64
+	skip       bool
+}
+
+// ensurePGPartialIndexes creates PostgreSQL partial indexes concurrently
+// without blocking writes. Uses a single dedicated *sql.Conn with a
+// non-blocking session advisory lock, schema-qualified DDL, indrelid/key-column
+// verification, and per-table active-build detection so concurrent blue-green
+// slots never race or drop active builds.
+func ensurePGPartialIndexes(db *gorm.DB, lockID int64, label string, defs []pgPartialIndexDef) error {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" || len(defs) == 0 {
 		return nil
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
-		return fmt.Errorf("log index migration failed to get sql.DB: %w", err)
+		return fmt.Errorf("%s index migration failed to get sql.DB: %w", label, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("log index migration failed to acquire dedicated connection: %w", err)
+		return fmt.Errorf("%s index migration failed to acquire dedicated connection: %w", label, err)
 	}
 	defer conn.Close()
 
 	var locked bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", logPartialIndexAdvisoryLockID).Scan(&locked); err != nil {
-		return fmt.Errorf("log index migration failed to acquire advisory lock: %w", err)
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked); err != nil {
+		return fmt.Errorf("%s index migration failed to acquire advisory lock: %w", label, err)
 	}
 	if !locked {
-		common.SysLog("skipping PostgreSQL log partial index check: another instance holds the advisory lock")
+		common.SysLog(fmt.Sprintf("skipping PostgreSQL %s partial index check: another instance holds the advisory lock", label))
 		return nil
 	}
 	defer func() {
 		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer unlockCancel()
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", logPartialIndexAdvisoryLockID)
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID)
 	}()
 
-	var schemaName, tableName string
-	var tableOID int64
-	err = conn.QueryRowContext(ctx, `
-		SELECT n.nspname, c.relname, c.oid
-		FROM pg_class c
-		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.oid = to_regclass('logs')
-	`).Scan(&schemaName, &tableName, &tableOID)
-	if err != nil {
-		// Table not created yet (or unreachable via search_path); skip safely.
-		return nil
-	}
-	qualifiedTable := quotePGIdent(schemaName) + "." + quotePGIdent(tableName)
-
-	var activeBuilds int
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_progress_create_index WHERE relid = $1", tableOID).Scan(&activeBuilds); err != nil {
-		return fmt.Errorf("log index migration failed to inspect pg_stat_progress_create_index: %w", err)
-	}
-	if activeBuilds > 0 {
-		common.SysLog(fmt.Sprintf("skipping PostgreSQL log partial index check: %d build(s) already active on %s", activeBuilds, qualifiedTable))
-		return nil
-	}
-
-	defs := logPartialIndexDefs()
+	resolvedTables := make(map[string]pgResolvedTable, len(defs))
 	for _, def := range defs {
+		tbl, ok := resolvedTables[def.table]
+		if !ok {
+			var schemaName, tableName string
+			var tableOID int64
+			err = conn.QueryRowContext(ctx, `
+				SELECT n.nspname, c.relname, c.oid
+				FROM pg_class c
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE c.oid = to_regclass($1)
+			`, def.table).Scan(&schemaName, &tableName, &tableOID)
+			if err != nil {
+				// Table not created yet (or unreachable via search_path); skip safely.
+				resolvedTables[def.table] = pgResolvedTable{skip: true}
+				continue
+			}
+			var activeBuilds int
+			if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_progress_create_index WHERE relid = $1", tableOID).Scan(&activeBuilds); err != nil {
+				return fmt.Errorf("%s index migration failed to inspect pg_stat_progress_create_index for %s: %w", label, def.table, err)
+			}
+			if activeBuilds > 0 {
+				qualifiedTable := quotePGIdent(schemaName) + "." + quotePGIdent(tableName)
+				common.SysLog(fmt.Sprintf("skipping PostgreSQL %s partial index check: %d build(s) already active on %s", label, activeBuilds, qualifiedTable))
+				resolvedTables[def.table] = pgResolvedTable{skip: true}
+				continue
+			}
+			tbl = pgResolvedTable{schemaName: schemaName, tableName: tableName, tableOID: tableOID}
+			resolvedTables[def.table] = tbl
+		}
+		if tbl.skip {
+			continue
+		}
+		qualifiedTable := quotePGIdent(tbl.schemaName) + "." + quotePGIdent(tbl.tableName)
+
 		var idxRelID int64
 		var valid bool
 		var keyCols string
@@ -148,22 +170,22 @@ func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
 			JOIN pg_namespace n ON n.oid = c.relnamespace
 			JOIN pg_index i ON i.indexrelid = c.oid
 			WHERE n.nspname = $1 AND c.relname = $2
-		`, schemaName, def.name).Scan(&idxRelID, &valid, &keyCols)
+		`, tbl.schemaName, def.name).Scan(&idxRelID, &valid, &keyCols)
 		if err == nil {
-			if idxRelID != tableOID {
-				common.SysError(fmt.Sprintf("log partial index %s.%s belongs to unexpected table oid=%d (expected %d); skipping", schemaName, def.name, idxRelID, tableOID))
+			if idxRelID != tbl.tableOID {
+				common.SysError(fmt.Sprintf("%s partial index %s.%s belongs to unexpected table oid=%d (expected %d); skipping", label, tbl.schemaName, def.name, idxRelID, tbl.tableOID))
 				continue
 			}
 			if valid {
 				if keyCols != def.keyCols {
-					common.SysError(fmt.Sprintf("log partial index %s.%s has unexpected key columns (%s != %s); manual review required", schemaName, def.name, keyCols, def.keyCols))
+					common.SysError(fmt.Sprintf("%s partial index %s.%s has unexpected key columns (%s != %s); manual review required", label, tbl.schemaName, def.name, keyCols, def.keyCols))
 				}
 				continue
 			}
-			qualifiedIdx := quotePGIdent(schemaName) + "." + quotePGIdent(def.name)
-			common.SysLog("dropping invalid PostgreSQL log index before recreate: " + qualifiedIdx)
+			qualifiedIdx := quotePGIdent(tbl.schemaName) + "." + quotePGIdent(def.name)
+			common.SysLog(fmt.Sprintf("dropping invalid PostgreSQL %s index before recreate: %s", label, qualifiedIdx))
 			if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+qualifiedIdx); err != nil {
-				return fmt.Errorf("failed to drop invalid log index %s: %w", qualifiedIdx, err)
+				return fmt.Errorf("failed to drop invalid %s index %s: %w", label, qualifiedIdx, err)
 			}
 		}
 		createSQL := fmt.Sprintf(
@@ -173,12 +195,18 @@ func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
 			def.keyCols,
 			def.predicate,
 		)
-		common.SysLog("creating PostgreSQL log partial index concurrently: " + schemaName + "." + def.name)
+		common.SysLog(fmt.Sprintf("creating PostgreSQL %s partial index concurrently: %s.%s", label, tbl.schemaName, def.name))
 		if _, err := conn.ExecContext(ctx, createSQL); err != nil {
-			return fmt.Errorf("failed to create log index %s.%s: %w", schemaName, def.name, err)
+			return fmt.Errorf("failed to create %s index %s.%s: %w", label, tbl.schemaName, def.name, err)
 		}
 	}
 	return nil
+}
+
+// EnsureLogQueryIndexesWithDB creates PostgreSQL partial indexes supporting
+// fast admin/user log filtering and exclusion counting without blocking writes.
+func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
+	return ensurePGPartialIndexes(db, logPartialIndexAdvisoryLockID, "log", logPartialIndexDefs())
 }
 
 // Only the console request view folds adjustment rows. The stored journal and

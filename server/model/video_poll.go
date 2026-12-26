@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -57,6 +59,78 @@ func checkVideoPollLease(tx *gorm.DB, taskID int64) error {
 	return nil
 }
 
+var nonVideoTaskPlatforms = []constant.TaskPlatform{
+	constant.TaskPlatformSuno,
+	constant.TaskPlatformMidjourney,
+	constant.TaskPlatformGptImage,
+	constant.TaskPlatformPresentation,
+	constant.TaskPlatformOnlineImage,
+	constant.TaskPlatformOnlineVideoPending,
+	constant.TaskPlatformSyncImage,
+}
+
+const videoPollingPartialIndexAdvisoryLockID int64 = 0x6265656674767670
+
+func sqlQuoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func videoPollingPartialIndexDefs() []pgPartialIndexDef {
+	quotedPlatforms := make([]string, 0, len(nonVideoTaskPlatforms))
+	for _, p := range nonVideoTaskPlatforms {
+		quotedPlatforms = append(quotedPlatforms, sqlQuoteLiteral(string(p)))
+	}
+	activePollingPredicate := fmt.Sprintf(
+		"platform NOT IN (%s) AND status NOT IN (%s, %s) AND progress <> '100%%'",
+		strings.Join(quotedPlatforms, ","),
+		sqlQuoteLiteral(string(TaskStatusSuccess)),
+		sqlQuoteLiteral(string(TaskStatusFailure)),
+	)
+	deliveryRefundPredicate := fmt.Sprintf(
+		"status = %s AND CAST(private_data AS TEXT) LIKE '%%\"billing_state\":\"refunded\"%%' AND CAST(private_data AS TEXT) LIKE '%%\"video_delivery_state\":\"failed\"%%'",
+		sqlQuoteLiteral(string(TaskStatusFailure)),
+	)
+	return []pgPartialIndexDef{
+		{
+			table:     "tasks",
+			name:      "idx_tasks_video_polling_active",
+			keyCols:   "id, status, channel_id, submit_time",
+			predicate: activePollingPredicate,
+		},
+		{
+			table:     "tasks",
+			name:      "idx_tasks_delivery_refund_ready",
+			keyCols:   "id",
+			predicate: deliveryRefundPredicate,
+		},
+		{
+			table:     "video_submissions",
+			name:      "idx_video_submissions_log_lag",
+			keyCols:   "created_at, task_id, id",
+			predicate: "task_id > 0 AND log_version > published_log_version",
+		},
+		{
+			table:     "video_submissions",
+			name:      "idx_video_submissions_pending_terminal",
+			keyCols:   "created_at, task_id, id",
+			predicate: "task_id > 0 AND published_log_version < 3",
+		},
+		{
+			table:     "video_polls",
+			name:      "idx_video_polls_active_due",
+			keyCols:   "next_poll_at, channel_id, lease_until, task_id",
+			predicate: "active = true",
+		},
+	}
+}
+
+// EnsureVideoPollingIndexesWithDB creates PostgreSQL partial indexes supporting
+// fast video poll discovery, active due-queue scans, and submission log recovery
+// without blocking writes.
+func EnsureVideoPollingIndexesWithDB(db *gorm.DB) error {
+	return ensurePGPartialIndexes(db, videoPollingPartialIndexAdvisoryLockID, "video polling", videoPollingPartialIndexDefs())
+}
+
 func IsVideoTaskPlatform(platform constant.TaskPlatform) bool {
 	switch platform {
 	case constant.TaskPlatformSuno, constant.TaskPlatformMidjourney, constant.TaskPlatformGptImage, constant.TaskPlatformPresentation, constant.TaskPlatformOnlineImage, constant.TaskPlatformOnlineVideoPending, constant.TaskPlatformSyncImage:
@@ -67,7 +141,7 @@ func IsVideoTaskPlatform(platform constant.TaskPlatform) bool {
 }
 
 func videoTasks(db *gorm.DB) *gorm.DB {
-	return db.Model(&Task{}).Where("platform NOT IN ?", []constant.TaskPlatform{constant.TaskPlatformSuno, constant.TaskPlatformMidjourney, constant.TaskPlatformGptImage, constant.TaskPlatformPresentation, constant.TaskPlatformOnlineImage, constant.TaskPlatformOnlineVideoPending, constant.TaskPlatformSyncImage})
+	return db.Model(&Task{}).Where("platform NOT IN ?", nonVideoTaskPlatforms)
 }
 func videoPollingTasks(db *gorm.DB) *gorm.DB {
 	return videoTasks(db).Where("status NOT IN ?", []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Where("progress <> ?", "100%")
