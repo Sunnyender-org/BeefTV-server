@@ -315,6 +315,11 @@ type beefTVMediaJobMeta struct {
 	Language           string   `json:"language,omitempty"`
 	Format             string   `json:"format,omitempty"`
 	ChannelID          int      `json:"channel_id,omitempty"`
+	Backend            string   `json:"backend,omitempty"`
+	SCFFunctionName    string   `json:"scf_function_name,omitempty"`
+	SCFReceiptKey      string   `json:"scf_receipt_key,omitempty"`
+	SCFRequestSHA256   string   `json:"scf_request_sha256,omitempty"`
+	SCFFinishedSeenAt  int64    `json:"scf_finished_seen_at,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -1457,15 +1462,6 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 	if err := checkBeefTVMediaStorageHeadroom(ctx, space); err != nil {
 		return nil, err
 	}
-	mpsCfg, err := resolveBeefTVMediaMPSConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	reqID, err := validateBeefTVMediaRequestID(req.RequestID)
-	if err != nil {
-		return nil, err
-	}
-
 	op := strings.ToLower(strings.TrimSpace(req.Operation))
 	switch op {
 	case model.BeefTVMediaOpCrop,
@@ -1476,6 +1472,26 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		model.BeefTVMediaOpTranscodePlayback:
 	default:
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "不支持的媒体编辑操作类型")
+	}
+
+	reqID, err := validateBeefTVMediaRequestID(req.RequestID)
+	if err != nil {
+		return nil, err
+	}
+
+	useSCF := shouldUseSCFForEditOp(op)
+	var mpsCfg BeefTVMediaMPSRuntimeConfig
+	var scfCfg BeefTVMediaSCFRuntimeConfig
+	if useSCF {
+		scfCfg, err = resolveBeefTVMediaSCFConfig()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		mpsCfg, err = resolveBeefTVMediaMPSConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	outName, err := resolveOutputNameOrDefault(req.OutputName, op)
@@ -1513,7 +1529,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 
 	// Pre-validate MPS builders before preholding funds.
 	scopeFolder := mediaScopeFolder(space)
-	if op == model.BeefTVMediaOpLabel {
+	if !useSCF && op == model.BeefTVMediaOpLabel {
 		if container != "mp4" {
 			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "label 操作仅支持 mp4 容器")
 		}
@@ -1525,7 +1541,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		if _, _, bErr := tencentmps.BuildEditMediaComposeRequest(labelSpec); bErr != nil {
 			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", bErr.Error())
 		}
-	} else if op == model.BeefTVMediaOpTrimBatch {
+	} else if !useSCF && op == model.BeefTVMediaOpTrimBatch {
 		mainBlob := blobsBySHA[strings.ToLower(strings.TrimSpace(req.SHA256))]
 		segs, segErr := buildTrimBatchSegments(scopeFolder, "mjob_validate", outName, container, req.Segments)
 		if segErr != nil {
@@ -1534,14 +1550,38 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		if _, _, bErr := tencentmps.BuildEditMediaTrimBatchRequests(mpsCfg.Region, mpsCfg.Bucket, mainBlob.ObjectKey, container, "validate", segs); bErr != nil {
 			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", bErr.Error())
 		}
-	} else if op == model.BeefTVMediaOpTranscodePlayback {
+	} else if !useSCF && op == model.BeefTVMediaOpTranscodePlayback {
 		mainBlob := blobsBySHA[strings.ToLower(strings.TrimSpace(req.SHA256))]
 		if _, bErr := tencentmps.BuildTranscodePlaybackRequest(mpsCfg.Region, mpsCfg.Bucket, mainBlob.ObjectKey, fmt.Sprintf("/sync/mps-out/v1/%s/mjob_validate/%s.mp4", scopeFolder, outName), "validate", req.Width, req.Height, req.Fps); bErr != nil {
 			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", bErr.Error())
 		}
+	} else if useSCF && op == model.BeefTVMediaOpTranscodePlayback {
+		if req.Width < 0 || req.Width > 3840 || req.Height < 0 || req.Height > 3840 {
+			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "width/height 必须在 0 到 3840 之间")
+		}
+		if math.IsNaN(req.Fps) || math.IsInf(req.Fps, 0) || req.Fps < 0 || req.Fps > 60 {
+			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "fps 必须在 0 到 60 之间")
+		}
+	} else if useSCF && op == model.BeefTVMediaOpTrimBatch {
+		if _, segErr := buildTrimBatchSegments(scopeFolder, "mjob_validate", outName, container, req.Segments); segErr != nil {
+			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", segErr.Error())
+		}
+	} else if useSCF && op == model.BeefTVMediaOpMerge {
+		if len(req.Clips) > 64 {
+			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "merge 片段数量不能超过 64 个")
+		}
 	}
 
 	fp := computeRequestFingerprint(op, req)
+	jobMeta := beefTVMediaJobMeta{
+		RequestFingerprint: fp,
+		RateCNYPerMin:      BeefTVMediaEditCNYPerMin,
+		ChannelID:          mpsCfg.ChannelID,
+	}
+	if useSCF {
+		jobMeta.Backend = beefTVMediaBackendSCF
+		jobMeta.SCFFunctionName = scfCfg.FunctionName
+	}
 	job, replayed, err := preholdBeefTVMediaJob(ctx, mediaPreholdParams{
 		UserID:       userID,
 		Space:        space,
@@ -1551,11 +1591,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		Quality:      model.BeefTVMediaQualityStandard,
 		EstSeconds:   estSeconds,
 		RateCNY:      BeefTVMediaEditCNYPerMin,
-		Meta: beefTVMediaJobMeta{
-			RequestFingerprint: fp,
-			RateCNYPerMin:      BeefTVMediaEditCNYPerMin,
-			ChannelID:          mpsCfg.ChannelID,
-		},
+		Meta:         jobMeta,
 	})
 	if err != nil {
 		return nil, err
@@ -1564,9 +1600,30 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		return buildMediaJobResponse(ctx, store, space, job, 0)
 	}
 
-	subTaskIDs, expectedOutputs, submitErr := dispatchEditJobToMPS(ctx, mpsCfg, space, job.PublicID, op, outName, container, estSeconds, req, blobsBySHA)
+	var primaryTaskID string
+	var subTaskIDs, expectedOutputs []string
+	var scfReceiptKey, scfReqSHA string
+	var submitErr error
+	if useSCF {
+		primaryTaskID, scfReceiptKey, scfReqSHA, expectedOutputs, submitErr = dispatchEditJobToSCF(ctx, scfCfg, store, space, job.PublicID, op, outName, container, req, blobsBySHA)
+		if submitErr == nil {
+			subTaskIDs = []string{primaryTaskID}
+		}
+	} else {
+		subTaskIDs, expectedOutputs, submitErr = dispatchEditJobToMPS(ctx, mpsCfg, space, job.PublicID, op, outName, container, estSeconds, req, blobsBySHA)
+		if submitErr == nil && len(subTaskIDs) > 0 {
+			primaryTaskID = subTaskIDs[0]
+		}
+	}
 	if submitErr != nil {
-		if _, refundErr := failAndRefundBeefTVMediaJob(ctx, space, job.ID, "mps_submit_failed", submitErr.Error()); refundErr != nil {
+		errCode := "mps_submit_failed"
+		errMsg := submitErr.Error()
+		if useSCF {
+			errCode = "scf_submit_failed"
+			logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media edit scf submit failed job=%s: %v", job.PublicID, sanitizeSCFHTTPError(submitErr)))
+			errMsg = "提交云端处理任务失败，已自动退回预扣额度"
+		}
+		if _, refundErr := failAndRefundBeefTVMediaJob(ctx, space, job.ID, errCode, errMsg); refundErr != nil {
 			logger.LogError(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media edit failAndRefund failed job=%s: %v", job.PublicID, refundErr))
 		}
 		return nil, newCloudSyncError(http.StatusBadGateway, "mps_upstream_error", "提交媒体编辑任务失败，已自动退回预扣额度")
@@ -1579,12 +1636,18 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		ExpectedOutputs:    expectedOutputs,
 		ChannelID:          mpsCfg.ChannelID,
 	}
-	if err := markJobSubmitted(ctx, job.ID, subTaskIDs[0], meta); err != nil {
-		logger.LogError(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media edit markJobSubmitted failed job=%s task=%s: %v", job.PublicID, subTaskIDs[0], err))
+	if useSCF {
+		meta.Backend = beefTVMediaBackendSCF
+		meta.SCFFunctionName = scfCfg.FunctionName
+		meta.SCFReceiptKey = scfReceiptKey
+		meta.SCFRequestSHA256 = scfReqSHA
+	}
+	if err := markJobSubmitted(ctx, job.ID, primaryTaskID, meta); err != nil {
+		logger.LogError(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media edit markJobSubmitted failed job=%s task=%s: %v", job.PublicID, primaryTaskID, err))
 		return nil, newCloudSyncError(http.StatusInternalServerError, "media_internal_error", "更新任务状态失败")
 	}
 	job.Status = model.BeefTVMediaStatusProcessing
-	job.MPSTaskID = subTaskIDs[0]
+	job.MPSTaskID = primaryTaskID
 	return buildMediaJobResponse(ctx, nil, space, job, 0)
 }
 
@@ -2072,14 +2135,18 @@ func reconcileBeefTVMediaJob(ctx context.Context, store CloudSyncBlobStore, spac
 		return failedJob, 0, nil
 	}
 
+	var meta beefTVMediaJobMeta
+	_ = json.Unmarshal([]byte(job.InputSummaryJSON), &meta)
+	if meta.Backend == beefTVMediaBackendSCF || strings.HasPrefix(strings.TrimSpace(job.MPSTaskID), "scf:") {
+		return reconcileBeefTVMediaSCFJob(ctx, store, space, job, meta)
+	}
+
 	mpsCfg, cfgErr := resolveBeefTVMediaMPSConfigForChannel(ctx, job.ChannelID)
 	if cfgErr != nil {
 		logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media poll channel resolve failed job=%s ch=%d: %v", job.PublicID, job.ChannelID, cfgErr))
 		return job, 0, nil
 	}
 
-	var meta beefTVMediaJobMeta
-	_ = json.Unmarshal([]byte(job.InputSummaryJSON), &meta)
 	taskIDs := meta.SubTaskIDs
 	if len(taskIDs) == 0 && job.MPSTaskID != "" {
 		taskIDs = []string{job.MPSTaskID}
