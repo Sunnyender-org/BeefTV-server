@@ -233,3 +233,93 @@ func TestBusinessAnalyticsIncludesBeefTVMembershipOrders(t *testing.T) {
 	require.InDelta(t, 30.0, consJourney[10][0].cny, 0.0001)
 	require.Len(t, consJourney[20], 2)
 }
+
+func TestCountAllLogsByExclusionMatchesRowFilter(t *testing.T) {
+	db := setupConsumeLogTestDB(t)
+	require.NoError(t, db.AutoMigrate(&Task{}, &Channel{}))
+	// Non-postgres dialect must be a safe no-op.
+	require.NoError(t, EnsureLogQueryIndexesWithDB(nil))
+	require.NoError(t, EnsureLogQueryIndexesWithDB(db))
+
+	reserveKey := "video-reserve:t-res-1"
+	acceptKey := "video-accept:t-res-1"
+	terminalKey := "video-terminal:t-res-1"
+	deliveryRefundKey := "video-delivery-refund:t-res-1"
+	overlapKey := "video-terminal:t-overlap"
+
+	seed := []*Log{
+		// Plain consume (kept in all modes)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1000, RequestId: "plain-1", Type: LogTypeConsume, Quota: 10, Other: `{}`},
+		// Consume with NULL other (must stay visible and NOT be excluded)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1010, RequestId: "null-other-consume", Type: LogTypeConsume, Quota: 12, Other: `PLACEHOLDER`},
+		// Consume with NULL request_id (must stay visible)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1015, RequestId: "NULL_REQ", Type: LogTypeConsume, Quota: 13, Other: `{"task_id":"t-null","actual_quota":13}`},
+		// Deferred usage row (excluded only when includeDeferred == false)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1020, RequestId: "def-1", Type: LogTypeConsume, Quota: 5, Other: `{"usage_deferred":true}`},
+		// Legacy task adjustment row (excluded in overview/requests)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1030, RequestId: "leg-1", Type: LogTypeRefund, Quota: 4, Other: `{"task_id":"t-leg","actual_quota":6}`},
+		// Video reserve receipt (kept)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1040, RequestId: "vid-1", Type: LogTypeConsume, Quota: 50, BillingKey: &reserveKey, Other: `{"is_task":true,"video_submission":true,"task_id":"t-res-1"}`},
+		// Typed video adjustment rows (excluded in overview/requests)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1041, RequestId: "vid-1", Type: LogTypeConsume, Quota: 0, BillingKey: &acceptKey, Other: `{}`},
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1042, RequestId: "vid-1", Type: LogTypeRefund, Quota: 10, BillingKey: &terminalKey, Other: `{}`},
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1043, RequestId: "vid-1", Type: LogTypeRefund, Quota: 5, BillingKey: &deliveryRefundKey, Other: `{}`},
+		// Overlapping exclusion row: deferred AND legacy task adj AND typed video adjustment (must be subtracted once, never 3x)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1050, RequestId: "vid-overlap", Type: LogTypeRefund, Quota: 1, BillingKey: &overlapKey, Other: `{"usage_deferred":true,"task_id":"t-ov","actual_quota":0}`},
+		// Paired error row (excluded in overview/requests because user 1 has video-reserve on vid-1)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1060, RequestId: "vid-1", Type: LogTypeError, Quota: 0, Other: `{}`},
+		// Different user error row reusing same request_id (kept)
+		{UserId: 2, Username: "bob", Market: WalletMarketEnterprise, CreatedAt: 1065, RequestId: "vid-1", Type: LogTypeError, Quota: 0, Other: `{}`},
+		// Unrelated error row (kept)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1070, RequestId: "err-other", Type: LogTypeError, Quota: 0, Other: `{}`},
+		// Topup and system rows (kept in raw/overview, excluded in requests)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1080, RequestId: "", Type: LogTypeTopup, Quota: 100, Other: `{}`},
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1090, RequestId: "", Type: LogTypeSystem, Quota: 0, Other: `{}`},
+		// Row with NULL other and type=4 (matches prod id=1803132)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1100, RequestId: "null-other-sys", Type: LogTypeSystem, Quota: 0, Other: `PLACEHOLDER_SYS`},
+		// Row with NULL type while matching legacy task adjustment JSON (must be kept consistently)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1110, RequestId: "null-type-leg", Type: LogTypeConsume, Quota: 7, Other: `{"task_id":"t-null-type","actual_quota":7}`},
+		// Row with NULL type while matching a user video-reserve request_id (must be kept consistently)
+		{UserId: 1, Username: "alice", Market: WalletMarketEnterprise, CreatedAt: 1120, RequestId: "vid-1", Type: LogTypeError, Quota: 0, Other: `PLACEHOLDER_NULL_TYPE_VID`},
+	}
+	require.NoError(t, db.Create(&seed).Error)
+	require.NoError(t, db.Exec(`UPDATE logs SET other = NULL WHERE request_id IN ('null-other-consume', 'null-other-sys')`).Error)
+	require.NoError(t, db.Exec(`UPDATE logs SET request_id = NULL WHERE request_id = 'NULL_REQ'`).Error)
+	require.NoError(t, db.Exec(`UPDATE logs SET type = NULL WHERE request_id = 'null-type-leg' OR other = 'PLACEHOLDER_NULL_TYPE_VID'`).Error)
+
+	modes := []logViewMode{logViewRaw, logViewOverview, logViewRequests}
+	logTypes := []int{LogTypeUnknown, LogTypeTopup, LogTypeConsume, LogTypeManage, LogTypeSystem, LogTypeError, LogTypeRefund}
+	timeWindows := [][2]int64{
+		{0, 0},
+		{1010, 0},
+		{0, 1065},
+		{1000, 1120},
+		{1020, 1070},
+	}
+
+	for _, mode := range modes {
+		for _, lt := range logTypes {
+			for _, includeDeferred := range []bool{false, true} {
+				for _, win := range timeWindows {
+					startTS, endTS := win[0], win[1]
+					fastTotal, err := countAllLogsByExclusion(LOG_DB, lt, startTS, endTS, includeDeferred, mode)
+					require.NoError(t, err)
+
+					// Run unfiltered getAllLogs (uses fast count) and fetch all rows to verify total == len(rows).
+					rows, total, err := getAllLogs(lt, startTS, endTS, "", "", "", 0, 100, 0, "", "", includeDeferred, mode)
+					require.NoError(t, err)
+					require.Equal(t, int64(len(rows)), fastTotal,
+						"mode=%d type=%d includeDeferred=%v win=%v", mode, lt, includeDeferred, win)
+					require.Equal(t, fastTotal, total)
+
+					// Also verify filtered path (market=enterprise) matches exact same row set for this fixture.
+					fRows, fTotal, err := getAllLogs(lt, startTS, endTS, "", "", "", 0, 100, 0, "", "", includeDeferred, mode, WalletMarketEnterprise)
+					require.NoError(t, err)
+					require.Equal(t, fastTotal, fTotal,
+						"filtered mismatch mode=%d type=%d includeDeferred=%v win=%v", mode, lt, includeDeferred, win)
+					require.Len(t, fRows, len(rows))
+				}
+			}
+		}
+	}
+}

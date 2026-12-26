@@ -230,6 +230,13 @@ func InitLogDB() (err error) {
 			if err := BackfillChannelUsedQuotaGlobal(); err != nil {
 				return err
 			}
+			// Run partial-index creation asynchronously so a slow concurrent build
+			// cannot block startup or trigger blue-green deploy timeouts.
+			go func(logDB *gorm.DB) {
+				if err := EnsureLogQueryIndexesWithDB(logDB); err != nil {
+					common.SysError("background PostgreSQL log partial index check failed: " + err.Error())
+				}
+			}(LOG_DB)
 			return BackfillBeefTVTeamLogIDsOnce(DB, LOG_DB)
 		}
 		return
@@ -264,6 +271,13 @@ func InitLogDB() (err error) {
 		if err := BackfillChannelUsedQuotaGlobal(); err != nil {
 			return err
 		}
+		// Run partial-index creation asynchronously so a slow concurrent build
+		// cannot block startup or trigger blue-green deploy timeouts.
+		go func(logDB *gorm.DB) {
+			if err := EnsureLogQueryIndexesWithDB(logDB); err != nil {
+				common.SysError("background PostgreSQL log partial index check failed: " + err.Error())
+			}
+		}(LOG_DB)
 		return BackfillBeefTVTeamLogIDsOnce(DB, LOG_DB)
 	} else {
 		common.FatalLog(err)

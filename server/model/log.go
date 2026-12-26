@@ -936,13 +936,11 @@ func recordTaskBillingLog(params RecordTaskBillingLogParams, billingKey string) 
 	return exportVideoSubmissionQuotaData(username, params, "")
 }
 
-const deferredCursorHarnessUsagePattern = `%"usage_deferred":true%`
-
 func excludeDeferredCursorHarnessUsage(tx *gorm.DB, includeDeferred bool) *gorm.DB {
 	if includeDeferred {
 		return tx
 	}
-	return tx.Where("(logs.other IS NULL OR logs.other NOT LIKE ?)", deferredCursorHarnessUsagePattern)
+	return tx.Where("(logs.other IS NULL OR NOT (" + deferredUsageMatchSQL + "))")
 }
 
 type logViewMode int
@@ -975,6 +973,74 @@ func GetAllConsoleLogs(logType int, startTimestamp int64, endTimestamp int64, mo
 		mode = logViewOverview
 	}
 	return getAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, startIdx, num, channel, group, requestId, includeDeferred, mode, markets...)
+}
+
+// countAllLogsByExclusion computes the exact unfiltered admin log count using
+// total - COUNT(UNION of distinct excluded ids) inside one SQL statement so
+// PostgreSQL can combine idx_created_at_type (Index Only Scan) with partial
+// exclusion indexes instead of scanning full heap/other text for every row.
+func countAllLogsByExclusion(db *gorm.DB, logType int, startTimestamp, endTimestamp int64, includeDeferred bool, mode logViewMode) (int64, error) {
+	baseConds := make([]string, 0, 4)
+	baseArgs := make([]interface{}, 0, 4)
+	if logType != LogTypeUnknown {
+		baseConds = append(baseConds, "logs.type = ?")
+		baseArgs = append(baseArgs, logType)
+	}
+	if mode == logViewRequests {
+		baseConds = append(baseConds, "logs.type IN (2, 6, 5)")
+	}
+	if startTimestamp != 0 {
+		baseConds = append(baseConds, "logs.created_at >= ?")
+		baseArgs = append(baseArgs, startTimestamp)
+	}
+	if endTimestamp != 0 {
+		baseConds = append(baseConds, "logs.created_at <= ?")
+		baseArgs = append(baseArgs, endTimestamp)
+	}
+	baseWhere := ""
+	if len(baseConds) > 0 {
+		baseWhere = " WHERE " + strings.Join(baseConds, " AND ")
+	}
+
+	excBranches := make([]string, 0, 4)
+	if !includeDeferred {
+		excBranches = append(excBranches, deferredUsageMatchSQL)
+	}
+	if mode == logViewRequests || mode == logViewOverview {
+		if logType == LogTypeUnknown || logType == LogTypeConsume || logType == LogTypeRefund {
+			excBranches = append(excBranches, legacyTaskAdjustmentMatchSQL)
+		}
+		excBranches = append(excBranches, typedVideoAdjustmentMatchSQL)
+		if logType == LogTypeUnknown || logType == LogTypeError {
+			excBranches = append(excBranches, pairedVideoReserveErrorExistsSQL)
+		}
+	}
+
+	var total int64
+	if len(excBranches) == 0 {
+		query := "SELECT COUNT(*) AS total FROM logs" + baseWhere
+		if err := db.Raw(query, baseArgs...).Scan(&total).Error; err != nil {
+			return 0, err
+		}
+		return total, nil
+	}
+
+	unionParts := make([]string, 0, len(excBranches))
+	args := make([]interface{}, 0, len(baseArgs)*(1+len(excBranches)))
+	args = append(args, baseArgs...)
+	for _, branch := range excBranches {
+		where := " WHERE (" + branch + ")"
+		if baseWhere != "" {
+			where = baseWhere + " AND (" + branch + ")"
+		}
+		unionParts = append(unionParts, "SELECT logs.id FROM logs"+where)
+		args = append(args, baseArgs...)
+	}
+	query := "SELECT (SELECT COUNT(*) FROM logs" + baseWhere + ") - (SELECT COUNT(*) FROM (" + strings.Join(unionParts, " UNION ") + ") AS excluded_logs) AS total"
+	if err := db.Raw(query, args...).Scan(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, includeDeferred bool, mode logViewMode, markets ...string) (logs []*Log, total int64, err error) {
@@ -1018,7 +1084,14 @@ func getAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	case logViewOverview:
 		tx = excludeTaskAdjustments(tx)
 	}
-	err = tx.Model(&Log{}).Count(&total).Error
+	hasMarketFilter := len(markets) > 0 && markets[0] != ""
+	isPostgres := LOG_DB != nil && LOG_DB.Dialector != nil && LOG_DB.Dialector.Name() == "postgres"
+	useFastCount := isPostgres && modelName == "" && username == "" && tokenName == "" && requestId == "" && channel == 0 && group == "" && !hasMarketFilter
+	if useFastCount {
+		total, err = countAllLogsByExclusion(LOG_DB, logType, startTimestamp, endTimestamp, includeDeferred, mode)
+	} else {
+		err = tx.Model(&Log{}).Count(&total).Error
+	}
 	if err != nil {
 		return nil, 0, err
 	}

@@ -1,7 +1,10 @@
 package model
 
 import (
+	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -19,7 +22,164 @@ const (
 	videoDeliveryRefundBillingKeyMax = "video-delivery-refund;"
 	videoReserveBillingKeyMin        = "video-reserve:"
 	videoReserveBillingKeyMax        = "video-reserve;"
+
+	deferredCursorHarnessUsagePattern = `%"usage_deferred":true%`
+
+	// Column-only SQL predicates shared by row filtering, exclusion counting,
+	// and PostgreSQL partial index DDL so predicates never drift.
+	deferredUsagePredicateCols             = `other LIKE '` + deferredCursorHarnessUsagePattern + `'`
+	legacyTaskAdjPredicateCols             = `type IN (2, 6) AND other LIKE '%"task_id":%' AND other LIKE '%"actual_quota":%' AND request_id <> ''`
+	videoReserveBillingKeyRangeSQL         = "billing_key >= '" + videoReserveBillingKeyMin + "' AND billing_key < '" + videoReserveBillingKeyMax + "'"
+	typedVideoAdjPredicateCols             = "((billing_key >= '" + videoAcceptBillingKeyMin + "' AND billing_key < '" + videoAcceptBillingKeyMax + "') OR (billing_key >= '" + videoTerminalBillingKeyMin + "' AND billing_key < '" + videoTerminalBillingKeyMax + "') OR (billing_key >= '" + videoDeliveryRefundBillingKeyMin + "' AND billing_key < '" + videoDeliveryRefundBillingKeyMax + "'))"
+	deferredUsageMatchSQL                  = `logs.other LIKE '` + deferredCursorHarnessUsagePattern + `'`
+	legacyTaskAdjustmentMatchSQL           = `logs.type IN (2, 6) AND logs.other LIKE '%"task_id":%' AND logs.other LIKE '%"actual_quota":%' AND logs.request_id <> ''`
+	typedVideoAdjustmentMatchSQL           = "((logs.billing_key >= '" + videoAcceptBillingKeyMin + "' AND logs.billing_key < '" + videoAcceptBillingKeyMax + "') OR (logs.billing_key >= '" + videoTerminalBillingKeyMin + "' AND logs.billing_key < '" + videoTerminalBillingKeyMax + "') OR (logs.billing_key >= '" + videoDeliveryRefundBillingKeyMin + "' AND logs.billing_key < '" + videoDeliveryRefundBillingKeyMax + "'))"
+	pairedVideoReserveErrorExistsSQL       = "logs.type = 5 AND logs.request_id <> '' AND EXISTS (SELECT 1 FROM logs AS reservation WHERE reservation.user_id = logs.user_id AND reservation.request_id = logs.request_id AND reservation." + videoReserveBillingKeyRangeSQL + ")"
+	logPartialIndexAdvisoryLockID    int64 = 0x6265656674766c69
 )
+
+type logPartialIndexDef struct {
+	name      string
+	keyCols   string
+	predicate string
+}
+
+func logPartialIndexDefs() []logPartialIndexDef {
+	return []logPartialIndexDef{
+		{
+			name:      "idx_logs_video_reserve_user_req",
+			keyCols:   "user_id, request_id",
+			predicate: videoReserveBillingKeyRangeSQL,
+		},
+		{
+			name:      "idx_logs_usage_deferred_created_at",
+			keyCols:   "created_at, type, id",
+			predicate: deferredUsagePredicateCols,
+		},
+		{
+			name:      "idx_logs_legacy_task_adj_created_at",
+			keyCols:   "created_at, type, id",
+			predicate: legacyTaskAdjPredicateCols,
+		},
+		{
+			name:      "idx_logs_video_adj_created_at",
+			keyCols:   "created_at, type, id",
+			predicate: typedVideoAdjPredicateCols,
+		},
+	}
+}
+
+func quotePGIdent(ident string) string {
+	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
+}
+
+// EnsureLogQueryIndexesWithDB creates PostgreSQL partial indexes supporting
+// fast admin/user log filtering and exclusion counting without blocking writes.
+// Uses a single dedicated *sql.Conn with a non-blocking session advisory lock,
+// schema-qualified DDL, indrelid/key-column verification, and active-build
+// detection so concurrent blue-green slots never race or drop active builds.
+func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return fmt.Errorf("log index migration failed to get sql.DB: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("log index migration failed to acquire dedicated connection: %w", err)
+	}
+	defer conn.Close()
+
+	var locked bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", logPartialIndexAdvisoryLockID).Scan(&locked); err != nil {
+		return fmt.Errorf("log index migration failed to acquire advisory lock: %w", err)
+	}
+	if !locked {
+		common.SysLog("skipping PostgreSQL log partial index check: another instance holds the advisory lock")
+		return nil
+	}
+	defer func() {
+		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer unlockCancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", logPartialIndexAdvisoryLockID)
+	}()
+
+	var schemaName, tableName string
+	var tableOID int64
+	err = conn.QueryRowContext(ctx, `
+		SELECT n.nspname, c.relname, c.oid
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.oid = to_regclass('logs')
+	`).Scan(&schemaName, &tableName, &tableOID)
+	if err != nil {
+		// Table not created yet (or unreachable via search_path); skip safely.
+		return nil
+	}
+	qualifiedTable := quotePGIdent(schemaName) + "." + quotePGIdent(tableName)
+
+	var activeBuilds int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_progress_create_index WHERE relid = $1", tableOID).Scan(&activeBuilds); err != nil {
+		return fmt.Errorf("log index migration failed to inspect pg_stat_progress_create_index: %w", err)
+	}
+	if activeBuilds > 0 {
+		common.SysLog(fmt.Sprintf("skipping PostgreSQL log partial index check: %d build(s) already active on %s", activeBuilds, qualifiedTable))
+		return nil
+	}
+
+	defs := logPartialIndexDefs()
+	for _, def := range defs {
+		var idxRelID int64
+		var valid bool
+		var keyCols string
+		err := conn.QueryRowContext(ctx, `
+			SELECT i.indrelid, i.indisvalid,
+			       COALESCE((
+			           SELECT string_agg(a.attname, ', ' ORDER BY k.ord)
+			           FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+			           LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+			       ), '') AS key_cols
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_index i ON i.indexrelid = c.oid
+			WHERE n.nspname = $1 AND c.relname = $2
+		`, schemaName, def.name).Scan(&idxRelID, &valid, &keyCols)
+		if err == nil {
+			if idxRelID != tableOID {
+				common.SysError(fmt.Sprintf("log partial index %s.%s belongs to unexpected table oid=%d (expected %d); skipping", schemaName, def.name, idxRelID, tableOID))
+				continue
+			}
+			if valid {
+				if keyCols != def.keyCols {
+					common.SysError(fmt.Sprintf("log partial index %s.%s has unexpected key columns (%s != %s); manual review required", schemaName, def.name, keyCols, def.keyCols))
+				}
+				continue
+			}
+			qualifiedIdx := quotePGIdent(schemaName) + "." + quotePGIdent(def.name)
+			common.SysLog("dropping invalid PostgreSQL log index before recreate: " + qualifiedIdx)
+			if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+qualifiedIdx); err != nil {
+				return fmt.Errorf("failed to drop invalid log index %s: %w", qualifiedIdx, err)
+			}
+		}
+		createSQL := fmt.Sprintf(
+			"CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s) WHERE %s",
+			quotePGIdent(def.name),
+			qualifiedTable,
+			def.keyCols,
+			def.predicate,
+		)
+		common.SysLog("creating PostgreSQL log partial index concurrently: " + schemaName + "." + def.name)
+		if _, err := conn.ExecContext(ctx, createSQL); err != nil {
+			return fmt.Errorf("failed to create log index %s.%s: %w", schemaName, def.name, err)
+		}
+	}
+	return nil
+}
 
 // Only the console request view folds adjustment rows. The stored journal and
 // statistics queries continue to use their original amounts and row identities.
@@ -33,26 +193,24 @@ func excludeTaskAdjustments(tx *gorm.DB) *gorm.DB {
 func excludeTaskAdjustmentsForUser(tx *gorm.DB, userID int) *gorm.DB {
 	// Legacy task settlement rows carry task_id plus actual_quota. They are not
 	// receipts; projectTaskUsageLogs still reads them after the page is loaded.
-	tx = tx.Where(`NOT (logs.type IN ? AND logs.other LIKE ? AND logs.other LIKE ? AND logs.request_id <> '')`,
-		[]int{LogTypeConsume, LogTypeRefund}, `%"task_id":%`, `%"actual_quota":%`)
+	// Guard all nullable columns explicitly so 3-valued SQL logic matches
+	// positive exclusion counts.
+	tx = tx.Where("(logs.type IS NULL OR logs.other IS NULL OR logs.request_id IS NULL OR NOT (" + legacyTaskAdjustmentMatchSQL + "))")
 	// Video journals keep reserve / accept / terminal / delivery-refund as separate
 	// rows. Only video-reserve:* is a receipt. NULL billing_key must stay visible:
 	// SQL inequality on NULL is unknown and would otherwise drop ordinary usage.
-	tx = tx.Where(`(logs.billing_key IS NULL OR NOT ((logs.billing_key >= ? AND logs.billing_key < ?) OR (logs.billing_key >= ? AND logs.billing_key < ?) OR (logs.billing_key >= ? AND logs.billing_key < ?)))`,
-		videoAcceptBillingKeyMin, videoAcceptBillingKeyMax,
-		videoTerminalBillingKeyMin, videoTerminalBillingKeyMax,
-		videoDeliveryRefundBillingKeyMin, videoDeliveryRefundBillingKeyMax)
+	// Inline literals keep PostgreSQL partial-index predicate matching deterministic.
+	tx = tx.Where("(logs.billing_key IS NULL OR NOT " + typedVideoAdjustmentMatchSQL + ")")
 	// Failed submissions also write a same-request error row with empty other.
 	// Single-user queries materialize the user's reserve-key set via IN; admin
-	// queries use EXISTS so PostgreSQL can hash the reserve-key SubPlan once
-	// instead of re-scanning all video-reserve rows per error row.
+	// queries use EXISTS backed by idx_logs_video_reserve_user_req.
 	// Do not LIKE-scan the log table.
 	if userID > 0 {
-		return tx.Where(`NOT (logs.type = ? AND logs.user_id = ? AND logs.request_id <> '' AND logs.request_id IN (SELECT reservation.request_id FROM logs AS reservation WHERE reservation.user_id = ? AND reservation.request_id <> '' AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
-			LogTypeError, userID, userID, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
+		return tx.Where("(logs.type IS NULL OR logs.user_id IS NULL OR logs.type <> ? OR logs.user_id <> ? OR logs.request_id IS NULL OR logs.request_id = '' OR logs.request_id NOT IN (SELECT reservation.request_id FROM logs AS reservation WHERE reservation.user_id = ? AND reservation.request_id <> '' AND reservation."+videoReserveBillingKeyRangeSQL+"))",
+			LogTypeError, userID, userID)
 	}
-	return tx.Where(`NOT (logs.type = ? AND logs.request_id <> '' AND EXISTS (SELECT 1 FROM logs AS reservation WHERE reservation.request_id = logs.request_id AND reservation.user_id = logs.user_id AND reservation.billing_key >= ? AND reservation.billing_key < ?))`,
-		LogTypeError, videoReserveBillingKeyMin, videoReserveBillingKeyMax)
+	return tx.Where("(logs.type IS NULL OR logs.type <> ? OR logs.request_id IS NULL OR logs.request_id = '' OR NOT EXISTS (SELECT 1 FROM logs AS reservation WHERE reservation.user_id = logs.user_id AND reservation.request_id = logs.request_id AND reservation."+videoReserveBillingKeyRangeSQL+"))",
+		LogTypeError)
 }
 
 func projectTaskUsageLogs(logs []*Log) error {
