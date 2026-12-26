@@ -40,14 +40,14 @@ type Log struct {
 	TokenId          int     `json:"token_id" gorm:"default:0;index"`
 	Group            string  `json:"group" gorm:"index"`
 	Ip               string  `json:"ip" gorm:"index;default:''"`
-	RequestId        string  `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
+	RequestId        string  `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id"`
 	Market           string  `json:"market" gorm:"type:varchar(16);index;default:'domestic'"`
-	SiteVariant      string  `json:"site_variant" gorm:"type:varchar(16);index;default:'cn'"`
-	EntryHost        string  `json:"entry_host" gorm:"type:varchar(255);index;default:''"`
-	TokenSiteScope   string  `json:"token_site_scope" gorm:"type:varchar(16);index;default:'domestic'"`
-	PricebookID      string  `json:"pricebook_id" gorm:"type:varchar(64);index;default:''"`
-	PricingVersion   string  `json:"pricing_version" gorm:"type:varchar(128);index;default:''"`
-	BillingCurrency  string  `json:"billing_currency" gorm:"type:varchar(16);index;default:''"`
+	SiteVariant      string  `json:"site_variant" gorm:"type:varchar(16);default:'cn'"`
+	EntryHost        string  `json:"entry_host" gorm:"type:varchar(255)"`
+	TokenSiteScope   string  `json:"token_site_scope" gorm:"type:varchar(16);default:'domestic'"`
+	PricebookID      string  `json:"pricebook_id" gorm:"type:varchar(64)"`
+	PricingVersion   string  `json:"pricing_version" gorm:"type:varchar(128)"`
+	BillingCurrency  string  `json:"billing_currency" gorm:"type:varchar(16)"`
 	BillingKey       *string `json:"-" gorm:"type:varchar(96);uniqueIndex:ux_logs_billing_key"`
 	Other            string  `json:"other"`
 }

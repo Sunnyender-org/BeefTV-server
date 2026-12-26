@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -203,10 +205,263 @@ func ensurePGPartialIndexes(db *gorm.DB, lockID int64, label string, defs []pgPa
 	return nil
 }
 
+var logEmptyStringDefaultColumns = []string{
+	"request_id",
+	"entry_host",
+	"pricebook_id",
+	"pricing_version",
+	"billing_currency",
+}
+
+func unusedLogIndexNames() []string {
+	return []string{
+		"idx_logs_site_variant",
+		"idx_logs_entry_host",
+		"idx_logs_token_site_scope",
+		"idx_logs_pricebook_id",
+		"idx_logs_pricing_version",
+		"idx_logs_billing_currency",
+	}
+}
+
+func buildDropPGLogEmptyStringDefaultsSQL(schemaName, tableName string, cols []string) string {
+	if len(cols) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(cols))
+	for _, col := range cols {
+		parts = append(parts, "ALTER COLUMN "+quotePGIdent(col)+" DROP DEFAULT")
+	}
+	return fmt.Sprintf(
+		"ALTER TABLE %s.%s %s",
+		quotePGIdent(schemaName),
+		quotePGIdent(tableName),
+		strings.Join(parts, ", "),
+	)
+}
+
+// dropPGLogEmptyStringDefaults removes legacy ”::character varying defaults
+// from the five Log varchar columns before AutoMigrate runs. On
+// gorm.io/driver/postgres@v1.5.2, empty string defaults fail regex parsing in
+// ColumnTypes and trigger an ACCESS EXCLUSIVE `ALTER COLUMN ... TYPE varchar(N)`
+// on every startup even when tags omit `default:”`.
+func dropPGLogEmptyStringDefaults(db *gorm.DB) error {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		common.SysError("log default cleanup failed to get sql.DB: " + err.Error())
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		common.SysError("log default cleanup failed to acquire dedicated connection: " + err.Error())
+		return nil
+	}
+	defer conn.Close()
+
+	var schemaName, tableName string
+	var tableOID int64
+	err = conn.QueryRowContext(ctx, `
+		SELECT n.nspname, c.relname, c.oid
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.oid = to_regclass('logs')
+	`).Scan(&schemaName, &tableName, &tableOID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			common.SysError("log default cleanup failed to resolve logs table: " + err.Error())
+		}
+		return nil
+	}
+
+	rows, err := conn.QueryContext(ctx, `
+		SELECT a.attname
+		FROM pg_attribute a
+		JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+		WHERE a.attrelid = $1
+		  AND NOT a.attisdropped
+		  AND a.attname IN ('request_id', 'entry_host', 'pricebook_id', 'pricing_version', 'billing_currency')
+		  AND pg_get_expr(ad.adbin, ad.adrelid) = $2
+	`, tableOID, "''::character varying")
+	if err != nil {
+		common.SysError("log default cleanup failed to inspect column defaults: " + err.Error())
+		return nil
+	}
+	found := make(map[string]struct{}, len(logEmptyStringDefaultColumns))
+	for rows.Next() {
+		var col string
+		if scanErr := rows.Scan(&col); scanErr != nil {
+			_ = rows.Close()
+			common.SysError("log default cleanup failed to scan column default: " + scanErr.Error())
+			return nil
+		}
+		found[col] = struct{}{}
+	}
+	if err := rows.Close(); err != nil {
+		common.SysError("log default cleanup failed to close rows: " + err.Error())
+		return nil
+	}
+	if err := rows.Err(); err != nil {
+		common.SysError("log default cleanup row iteration failed: " + err.Error())
+		return nil
+	}
+
+	matched := make([]string, 0, len(found))
+	for _, col := range logEmptyStringDefaultColumns {
+		if _, ok := found[col]; ok {
+			matched = append(matched, col)
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	ddl := buildDropPGLogEmptyStringDefaultsSQL(schemaName, tableName, matched)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		common.SysError("log default cleanup failed to start transaction: " + err.Error())
+		return nil
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL lock_timeout = '3s'"); err != nil {
+		common.SysError("log default cleanup failed to set lock_timeout: " + err.Error())
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		common.SysError(fmt.Sprintf("log default cleanup skipped (will retry on next boot): %v", err))
+		return nil
+	}
+	if err := tx.Commit(); err != nil {
+		common.SysError(fmt.Sprintf("log default cleanup commit failed (will retry on next boot): %v", err))
+		return nil
+	}
+	common.SysLog(fmt.Sprintf("dropped legacy empty-string defaults on %s.%s: %s", schemaName, tableName, strings.Join(matched, ", ")))
+	return nil
+}
+
+// dropPGUnusedIndexes drops unused non-primary, non-unique PostgreSQL indexes
+// concurrently using the same advisory-lock and active-build guards as
+// ensurePGPartialIndexes.
+func dropPGUnusedIndexes(db *gorm.DB, lockID int64, label, table string, indexNames []string) error {
+	if db == nil || db.Dialector == nil || db.Dialector.Name() != "postgres" || len(indexNames) == 0 {
+		return nil
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return fmt.Errorf("%s unused index cleanup failed to get sql.DB: %w", label, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("%s unused index cleanup failed to acquire dedicated connection: %w", label, err)
+	}
+	defer conn.Close()
+
+	var locked bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked); err != nil {
+		return fmt.Errorf("%s unused index cleanup failed to acquire advisory lock: %w", label, err)
+	}
+	if !locked {
+		common.SysLog(fmt.Sprintf("skipping PostgreSQL %s unused index cleanup: another instance holds the advisory lock", label))
+		return nil
+	}
+	defer func() {
+		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer unlockCancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID)
+	}()
+
+	var schemaName, tableName string
+	var tableOID int64
+	err = conn.QueryRowContext(ctx, `
+		SELECT n.nspname, c.relname, c.oid
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.oid = to_regclass($1)
+	`, table).Scan(&schemaName, &tableName, &tableOID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("%s unused index cleanup failed to resolve %s: %w", label, table, err)
+	}
+
+	var activeBuilds int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_progress_create_index WHERE relid = $1", tableOID).Scan(&activeBuilds); err != nil {
+		return fmt.Errorf("%s unused index cleanup failed to inspect pg_stat_progress_create_index for %s: %w", label, table, err)
+	}
+	if activeBuilds > 0 {
+		qualifiedTable := quotePGIdent(schemaName) + "." + quotePGIdent(tableName)
+		common.SysLog(fmt.Sprintf("skipping PostgreSQL %s unused index cleanup: %d build(s) already active on %s", label, activeBuilds, qualifiedTable))
+		return nil
+	}
+
+	for _, idxName := range indexNames {
+		var idxRelID int64
+		var isPrimary, isUnique bool
+		err := conn.QueryRowContext(ctx, `
+			SELECT i.indrelid, i.indisprimary, i.indisunique
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_index i ON i.indexrelid = c.oid
+			WHERE n.nspname = $1 AND c.relname = $2
+		`, schemaName, idxName).Scan(&idxRelID, &isPrimary, &isUnique)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return fmt.Errorf("%s unused index cleanup failed to inspect index %s.%s: %w", label, schemaName, idxName, err)
+		}
+		if idxRelID != tableOID || isPrimary || isUnique {
+			common.SysError(fmt.Sprintf("%s unused index %s.%s failed safety check (indrelid=%d expected=%d primary=%v unique=%v); skipping", label, schemaName, idxName, idxRelID, tableOID, isPrimary, isUnique))
+			continue
+		}
+		qualifiedIdx := quotePGIdent(schemaName) + "." + quotePGIdent(idxName)
+		common.SysLog(fmt.Sprintf("dropping unused PostgreSQL %s index concurrently: %s", label, qualifiedIdx))
+		if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+qualifiedIdx); err != nil {
+			return fmt.Errorf("failed to drop unused %s index %s: %w", label, qualifiedIdx, err)
+		}
+	}
+	return nil
+}
+
+// DropUnusedLogIndexesWithDB removes the six legacy single-column Log indexes
+// that have no WHERE callers. Uses concurrent drop on PostgreSQL and standard
+// migrator DropIndex on other dialects.
+func DropUnusedLogIndexesWithDB(db *gorm.DB) error {
+	if db == nil || db.Dialector == nil {
+		return nil
+	}
+	if db.Dialector.Name() == "postgres" {
+		return dropPGUnusedIndexes(db, logPartialIndexAdvisoryLockID, "log", "logs", unusedLogIndexNames())
+	}
+	for _, name := range unusedLogIndexNames() {
+		if db.Migrator().HasIndex(&Log{}, name) {
+			if err := db.Migrator().DropIndex(&Log{}, name); err != nil {
+				return fmt.Errorf("failed to drop unused log index %s: %w", name, err)
+			}
+		}
+	}
+	return nil
+}
+
 // EnsureLogQueryIndexesWithDB creates PostgreSQL partial indexes supporting
-// fast admin/user log filtering and exclusion counting without blocking writes.
+// fast admin/user log filtering and exclusion counting without blocking writes,
+// and drops the six unused legacy single-column Log indexes.
 func EnsureLogQueryIndexesWithDB(db *gorm.DB) error {
-	return ensurePGPartialIndexes(db, logPartialIndexAdvisoryLockID, "log", logPartialIndexDefs())
+	if err := ensurePGPartialIndexes(db, logPartialIndexAdvisoryLockID, "log", logPartialIndexDefs()); err != nil {
+		return err
+	}
+	return dropPGUnusedIndexes(db, logPartialIndexAdvisoryLockID, "log", "logs", unusedLogIndexNames())
 }
 
 // Only the console request view folds adjustment rows. The stored journal and

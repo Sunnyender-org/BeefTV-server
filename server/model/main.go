@@ -320,6 +320,7 @@ func migrateDB() error {
 	}
 
 	detectChannelUsedQuotaGlobalBackfill()
+	_ = dropPGLogEmptyStringDefaults(DB)
 	migrations := primaryMigrationModels()
 	models := make([]interface{}, 0, len(migrations))
 	for _, migration := range migrations {
@@ -382,6 +383,7 @@ func migrateDBFast() error {
 	var wg sync.WaitGroup
 
 	detectChannelUsedQuotaGlobalBackfill()
+	_ = dropPGLogEmptyStringDefaults(DB)
 	migrations := primaryMigrationModels()
 	// 动态计算migration数量，确保errChan缓冲区足够大
 	errChan := make(chan error, len(migrations))
@@ -449,6 +451,7 @@ func ensureUserSubscriptionRefreshGrantColumn() error {
 
 func migrateLOGDB() error {
 	var err error
+	_ = dropPGLogEmptyStringDefaults(LOG_DB)
 	if err = LOG_DB.AutoMigrate(&Log{}); err != nil {
 		return err
 	}
