@@ -87,8 +87,10 @@ func videoPollingPartialIndexDefs() []pgPartialIndexDef {
 		sqlQuoteLiteral(string(TaskStatusFailure)),
 	)
 	deliveryRefundPredicate := fmt.Sprintf(
-		"status = %s AND CAST(private_data AS TEXT) LIKE '%%\"billing_state\":\"refunded\"%%' AND CAST(private_data AS TEXT) LIKE '%%\"video_delivery_state\":\"failed\"%%'",
+		"status = %s AND CAST(private_data AS TEXT) LIKE %s AND CAST(private_data AS TEXT) LIKE %s",
 		sqlQuoteLiteral(string(TaskStatusFailure)),
+		sqlQuoteLiteral(taskBillingStateRefundedPattern),
+		sqlQuoteLiteral(taskVideoDeliveryStateFailedPattern),
 	)
 	return []pgPartialIndexDef{
 		{
@@ -121,23 +123,35 @@ func videoPollingPartialIndexDefs() []pgPartialIndexDef {
 			keyCols:   "next_poll_at, channel_id, lease_until, task_id",
 			predicate: "active = true",
 		},
+		{
+			table:     "video_deliveries",
+			name:      "idx_video_deliveries_claimable",
+			keyCols:   "next_attempt, lease_until, id",
+			predicate: "state IN ('pending', 'cleanup') OR (state = 'ready' AND cos_state = 'pending')",
+		},
+		{
+			table:     "image_transfers",
+			name:      "idx_image_transfers_active_expires",
+			keyCols:   "expires_at",
+			predicate: "state <> 'expired'",
+		},
 	}
 }
 
 // EnsureVideoPollingIndexesWithDB creates PostgreSQL partial indexes supporting
-// fast video poll discovery, active due-queue scans, and submission log recovery
-// without blocking writes.
+// fast video poll discovery, active due-queue scans, submission log recovery,
+// video delivery claims, and active image transfer expiry without blocking writes.
 func EnsureVideoPollingIndexesWithDB(db *gorm.DB) error {
 	return ensurePGPartialIndexes(db, videoPollingPartialIndexAdvisoryLockID, "video polling", videoPollingPartialIndexDefs())
 }
 
 func IsVideoTaskPlatform(platform constant.TaskPlatform) bool {
-	switch platform {
-	case constant.TaskPlatformSuno, constant.TaskPlatformMidjourney, constant.TaskPlatformGptImage, constant.TaskPlatformPresentation, constant.TaskPlatformOnlineImage, constant.TaskPlatformOnlineVideoPending, constant.TaskPlatformSyncImage:
-		return false
-	default:
-		return true
+	for _, nonVideo := range nonVideoTaskPlatforms {
+		if platform == nonVideo {
+			return false
+		}
 	}
+	return true
 }
 
 func videoTasks(db *gorm.DB) *gorm.DB {

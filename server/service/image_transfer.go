@@ -272,11 +272,17 @@ func executeImageTransfer(parent context.Context, row *model.ImageTransfer) (Gen
 // RecoverImageTransfers re-fetches only saved supplier result URLs. This code
 // has no provider-create or ledger dependency, including after restart.
 func RecoverImageTransfers(ctx context.Context) error {
+	return recoverImageTransfers(ctx, true)
+}
+
+func recoverImageTransfers(ctx context.Context, runExpire bool) error {
 	if model.DB == nil {
 		return nil
 	}
-	if err := model.ExpireImageTransfers(model.DB.WithContext(ctx), time.Now().Unix()); err != nil {
-		return err
+	if runExpire {
+		if err := model.ExpireImageTransfers(model.DB.WithContext(ctx), time.Now().Unix()); err != nil {
+			return err
+		}
 	}
 	if !COSImageTransferEnabled() {
 		return nil
@@ -292,11 +298,9 @@ func RecoverImageTransfers(ctx context.Context) error {
 func StartImageTransferRecoveryTask() {
 	// Expiry must not wait behind two long-running transfers or a CF outage.
 	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
+		runExpire := func() {
 			if model.DB == nil {
-				continue
+				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := model.ExpireImageTransfers(model.DB.WithContext(ctx), time.Now().Unix())
@@ -304,6 +308,12 @@ func StartImageTransferRecoveryTask() {
 			if err != nil {
 				common.SysLog("image_transfer stage=expire state=pending code=cleanup_unavailable")
 			}
+		}
+		runExpire()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			runExpire()
 		}
 	}()
 	// Admission bounds local control-plane work; it does not restrict image
@@ -313,7 +323,7 @@ func StartImageTransferRecoveryTask() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 			for {
-				if err := RecoverImageTransfers(context.Background()); err != nil {
+				if err := recoverImageTransfers(context.Background(), false); err != nil {
 					common.SysLog("image_transfer stage=recovery state=pending code=recovery_unavailable")
 				}
 				<-ticker.C

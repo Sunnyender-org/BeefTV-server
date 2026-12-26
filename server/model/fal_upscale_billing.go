@@ -30,6 +30,11 @@ func TaskTerminalLogReadySQL(taskAlias string) (string, []any) {
 		[]any{TaskStatusFailure, TaskStatusSuccess, constant.TaskPlatformFalUpscale, `%"billing_state":"%`}
 }
 
+const (
+	taskBillingStateRefundedPattern     = `%"billing_state":"refunded"%`
+	taskVideoDeliveryStateFailedPattern = `%"video_delivery_state":"failed"%`
+)
+
 // TaskDeliveryRefundLogReadySQL matches tasks refunded after initial settlement
 // due to permanent delivery failure so submission logs advance to version 4.
 func TaskDeliveryRefundLogReadySQL(taskAlias string) (string, []any) {
@@ -38,7 +43,7 @@ func TaskDeliveryRefundLogReadySQL(taskAlias string) (string, []any) {
 		cast = "CAST(" + taskAlias + ".private_data AS CHAR)"
 	}
 	return "(" + taskAlias + ".status = ? AND " + cast + " LIKE ? AND " + cast + " LIKE ?)",
-		[]any{TaskStatusFailure, `%"billing_state":"refunded"%`, `%"video_delivery_state":"failed"%`}
+		[]any{TaskStatusFailure, taskBillingStateRefundedPattern, taskVideoDeliveryStateFailedPattern}
 }
 
 // PublishFalUpscaleResult exposes a completed result without touching money.

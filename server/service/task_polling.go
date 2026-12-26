@@ -148,6 +148,13 @@ func taskRefundAllowed(task *model.Task) bool {
 	return true
 }
 
+func selectPollingTasks(limit int) []*model.Task {
+	if VideoPollingEnabled() {
+		return model.GetUnfinishedSunoTasks(limit)
+	}
+	return model.GetAllUnFinishSyncTasks(limit)
+}
+
 // TaskPollingLoop 主轮询循环，每 15 秒检查一次未完成的任务
 func TaskPollingLoop() {
 	for {
@@ -155,10 +162,7 @@ func TaskPollingLoop() {
 		common.SysLog("任务进度轮询开始")
 		ctx := context.TODO()
 		sweepTimedOutTasks(ctx)
-		allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)
-		if VideoPollingEnabled() {
-			allTasks = model.GetUnfinishedSunoTasks(constant.TaskQueryLimit)
-		}
+		allTasks := selectPollingTasks(constant.TaskQueryLimit)
 		platformTask := make(map[constant.TaskPlatform][]*model.Task)
 		for _, t := range allTasks {
 			if t.Status == model.TaskStatusSubmitting || t.Status == model.TaskStatusReconciling {

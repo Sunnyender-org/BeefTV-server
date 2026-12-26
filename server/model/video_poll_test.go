@@ -245,7 +245,7 @@ func TestVideoPollFinishBeforeClaimWritePreservesBackoff(t *testing.T) {
 func TestVideoPollingPartialIndexDefsAndNonPGNoOp(t *testing.T) {
 	pollDB(t)
 	defs := videoPollingPartialIndexDefs()
-	require.Len(t, defs, 5)
+	require.Len(t, defs, 7)
 	byName := make(map[string]pgPartialIndexDef, len(defs))
 	for _, d := range defs {
 		byName[d.name] = d
@@ -266,9 +266,11 @@ func TestVideoPollingPartialIndexDefsAndNonPGNoOp(t *testing.T) {
 	refundSQL, refundArgs := TaskDeliveryRefundLogReadySQL("t")
 	require.Contains(t, refundSQL, "status = ?")
 	require.Equal(t, TaskStatusFailure, refundArgs[0])
+	require.Equal(t, taskBillingStateRefundedPattern, refundArgs[1])
+	require.Equal(t, taskVideoDeliveryStateFailedPattern, refundArgs[2])
 	require.Contains(t, refund.predicate, `status = 'FAILURE'`)
-	require.Contains(t, refund.predicate, `%"billing_state":"refunded"%`)
-	require.Contains(t, refund.predicate, `%"video_delivery_state":"failed"%`)
+	require.Contains(t, refund.predicate, sqlQuoteLiteral(taskBillingStateRefundedPattern))
+	require.Contains(t, refund.predicate, sqlQuoteLiteral(taskVideoDeliveryStateFailedPattern))
 
 	lag, ok := byName["idx_video_submissions_log_lag"]
 	require.True(t, ok)
@@ -285,9 +287,30 @@ func TestVideoPollingPartialIndexDefsAndNonPGNoOp(t *testing.T) {
 	require.Equal(t, "video_polls", due.table)
 	require.Equal(t, "next_poll_at, channel_id, lease_until, task_id", due.keyCols)
 
+	claimable, ok := byName["idx_video_deliveries_claimable"]
+	require.True(t, ok)
+	require.Equal(t, "video_deliveries", claimable.table)
+	require.Equal(t, "next_attempt, lease_until, id", claimable.keyCols)
+	require.Equal(t, "state IN ('pending', 'cleanup') OR (state = 'ready' AND cos_state = 'pending')", claimable.predicate)
+
+	imgExpires, ok := byName["idx_image_transfers_active_expires"]
+	require.True(t, ok)
+	require.Equal(t, "image_transfers", imgExpires.table)
+	require.Equal(t, "expires_at", imgExpires.keyCols)
+	require.Equal(t, "state <> 'expired'", imgExpires.predicate)
+
 	// Nil and non-PostgreSQL (SQLite) handles safely no-op.
 	require.NoError(t, EnsureVideoPollingIndexesWithDB(nil))
 	require.NoError(t, EnsureVideoPollingIndexesWithDB(DB))
+}
+
+func TestIsVideoTaskPlatformMatchesNonVideoList(t *testing.T) {
+	for _, p := range nonVideoTaskPlatforms {
+		require.False(t, IsVideoTaskPlatform(p), "platform %s should be non-video", p)
+	}
+	for _, p := range []constant.TaskPlatform{"54", constant.TaskPlatformFalUpscale, constant.TaskPlatformManagedAudio, constant.TaskPlatform("seedance")} {
+		require.True(t, IsVideoTaskPlatform(p), "platform %s should be video", p)
+	}
 }
 
 func TestReadVideoHealthBillingLogBacklogDeduplicatesUnion(t *testing.T) {
