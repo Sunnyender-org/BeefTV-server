@@ -529,3 +529,25 @@ func TestEnterpriseLocalBoundaryAllowsBeefTVSandboxRoute(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method)
 	}
 }
+
+func TestEnterpriseLocalBoundaryAllowsAdminReconcileAnywayRoute(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	r := gin.New()
+	r.Use(SiteContext(), EnterpriseLocalBoundary())
+	r.Any("/api/user/topup/reconcile-anyway", func(c *gin.Context) { c.Status(200) })
+
+	for _, tc := range []struct {
+		host   string
+		method string
+		status int
+	}{
+		{"beeftv.cn", "POST", 200},
+		{"beeftv.app", "POST", 200},
+		{"beeftv.cn", "GET", 503},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+"/api/user/topup/reconcile-anyway", nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method)
+	}
+}

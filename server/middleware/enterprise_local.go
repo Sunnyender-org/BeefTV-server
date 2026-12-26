@@ -341,7 +341,7 @@ func enterpriseAdminUserRoute(method, path string) bool {
 	switch rest {
 	case "topup":
 		return method == http.MethodGet
-	case "topup/complete", "manage", "recharge-discounts/grant":
+	case "topup/complete", "topup/reconcile-anyway", "manage", "recharge-discounts/grant":
 		return method == http.MethodPost
 	case "search", "testers", "recharge-discounts", "2fa/stats":
 		return method == http.MethodGet

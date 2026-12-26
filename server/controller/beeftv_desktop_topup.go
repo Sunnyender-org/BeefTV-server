@@ -334,7 +334,7 @@ func createBeefTVCardCheckout(c *gin.Context, userID int, req beefTVTopUpCheckou
 			return
 		}
 	}
-	session, err := enterpriseCardSession(c, payment, order, config)
+	session, err := enterpriseCardSession(c.Request.Context(), payment, order, config, enterpriseCardReturnOrigin(c, order))
 	if err != nil {
 		var providerError *service.AnywaySessionHTTPError
 		if errors.As(err, &providerError) && providerError.StatusCode == http.StatusConflict {
@@ -783,7 +783,7 @@ func LaunchEnterpriseTopUp(c *gin.Context) {
 			c.String(http.StatusServiceUnavailable, "银行卡付款暂不可用，请稍后重试。")
 			return
 		}
-		session, sessionErr := enterpriseCardSession(c, &payment, &order, config)
+		session, sessionErr := enterpriseCardSession(c.Request.Context(), &payment, &order, config, enterpriseCardReturnOrigin(c, &order))
 		if sessionErr != nil || session.Status != "CREATED" || strings.TrimSpace(session.URL) == "" {
 			c.String(http.StatusBadGateway, "暂时无法打开银行卡收银台，请返回应用重试。")
 			return
@@ -1014,93 +1014,22 @@ func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
 		return
 	}
-	respond := func(payload gin.H) {
-		storeDesktopTopUpReconcilePendingCache(*order, payload)
-		appendBeefTVWalletFields(payload, userID)
-		common.ApiSuccess(c, payload)
-	}
-	if order.Status != common.TopUpStatusPending {
-		respond(gin.H{
-			"status":   order.Status,
-			"credited": false,
-			"settled":  order.Status == common.TopUpStatusSuccess,
-		})
+	outcome := reconcileEnterpriseCardOrder(c.Request.Context(), payment, order, setting.GetGlobalAnywayConfiguration())
+	if outcome.InternalErr != nil {
+		common.ApiError(c, outcome.InternalErr)
 		return
 	}
-	if payment.ProviderCheckoutID == "" {
-		respond(gin.H{"status": common.TopUpStatusPending, "credited": false, "settled": false, "retry_after": 20, "message": "付款页尚未确认，可从原订单继续付款；如已扣款，请勿重复支付。"})
-		return
-	}
-	config := setting.GetGlobalAnywayConfiguration()
-	session, err := enterpriseCardSession(c, payment, order, config)
-	if err != nil {
-		msg := "暂时无法确认付款，请勿重复支付，稍后可重试查询"
-		storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, msg)
-		common.ApiErrorMsg(c, msg)
-		return
-	}
-	if session.OrderID == "" {
-		status := common.TopUpStatusPending
-		if session.Status == "EXPIRED" || session.Status == "FAILED" {
-			if _, err = model.ApplyAnywayPaymentFailureEvent(model.AnywayPaymentEventInput{
-				EventID:       "session_terminal_" + session.ID,
-				EventType:     "checkout." + strings.ToLower(session.Status),
-				ReferenceID:   order.TradeNo,
-				PayloadDigest: common.Sha256([]byte(session.ID + session.Status)),
-			}); err != nil {
-				common.ApiError(c, err)
-				return
-			}
-			status = common.TopUpStatusExpired
+	if outcome.ErrMessage != "" {
+		if outcome.TransientErr {
+			storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, outcome.ErrMessage)
 		}
-		respond(gin.H{"status": status, "credited": false, "settled": false, "retry_after": 20, "message": "等待银行卡支付确认。如已扣款，请勿重复付款，可凭订单号联系支持。"})
+		common.ApiErrorMsg(c, outcome.ErrMessage)
 		return
 	}
-	verified, err := getAnywayOrder(session.OrderID, config)
-	if err != nil {
-		msg := "暂时无法确认付款，请稍后重试"
-		storeDesktopTopUpReconcileTransientErrorCache(*order, http.StatusOK, msg)
-		common.ApiErrorMsg(c, msg)
-		return
-	}
-	if verified.OrderID != session.OrderID || verified.MerchantReference != order.TradeNo {
-		common.ApiErrorMsg(c, "付款信息不一致，请联系支持")
-		return
-	}
-	if _, matches := anywayOrderPaymentMethod(verified, config); !matches || !strings.EqualFold(verified.Currency, "USD") || verified.AmountCents != payment.PaymentAmountMinor {
-		common.ApiErrorMsg(c, "付款信息不一致，请勿重复支付，可联系支持核查")
-		return
-	}
-	if verified.Refunded || verified.AmountRefunded > 0 || verified.Disputed || strings.EqualFold(verified.Status, "REFUNDED") {
-		common.ApiErrorMsg(c, "此付款涉及退款或争议，请凭订单号联系支持核查")
-		return
-	}
-	if strings.EqualFold(verified.Status, "FAILED") {
-		if _, err := model.ApplyAnywayPaymentFailureEvent(model.AnywayPaymentEventInput{
-			EventID:         "reconcile_failed_" + verified.OrderID,
-			EventType:       "order.failed",
-			ReferenceID:     order.TradeNo,
-			ProviderOrderID: verified.OrderID,
-			PayloadDigest:   common.Sha256([]byte(verified.OrderID + verified.Status)),
-		}); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		respond(gin.H{"status": common.TopUpStatusExpired, "credited": false, "settled": false})
-		return
-	}
-	if !strings.EqualFold(verified.Status, "PAID") {
-		respond(gin.H{"status": common.TopUpStatusPending, "credited": false, "settled": false, "retry_after": 20, "message": "等待银行卡支付确认。如已扣款，请勿重复付款。"})
-		return
-	}
-	digest, _ := common.Marshal(verified)
-	credited, _, err := applyVerifiedAnywayOrder(verified, config, "reconcile_"+verified.OrderID, "order.paid", common.Sha256(digest))
-	if err != nil {
-		common.ApiErrorMsg(c, "付款尚未确认，请勿重复付款，可联系支持核查")
-		return
-	}
-	queueGlobalTopUpReceipt(credited, order.TradeNo)
-	respond(gin.H{"status": common.TopUpStatusSuccess, "credited": credited, "settled": true})
+	payload := outcome.toPayload(true)
+	storeDesktopTopUpReconcilePendingCache(*order, payload)
+	appendBeefTVWalletFields(payload, userID)
+	common.ApiSuccess(c, payload)
 }
 
 func reconcileBeefTVEpayOrder(c *gin.Context, userID int, order *model.TopUp) {

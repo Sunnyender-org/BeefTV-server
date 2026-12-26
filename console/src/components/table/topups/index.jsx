@@ -100,6 +100,11 @@ const canAdminCompleteTopup = (record) =>
   record?.product_type !== 'global_credit' &&
   record?.product_key !== 'enterprise-card-credit';
 
+const canAdminReconcileAnyway = (record) =>
+  record?.status === 'pending' &&
+  record?.payment_method === 'anyway' &&
+  record?.product_key === 'enterprise-card-credit';
+
 const isSubscriptionTopup = (record) => {
   const tradeNo = String(record?.trade_no || '').toLowerCase();
   return Number(record?.amount || 0) === 0 && tradeNo.startsWith('sub');
@@ -154,6 +159,7 @@ const AdminTopUpsTable = () => {
   const [refundReason, setRefundReason] = useState('');
   const [refundSubmitting, setRefundSubmitting] = useState(false);
   const [refundFactKey, setRefundFactKey] = useState('');
+  const [reconcilingTradeNo, setReconcilingTradeNo] = useState('');
 
   const requestSeqRef = useRef(0);
 
@@ -242,6 +248,40 @@ const AdminTopUpsTable = () => {
       }
     },
     [appliedKeyword, loadTopups, market, orderType, page, pageSize, t],
+  );
+
+  const handleAdminReconcileAnyway = useCallback(
+    async (tradeNo) => {
+      if (!tradeNo || reconcilingTradeNo) return;
+      setReconcilingTradeNo(tradeNo);
+      try {
+        const res = await API.post(
+          '/api/user/topup/reconcile-anyway',
+          { trade_no: tradeNo },
+          { skipErrorHandler: true },
+        );
+        const { success, message, data } = res.data || {};
+        if (!success) {
+          Toast.error({ content: message || t('查单失败') });
+          return;
+        }
+        if (data?.status === 'success') {
+          Toast.success({ content: data?.credited ? t('已核验并入账') : t('订单已到账') });
+        } else if (data?.status === 'expired' || data?.status === 'failed') {
+          Toast.warning({ content: t('订单已过期或未支付') });
+        } else {
+          Toast.info({ content: data?.message || t('订单仍在等待支付确认') });
+        }
+        await loadTopups(page, pageSize, appliedKeyword, market, orderType);
+      } catch (e) {
+        Toast.error({
+          content: e?.response?.data?.message || t('查单失败'),
+        });
+      } finally {
+        setReconcilingTradeNo('');
+      }
+    },
+    [appliedKeyword, loadTopups, market, orderType, page, pageSize, reconcilingTradeNo, t],
   );
 
   const confirmAdminComplete = useCallback(
@@ -546,6 +586,21 @@ const AdminTopUpsTable = () => {
               </Button>,
             );
           }
+          if (canAdminReconcileAnyway(record)) {
+            actions.push(
+              <Button
+                key='reconcile-anyway'
+                type='tertiary'
+                theme='outline'
+                size='small'
+                loading={reconcilingTradeNo === record.trade_no}
+                disabled={Boolean(reconcilingTradeNo) && reconcilingTradeNo !== record.trade_no}
+                onClick={() => handleAdminReconcileAnyway(record.trade_no)}
+              >
+                {t('核验查单')}
+              </Button>,
+            );
+          }
           if (canRecordRefundFact(record)) {
             actions.push(
               <Button
@@ -574,7 +629,7 @@ const AdminTopUpsTable = () => {
         },
       },
     ],
-    [confirmAdminComplete, quotaPerUnit, showUserInfoFunc, t, usdExchangeRate],
+    [confirmAdminComplete, handleAdminReconcileAnyway, quotaPerUnit, reconcilingTradeNo, showUserInfoFunc, t, usdExchangeRate],
   );
 
   const statsArea = (

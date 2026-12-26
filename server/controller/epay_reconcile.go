@@ -748,4 +748,7 @@ func runScheduledEpayReconciliation() {
 		)
 	}
 	pollWeChatComplaintsIfDue(context.Background(), now)
+	gopool.Go(func() {
+		runScheduledEnterpriseCardReconciliation(context.Background(), now)
+	})
 }

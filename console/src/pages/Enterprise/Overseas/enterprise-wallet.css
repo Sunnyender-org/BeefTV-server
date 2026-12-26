@@ -282,10 +282,10 @@
   font-variant-numeric: tabular-nums;
   color: var(--global-soft);
 }
-.beeftv-workspace .workspace-order-col-money { width: 14%; }
-.beeftv-workspace .workspace-order-col-time { width: 23%; }
-.beeftv-workspace .workspace-order-col-channel { width: 17%; }
-.beeftv-workspace .workspace-order-col-status { width: 14%; }
+.beeftv-workspace .workspace-order-col-money { width: 15%; }
+.beeftv-workspace .workspace-order-col-time { width: 19%; }
+.beeftv-workspace .workspace-order-col-channel { width: 13%; }
+.beeftv-workspace .workspace-order-col-status { width: 12%; }
 .beeftv-workspace .workspace-order-table :is(th, td) {
   padding: 14px 16px;
   text-align: left;
@@ -327,7 +327,189 @@
 
 .beeftv-workspace .workspace-wallet-page .global-pay-method strong { white-space: nowrap; }
 
-.workspace-order-resume { display: block; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent, #08664c); font: inherit; cursor: pointer; text-decoration: underline; }
+.workspace-order-number-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.workspace-order-copy {
+  padding: 1px 6px;
+  border: 1px solid var(--global-line);
+  border-radius: 6px;
+  background: var(--global-surface);
+  color: var(--global-soft);
+  font-family: var(--workspace-font-sans, inherit);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.workspace-order-copy:hover {
+  color: var(--global-ink);
+  border-color: var(--global-ink);
+}
+.workspace-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-family: var(--workspace-font-sans, inherit);
+}
+.workspace-order-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--global-ink);
+  border-radius: 6px;
+  background: var(--global-surface);
+  color: var(--global-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+}
+.workspace-order-check-btn:hover:not(:disabled) {
+  background: var(--global-ink);
+  color: var(--global-surface);
+}
+.workspace-order-check-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.workspace-order-resume {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  margin: 0;
+  padding: 3px 4px;
+  border: 0;
+  background: none;
+  color: var(--global-soft);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.workspace-order-resume:hover:not(:disabled) {
+  color: var(--global-ink);
+}
+.workspace-order-resume:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.workspace-order-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-family: var(--workspace-font-sans, inherit);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  border: 1px solid var(--global-line);
+  background: var(--workspace-hover);
+  color: var(--global-ink);
+}
+.workspace-order-feedback--success {
+  border-color: color-mix(in srgb, var(--workspace-success, #08664c) 35%, transparent);
+  background: color-mix(in srgb, var(--workspace-success, #08664c) 10%, transparent);
+  color: var(--workspace-success, #08664c);
+}
+.workspace-order-feedback--error {
+  border-color: color-mix(in srgb, var(--workspace-danger, #b42318) 35%, transparent);
+  background: color-mix(in srgb, var(--workspace-danger, #b42318) 10%, transparent);
+  color: var(--workspace-danger, #b42318);
+}
+.workspace-order-contact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--global-accent, #2563eb);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.enterprise-payment-warning {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--workspace-danger, #b42318) 30%, transparent);
+  background: color-mix(in srgb, var(--workspace-danger, #b42318) 8%, transparent);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--global-ink);
+  overflow-wrap: anywhere;
+}
+.workspace-order-inline-id {
+  font-family: var(--workspace-font-code);
+  font-size: 11px;
+}
+@media (max-width: 640px) {
+  .beeftv-workspace .workspace-order-table-scroll {
+    max-height: none;
+    overflow-x: visible;
+  }
+  .beeftv-workspace .workspace-order-table {
+    min-width: 0;
+    display: block;
+  }
+  .beeftv-workspace .workspace-order-table colgroup,
+  .beeftv-workspace .workspace-order-table thead {
+    display: none;
+  }
+  .beeftv-workspace .workspace-order-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .beeftv-workspace .workspace-order-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'money status'
+      'time channel'
+      'number number';
+    gap: 6px 12px;
+    height: auto;
+    padding: 14px;
+    border: 1px solid var(--global-line);
+    border-radius: var(--workspace-radius-control, 8px);
+    background: var(--global-surface);
+  }
+  .beeftv-workspace .workspace-order-table tbody td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+  .beeftv-workspace .workspace-order-table tbody td[data-label='金额'] { grid-area: money; }
+  .beeftv-workspace .workspace-order-table tbody td[data-label='订单状态'] { grid-area: status; justify-self: end; align-self: start; }
+  .beeftv-workspace .workspace-order-table tbody td[data-label='时间'] { grid-area: time; font-size: 12px; }
+  .beeftv-workspace .workspace-order-table tbody td[data-label='支付方式'] { grid-area: channel; justify-self: end; font-size: 12px; }
+  .beeftv-workspace .workspace-order-table tbody td[data-label='订单号'] { grid-area: number; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--global-line); }
+  .workspace-order-actions {
+    gap: 10px;
+  }
+  .workspace-order-check-btn,
+  .workspace-order-resume {
+    min-height: 38px;
+    padding: 6px 14px;
+  }
+}
 
 .enterprise-wechat-qr {
   container-type: inline-size;

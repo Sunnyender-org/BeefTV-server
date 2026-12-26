@@ -43,11 +43,14 @@ import AlipayEmbedQRCode, {
   validateAlipayEmbedForm,
 } from '../../../components/topup/AlipayEmbedQRCode';
 import './enterprise-wallet.css';
+import EnterpriseContact from '../EnterpriseContact';
 import { useTranslation } from 'react-i18next';
 
 const INLINE_QR_RECONCILE_INITIAL_DELAY_MS = 20000;
 const INLINE_QR_RECONCILE_DEFAULT_RETRY_SEC = 20;
 const INLINE_QR_MAX_POLL_MS = 30 * 60 * 1000;
+const ANYWAY_AUTO_RECONCILE_MAX_ATTEMPTS = 45;
+const ANYWAY_RECONCILE_MIN_GAP_MS = 21000;
 
 function isMobileWalletViewport() {
   if (typeof window === 'undefined') return false;
@@ -105,7 +108,14 @@ export default function EnterpriseWallet() {
   const [activeOrder, setActiveOrder] = useState('');
   const [inlineQr, setInlineQr] = useState(null);
   const [qrReconciling, setQrReconciling] = useState(false);
+  const [cardReconcilingTradeNo, setCardReconcilingTradeNo] = useState('');
+  const [cardFeedback, setCardFeedback] = useState(null);
+  const [copiedTradeNo, setCopiedTradeNo] = useState('');
   const inlineQrExpiryRef = useRef(0);
+  const lastCardReconcileAtRef = useRef(0);
+  const cardReconcileInFlightRef = useRef(false);
+  const cardAutoTimerRef = useRef(null);
+  const paySectionRef = useRef(null);
   const returnOrder = useRef(new URLSearchParams(location.search).get('order_id') || '');
   async function loadInfo({ forceRefresh = false } = {}) {
     const seq = ++infoLoadSeq.current;
@@ -158,8 +168,10 @@ export default function EnterpriseWallet() {
       if (returnOrder.current) {
         const returned = freshOrders.find(order => order.trade_no === returnOrder.current);
         if (returned) {
-          setActiveOrder(returned.trade_no);
-          setActiveMethod(returned.payment_method);
+          if (returned.status === 'pending') {
+            setActiveOrder(returned.trade_no);
+            setActiveMethod(returned.payment_method);
+          }
           returnOrder.current = '';
         }
       }
@@ -201,6 +213,27 @@ export default function EnterpriseWallet() {
   const directMethodMinTopUp =
     wechatNative || alipayDirect ? Number(selectedMethodInfo?.min_topup) : NaN;
   const hasPending = orders.some((o) => o.status === 'pending');
+
+  function applyCardReconcileResult(tradeNo, data) {
+    if (data?.status === 'success') {
+      setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
+      setCardRetry((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      setCardFeedback({ tradeNo, kind: 'success', message: '充值已到账，余额已更新。' });
+      setError('');
+      setNotice('充值已到账');
+      return 'success';
+    }
+    if (data?.status === 'expired' || data?.status === 'failed') {
+      setActiveOrder((prev) => (prev === tradeNo ? '' : prev));
+      setCardRetry((prev) => (prev?.tradeNo === tradeNo ? null : prev));
+      const msg = '该笔国际银行卡订单已过期或未完成，如未扣款请重新发起充值。';
+      setCardFeedback({ tradeNo, kind: 'error', message: msg });
+      setNotice('');
+      setError(msg);
+      return 'terminal';
+    }
+    return 'pending';
+  }
 
   function applyInlineQrOrderTerminalState(tradeNo, status, qrMethod) {
     if (!tradeNo) return false;
@@ -328,15 +361,35 @@ export default function EnterpriseWallet() {
         clearTimeout(timer);
       };
     }
+    const isAnywayOrder = activeMethod === 'anyway';
+    const maxAttempts = isAnywayOrder ? ANYWAY_AUTO_RECONCILE_MAX_ATTEMPTS : 3;
+    const scheduleTimer = (fn, ms) => {
+      timer = setTimeout(fn, ms);
+      if (isAnywayOrder) cardAutoTimerRef.current = timer;
+    };
     const reconcile = async () => {
       if (document.visibilityState === 'hidden') {
-        timer = setTimeout(reconcile, 5000);
+        scheduleTimer(reconcile, 5000);
         return;
       }
+      if (isAnywayOrder) {
+        if (cardReconcileInFlightRef.current) {
+          scheduleTimer(reconcile, 5000);
+          return;
+        }
+        const elapsed = Date.now() - lastCardReconcileAtRef.current;
+        if (lastCardReconcileAtRef.current > 0 && elapsed < ANYWAY_RECONCILE_MIN_GAP_MS) {
+          scheduleTimer(reconcile, ANYWAY_RECONCILE_MIN_GAP_MS - elapsed);
+          return;
+        }
+        cardReconcileInFlightRef.current = true;
+        lastCardReconcileAtRef.current = Date.now();
+      }
       let outcome;
+      let rawData = null;
       try {
         const data = await enterpriseRequest(
-          activeMethod === 'anyway'
+          isAnywayOrder
             ? '/api/payments/enterprise/reconcile'
             : activeMethod === 'alipay_direct'
               ? '/api/payments/enterprise/alipay/reconcile'
@@ -346,19 +399,45 @@ export default function EnterpriseWallet() {
             body: JSON.stringify({ trade_no: activeOrder }),
           },
         );
+        rawData = data;
         outcome = resolveTopupReconcileResponse({ success: true, data });
-        await refresh();
       } catch {
         outcome = resolveTopupReconcileResponse(null);
+      } finally {
+        if (isAnywayOrder) {
+          cardReconcileInFlightRef.current = false;
+        }
       }
+      refresh().catch(() => {});
       if (cancelled) return;
-      const delay = getTopupAutoReconcileDelayMs(outcome, ++attempts);
-      if (delay !== null) timer = setTimeout(reconcile, delay);
+      if (isAnywayOrder && (outcome?.kind === 'success' || outcome?.kind === 'terminal')) {
+        applyCardReconcileResult(activeOrder, rawData);
+        return;
+      }
+      const delay = getTopupAutoReconcileDelayMs(outcome, ++attempts, maxAttempts);
+      if (delay !== null) scheduleTimer(reconcile, delay);
     };
-    timer = setTimeout(reconcile, 1000);
+    const onCardResume = () => {
+      if (!isAnywayOrder || cancelled || document.visibilityState === 'hidden') return;
+      if (cardReconcileInFlightRef.current) return;
+      if (Date.now() - lastCardReconcileAtRef.current < ANYWAY_RECONCILE_MIN_GAP_MS) return;
+      clearTimeout(timer);
+      reconcile();
+    };
+    if (isAnywayOrder) {
+      window.addEventListener('focus', onCardResume);
+      document.addEventListener('visibilitychange', onCardResume);
+    }
+    // Leave the initial 20s EpayReconcileRateLimit window free for manual clicks on Anyway card orders.
+    scheduleTimer(reconcile, isAnywayOrder ? ANYWAY_RECONCILE_MIN_GAP_MS : 1000);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (isAnywayOrder) {
+        cardAutoTimerRef.current = null;
+        window.removeEventListener('focus', onCardResume);
+        document.removeEventListener('visibilitychange', onCardResume);
+      }
     };
   }, [activeOrder, activeMethod, checkoutAttempt, inlineQr?.tradeNo]);
   const min = card
@@ -432,6 +511,73 @@ export default function EnterpriseWallet() {
       clearTimeout(timer);
     };
   }, [amount, info, valid, card, method]);
+  async function copyTradeNo(tradeNo) {
+    if (!tradeNo) return;
+    try {
+      await navigator.clipboard?.writeText(tradeNo);
+      if (!mounted.current) return;
+      setCopiedTradeNo(tradeNo);
+      setTimeout(() => {
+        if (mounted.current) setCopiedTradeNo((prev) => (prev === tradeNo ? '' : prev));
+      }, 2000);
+    } catch {
+      if (!mounted.current) return;
+      setCardFeedback({
+        tradeNo,
+        kind: 'info',
+        message: '未能自动复制，请长按或手动选中订单号复制。',
+      });
+    }
+  }
+  async function checkEnterpriseCardOrderNow(tradeNo) {
+    if (!tradeNo || cardReconcilingTradeNo || cardReconcileInFlightRef.current) return;
+    if (cardAutoTimerRef.current) {
+      clearTimeout(cardAutoTimerRef.current);
+      cardAutoTimerRef.current = null;
+    }
+    const elapsed = Date.now() - lastCardReconcileAtRef.current;
+    if (lastCardReconcileAtRef.current > 0 && elapsed < ANYWAY_RECONCILE_MIN_GAP_MS) {
+      const waitSec = Math.max(1, Math.ceil((ANYWAY_RECONCILE_MIN_GAP_MS - elapsed) / 1000));
+      const msg = `刚刚已为您查询过，请等待约 ${waitSec} 秒后再试。如已扣款，请勿重复付款。`;
+      setCardFeedback({ tradeNo, kind: 'info', message: msg });
+      setNotice(msg);
+      return;
+    }
+    setCardReconcilingTradeNo(tradeNo);
+    cardReconcileInFlightRef.current = true;
+    lastCardReconcileAtRef.current = Date.now();
+    setError('');
+    setNotice('');
+    setCardFeedback(null);
+    try {
+      const data = await enterpriseRequest('/api/payments/enterprise/reconcile', {
+        method: 'POST',
+        body: JSON.stringify({ trade_no: tradeNo }),
+      });
+      if (!mounted.current) return;
+      const state = applyCardReconcileResult(tradeNo, data);
+      if (state === 'pending') {
+        const msg =
+          typeof data?.message === 'string' && data.message.trim()
+            ? data.message.trim()
+            : '等待银行卡支付确认（一般 1–3 分钟内自动到账，可稍后再点查询）。如已扣款，请勿重复付款，可凭订单号联系支持。';
+        setCardFeedback({ tradeNo, kind: 'info', message: msg });
+        setNotice(msg);
+      }
+      refresh().catch(() => {});
+    } catch (e) {
+      if (!mounted.current) return;
+      const msg =
+        e?.status === 429
+          ? '查询过于频繁，请稍候约 20 秒后再试。'
+          : e?.message || '查询支付状态失败，请稍后重试。';
+      setCardFeedback({ tradeNo, kind: 'error', message: msg });
+      setError(msg);
+    } finally {
+      cardReconcileInFlightRef.current = false;
+      if (mounted.current) setCardReconcilingTradeNo('');
+    }
+  }
   async function checkInlineQrPaymentNow() {
     if (!inlineQr?.tradeNo || qrReconciling) return;
     const targetTradeNo = inlineQr.tradeNo;
@@ -648,6 +794,7 @@ export default function EnterpriseWallet() {
             )}
             {methods.length ? (
               <section
+                ref={paySectionRef}
                 className='global-pay'
                 aria-label={t('充值')}
               >
@@ -778,6 +925,11 @@ export default function EnterpriseWallet() {
                       </div>
 
                     </dl>
+                    {card && cardRetry?.amount === cardAmount && (
+                      <p className='enterprise-payment-warning'>
+                        正在继续订单 <span className='workspace-order-inline-id'>{cardRetry.tradeNo}</span>，如已扣款请勿重复付款。
+                      </p>
+                    )}
                     {card && <p className='enterprise-payment-notice'>美元付款，按下单汇率折合人民币到账。</p>}
                     <button
                       className='global-button global-pay-cta'
@@ -938,25 +1090,76 @@ export default function EnterpriseWallet() {
                       const date = new Date(Number(order.create_time) * 1000);
                       const validDate = !Number.isNaN(date.getTime());
                       return (
-                        <tr key={order.id}>
-                          <td className='workspace-order-money'>{order.payment_currency === 'USD' ? '$' : '¥'}{Number(order.money).toFixed(2)}{order.payment_currency === 'USD' && ['pending', 'success'].includes(order.status) && order.credit_amount > 0 && <span className='workspace-order-credit'>{order.status === 'success' ? '到账' : '预计到账'} ¥{Number(order.credit_amount).toFixed(2)}</span>}</td>
-                          <td><time dateTime={validDate ? date.toISOString() : undefined}>
+                        <tr key={order.id} className={order.status === 'pending' && order.payment_method === 'anyway' ? 'workspace-order-row--card-pending' : undefined}>
+                          <td className='workspace-order-money' data-label={t('金额')}>
+                            <span>{order.payment_currency === 'USD' ? '$' : '¥'}{Number(order.money).toFixed(2)}</span>
+                            {order.payment_currency === 'USD' && ['pending', 'success'].includes(order.status) && order.credit_amount > 0 && (
+                              <span className='workspace-order-credit'>{order.status === 'success' ? '到账' : '预计到账'} ¥{Number(order.credit_amount).toFixed(2)}</span>
+                            )}
+                          </td>
+                          <td data-label={t('时间')}><time dateTime={validDate ? date.toISOString() : undefined}>
                             {validDate ? date.toLocaleString('zh-CN', { hour12: false }) : '—'}
                           </time></td>
-                          <td>{{ alipay: t('支付宝'), alipay_direct: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
-                          <td className='workspace-order-number'>{order.trade_no || '—'}
-                            {order.status === 'pending' && order.payment_method === 'anyway' && <button
-                              type='button' className='workspace-order-resume' disabled={busy}
-                              onClick={() => {
-                                closeInlineQr();
-                                setMethod('card');
-                                setCardAmount(String(order.money));
-                                setCardRetry({ tradeNo: order.trade_no, amount: String(order.money) });
-                                setNotice('已选中此订单，请点击“重新打开付款页”继续。');
-                                setError('');
-                              }}>继续付款</button>}
+                          <td data-label={t('支付方式')}>{{ alipay: t('支付宝'), alipay_direct: t('支付宝'), wxpay: t('微信支付'), wechat_native: t('微信支付'), anyway: t('国际银行卡') }[order.payment_method] || order.payment_method || '—'}</td>
+                          <td className='workspace-order-number' data-label={t('订单号')}>
+                            <div className='workspace-order-number-line'>
+                              <span>{order.trade_no || '—'}</span>
+                              {order.status === 'pending' && order.payment_method === 'anyway' && order.trade_no && (
+                                <button
+                                  type='button'
+                                  className='workspace-order-copy'
+                                  onClick={() => copyTradeNo(order.trade_no)}
+                                >
+                                  {copiedTradeNo === order.trade_no ? '已复制' : '复制'}
+                                </button>
+                              )}
+                            </div>
+                            {order.status === 'pending' && order.payment_method === 'anyway' && (
+                              <div className='workspace-order-actions'>
+                                <button
+                                  type='button'
+                                  className='workspace-order-check-btn'
+                                  disabled={busy || Boolean(cardReconcilingTradeNo)}
+                                  onClick={() => checkEnterpriseCardOrderNow(order.trade_no)}
+                                >
+                                  {cardReconcilingTradeNo === order.trade_no ? '正在查单…' : '已付款？查询到账'}
+                                </button>
+                                <button
+                                  type='button'
+                                  className='workspace-order-resume'
+                                  disabled={busy || Boolean(cardReconcilingTradeNo)}
+                                  onClick={() => {
+                                    closeInlineQr();
+                                    setMethod('card');
+                                    setCardAmount(String(order.money));
+                                    setCardRetry({ tradeNo: order.trade_no, amount: String(order.money) });
+                                    setCardFeedback({
+                                      tradeNo: order.trade_no,
+                                      kind: 'info',
+                                      message: '已选中此订单，请点上方「重新打开付款页」；如已扣款请勿重复付款。',
+                                    });
+                                    setNotice(`已选中订单 ${order.trade_no}，请点击“重新打开付款页”继续；如已扣款请勿重复付款。`);
+                                    setError('');
+                                    paySectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                                  }}
+                                >
+                                  继续付款
+                                </button>
+                              </div>
+                            )}
+                            {cardFeedback?.tradeNo === order.trade_no && (
+                              <div
+                                role={cardFeedback.kind === 'error' ? 'alert' : 'status'}
+                                className={`workspace-order-feedback workspace-order-feedback--${cardFeedback.kind}`}
+                              >
+                                <span>{cardFeedback.message}</span>
+                                {cardFeedback.kind !== 'success' && (
+                                  <EnterpriseContact className='workspace-order-contact' />
+                                )}
+                              </div>
+                            )}
                           </td>
-                          <td><span className={`workspace-order-status workspace-order-status--${order.status === 'success' ? 'success' : 'failed'}`}>
+                          <td data-label={t('订单状态')}><span className={`workspace-order-status workspace-order-status--${order.status === 'success' ? 'success' : 'failed'}`}>
                             {order.status === 'success' ? '已到账' : '未完成'}
                           </span></td>
                         </tr>

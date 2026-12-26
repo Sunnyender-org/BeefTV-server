@@ -423,3 +423,68 @@ func TestEnterpriseCardCompletionAppliesTopupBonusAndFirstTopupReferral(t *testi
 	require.EqualValues(t, 2_500_000, refReward.InviterRewardQuota)
 	require.EqualValues(t, 2_500_000, refReward.InviteeRewardQuota)
 }
+
+func TestEnterpriseCardReturnURLFollowsEntryHost(t *testing.T) {
+	user := setupEnterpriseCardTest(t)
+	originalCreate := createAnywayCheckoutSession
+	var inputs []service.AnywayCheckoutSessionInput
+	createAnywayCheckoutSession = func(ctx context.Context, input service.AnywayCheckoutSessionInput, config setting.GlobalAnywayConfiguration) (service.AnywayCheckoutSession, error) {
+		inputs = append(inputs, input)
+		return originalCreate(ctx, input, config)
+	}
+
+	wCN := postEnterpriseCard(t, user.Id, "beeftv.cn", "/api/payments/enterprise/checkout", `{"amount_usd":10}`, CreateEnterpriseCardCheckout)
+	require.Equal(t, 200, wCN.Code, wCN.Body.String())
+	wApp := postEnterpriseCard(t, user.Id, "beeftv.app", "/api/payments/enterprise/checkout", `{"amount_usd":10}`, CreateEnterpriseCardCheckout)
+	require.Equal(t, 200, wApp.Code, wApp.Body.String())
+
+	require.Len(t, inputs, 2)
+	require.Contains(t, inputs[0].SuccessURL, "https://beeftv.cn/console/topup?")
+	require.Equal(t, "https://beeftv.cn/console/topup", inputs[0].CancelURL)
+	require.Contains(t, inputs[1].SuccessURL, "https://beeftv.app/console/topup?")
+	require.Equal(t, "https://beeftv.app/console/topup", inputs[1].CancelURL)
+}
+
+func TestAdminReconcileEnterpriseCardTopUpVerifiesWithoutUserFilter(t *testing.T) {
+	user := setupEnterpriseCardTest(t)
+	payment, order := createEnterpriseCardFixture(t, user.Id)
+
+	// Non-card orders must not be matched by AdminReconcileEnterpriseCardTopUp.
+	other := &model.TopUp{UserId: user.Id, TradeNo: "WX_NOT_CARD_123", PaymentMethod: "wxpay", Status: common.TopUpStatusPending, Amount: 50, Money: 50}
+	require.NoError(t, model.DB.Create(other).Error)
+	wNotCard := postEnterpriseCard(t, user.Id+999, "beeftv.cn", "/api/user/topup/reconcile-anyway", `{"trade_no":"WX_NOT_CARD_123"}`, AdminReconcileEnterpriseCardTopUp)
+	require.Equal(t, 404, wNotCard.Code)
+
+	getAnywayCheckoutSession = func(_ context.Context, id string, _ setting.GlobalAnywayConfiguration) (service.AnywayCheckoutSession, error) {
+		session := service.AnywayCheckoutSession{
+			ID: id, Status: "COMPLETE", OrderID: "ORD_ADMIN_VERIFIED",
+			Amount: payment.PaymentAmountMinor, Currency: "USD", Provider: "STRIPE",
+			MerchantReference: order.TradeNo,
+		}
+		session.Product.ProductID = payment.ProviderProductID
+		return session, nil
+	}
+	getAnywayOrder = func(orderID string, _ setting.GlobalAnywayConfiguration) (service.AnywayOrder, error) {
+		return service.AnywayOrder{
+			OrderID: orderID, Status: "PAID", MerchantReference: order.TradeNo,
+			AmountCents: 1000, Currency: "USD", ProductID: "PRD_FIXTURE",
+			CheckoutSessionID: payment.ProviderCheckoutID,
+		}, nil
+	}
+
+	// Admin ID differs from order owner and still succeeds after authoritative verification.
+	w := postEnterpriseCard(t, user.Id+999, "beeftv.cn", "/api/user/topup/reconcile-anyway", fmt.Sprintf(`{"trade_no":%q}`, order.TradeNo), AdminReconcileEnterpriseCardTopUp)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"status":"success"`)
+	require.Contains(t, w.Body.String(), `"credited":true`)
+	require.Contains(t, w.Body.String(), `"settled":true`)
+
+	quota, err := model.GetUserQuotaForMarket(user.Id, model.WalletMarketEnterprise, true)
+	require.NoError(t, err)
+	require.Equal(t, 33_907_000, quota)
+
+	// Re-running is idempotent.
+	w2 := postEnterpriseCard(t, user.Id+999, "beeftv.cn", "/api/user/topup/reconcile-anyway", fmt.Sprintf(`{"trade_no":%q}`, order.TradeNo), AdminReconcileEnterpriseCardTopUp)
+	require.Equal(t, 200, w2.Code, w2.Body.String())
+	require.Contains(t, w2.Body.String(), `"credited":false`)
+}

@@ -32,6 +32,7 @@ func TestEpayNotifyRoutesSupportGetAndPost(t *testing.T) {
 		"GET /api/payments/alipay/return",
 		"POST /api/payments/enterprise/alipay/checkout",
 		"POST /api/payments/enterprise/alipay/reconcile",
+		"POST /api/user/topup/reconcile-anyway",
 	} {
 		if !routes[route] {
 			t.Fatalf("expected route to remain registered: %s", route)

@@ -39,6 +39,17 @@ export const resolveTopupReconcileResponse = (payload) => {
       retryAfter: 0,
     };
   }
+  if (
+    payload?.data?.status === 'expired' ||
+    payload?.data?.status === 'failed'
+  ) {
+    return {
+      kind: 'terminal',
+      status: payload.data.status,
+      credited: false,
+      retryAfter: 0,
+    };
+  }
   return {
     kind: 'pending',
     retryAfter: Math.max(1, Number(payload?.data?.retry_after) || 20),
@@ -50,7 +61,11 @@ export const getTopupAutoReconcileDelayMs = (
   completedAttempts,
   maxAttempts = 3,
 ) => {
-  if (outcome?.kind === 'success' || completedAttempts >= maxAttempts) {
+  if (
+    outcome?.kind === 'success' ||
+    outcome?.kind === 'terminal' ||
+    completedAttempts >= maxAttempts
+  ) {
     return null;
   }
   const retryAfter = Math.max(1, Number(outcome?.retryAfter) || 20);

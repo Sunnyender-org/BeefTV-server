@@ -1435,4 +1435,140 @@ describe('GlobalTopUp (EnterpriseWallet)', () => {
       await env.cleanup();
     }
   });
+
+  it('shows manual check button for pending anyway card orders and handles success, expired, and 429', async () => {
+    const reconcileCalls = [];
+    let mode = 'success';
+    let settled = false;
+    const tradeNo = 'enterprise_card_manual_check_001';
+
+    const fakeFetch = async (input, init) => {
+      const url = new URL(String(input), 'https://beeftv.cn');
+      if (url.pathname === '/api/status') return Response.json(VALID_STATUS);
+      if (url.pathname === '/api/user/topup/info') {
+        return Response.json({
+          success: true,
+          data: {
+            enable_online_topup: false,
+            enable_anyway_topup: true,
+            anyway_card: {
+              payment_currency: 'USD',
+              credit_currency: 'CNY',
+              min_amount: 5,
+              max_amount: 10000,
+              usd_cny_rate: '6.7814',
+            },
+            pay_methods: [],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/topup/self') {
+        return Response.json({
+          success: true,
+          data: {
+            items: [
+              {
+                id: 99,
+                trade_no: tradeNo,
+                payment_method: 'anyway',
+                payment_currency: 'USD',
+                money: 20,
+                credit_amount: 135.63,
+                status: settled ? 'success' : 'pending',
+                create_time: 1798131077,
+              },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/api/user/self') {
+        return Response.json({
+          success: true,
+          data: { id: 7, quota: settled ? 72814000 : 0 },
+        });
+      }
+      if (url.pathname === '/api/payments/enterprise/reconcile') {
+        reconcileCalls.push(JSON.parse(init.body));
+        if (mode === 'rate_limit') {
+          return new Response(
+            JSON.stringify({ success: false, message: 'Too many requests' }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (mode === 'expired') {
+          return Response.json({
+            success: true,
+            data: { status: 'expired', credited: false },
+          });
+        }
+        settled = true;
+        return Response.json({
+          success: true,
+          data: { status: 'success', credited: true },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}`);
+    };
+
+    const env = setupWalletDom(fakeFetch);
+    try {
+      await act(async () => {
+        env.root.render(<EnterpriseWallet />);
+      });
+      await flushTimersAndMicrotasks(60);
+
+      const getCheckBtn = () =>
+        Array.from(env.dom.window.document.querySelectorAll('.workspace-order-check-btn')).find(
+          (btn) => btn.textContent?.includes('已付款？查询到账'),
+        );
+      expect(getCheckBtn()).toBeTruthy();
+
+      // 429 branch
+      const realNow = Date.now;
+      let fakeNow = realNow();
+      Date.now = () => fakeNow;
+      try {
+        mode = 'rate_limit';
+        await act(async () => {
+          getCheckBtn().click();
+        });
+        await flushTimersAndMicrotasks(40);
+        expect(env.dom.window.document.querySelector('.workspace-order-feedback')?.textContent).toContain('查询过于频繁');
+
+        // Rapid second click within 21s cooldown shows local wait notice instead of burning another 429 call
+        await act(async () => {
+          getCheckBtn().click();
+        });
+        await flushTimersAndMicrotasks(20);
+        expect(reconcileCalls).toHaveLength(1);
+        expect(env.dom.window.document.querySelector('.workspace-order-feedback')?.textContent).toContain('刚刚已为您查询过');
+
+        // expired branch (after cooldown)
+        fakeNow += 22000;
+        mode = 'expired';
+        await act(async () => {
+          getCheckBtn().click();
+        });
+        await flushTimersAndMicrotasks(40);
+        expect(env.dom.window.document.querySelector('.workspace-order-feedback')?.textContent).toContain('已过期或未完成');
+
+        // success branch -> refreshes orders and hides pending action buttons
+        fakeNow += 22000;
+        mode = 'success';
+        await act(async () => {
+          getCheckBtn().click();
+        });
+        await flushTimersAndMicrotasks(60);
+
+        expect(reconcileCalls).toHaveLength(3);
+        expect(reconcileCalls[0]).toEqual({ trade_no: tradeNo });
+        expect(env.dom.window.document.querySelector('.workspace-order-feedback')?.textContent).toContain('充值已到账');
+        expect(getCheckBtn()).toBeUndefined();
+      } finally {
+        Date.now = realNow;
+      }
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

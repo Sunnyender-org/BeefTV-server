@@ -62,6 +62,28 @@ describe('payment reconcile modal state', () => {
       message: 'query failed',
       retryAfter: 20,
     });
+    expect(
+      resolveTopupReconcileResponse({
+        success: true,
+        data: { status: 'expired', credited: false },
+      }),
+    ).toEqual({
+      kind: 'terminal',
+      status: 'expired',
+      credited: false,
+      retryAfter: 0,
+    });
+    expect(
+      resolveTopupReconcileResponse({
+        success: true,
+        data: { status: 'failed', credited: false },
+      }),
+    ).toEqual({
+      kind: 'terminal',
+      status: 'failed',
+      credited: false,
+      retryAfter: 0,
+    });
   });
 
   test('retries automatic reconciliation with bounded backoff', () => {
@@ -75,7 +97,16 @@ describe('payment reconcile modal state', () => {
       getTopupAutoReconcileDelayMs({ kind: 'success', retryAfter: 0 }, 1),
     ).toBeNull();
     expect(
+      getTopupAutoReconcileDelayMs({ kind: 'terminal', status: 'expired', credited: false }, 1),
+    ).toBeNull();
+    expect(
       getTopupAutoReconcileDelayMs({ kind: 'pending', retryAfter: 20 }, 3),
+    ).toBeNull();
+    expect(
+      getTopupAutoReconcileDelayMs({ kind: 'pending', retryAfter: 20 }, 3, 45),
+    ).toBe(21000);
+    expect(
+      getTopupAutoReconcileDelayMs({ kind: 'pending', retryAfter: 20 }, 45, 45),
     ).toBeNull();
   });
 });
