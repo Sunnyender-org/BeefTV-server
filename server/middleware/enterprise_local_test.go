@@ -407,7 +407,6 @@ func TestBeefTVAdminPerformanceAPIRouteAdmitted(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
 	}
 }
-
 func TestBeefTVAdminMembershipRoutesAdmitted(t *testing.T) {
 	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
 	t.Setenv("ENTERPRISE_ENABLED", "true")
@@ -452,7 +451,6 @@ func TestBeefTVAdminMembershipRoutesAdmitted(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
 	}
 }
-
 func TestEnterpriseLocalBoundarySetsAPIXRobotsTag(t *testing.T) {
 	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
 	t.Setenv("ENTERPRISE_ENABLED", "true")
@@ -505,5 +503,29 @@ func TestEnterpriseLocalBoundaryAllowsBeefTVRealtimeVoiceRoutes(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+tc.path, nil))
 		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method+" "+tc.path)
+	}
+}
+
+func TestEnterpriseLocalBoundaryAllowsBeefTVSandboxRoute(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	t.Setenv("ENTERPRISE_ENABLED", "true")
+	r := gin.New()
+	r.Use(SiteContext(), EnterpriseLocalBoundary())
+	r.Any("/v1/beeftv/sandbox/skill-script/run", func(c *gin.Context) { c.Status(200) })
+
+	for _, tc := range []struct {
+		host   string
+		method string
+		status int
+	}{
+		{"beeftv.cn", "POST", 200},
+		{"beeftv.cn", "OPTIONS", 200},
+		{"beeftv.app", "POST", 200},
+		{"beeftv.cn", "GET", 503},
+		{"beeftv.cn", "DELETE", 503},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://"+tc.host+"/v1/beeftv/sandbox/skill-script/run", nil))
+		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method)
 	}
 }

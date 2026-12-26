@@ -100,4 +100,15 @@ func SetDashboardRouter(router *gin.Engine) {
 		voiceRouter.GET("/status", controller.GetDesktopRealtimeVoiceStatus)
 		voiceRouter.POST("/token", middleware.RealtimeVoiceMintRateLimit(), controller.CreateDesktopRealtimeVoiceToken)
 	}
+
+	sandboxRouter := router.Group("/v1/beeftv/sandbox")
+	sandboxRouter.Use(middleware.RouteTag("old_api"))
+	sandboxRouter.Use(middleware.DisableCache())
+	sandboxRouter.Use(middleware.CORS())
+	sandboxRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
+	sandboxRouter.Use(middleware.TokenAuth())
+	sandboxRouter.Use(middleware.RequireEnterpriseSite())
+	{
+		sandboxRouter.POST("/skill-script/run", middleware.BeefTVCloudSyncWriteRateLimit(), controller.RunBeefTVSkillScriptInSandbox)
+	}
 }
