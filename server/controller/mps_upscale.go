@@ -43,6 +43,13 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 		})
 	}
 	for _, spec := range ratio_setting.MPSUpscaleModels() {
+		if spec.HiddenFromDiscovery {
+			continue
+		}
+		billingSummary := spec.BillingSummary
+		if billingSummary == "" {
+			billingSummary = "最长 10 分钟 · 按时长与分辨率计费，多扣自动退回"
+		}
 		candidates = append(candidates, candidate{
 			channelType: constant.ChannelTypeTencent,
 			item: upscaleSupportedModel{
@@ -51,7 +58,7 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 				MediaType:       spec.MediaType,
 				Mode:            spec.Mode,
 				BillingMode:     service.MPSVideoBillingMode,
-				BillingSummary:  "按视频时长与输出分辨率档位计费，多扣自动退回",
+				BillingSummary:  billingSummary,
 				MaxVideoSeconds: int(ratio_setting.MPSMaxUpscaleDurationSec),
 			},
 		})

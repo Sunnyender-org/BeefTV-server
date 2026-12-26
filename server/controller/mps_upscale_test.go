@@ -146,10 +146,17 @@ func TestMPSSubtitleEraseAndUpscaleCapabilitiesDiscovery(t *testing.T) {
 	require.Equal(t, int64(600), gjson.Get(wUp.Body.String(), "max_video_seconds").Int())
 	require.Equal(t, service.MediaToolVideoMaxBytes, gjson.Get(wUp.Body.String(), "max_video_bytes").Int())
 	require.Contains(t, wUp.Body.String(), ratio_setting.MPSEnhanceReal)
-	require.Contains(t, wUp.Body.String(), ratio_setting.MPSVideoRestore)
+	require.Contains(t, wUp.Body.String(), ratio_setting.MPSEnhanceAnime)
+	require.NotContains(t, wUp.Body.String(), ratio_setting.MPSVideoRestore)
+	require.NotContains(t, wUp.Body.String(), ratio_setting.MPSEnhanceSeedance)
+	labelsByID := map[string]string{}
 	for _, item := range gjson.Get(wUp.Body.String(), "supported_models").Array() {
-		require.Equal(t, int64(600), item.Get("max_video_seconds").Int(), "model=%s", item.Get("id").String())
+		id := item.Get("id").String()
+		labelsByID[id] = item.Get("label").String()
+		require.Equal(t, int64(600), item.Get("max_video_seconds").Int(), "model=%s", id)
 	}
+	require.Equal(t, "长视频 · 实拍清晰", labelsByID[ratio_setting.MPSEnhanceReal])
+	require.Equal(t, "长视频 · 动漫 / AI 清晰", labelsByID[ratio_setting.MPSEnhanceAnime])
 
 	// 3. GET /v1/models advertises media_capabilities for both subtitle_erase and MPS upscale
 	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
@@ -735,11 +742,18 @@ func TestMPSPerModelMarkupDisplayParityAndMixedMaxDuration(t *testing.T) {
 	require.Equal(t, http.StatusOK, wUp.Code)
 	require.Equal(t, int64(600), gjson.Get(wUp.Body.String(), "max_video_seconds").Int())
 	seen := map[string]int64{}
+	labels := map[string]string{}
 	for _, item := range gjson.Get(wUp.Body.String(), "supported_models").Array() {
-		seen[item.Get("id").String()] = item.Get("max_video_seconds").Int()
+		id := item.Get("id").String()
+		seen[id] = item.Get("max_video_seconds").Int()
+		labels[id] = item.Get("label").String()
 	}
 	require.Equal(t, int64(600), seen[ratio_setting.MPSEnhanceAnime])
+	require.Equal(t, int64(600), seen[ratio_setting.MPSEnhanceReal])
 	require.Equal(t, int64(60), seen[ratio_setting.FlashVSRPlusBeefTV])
+	require.Equal(t, "短视频超分", labels[ratio_setting.FlashVSRPlusBeefTV])
+	require.Equal(t, "长视频 · 实拍清晰", labels[ratio_setting.MPSEnhanceReal])
+	require.Equal(t, "长视频 · 动漫 / AI 清晰", labels[ratio_setting.MPSEnhanceAnime])
 
 	// 2. Subtitle/smart-erase capabilities reflect base 1.5x and Mega 1.25x
 	wSub := httptest.NewRecorder()

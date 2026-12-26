@@ -119,9 +119,9 @@ func upscaleModelMetadata(spec ratio_setting.FalUpscaleModel) upscaleSupportedMo
 	if spec.SelfHosted {
 		item.BillingMode = "selfhosted_fixed_cny"
 		if spec.MediaType == "video" {
-			item.BillingSummary = "自部署按输出分辨率档位与秒数固定计费（最长 60 秒）"
+			item.BillingSummary = "1 分钟内 · 速度快、单价更低"
 		} else {
-			item.BillingSummary = "自部署单步扩散图片超分，按张固定计费"
+			item.BillingSummary = "按张固定计费 · 提升清晰度与细节"
 		}
 	}
 	return item

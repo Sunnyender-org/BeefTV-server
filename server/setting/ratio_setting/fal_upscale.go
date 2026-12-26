@@ -54,7 +54,7 @@ func SelfHostedUpscaleModels() []FalUpscaleModel {
 	return []FalUpscaleModel{
 		{
 			ID:              FlashVSRPlusBeefTV,
-			Label:           "FlashVSR+ 视频超分 (BeefTV 自部署)",
+			Label:           "短视频超分",
 			MediaType:       "video",
 			Endpoint:        "openimaginglab/flashvsr-plus",
 			ProviderModel:   "flashvsr-plus",
@@ -65,7 +65,7 @@ func SelfHostedUpscaleModels() []FalUpscaleModel {
 		},
 		{
 			ID:            SeedVR2BeefTV,
-			Label:         "SeedVR2 图片超分 (BeefTV 自部署)",
+			Label:         "高清图片超分",
 			MediaType:     "image",
 			Endpoint:      "bytedance/seedvr2",
 			ProviderModel: "seedvr2-3b",

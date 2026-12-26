@@ -6,11 +6,13 @@ import (
 )
 
 type MPSUpscaleModel struct {
-	ID          string            `json:"id"`
-	Label       string            `json:"label"`
-	MediaType   string            `json:"media_type"`
-	Mode        string            `json:"mode"`
-	Definitions map[string]uint64 `json:"definitions"`
+	ID                  string            `json:"id"`
+	Label               string            `json:"label"`
+	MediaType           string            `json:"media_type"`
+	Mode                string            `json:"mode"`
+	BillingSummary      string            `json:"billing_summary,omitempty"`
+	HiddenFromDiscovery bool              `json:"-"`
+	Definitions         map[string]uint64 `json:"definitions"`
 }
 
 const (
@@ -52,10 +54,11 @@ type MPSSmartErasePricingSpec struct {
 func MPSUpscaleModels() []MPSUpscaleModel {
 	return []MPSUpscaleModel{
 		{
-			ID:        MPSEnhanceReal,
-			Label:     "通用实拍增强",
-			MediaType: "video",
-			Mode:      "precision",
+			ID:             MPSEnhanceReal,
+			Label:          "长视频 · 实拍清晰",
+			MediaType:      "video",
+			Mode:           "precision",
+			BillingSummary: "最长 10 分钟 · 真人/实拍画面，保留原声",
 			Definitions: map[string]uint64{
 				"720p":  327001,
 				"1080p": 327003,
@@ -64,10 +67,11 @@ func MPSUpscaleModels() []MPSUpscaleModel {
 			},
 		},
 		{
-			ID:        MPSVideoRestore,
-			Label:     "老片画质修复",
-			MediaType: "video",
-			Mode:      "precision",
+			ID:                  MPSVideoRestore,
+			Label:               "老片画质修复",
+			MediaType:           "video",
+			Mode:                "precision",
+			HiddenFromDiscovery: true,
 			Definitions: map[string]uint64{
 				"720p":  327021,
 				"1080p": 327022,
@@ -76,10 +80,11 @@ func MPSUpscaleModels() []MPSUpscaleModel {
 			},
 		},
 		{
-			ID:        MPSEnhanceAnime,
-			Label:     "动漫短剧增强",
-			MediaType: "video",
-			Mode:      "generative",
+			ID:             MPSEnhanceAnime,
+			Label:          "长视频 · 动漫 / AI 清晰",
+			MediaType:      "video",
+			Mode:           "generative",
+			BillingSummary: "最长 10 分钟 · 动漫、漫剧与 AI 生成画面，保留原声",
 			Definitions: map[string]uint64{
 				"720p":  327002,
 				"1080p": 327004,
@@ -88,10 +93,11 @@ func MPSUpscaleModels() []MPSUpscaleModel {
 			},
 		},
 		{
-			ID:        MPSEnhanceSeedance,
-			Label:     "AI 生成视频增强",
-			MediaType: "video",
-			Mode:      "generative",
+			ID:                  MPSEnhanceSeedance,
+			Label:               "AI 生成视频增强",
+			MediaType:           "video",
+			Mode:                "generative",
+			HiddenFromDiscovery: true,
 			Definitions: map[string]uint64{
 				"720p":  327033,
 				"1080p": 327034,
