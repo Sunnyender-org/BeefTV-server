@@ -121,13 +121,13 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if err != nil {
 		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS staging storage is not configured"), "mps_storage_unavailable", http.StatusServiceUnavailable)
 	}
-	markup, ok := info.ChannelSetting.MPSUpscale.EffectiveMarkup()
-	if !ok {
+	mpsSettings := info.ChannelSetting.MPSUpscale
+	if _, ok := mpsSettings.EffectiveMarkupForModel(info.OriginModelName); !ok {
 		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS pricing markup is invalid"), "mps_billing_unavailable", http.StatusServiceUnavailable)
 	}
 
 	estimateOnly := taskcommon.IsEstimateOnly(c)
-	plan, code, status, buildErr := buildMPSTaskPlan(c, platform, info.OriginModelName, cosRegion, cosBucket, markup, estimateOnly)
+	plan, code, status, buildErr := buildMPSTaskPlan(c, platform, info.OriginModelName, cosRegion, cosBucket, mpsSettings, estimateOnly)
 	if buildErr != nil {
 		return service.TaskErrorWrapperLocal(buildErr, code, status)
 	}
@@ -137,7 +137,26 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	return nil
 }
 
-func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName, cosRegion, cosBucket string, markup float64, estimateOnly bool) (*mpsTaskPlan, string, int, error) {
+func effectiveMPSMarkupModelID(modelName string, se *mpsSmartErasePlan) string {
+	if se == nil {
+		return modelName
+	}
+	switch se.eraseType {
+	case "subtitle":
+		if se.subtitleModel == "mega" {
+			return ratio_setting.MPSSubtitleEraseMega
+		}
+		return ratio_setting.MPSSubtitleErase
+	case "watermark":
+		return ratio_setting.MPSWatermarkErase
+	case "privacy":
+		return ratio_setting.MPSPrivacyProtect
+	default:
+		return modelName
+	}
+}
+
+func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName, cosRegion, cosBucket string, mpsSettings *dto.MPSUpscaleSettings, estimateOnly bool) (*mpsTaskPlan, string, int, error) {
 	var raw map[string]any
 	if err := common.UnmarshalBodyReusable(c, &raw); err != nil {
 		return nil, "invalid_request", http.StatusBadRequest, errors.New("invalid MPS media request")
@@ -192,6 +211,10 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		}
 	}
 
+	markup, ok := mpsSettings.EffectiveMarkupForModel(modelName)
+	if !ok {
+		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+	}
 	plan := &mpsTaskPlan{
 		platform:  platform,
 		modelID:   modelName,
@@ -288,7 +311,13 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 	if exceedsMPSManagedVideoCeiling(shortEdge, plan.sourceMeta.FrameRate, plan.sourceMeta.DurationSeconds) {
 		return nil, "invalid_subtitle_erase_parameters", http.StatusBadRequest, errors.New("预计擦除后视频体积超过单任务 2 GiB 交付上限，请分段处理后重试")
 	}
-	cny, sellErr := ratio_setting.MPSVideoSellCNY(rate, markup, plan.sourceMeta.DurationSeconds)
+	markupModelID := effectiveMPSMarkupModelID(modelName, se)
+	effectiveMarkup, ok := mpsSettings.EffectiveMarkupForModel(markupModelID)
+	if !ok {
+		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+	}
+	plan.markup = effectiveMarkup
+	cny, sellErr := ratio_setting.MPSVideoSellCNY(rate, effectiveMarkup, plan.sourceMeta.DurationSeconds)
 	if sellErr != nil {
 		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, sellErr
 	}

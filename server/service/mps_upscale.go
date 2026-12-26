@@ -129,6 +129,45 @@ func HasReadyMPSAbility(group, modelName string) bool {
 	return false
 }
 
+// ResolveMPSDisplayMarkup returns the effective display markup for modelName in group
+// across enabled, storage-ready Tencent MPS channels. When alias smart-erase models
+// (mega/watermark/privacy) are served through video-subtitle-erase without their own
+// ability rows, it falls back to ready video-subtitle-erase channels and still applies
+// model_markups[modelName]. When multiple ready channels exist, it returns the highest
+// valid markup so displayed prices never under-quote actual charges.
+func ResolveMPSDisplayMarkup(group, modelName string) float64 {
+	if model.DB == nil || strings.TrimSpace(group) == "" || strings.TrimSpace(modelName) == "" {
+		return ratio_setting.DefaultMPSMarkup
+	}
+	channelIDs := model.GetEnabledChannelIDsForAbilityIgnoringCooldown(group, modelName, constant.ChannelTypeTencent)
+	if len(channelIDs) == 0 && ratio_setting.IsMPSSubtitleEraseModel(modelName) && modelName != ratio_setting.MPSSubtitleErase {
+		channelIDs = model.GetEnabledChannelIDsForAbilityIgnoringCooldown(group, ratio_setting.MPSSubtitleErase, constant.ChannelTypeTencent)
+	}
+	found := false
+	best := ratio_setting.DefaultMPSMarkup
+	for _, chID := range channelIDs {
+		if !MPSChannelStorageReady(chID) {
+			continue
+		}
+		ch, err := model.CacheGetChannel(chID)
+		if err != nil || ch == nil || ch.Type != constant.ChannelTypeTencent {
+			ch, err = model.GetChannelById(chID, true)
+			if err != nil || ch == nil || ch.Type != constant.ChannelTypeTencent {
+				continue
+			}
+		}
+		m, ok := ch.GetSetting().MPSUpscale.EffectiveMarkupForModel(modelName)
+		if !ok {
+			continue
+		}
+		if !found || m > best {
+			best = m
+			found = true
+		}
+	}
+	return best
+}
+
 // MPSDomesticTransferConfigured reports whether the process has a keyring and
 // Guangzhou intranet COS-to-COS domestic transfer endpoint configured, which is
 // required to stage >200 MiB..1 GiB MPS inputs without spooling on the API host.

@@ -1,6 +1,9 @@
 package dto
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 type CodexFingerprintSettings struct {
 	Originator      string `json:"originator,omitempty"`       // default: "Codex Desktop"
@@ -209,18 +212,47 @@ type FalUpscaleSettings struct {
 
 // MPSUpscaleSettings controls CNY sell markup over Tencent MPS official list rates.
 // A nil pointer or zero Markup defaults to 1.0 (official list price).
+// Optional ModelMarkups overrides Markup for specific model IDs; omitted models fall back to Markup.
 type MPSUpscaleSettings struct {
-	Markup float64 `json:"markup,omitempty"`
+	Markup       float64            `json:"markup,omitempty"`
+	ModelMarkups map[string]float64 `json:"model_markups,omitempty"`
+}
+
+func isValidMPSMarkupValue(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 1.0 && v <= 10.0
 }
 
 func (s *MPSUpscaleSettings) EffectiveMarkup() (float64, bool) {
-	if s == nil || s.Markup == 0 {
+	if s == nil {
 		return 1.0, true
 	}
-	if s.Markup < 1.0 || s.Markup > 10.0 || s.Markup != s.Markup {
+	base := 1.0
+	if s.Markup != 0 {
+		if !isValidMPSMarkupValue(s.Markup) {
+			return 0, false
+		}
+		base = s.Markup
+	}
+	for k, v := range s.ModelMarkups {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" || trimmed != k || !isValidMPSMarkupValue(v) {
+			return 0, false
+		}
+	}
+	return base, true
+}
+
+func (s *MPSUpscaleSettings) EffectiveMarkupForModel(modelID string) (float64, bool) {
+	base, ok := s.EffectiveMarkup()
+	if !ok {
 		return 0, false
 	}
-	return s.Markup, true
+	if s != nil && len(s.ModelMarkups) > 0 {
+		if v, exists := s.ModelMarkups[strings.TrimSpace(modelID)]; exists {
+			return v, true
+		}
+	}
+	return base, true
 }
 
 const (

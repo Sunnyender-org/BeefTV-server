@@ -69,10 +69,19 @@ func FalUpscaleCapabilities(c *gin.Context) {
 	if hasMPS {
 		maxVideoBytes = mpsMaxVideoBytesForContext(c, mpsModels...)
 	}
+	maxVideoSeconds := 0
+	for _, item := range supported {
+		if item.MediaType == "video" && item.MaxVideoSeconds > maxVideoSeconds {
+			maxVideoSeconds = item.MaxVideoSeconds
+		}
+	}
+	if maxVideoSeconds <= 0 {
+		maxVideoSeconds = int(service.FalUpscaleMaxVideoSeconds)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"supported_models":     supported,
 		"upscale_factor":       gin.H{"min": 1, "max": 4, "default": 2},
-		"max_video_seconds":    int(service.FalUpscaleMaxVideoSeconds),
+		"max_video_seconds":    maxVideoSeconds,
 		"max_video_bytes":      maxVideoBytes,
 		"image_input_formats":  []string{"jpeg", "png", "webp"},
 		"image_output_formats": []string{"png", "jpeg"},
@@ -155,7 +164,7 @@ func EstimateFalUpscale(c *gin.Context) {
 			"currency":             "CNY",
 			"reservation":          reserve,
 			"billing_mode":         service.MPSVideoBillingMode,
-			"final_price":          "actual_output_seconds / 60 * official_rate_cny_per_minute * markup",
+			"final_price":          "actual_output_seconds / 60 * effective_rate_cny_per_minute",
 			"generation_submitted": false,
 		})
 		return

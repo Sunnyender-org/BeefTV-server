@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/tencentmps"
 	"github.com/QuantumNous/new-api/service"
@@ -134,7 +135,7 @@ func TestMPSSubtitleEraseAndUpscaleCapabilitiesDiscovery(t *testing.T) {
 	require.Equal(t, service.MediaToolVideoMaxBytes, gjson.Get(wSmartReady.Body.String(), "max_video_bytes").Int())
 	require.Equal(t, "advanced", gjson.Get(wSmartReady.Body.String(), "watermark_models.0").String())
 
-	// 2. Upscale capabilities dynamically discovers MPS video enhance models
+	// 2. Upscale capabilities dynamically discovers MPS video enhance models (600s max)
 	wUp := httptest.NewRecorder()
 	cUp, _ := gin.CreateTestContext(wUp)
 	cUp.Request = httptest.NewRequest(http.MethodGet, "https://enterprise.beefapi.com/v1/media-upscale/capabilities", nil)
@@ -142,9 +143,13 @@ func TestMPSSubtitleEraseAndUpscaleCapabilitiesDiscovery(t *testing.T) {
 	FalUpscaleCapabilities(cUp)
 	require.Equal(t, http.StatusOK, wUp.Code)
 	require.Equal(t, "mps_video_seconds", gjson.Get(wUp.Body.String(), "billing").String())
+	require.Equal(t, int64(600), gjson.Get(wUp.Body.String(), "max_video_seconds").Int())
 	require.Equal(t, service.MediaToolVideoMaxBytes, gjson.Get(wUp.Body.String(), "max_video_bytes").Int())
 	require.Contains(t, wUp.Body.String(), ratio_setting.MPSEnhanceReal)
 	require.Contains(t, wUp.Body.String(), ratio_setting.MPSVideoRestore)
+	for _, item := range gjson.Get(wUp.Body.String(), "supported_models").Array() {
+		require.Equal(t, int64(600), item.Get("max_video_seconds").Int(), "model=%s", item.Get("id").String())
+	}
 
 	// 3. GET /v1/models advertises media_capabilities for both subtitle_erase and MPS upscale
 	t.Setenv("VIDEO_SUBMISSION_GUARD_ENABLED", "true")
@@ -654,6 +659,164 @@ func TestMPSSubtitleEraseTaskOwnershipAndManagedContentRedirect(t *testing.T) {
 	require.Contains(t, ghostSubs.OriginText, "延迟恢复字幕")
 	require.False(t, hasDeleted(ghostOriginPath), "must not delete COS subtitle object when DB row update affected 0 rows")
 }
+
+func TestMPSPerModelMarkupDisplayParityAndMixedMaxDuration(t *testing.T) {
+	db := setupMPSControllerTestDB(t)
+	oldGroups, oldBook := ratio_setting.GroupRatio2JSONString(), ratio_setting.EnterpriseCNYPricebookJSON()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(oldBook))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"企业":1}`))
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"video-subtitle-erase":{"fixed_cny":1.5,"input_cny":0,"output_cny":0},
+		"video-subtitle-erase-mega":{"fixed_cny":30,"input_cny":0,"output_cny":0},
+		"video-watermark-erase":{"fixed_cny":1.5,"input_cny":0,"output_cny":0},
+		"video-privacy-protect":{"fixed_cny":1,"input_cny":0,"output_cny":0},
+		"tencent-video-enhance-anime":{"fixed_cny":1.399,"input_cny":0,"output_cny":0},
+		"tencent-video-enhance-real":{"fixed_cny":1.399,"input_cny":0,"output_cny":0},
+		"flashvsr-plus-beeftv":{"video_pricing":{"mode":"seconds","rates":{"1080p":{"output":0.05},"2k":{"output":0.08},"4k":{"output":0.15}}}}
+	}`))
+	srcGroup, ok := ratio_setting.EnterprisePricedModelSourceGroup(ratio_setting.MPSSubtitleErase)
+	require.True(t, ok)
+
+	mpsModels := strings.Join([]string{
+		ratio_setting.MPSSubtitleErase,
+		ratio_setting.MPSSubtitleEraseMega,
+		ratio_setting.MPSWatermarkErase,
+		ratio_setting.MPSPrivacyProtect,
+		ratio_setting.MPSEnhanceAnime,
+		ratio_setting.MPSEnhanceReal,
+	}, ",")
+	settingJSON := `{"mps_upscale":{"markup":1.5,"model_markups":{"tencent-video-enhance-anime":2.0,"video-subtitle-erase-mega":1.25}}}`
+	require.NoError(t, db.Create(&model.Channel{
+		Id:      81,
+		Type:    constant.ChannelTypeTencent,
+		Status:  common.ChannelStatusEnabled,
+		Models:  mpsModels,
+		Group:   srcGroup,
+		Key:     "mps|ap-guangzhou|example-media-1250000000|AKIDTEST123456|SKTEST123456",
+		Setting: &settingJSON,
+	}).Error)
+	for _, m := range strings.Split(mpsModels, ",") {
+		require.NoError(t, db.Create(&model.Ability{
+			ChannelId: 81,
+			Model:     m,
+			Group:     srcGroup,
+			Enabled:   true,
+		}).Error)
+	}
+	falSetting := `{"fal_upscale":{"usd_cny":7.2,"reserve_usd":{}}}`
+	falGroup, falOK := ratio_setting.EnterprisePricedModelSourceGroup(ratio_setting.FlashVSRPlusBeefTV)
+	require.True(t, falOK)
+	require.NoError(t, db.Create(&model.Channel{
+		Id:      82,
+		Type:    constant.ChannelTypeFal,
+		Status:  common.ChannelStatusEnabled,
+		Models:  ratio_setting.FlashVSRPlusBeefTV,
+		Group:   falGroup,
+		BaseURL: strPtr("https://flashvsr.example.com"),
+		Key:     "sk-selfhosted-test",
+		Setting: &falSetting,
+	}).Error)
+	require.NoError(t, db.Create(&model.Ability{
+		ChannelId: 82,
+		Model:     ratio_setting.FlashVSRPlusBeefTV,
+		Group:     falGroup,
+		Enabled:   true,
+	}).Error)
+
+	// 1. Capabilities return MPS=600, FlashVSR+=60, top-level=600
+	wUp := httptest.NewRecorder()
+	cUp, _ := gin.CreateTestContext(wUp)
+	cUp.Request = httptest.NewRequest(http.MethodGet, "https://enterprise.beefapi.com/v1/media-upscale/capabilities", nil)
+	cUp.Set("token_site_scope", model.WalletMarketEnterprise)
+	FalUpscaleCapabilities(cUp)
+	require.Equal(t, http.StatusOK, wUp.Code)
+	require.Equal(t, int64(600), gjson.Get(wUp.Body.String(), "max_video_seconds").Int())
+	seen := map[string]int64{}
+	for _, item := range gjson.Get(wUp.Body.String(), "supported_models").Array() {
+		seen[item.Get("id").String()] = item.Get("max_video_seconds").Int()
+	}
+	require.Equal(t, int64(600), seen[ratio_setting.MPSEnhanceAnime])
+	require.Equal(t, int64(60), seen[ratio_setting.FlashVSRPlusBeefTV])
+
+	// 2. Subtitle/smart-erase capabilities reflect base 1.5x and Mega 1.25x
+	wSub := httptest.NewRecorder()
+	cSub, _ := gin.CreateTestContext(wSub)
+	cSub.Request = httptest.NewRequest(http.MethodGet, "https://enterprise.beefapi.com/v1/video-subtitle-erase/capabilities", nil)
+	cSub.Set("token_site_scope", model.WalletMarketEnterprise)
+	MPSSubtitleEraseCapabilities(cSub)
+	require.Equal(t, http.StatusOK, wSub.Code)
+	require.InDelta(t, 2.25, gjson.Get(wSub.Body.String(), "rates_cny_per_minute.720p").Float(), 1e-6)
+	require.InDelta(t, 4.50, gjson.Get(wSub.Body.String(), "rates_cny_per_minute.1080p").Float(), 1e-6)
+	require.InDelta(t, 93.75, gjson.Get(wSub.Body.String(), "smart_erase.rates_cny_per_minute.subtitle_mega.1080p").Float(), 1e-6)
+	require.InDelta(t, 0.90, gjson.Get(wSub.Body.String(), "smart_erase.rates_cny_per_minute.addons_cny_per_minute.ocr_extract").Float(), 1e-6)
+
+	// 3. Enterprise price catalog matches exact effective markups
+	rows := enterprisePriceRows([]model.Pricing{
+		{ModelName: ratio_setting.MPSEnhanceAnime},
+		{ModelName: ratio_setting.MPSEnhanceReal},
+		{ModelName: ratio_setting.MPSSubtitleErase},
+		{ModelName: ratio_setting.MPSSubtitleEraseMega},
+		{ModelName: ratio_setting.MPSWatermarkErase},
+	})
+	byName := map[string]enterpriseModelPrice{}
+	for _, r := range rows {
+		byName[r.ModelName] = r
+	}
+	require.InDelta(t, (3.095*2.0)/60.0, byName[ratio_setting.MPSEnhanceAnime].PerSecond["1080p"], 1e-6)
+	require.InDelta(t, (3.095*1.5)/60.0, byName[ratio_setting.MPSEnhanceReal].PerSecond["1080p"], 1e-6)
+	require.InDelta(t, (3.0*1.5)/60.0, byName[ratio_setting.MPSSubtitleErase].PerSecond["1080p"], 1e-6)
+	require.InDelta(t, (75.0*1.25)/60.0, byName[ratio_setting.MPSSubtitleEraseMega].PerSecond["1080p"], 1e-6)
+	require.Contains(t, byName[ratio_setting.MPSWatermarkErase].Note, "¥0.20~¥2.01/分钟")
+
+	// 4. EstimateMPSSubtitleErase returns marked-up rate_cny_per_minute matching reservation (without exposing raw markup)
+	wEst := httptest.NewRecorder()
+	cEst, _ := gin.CreateTestContext(wEst)
+	cEst.Request = httptest.NewRequest(http.MethodPost, "https://enterprise.beefapi.com/v1/video-subtitle-erase/estimate",
+		strings.NewReader(`{"model":"video-subtitle-erase","erase_method":"auto","subtitle_model":"standard","width":1920,"height":1080,"duration_seconds":6}`))
+	cEst.Request.Header.Set("Content-Type", "application/json")
+	cEst.Set("token_site_scope", model.WalletMarketEnterprise)
+	common.SetContextKey(cEst, constant.ContextKeyOriginalModel, ratio_setting.MPSSubtitleErase)
+	common.SetContextKey(cEst, constant.ContextKeyChannelType, constant.ChannelTypeTencent)
+	common.SetContextKey(cEst, constant.ContextKeyChannelKey, "mps|ap-guangzhou|example-media-1250000000|AKIDTEST123456|SKTEST123456")
+	common.SetContextKey(cEst, constant.ContextKeyChannelSetting, dto.ChannelSettings{
+		MPSUpscale: &dto.MPSUpscaleSettings{
+			Markup:       1.5,
+			ModelMarkups: map[string]float64{ratio_setting.MPSEnhanceAnime: 2.0, ratio_setting.MPSSubtitleEraseMega: 1.25},
+		},
+	})
+	EstimateMPSSubtitleErase(cEst)
+	require.Equal(t, http.StatusOK, wEst.Code, wEst.Body.String())
+	require.InDelta(t, 4.50, gjson.Get(wEst.Body.String(), "rate_cny_per_minute").Float(), 1e-6)
+	require.InDelta(t, 4.50, gjson.Get(wEst.Body.String(), "rate_per_minute_cny").Float(), 1e-6)
+	require.InDelta(t, 0.45, gjson.Get(wEst.Body.String(), "reservation").Float(), 1e-6)
+	require.False(t, gjson.Get(wEst.Body.String(), "markup").Exists())
+
+	// 5. Alias models fall back to ready video-subtitle-erase channel when dedicated abilities are absent
+	require.NoError(t, db.Where("model IN ?", []string{
+		ratio_setting.MPSSubtitleEraseMega,
+		ratio_setting.MPSWatermarkErase,
+		ratio_setting.MPSPrivacyProtect,
+	}).Delete(&model.Ability{}).Error)
+	wAlias := httptest.NewRecorder()
+	cAlias, _ := gin.CreateTestContext(wAlias)
+	cAlias.Request = httptest.NewRequest(http.MethodGet, "https://enterprise.beefapi.com/v1/video-smart-erase/capabilities", nil)
+	cAlias.Set("token_site_scope", model.WalletMarketEnterprise)
+	MPSSmartEraseCapabilities(cAlias)
+	require.Equal(t, http.StatusOK, wAlias.Code)
+	require.InDelta(t, 4.50, gjson.Get(wAlias.Body.String(), "rates_cny_per_minute.subtitle_standard.1080p").Float(), 1e-6)
+	require.InDelta(t, 93.75, gjson.Get(wAlias.Body.String(), "rates_cny_per_minute.subtitle_mega.1080p").Float(), 1e-6)
+	require.InDelta(t, 3.00, gjson.Get(wAlias.Body.String(), "rates_cny_per_minute.privacy.1080p").Float(), 1e-6)
+
+	// 6. Transient channel cooldown must not drop displayed catalog markup back to 1.0x
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 81).Update("cooldown_until", common.GetTimestamp()+3600).Error)
+	require.InDelta(t, 2.0, service.ResolveMPSDisplayMarkup(srcGroup, ratio_setting.MPSEnhanceAnime), 1e-6)
+	require.InDelta(t, 1.25, service.ResolveMPSDisplayMarkup(srcGroup, ratio_setting.MPSSubtitleEraseMega), 1e-6)
+}
+
+func strPtr(s string) *string { return &s }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 

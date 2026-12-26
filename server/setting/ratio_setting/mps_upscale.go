@@ -32,7 +32,7 @@ const (
 	MPSOCRExtractRatePerMin      = 0.60
 	MPSOCRTranslateRatePerMin    = 0.80
 	MPSSubtitleEmbedRatePerMin   = 0.063
-	MPSMaxUpscaleDurationSec     = 300.0
+	MPSMaxUpscaleDurationSec     = 600.0
 	MPSMaxEraseDurationSec       = 600.0
 	MPSMaxInputLongEdge          = 4096
 	MPSMaxOutputShortEdge        = 2160

@@ -52,7 +52,7 @@ func discoverSupportedUpscaleModels(c *gin.Context) []upscaleSupportedModel {
 				Mode:            spec.Mode,
 				BillingMode:     service.MPSVideoBillingMode,
 				BillingSummary:  "按视频时长与输出分辨率档位计费，多扣自动退回",
-				MaxVideoSeconds: int(service.FalUpscaleMaxVideoSeconds),
+				MaxVideoSeconds: int(ratio_setting.MPSMaxUpscaleDurationSec),
 			},
 		})
 	}
@@ -115,20 +115,43 @@ func isMPSSmartEraseModelReady(c *gin.Context, modelID string) bool {
 	return service.HasReadyMPSAbility(group, modelID)
 }
 
-func smartEraseTierRates(spec ratio_setting.MPSSmartErasePricingSpec) gin.H {
+func resolveMPSMarkupForContext(c *gin.Context, modelID string) float64 {
+	if model.DB == nil {
+		return ratio_setting.DefaultMPSMarkup
+	}
+	market := c.GetString("token_site_scope")
+	if market == "" {
+		market = service.ResolveSiteContext(c.Request.Host).Market
+	}
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	configured := true
+	if market == model.WalletMarketEnterprise {
+		group, configured = ratio_setting.EnterprisePricedModelSourceGroup(modelID)
+	}
+	if !configured || group == "" {
+		return ratio_setting.DefaultMPSMarkup
+	}
+	return service.ResolveMPSDisplayMarkup(group, modelID)
+}
+
+func scaleMPSDisplayRate(rate, markup float64) float64 {
+	return math.Round(rate*markup*1e6) / 1e6
+}
+
+func smartEraseTierRates(spec ratio_setting.MPSSmartErasePricingSpec, markup float64) gin.H {
 	r720, _, _, _ := ratio_setting.MPSSmartEraseRate(1280, 720, spec)
 	r1080, _, _, _ := ratio_setting.MPSSmartEraseRate(1920, 1080, spec)
 	r2k, _, _, _ := ratio_setting.MPSSmartEraseRate(2560, 1440, spec)
 	r4k, _, _, _ := ratio_setting.MPSSmartEraseRate(3840, 2160, spec)
 	out := gin.H{
-		"720p":  r720,
-		"1080p": r1080,
-		"2k":    r2k,
-		"4k":    r4k,
+		"720p":  scaleMPSDisplayRate(r720, markup),
+		"1080p": scaleMPSDisplayRate(r1080, markup),
+		"2k":    scaleMPSDisplayRate(r2k, markup),
+		"4k":    scaleMPSDisplayRate(r4k, markup),
 	}
 	if spec.EraseType == "watermark" && spec.WatermarkModel == "basic" {
 		r480, _, _, _ := ratio_setting.MPSSmartEraseRate(854, 480, spec)
-		out["480p"] = r480
+		out["480p"] = scaleMPSDisplayRate(r480, markup)
 	}
 	return out
 }
@@ -140,6 +163,10 @@ func buildMPSSmartEraseMatrix(c *gin.Context) gin.H {
 			modelsReady = append(modelsReady, id)
 		}
 	}
+	subMarkup := resolveMPSMarkupForContext(c, ratio_setting.MPSSubtitleErase)
+	megaMarkup := resolveMPSMarkupForContext(c, ratio_setting.MPSSubtitleEraseMega)
+	wmMarkup := resolveMPSMarkupForContext(c, ratio_setting.MPSWatermarkErase)
+	privacyMarkup := resolveMPSMarkupForContext(c, ratio_setting.MPSPrivacyProtect)
 	return gin.H{
 		"available_models":    modelsReady,
 		"erase_types":         []string{"subtitle", "watermark", "privacy"},
@@ -157,15 +184,15 @@ func buildMPSSmartEraseMatrix(c *gin.Context) gin.H {
 			"coordinate_unit":       "normalized_0_to_1",
 		},
 		"rates_cny_per_minute": gin.H{
-			"subtitle_standard":  smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "subtitle", SubtitleModel: "standard"}),
-			"subtitle_mega":      smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "subtitle", SubtitleModel: "mega"}),
-			"watermark_advanced": smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "advanced"}),
-			"watermark_basic":    smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "basic"}),
-			"privacy":            smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "privacy"}),
+			"subtitle_standard":  smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "subtitle", SubtitleModel: "standard"}, subMarkup),
+			"subtitle_mega":      smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "subtitle", SubtitleModel: "mega"}, megaMarkup),
+			"watermark_advanced": smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "advanced"}, wmMarkup),
+			"watermark_basic":    smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "basic"}, wmMarkup),
+			"privacy":            smartEraseTierRates(ratio_setting.MPSSmartErasePricingSpec{EraseType: "privacy"}, privacyMarkup),
 			"addons_cny_per_minute": gin.H{
-				"ocr_extract":    ratio_setting.MPSOCRExtractRatePerMin,
-				"ocr_translate":  ratio_setting.MPSOCRTranslateRatePerMin,
-				"subtitle_embed": ratio_setting.MPSSubtitleEmbedRatePerMin,
+				"ocr_extract":    scaleMPSDisplayRate(ratio_setting.MPSOCRExtractRatePerMin, subMarkup),
+				"ocr_translate":  scaleMPSDisplayRate(ratio_setting.MPSOCRTranslateRatePerMin, subMarkup),
+				"subtitle_embed": scaleMPSDisplayRate(ratio_setting.MPSSubtitleEmbedRatePerMin, subMarkup),
 			},
 		},
 	}
@@ -209,6 +236,7 @@ func mpsMaxVideoBytesForContext(c *gin.Context, modelIDs ...string) int64 {
 func MPSSubtitleEraseCapabilities(c *gin.Context) {
 	enabled := isMPSSmartEraseModelReady(c, ratio_setting.MPSSubtitleErase)
 	maxVideoBytes := mpsMaxVideoBytesForContext(c, ratio_setting.MPSSubtitleErase)
+	subMarkup := resolveMPSMarkupForContext(c, ratio_setting.MPSSubtitleErase)
 	rate720, _, _, _ := ratio_setting.MPSSubtitleEraseRate(1280, 720)
 	rate1080, _, _, _ := ratio_setting.MPSSubtitleEraseRate(1920, 1080)
 	rate2k, _, _, _ := ratio_setting.MPSSubtitleEraseRate(2560, 1440)
@@ -231,10 +259,10 @@ func MPSSubtitleEraseCapabilities(c *gin.Context) {
 		"erase_methods":        []string{"auto", "custom"},
 		"subtitle_models":      []string{"standard", "area"},
 		"rates_cny_per_minute": gin.H{
-			"720p":  rate720,
-			"1080p": rate1080,
-			"2k":    rate2k,
-			"4k":    rate4k,
+			"720p":  scaleMPSDisplayRate(rate720, subMarkup),
+			"1080p": scaleMPSDisplayRate(rate1080, subMarkup),
+			"2k":    scaleMPSDisplayRate(rate2k, subMarkup),
+			"4k":    scaleMPSDisplayRate(rate4k, subMarkup),
 		},
 		"smart_erase": buildMPSSmartEraseMatrix(c),
 	})
@@ -306,13 +334,18 @@ func EstimateMPSSubtitleErase(c *gin.Context) {
 	var tier string
 	var ratePerMin float64
 	var billedSeconds int
+	markup := ratio_setting.DefaultMPSMarkup
 	if m, ok := billingMeta.(map[string]any); ok {
 		tier, _ = m["resolution"].(string)
 		ratePerMin, _ = m["rate_cny_per_minute"].(float64)
+		if mv, ok := m["markup"].(float64); ok && mv >= 1.0 && mv <= 10.0 {
+			markup = mv
+		}
 		if sec, ok := m["source_seconds"].(float64); ok && sec > 0 {
 			billedSeconds = int(math.Ceil(sec))
 		}
 	}
+	displayRatePerMin := scaleMPSDisplayRate(ratePerMin, markup)
 	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"model":                info.OriginModelName,
@@ -321,11 +354,11 @@ func EstimateMPSSubtitleErase(c *gin.Context) {
 		"tier":                 tier,
 		"resolution_tier":      tier,
 		"billed_seconds":       billedSeconds,
-		"rate_cny_per_minute":  ratePerMin,
-		"rate_per_minute_cny":  ratePerMin,
+		"rate_cny_per_minute":  displayRatePerMin,
+		"rate_per_minute_cny":  displayRatePerMin,
 		"billing_mode":         service.MPSVideoBillingMode,
 		"billing_summary":      "保留原视频音轨 · 按实际时长结算，失败或多扣自动退回",
-		"final_price":          "actual_output_seconds / 60 * official_rate_cny_per_minute * markup",
+		"final_price":          "actual_output_seconds / 60 * effective_rate_cny_per_minute",
 		"generation_submitted": false,
 	})
 }

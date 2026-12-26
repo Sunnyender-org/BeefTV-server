@@ -201,6 +201,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.PerSecond = mpsUpscalePerSecondCNY(spec.ID)
 				row.Note = "按实际输出分辨率档位、帧率（≤30fps / 30~60fps）与视频时长精确结算人民币；表格展示 ≤30fps 每秒标准单价。"
 			} else if ratio_setting.IsMPSSubtitleEraseModel(p.ModelName) {
+				markup := resolveEnterpriseMPSDisplayMarkup(p.ModelName)
 				eraseType, subModel := ratio_setting.DefaultMPSSmartEraseDefaults(p.ModelName)
 				spec := ratio_setting.MPSSmartErasePricingSpec{
 					EraseType:     eraseType,
@@ -210,6 +211,10 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				r1080, _, _, _ := ratio_setting.MPSSmartEraseRate(1920, 1080, spec)
 				r2k, _, _, _ := ratio_setting.MPSSmartEraseRate(2560, 1440, spec)
 				r4k, _, _, _ := ratio_setting.MPSSmartEraseRate(3840, 2160, spec)
+				r720 = scaleMPSDisplayRate(r720, markup)
+				r1080 = scaleMPSDisplayRate(r1080, markup)
+				r2k = scaleMPSDisplayRate(r2k, markup)
+				r4k = scaleMPSDisplayRate(r4k, markup)
 				row.Mode = "per_request"
 				row.PerSecond = map[string]float64{
 					"720p":  r720 / 60.0,
@@ -218,7 +223,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					"4k":    r4k / 60.0,
 				}
 				if eraseType == "watermark" {
-					row.Note = fmt.Sprintf("默认按去水印高级版与源视频短边分辨率档位（720P ¥%.2f/分钟、1080P ¥%.2f/分钟、2K/4K ¥%.2f/分钟）与实际时长精确结算；显式指定 basic 基础版按 ¥0.13~¥1.34/分钟结算。", r720, r1080, r4k)
+					rBasic480, _, _, _ := ratio_setting.MPSSmartEraseRate(854, 480, ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "basic"})
+					rBasic4k, _, _, _ := ratio_setting.MPSSmartEraseRate(3840, 2160, ratio_setting.MPSSmartErasePricingSpec{EraseType: "watermark", WatermarkModel: "basic"})
+					row.Note = fmt.Sprintf("默认按去水印高级版与源视频短边分辨率档位（720P ¥%.2f/分钟、1080P ¥%.2f/分钟、2K/4K ¥%.2f/分钟）与实际时长精确结算；显式指定 basic 基础版按 ¥%.2f~¥%.2f/分钟结算。", r720, r1080, r4k, scaleMPSDisplayRate(rBasic480, markup), scaleMPSDisplayRate(rBasic4k, markup))
 				} else {
 					row.Note = fmt.Sprintf("按源视频短边分辨率档位（720P ¥%.2f/分钟、1080P ¥%.2f/分钟、2K/4K ¥%.2f/分钟）与实际时长精确结算。", r720, r1080, r4k)
 				}
@@ -587,7 +594,16 @@ func applySeedAudioPriceRow(row *enterpriseModelPrice, spec ratio_setting.SeedAu
 	return row.PerRequest != nil && *row.PerRequest > 0
 }
 
+func resolveEnterpriseMPSDisplayMarkup(modelID string) float64 {
+	group, ok := ratio_setting.EnterprisePricedModelSourceGroup(modelID)
+	if !ok || group == "" {
+		group = ratio_setting.EnterpriseBillingGroup
+	}
+	return service.ResolveMPSDisplayMarkup(group, modelID)
+}
+
 func mpsUpscalePerSecondCNY(modelID string) map[string]float64 {
+	markup := resolveEnterpriseMPSDisplayMarkup(modelID)
 	out := map[string]float64{}
 	for _, tier := range []struct {
 		key       string
@@ -599,7 +615,7 @@ func mpsUpscalePerSecondCNY(modelID string) map[string]float64 {
 		{"4k", 2160},
 	} {
 		if ratePerMin, err := ratio_setting.MPSUpscaleRate(modelID, tier.shortEdge, 30); err == nil && ratePerMin > 0 {
-			out[tier.key] = ratePerMin / 60.0
+			out[tier.key] = scaleMPSDisplayRate(ratePerMin, markup) / 60.0
 		}
 	}
 	return out

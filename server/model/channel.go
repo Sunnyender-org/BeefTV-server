@@ -1193,6 +1193,14 @@ func (channel *Channel) ValidateSettings() error {
 	if channelParams.VideoDispatchMaxInflight < 0 {
 		return errors.New("视频渠道上游派发水位上限不能为负数")
 	}
+	if mps := channelParams.MPSUpscale; mps != nil {
+		if channel.Type != constant.ChannelTypeTencent {
+			return errors.New("MPS 加价配置仅支持腾讯云渠道")
+		}
+		if _, ok := mps.EffectiveMarkup(); !ok {
+			return errors.New("MPS 加价倍率须为 1.0–10.0 之间的有限数字，且模型键名不能为空或含首尾空格")
+		}
+	}
 	return nil
 }
 

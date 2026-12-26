@@ -463,7 +463,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise {
 			return types.PriceData{}, fmt.Errorf("Tencent MPS requires an enterprise Tencent channel")
 		}
-		if _, ok := info.ChannelSetting.MPSUpscale.EffectiveMarkup(); !ok {
+		if _, ok := info.ChannelSetting.MPSUpscale.EffectiveMarkupForModel(info.OriginModelName); !ok {
 			return types.PriceData{}, fmt.Errorf("Tencent MPS pricing markup is invalid")
 		}
 		if _, _, _, _, err := tencentmps.ParseStorage(info.ApiKey); err != nil {

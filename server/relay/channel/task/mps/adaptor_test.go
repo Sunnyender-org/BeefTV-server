@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -757,5 +759,132 @@ func TestMPSDecodeDescribeTaskDetailClassifiesMissingOutputOnSuccess(t *testing.
 	rawDirect := `{"Response":{"Status":"FINISH","WorkflowTask":{"TaskId":"mps-direct-test","Status":"FINISH","SmartEraseTaskResult":{"Status":"SUCCESS","Output":null}}}}`
 	if _, err := (&TaskAdaptor{}).ParseTaskResult([]byte(rawDirect)); !errors.Is(err, relaycommon.ErrTerminalSuccessMissingOutput) {
 		t.Fatalf("expected ErrTerminalSuccessMissingOutput from ParseTaskResult raw fallback, got %v", err)
+	}
+}
+
+func TestMPSUpscaleAllows600sAndAppliesPerModelMarkup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := dto.ChannelSettings{
+		MPSUpscale: &dto.MPSUpscaleSettings{
+			Markup: 1.5,
+			ModelMarkups: map[string]float64{
+				ratio_setting.MPSEnhanceAnime:      2.0,
+				ratio_setting.MPSSubtitleEraseMega: 1.25,
+			},
+		},
+	}
+
+	makeCtx := func(platform, body string) (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media-upscale/estimate", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("platform", platform)
+		taskcommon.SetEstimateOnly(c)
+		return c, w
+	}
+
+	makeInfo := func(modelName string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			OriginModelName: modelName,
+			WalletMarket:    model.WalletMarketEnterprise,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:       constant.ChannelTypeTencent,
+				ChannelBaseUrl:    tencentmps.DefaultEndpoint,
+				UpstreamModelName: modelName,
+				ApiKey:            "mps|ap-guangzhou|example-media-1250000000|AKIDTEST123456|SKTEST123456",
+				ChannelSetting:    settings,
+			},
+			TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_mps_600s_test"},
+		}
+	}
+
+	// 1. 315s & 600s anime 1080p accepted with 2.0x override: 600/60 * 3.095 * 2.0 = 61.9
+	for _, tc := range []struct {
+		dur  float64
+		want float64
+	}{
+		{315, (315.0 / 60.0) * 3.095 * 2.0},
+		{600, 61.9},
+	} {
+		body := fmt.Sprintf(`{"model":"tencent-video-enhance-anime","video_url":"https://example.com/clip.mp4","upscale_factor":2,"H264_output":true,"width":854,"height":480,"duration_seconds":%g,"frame_rate":24}`, tc.dur)
+		c, _ := makeCtx(string(constant.TaskPlatformMPSUpscale), body)
+		info := makeInfo(ratio_setting.MPSEnhanceAnime)
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+		if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
+			t.Fatalf("expected %gs MPS upscale to pass, got %+v", tc.dur, taskErr)
+		}
+		got := adaptor.EstimateBilling(c, info)["billable_units"]
+		if math.Abs(got-tc.want) > 1e-5 {
+			t.Fatalf("duration %g: expected %.6f CNY (2.0x), got %.6f", tc.dur, tc.want, got)
+		}
+	}
+
+	// 2. 601s rejected
+	cOver, _ := makeCtx(string(constant.TaskPlatformMPSUpscale), `{"model":"tencent-video-enhance-anime","video_url":"https://example.com/clip.mp4","upscale_factor":2,"H264_output":true,"width":854,"height":480,"duration_seconds":601,"frame_rate":24}`)
+	infoOver := makeInfo(ratio_setting.MPSEnhanceAnime)
+	adOver := &TaskAdaptor{}
+	adOver.Init(infoOver)
+	if taskErr := adOver.ValidateRequestAndSetAction(cOver, infoOver); taskErr == nil {
+		t.Fatalf("expected 601s MPS upscale to be rejected")
+	}
+
+	// 3. Mega erase uses 1.25x override: 60/60 * 75.0 * 1.25 = 93.75
+	cMega, _ := makeCtx(string(constant.TaskPlatformMPSSubtitleErase), `{"model":"video-subtitle-erase-mega","video_url":"https://example.com/clip.mp4","erase_method":"auto","subtitle_model":"mega","width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`)
+	infoMega := makeInfo(ratio_setting.MPSSubtitleEraseMega)
+	adMega := &TaskAdaptor{}
+	adMega.Init(infoMega)
+	if taskErr := adMega.ValidateRequestAndSetAction(cMega, infoMega); taskErr != nil {
+		t.Fatalf("mega erase validate failed: %+v", taskErr)
+	}
+	if got := adMega.EstimateBilling(cMega, infoMega)["billable_units"]; math.Abs(got-93.75) > 1e-5 {
+		t.Fatalf("expected mega erase 93.75 CNY (1.25x), got %.6f", got)
+	}
+
+	// 4. Privacy falls back to base 1.5x: 60/60 * 2.0 * 1.5 = 3.0
+	cPriv, _ := makeCtx(string(constant.TaskPlatformMPSSubtitleErase), `{"model":"video-privacy-protect","video_url":"https://example.com/clip.mp4","privacy_model":"blur","privacy_targets":["face"],"width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`)
+	infoPriv := makeInfo(ratio_setting.MPSPrivacyProtect)
+	adPriv := &TaskAdaptor{}
+	adPriv.Init(infoPriv)
+	if taskErr := adPriv.ValidateRequestAndSetAction(cPriv, infoPriv); taskErr != nil {
+		t.Fatalf("privacy validate failed: %+v", taskErr)
+	}
+	if got := adPriv.EstimateBilling(cPriv, infoPriv)["billable_units"]; math.Abs(got-3.0) > 1e-5 {
+		t.Fatalf("expected privacy 3.0 CNY (1.5x fallback), got %.6f", got)
+	}
+
+	// 5. Multi-mode requests submitted via model="video-subtitle-erase" resolve markup by effective mode ID
+	multiSettings := dto.ChannelSettings{
+		MPSUpscale: &dto.MPSUpscaleSettings{
+			Markup: 1.5,
+			ModelMarkups: map[string]float64{
+				ratio_setting.MPSSubtitleErase:     2.0,
+				ratio_setting.MPSSubtitleEraseMega: 1.25,
+				ratio_setting.MPSWatermarkErase:    1.8,
+			},
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want float64
+	}{
+		{"sub_via_std_2x", `{"model":"video-subtitle-erase","video_url":"https://example.com/clip.mp4","erase_type":"subtitle","subtitle_model":"standard","erase_method":"auto","width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`, 3.0 * 2.0},
+		{"mega_via_std_1.25x", `{"model":"video-subtitle-erase","video_url":"https://example.com/clip.mp4","erase_type":"subtitle","subtitle_model":"mega","erase_method":"auto","width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`, 75.0 * 1.25},
+		{"wm_via_std_1.8x", `{"model":"video-subtitle-erase","video_url":"https://example.com/clip.mp4","erase_type":"watermark","watermark_model":"advanced","erase_method":"auto","width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`, 3.0 * 1.8},
+		{"priv_via_std_fallback_1.5x", `{"model":"video-subtitle-erase","video_url":"https://example.com/clip.mp4","erase_type":"privacy","privacy_model":"blur","privacy_targets":["face"],"width":1920,"height":1080,"duration_seconds":60,"frame_rate":24}`, 2.0 * 1.5},
+	} {
+		cMode, _ := makeCtx(string(constant.TaskPlatformMPSSubtitleErase), tc.body)
+		infoMode := makeInfo(ratio_setting.MPSSubtitleErase)
+		infoMode.ChannelSetting = multiSettings
+		adMode := &TaskAdaptor{}
+		adMode.Init(infoMode)
+		if taskErr := adMode.ValidateRequestAndSetAction(cMode, infoMode); taskErr != nil {
+			t.Fatalf("%s validate failed: %+v", tc.name, taskErr)
+		}
+		if got := adMode.EstimateBilling(cMode, infoMode)["billable_units"]; math.Abs(got-tc.want) > 1e-5 {
+			t.Fatalf("%s: expected %.6f CNY, got %.6f", tc.name, tc.want, got)
+		}
 	}
 }

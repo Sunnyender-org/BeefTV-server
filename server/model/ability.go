@@ -420,6 +420,26 @@ func GetEnabledChannelIDsForAbility(group, modelName string, channelType int) []
 	return ids
 }
 
+// GetEnabledChannelIDsForAbilityIgnoringCooldown returns the distinct enabled
+// channel IDs serving modelName in group for channelType regardless of transient
+// cooldown windows. Use only for display/pricing lookups — never for routing.
+func GetEnabledChannelIDsForAbilityIgnoringCooldown(group, modelName string, channelType int) []int {
+	if DB == nil || group == "" || modelName == "" {
+		return nil
+	}
+	var ids []int
+	err := DB.Table("abilities").
+		Distinct("abilities.channel_id").
+		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? AND abilities."+quotedGroupColumn()+" = ? AND abilities.model = ? AND channels.status = ? AND channels.type = ?",
+			true, group, modelName, common.ChannelStatusEnabled, channelType).
+		Pluck("abilities.channel_id", &ids).Error
+	if err != nil {
+		return nil
+	}
+	return ids
+}
+
 func GetGroupEnabledModels(group string) []string {
 	models, _ := GetGroupEnabledModelsWithError(group)
 	return models
