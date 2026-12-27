@@ -43,6 +43,7 @@ func TestDashboardBeefTVConnectionRequiresTokenAuth(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/v1/beeftv/topup/info"},
+		{http.MethodGet, "/v1/beeftv/account/activity"},
 		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT123"},
 		{http.MethodPost, "/v1/beeftv/topup/checkout"},
 		{http.MethodPost, "/v1/beeftv/topup/reconcile"},
@@ -78,6 +79,7 @@ func TestEnterpriseBoundaryAdmitsBeefTVTopUpStatusRoutes(t *testing.T) {
 		want   int
 	}{
 		{http.MethodGet, "/v1/beeftv/topup/status?trade_no=WXT1234567890", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/beeftv/account/activity", http.StatusUnauthorized},
 		{http.MethodPost, "/v1/beeftv/topup/status", http.StatusServiceUnavailable},
 		{http.MethodGet, "/v1/beeftv/membership", http.StatusUnauthorized},
 		{http.MethodPost, "/v1/beeftv/membership", http.StatusServiceUnavailable},

@@ -35,6 +35,7 @@ func SetDashboardRouter(router *gin.Engine) {
 		apiRouter.GET("/v1/beeftv/connection", controller.GetBeefTVConnection)
 		apiRouter.DELETE("/v1/beeftv/connection", controller.RevokeBeefTVConnection)
 		apiRouter.GET("/v1/beeftv/topup/info", controller.GetBeefTVTopUpInfo)
+		apiRouter.GET("/v1/beeftv/account/activity", controller.GetBeefTVAccountActivity)
 		apiRouter.POST("/v1/beeftv/topup/checkout", middleware.CriticalRateLimit(), controller.CreateBeefTVTopUpCheckout)
 		apiRouter.GET("/v1/beeftv/membership", controller.GetDesktopBeefTVMembership)
 		apiRouter.POST("/v1/beeftv/membership/orders/checkout", middleware.AuthenticatedCriticalRateLimit(), controller.CreateDesktopBeefTVMembershipCheckout)
