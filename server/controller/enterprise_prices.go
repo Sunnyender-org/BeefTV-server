@@ -28,6 +28,7 @@ type enterpriseModelPrice struct {
 	FreeReferenceImages int                                `json:"free_reference_images,omitempty"`
 	ReferenceInvoice    *ratio_setting.FalReferencePricing `json:"reference_invoice,omitempty"`
 	InvoiceBilling      *enterpriseInvoiceBilling          `json:"invoice_billing,omitempty"`
+	ReserveCNY          *float64                           `json:"reserve_cny,omitempty"`
 	Note                string                             `json:"pricing_note,omitempty"`
 	VideoTokenRates     []ratio_setting.VideoTokenRate     `json:"video_token_rates,omitempty"`
 	ModelName           string                             `json:"model_name"`
@@ -193,6 +194,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.Output = ptr(spec.OutputCNYPerM)
 				row.CacheRead = ptr(spec.CacheHitPerM)
 				row.CacheWrite = ptr(spec.CacheWritePerM)
+				if spec.ReserveCNY > 0 {
+					row.ReserveCNY = ptr(spec.ReserveCNY)
+				}
 				row.Note = fmt.Sprintf("WAND 3D 白模预演官方原价结算（每百万 Token：输入 ¥%g / 缓存写 ¥%g / 缓存命中 ¥%g / 输出 ¥%g，叠加云端渲染 ¥%.2f/分钟）。", spec.InputCNYPerM, spec.CacheWritePerM, spec.CacheHitPerM, spec.OutputCNYPerM, spec.RenderCNYPerMin)
 			} else if spec, ok := ratio_setting.SeedAudioForModel(p.ModelName); ok {
 				applySeedAudioPriceRow(&row, spec, true)

@@ -63,22 +63,94 @@ func TestTokenHub3DAndPrevisModelCapabilitiesAndPricingProjection(t *testing.T) 
 	require.Equal(t, "3d", enterpriseDisplayKind(ratio_setting.Hy3DModel, enterpriseModelPrice{Mode: "per_request", Unit: "credit"}))
 	require.Equal(t, "每积分", officialPerRequestRatioLabel(&enterpriseModelPrice{ModelName: ratio_setting.Hy3DModel, Unit: "credit"}))
 
-	// WAND Previs Pro defaults to 16:9, supports 30 images, multi-turn previousTaskId, outputsBlender=true, and display_kind="3d".
+	// WAND Previs Pro defaults to 16:9, supports 30 images, duration range, multi-turn previousTaskId, outputsBlender=true, and display_kind="3d".
 	proEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisProModel}
 	applyEnterpriseVideoModelCapabilities(&proEntry)
 	require.Equal(t, "16:9", proEntry.VideoCapabilities["defaultRatio"])
+	durationMeta, ok := proEntry.VideoCapabilities["duration"].(map[string]any)
+	require.True(t, ok, "Previs video_capabilities must include duration for Go/TS normalizers")
+	require.Equal(t, "range", durationMeta["selection"])
+	require.Equal(t, 4, durationMeta["min"])
+	require.Equal(t, 15, durationMeta["max"])
+	require.Equal(t, 1, durationMeta["step"])
+	require.Equal(t, 8, durationMeta["default"])
 	refs := proEntry.VideoCapabilities["references"].(map[string]any)
 	require.Equal(t, 30, refs["maxImages"])
 	previsMeta := proEntry.VideoCapabilities["previs"].(map[string]any)
 	require.Equal(t, true, previsMeta["outputsBlender"])
 	require.Equal(t, true, previsMeta["previousTaskId"])
+	require.Equal(t, float64(15.0), proEntry.VideoPricing["reserve_cny"])
 	require.Equal(t, "3d", enterpriseDisplayKind(ratio_setting.WandVegaPrevisProModel, enterpriseModelPrice{Mode: "tokens"}))
+	require.Equal(t, "3d", resolveDeclaredModelType(&proEntry))
+
+	flashEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisFlashModel}
+	applyEnterpriseVideoModelCapabilities(&flashEntry)
+	require.Equal(t, float64(5.0), flashEntry.VideoPricing["reserve_cny"])
+	require.Equal(t, "3d", resolveDeclaredModelType(&flashEntry))
 
 	// WAND Previs Lite reports outputsBlender=false.
 	liteEntry := dto.OpenAIModels{Id: ratio_setting.WandVegaPrevisLiteModel}
 	applyEnterpriseVideoModelCapabilities(&liteEntry)
 	liteMeta := liteEntry.VideoCapabilities["previs"].(map[string]any)
 	require.Equal(t, false, liteMeta["outputsBlender"])
+	require.Equal(t, float64(1.0), liteEntry.VideoPricing["reserve_cny"])
+	require.Equal(t, "3d", resolveDeclaredModelType(&liteEntry))
+
+	// enterprisePriceRows wires ReserveCNY 15/5/1 for Previs (and omits it for non-Previs) without setting InvoiceBilling.
+	require.NoError(t, ratio_setting.UpdateEnterpriseCNYPricebook(`{
+		"wand-vega-previs-1.0-pro":{"input_cny":70,"output_cny":350,"cache_read_cny":7,"cache_write_cny":87.5},
+		"wand-vega-previs-1.0-flash":{"input_cny":14,"output_cny":70,"cache_read_cny":0.7,"cache_write_cny":28},
+		"wand-vega-previs-1.0-lite":{"input_cny":0.7,"output_cny":3.5,"cache_read_cny":0.07,"cache_write_cny":1.4},
+		"hy-image-v3":{"fixed_cny":0.20}
+	}`))
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateEnterpriseCNYPricebook(`{}`)
+	})
+	rows := enterprisePriceRows([]model.Pricing{
+		{ModelName: ratio_setting.WandVegaPrevisProModel},
+		{ModelName: ratio_setting.WandVegaPrevisFlashModel},
+		{ModelName: ratio_setting.WandVegaPrevisLiteModel},
+		{ModelName: "hy-image-v3"},
+	})
+	byName := make(map[string]enterpriseModelPrice, len(rows))
+	for _, r := range rows {
+		byName[r.ModelName] = r
+	}
+	expectedReserves := map[string]float64{
+		ratio_setting.WandVegaPrevisProModel:   15.0,
+		ratio_setting.WandVegaPrevisFlashModel: 5.0,
+		ratio_setting.WandVegaPrevisLiteModel:  1.0,
+	}
+	for id, wantReserve := range expectedReserves {
+		row, exists := byName[id]
+		require.True(t, exists, "missing enterprisePriceRows entry for %s", id)
+		require.Equal(t, "3d", row.DisplayKind, id)
+		require.Nil(t, row.InvoiceBilling, id)
+		require.NotNil(t, row.ReserveCNY, id)
+		require.InDelta(t, wantReserve, *row.ReserveCNY, 1e-9, id)
+		rawJSON, err := json.Marshal(row)
+		require.NoError(t, err)
+		require.Contains(t, string(rawJSON), `"reserve_cny"`, id)
+	}
+	nonPrevisRow, exists := byName["hy-image-v3"]
+	require.True(t, exists)
+	require.Nil(t, nonPrevisRow.ReserveCNY)
+	nonPrevisJSON, err := json.Marshal(nonPrevisRow)
+	require.NoError(t, err)
+	require.NotContains(t, string(nonPrevisJSON), `"reserve_cny"`)
+
+	flashRow := byName[ratio_setting.WandVegaPrevisFlashModel]
+	flashTable, ok := pricingTableFromEnterpriseRow(flashRow)
+	require.True(t, ok)
+	est := quotePricingTarget(flashTable, PricingEstimateTarget{
+		Model:      ratio_setting.WandVegaPrevisFlashModel,
+		Kind:       "video",
+		Resolution: "720p",
+		Seconds:    8,
+	})
+	require.NotNil(t, est.Reserve)
+	require.InDelta(t, 5.0, *est.Reserve, 1e-9)
+	require.Equal(t, "先扣 ¥5，账单核对后按实际结算", est.Text)
 
 	// Non-enterprise domestic group (workbuddy) must NOT expose enterprise-only Hy3D or Previs models.
 	require.False(t, modelHasConfiguredPriceForGroup(ratio_setting.Hy3DModel, ratio_setting.WorkBuddyCNYPricebookGroup, false))

@@ -128,6 +128,11 @@ func pricingTableFromEnterpriseRow(row enterpriseModelPrice) (*pricingQuoteTable
 			return nil, false
 		}
 		invoice = &pricingInvoice{Reservation: *row.InvoiceBilling.ReservationCNY}
+	} else if row.ReserveCNY != nil {
+		if !pricingPositive(*row.ReserveCNY) {
+			return nil, false
+		}
+		invoice = &pricingInvoice{Reservation: *row.ReserveCNY}
 	}
 
 	var refInvoice *ratio_setting.FalReferencePricing

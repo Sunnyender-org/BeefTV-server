@@ -62,6 +62,9 @@ func resolveDeclaredModelType(entry *dto.OpenAIModels) string {
 		if ep, ok := entry.VideoCapabilities["endpoint"].(string); ok && strings.TrimSpace(ep) == "/v1/3d/tasks" {
 			return "3d"
 		}
+		if entry.VideoCapabilities["previs"] != nil {
+			return "3d"
+		}
 	}
 
 	if len(entry.MediaCapabilities) > 0 {

@@ -24,6 +24,15 @@ func TestResolveDeclaredModelType(t *testing.T) {
 			want: "3d",
 		},
 		{
+			name: "wand previs is classified as 3d",
+			entry: dto.OpenAIModels{
+				Id:                     "wand-vega-previs-1.0-flash",
+				SupportedEndpointTypes: []constant.EndpointType{constant.EndpointTypeOpenAIVideo},
+				VideoCapabilities:      map[string]any{"previs": map[string]any{"outputsBlender": true}},
+			},
+			want: "3d",
+		},
+		{
 			name: "upscale media capability is tool",
 			entry: dto.OpenAIModels{
 				Id:                     "flashvsr-plus-beeftv",

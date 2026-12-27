@@ -174,12 +174,16 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 				fmt.Sprintf("云端白模渲染：¥%s / 分钟（不足 1 分钟按秒折算）", trimFloat4(previsPricing.RenderCNYPerMin)),
 			},
 		}
+		if previsPricing.ReserveCNY > 0 {
+			entry.VideoPricing["reserve_cny"] = previsPricing.ReserveCNY
+		}
 		setVideoModelCapabilities(entry, map[string]any{
 			"references": map[string]any{
 				"promptMaxChars": 100000, "minImages": 0, "maxImages": maxImages, "maxImageBytes": spec.Images.MaxBytes,
 				"maxVideos": 0, "maxAudios": 0,
 			},
-			"ratios": spec.Ratios, "defaultRatio": defaultRatio,
+			"duration": map[string]any{"selection": "range", "min": 4, "max": 15, "step": 1, "default": 8},
+			"ratios":   spec.Ratios, "defaultRatio": defaultRatio,
 			"resolutions": []string{"720p"}, "defaultResolution": "720p",
 			"generateAudio": map[string]any{"supported": false, "default": false},
 			"watermark":     map[string]any{"supported": false, "default": false},
