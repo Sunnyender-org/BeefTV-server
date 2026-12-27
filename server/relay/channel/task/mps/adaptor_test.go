@@ -193,8 +193,8 @@ func TestBuildUpscaleBodyUsesExplicitMP4AndRejectsOversize4K(t *testing.T) {
 	if !strings.Contains(rawJSON, `"/mps-transient/v1/`+hexID+`.mp4"`) {
 		t.Fatalf("expected explicit .mp4 OutputObjectPath for TranscodeTaskInput, got %s", rawJSON)
 	}
-	if !strings.Contains(rawJSON, `"Definition":327005`) {
-		t.Fatalf("expected 2K real enhance preset 327005, got %s", rawJSON)
+	if !strings.Contains(rawJSON, `"Definition":327015`) {
+		t.Fatalf("expected 2K real enhance DetailMax preset 327015, got %s", rawJSON)
 	}
 
 	// 4K 300s 60fps (~767 MiB) now fits within the 2 GiB managed delivery ceiling.
@@ -695,7 +695,7 @@ func TestDoRequestStagesRestoreInputToCOSAndKeepsStandardURLDirect(t *testing.T)
 		t.Fatalf("CosInputInfo.Object = %q, want %q", receivedPayloads[0].InputInfo.CosInputInfo.Object, wantObj)
 	}
 
-	// 2. Standard enhance preset (327005) does not stage and keeps UrlInputInfo directly.
+	// 2. Standard enhance preset (327015) does not stage and keeps UrlInputInfo directly.
 	stdPubID := "task_enhance_real_01"
 	frozenStd, _ := common.Marshal(mpsProcessMediaRequest{
 		InputInfo: mpsInputInfo{
@@ -704,7 +704,7 @@ func TestDoRequestStagesRestoreInputToCOSAndKeepsStandardURLDirect(t *testing.T)
 		},
 		MediaProcessTask: &mpsMediaProcessTaskBody{
 			TranscodeTaskSet: []mpsTranscodeTaskInput{
-				{Definition: 327005, OutputObjectPath: "/mps-transient/v1/std.mp4"},
+				{Definition: 327015, OutputObjectPath: "/mps-transient/v1/std.mp4"},
 			},
 		},
 	})

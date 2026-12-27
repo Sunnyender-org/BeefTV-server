@@ -60,10 +60,10 @@ func MPSUpscaleModels() []MPSUpscaleModel {
 			Mode:           "precision",
 			BillingSummary: "最长 10 分钟 · 真人/实拍画面，保留原声",
 			Definitions: map[string]uint64{
-				"720p":  327001,
-				"1080p": 327003,
-				"2k":    327005,
-				"4k":    327007,
+				"720p":  327013,
+				"1080p": 327014,
+				"2k":    327015,
+				"4k":    327016,
 			},
 		},
 		{

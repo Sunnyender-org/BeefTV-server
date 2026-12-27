@@ -10,12 +10,23 @@ func TestMPSUpscaleRatesAndDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MPSUpscaleDefinition error: %v", err)
 	}
-	if def != 327001 || tier != "720p" || outShort != 720 {
+	if def != 327013 || tier != "720p" || outShort != 720 {
 		t.Fatalf("unexpected 720p mapping: def=%d tier=%s short=%d", def, tier, outShort)
 	}
+	def1080, tier1080, outShort1080, err := MPSUpscaleDefinition(MPSEnhanceReal, 960, 540, 2)
+	if err != nil || def1080 != 327014 || tier1080 != "1080p" || outShort1080 != 1080 {
+		t.Fatalf("unexpected Real 1080p mapping: def=%d tier=%s short=%d err=%v", def1080, tier1080, outShort1080, err)
+	}
+	if IsMPSRestoreDefinition(327014) {
+		t.Fatalf("expected DetailMax 1080p preset 327014 not to be treated as legacy restore preset")
+	}
 	def2k, tier2k, outShort2k, err := MPSUpscaleDefinition(MPSEnhanceReal, 1280, 720, 2)
-	if err != nil || def2k != 327005 || tier2k != "2k" || outShort2k != 1440 {
+	if err != nil || def2k != 327015 || tier2k != "2k" || outShort2k != 1440 {
 		t.Fatalf("unexpected Real 2k mapping: def=%d tier=%s short=%d err=%v", def2k, tier2k, outShort2k, err)
+	}
+	def4k, tier4k, outShort4k, err := MPSUpscaleDefinition(MPSEnhanceReal, 1920, 1080, 2)
+	if err != nil || def4k != 327016 || tier4k != "4k" || outShort4k != 2160 {
+		t.Fatalf("unexpected Real 4k mapping: def=%d tier=%s short=%d err=%v", def4k, tier4k, outShort4k, err)
 	}
 	defAnime1080, tierAnime1080, outShortAnime1080, err := MPSUpscaleDefinition(MPSEnhanceAnime, 960, 540, 2)
 	if err != nil || defAnime1080 != 327004 || tierAnime1080 != "1080p" || outShortAnime1080 != 1080 {
