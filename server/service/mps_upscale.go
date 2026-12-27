@@ -220,6 +220,59 @@ func HasReadyMPSDomesticStageAbility(group, modelName string) bool {
 	return false
 }
 
+// FormatMediaDurationLimitZh renders a server-enforced video duration limit in
+// user-facing Chinese, e.g. "10 分钟 / 600 秒" or "90 秒".
+func FormatMediaDurationLimitZh(seconds float64) string {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+		return "限制时长"
+	}
+	sec := int(math.Round(seconds))
+	if sec >= 60 && sec%60 == 0 {
+		return fmt.Sprintf("%d 分钟 / %d 秒", sec/60, sec)
+	}
+	return fmt.Sprintf("%d 秒", sec)
+}
+
+// FormatExceededDurationSecZh avoids confusing rounded copy like "60 秒超过 60 秒"
+// when the measured duration is e.g. 60.4s against a 60s ceiling.
+func FormatExceededDurationSecZh(actual, limit float64) string {
+	if actual > limit && math.Round(actual) <= limit {
+		return fmt.Sprintf("%.1f", actual)
+	}
+	return fmt.Sprintf("%.0f", actual)
+}
+
+// receiptProgressIntForStatus projects task.Progress onto the OpenAPI integer
+// 0..100 contract used by VideoTask.progress and MediaTaskProjection.metadata.progress.
+// Non-terminal states cap values >= 100 at 99 so delivery-pending tasks never look finished.
+func receiptProgressIntForStatus(taskProgress, publicStatus string) (int, bool) {
+	if publicStatus == "completed" {
+		return 100, true
+	}
+	if publicStatus != "in_progress" {
+		return 0, false
+	}
+	raw := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(taskProgress), "%"))
+	if raw == "" {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return 0, false
+	}
+	if val >= 100 {
+		return 99, true
+	}
+	pct := int(math.Round(val))
+	if pct < 1 {
+		return 1, true
+	}
+	if pct > 99 {
+		return 99, true
+	}
+	return pct, true
+}
+
 // InspectMPSSourceVideo probes source video dimensions, duration, and frame rate
 // via the isolated reference validator when configured, falling back to bounded
 // DNS-pinned MP4/MOV header Range reads.
@@ -229,10 +282,13 @@ func InspectMPSSourceVideo(ctx context.Context, videoURL string, maxDurationSec 
 		if IsUpscaleSourceUnavailable(err) {
 			return UpscaleSourceMeta{}, &sourceProbeUnavailableError{msg: "video source could not be verified in time; please retry", cause: err}
 		}
-		return UpscaleSourceMeta{}, fmt.Errorf("video input must be a readable public MP4/MOV of at most %d seconds and 1 GiB", int(maxDurationSec))
+		return UpscaleSourceMeta{}, fmt.Errorf("视频无法读取或不符合要求，请使用有效 MP4/MOV 视频（最长 %s、1 GiB 以内）", FormatMediaDurationLimitZh(maxDurationSec))
 	}
-	if meta.Width <= 0 || meta.Height <= 0 || meta.DurationSeconds <= 0 || meta.DurationSeconds > maxDurationSec {
-		return UpscaleSourceMeta{}, fmt.Errorf("video input must be a readable public MP4/MOV of at most %d seconds and 1 GiB", int(maxDurationSec))
+	if meta.Width <= 0 || meta.Height <= 0 || meta.DurationSeconds <= 0 {
+		return UpscaleSourceMeta{}, fmt.Errorf("视频尺寸或时长无效，请重新导入有效 MP4/MOV 视频后重试")
+	}
+	if meta.DurationSeconds > maxDurationSec {
+		return UpscaleSourceMeta{}, fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", FormatExceededDurationSecZh(meta.DurationSeconds, maxDurationSec), FormatMediaDurationLimitZh(maxDurationSec))
 	}
 	return UpscaleSourceMeta{
 		Width:           meta.Width,
@@ -1128,6 +1184,9 @@ func buildMPSTaskReceipt(ctx context.Context, task *model.Task, objectName, poll
 			"code":    errCode,
 			"message": task.PublicFailReason(),
 		}
+	}
+	if pct, ok := receiptProgressIntForStatus(task.Progress, fmt.Sprint(out["status"])); ok {
+		out["progress"] = pct
 	}
 	return out
 }

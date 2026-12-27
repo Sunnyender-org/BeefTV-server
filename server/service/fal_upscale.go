@@ -58,6 +58,9 @@ func FalUpscaleReceipt(ctx context.Context, task *model.Task) map[string]any {
 	if task.Status == model.TaskStatusFailure {
 		out["error"] = map[string]string{"code": "upscale_failed", "message": task.PublicFailReason()}
 	}
+	if pct, ok := receiptProgressIntForStatus(task.Progress, fmt.Sprint(out["status"])); ok {
+		out["progress"] = pct
+	}
 	return out
 }
 

@@ -2,6 +2,7 @@ package fal
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -320,4 +321,38 @@ func TestSelfHostedUpscaleRoutesBillingAndHostSafety(t *testing.T) {
 			require.Equal(t, []string{"video"}, cap.ReferenceKinds)
 		}
 	}
+
+	t.Run("FlashVSR+ estimate reports actual 60s limit for both 120s and 400s videos", func(t *testing.T) {
+		for _, seconds := range []int{120, 400} {
+			body := fmt.Sprintf(`{"model":"flashvsr-plus-beeftv","width":1280,"height":720,"duration_seconds":%d,"upscale_factor":2}`, seconds)
+			c, info := selfHostedUpscaleContext(body, ratio_setting.FlashVSRPlusBeefTV, "https://h3-gateway.example.test", true)
+			a := &UpscaleAdaptor{}
+			a.Init(info)
+			taskErr := a.ValidateRequestAndSetAction(c, info)
+			require.NotNil(t, taskErr, "duration=%d", seconds)
+			require.Equal(t, "invalid_upscale_parameters", taskErr.Code)
+			require.Contains(t, taskErr.Message, fmt.Sprintf("%d 秒", seconds))
+			require.Contains(t, taskErr.Message, "60 秒")
+			require.Contains(t, taskErr.Message, "1 分钟")
+		}
+	})
+
+	t.Run("FlashVSR+ non-estimate video_url submit passes 60s limit to source inspection", func(t *testing.T) {
+		prevInspect := inspectUpscaleSourceFunc
+		t.Cleanup(func() { inspectUpscaleSourceFunc = prevInspect })
+		var seenLimit float64
+		inspectUpscaleSourceFunc = func(_ context.Context, _, _ string, maxVideoSeconds float64) (service.UpscaleSourceMeta, error) {
+			seenLimit = maxVideoSeconds
+			return service.UpscaleSourceMeta{}, fmt.Errorf("视频时长为 400 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", service.FormatMediaDurationLimitZh(maxVideoSeconds))
+		}
+		c, info := selfHostedUpscaleContext(`{"model":"flashvsr-plus-beeftv","video_url":"https://media.example.test/long.mp4","upscale_factor":2}`, ratio_setting.FlashVSRPlusBeefTV, "https://h3-gateway.example.test", false)
+		a := &UpscaleAdaptor{}
+		a.Init(info)
+		taskErr := a.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		require.Equal(t, 60.0, seenLimit)
+		require.Equal(t, "invalid_upscale_source", taskErr.Code)
+		require.Contains(t, taskErr.Message, "1 分钟 / 60 秒")
+		require.NotContains(t, taskErr.Message, "300 秒")
+	})
 }

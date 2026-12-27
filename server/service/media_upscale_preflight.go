@@ -75,10 +75,27 @@ func isManagedUpscaleValidatorHost(host string) bool {
 // signed managed Guangzhou COS transient uploads to the isolated reference
 // validator and all other public HTTPS URLs to bounded direct inspection.
 func InspectUpscaleSource(ctx context.Context, imageURL, videoURL string) (UpscaleSourceMeta, error) {
-	if CanInspectManagedUpscaleSource(imageURL, videoURL) {
-		return InspectManagedUpscaleSource(ctx, imageURL, videoURL)
+	return InspectUpscaleSourceWithMaxVideoSeconds(ctx, imageURL, videoURL, FalUpscaleMaxVideoSeconds)
+}
+
+// InspectUpscaleSourceWithMaxVideoSeconds enforces a per-model video duration
+// ceiling (defaulting to FalUpscaleMaxVideoSeconds when <= 0) for both managed
+// COS validation and direct public URL probing.
+func InspectUpscaleSourceWithMaxVideoSeconds(ctx context.Context, imageURL, videoURL string, maxVideoSeconds float64) (UpscaleSourceMeta, error) {
+	if maxVideoSeconds <= 0 {
+		maxVideoSeconds = FalUpscaleMaxVideoSeconds
 	}
-	return InspectFalUpscaleSource(ctx, imageURL, videoURL)
+	if CanInspectManagedUpscaleSource(imageURL, videoURL) {
+		meta, err := InspectManagedUpscaleSource(ctx, imageURL, videoURL)
+		if err != nil {
+			return UpscaleSourceMeta{}, err
+		}
+		if videoURL != "" && meta.DurationSeconds > maxVideoSeconds {
+			return UpscaleSourceMeta{}, fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", FormatExceededDurationSecZh(meta.DurationSeconds, maxVideoSeconds), FormatMediaDurationLimitZh(maxVideoSeconds))
+		}
+		return meta, nil
+	}
+	return InspectFalUpscaleSourceWithMaxVideoSeconds(ctx, imageURL, videoURL, maxVideoSeconds)
 }
 
 func isManagedUpscaleClientSourceFailure(failure *referenceValidationFailure) bool {

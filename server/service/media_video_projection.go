@@ -288,6 +288,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.Status = "in_progress"
 		out.Error = mediaTaskError("media_delivery_pending", "delivery", "The original result is being saved. Query the same task reference.")
 		if task.PrivateData.BillingState != "" && task.PrivateData.BillingState != model.TaskBillingSettled || task.PrivateData.ExternalVideoOutput {
+			applyManagedTaskProgress(&out, &task, resolvedKind)
 			return out, nil
 		}
 		if task.Platform == constant.TaskPlatformArkSeedAudio {
@@ -386,7 +387,23 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		}
 		out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission is unconfirmed. Query the same task reference; do not resubmit.")
 	}
+	applyManagedTaskProgress(&out, &task, resolvedKind)
 	return out, nil
+}
+
+func applyManagedTaskProgress(out *dto.MediaTaskProjection, task *model.Task, resolvedKind string) {
+	if out == nil || task == nil {
+		return
+	}
+	if out.Status == "completed" && strings.TrimSpace(task.Progress) == "" && resolvedKind != "upscale" {
+		return
+	}
+	if pct, ok := receiptProgressIntForStatus(task.Progress, out.Status); ok {
+		if out.Metadata == nil {
+			out.Metadata = map[string]json.RawMessage{}
+		}
+		out.Metadata["progress"] = json.RawMessage(strconv.Itoa(pct))
+	}
 }
 
 func attachManagedTaskLastFrameURL(out *dto.MediaTaskProjection, task *model.Task) {

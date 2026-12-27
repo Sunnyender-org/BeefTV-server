@@ -61,11 +61,11 @@ type upscalePlan struct {
 var (
 	upscaleBareIPPortPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
 	upscaleUnixPathPattern   = regexp.MustCompile(`/(?:app|data|opt|tmp|home|var|usr|etc)/[^\s,;:'"]+`)
-	inspectUpscaleSourceFunc = service.InspectUpscaleSource
+	inspectUpscaleSourceFunc = service.InspectUpscaleSourceWithMaxVideoSeconds
 )
 
 func inspectUpscaleSource(c *gin.Context, p *upscalePlan) (service.UpscaleSourceMeta, *dto.TaskError) {
-	sourceMeta, err := inspectUpscaleSourceFunc(c.Request.Context(), p.request.ImageURL, p.request.VideoURL)
+	sourceMeta, err := inspectUpscaleSourceFunc(c.Request.Context(), p.request.ImageURL, p.request.VideoURL, p.spec.MaxVideoSeconds)
 	if err != nil {
 		if service.IsUpscaleSourceUnavailable(err) {
 			return service.UpscaleSourceMeta{}, service.TaskErrorWrapperLocal(err, "upscale_unavailable", http.StatusServiceUnavailable)
@@ -113,13 +113,16 @@ func buildUpscaleRequest(c *gin.Context, modelName string) (*upscalePlan, error)
 	return buildUpscaleRequestWithMode(c, modelName, false)
 }
 
-func parseEstimateMeta(mediaType string, metaReq upscaleEstimateMetaRequest) (*service.UpscaleSourceMeta, error) {
+func parseEstimateMeta(mediaType string, metaReq upscaleEstimateMetaRequest, maxVideoSeconds float64) (*service.UpscaleSourceMeta, error) {
+	if maxVideoSeconds <= 0 {
+		maxVideoSeconds = service.FalUpscaleMaxVideoSeconds
+	}
 	if mediaType == "image" {
 		if metaReq.Width == nil || metaReq.Height == nil {
 			return nil, fmt.Errorf("image upscaling requires one image_url and no video options")
 		}
 		if *metaReq.Width <= 0 || *metaReq.Height <= 0 || int64(*metaReq.Width) > service.FalUpscaleMaxImagePixels/int64(*metaReq.Height) {
-			return nil, fmt.Errorf("image dimensions must be positive and at most 32 megapixels")
+			return nil, fmt.Errorf("图片尺寸无效或超过 3200 万像素上限，请压缩分辨率后重试")
 		}
 		return &service.UpscaleSourceMeta{Width: *metaReq.Width, Height: *metaReq.Height}, nil
 	}
@@ -127,10 +130,13 @@ func parseEstimateMeta(mediaType string, metaReq upscaleEstimateMetaRequest) (*s
 		return nil, fmt.Errorf("video upscaling requires one video_url and no image options")
 	}
 	if *metaReq.Width <= 0 || *metaReq.Height <= 0 {
-		return nil, fmt.Errorf("video dimensions must be positive")
+		return nil, fmt.Errorf("视频尺寸无效，请重新导入有效视频后重试")
 	}
-	if math.IsNaN(*metaReq.DurationSeconds) || math.IsInf(*metaReq.DurationSeconds, 0) || *metaReq.DurationSeconds <= 0 || *metaReq.DurationSeconds > service.FalUpscaleMaxVideoSeconds {
-		return nil, fmt.Errorf("video duration_seconds must be positive and at most %d seconds", int(service.FalUpscaleMaxVideoSeconds))
+	if math.IsNaN(*metaReq.DurationSeconds) || math.IsInf(*metaReq.DurationSeconds, 0) || *metaReq.DurationSeconds <= 0 {
+		return nil, fmt.Errorf("视频时长无效，请重新导入有效视频后重试")
+	}
+	if *metaReq.DurationSeconds > maxVideoSeconds {
+		return nil, fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", service.FormatExceededDurationSecZh(*metaReq.DurationSeconds, maxVideoSeconds), service.FormatMediaDurationLimitZh(maxVideoSeconds))
 	}
 	fps := 0.0
 	if metaReq.FrameRate != nil {
@@ -194,7 +200,7 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 			return nil, fmt.Errorf("image upscaling requires one image_url and no video options")
 		}
 		if estimateOnly {
-			meta, metaErr := parseEstimateMeta("image", metaReq)
+			meta, metaErr := parseEstimateMeta("image", metaReq, spec.MaxVideoSeconds)
 			if metaErr == nil {
 				estimateMeta = meta
 			} else if req.ImageURL == "" {
@@ -233,7 +239,7 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 			return nil, fmt.Errorf("video upscaling requires one video_url and no image options")
 		}
 		if estimateOnly {
-			meta, metaErr := parseEstimateMeta("video", metaReq)
+			meta, metaErr := parseEstimateMeta("video", metaReq, spec.MaxVideoSeconds)
 			if metaErr == nil {
 				estimateMeta = meta
 			} else if req.VideoURL == "" {
@@ -299,6 +305,13 @@ func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relay
 			}
 		} else if p.estimateMeta != nil {
 			sourceMeta = *p.estimateMeta
+		}
+		if p.spec.MediaType == "video" && p.spec.MaxVideoSeconds > 0 && sourceMeta.DurationSeconds > p.spec.MaxVideoSeconds {
+			return service.TaskErrorWrapperLocal(
+				fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", service.FormatExceededDurationSecZh(sourceMeta.DurationSeconds, p.spec.MaxVideoSeconds), service.FormatMediaDurationLimitZh(p.spec.MaxVideoSeconds)),
+				"invalid_upscale_source",
+				http.StatusBadRequest,
+			)
 		}
 		cost, tier, costErr := ratio_setting.FalUpscaleSelfHostedCost(p.spec.ID, sourceMeta.Width, sourceMeta.Height, *p.request.UpscaleFactor, sourceMeta.DurationSeconds)
 		if costErr != nil {

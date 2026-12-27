@@ -441,7 +441,8 @@ func TestInspectMPSSourceVideoUses1GiBToolVideoProbe(t *testing.T) {
 	require.InDelta(t, 180.0, meta.DurationSeconds, 0.01)
 
 	_, err = InspectMPSSourceVideo(context.Background(), cosVideoURL, 120)
-	require.ErrorContains(t, err, "1 GiB")
+	require.ErrorContains(t, err, "180 秒")
+	require.ErrorContains(t, err, "120 秒")
 }
 
 func TestCanInspectManagedUpscaleSourcePredicate(t *testing.T) {

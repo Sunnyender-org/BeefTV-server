@@ -549,3 +549,47 @@ func TestStageMPSSourceVideoDomesticFastPathAndFallbackRetry(t *testing.T) {
 	require.ErrorAs(t, bigErr, &mpsErr)
 	require.Equal(t, "unavailable", mpsErr.Kind, "valid >200 MiB source after domestic transfer failure must be retryable unavailable, not invalid_source")
 }
+
+func TestMPSTaskReceiptProgressAndDurationLimitFormatting(t *testing.T) {
+	require.Equal(t, "10 分钟 / 600 秒", FormatMediaDurationLimitZh(600))
+	require.Equal(t, "1 分钟 / 60 秒", FormatMediaDurationLimitZh(60))
+	require.Equal(t, "90 秒", FormatMediaDurationLimitZh(90))
+	require.Equal(t, "限制时长", FormatMediaDurationLimitZh(0))
+	require.Equal(t, "60.4", FormatExceededDurationSecZh(60.4, 60))
+	require.Equal(t, "650", FormatExceededDurationSecZh(650, 600))
+
+	inProgress := &model.Task{
+		TaskID:     "task_mps_prog_1",
+		Platform:   constant.TaskPlatformMPSUpscale,
+		Status:     model.TaskStatusInProgress,
+		Progress:   "45%",
+		SubmitTime: 1700000000,
+		Properties: model.Properties{OriginModelName: ratio_setting.MPSEnhanceReal},
+	}
+	require.Equal(t, 45, MediaUpscaleReceipt(context.Background(), inProgress)["progress"])
+
+	pendingDelivery := &model.Task{
+		TaskID:     "task_mps_prog_2",
+		Platform:   constant.TaskPlatformMPSUpscale,
+		Status:     model.TaskStatusSuccess,
+		Progress:   "105%",
+		SubmitTime: 1700000000,
+		Properties: model.Properties{OriginModelName: ratio_setting.MPSEnhanceReal},
+		PrivateData: model.TaskPrivateData{
+			VideoDeliveryState: "pending",
+		},
+	}
+	receipt := MediaUpscaleReceipt(context.Background(), pendingDelivery)
+	require.Equal(t, "in_progress", receipt["status"])
+	require.Equal(t, 99, receipt["progress"])
+
+	pct, ok := receiptProgressIntForStatus("85%", "completed")
+	require.True(t, ok)
+	require.Equal(t, 100, pct)
+	_, ok = receiptProgressIntForStatus("45%", "queued")
+	require.False(t, ok)
+	_, ok = receiptProgressIntForStatus("", "in_progress")
+	require.False(t, ok)
+	_, ok = receiptProgressIntForStatus("45%", "failed")
+	require.False(t, ok)
+}

@@ -237,8 +237,11 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		if req.FrameRate != nil {
 			fps = *req.FrameRate
 		}
-		if *req.Width <= 0 || *req.Height <= 0 || *req.DurationSeconds <= 0 || *req.DurationSeconds > maxDuration {
-			return nil, "invalid_source_video", http.StatusBadRequest, fmt.Errorf("video must be positive dimensions and at most %d seconds", int(maxDuration))
+		if *req.Width <= 0 || *req.Height <= 0 || *req.DurationSeconds <= 0 {
+			return nil, "invalid_source_video", http.StatusBadRequest, errors.New("视频尺寸或时长无效，请重新导入有效视频后重试")
+		}
+		if *req.DurationSeconds > maxDuration {
+			return nil, "invalid_source_video", http.StatusBadRequest, fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", service.FormatExceededDurationSecZh(*req.DurationSeconds, maxDuration), service.FormatMediaDurationLimitZh(maxDuration))
 		}
 		plan.sourceMeta = service.UpscaleSourceMeta{
 			Width:           *req.Width,

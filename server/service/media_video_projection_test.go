@@ -1041,3 +1041,48 @@ func TestManagedAudioProjectionDirectDelivery(t *testing.T) {
 	require.Equal(t, audioURL, out.Outputs[0].URL)
 	require.Equal(t, `"direct"`, string(out.Metadata["delivery"]))
 }
+
+func TestManagedTaskProjectionExposesProgress(t *testing.T) {
+	caller, _, task := videoProjectionFixture(t)
+	task.Platform = constant.TaskPlatformMPSUpscale
+	task.Status = model.TaskStatusInProgress
+	task.Progress = "45%"
+	require.NoError(t, task.Update())
+
+	out, err := ResolveManagedTask(context.Background(), caller, "video/attempt", "upscale")
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", out.Status)
+	require.Equal(t, `45`, string(out.Metadata["progress"]))
+
+	task.Status = model.TaskStatusSuccess
+	task.Progress = "100%"
+	task.PrivateData.ResultObjectKey = ""
+	task.PrivateData.VideoDeliveryState = "pending"
+	require.NoError(t, task.Update())
+
+	pending, err := ResolveManagedTask(context.Background(), caller, "video/attempt", "upscale")
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", pending.Status)
+	require.Equal(t, `99`, string(pending.Metadata["progress"]))
+
+	// Completed direct video delivery reports 100 (never stale 99).
+	task.Platform = constant.TaskPlatformManagedAudio
+	task.Progress = "85%"
+	task.PrivateData.DirectVideoDelivery = true
+	task.PrivateData.ResultURL = "https://store.vod-qcloud.com/generated/audio-prog.mp3?sign=abc"
+	task.PrivateData.VideoDeliveryState = ""
+	require.NoError(t, task.Update())
+	completed, err := ResolveManagedTask(context.Background(), caller, "video/attempt", "audio")
+	require.NoError(t, err)
+	require.Equal(t, "completed", completed.Status)
+	require.Equal(t, `100`, string(completed.Metadata["progress"]))
+
+	// Invalid direct URL flips status to failed and must NOT leak progress metadata.
+	task.PrivateData.ResultURL = "http://invalid-direct-url"
+	require.NoError(t, task.Update())
+	failed, err := ResolveManagedTask(context.Background(), caller, "video/attempt", "audio")
+	require.NoError(t, err)
+	require.Equal(t, "failed", failed.Status)
+	_, hasFailedProgress := failed.Metadata["progress"]
+	require.False(t, hasFailedProgress)
+}

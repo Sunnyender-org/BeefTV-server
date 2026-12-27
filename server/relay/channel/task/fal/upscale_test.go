@@ -436,7 +436,7 @@ func TestFalUpscaleMediaTasksSmartPreflightRouting(t *testing.T) {
 			t.Cleanup(func() { inspectUpscaleSourceFunc = prevInspect })
 			inspectCalls := 0
 			var seenManaged bool
-			inspectUpscaleSourceFunc = func(_ context.Context, imgURL, vidURL string) (service.UpscaleSourceMeta, error) {
+			inspectUpscaleSourceFunc = func(_ context.Context, imgURL, vidURL string, _ float64) (service.UpscaleSourceMeta, error) {
 				inspectCalls++
 				seenManaged = service.CanInspectManagedUpscaleSource(imgURL, vidURL)
 				if vidURL != "" {
@@ -487,7 +487,7 @@ func TestFalUpscaleMediaTasksSmartPreflightRouting(t *testing.T) {
 			{"unavailable error", service.ErrUpscaleSourceUnavailable, http.StatusServiceUnavailable, "upscale_unavailable"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				inspectUpscaleSourceFunc = func(context.Context, string, string) (service.UpscaleSourceMeta, error) {
+				inspectUpscaleSourceFunc = func(context.Context, string, string, float64) (service.UpscaleSourceMeta, error) {
 					return service.UpscaleSourceMeta{}, tc.probeErr
 				}
 				c, info := selfHostedUpscaleContext(`{"model":"seedvr2-beeftv","image_url":"`+managedImgURL+`","upscale_factor":2}`, ratio_setting.SeedVR2BeefTV, "https://h3-gateway.example.test", false)

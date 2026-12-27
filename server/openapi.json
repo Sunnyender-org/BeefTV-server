@@ -6516,8 +6516,14 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "任务级扩展元数据（如生图的 `created`/`model`，视频 `return_last_frame: true` 返回 `last_frame_url`，视频去字幕返回 `subtitles`，WAND-Vega-Previs 3D 白模预演返回 `blender_url`、`brief_url` 与 `render_duration`）。",
+            "description": "任务级扩展元数据（如生图的 `created`/`model`，处理中/已完成的 `progress` 百分比，视频 `return_last_frame: true` 返回 `last_frame_url`，视频去字幕返回 `subtitles`，WAND-Vega-Previs 3D 白模预演返回 `blender_url`、`brief_url` 与 `render_duration`）。",
             "properties": {
+              "progress": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "可选：任务实时处理进度百分比（`in_progress` 时返回 1–99，转存收尾期封顶 99；`completed` 时为 100；`queued`/`failed`/`unknown` 或上游未提供时省略）。仅供参考，上游重试时可能回退，切勿凭 `progress` 判断完成，须以 `status == \"completed\"` 且 `outputs` 非空为准。"
+              },
               "last_frame_url": {
                 "type": "string",
                 "format": "uri",

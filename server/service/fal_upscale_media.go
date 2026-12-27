@@ -155,18 +155,28 @@ func ValidateFalUpscaleSource(ctx context.Context, imageURL, videoURL string) er
 }
 
 func InspectFalUpscaleSource(ctx context.Context, imageURL, videoURL string) (UpscaleSourceMeta, error) {
+	return InspectFalUpscaleSourceWithMaxVideoSeconds(ctx, imageURL, videoURL, FalUpscaleMaxVideoSeconds)
+}
+
+func InspectFalUpscaleSourceWithMaxVideoSeconds(ctx context.Context, imageURL, videoURL string, maxVideoSeconds float64) (UpscaleSourceMeta, error) {
 	if imageURL != "" {
 		return inspectFalUpscaleImage(ctx, imageURL)
+	}
+	if maxVideoSeconds <= 0 {
+		maxVideoSeconds = FalUpscaleMaxVideoSeconds
 	}
 	meta, err := LoadVideoMetadataWithMaxBytes(ctx, videoURL, MediaToolVideoMaxBytes)
 	if err != nil {
 		if IsUpscaleSourceUnavailable(err) {
 			return UpscaleSourceMeta{}, &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: err}
 		}
-		return UpscaleSourceMeta{}, fmt.Errorf("video input must be a readable public MP4/MOV of at most five minutes and 1 GiB")
+		return UpscaleSourceMeta{}, fmt.Errorf("视频无法读取或不符合要求，请使用有效 MP4/MOV 视频（最长 %s、1 GiB 以内）", FormatMediaDurationLimitZh(maxVideoSeconds))
 	}
-	if meta.DurationSeconds <= 0 || meta.DurationSeconds > FalUpscaleMaxVideoSeconds {
-		return UpscaleSourceMeta{}, fmt.Errorf("video input must be a readable public MP4/MOV of at most five minutes and 1 GiB")
+	if meta.DurationSeconds <= 0 {
+		return UpscaleSourceMeta{}, fmt.Errorf("视频时长无效，请重新导入有效 MP4/MOV 视频后重试")
+	}
+	if meta.DurationSeconds > maxVideoSeconds {
+		return UpscaleSourceMeta{}, fmt.Errorf("视频时长为 %s 秒，超过当前模型上限（最长 %s），请裁剪视频或切换支持更长时长的模型", FormatExceededDurationSecZh(meta.DurationSeconds, maxVideoSeconds), FormatMediaDurationLimitZh(maxVideoSeconds))
 	}
 	return UpscaleSourceMeta{Width: meta.Width, Height: meta.Height, DurationSeconds: meta.DurationSeconds, FrameRate: meta.FrameRate, Mime: meta.Mime}, nil
 }

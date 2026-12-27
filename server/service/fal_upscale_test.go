@@ -297,3 +297,38 @@ func TestValidateFalUpscaleRejectsPartialHeaderAdmission(t *testing.T) {
 		require.False(t, IsUpscaleSourceUnavailable(err))
 	}
 }
+
+func TestFalUpscaleReceiptExposesProgressAndCapsPendingDelivery(t *testing.T) {
+	inProgress := &model.Task{
+		TaskID:     "task_fal_prog_1",
+		Platform:   constant.TaskPlatformFalUpscale,
+		Status:     model.TaskStatusInProgress,
+		Progress:   "42%",
+		SubmitTime: 1700000000,
+		Properties: model.Properties{OriginModelName: ratio_setting.FlashVSRPlusBeefTV},
+	}
+	require.Equal(t, 42, FalUpscaleReceipt(context.Background(), inProgress)["progress"])
+
+	deliveryPending := &model.Task{
+		TaskID:     "task_fal_prog_2",
+		Platform:   constant.TaskPlatformFalUpscale,
+		Status:     model.TaskStatusSuccess,
+		Progress:   "100.0%",
+		SubmitTime: 1700000000,
+		Properties: model.Properties{OriginModelName: ratio_setting.FlashVSRPlusBeefTV},
+	}
+	receipt := FalUpscaleReceipt(context.Background(), deliveryPending)
+	require.Equal(t, "in_progress", receipt["status"])
+	require.Equal(t, 99, receipt["progress"])
+
+	queued := &model.Task{
+		TaskID:     "task_fal_prog_3",
+		Platform:   constant.TaskPlatformFalUpscale,
+		Status:     model.TaskStatusQueued,
+		Progress:   "10%",
+		SubmitTime: 1700000000,
+		Properties: model.Properties{OriginModelName: ratio_setting.FlashVSRPlusBeefTV},
+	}
+	_, hasQueuedProgress := FalUpscaleReceipt(context.Background(), queued)["progress"]
+	require.False(t, hasQueuedProgress)
+}

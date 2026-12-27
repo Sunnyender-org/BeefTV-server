@@ -888,3 +888,37 @@ func TestMPSUpscaleAllows600sAndAppliesPerModelMarkup(t *testing.T) {
 		}
 	}
 }
+
+func TestMPSEstimateDurationErrorUsesLocalizedDynamicLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/media-upscale/estimate", strings.NewReader(`{"model":"tencent-video-enhance-real","upscale_factor":2,"H264_output":true,"width":1920,"height":1080,"duration_seconds":650,"frame_rate":24}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("platform", string(constant.TaskPlatformMPSUpscale))
+	taskcommon.SetEstimateOnly(c)
+
+	info := &relaycommon.RelayInfo{
+		OriginModelName: ratio_setting.MPSEnhanceReal,
+		WalletMarket:    model.WalletMarketEnterprise,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeTencent,
+			ChannelBaseUrl:    constant.ChannelBaseURLs[constant.ChannelTypeTencent],
+			UpstreamModelName: ratio_setting.MPSEnhanceReal,
+			ApiKey:            "mps|ap-guangzhou|example-media-1250000000|AKIDTEST|SKTEST",
+			ChannelSetting:    dto.ChannelSettings{MPSUpscale: &dto.MPSUpscaleSettings{Markup: 1.5}},
+		},
+	}
+	ad := &TaskAdaptor{}
+	ad.Init(info)
+	taskErr := ad.ValidateRequestAndSetAction(c, info)
+	if taskErr == nil {
+		t.Fatal("expected duration error for 650s MPS upscale")
+	}
+	if taskErr.Code != "invalid_source_video" {
+		t.Fatalf("unexpected code: %s", taskErr.Code)
+	}
+	if !strings.Contains(taskErr.Message, "650 秒") || !strings.Contains(taskErr.Message, "600 秒") || !strings.Contains(taskErr.Message, "10 分钟") {
+		t.Fatalf("expected localized dynamic MPS limit message, got: %q", taskErr.Message)
+	}
+}
