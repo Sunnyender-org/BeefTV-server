@@ -20,6 +20,10 @@ import (
 
 const UserNameMaxLength = 20
 
+// UserDisplayNameMaxLength is the shared rune cap for User.DisplayName validation
+// and enterprise partner display names (e.g. "pccooler:<uid>").
+const UserDisplayNameMaxLength = 64
+
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
@@ -27,7 +31,7 @@ type User struct {
 	Username         string  `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password         string  `json:"password" gorm:"not null;" validate:"min=8,max=20"`
 	OriginalPassword string  `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
-	DisplayName      string  `json:"display_name" gorm:"index" validate:"max=20"`
+	DisplayName      string  `json:"display_name" gorm:"index" validate:"max=64"`
 	Role             int     `json:"role" gorm:"type:int;default:1"`   // admin, common
 	Status           int     `json:"status" gorm:"type:int;default:1"` // enabled, disabled
 	Email            string  `json:"email" gorm:"index" validate:"max=50"`

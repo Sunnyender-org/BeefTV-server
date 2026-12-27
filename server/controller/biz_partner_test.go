@@ -288,3 +288,61 @@ func TestApplyBizCreditsPricingEstimate(t *testing.T) {
 	require.Equal(t, "先扣 150 积分，账单核对后按实际结算", resp.Items[1].Text)
 	require.Equal(t, "预计费用：已知部分28 积分，另有 1 项暂无价格", resp.Summary.Text)
 }
+
+func TestBizPartnerDisplayNameFullAndSelfHeal(t *testing.T) {
+	r := setupBizPartnerControllerTest(t)
+
+	const secret = "test-pccooler-hmac-secret-32!!!!"
+	_, err := model.UpsertBizPartner("pccooler", "PCCOOLER", secret, "", true)
+	require.NoError(t, err)
+
+	exchange := func(uid, nonce string) map[string]any {
+		now := time.Now().Unix()
+		sig := ComputeBizPartnerTicketSignature(secret, "pccooler", uid, now, nonce)
+		body, _ := json.Marshal(map[string]any{
+			"partner": "pccooler",
+			"uid":     uid,
+			"ts":      now,
+			"nonce":   nonce,
+			"sig":     sig,
+		})
+		req := httptest.NewRequest(http.MethodPost, "https://biz.beeftv.cn/api/beeftv/partner/exchange", bytes.NewReader(body))
+		req.Host = "biz.beeftv.cn"
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp
+	}
+
+	// New partner user > 20 runes keeps full display_name (up to 64 runes).
+	resp1 := exchange("cps_demo_video_01", "nonce_full_display_name_001")
+	acc1, ok := resp1["account"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "pccooler:cps_demo_video_01", acc1["display_name"])
+
+	// Simulate legacy 20-rune truncated row in DB, then confirm self-heal on next login.
+	resp2 := exchange("cps_demo_001", "nonce_legacy_display_name_001")
+	acc2 := resp2["account"].(map[string]any)
+	uid := int(acc2["id"].(float64))
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).Update("display_name", "pccooler:cps_demo_00").Error)
+
+	resp3 := exchange("cps_demo_001", "nonce_legacy_display_name_002")
+	acc3 := resp3["account"].(map[string]any)
+	require.Equal(t, "pccooler:cps_demo_001", acc3["display_name"])
+
+	var refreshed model.User
+	require.NoError(t, model.DB.Where("id = ?", uid).First(&refreshed).Error)
+	require.Equal(t, "pccooler:cps_demo_001", refreshed.DisplayName)
+
+	// Admin/self validation accepts the 64-rune partner display_name unchanged.
+	var user64 model.User
+	user64.Username = "p_valtest"
+	user64.Password = "password123"
+	user64.DisplayName = "pccooler:cps_demo_video_01"
+	require.NoError(t, common.Validate.Struct(&user64))
+	user64.DisplayName = strings.Repeat("a", model.UserDisplayNameMaxLength)
+	require.NoError(t, common.Validate.Struct(&user64))
+}

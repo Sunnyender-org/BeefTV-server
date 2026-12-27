@@ -287,6 +287,10 @@ func PruneExpiredBizPartnerNonces(now time.Time) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
+const (
+	legacyBizPartnerDisplayNameMaxRunes = 20
+)
+
 // FindOrCreateBizPartnerUser maps (partnerCode, externalUID) to a BeefTV user,
 // creating an enterprise user with a non-guessable username on first login (safe
 // under concurrent PostgreSQL transactions without 25P02 aborts) and claiming
@@ -297,6 +301,9 @@ func FindOrCreateBizPartnerUser(partnerCode, externalUID string) (*User, int64, 
 	if partnerCode == "" || externalUID == "" || len(externalUID) > 128 || common.HasControlChars(externalUID) {
 		return nil, 0, ErrBizPartnerInvalidRequest
 	}
+	fullDisplayName := fmt.Sprintf("%s:%s", partnerCode, externalUID)
+	desiredDisplayName := common.TruncateRunes(fullDisplayName, UserDisplayNameMaxLength)
+	legacyDisplayName := common.TruncateRunes(fullDisplayName, legacyBizPartnerDisplayNameMaxRunes)
 
 	var identity BizPartnerIdentity
 	err := DB.Where("partner_code = ? AND external_uid = ?", partnerCode, externalUID).First(&identity).Error
@@ -308,10 +315,9 @@ func FindOrCreateBizPartnerUser(partnerCode, externalUID string) (*User, int64, 
 			if randErr != nil {
 				return randErr
 			}
-			displayName := common.TruncateRunes(fmt.Sprintf("%s:%s", partnerCode, externalUID), 20)
 			newUser := User{
 				Username:    username,
-				DisplayName: displayName,
+				DisplayName: desiredDisplayName,
 				Password:    "",
 				Role:        common.RoleCommonUser,
 				Status:      common.UserStatusEnabled,
@@ -348,6 +354,12 @@ func FindOrCreateBizPartnerUser(partnerCode, externalUID string) (*User, int64, 
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id = ?", identity.UserID).First(&user).Error; err != nil {
 			return err
+		}
+		if user.DisplayName == legacyDisplayName && user.DisplayName != desiredDisplayName {
+			if err := tx.Model(&User{}).Where("id = ?", user.Id).Update("display_name", desiredDisplayName).Error; err != nil {
+				return err
+			}
+			user.DisplayName = desiredDisplayName
 		}
 		if err := ensureUserWalletWithDB(tx, user.Id, WalletMarketEnterprise); err != nil {
 			return err
