@@ -551,3 +551,36 @@ func TestEnterpriseLocalBoundaryAllowsAdminReconcileAnywayRoute(t *testing.T) {
 		require.Equal(t, tc.status, w.Code, tc.host+" "+tc.method)
 	}
 }
+
+func TestEnterpriseLocalBoundaryReturns404ForBareV1AndHealthProbes(t *testing.T) {
+	t.Setenv("ENTERPRISE_LOCAL_PREVIEW", "false")
+	r := gin.New()
+	r.Use(SiteContext(), EnterpriseLocalBoundary())
+	r.Any("/v1", func(c *gin.Context) { c.Status(200) })
+	r.Any("/v1/*rest", func(c *gin.Context) { c.Status(200) })
+
+	for _, tc := range []struct {
+		enabled, relay, method, path string
+		status                       int
+	}{
+		{"true", "true", "GET", "/v1", 404},
+		{"true", "true", "GET", "/v1/", 404},
+		{"true", "true", "HEAD", "/v1", 404},
+		{"true", "true", "GET", "/v1/health", 404},
+		{"true", "true", "GET", "/v1/healthz", 404},
+		{"true", "true", "POST", "/v1", 503},
+		{"true", "true", "POST", "/v1/health", 503},
+		{"true", "false", "GET", "/v1", 503},
+		{"false", "true", "GET", "/v1", 503},
+	} {
+		t.Setenv("ENTERPRISE_ENABLED", tc.enabled)
+		t.Setenv("ENTERPRISE_RELAY_ENABLED", tc.relay)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "https://beeftv.cn"+tc.path, nil))
+		require.Equal(t, tc.status, w.Code, tc.enabled+"/"+tc.relay+" "+tc.method+" "+tc.path)
+		if tc.status == 404 && tc.method == "GET" {
+			require.Contains(t, w.Body.String(), `"code":"not_found"`)
+			require.Contains(t, w.Body.String(), "/v1/models")
+		}
+	}
+}

@@ -54,6 +54,20 @@ func EnterpriseLocalBoundary() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) &&
+			service.EnterpriseEnabled() && service.EnterpriseRelayEnabled() &&
+			(path == "/v1" || path == "/v1/health" || path == "/v1/healthz") {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"message": "接口不存在，测活请访问 /api/status 或 /v1/models",
+				"error": gin.H{
+					"code":    "not_found",
+					"message": "接口不存在，测活请访问 /api/status 或 /v1/models",
+					"type":    "invalid_request_error",
+				},
+			})
+			return
+		}
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "此服务尚未开放", "error": gin.H{"code": "enterprise_service_not_configured", "message": "此服务尚未开放"}})
 	}
 }
