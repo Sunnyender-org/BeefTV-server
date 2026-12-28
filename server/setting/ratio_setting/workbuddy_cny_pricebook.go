@@ -23,6 +23,7 @@ const (
 type WorkBuddyCNYModelPrice struct {
 	InputCNY      float64  `json:"input_cny"`
 	OutputCNY     float64  `json:"output_cny"`
+	AudioInputCNY *float64 `json:"audio_input_cny,omitempty"`
 	CacheReadCNY  *float64 `json:"cache_read_cny,omitempty"`
 	CacheWriteCNY *float64 `json:"cache_write_cny,omitempty"`
 	FixedCNY      *float64 `json:"fixed_cny,omitempty"`
@@ -168,7 +169,7 @@ func validateWorkBuddyCNYModelPrice(model string, price WorkBuddyCNYModelPrice) 
 		if math.IsNaN(*price.FixedCNY) || math.IsInf(*price.FixedCNY, 0) || *price.FixedCNY <= 0 {
 			return fmt.Errorf("WorkBuddy price %s.fixed_cny must be finite and greater than zero", model)
 		}
-		if price.InputCNY != 0 || price.OutputCNY != 0 {
+		if price.InputCNY != 0 || price.OutputCNY != 0 || price.AudioInputCNY != nil {
 			return fmt.Errorf("WorkBuddy fixed price %s cannot also set token prices", model)
 		}
 		return nil
@@ -178,6 +179,9 @@ func validateWorkBuddyCNYModelPrice(model string, price WorkBuddyCNYModelPrice) 
 	}
 	if math.IsNaN(price.OutputCNY) || math.IsInf(price.OutputCNY, 0) || price.OutputCNY < 0 {
 		return fmt.Errorf("WorkBuddy price %s.output_cny must be finite and non-negative", model)
+	}
+	if price.AudioInputCNY != nil && (math.IsNaN(*price.AudioInputCNY) || math.IsInf(*price.AudioInputCNY, 0) || *price.AudioInputCNY <= 0) {
+		return fmt.Errorf("WorkBuddy price %s.audio_input_cny must be finite and greater than zero", model)
 	}
 	for field, value := range map[string]*float64{
 		"cache_read_cny":  price.CacheReadCNY,
@@ -251,6 +255,9 @@ func resolveCNYModelPrice(price WorkBuddyCNYModelPrice) WorkBuddyCNYResolvedPric
 		ImageRatio:           1,
 		AudioRatio:           1,
 		AudioCompletionRatio: price.OutputCNY / price.InputCNY,
+	}
+	if price.AudioInputCNY != nil {
+		resolved.AudioRatio = *price.AudioInputCNY / price.InputCNY
 	}
 	if price.CacheReadCNY != nil {
 		resolved.CacheRatio = *price.CacheReadCNY / price.InputCNY

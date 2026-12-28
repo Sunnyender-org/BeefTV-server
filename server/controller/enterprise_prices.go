@@ -118,6 +118,17 @@ func hasVideoTokenInputRate(rates []ratio_setting.VideoTokenRate) bool {
 	return false
 }
 
+func buildCNYTokenPriceNote(audioInputCNY *float64, tier *ratio_setting.LongContextPriceTier) string {
+	var notes []string
+	if audioInputCNY != nil && *audioInputCNY > 0 {
+		notes = append(notes, fmt.Sprintf("音频输入 ¥%g/百万 Tokens", *audioInputCNY))
+	}
+	if tier != nil {
+		notes = append(notes, fmt.Sprintf("输入超过 %d Tokens：输入 ×%g，输出 ×%g，缓存 ×%g", tier.ThresholdTokens, tier.InputRatio, tier.OutputRatio, tier.CacheRatio))
+	}
+	return strings.Join(notes, "；")
+}
+
 func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 	rows := make([]enterpriseModelPrice, 0, len(catalog))
 	ptr := func(v float64) *float64 { return &v }
@@ -308,9 +319,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.Output = ptr(price.OutputCNY)
 				row.CacheRead = price.CacheReadCNY
 				row.CacheWrite = price.CacheWriteCNY
-				if tier := price.LongContextTier; tier != nil {
-					row.Note = fmt.Sprintf("输入超过 %d Tokens：输入 ×%g，输出 ×%g，缓存 ×%g", tier.ThresholdTokens, tier.InputRatio, tier.OutputRatio, tier.CacheRatio)
-				}
+				row.Note = buildCNYTokenPriceNote(price.AudioInputCNY, price.LongContextTier)
 			}
 			applyAudioTokenPricingUnit(p.ModelName, &row)
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
@@ -531,6 +540,9 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 			row.Output = ptr(price.OutputCNY)
 			row.CacheRead = price.CacheReadCNY
 			row.CacheWrite = price.CacheWriteCNY
+			if note := buildCNYTokenPriceNote(price.AudioInputCNY, nil); note != "" {
+				row.Note = note
+			}
 		}
 	} else if len(p.VideoTokenPriceTiers) > 0 {
 		row.Mode = "video_tokens"

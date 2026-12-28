@@ -145,4 +145,6 @@ func TestSingleSourceVideoImageAudioAndProviderEndpoints(t *testing.T) {
 	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, GetEndpointTypesByChannelType(constant.ChannelTypeVidu, "vidu-q1"))
 	require.Equal(t, []constant.EndpointType{constant.EndpointTypeEmbeddings}, GetEndpointTypesByChannelType(constant.ChannelTypeMiniMax, "embo-01"))
 	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, GetEndpointTypesByChannelType(constant.ChannelTypeMiniMax, "MiniMax-M2.7"))
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}, GetEndpointTypesByChannelType(constant.ChannelTypeVolcEngine, "coze-2-2-turbo-261215"))
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}, GetEndpointTypesByChannelType(constant.ChannelTypeVolcEngine, "coze-2-2-turbo"))
 }

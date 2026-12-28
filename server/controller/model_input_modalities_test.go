@@ -20,6 +20,8 @@ func TestDeclaredModelInputModalities(t *testing.T) {
 		{model: "kimi-k3.1-pro", want: []string{"text", "image", "video"}},
 		{model: "minimax-m4", want: []string{"text", "image", "video"}},
 		{model: "qwen3.8-omni-flash", want: []string{"text", "image", "audio", "video"}},
+		{model: "coze-2-2-turbo", want: []string{"text", "image", "audio", "video"}},
+		{model: "coze-2-2-turbo-261215", want: []string{"text", "image", "audio", "video"}},
 		{model: "wand-vega-vl-1.0-lite", want: []string{"text", "image"}},
 		{model: "wand-vega-vl-1.0-flash", want: []string{"text", "image", "audio", "video"}},
 		{model: "wand-vega-vl-1.0-pro", want: []string{"text", "image", "audio", "video"}},

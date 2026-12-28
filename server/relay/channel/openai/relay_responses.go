@@ -76,13 +76,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// compute usage
 	usage := dto.Usage{}
 	if responsesResponse.Usage != nil {
-		usage.PromptTokens = responsesResponse.Usage.InputTokens
-		usage.CompletionTokens = responsesResponse.Usage.OutputTokens
-		usage.TotalTokens = responsesResponse.Usage.TotalTokens
-		if responsesResponse.Usage.InputTokensDetails != nil {
-			usage.PromptTokensDetails.CachedTokens = responsesResponse.Usage.InputTokensDetails.CachedTokens
-			usage.PromptTokensDetails.CachedCreationTokens = responsesResponse.Usage.InputTokensDetails.GetCacheCreationTokens()
-		}
+		mergeResponsesUsage(&usage, responsesResponse.Usage)
 	}
 	if info == nil || info.ResponsesUsageInfo == nil || info.ResponsesUsageInfo.BuiltInTools == nil {
 		return &usage, nil
@@ -834,6 +828,8 @@ func mergeResponsesUsage(usage *dto.Usage, responsesUsage *dto.Usage) {
 	}
 	if responsesUsage.CompletionTokenDetails.ReasoningTokens != 0 {
 		usage.CompletionTokenDetails.ReasoningTokens = responsesUsage.CompletionTokenDetails.ReasoningTokens
+	} else if responsesUsage.OutputTokensDetails != nil && responsesUsage.OutputTokensDetails.ReasoningTokens != 0 {
+		usage.CompletionTokenDetails.ReasoningTokens = responsesUsage.OutputTokensDetails.ReasoningTokens
 	}
 }
 

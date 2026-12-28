@@ -49,7 +49,7 @@ func ParseEnterpriseCNYPricebook(raw string) (map[string]EnterpriseCNYModelPrice
 			}
 			continue
 		}
-		if p.InputCNY != 0 || p.OutputCNY != 0 || p.FixedCNY != nil || p.CacheReadCNY != nil || p.CacheWriteCNY != nil {
+		if p.InputCNY != 0 || p.OutputCNY != 0 || p.AudioInputCNY != nil || p.FixedCNY != nil || p.CacheReadCNY != nil || p.CacheWriteCNY != nil {
 			return nil, fmt.Errorf("视频价格不能同时设置文本或按次价格: %s", name)
 		}
 		video := p.VideoPricing

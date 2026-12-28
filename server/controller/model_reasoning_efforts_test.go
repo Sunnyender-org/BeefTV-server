@@ -50,6 +50,12 @@ func TestDeclaredModelReasoningEfforts(t *testing.T) {
 			wantValues:  []string{"minimal", "low", "medium", "high"},
 		},
 		{
+			model:       "coze-2-2-turbo-261215",
+			wantSupport: true,
+			wantDefault: "low",
+			wantValues:  []string{"none", "minimal", "low", "medium", "high"},
+		},
+		{
 			model:       "unknown-text-model",
 			wantSupport: false,
 			wantDefault: "",

@@ -43,7 +43,10 @@ func responsesTokenInput(raw json.RawMessage) []MediaInput {
 				Detail    string          `json:"detail"`
 				FileURL   string          `json:"file_url"`
 				FileData  string          `json:"file_data"`
+				FileID    string          `json:"file_id"`
 				ImageURL  json.RawMessage `json:"image_url"`
+				VideoURL  json.RawMessage `json:"video_url"`
+				AudioURL  json.RawMessage `json:"audio_url"`
 				Content   json.RawMessage `json:"content"`
 				Arguments json.RawMessage `json:"arguments"`
 				Input     json.RawMessage `json:"input"`
@@ -69,6 +72,32 @@ func responsesTokenInput(raw json.RawMessage) []MediaInput {
 					url = image.URL
 				}
 				result = append(result, MediaInput{Type: "input_image", ImageUrl: url, Detail: item.Detail})
+			case "input_video":
+				var url string
+				if common.Unmarshal(item.VideoURL, &url) != nil {
+					var media struct {
+						URL string `json:"url"`
+					}
+					_ = common.Unmarshal(item.VideoURL, &media)
+					url = media.URL
+				}
+				if url == "" {
+					url = item.FileID
+				}
+				result = append(result, MediaInput{Type: "input_video", FileUrl: url})
+			case "input_audio":
+				var url string
+				if common.Unmarshal(item.AudioURL, &url) != nil {
+					var media struct {
+						URL string `json:"url"`
+					}
+					_ = common.Unmarshal(item.AudioURL, &media)
+					url = media.URL
+				}
+				if url == "" {
+					url = item.FileID
+				}
+				result = append(result, MediaInput{Type: "input_audio", FileUrl: url})
 			case "input_file":
 				url := item.FileURL
 				if url == "" {

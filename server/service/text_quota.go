@@ -29,14 +29,17 @@ type textQuotaSummary struct {
 	CacheCreationTokens   int
 	CacheCreationTokens5m int
 	CacheCreationTokens1h int
-	ImageTokens           int
-	AudioTokens           int
-	ModelName             string
+	ImageTokens               int
+	AudioTokens               int
+	BillableAudioTokens       int
+	AudioInputSeparateByRatio bool
+	ModelName                 string
 	TokenName             string
 	UseTimeSeconds        int64
 	CompletionRatio       float64
 	CacheRatio            float64
 	ImageRatio            float64
+	AudioRatio            float64
 	ModelRatio            float64
 	GroupRatio            float64
 	BuiltInToolGroupRatio float64
@@ -146,6 +149,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		CompletionRatio:      relayInfo.PriceData.CompletionRatio,
 		CacheRatio:           relayInfo.PriceData.CacheRatio,
 		ImageRatio:           relayInfo.PriceData.ImageRatio,
+		AudioRatio:           relayInfo.PriceData.AudioRatio,
 		ModelRatio:           relayInfo.PriceData.ModelRatio,
 		GroupRatio:           relayInfo.PriceData.GroupRatioInfo.GroupRatio,
 		ModelPrice:           relayInfo.PriceData.ModelPrice,
@@ -207,6 +211,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	dCompletionRatio := decimal.NewFromFloat(summary.CompletionRatio)
 	dCacheRatio := decimal.NewFromFloat(summary.CacheRatio)
 	dImageRatio := decimal.NewFromFloat(summary.ImageRatio)
+	dAudioRatio := decimal.NewFromFloat(summary.AudioRatio)
 	dModelRatio := decimal.NewFromFloat(summary.ModelRatio)
 	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
 	builtInToolGroupRatio := summary.GroupRatio
@@ -304,12 +309,28 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			imageTokensWithRatio = dImageTokens.Mul(dImageRatio)
 		}
 
-		if !dAudioTokens.IsZero() {
+		var audioTokensWithRatio decimal.Decimal
+		if dAudioTokens.GreaterThan(decimal.Zero) && baseTokens.GreaterThan(decimal.Zero) {
+			billableAudioTokens := dAudioTokens
+			if billableAudioTokens.GreaterThan(baseTokens) {
+				billableAudioTokens = baseTokens
+			}
 			summary.AudioInputPrice = operation_setting.GetGeminiInputAudioPricePerMillionTokensForMarket(relayInfo.WalletMarket, summary.ModelName)
 			if summary.AudioInputPrice > 0 {
-				baseTokens = baseTokens.Sub(dAudioTokens)
+				summary.BillableAudioTokens = int(billableAudioTokens.IntPart())
+				baseTokens = baseTokens.Sub(billableAudioTokens)
 				audioInputQuota = decimal.NewFromFloat(summary.AudioInputPrice).
-					Div(decimal.NewFromInt(1000000)).Mul(dAudioTokens).Mul(dBuiltInToolGroupRatio).Mul(dQuotaPerUnit)
+					Div(decimal.NewFromInt(1000000)).Mul(billableAudioTokens).Mul(dBuiltInToolGroupRatio).Mul(dQuotaPerUnit)
+			} else if summary.AudioRatio > 0 && summary.AudioRatio != 1 {
+				summary.BillableAudioTokens = int(billableAudioTokens.IntPart())
+				summary.AudioInputSeparateByRatio = true
+				inputTier := 1.0
+				if summary.LongContextTier != nil && summary.LongContextTier.InputRatio > 0 {
+					inputTier = summary.LongContextTier.InputRatio
+				}
+				summary.AudioInputPrice = summary.ModelRatio * 2 * summary.AudioRatio * inputTier
+				baseTokens = baseTokens.Sub(billableAudioTokens)
+				audioTokensWithRatio = billableAudioTokens.Mul(dAudioRatio)
 			}
 		}
 
@@ -319,11 +340,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			dCacheTierRatio := decimal.NewFromFloat(tier.CacheRatio)
 			baseTokens = baseTokens.Mul(dInputTierRatio)
 			imageTokensWithRatio = imageTokensWithRatio.Mul(dInputTierRatio)
+			audioTokensWithRatio = audioTokensWithRatio.Mul(dInputTierRatio)
 			cachedTokensWithRatio = cachedTokensWithRatio.Mul(dCacheTierRatio)
 			cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Mul(decimal.NewFromFloat(tier.EffectiveCacheCreationRatio()))
 			completionQuota = completionQuota.Mul(decimal.NewFromFloat(tier.OutputRatio))
 		}
-		promptQuota := baseTokens.Add(cachedTokensWithRatio).Add(imageTokensWithRatio).Add(cachedCreationTokensWithRatio)
+		promptQuota := baseTokens.Add(cachedTokensWithRatio).Add(imageTokensWithRatio).Add(audioTokensWithRatio).Add(cachedCreationTokensWithRatio)
 		quotaCalculateDecimal := promptQuota.Add(completionQuota).Mul(ratio)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(dWebSearchQuota)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(dClaudeWebSearchQuota)
@@ -480,8 +502,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if summary.FileSearchCallCount > 0 {
 		extraContent = append(extraContent, fmt.Sprintf("File Search 调用 %d 次，调用花费 %s", summary.FileSearchCallCount, decimal.NewFromFloat(summary.FileSearchPrice).Mul(decimal.NewFromInt(int64(summary.FileSearchCallCount))).Div(decimal.NewFromInt(1000)).Mul(dBuiltInToolGroupRatio).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
 	}
-	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(dBuiltInToolGroupRatio).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
+	if summary.AudioInputPrice > 0 && summary.BillableAudioTokens > 0 {
+		audioGroupRatio := dBuiltInToolGroupRatio
+		if summary.AudioInputSeparateByRatio {
+			audioGroupRatio = decimal.NewFromFloat(summary.GroupRatio)
+		}
+		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.BillableAudioTokens))).Mul(audioGroupRatio).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
 	}
 	if summary.ImageGenerationCallPrice > 0 {
 		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call 花费 %s", decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(dBuiltInToolGroupRatio).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
@@ -628,9 +654,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["file_search_call_count"] = summary.FileSearchCallCount
 		other["file_search_price"] = summary.FileSearchPrice
 	}
-	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
+	if summary.AudioInputPrice > 0 && summary.BillableAudioTokens > 0 {
 		other["audio_input_seperate_price"] = true
-		other["audio_input_token_count"] = summary.AudioTokens
+		other["audio_input_token_count"] = summary.BillableAudioTokens
 		other["audio_input_price"] = summary.AudioInputPrice
 	}
 	if summary.ImageGenerationCallPrice > 0 {

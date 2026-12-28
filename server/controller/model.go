@@ -443,6 +443,7 @@ const (
 	cursorGemini31ContextWindow    = 1000000
 	tokenHubMiniMaxM4ContextWindow = 1024000
 	qwen38OmniFlashContextWindow   = 1000000
+	coze22TurboContextWindow       = 1000000
 )
 
 func declaredModelContextWindow(modelName string) int {
@@ -463,6 +464,8 @@ func declaredModelContextWindow(modelName string) int {
 		return tokenHubMiniMaxM4ContextWindow
 	case "qwen3.8-omni-flash":
 		return qwen38OmniFlashContextWindow
+	case "coze-2-2-turbo", "coze-2-2-turbo-261215":
+		return coze22TurboContextWindow
 	default:
 		return 0
 	}
@@ -481,6 +484,8 @@ func declaredModelInputModalities(modelName string) []string {
 		"minimax-m4":
 		return []string{"text", "image", "video"}
 	case "qwen3.8-omni-flash",
+		"coze-2-2-turbo",
+		"coze-2-2-turbo-261215",
 		"wand-vega-vl-1.0-flash",
 		"wand-vega-vl-1.0-pro",
 		"gemini-3.1-pro",
@@ -533,7 +538,9 @@ func declaredModelReasoningEfforts(modelName string) (string, []dto.ReasoningEff
 	switch strings.ToLower(strings.TrimSpace(modelName)) {
 	case "deepseek-v4.1-flash",
 		"deepseek-v4-pro",
-		"qwen3.8-omni-flash":
+		"qwen3.8-omni-flash",
+		"coze-2-2-turbo",
+		"coze-2-2-turbo-261215":
 		return "low", fullReasoningEffortOptions
 	case "glm-5.3-flash":
 		return "low", alwaysOnReasoningEffortOptions

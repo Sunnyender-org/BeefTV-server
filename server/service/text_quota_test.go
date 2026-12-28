@@ -1056,4 +1056,121 @@ func TestCalculateTextQuotaSummaryEnterpriseCNYBuiltInToolPricing(t *testing.T) 
 		// 100,000 / 1,000,000 * ($1.00 * 7.3) * 1 * 500,000 = 365,000 quota (¥0.73).
 		require.Equal(t, 365000, summary.Quota)
 	})
+
+	t.Run("responses audio_tokens bill at AudioRatio when configured in CNY pricebook", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		// coze-2-2-turbo-261215: input ¥3/M (ratio=1.5), audio input ¥45/M (AudioRatio=15),
+		// cache read ¥0.15/M (CacheRatio=0.05), output ¥15/M (CompletionRatio=5).
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "coze-2-2-turbo-261215",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      1.5,
+				CompletionRatio: 5.0,
+				CacheRatio:      0.05,
+				ImageRatio:      1.0,
+				AudioRatio:      15.0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1.0},
+			},
+			StartTime: time.Now(),
+		}
+		usage := &dto.Usage{
+			PromptTokens:     3700,
+			CompletionTokens: 231,
+			TotalTokens:      3931,
+			PromptTokensDetails: dto.InputTokenDetails{
+				AudioTokens: 48,
+			},
+		}
+		summary := calculateTextQuotaSummary(ctx, info, usage)
+		// ((3700 - 48) + 48*15 + 231*5) * 1.5 = (3652 + 720 + 1155) * 1.5 = 8290.5 -> 8291 quota (¥0.016582).
+		require.Equal(t, 8291, summary.Quota)
+		require.Equal(t, 48, summary.BillableAudioTokens)
+		require.InDelta(t, 45.0, summary.AudioInputPrice, 1e-9)
+		require.True(t, summary.AudioInputSeparateByRatio)
+		// Receipt line reconciliation (matches console usage-receipt-lines.js):
+		// baseInput = 3652 * 3/1e6 + audio = 48 * 45/1e6 + output = 231 * 15/1e6 = ¥0.016581 -> 8290.5 quota.
+		receiptQuota := (float64(usage.PromptTokens-summary.BillableAudioTokens)*(info.PriceData.ModelRatio*2)/1e6 +
+			float64(summary.BillableAudioTokens)*summary.AudioInputPrice/1e6 +
+			float64(usage.CompletionTokens)*(info.PriceData.ModelRatio*2*info.PriceData.CompletionRatio)/1e6) * 500000
+		require.InDelta(t, float64(summary.Quota), receiptQuota, 1.0)
+	})
+
+	t.Run("audio_tokens clamp to remaining non-cached baseTokens without negative prompt quota", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "coze-2-2-turbo-261215",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      1.5,
+				CompletionRatio: 5.0,
+				CacheRatio:      0.05,
+				ImageRatio:      1.0,
+				AudioRatio:      15.0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1.0},
+			},
+			StartTime: time.Now(),
+		}
+		usage := &dto.Usage{
+			PromptTokens:     100,
+			CompletionTokens: 10,
+			TotalTokens:      110,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 80,
+				AudioTokens:  50,
+			},
+		}
+		summary := calculateTextQuotaSummary(ctx, info, usage)
+		// Non-cached baseTokens = 20, clamped billableAudio = 20 -> (0 + 80*0.05 + 20*15 + 10*5) * 1.5 = 354 * 1.5 = 531.
+		require.Equal(t, 531, summary.Quota)
+		require.Equal(t, 20, summary.BillableAudioTokens)
+	})
+
+	t.Run("negative audio_tokens are ignored and gemini cached+audio clamps safely", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "coze-2-2-turbo-261215",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      1.5,
+				CompletionRatio: 5.0,
+				AudioRatio:      15.0,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1.0},
+			},
+			StartTime: time.Now(),
+		}
+		negSummary := calculateTextQuotaSummary(ctx, info, &dto.Usage{
+			PromptTokens: 100,
+			PromptTokensDetails: dto.InputTokenDetails{
+				AudioTokens: -50,
+			},
+		})
+		require.Equal(t, 150, negSummary.Quota)
+		require.Equal(t, 0, negSummary.BillableAudioTokens)
+
+		gemInfo := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatGemini,
+			OriginModelName: "gemini-2.5-flash",
+			WalletMarket:    model.WalletMarketEnterprise,
+			PriceData: types.PriceData{
+				ModelRatio:      0.5,
+				CompletionRatio: 1.0,
+				CacheRatio:      0.25,
+				GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1.0},
+			},
+			StartTime: time.Now(),
+		}
+		gemSummary := calculateTextQuotaSummary(ctx, gemInfo, &dto.Usage{
+			PromptTokens: 100,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 80,
+				AudioTokens:  50,
+			},
+		})
+		require.Equal(t, 20, gemSummary.BillableAudioTokens)
+		require.Greater(t, gemSummary.Quota, 0)
+	})
 }

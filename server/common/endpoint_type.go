@@ -22,6 +22,8 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 			strings.HasPrefix(trimmedLower, "dola-seed-audio-1-5"),
 			strings.HasPrefix(trimmedLower, "doubao-seed-audio-1-5"):
 			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
+		case trimmedLower == "coze-2-2-turbo" || strings.HasPrefix(trimmedLower, "coze-2-2-turbo-"):
+			return []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}
 		}
 	}
 	if IsVideoOnlyModel(modelName) {

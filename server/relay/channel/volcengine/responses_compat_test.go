@@ -1,6 +1,7 @@
 package volcengine
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -834,4 +835,52 @@ func TestRewriteSkipsWhenNoMapping(t *testing.T) {
 }
 
 // Ensure ChannelMeta embedding still allows ChannelSetting assignment used above.
+func TestConvertOrdinaryArkResponsesPreservesCozeMultimodalMedia(t *testing.T) {
+	maxOutputTokens := uint(2560)
+	req := dto.OpenAIResponsesRequest{
+		Model:           "coze-2-2-turbo-261215",
+		Instructions:    json.RawMessage(`"你是短片审片导演"`),
+		MaxOutputTokens: &maxOutputTokens,
+		Reasoning:       &dto.Reasoning{Effort: "low", Summary: "detailed"},
+		Input: json.RawMessage(`[
+			{
+				"role": "user",
+				"content": [
+					{"type": "input_video", "video_url": "https://cdn.beeftv.cn/demo.mp4", "fps": 1},
+					{"type": "input_audio", "audio_url": "https://cdn.beeftv.cn/demo.mp3"},
+					{"type": "input_image", "image_url": "https://cdn.beeftv.cn/ref.png"},
+					{"type": "input_text", "text": "检查音画同步与穿帮"}
+				]
+			}
+		]`),
+	}
+	converted, mapping, err := convertOrdinaryArkResponsesRequest(req)
+	require.NoError(t, err)
+	require.Nil(t, mapping)
+	require.Equal(t, "coze-2-2-turbo-261215", converted.Model)
+	require.JSONEq(t, `"你是短片审片导演"`, string(converted.Instructions))
+	require.NotNil(t, converted.MaxOutputTokens)
+	require.Equal(t, uint(2560), *converted.MaxOutputTokens)
+	require.NotNil(t, converted.Reasoning)
+	require.Equal(t, "low", converted.Reasoning.Effort)
+	require.Empty(t, converted.Reasoning.Summary)
+
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(converted.Input, &items))
+	require.Len(t, items, 1)
+	content, ok := items[0]["content"].([]any)
+	require.True(t, ok)
+	require.Len(t, content, 4)
+	vid := content[0].(map[string]any)
+	require.Equal(t, "input_video", vid["type"])
+	require.Equal(t, "https://cdn.beeftv.cn/demo.mp4", vid["video_url"])
+	require.Equal(t, float64(1), vid["fps"])
+	aud := content[1].(map[string]any)
+	require.Equal(t, "input_audio", aud["type"])
+	require.Equal(t, "https://cdn.beeftv.cn/demo.mp3", aud["audio_url"])
+	img := content[2].(map[string]any)
+	require.Equal(t, "input_image", img["type"])
+	require.Equal(t, "https://cdn.beeftv.cn/ref.png", img["image_url"])
+}
+
 var _ = relaycommon.RelayInfo{}

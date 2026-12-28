@@ -911,6 +911,20 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						Detail:   input.Detail,
 					})
 				}
+			} else if input.Type == "input_video" {
+				if input.FileUrl != "" {
+					fileMeta = append(fileMeta, &types.FileMeta{
+						FileType: types.FileTypeVideo,
+						Source:   types.NewFileSourceFromData(input.FileUrl, ""),
+					})
+				}
+			} else if input.Type == "input_audio" {
+				if input.FileUrl != "" {
+					fileMeta = append(fileMeta, &types.FileMeta{
+						FileType: types.FileTypeAudio,
+						Source:   types.NewFileSourceFromData(input.FileUrl, ""),
+					})
+				}
 			} else if input.Type == "input_file" {
 				if input.FileUrl != "" {
 					fileMeta = append(fileMeta, &types.FileMeta{

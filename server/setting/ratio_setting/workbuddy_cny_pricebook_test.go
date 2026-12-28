@@ -21,6 +21,16 @@ func TestWorkBuddyCNYPricebookResolvesExactTokenPrices(t *testing.T) {
 	require.InDelta(t, 8.0/6.0, resolved.CacheCreationRatio, 0.000001)
 	require.InDelta(t, 1, resolved.ImageRatio, 0.000001)
 	require.InDelta(t, 1, resolved.AudioRatio, 0.000001)
+
+	require.NoError(t, UpdateWorkBuddyCNYPricebookByJSONString(
+		`{"coze-2-2-turbo-261215":{"input_cny":3,"output_cny":15,"audio_input_cny":45,"cache_read_cny":0.15,"cache_write_cny":0}}`,
+	))
+	cozeResolved, ok := ResolveWorkBuddyCNYModelPrice("coze-2-2-turbo-261215")
+	require.True(t, ok)
+	require.InDelta(t, 1.5, cozeResolved.ModelRatio, 0.000001)
+	require.InDelta(t, 5.0, cozeResolved.CompletionRatio, 0.000001)
+	require.InDelta(t, 0.05, cozeResolved.CacheRatio, 0.000001)
+	require.InDelta(t, 15.0, cozeResolved.AudioRatio, 0.000001)
 	require.True(t, WorkBuddyCNYPricebookEnabled())
 	require.NotEmpty(t, WorkBuddyCNYPricebookVersion())
 }
@@ -48,6 +58,8 @@ func TestWorkBuddyCNYPricebookRejectsInvalidPricesWithoutMutation(t *testing.T) 
 		`{"bad":{"input_cny":0,"output_cny":1,"cache_read_cny":0,"cache_write_cny":0}}`,
 		`{"bad":{"input_cny":1,"output_cny":-1,"cache_read_cny":0,"cache_write_cny":0}}`,
 		`{"bad":{"input_cny":1,"output_cny":1,"cache_read_cny":-1}}`,
+		`{"bad":{"input_cny":1,"output_cny":1,"audio_input_cny":0,"cache_read_cny":0,"cache_write_cny":0}}`,
+		`{"bad":{"input_cny":1,"output_cny":1,"audio_input_cny":-5,"cache_read_cny":0,"cache_write_cny":0}}`,
 		`{"bad":{"input_cny":1,"output_cny":1}}`,
 		`{"bad":{"input_cny":1,"output_cny":0,"fixed_cny":0.36}}`,
 		`{"bad":{"input_cny":0,"output_cny":0,"fixed_cny":0}}`,
