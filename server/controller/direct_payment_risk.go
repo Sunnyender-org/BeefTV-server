@@ -30,7 +30,7 @@ const (
 	directPaymentRiskLowUsageMaxCNY24h  int64 = 500
 	directPaymentMultiPayerLowUsageLim        = 2
 	directPaymentMultiPayerActiveLim          = 3
-	directPaymentSharedPayerAccountLim        = 2
+	directPaymentSharedPayerAccountLim        = 3
 	directPaymentRiskFeishuTimeout            = 5 * time.Second
 	directPaymentAutoCloseTimeout             = 30 * time.Second
 	directPaymentAutoCloseCallTimeout         = 5 * time.Second
@@ -312,11 +312,10 @@ func evaluateDirectPaymentSettledRisk(topUp *model.TopUp, meta *model.TopUpPayme
 		}
 
 		shouldEmitMultiPayerAlert := autoDisabled || disableErr != nil || alreadyDisabled ||
-			isFirstEdgeForPayer || (!isExempt && len(distinctPayers) >= directPaymentMultiPayerActiveLim)
+			(len(distinctPayers) >= directPaymentMultiPayerActiveLim && (!isExempt || isFirstEdgeForPayer))
 
 		if shouldEmitMultiPayerAlert {
-			alertTag := "direct_pay_multi_payer_detected"
-			actionLine := "已发出预警（活跃/高级账号未封禁；达 3 个不同付款人将自动暂停直连扫码充值）"
+			var alertTag, actionLine string
 			switch {
 			case autoDisabled:
 				alertTag = "direct_pay_multi_payer_auto_disabled"

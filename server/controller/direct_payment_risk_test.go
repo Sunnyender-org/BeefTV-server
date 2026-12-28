@@ -213,16 +213,41 @@ func TestDirectPaymentMultiPayerAutoDisableAutoCloseAndSharedPayer(t *testing.T)
 	wBlocked := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", fix.user.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
 	require.Equal(t, http.StatusForbidden, wBlocked.Code)
 
-	// Shared payer across accounts: otherUser settles with ox_beeftv_payer_A -> 1 shared-payer alert.
+	// Shared payer across accounts: 2nd account stays silent (threshold is 3);
+	// 3rd account triggers 1 shared-payer alert.
 	require.NoError(t, model.DB.Create(&model.TopUp{
 		UserId: fix.otherUser.Id, Amount: 50, Money: 50, TradeNo: "WXTSHARE0000000000001",
 		PaymentMethod: PaymentMethodWeChatNative, ProductType: model.TopUpProductTypeEnterpriseCredit,
 		CreateTime: now - 30, Status: common.TopUpStatusPending,
 	}).Error)
-	shareReq := fix.buildSignedNotifyRequest(t, "TRANSACTION.SUCCESS", map[string]any{
+	shareReq2 := fix.buildSignedNotifyRequest(t, "TRANSACTION.SUCCESS", map[string]any{
 		"appid":          fix.cfg.AppID,
 		"mchid":          fix.cfg.MchID,
 		"out_trade_no":   "WXTSHARE0000000000001",
+		"transaction_id": "420000100098",
+		"trade_type":     "NATIVE",
+		"trade_state":    "SUCCESS",
+		"bank_type":      "OTHERS",
+		"payer":          map[string]any{"openid": "ox_beeftv_payer_A"},
+		"amount":         map[string]any{"total": 5000, "payer_total": 5000, "currency": "CNY", "payer_currency": "CNY"},
+	}, now, "", nil, nil)
+	require.Equal(t, http.StatusOK, performWeChatNotifyRequest(t, shareReq2).Code)
+
+	mu.Lock()
+	require.Len(t, *notices, 1, "shared payer reaching only 2 accounts should stay silent")
+	mu.Unlock()
+
+	thirdUser := &model.User{Username: "third-share-beeftv", Password: "x", AffCode: "thrshr", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(thirdUser).Error)
+	require.NoError(t, model.DB.Create(&model.TopUp{
+		UserId: thirdUser.Id, Amount: 50, Money: 50, TradeNo: "WXTSHARE0000000000002",
+		PaymentMethod: PaymentMethodWeChatNative, ProductType: model.TopUpProductTypeEnterpriseCredit,
+		CreateTime: now - 20, Status: common.TopUpStatusPending,
+	}).Error)
+	shareReq3 := fix.buildSignedNotifyRequest(t, "TRANSACTION.SUCCESS", map[string]any{
+		"appid":          fix.cfg.AppID,
+		"mchid":          fix.cfg.MchID,
+		"out_trade_no":   "WXTSHARE0000000000002",
 		"transaction_id": "420000100099",
 		"trade_type":     "NATIVE",
 		"trade_state":    "SUCCESS",
@@ -230,11 +255,34 @@ func TestDirectPaymentMultiPayerAutoDisableAutoCloseAndSharedPayer(t *testing.T)
 		"payer":          map[string]any{"openid": "ox_beeftv_payer_A"},
 		"amount":         map[string]any{"total": 5000, "payer_total": 5000, "currency": "CNY", "payer_currency": "CNY"},
 	}, now, "", nil, nil)
-	require.Equal(t, http.StatusOK, performWeChatNotifyRequest(t, shareReq).Code)
+	require.Equal(t, http.StatusOK, performWeChatNotifyRequest(t, shareReq3).Code)
 
 	mu.Lock()
 	require.Len(t, *notices, 2)
 	require.Contains(t, (*notices)[1].Title, "跨账号同付款人")
+	require.Contains(t, (*notices)[1].Body, "3 个不同账号")
+	mu.Unlock()
+
+	// Repeat settlement on thirdUser with the same payer stays silent.
+	require.NoError(t, model.DB.Create(&model.TopUp{
+		UserId: thirdUser.Id, Amount: 50, Money: 50, TradeNo: "WXTSHARE0000000000003",
+		PaymentMethod: PaymentMethodWeChatNative, ProductType: model.TopUpProductTypeEnterpriseCredit,
+		CreateTime: now - 10, Status: common.TopUpStatusPending,
+	}).Error)
+	shareReq3Repeat := fix.buildSignedNotifyRequest(t, "TRANSACTION.SUCCESS", map[string]any{
+		"appid":          fix.cfg.AppID,
+		"mchid":          fix.cfg.MchID,
+		"out_trade_no":   "WXTSHARE0000000000003",
+		"transaction_id": "420000100100",
+		"trade_type":     "NATIVE",
+		"trade_state":    "SUCCESS",
+		"bank_type":      "OTHERS",
+		"payer":          map[string]any{"openid": "ox_beeftv_payer_A"},
+		"amount":         map[string]any{"total": 5000, "payer_total": 5000, "currency": "CNY", "payer_currency": "CNY"},
+	}, now, "", nil, nil)
+	require.Equal(t, http.StatusOK, performWeChatNotifyRequest(t, shareReq3Repeat).Code)
+	mu.Lock()
+	require.Len(t, *notices, 2, "repeat settlement on existing (user, payer) edge must stay silent")
 	mu.Unlock()
 }
 
@@ -549,9 +597,28 @@ func TestDirectPaymentAdvancedUserAdminResetAndExempt(t *testing.T) {
 	require.NoError(t, model.DB.First(&reloadedAdv, advUser.Id).Error)
 	require.Equal(t, common.UserStatusEnabled, reloadedAdv.Status)
 	mu.Lock()
-	require.Len(t, *notices, 1)
-	require.Contains(t, (*notices)[0].Body, "活跃/高级账号未封禁")
+	require.Empty(t, *notices, "advanced/active user at 2 distinct payers should not emit early warning alert")
 	mu.Unlock()
+
+	// 3rd distinct payer on advanced user triggers checkout-pause alert.
+	wAdv3 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", advUser.Id, `{"amount":100}`, CreateEnterpriseWeChatNativeTopUp)
+	require.Equal(t, http.StatusOK, wAdv3.Code)
+	var advResp3 struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wAdv3.Body.Bytes(), &advResp3))
+	settleWx(advResp3.Data.TradeNo, "420000910003", "ox_adv_C", 10000)
+
+	mu.Lock()
+	require.Len(t, *notices, 1)
+	require.Contains(t, (*notices)[0].Body, "已自动暂停该账号全部直连扫码充值")
+	mu.Unlock()
+
+	// 4th top-up attempt on advanced user is now paused.
+	wAdv4 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", advUser.Id, `{"amount":100}`, CreateEnterpriseWeChatNativeTopUp)
+	require.Equal(t, http.StatusForbidden, wAdv4.Code)
 
 	// 2. Role boundary: Admin cannot modify peer Admin; empty request rejected.
 	wDenied := callAdminPaymentRisk(adminActor.Id, common.RoleAdminUser, peerAdmin.Id, map[string]any{"reset_payment_risk": true})
@@ -675,4 +742,86 @@ func TestDirectPaymentAdvancedUserAdminResetAndExempt(t *testing.T) {
 
 	wWLBig := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", wlUser.Id, `{"amount":1000}`, CreateEnterpriseWeChatNativeTopUp)
 	require.Equal(t, http.StatusOK, wWLBig.Code)
+
+	// Exempt user stays silent at 2 payers, emits whitelist-exempt alert on 3rd distinct payer,
+	// and stays silent on repeat settlement from an already-seen payer at >= 3.
+	// Shift reset_at back by 5s so orders settled in the current Unix second fall inside the active window
+	// (EffectiveDirectRiskWindowStart uses resetAt+1 to exclude pre-reset same-second orders).
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", wlUser.Id).
+		Update("payment_risk_reset_at", time.Now().Unix()-5).Error)
+	mu.Lock()
+	beforeWLNotices := len(*notices)
+	mu.Unlock()
+	for i, payer := range []string{"ox_wl_A", "ox_wl_B"} {
+		w := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", wlUser.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
+		require.Equal(t, http.StatusOK, w.Code)
+		var r struct {
+			Data struct {
+				TradeNo string `json:"trade_no"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &r))
+		settleWx(r.Data.TradeNo, fmt.Sprintf("42000093000%d", i+1), payer, 5000)
+	}
+	mu.Lock()
+	require.Len(t, *notices, beforeWLNotices, "exempt user at 2 distinct payers should stay silent")
+	mu.Unlock()
+
+	for i, payer := range []string{"ox_wl_C", "ox_wl_A"} {
+		w := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", wlUser.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
+		require.Equal(t, http.StatusOK, w.Code)
+		var r struct {
+			Data struct {
+				TradeNo string `json:"trade_no"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &r))
+		settleWx(r.Data.TradeNo, fmt.Sprintf("42000093000%d", i+3), payer, 5000)
+	}
+	mu.Lock()
+	require.Len(t, *notices, beforeWLNotices+1, "exempt user should alert once on 3rd distinct payer and stay silent on repeat payer")
+	require.Contains(t, (*notices)[beforeWLNotices].Body, "支付风控白名单")
+	mu.Unlock()
+
+	// 5. High-usage RoleCommonUser (TotalUsedQuota >= threshold) stays silent at 2 payers
+	// and pauses + alerts at 3 distinct payers.
+	activeCommon := &model.User{Username: "active-common-beeftv", Password: "x", AffCode: "actcmn", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(activeCommon).Error)
+	require.NoError(t, model.DB.Create(&model.UserWallet{
+		UserID: activeCommon.Id, Market: model.WalletMarketEnterprise,
+		Quota: int(common.QuotaPerUnit) * 20, UsedQuota: int(common.QuotaPerUnit) * 2, RequestCount: 20,
+	}).Error)
+	mu.Lock()
+	beforeActiveNotices := len(*notices)
+	mu.Unlock()
+	for i, payer := range []string{"ox_act_A", "ox_act_B"} {
+		w := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", activeCommon.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
+		require.Equal(t, http.StatusOK, w.Code)
+		var r struct {
+			Data struct {
+				TradeNo string `json:"trade_no"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &r))
+		settleWx(r.Data.TradeNo, fmt.Sprintf("42000094000%d", i+1), payer, 5000)
+	}
+	mu.Lock()
+	require.Len(t, *notices, beforeActiveNotices, "high-usage common user at 2 distinct payers should stay silent")
+	mu.Unlock()
+
+	wAct3 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", activeCommon.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
+	require.Equal(t, http.StatusOK, wAct3.Code)
+	var actResp3 struct {
+		Data struct {
+			TradeNo string `json:"trade_no"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wAct3.Body.Bytes(), &actResp3))
+	settleWx(actResp3.Data.TradeNo, "420000940003", "ox_act_C", 5000)
+	mu.Lock()
+	require.Len(t, *notices, beforeActiveNotices+1)
+	require.Contains(t, (*notices)[beforeActiveNotices].Body, "已自动暂停该账号全部直连扫码充值")
+	mu.Unlock()
+	wAct4 := callWeChatController(t, http.MethodPost, "beeftv.app", "/api/payments/enterprise/wechat/native", activeCommon.Id, `{"amount":50}`, CreateEnterpriseWeChatNativeTopUp)
+	require.Equal(t, http.StatusForbidden, wAct4.Code)
 }
