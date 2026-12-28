@@ -69,6 +69,8 @@ describe('GlobalApiKeys page', () => {
     expect(html).not.toContain('返回概览');
     expect(html).toContain('<code>https://beeftv.app/v1</code>');
     expect(html).not.toContain('<code>https://beeftv.app</code>');
+    expect(html).not.toContain('https://api.beeftv.cn/v1');
+    expect(html).not.toContain('复制批量直连 Base URL');
   });
 
   it('distinguishes desktop managed connections from manual keys and respects server can_enable', () => {
@@ -653,6 +655,19 @@ describe('GlobalApiKeys page', () => {
         node => node.textContent?.includes('复制提示词'),
       );
       expect(copyPromptBtn).toBeDefined();
+      const copyDirectBtn = dom.window.document.querySelector(
+        'button[aria-label="复制批量直连 Base URL"]',
+      );
+      expect(copyDirectBtn).not.toBeNull();
+      expect(dom.window.document.querySelector('.api-key-connection')?.textContent).toContain(
+        'https://api.beeftv.cn/v1',
+      );
+      await act(async () => {
+        copyDirectBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+      });
+      expect(copied.at(-1)).toBe('https://api.beeftv.cn/v1');
+      copied.length = 0;
       await act(async () => {
         copyPromptBtn.click();
         await new Promise(resolve => setTimeout(resolve, 15));

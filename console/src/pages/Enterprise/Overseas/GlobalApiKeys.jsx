@@ -409,6 +409,22 @@ export default function GlobalApiKeys({ initialItems, requestedTeamId } = {}) {
                   <Copy aria-hidden='true' />
                 </button>
               </div>
+              {statusState?.status?.site_context?.api_base === 'https://beeftv.cn/v1' && (
+                <div className='api-key-endpoint'>
+                  <span>批量直连（可选）</span>
+                  <code>https://api.beeftv.cn/v1</code>
+                  <button
+                    type='button'
+                    className='global-row-action api-key-copy-url'
+                    aria-label='复制批量直连 Base URL'
+                    title='一般用户直接复制左侧默认地址即可；脚本批量生图或需回传 b64_json 大图时可选此直连地址（仅 API，登录充值仍在 https://beeftv.cn；如已开启 IP 白名单请继续使用默认地址）'
+                    disabled={busy}
+                    onClick={() => action(() => copyEndpoint('https://api.beeftv.cn/v1'))}
+                  >
+                    <Copy aria-hidden='true' />
+                  </button>
+                </div>
+              )}
             </div>
             <AgentSetupCard
               apiBase={apiBase}
