@@ -62,6 +62,7 @@ func setupBizPartnerControllerTest(t *testing.T) *gin.Engine {
 	})
 
 	r := gin.New()
+	r.Use(middleware.RequestId())
 	r.Use(middleware.SiteContext())
 	r.Use(middleware.EnterpriseLocalBoundary())
 	r.POST("/api/beeftv/partner/exchange", ExchangeBizPartnerTicket)
@@ -120,13 +121,70 @@ func TestBizPartnerExchangeMigrationAndReconciliation(t *testing.T) {
 	require.Equal(t, false, resp1["allow_custom_channels"])
 	require.Contains(t, resp1["api_key"], "sk-")
 
-	// Replay with same nonce must fail 401.
+	// Replay with same nonce must fail 401 with error_description and X-Request-Id.
 	reqReplay := httptest.NewRequest(http.MethodPost, "https://biz.beeftv.cn/api/beeftv/partner/exchange", bytes.NewReader(body1))
 	reqReplay.Host = "biz.beeftv.cn"
 	reqReplay.Header.Set("Content-Type", "application/json")
 	wReplay := httptest.NewRecorder()
 	r.ServeHTTP(wReplay, reqReplay)
 	require.Equal(t, http.StatusUnauthorized, wReplay.Code)
+	require.NotEmpty(t, wReplay.Header().Get("X-Request-Id"))
+	var replayErr map[string]any
+	require.NoError(t, json.Unmarshal(wReplay.Body.Bytes(), &replayErr))
+	require.Equal(t, "ticket_replayed", replayErr["error"])
+	require.NotEmpty(t, replayErr["error_description"])
+
+	// Reconciliation without uid still includes external_uid: "".
+	apiAllNonce := "partner_reconcile_all_0001"
+	apiAllSig := ComputeBizPartnerAPISignature(secret, http.MethodGet, "/api/beeftv/partner/reconciliation", "", now, apiAllNonce)
+	recAllReq := httptest.NewRequest(http.MethodGet, "https://biz.beeftv.cn/api/beeftv/partner/reconciliation", nil)
+	recAllReq.Host = "biz.beeftv.cn"
+	recAllReq.Header.Set("X-BeefTV-Partner", "acme")
+	recAllReq.Header.Set("X-BeefTV-Timestamp", strconv.FormatInt(now, 10))
+	recAllReq.Header.Set("X-BeefTV-Nonce", apiAllNonce)
+	recAllReq.Header.Set("X-BeefTV-Signature", apiAllSig)
+	wRecAll := httptest.NewRecorder()
+	r.ServeHTTP(wRecAll, recAllReq)
+	require.Equal(t, http.StatusOK, wRecAll.Code, wRecAll.Body.String())
+	require.Contains(t, wRecAll.Body.String(), `"external_uid":""`)
+
+	// Orders accepts camelCase pageSize as fallback for empty page_size, and prefers snake_case when set.
+	ordCamelNonce := "partner_orders_camel_0001"
+	ordCamelSig := ComputeBizPartnerAPISignature(secret, http.MethodGet, "/api/beeftv/partner/orders", "page=1&page_size=&pageSize=7", now, ordCamelNonce)
+	ordCamelReq := httptest.NewRequest(http.MethodGet, "https://biz.beeftv.cn/api/beeftv/partner/orders?page=1&page_size=&pageSize=7", nil)
+	ordCamelReq.Host = "biz.beeftv.cn"
+	ordCamelReq.Header.Set("X-BeefTV-Partner", "acme")
+	ordCamelReq.Header.Set("X-BeefTV-Timestamp", strconv.FormatInt(now, 10))
+	ordCamelReq.Header.Set("X-BeefTV-Nonce", ordCamelNonce)
+	ordCamelReq.Header.Set("X-BeefTV-Signature", ordCamelSig)
+	wOrdCamel := httptest.NewRecorder()
+	r.ServeHTTP(wOrdCamel, ordCamelReq)
+	require.Equal(t, http.StatusOK, wOrdCamel.Code, wOrdCamel.Body.String())
+	var ordCamelResp struct {
+		Data struct {
+			PageSize int `json:"page_size"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wOrdCamel.Body.Bytes(), &ordCamelResp))
+	require.Equal(t, 7, ordCamelResp.Data.PageSize)
+	require.NotEmpty(t, wOrdCamel.Header().Get("X-Request-Id"))
+
+	// Invalid time range returns structured error + error_description.
+	badMonthNonce := "partner_orders_bad_month_1"
+	badMonthSig := ComputeBizPartnerAPISignature(secret, http.MethodGet, "/api/beeftv/partner/orders", "month=bad", now, badMonthNonce)
+	badMonthReq := httptest.NewRequest(http.MethodGet, "https://biz.beeftv.cn/api/beeftv/partner/orders?month=bad", nil)
+	badMonthReq.Host = "biz.beeftv.cn"
+	badMonthReq.Header.Set("X-BeefTV-Partner", "acme")
+	badMonthReq.Header.Set("X-BeefTV-Timestamp", strconv.FormatInt(now, 10))
+	badMonthReq.Header.Set("X-BeefTV-Nonce", badMonthNonce)
+	badMonthReq.Header.Set("X-BeefTV-Signature", badMonthSig)
+	wBadMonth := httptest.NewRecorder()
+	r.ServeHTTP(wBadMonth, badMonthReq)
+	require.Equal(t, http.StatusBadRequest, wBadMonth.Code)
+	var badMonthErr map[string]any
+	require.NoError(t, json.Unmarshal(wBadMonth.Body.Bytes(), &badMonthErr))
+	require.Equal(t, "invalid_request", badMonthErr["error"])
+	require.NotEmpty(t, badMonthErr["error_description"])
 
 	// Control characters in UID must be rejected with 400.
 	badBody, _ := json.Marshal(map[string]any{

@@ -77,13 +77,33 @@ func verifyHMACHex(expectedHex, providedHex string) bool {
 	return hmac.Equal([]byte(expectedHex), []byte(providedHex))
 }
 
+func setBizPartnerResponseHeaders(c *gin.Context) {
+	setDesktopAuthResponseHeaders(c)
+	if c.Writer.Header().Get("X-Request-Id") == "" {
+		reqID := strings.TrimSpace(c.GetString(common.RequestIdKey))
+		if reqID == "" {
+			reqID = strings.TrimSpace(c.Writer.Header().Get("X-Oneapi-Request-Id"))
+		}
+		if reqID != "" {
+			c.Header("X-Request-Id", reqID)
+		}
+	}
+}
+
+func bizPartnerError(c *gin.Context, status int, code, description string) {
+	c.JSON(status, gin.H{
+		"error":             code,
+		"error_description": description,
+	})
+}
+
 func requireBizEditionEnabled(c *gin.Context) bool {
 	if !common.IsBizEdition() {
-		c.JSON(http.StatusNotFound, gin.H{"error": "biz_edition_disabled"})
+		bizPartnerError(c, http.StatusNotFound, "biz_edition_disabled", "当前服务未开启企业版合作登录")
 		return false
 	}
 	if middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise {
-		c.JSON(http.StatusForbidden, gin.H{"error": "invalid_site"})
+		bizPartnerError(c, http.StatusForbidden, "invalid_site", "当前站点不支持企业版合作接口")
 		return false
 	}
 	return true
@@ -100,30 +120,33 @@ func authenticateBizPartnerServerRequest(c *gin.Context) (*model.BizPartner, boo
 	ts, err := strconv.ParseInt(tsRaw, 10, 64)
 	if partnerCode == "" || err != nil || len(nonce) < 16 || len(nonce) > 128 || sig == "" ||
 		common.HasControlChars(partnerCode) || common.HasControlChars(nonce) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_partner_auth"})
+		bizPartnerError(c, http.StatusUnauthorized, "invalid_partner_auth", "缺少或无效的合作方鉴权请求头")
 		return nil, false
 	}
 	now := time.Now().Unix()
 	if math.Abs(float64(now-ts)) > float64(common.BizPartnerTicketMaxSkewSec) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "timestamp_expired"})
+		bizPartnerError(c, http.StatusUnauthorized, "timestamp_expired", "请求时间戳超出允许偏差范围（±60秒）")
 		return nil, false
 	}
 	partner, err := model.GetBizPartnerByCode(partnerCode)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_partner"})
+		bizPartnerError(c, http.StatusUnauthorized, "invalid_partner", "合作方标识未开通或已停用")
 		return nil, false
 	}
 	expected := ComputeBizPartnerAPISignature(partner.SigningSecret, c.Request.Method, c.Request.URL.Path, c.Request.URL.RawQuery, ts, nonce)
 	if !verifyHMACHex(expected, sig) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_signature"})
+		bizPartnerError(c, http.StatusUnauthorized, "invalid_signature", "请求签名校验失败")
 		return nil, false
 	}
 	if err := model.ConsumeBizPartnerNonce(partner.Code, "api", nonce, 3*time.Minute); err != nil {
 		if errors.Is(err, model.ErrBizPartnerNonceReplayed) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "nonce_replayed"})
+			bizPartnerError(c, http.StatusUnauthorized, "nonce_replayed", "nonce 已被使用，请重新签名")
 			return nil, false
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal"})
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
+		return nil, false
+	}
+	if !middleware.EnforceBizPartnerPostAuthRateLimit(c, partner.Code) {
 		return nil, false
 	}
 	return partner, true
@@ -133,13 +156,13 @@ func authenticateBizPartnerServerRequest(c *gin.Context) (*model.BizPartner, boo
 // BeefTV Enterprise managed API key, automatically creating the mapped account
 // and crediting any pre-imported legacy migration points on first login.
 func ExchangeBizPartnerTicket(c *gin.Context) {
-	setDesktopAuthResponseHeaders(c)
+	setBizPartnerResponseHeaders(c)
 	if !requireBizEditionEnabled(c) {
 		return
 	}
 	var req bizPartnerTicketExchangeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		desktopAuthError(c, http.StatusBadRequest, "invalid_request")
+		bizPartnerError(c, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
 	partnerCode := strings.ToLower(strings.TrimSpace(req.Partner))
@@ -148,67 +171,67 @@ func ExchangeBizPartnerTicket(c *gin.Context) {
 	sig := strings.TrimSpace(req.Signature)
 	if partnerCode == "" || uid == "" || len(uid) > 128 || len(nonce) < 16 || len(nonce) > 128 || sig == "" ||
 		common.HasControlChars(partnerCode) || common.HasControlChars(uid) || common.HasControlChars(nonce) {
-		desktopAuthError(c, http.StatusBadRequest, "invalid_request")
+		bizPartnerError(c, http.StatusBadRequest, "invalid_request", "必填字段缺失、含控制字符或 nonce 长度不在 16–128 之间")
 		return
 	}
 	now := time.Now().Unix()
 	if math.Abs(float64(now-req.Timestamp)) > float64(common.BizPartnerTicketMaxSkewSec) {
-		desktopAuthError(c, http.StatusUnauthorized, "ticket_expired")
+		bizPartnerError(c, http.StatusUnauthorized, "ticket_expired", "登录票据已过期（允许偏差 ±60 秒）")
 		return
 	}
 	partner, err := model.GetBizPartnerByCode(partnerCode)
 	if err != nil {
 		if errors.Is(err, model.ErrBizPartnerNotFound) || errors.Is(err, model.ErrBizPartnerDisabled) {
-			desktopAuthError(c, http.StatusUnauthorized, "invalid_partner")
+			bizPartnerError(c, http.StatusUnauthorized, "invalid_partner", "合作方标识未开通或已停用")
 			return
 		}
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	expected := ComputeBizPartnerTicketSignature(partner.SigningSecret, partner.Code, uid, req.Timestamp, nonce)
 	if !verifyHMACHex(expected, sig) {
-		desktopAuthError(c, http.StatusUnauthorized, "invalid_signature")
+		bizPartnerError(c, http.StatusUnauthorized, "invalid_signature", "票据签名校验失败")
 		return
 	}
 	if err := model.ConsumeBizPartnerNonce(partner.Code, "ticket", nonce, 3*time.Minute); err != nil {
 		if errors.Is(err, model.ErrBizPartnerNonceReplayed) {
-			desktopAuthError(c, http.StatusUnauthorized, "ticket_replayed")
+			bizPartnerError(c, http.StatusUnauthorized, "ticket_replayed", "登录票据已被使用，请重新签发")
 			return
 		}
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 
 	user, claimedQuota, err := model.FindOrCreateBizPartnerUser(partner.Code, uid)
 	if err != nil {
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	if user.Status != common.UserStatusEnabled {
-		desktopAuthError(c, http.StatusForbidden, "account_disabled")
+		bizPartnerError(c, http.StatusForbidden, "account_disabled", "该映射用户已被停用")
 		return
 	}
 
 	key, err := common.GenerateKey()
 	if err != nil {
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	deviceCode, err := common.GenerateRandomCharsKey(48)
 	if err != nil {
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	userCode, err := generateUniqueDesktopUserCode()
 	if err != nil {
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 
 	site := middleware.GetSiteContext(c)
 	origin := strings.TrimRight(strings.TrimSpace(site.AppOrigin), "/")
 	if origin == "" {
-		desktopAuthError(c, http.StatusServiceUnavailable, "server_configuration_error")
+		bizPartnerError(c, http.StatusServiceUnavailable, "server_configuration_error", "服务端站点源地址未配置")
 		return
 	}
 	tokenName := desktopAuthTokenName(req.Hostname, fmt.Sprintf("BeefTV-%s", partner.Code))
@@ -227,7 +250,7 @@ func ExchangeBizPartnerTicket(c *gin.Context) {
 		SiteScope:       model.WalletMarketEnterprise,
 	}
 	if err := token.Insert(); err != nil {
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	device := &model.DesktopAuthDevice{
@@ -250,7 +273,7 @@ func ExchangeBizPartnerTicket(c *gin.Context) {
 	}
 	if err := model.CreateDesktopAuthDevice(device); err != nil {
 		_ = model.DeleteTokenById(token.Id, user.Id, model.WalletMarketEnterprise)
-		desktopAuthError(c, http.StatusInternalServerError, "internal")
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	pruneExcessBizPartnerTokens(user.Id, token.Id, 5)
@@ -310,19 +333,19 @@ func parseTimeRangeQuery(c *gin.Context) (int64, int64, error) {
 // GetBizPartnerReconciliation returns server-to-server HMAC-authenticated
 // settlement totals for the calling partner.
 func GetBizPartnerReconciliation(c *gin.Context) {
-	setDesktopAuthResponseHeaders(c)
+	setBizPartnerResponseHeaders(c)
 	partner, ok := authenticateBizPartnerServerRequest(c)
 	if !ok {
 		return
 	}
 	startUnix, endUnix, err := parseTimeRangeQuery(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		bizPartnerError(c, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	summary, err := model.GetBizPartnerReconciliation(partner.Code, startUnix, endUnix, c.Query("uid"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal"})
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	common.ApiSuccess(c, summary)
@@ -331,27 +354,24 @@ func GetBizPartnerReconciliation(c *gin.Context) {
 // ListBizPartnerOrders returns HMAC-authenticated paginated top-up orders for
 // the calling partner.
 func ListBizPartnerOrders(c *gin.Context) {
-	setDesktopAuthResponseHeaders(c)
+	setBizPartnerResponseHeaders(c)
 	partner, ok := authenticateBizPartnerServerRequest(c)
 	if !ok {
 		return
 	}
 	startUnix, endUnix, err := parseTimeRangeQuery(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		bizPartnerError(c, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	pageSize := parsePageSizeQuery(c, 20, 100)
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
 	items, total, err := model.ListBizPartnerOrders(partner.Code, c.Query("uid"), startUnix, endUnix, page, pageSize)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal"})
+		bizPartnerError(c, http.StatusInternalServerError, "internal", "服务内部错误，请稍后重试")
 		return
 	}
 	common.ApiSuccess(c, gin.H{

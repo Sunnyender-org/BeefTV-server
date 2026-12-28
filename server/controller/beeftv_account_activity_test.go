@@ -216,6 +216,13 @@ func TestGetBeefTVAccountActivityTabsSecurityAndMath(t *testing.T) {
 		t.Fatalf("unexpected lots payload: %+v", lotResp)
 	}
 
+	// Usage tab accepts camelCase pageSize alias when page_size is absent.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/account/activity?tab=usage&page=1&pageSize=5", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"page_size":5`) {
+		t.Fatalf("expected pageSize=5 accepted, got %d: %s", rec.Code, rec.Body.String())
+	}
+
 	// Invalid tab returns 400 with structured error object.
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/account/activity?tab=bad", nil))

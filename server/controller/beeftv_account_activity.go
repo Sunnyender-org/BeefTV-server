@@ -57,6 +57,21 @@ type beefTVActivityLotItem struct {
 	CreatedAt        int64  `json:"created_at"`
 }
 
+func parsePageSizeQuery(c *gin.Context, fallback, max int) int {
+	raw := strings.TrimSpace(c.Query("page_size"))
+	if raw == "" {
+		raw = strings.TrimSpace(c.Query("pageSize"))
+	}
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 1 || v > max {
+		return fallback
+	}
+	return v
+}
+
 func quotaToCNYFixed(quota int64) string {
 	if common.QuotaPerUnit <= 0 {
 		return "0.00"
@@ -210,13 +225,7 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 	if page > maxBeefTVActivityPage {
 		page = maxBeefTVActivityPage
 	}
-	pageSize, sizeErr := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	if sizeErr != nil || pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 50 {
-		pageSize = 50
-	}
+	pageSize := parsePageSizeQuery(c, 20, 50)
 	offset := (page - 1) * pageSize
 	if offset < 0 {
 		offset = 0

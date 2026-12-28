@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -37,6 +39,45 @@ func abortRateLimitedWithPolicy(c *gin.Context, retryAfter int64, policy string)
 	c.Abort()
 }
 
+func mirrorRequestIDHeader(c *gin.Context) {
+	if c.Writer.Header().Get("X-Request-Id") != "" {
+		return
+	}
+	reqID := strings.TrimSpace(c.GetString(common.RequestIdKey))
+	if reqID == "" {
+		reqID = strings.TrimSpace(c.Writer.Header().Get("X-Oneapi-Request-Id"))
+	}
+	if reqID != "" {
+		c.Header("X-Request-Id", reqID)
+	}
+}
+
+// BizPartnerResponseHeaders sets standard no-store and mirrored X-Request-Id
+// headers for every partner API response, including middleware-generated 429s.
+func BizPartnerResponseHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		mirrorRequestIDHeader(c)
+		c.Next()
+	}
+}
+
+func abortRateLimitedJSON(c *gin.Context, retryAfter int64, policy, description string) {
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	if policy != "" {
+		c.Header("X-RateLimit-Policy", policy)
+	}
+	c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
+	c.Header("Cache-Control", "no-store")
+	mirrorRequestIDHeader(c)
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+		"error":             "rate_limit_exceeded",
+		"error_description": description,
+	})
+}
+
 func remainingRateLimitSeconds(duration int64, elapsed time.Duration) int64 {
 	remaining := duration - int64(elapsed.Seconds())
 	if remaining < 1 {
@@ -53,6 +94,12 @@ func redisRateLimiterForKey(c *gin.Context, maxRequestNum int, duration int64, k
 }
 
 func redisRateLimiterForKeyWithPolicy(c *gin.Context, maxRequestNum int, duration int64, key string, policy string) {
+	redisRateLimiterForKeyWithAbort(c, maxRequestNum, duration, key, func(retryAfter int64) {
+		abortRateLimitedWithPolicy(c, retryAfter, policy)
+	})
+}
+
+func redisRateLimiterForKeyWithAbort(c *gin.Context, maxRequestNum int, duration int64, key string, onLimit func(retryAfter int64)) {
 	ctx := context.Background()
 	rdb := common.RDB
 	listLength, err := rdb.LLen(ctx, key).Result()
@@ -86,7 +133,7 @@ func redisRateLimiterForKeyWithPolicy(c *gin.Context, maxRequestNum int, duratio
 		// See: https://stackoverflow.com/questions/50970900/why-is-time-since-returning-negative-durations-on-windows
 		if int64(nowTime.Sub(oldTime).Seconds()) < duration {
 			rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
-			abortRateLimitedWithPolicy(c, remainingRateLimitSeconds(duration, nowTime.Sub(oldTime)), policy)
+			onLimit(remainingRateLimitSeconds(duration, nowTime.Sub(oldTime)))
 			return
 		} else {
 			rdb.LPush(ctx, key, time.Now().Format(timeFormat))
@@ -107,9 +154,23 @@ func keyedRateLimitFactory(maxRequestNum int, duration int64, keyForRequest func
 }
 
 func keyedRateLimitFactoryWithPolicy(maxRequestNum int, duration int64, policy string, keyForRequest func(c *gin.Context) string) func(c *gin.Context) {
+	return keyedRateLimitFactoryWithAbort(maxRequestNum, duration, keyForRequest, func(c *gin.Context, retryAfter int64) {
+		abortRateLimitedWithPolicy(c, retryAfter, policy)
+	})
+}
+
+func keyedRateLimitFactoryWithJSONPolicy(maxRequestNum int, duration int64, policy, description string, keyForRequest func(c *gin.Context) string) func(c *gin.Context) {
+	return keyedRateLimitFactoryWithAbort(maxRequestNum, duration, keyForRequest, func(c *gin.Context, retryAfter int64) {
+		abortRateLimitedJSON(c, retryAfter, policy, description)
+	})
+}
+
+func keyedRateLimitFactoryWithAbort(maxRequestNum int, duration int64, keyForRequest func(c *gin.Context) string, onLimit func(c *gin.Context, retryAfter int64)) func(c *gin.Context) {
 	if common.RedisEnabled {
 		return func(c *gin.Context) {
-			redisRateLimiterForKeyWithPolicy(c, maxRequestNum, duration, "rateLimit:"+keyForRequest(c), policy)
+			redisRateLimiterForKeyWithAbort(c, maxRequestNum, duration, "rateLimit:"+keyForRequest(c), func(retryAfter int64) {
+				onLimit(c, retryAfter)
+			})
 		}
 	}
 	// It's safe to call multi times.
@@ -117,7 +178,7 @@ func keyedRateLimitFactoryWithPolicy(maxRequestNum int, duration int64, policy s
 	return func(c *gin.Context) {
 		key := keyForRequest(c)
 		if allowed, retryAfter := inMemoryRateLimiter.RequestWithRetryAfter(key, maxRequestNum, duration); !allowed {
-			abortRateLimitedWithPolicy(c, retryAfter, policy)
+			onLimit(c, retryAfter)
 			return
 		}
 	}
@@ -262,6 +323,138 @@ func DesktopAuthCodeRateLimit() gin.HandlerFunc {
 			c.Header("X-RateLimit-Policy", "desktop-auth-code")
 		}
 	}
+}
+
+const (
+	defaultBizPartnerExchangeRateLimitNum   = 120
+	defaultBizPartnerS2SRateLimitNum        = 120
+	defaultBizPartnerS2STrustedRateLimitNum = 6000
+	defaultBizPartnerS2SPartnerRateLimitNum = 600
+	bizPartnerRateLimitDuration             = 60
+	bizS2SMinIPv4PrefixBits                 = 24
+	bizS2SMinIPv6PrefixBits                 = 64
+)
+
+func parseBizS2SAllowlist(raw string) trustedSyncIPAllowlist {
+	out := trustedSyncIPAllowlist{
+		addrs: map[netip.Addr]struct{}{},
+	}
+	for _, part := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil {
+				common.SysLog(fmt.Sprintf("biz s2s allowlist ignoring invalid CIDR %q: %v", entry, err))
+				continue
+			}
+			if p.Addr().Is4In6() {
+				if p.Bits() <= 96 {
+					common.SysLog(fmt.Sprintf("biz s2s allowlist rejecting broad IPv4-mapped CIDR %q", entry))
+					continue
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			minBits := bizS2SMinIPv6PrefixBits
+			if p.Addr().Is4() {
+				minBits = bizS2SMinIPv4PrefixBits
+			}
+			if p.Bits() < minBits {
+				common.SysLog(fmt.Sprintf("biz s2s allowlist rejecting overly broad CIDR %q (min /%d)", entry, minBits))
+				continue
+			}
+			out.prefixes = append(out.prefixes, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			common.SysLog(fmt.Sprintf("biz s2s allowlist ignoring invalid IP %q: %v", entry, err))
+			continue
+		}
+		out.addrs[addr.Unmap()] = struct{}{}
+	}
+	return out
+}
+
+// BizPartnerExchangeRateLimit isolates enterprise partner ticket exchange from
+// GlobalAPIRateLimit and desktop-auth-code ("DAC") so office NAT egress IPs are
+// not locked out after 15 logins.
+func BizPartnerExchangeRateLimit() gin.HandlerFunc {
+	limit := parsePositiveEnvInt("BEEFTV_BIZ_EXCHANGE_RATE_LIMIT_NUM", defaultBizPartnerExchangeRateLimitNum)
+	return keyedRateLimitFactoryWithJSONPolicy(
+		limit,
+		bizPartnerRateLimitDuration,
+		"biz-partner-exchange",
+		"请求过于频繁，请稍后重试",
+		func(c *gin.Context) string {
+			ip, _, _ := canonicalClientIP(c)
+			return "BPE:" + ip
+		},
+	)
+}
+
+// BizPartnerS2SRateLimit isolates partner reconciliation/orders pre-auth ingress
+// from ticket exchange, GlobalAPIRateLimit, and desktop-auth-code buckets.
+// Keys strictly by canonical client IP so untrusted X-BeefTV-Partner headers
+// cannot manufacture fresh buckets or lock out another partner. Allowlisted IPs
+// receive a higher but finite safety-valve budget.
+func BizPartnerS2SRateLimit() gin.HandlerFunc {
+	untrustedLimit := parsePositiveEnvInt("BEEFTV_BIZ_S2S_RATE_LIMIT_NUM", defaultBizPartnerS2SRateLimitNum)
+	trustedLimit := parsePositiveEnvInt("BEEFTV_BIZ_S2S_TRUSTED_RATE_LIMIT_NUM", defaultBizPartnerS2STrustedRateLimitNum)
+	allowlist := parseBizS2SAllowlist(os.Getenv("BEEFTV_BIZ_S2S_RATE_LIMIT_ALLOWLIST_IPS"))
+	untrustedLimiter := keyedRateLimitFactoryWithJSONPolicy(
+		untrustedLimit,
+		bizPartnerRateLimitDuration,
+		"biz-partner-s2s",
+		"请求过于频繁，请稍后重试",
+		func(c *gin.Context) string {
+			ip, _, _ := canonicalClientIP(c)
+			return "BPS:ip:" + ip
+		},
+	)
+	trustedLimiter := keyedRateLimitFactoryWithJSONPolicy(
+		trustedLimit,
+		bizPartnerRateLimitDuration,
+		"biz-partner-s2s",
+		"请求过于频繁，请稍后重试",
+		func(c *gin.Context) string {
+			ip, _, _ := canonicalClientIP(c)
+			return "BPS:trusted:" + ip
+		},
+	)
+	return func(c *gin.Context) {
+		if _, addr, ok := canonicalClientIP(c); ok && allowlist.containsAddr(addr) {
+			trustedLimiter(c)
+			return
+		}
+		untrustedLimiter(c)
+	}
+}
+
+// EnforceBizPartnerPostAuthRateLimit enforces a per-partner budget strictly AFTER
+// HMAC signature verification succeeds, using the verified DB partner code.
+// Returns true if allowed, or false after writing the JSON 429 response.
+func EnforceBizPartnerPostAuthRateLimit(c *gin.Context, verifiedPartnerCode string) bool {
+	code := strings.ToLower(strings.TrimSpace(verifiedPartnerCode))
+	if code == "" {
+		return true
+	}
+	limit := parsePositiveEnvInt("BEEFTV_BIZ_S2S_PARTNER_RATE_LIMIT_NUM", defaultBizPartnerS2SPartnerRateLimitNum)
+	key := "BPS:partner:" + code
+	if common.RedisEnabled {
+		redisRateLimiterForKeyWithAbort(c, limit, bizPartnerRateLimitDuration, "rateLimit:"+key, func(retryAfter int64) {
+			abortRateLimitedJSON(c, retryAfter, "biz-partner-s2s", "请求过于频繁，请稍后重试")
+		})
+		return !c.IsAborted()
+	}
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	if allowed, retryAfter := inMemoryRateLimiter.RequestWithRetryAfter(key, limit, bizPartnerRateLimitDuration); !allowed {
+		abortRateLimitedJSON(c, retryAfter, "biz-partner-s2s", "请求过于频繁，请稍后重试")
+		return false
+	}
+	return true
 }
 
 // DesktopAuthSessionRateLimit bounds browser approve/deny actions per signed-in

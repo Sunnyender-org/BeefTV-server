@@ -87,7 +87,7 @@ type BizPartnerMigrationInput struct {
 
 type BizPartnerReconciliationSummary struct {
 	PartnerCode             string `json:"partner_code"`
-	ExternalUID             string `json:"external_uid,omitempty"`
+	ExternalUID             string `json:"external_uid"`
 	StartTime               int64  `json:"start_time"`
 	EndTime                 int64  `json:"end_time"`
 	CreditsPerCNY           int    `json:"credits_per_cny"`

@@ -53,6 +53,18 @@ func SetApiRouter(router *gin.Engine) {
 		webOAuthServerRoute.POST("/revoke", anonymousRequestBodyLimit, controller.RevokeWebOAuthToken)
 	}
 
+	// Enterprise partner ticket exchange and S2S reconciliation/orders endpoints
+	// run in isolated JSON 429 rate-limit buckets before GlobalAPIRateLimit so
+	// office NAT egress IPs and partner allowlists are never throttled by shared
+	// /api limits or empty-body 429 responses.
+	bizPartnerRoute := apiRouter.Group("/beeftv/partner")
+	bizPartnerRoute.Use(middleware.BizPartnerResponseHeaders())
+	{
+		bizPartnerRoute.POST("/exchange", middleware.BizPartnerExchangeRateLimit(), anonymousRequestBodyLimit, controller.ExchangeBizPartnerTicket)
+		bizPartnerRoute.GET("/reconciliation", middleware.BizPartnerS2SRateLimit(), controller.GetBizPartnerReconciliation)
+		bizPartnerRoute.GET("/orders", middleware.BizPartnerS2SRateLimit(), controller.ListBizPartnerOrders)
+	}
+
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	SetSkillHubRouter(apiRouter)
 	SetEcosystemRouter(apiRouter)
@@ -73,9 +85,6 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.GET("/enterprise/workspace", middleware.UserAuth(), controller.GetEnterpriseWorkspace)
 
 	apiRouter.GET("/beeftv/showcase", controller.GetBeefTVShowcaseCatalog)
-	apiRouter.POST("/beeftv/partner/exchange", middleware.DesktopAuthCodeRateLimit(), anonymousRequestBodyLimit, controller.ExchangeBizPartnerTicket)
-	apiRouter.GET("/beeftv/partner/reconciliation", middleware.DesktopAuthCodeRateLimit(), controller.GetBizPartnerReconciliation)
-	apiRouter.GET("/beeftv/partner/orders", middleware.DesktopAuthCodeRateLimit(), controller.ListBizPartnerOrders)
 	beeftvRoute := apiRouter.Group("/beeftv")
 	beeftvRoute.Use(middleware.UserAuth())
 	{
