@@ -106,3 +106,29 @@ func TestManagedSeedAudio15AudioOperationsAndLimits(t *testing.T) {
 	_, _, _, err = DecodeMediaTaskRequest([]byte(`{"task_ref":"bad","media_type":"audio","model":"seed-audio-1.5","operation":"stem_separation","input":{"references":[{"kind":"audio","role":"source","url":"https://media.example/mix.mp3"}]}}`))
 	require.Error(t, err)
 }
+
+func TestManagedMurekaMusicV95RequestDecoding(t *testing.T) {
+	_, raw, path, err := DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"mureka-remix-1",
+		"media_type":"audio",
+		"model":"mureka-music-v9.5",
+		"operation":"generate",
+		"input":{"prompt":"pop ballad","references":[{"kind":"audio","role":"source","url":"https://media.example/src.mp3"}]},
+		"options":{"lyrics":"[Verse]\n夜晚霓虹照亮街头","gender":"male","duration":90}
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "/v1/audio/speech", path)
+	require.Equal(t, "https://media.example/src.mp3", gjson.GetBytes(raw, "metadata.references.0.audio_url").String())
+	require.Equal(t, "male", gjson.GetBytes(raw, "metadata.gender").String())
+	require.Equal(t, int64(90), gjson.GetBytes(raw, "metadata.duration").Int())
+
+	// Reject >1 reference on generate.
+	_, _, _, err = DecodeMediaTaskRequest([]byte(`{
+		"task_ref":"mureka-bad",
+		"media_type":"audio",
+		"model":"mureka-music-v9.5",
+		"operation":"generate",
+		"input":{"prompt":"pop","references":[{"kind":"audio","url":"https://a.mp3"},{"kind":"image","url":"https://b.png"}]}
+	}`))
+	require.ErrorContains(t, err, "at most 1 reference")
+}

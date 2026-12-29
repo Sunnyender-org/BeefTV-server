@@ -77,7 +77,7 @@ func isTokenHubMusicModel(model string) bool {
 // point because BeefAPI has no separate music relay mode: `input` carries the
 // prompt (or lyrics) and `metadata` carries the music-only switches.
 func isTokenHubAudioSpeechModel(model string) bool {
-	return isTokenHubSpeechModel(model) || isTokenHubSeedAudioModel(model) || isTokenHubMusicModel(model)
+	return isTokenHubSpeechModel(model) || isTokenHubSeedAudioModel(model) || isTokenHubMusicModel(model) || isTokenHubMurekaMusicModel(model)
 }
 
 type tokenHubVoiceSetting struct {
@@ -545,6 +545,9 @@ func buildTokenHubMusicRequest(info *relaycommon.RelayInfo, request dto.AudioReq
 	if !isTokenHubMusicModel(model) {
 		return nil, fmt.Errorf("model %q is not a TokenHub MiniMax music model", model)
 	}
+	if err := rejectPureTextMusicReferences(request.Metadata); err != nil {
+		return nil, err
+	}
 	out := &tokenHubMusicRequest{
 		Model:        model,
 		Prompt:       request.Input,
@@ -636,6 +639,36 @@ func handleTokenHubAudioResponse(c *gin.Context, resp *http.Response, info *rela
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	if isTokenHubMurekaMusicModel(tokenHubEffectiveModel(info)) {
+		audioURL, tokens, failedMsg, rejected, parseErr := parseTokenHubMurekaAudioResponse(body)
+		if parseErr != nil {
+			return nil, types.NewOpenAIError(parseErr, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+		if failedMsg != "" {
+			statusCode := http.StatusBadGateway
+			lowerMsg := strings.ToLower(failedMsg)
+			if strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "too many requests") || strings.Contains(lowerMsg, "429005") || strings.Contains(failedMsg, "并发") || strings.Contains(failedMsg, "限流") {
+				statusCode = http.StatusTooManyRequests
+			} else if rejected {
+				statusCode = http.StatusBadRequest
+			}
+			return nil, types.NewOpenAIError(errors.New(failedMsg), types.ErrorCodeBadResponse, statusCode)
+		}
+		if !service.IsDirectImageHTTPS(audioURL) {
+			return nil, types.NewOpenAIError(errors.New("original audio result is unconfirmed or not a public HTTPS URL"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+		if !info.PriceData.UsePrice && tokens <= 0 {
+			return nil, types.NewOpenAIError(errors.New("original audio usage is unconfirmed"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+		if info.ClientWantsStream {
+			if err := writeTokenHubMusicEvents(c, audioURL); err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+			}
+		} else {
+			c.Redirect(http.StatusFound, audioURL)
+		}
+		return &dto.Usage{PromptTokens: tokens, TotalTokens: tokens}, nil
 	}
 	var upstream tokenHubAudioResponse
 	if err := common.Unmarshal(body, &upstream); err != nil {
@@ -763,6 +796,14 @@ func tokenHubSpeechRequestBody(c *gin.Context, info *relaycommon.RelayInfo, requ
 		format  string
 	)
 	switch {
+	case isTokenHubMurekaMusicModel(firstNonEmpty(request.Model, tokenHubEffectiveModel(info))):
+		subPath, mureka, buildErr := buildTokenHubMurekaMusicRequest(info, request)
+		if buildErr != nil {
+			return nil, types.NewErrorWithStatusCode(buildErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		c.Set("tokenhub_mureka_path", subPath)
+		payload = mureka
+		format = "mp3"
 	case isTokenHubMusicModel(firstNonEmpty(request.Model, tokenHubEffectiveModel(info))):
 		music, buildErr := buildTokenHubMusicRequest(info, request)
 		if buildErr != nil {

@@ -643,6 +643,10 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		PerRequest: 0.33,
 		Source:     tencentVODSource,
 	}
+	out["mureka-music-v9.5"] = OfficialModelPrice{
+		Input:  10,
+		Source: tencentTokenHubSource,
+	}
 	for _, spec := range ratio_setting.SeedAudioModels() {
 		if spec.BytePlusUSDPerMin > 0 {
 			out[spec.ID] = OfficialModelPrice{

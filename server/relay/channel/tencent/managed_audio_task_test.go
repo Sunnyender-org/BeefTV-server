@@ -225,3 +225,47 @@ func TestManagedAudioParseTaskResultClassifiesMissingURLOnSuccess(t *testing.T) 
 	require.Nil(t, res)
 	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
 }
+
+func TestManagedAudioMurekaMusicV95RemixAndDoResponse(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := `{"input":"华语抒情流行，温暖男声","metadata":{"lyrics":"第一句新歌词\n第二句新歌词","references":[{"audio_url":"https://media.example/src.mp3"}]}}`
+	c.Request = httptest.NewRequest("POST", "/v1/audio/speech", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("model_mapping", `{"opaque":"mureka-music-v9.5"}`)
+	c.Set("managed_media_operation", "generate")
+	info := tokenHubAudioTestInfo("opaque", relayconstant.RelayModeVideoSubmit)
+	info.ChannelType = constant.ChannelTypeTencent
+	info.TaskRelayInfo = &relaycommon.TaskRelayInfo{PublicTaskID: "mureka-task-1"}
+	a := &ManagedAudioTaskAdaptor{}
+	a.Init(info)
+	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+	require.True(t, a.mureka)
+	require.Equal(t, TokenHubBaseURL+wandMurekaRemixPath, a.endpoint)
+	rawReq, err := a.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	reqBytes, err := io.ReadAll(rawReq)
+	require.NoError(t, err)
+	require.Equal(t, "mureka-music-v9.5", gjson.GetBytes(reqBytes, "model").String())
+	require.Equal(t, int64(1), gjson.GetBytes(reqBytes, "n").Int())
+	require.Equal(t, "https://media.example/src.mp3", gjson.GetBytes(reqBytes, "upload_audio_url").String())
+	require.Equal(t, "华语抒情流行，温暖男声", gjson.GetBytes(reqBytes, "prompt").String())
+
+	// Success with tokenhub_usage
+	cResp, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cResp.Request = httptest.NewRequest("POST", "/", nil)
+	id, data, taskErr := a.DoResponse(cResp, &http.Response{Body: io.NopCloser(strings.NewReader(`{"id":"mk_1","status":"succeeded","choices":[{"url":"https://media.example/out.mp3","duration":62230}],"watermarked":true,"tokenhub_usage":{"total_tokens":300000}}`))}, info)
+	require.Nil(t, taskErr)
+	require.Equal(t, "local:mureka-task-1", id)
+	parsed, pErr := a.ParseTaskResult(data)
+	require.NoError(t, pErr)
+	require.Equal(t, string(model.TaskStatusSuccess), parsed.Status)
+	require.Equal(t, "https://media.example/out.mp3", parsed.Url)
+	require.Equal(t, 300000, parsed.TotalTokens)
+
+	// Failed response marks submission rejected
+	cFail, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cFail.Request = httptest.NewRequest("POST", "/", nil)
+	_, _, failErr := a.DoResponse(cFail, &http.Response{Body: io.NopCloser(strings.NewReader(`{"id":"mk_2","status":"failed","failed_reason":"content blocked"}`))}, info)
+	require.NotNil(t, failErr)
+	require.True(t, cFail.GetBool("video_submission_rejected"))
+}

@@ -62,6 +62,19 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 				return fail(fmt.Sprintf("audio synthesis accepts at most %d audio references", maxAudios))
 			}
 			metadata["references"], _ = common.Marshal(seedRefs)
+		case "generate":
+			if len(req.Input.References) > 1 {
+				return fail("music generate accepts at most 1 reference")
+			}
+			ref := req.Input.References[0]
+			if (ref.Kind != "audio" && ref.Kind != "image" && ref.Kind != "video") || !IsDirectMediaOrPrivateRefHTTPS(ref.URL, ref.Kind) {
+				return fail("music generate references require a public HTTPS audio, image, or video URL")
+			}
+			if ref.Role != "" && ref.Role != "reference" && ref.Role != "source" {
+				return fail("unsupported audio reference role")
+			}
+			key := ref.Kind + "_url"
+			metadata["references"], _ = common.Marshal([]map[string]string{{key: ref.URL}})
 		case "stem_separation":
 			if len(req.Input.References) != 1 {
 				return fail("stem_separation requires exactly 1 audio reference")
@@ -168,7 +181,7 @@ func decodeManagedAudioRequest(req dto.MediaTaskRequest) (dto.MediaTaskRequest, 
 			} else {
 				return fail("music controls require generate")
 			}
-		case "lyrics", "is_instrumental", "lyrics_optimizer", "bitrate":
+		case "lyrics", "is_instrumental", "lyrics_optimizer", "bitrate", "gender", "styles", "duration", "audio_start", "audio_end":
 			if req.Operation != "generate" {
 				return fail("music controls require generate")
 			}

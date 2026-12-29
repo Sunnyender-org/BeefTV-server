@@ -22,6 +22,7 @@ func TestTokenHubAudioCatalogEndpoints(t *testing.T) {
 		{"minimax-music-v2.6", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
 		{"mureka-music-v8", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
 		{"mureka-music-v9", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
+		{"mureka-music-v9.5", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
 		{"vod/MiniMaxMusic/2.6", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
 		{"vod/Mureka/song_8", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},
 		{"vod/Mureka/song_9", constant.EndpointTypeAudioSpeech, "/v1/audio/speech"},

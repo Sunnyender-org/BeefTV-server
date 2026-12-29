@@ -34,6 +34,7 @@ type ManagedAudioTaskAdaptor struct {
 	endpoint             string
 	vod                  bool
 	selfHosted           bool
+	mureka               bool
 	selfHostedInputChars int
 }
 
@@ -46,6 +47,7 @@ func (a *ManagedAudioTaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	copy.RelayMode = relayconstant.RelayModeAudioSpeech
 	a.info = &copy
 	a.vod = strings.HasPrefix(info.ApiKey, "vod|")
+	a.mureka = false
 	a.selfHosted = info.ChannelType == constant.ChannelTypeOpenAI && service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedQwen3TTSModel
 	if a.selfHosted {
 		if service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl) == nil {
@@ -65,6 +67,9 @@ func (a *ManagedAudioTaskAdaptor) Init(info *relaycommon.RelayInfo) {
 		a.endpoint = base + wandSeedAudioTTSPath
 	} else if isTokenHubSpeechModel(info.UpstreamModelName) || isTokenHubSpeechModel(info.OriginModelName) {
 		a.endpoint = base + wandTTSPath
+	} else if isTokenHubMurekaMusicModel(info.UpstreamModelName) || isTokenHubMurekaMusicModel(info.OriginModelName) {
+		a.mureka = true
+		a.endpoint = base + wandMurekaGenerationPath
 	} else if isTokenHubMusicModel(info.UpstreamModelName) || isTokenHubMusicModel(info.OriginModelName) {
 		a.endpoint = base + wandMusicPath
 	}
@@ -218,6 +223,14 @@ func (a *ManagedAudioTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, in
 			native.OutputFormat = "url"
 			a.body, err = common.Marshal(native)
 			a.endpoint = base + wandTTSPath
+		case isTokenHubMurekaMusicModel(req.Model):
+			subPath, native, e := buildTokenHubMurekaMusicRequest(a.info, req)
+			if e != nil {
+				return fail(e)
+			}
+			a.mureka = true
+			a.body, err = common.Marshal(native)
+			a.endpoint = base + subPath
 		case isTokenHubMusicModel(req.Model):
 			native, e := buildTokenHubMusicRequest(a.info, req)
 			if e != nil {
@@ -437,6 +450,29 @@ func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response
 			return fail("audio provider identity unavailable")
 		}
 		data, _ = common.Marshal(relaycommon.TaskInfo{TaskID: id, Status: model.TaskStatusSubmitted})
+	} else if a.mureka || (info != nil && ((info.ChannelMeta != nil && isTokenHubMurekaMusicModel(info.UpstreamModelName)) || isTokenHubMurekaMusicModel(info.OriginModelName))) {
+		audioURL, usage, failedMsg, rejected, parseErr := parseTokenHubMurekaAudioResponse(raw)
+		if parseErr != nil {
+			return fail("invalid native audio result")
+		}
+		if failedMsg != "" {
+			if rejected {
+				c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(raw)))
+				c.Set("video_submission_rejected", true)
+			}
+			return fail(failedMsg)
+		}
+		if !service.IsDirectImageHTTPS(audioURL) {
+			return fail("original audio result is unconfirmed or not a public URL")
+		}
+		if info == nil || info.TaskRelayInfo == nil {
+			return fail("audio task metadata unavailable")
+		}
+		if !info.PriceData.UsePrice && usage <= 0 {
+			return fail("original audio usage is unconfirmed")
+		}
+		id = "local:" + info.PublicTaskID
+		data, _ = common.Marshal(relaycommon.TaskInfo{TaskID: id, Status: model.TaskStatusSuccess, Url: audioURL, TotalTokens: usage})
 	} else {
 		var upstream tokenHubAudioResponse
 		if common.Unmarshal(raw, &upstream) != nil {

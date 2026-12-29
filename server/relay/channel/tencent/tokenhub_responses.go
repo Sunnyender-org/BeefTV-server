@@ -38,6 +38,7 @@ type TokenHubAdaptor struct {
 	openai.Adaptor
 	ogImageEdit         bool
 	pricedImageContract [32]byte
+	murekaPath          string
 }
 
 func (a *TokenHubAdaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
@@ -63,6 +64,13 @@ func (a *TokenHubAdaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, er
 			}
 			if isTokenHubSpeechModel(model) {
 				return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, wandTTSPath, info.ChannelType), nil
+			}
+			if isTokenHubMurekaMusicModel(model) {
+				path := a.murekaPath
+				if path == "" {
+					path = wandMurekaGenerationPath
+				}
+				return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, path, info.ChannelType), nil
 			}
 			if isTokenHubMusicModel(model) {
 				return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, wandMusicPath, info.ChannelType), nil
@@ -121,7 +129,11 @@ func (a *TokenHubAdaptor) ConvertAudioRequest(
 		switch info.RelayMode {
 		case relayconstant.RelayModeAudioSpeech:
 			if isTokenHubAudioSpeechModel(model) {
-				return tokenHubSpeechRequestBody(c, info, request)
+				body, err := tokenHubSpeechRequestBody(c, info, request)
+				if subPath := c.GetString("tokenhub_mureka_path"); subPath != "" {
+					a.murekaPath = subPath
+				}
+				return body, err
 			}
 		case relayconstant.RelayModeAudioTranscription:
 			if isTokenHubASRModel(model) {
@@ -133,7 +145,7 @@ func (a *TokenHubAdaptor) ConvertAudioRequest(
 }
 
 func (a *TokenHubAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
-	musicStream := info != nil && info.RelayMode == relayconstant.RelayModeAudioSpeech && isTokenHubMusicModel(tokenHubEffectiveModel(info)) && info.ClientWantsStream
+	musicStream := info != nil && info.RelayMode == relayconstant.RelayModeAudioSpeech && (isTokenHubMusicModel(tokenHubEffectiveModel(info)) || isTokenHubMurekaMusicModel(tokenHubEffectiveModel(info))) && info.ClientWantsStream
 	if musicStream {
 		// TokenHub renders synchronously. Only the downstream is SSE; leaving
 		// IsStream set would also start the generic upstream stream pinger.

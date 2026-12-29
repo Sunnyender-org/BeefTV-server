@@ -4472,7 +4472,7 @@
           "音频兼容接口"
         ],
         "summary": "语音合成与音乐生成（兼容接口）",
-        "description": "同步语音合成（如 `minimax-speech-2.8-turbo`、`minimax-speech-2.8-hd`、`qwen3-tts-beeftv`）与音乐生成（如 `minimax-music-v3.0`、`mureka-music-v8`）。新接入推荐优先使用 `POST /v1/media/tasks`（`media_type: \"audio\"`）。\n\n语音合成直接返回 `audio/mpeg` 音频字节；音乐生成可能返回音频字节或 `302` 重定向，建议统一跟随重定向保存。",
+        "description": "同步语音合成（如 `minimax-speech-2.8-turbo`、`minimax-speech-2.8-hd`、`qwen3-tts-beeftv`）与音乐生成（如 `mureka-music-v9.5`、`minimax-music-v3.0`、`mureka-music-v8`）。新接入推荐优先使用 `POST /v1/media/tasks`（`media_type: \"audio\"`）。\n\n语音合成直接返回 `audio/mpeg` 音频字节；音乐生成可能返回音频字节或 `302` 重定向，建议统一跟随重定向保存。",
         "requestBody": {
           "required": true,
           "content": {
@@ -6302,7 +6302,7 @@
               },
               "duration": {
                 "type": "integer",
-                "description": "视频时长秒数（与 `seconds` 互为别名；支持智能时长的模型如 `happywan`/`happywan-prime`、`kling-4.5-preview` 可传 `-1`，按最大秒数 45s 预占并按实际输出秒数结算）。"
+                "description": "目标时长秒数（与 `seconds` 互为别名）。视频支持智能时长的模型（如 `happywan`/`happywan-prime`、`kling-4.5-preview`）可传 `-1`（按最大秒数 45s 预占并按实际输出秒数结算）。音乐模型 `mureka-music-v9.5`（歌词生曲/提示词生曲/纯音乐）支持 `15`–`300` 秒整数。"
               },
               "generate_audio": {
                 "type": "boolean",
@@ -6354,10 +6354,61 @@
               },
               "watermark": {
                 "type": "boolean",
-                "description": "是否同时生成含水印版本（默认 `false`）。"
+                "description": "是否同时生成含水印版本（默认 `false`；仅用于视频/图片任务）。注：音频 `mureka-music-v9.5` 不接受 `watermark` 参数（传入会报 `400`），且输出 MP3 尾部约 5 秒官方 AI 水印语音播报无法关闭。"
+              },
+              "lyrics": {
+                "type": "string",
+                "maxLength": 5000,
+                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字，用于歌词生曲或歌曲混音/改词重唱；`mureka-music-v8` 必填且最长 3,500 字）。"
+              },
+              "is_instrumental": {
+                "type": "boolean",
+                "description": "是否生成纯音乐（无参考素材时设 `true` 触发纯音乐模式，需配合必填 `input.prompt`）。"
+              },
+              "gender": {
+                "type": "string",
+                "enum": [
+                  "female",
+                  "male"
+                ],
+                "description": "人声性别倾向（仅 `mureka-music-v9.5` 歌词生曲支持）。"
+              },
+              "styles": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "pop",
+                    "rock",
+                    "jazz",
+                    "r&b",
+                    "edm",
+                    "ambient",
+                    "folk",
+                    "latin",
+                    "k-pop",
+                    "j-pop",
+                    "house",
+                    "gospel",
+                    "lo-fi"
+                  ]
+                },
+                "description": "曲风枚举（仅 `mureka-music-v9.5` 提示词生曲支持）。"
+              },
+              "audio_start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "description": "画面配乐截取参考素材起始时间（整数毫秒，仅 `mureka-music-v9.5` 画面配乐支持）。"
+              },
+              "audio_end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "画面配乐截取参考素材结束时间（整数毫秒，须大于 `audio_start`，仅 `mureka-music-v9.5` 画面配乐支持）。"
               }
             },
-            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`dynamic_range`/`ratio`/`aspect_ratio`/`output_format`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`return_last_frame`/`reference_task_type`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`）。完整清单见模型参数对照表与 `GET /v1/models`。"
+            "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`dynamic_range`/`ratio`/`aspect_ratio`/`output_format`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`return_last_frame`/`reference_task_type`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`/`is_instrumental`/`gender`/`styles`/`duration`/`audio_start`/`audio_end`）。完整清单见模型参数对照表与 `GET /v1/models`。"
           },
           "async": {
             "type": "boolean",
@@ -8493,7 +8544,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "语音合成或音乐生成模型 ID（如 `minimax-speech-2.8-turbo`、`qwen3-tts-beeftv`、`minimax-music-v3.0`、`mureka-music-v8`）。"
+            "description": "语音合成或音乐生成模型 ID（如 `minimax-speech-2.8-turbo`、`qwen3-tts-beeftv`、`mureka-music-v9.5`、`minimax-music-v3.0`、`mureka-music-v8`）。"
           },
           "input": {
             "type": "string",
@@ -8538,7 +8589,7 @@
               "audio",
               "sse"
             ],
-            "description": "可选流式返回模式（默认省略；`minimax-music-v2.6` 与 `mureka-music-v8` 仅接受 `sse` 或省略，显式传 `audio` 会返回 `400`；`qwen3-tts-beeftv` 不支持 `sse`）。"
+            "description": "可选流式返回模式（默认省略；`minimax-music-v2.6` 与 `mureka-music-v8` 仅接受 `sse` 或省略，显式传 `audio` 会返回 `400`；`mureka-music-v9.5` 建议改走 `/v1/media/tasks`，直连本接口时非流式返回 302 跳转至 MP3 地址、`sse` 返回 `speech.audio.done`；`qwen3-tts-beeftv` 不支持 `sse`）。"
           },
           "ref_audio": {
             "type": "string",
@@ -8557,19 +8608,78 @@
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "扩展控制参数。**注意**：情绪控制（`emotion` / `voice_setting.emotion`）、音乐歌词（`lyrics`，`mureka-music-v8` 必填）、纯音乐开关（`is_instrumental`）、歌词优化（`lyrics_optimizer`，仅 `minimax-music-v3.0`）、采样率/码率（`minimax-music-v3.0` 须放在 `metadata.audio_setting.sample_rate` / `bitrate`；`minimax-music-v2.6` 支持 `metadata.sample_rate` / `bitrate`）与参考素材（`references`）均须放在 `metadata` 内，而非顶层字段。",
+            "description": "扩展控制参数。**注意**：情绪控制（`emotion` / `voice_setting.emotion`）、音乐歌词（`lyrics`）、纯音乐开关（`is_instrumental`）、歌词优化（`lyrics_optimizer`，仅 `minimax-music-v3.0`）、`mureka-music-v9.5` 扩展字段（`gender`/`styles`/`duration`/`audio_start`/`audio_end`；其中 `input` 固定映射为风格 `prompt`）、采样率/码率（`minimax-music-v3.0` 须放在 `metadata.audio_setting.sample_rate` / `bitrate`；`minimax-music-v2.6` 支持 `metadata.sample_rate` / `bitrate`）与参考素材（`references`）均须放在 `metadata` 内，而非顶层字段。复杂多模态模式推荐优先使用 `POST /v1/media/tasks`。",
             "properties": {
+              "references": {
+                "type": "array",
+                "description": "参考素材列表（`mureka-music-v9.5` 单次最多 1 个且互斥，元素为含 `audio_url`、`image_url` 或 `video_url` 之一的公网 HTTPS URL 对象）。",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "audio_url": { "type": "string", "format": "uri" },
+                    "image_url": { "type": "string", "format": "uri" },
+                    "video_url": { "type": "string", "format": "uri" }
+                  }
+                }
+              },
               "emotion": {
                 "type": "string",
                 "description": "情绪控制（`minimax-speech-2.8-*` 支持 7 档：`happy`、`sad`、`angry`、`fearful`、`disgusted`、`surprised`、`calm`；`fluent` / `whisper` 仅限 `speech-2.6-*`）。"
               },
               "lyrics": {
                 "type": "string",
-                "description": "音乐生成歌词（`mureka-music-v8` 必填）。"
+                "maxLength": 5000,
+                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字，用于歌词生曲或混音改词；`mureka-music-v8` 必填且最长 3,500 字）。"
               },
               "is_instrumental": {
                 "type": "boolean",
                 "description": "是否生成纯器乐音乐。"
+              },
+              "gender": {
+                "type": "string",
+                "enum": [
+                  "female",
+                  "male"
+                ],
+                "description": "人声性别倾向（仅 `mureka-music-v9.5` 歌词生曲支持）。"
+              },
+              "styles": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "pop",
+                    "rock",
+                    "jazz",
+                    "r&b",
+                    "edm",
+                    "ambient",
+                    "folk",
+                    "latin",
+                    "k-pop",
+                    "j-pop",
+                    "house",
+                    "gospel",
+                    "lo-fi"
+                  ]
+                },
+                "description": "曲风枚举（仅 `mureka-music-v9.5` 提示词生曲支持）。"
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 15,
+                "maximum": 300,
+                "description": "目标音频时长（秒，整数 15–300；仅 `mureka-music-v9.5` 歌词生曲、提示词生曲与纯音乐支持）。"
+              },
+              "audio_start": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "画面配乐截取参考素材起始时间（毫秒，仅 `mureka-music-v9.5` 画面配乐支持）。"
+              },
+              "audio_end": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "画面配乐截取参考素材结束时间（毫秒，须大于 `audio_start`，仅 `mureka-music-v9.5` 画面配乐支持）。"
               },
               "lyrics_optimizer": {
                 "type": "boolean",

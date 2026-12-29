@@ -461,6 +461,27 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 			"sample_rate":     {Type: "number", Enum: []any{16000, 24000, 32000, 44100}, Default: 44100},
 			"bitrate":         {Type: "number", Enum: []any{32000, 64000, 128000, 256000}, Default: 256000},
 		}
+	case upstream == "mureka-music-v9.5":
+		maxOne := 1.0
+		durMin, durMax := 15.0, 300.0
+		msMin, msEndMin, msMax := 0.0, 1.0, 2147483647.0
+		styleEnum := []any{"pop", "rock", "jazz", "r&b", "edm", "ambient", "folk", "latin", "k-pop", "j-pop", "house", "gospel", "lo-fi"}
+		capability.Operations = []string{"generate"}
+		capability.Options = []string{"lyrics", "is_instrumental", "gender", "styles", "duration", "audio_start", "audio_end"}
+		capability.ReferenceKinds = []string{"audio", "image", "video"}
+		capability.PromptMaxChars = 2000
+		capability.Controls = map[string]dto.MediaTaskControl{
+			"lyrics":          {Type: "string", MaxChars: 5000},
+			"is_instrumental": boolean(),
+			"gender":          labeledStringControl([]mediaLabeledOption{{Value: "female", Label: "女声"}, {Value: "male", Label: "男声"}}, "", false),
+			"styles":          {Type: "array", Enum: styleEnum},
+			"duration":        {Type: "number", Min: &durMin, Max: &durMax},
+			"audio_start":     {Type: "number", Min: &msMin, Max: &msMax},
+			"audio_end":       {Type: "number", Min: &msEndMin, Max: &msMax},
+			"audio_urls":      {Type: "array", Max: &maxOne},
+			"image_urls":      {Type: "array", Max: &maxOne},
+			"video_urls":      {Type: "array", Max: &maxOne},
+		}
 	case upstream == "vod/Mureka/song_8", upstream == "vod/Mureka/song_9":
 		capability.Operations = []string{"generate"}
 		capability.Options = []string{"lyrics"}

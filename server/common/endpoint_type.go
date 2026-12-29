@@ -95,7 +95,7 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
 		case trimmedLower == "seed-audio-1.0", trimmedLower == "custom-model-sa-1.0":
 			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
-		case trimmedLower == "mureka-music-v8", trimmedLower == "mureka-music-v9", trimmedLower == "vod/minimaxmusic/2.6", trimmedLower == "vod/mureka/song_8", trimmedLower == "vod/mureka/song_9":
+		case trimmedLower == "mureka-music-v8", trimmedLower == "mureka-music-v9", trimmedLower == "mureka-music-v9.5", trimmedLower == "vod/minimaxmusic/2.6", trimmedLower == "vod/mureka/song_8", trimmedLower == "vod/mureka/song_9":
 			return []constant.EndpointType{constant.EndpointTypeAudioSpeech}
 		}
 	case constant.ChannelTypeOpenAI:

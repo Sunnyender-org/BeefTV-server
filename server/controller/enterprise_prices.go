@@ -322,6 +322,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.Note = buildCNYTokenPriceNote(price.AudioInputCNY, price.LongContextTier)
 			}
 			applyAudioTokenPricingUnit(p.ModelName, &row)
+			applyEnterpriseAudioPriceNote(p.ModelName, &row, true)
 			row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
 			attachOfficialComparison(&row, officialPrices)
 			applyEnterpriseDisplayOverride(&row, displayOverrides)
@@ -579,16 +580,26 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 		row.Unit = "image"
 	}
 	applyAudioTokenPricingUnit(p.ModelName, &row)
+	applyEnterpriseAudioPriceNote(p.ModelName, &row, includeEnterpriseNotes)
 	row.DisplayKind = enterpriseDisplayKind(p.ModelName, row)
 	attachOfficialComparison(&row, officialPrices)
 	return row, true
+}
+
+func applyEnterpriseAudioPriceNote(modelName string, row *enterpriseModelPrice, includeEnterpriseNotes bool) {
+	if row == nil || !includeEnterpriseNotes {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(modelName), "mureka-music-v9.5") {
+		row.Note = "按上游音频 Token 精确结算（官方 2 倍，¥20/百万音频 tokens）：歌词生曲/纯音乐参考价 ¥2.00/首，画面配乐参考价 ¥1.90/首，提示词生曲/歌曲混音换词参考价 ¥6.00/首；单次预扣 300,000 tokens 完成后自动退差；尾部默认含约 5 秒官方 AI 水印播报。"
+	}
 }
 
 func applyAudioTokenPricingUnit(modelName string, row *enterpriseModelPrice) {
 	if row == nil || row.Mode != "tokens" || row.Unit != "" {
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(modelName), "seed-audio-1.0") {
+	if strings.EqualFold(strings.TrimSpace(modelName), "seed-audio-1.0") || strings.EqualFold(strings.TrimSpace(modelName), "mureka-music-v9.5") {
 		row.Unit = "audio_tokens"
 	}
 }
