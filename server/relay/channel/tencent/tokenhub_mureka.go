@@ -112,8 +112,8 @@ func buildTokenHubMurekaMusicRequest(info *relaycommon.RelayInfo, request dto.Au
 
 	var durationSec *int
 	if meta.Duration != nil {
-		if math.IsNaN(*meta.Duration) || math.IsInf(*meta.Duration, 0) || math.Trunc(*meta.Duration) != *meta.Duration || *meta.Duration < 15 || *meta.Duration > 300 {
-			return "", nil, errors.New("目标时长（duration）须为 15～300 秒之间的整数")
+		if math.IsNaN(*meta.Duration) || math.IsInf(*meta.Duration, 0) || math.Trunc(*meta.Duration) != *meta.Duration || *meta.Duration < 120 || *meta.Duration > 300 {
+			return "", nil, errors.New("目标时长（duration）须为 120～300 秒之间的整数")
 		}
 		d := int(*meta.Duration)
 		durationSec = &d

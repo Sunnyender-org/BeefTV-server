@@ -62,11 +62,11 @@ func TestBuildTokenHubMurekaMusicRequestModes(t *testing.T) {
 		path, body, err := buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
 			Model:    "mureka-music-v9.5",
 			Input:    "lo-fi warm piano",
-			Metadata: json.RawMessage(`{"is_instrumental":true,"duration":60}`),
+			Metadata: json.RawMessage(`{"is_instrumental":true,"duration":180}`),
 		})
 		require.NoError(t, err)
 		require.Equal(t, wandMurekaInstrumentalPath, path)
-		require.Equal(t, 60, body["duration"])
+		require.Equal(t, 180, body["duration"])
 
 		_, _, err = buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
 			Model:    "mureka-music-v9.5",
@@ -80,12 +80,23 @@ func TestBuildTokenHubMurekaMusicRequestModes(t *testing.T) {
 		path, body, err := buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
 			Model:    "mureka-music-v9.5",
 			Input:    "pop ballad",
-			Metadata: json.RawMessage(`{"lyrics":"[Verse]\n星光","gender":"female","duration":90}`),
+			Metadata: json.RawMessage(`{"lyrics":"[Verse]\n星光","gender":"female","duration":150}`),
 		})
 		require.NoError(t, err)
 		require.Equal(t, wandMurekaGenerationPath, path)
 		require.Equal(t, "female", body["gender"])
-		require.Equal(t, 90, body["duration"])
+		require.Equal(t, 150, body["duration"])
+	})
+
+	t.Run("rejects out-of-range duration outside 120-300", func(t *testing.T) {
+		for _, rawDur := range []string{"30", "119", "301"} {
+			_, _, err := buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
+				Model:    "mureka-music-v9.5",
+				Input:    "pop ballad",
+				Metadata: json.RawMessage(`{"lyrics":"[Verse]\n星光","duration":` + rawDur + `}`),
+			})
+			require.EqualError(t, err, "目标时长（duration）须为 120～300 秒之间的整数")
+		}
 	})
 
 	t.Run("easy generation supports styles enum", func(t *testing.T) {

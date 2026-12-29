@@ -463,7 +463,7 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 		}
 	case upstream == "mureka-music-v9.5":
 		maxOne := 1.0
-		durMin, durMax := 15.0, 300.0
+		durMin, durMax := 120.0, 300.0
 		msMin, msEndMin, msMax := 0.0, 1.0, 2147483647.0
 		styleEnum := []any{"pop", "rock", "jazz", "r&b", "edm", "ambient", "folk", "latin", "k-pop", "j-pop", "house", "gospel", "lo-fi"}
 		capability.Operations = []string{"generate"}

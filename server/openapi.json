@@ -6302,7 +6302,7 @@
               },
               "duration": {
                 "type": "integer",
-                "description": "目标时长秒数（与 `seconds` 互为别名）。视频支持智能时长的模型（如 `happywan`/`happywan-prime`、`kling-4.5-preview`）可传 `-1`（按最大秒数 45s 预占并按实际输出秒数结算）。音乐模型 `mureka-music-v9.5`（歌词生曲/提示词生曲/纯音乐）支持 `15`–`300` 秒整数。"
+                "description": "目标时长秒数（与 `seconds` 互为别名）。视频支持智能时长的模型（如 `happywan`/`happywan-prime`、`kling-4.5-preview`）可传 `-1`（按最大秒数 45s 预占并按实际输出秒数结算）。音乐模型 `mureka-music-v9.5`（歌词生曲/提示词生曲/纯音乐）支持 `120`–`300` 秒整数（留空由模型自动决定时长）。"
               },
               "generate_audio": {
                 "type": "boolean",
@@ -8667,9 +8667,9 @@
               },
               "duration": {
                 "type": "integer",
-                "minimum": 15,
+                "minimum": 120,
                 "maximum": 300,
-                "description": "目标音频时长（秒，整数 15–300；仅 `mureka-music-v9.5` 歌词生曲、提示词生曲与纯音乐支持）。"
+                "description": "目标音频时长（秒，整数 120–300，留空自动；仅 `mureka-music-v9.5` 歌词生曲、提示词生曲与纯音乐支持）。"
               },
               "audio_start": {
                 "type": "integer",
