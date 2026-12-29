@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Modal } from '@douyinfe/semi-ui';
 import { CheckCircle2, Copy } from 'lucide-react';
-import { RiAlipayFill, RiWechatPayFill } from 'react-icons/ri';
+import { RiAlipayFill, RiBankCardLine, RiWechatPayFill } from 'react-icons/ri';
 import { QRCodeSVG } from 'qrcode.react';
 import { showSuccess } from '../../../helpers/utils.jsx';
 import AlipayEmbedQRCode, {
@@ -9,8 +9,17 @@ import AlipayEmbedQRCode, {
 } from '../../../components/topup/AlipayEmbedQRCode';
 import {
   formatBytes,
-  formatFenCNY,
+  formatMinorCurrency,
 } from './membership-team-helpers.mjs';
+
+function safeHttpsCheckoutURL(raw) {
+  try {
+    const parsed = new URL(String(raw || ''));
+    return parsed.protocol === 'https:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
 
 async function copyText(text) {
   if (globalThis.navigator?.clipboard?.writeText) {
@@ -47,11 +56,14 @@ function formatCountdown(sec) {
   return `${mm}:${ss}`;
 }
 
-function PaymentMethodPicker({ paymentMethods, value, disabled, onChange }) {
+function PaymentMethodPicker({ paymentMethods, value, disabled, onChange, currency = 'CNY' }) {
   if (!paymentMethods || paymentMethods.length === 0) {
+    const isUSD = String(currency || 'CNY').toUpperCase() === 'USD';
     return (
       <p className='enterprise-membership-field-error' role='alert'>
-        当前暂未开放微信支付或支付宝通道，请稍后再试或联系客服。
+        {isUSD
+          ? 'Card checkout is temporarily unavailable. Please try again later or contact support.'
+          : '当前暂未开放微信支付或支付宝通道，请稍后再试或联系客服。'}
       </p>
     );
   }
@@ -62,6 +74,7 @@ function PaymentMethodPicker({ paymentMethods, value, disabled, onChange }) {
         {paymentMethods.map((m) => {
           const selected = value === m.type;
           const isWeChat = m.type === 'wechat_native';
+          const isCard = m.type === 'anyway_card';
           return (
             <button
               key={m.type}
@@ -74,6 +87,8 @@ function PaymentMethodPicker({ paymentMethods, value, disabled, onChange }) {
             >
               {isWeChat ? (
                 <RiWechatPayFill className='enterprise-pay-icon enterprise-pay-icon--wx' aria-hidden='true' />
+              ) : isCard ? (
+                <RiBankCardLine className='enterprise-pay-icon' aria-hidden='true' />
               ) : (
                 <RiAlipayFill className='enterprise-pay-icon enterprise-pay-icon--ali' aria-hidden='true' />
               )}
@@ -96,13 +111,17 @@ export function MembershipCheckoutQRPanel({
   onClose,
 }) {
   const alipayEmbed = useMemo(() => {
-    if (!checkoutOrder || checkoutOrder.payment_method === 'wechat_native') return null;
+    if (!checkoutOrder || checkoutOrder.payment_method === 'wechat_native' || checkoutOrder.payment_method === 'anyway_card') return null;
     if (checkoutOrder.qr_embed_validated) return checkoutOrder.qr_embed_validated;
     return validateAlipayEmbedForm(checkoutOrder.qr_embed);
   }, [checkoutOrder?.payment_method, checkoutOrder?.qr_embed_validated, checkoutOrder?.qr_embed]);
 
   if (!checkoutOrder) return null;
   const isWeChat = checkoutOrder.payment_method === 'wechat_native';
+  const isCard = checkoutOrder.payment_method === 'anyway_card';
+  const isUSD = String(checkoutOrder.currency || '').toUpperCase() === 'USD' || isCard;
+  const displayAmount = isUSD ? `$${checkoutOrder.amount_usd || '0.00'}` : `¥${checkoutOrder.amount_cny || '0.00'}`;
+  const cardCheckoutHref = isCard ? safeHttpsCheckoutURL(checkoutOrder.checkout_url) : '';
   const isSuccess = checkoutOrder.status === 'success';
   const isExpired = checkoutOrder.status === 'expired';
   const isClosed = isExpired || checkoutOrder.status === 'failed';
@@ -116,7 +135,7 @@ export function MembershipCheckoutQRPanel({
         <CheckCircle2 className='enterprise-checkout-result-icon' aria-hidden='true' />
         <h4>{isSeats ? '支付成功，团队席位已扩容' : '支付成功，会员已生效'}</h4>
         <p>
-          {checkoutOrder.description} · 实付 ¥{checkoutOrder.amount_cny}
+          {checkoutOrder.description} · 实付 {displayAmount}
         </p>
         <div className='enterprise-modal-actions'>
           <button type='button' className='global-button' onClick={onClose}>
@@ -132,14 +151,30 @@ export function MembershipCheckoutQRPanel({
       <div className='enterprise-checkout-qr-head'>
         <span className='enterprise-checkout-qr-desc'>{checkoutOrder.description}</span>
         <strong className='enterprise-checkout-qr-amount tabular-nums'>
-          ¥{checkoutOrder.amount_cny}
+          {displayAmount}
         </strong>
       </div>
 
       <div className='enterprise-checkout-qr-stage'>
         {!canPay ? (
           <div className='enterprise-checkout-qr-expired'>
-            {qrExpired ? '付款码已到期。如已支付，请先查询订单。' : isExpired ? '订单已过期。' : '订单支付失败。'}
+            {qrExpired
+              ? (isCard ? 'Checkout link expired. If you already paid, please check the order status first.' : '付款码已到期。如已支付，请先查询订单。')
+              : isExpired ? '订单已过期。' : '订单支付失败。'}
+          </div>
+        ) : isCard ? (
+          <div className='enterprise-checkout-qr-expired'>
+            <p>A secure card checkout page has been opened in a new window.</p>
+            {cardCheckoutHref && (
+              <a
+                className='global-button'
+                href={cardCheckoutHref}
+                target='_blank'
+                rel='noopener noreferrer'
+              >
+                Open checkout page
+              </a>
+            )}
           </div>
         ) : checkoutOrder.opened_external ? (
           <div className='enterprise-checkout-qr-expired'>
@@ -165,11 +200,13 @@ export function MembershipCheckoutQRPanel({
       </div>
 
       {canPay && <p className='enterprise-checkout-qr-hint'>
-        {checkoutOrder.opened_external
-          ? '请在新打开的支付宝页面完成支付'
-          : isWeChat
-            ? '请使用微信扫一扫完成支付'
-            : '请使用支付宝扫一扫完成支付'}
+        {isCard
+          ? 'Complete payment in the checkout window, then status will sync automatically'
+          : checkoutOrder.opened_external
+            ? '请在新打开的支付宝页面完成支付'
+            : isWeChat
+              ? '请使用微信扫一扫完成支付'
+              : '请使用支付宝扫一扫完成支付'}
         {countdownSec > 0 ? ` · 剩余 ${formatCountdown(countdownSec)}` : ''}
       </p>}
       <p className='enterprise-checkout-qr-meta'>
@@ -219,6 +256,7 @@ export default function MembershipModals({
   isTeamOwner,
   teamDetail,
   paymentMethods = [],
+  currency = 'CNY',
   checkoutOrder = null,
   checkoutCountdownSec = 0,
   checkoutReconciling = false,
@@ -282,7 +320,11 @@ export default function MembershipModals({
     setRemoveTarget(null);
   };
   const hasPayMethod = paymentMethods.length > 0;
-  const payMethodLabel = (method) => (method === 'alipay_direct' ? '支付宝' : '微信');
+  const isUSD = String(currency || 'CNY').trim().toUpperCase() === 'USD';
+  const payMethodLabel = (method) => {
+    if (method === 'anyway_card') return isUSD ? 'Card' : '银行卡';
+    return method === 'alipay_direct' ? '支付宝' : '微信';
+  };
   const teamStudioStatus = teamDetail?.membership?.status || 'none';
   const editingLimit = memberModal?.section === 'limit';
   const teamStudioActive = teamStudioStatus === 'active';
@@ -335,7 +377,7 @@ export default function MembershipModals({
                     setSubscribeModal((prev) => ({ ...prev, billingCycle: 'monthly' }))
                   }
                 >
-                  按月付（{formatFenCNY(subscribeModal.plan.monthly_price_fen)}/月）
+                  按月付（{formatMinorCurrency(isUSD ? subscribeModal.plan.monthly_price_usd_cents : subscribeModal.plan.monthly_price_fen, currency)}/月）
                 </button>
                 <button
                   type='button'
@@ -346,7 +388,7 @@ export default function MembershipModals({
                     setSubscribeModal((prev) => ({ ...prev, billingCycle: 'yearly' }))
                   }
                 >
-                  按年付（{formatFenCNY(subscribeModal.plan.yearly_price_fen)}/年）
+                  按年付（{formatMinorCurrency(isUSD ? subscribeModal.plan.yearly_price_usd_cents : subscribeModal.plan.yearly_price_fen, currency)}/年）
                 </button>
               </div>
             </div>
@@ -436,6 +478,7 @@ export default function MembershipModals({
               paymentMethods={paymentMethods}
               value={subscribeModal.paymentMethod}
               disabled={busy}
+              currency={currency}
               onChange={(method) =>
                 setSubscribeModal((prev) => ({ ...prev, paymentMethod: method }))
               }
@@ -444,11 +487,11 @@ export default function MembershipModals({
             <div className='enterprise-membership-price-box'>
               <div className='enterprise-membership-price-row is-total'>
                 <span>本次独立应付金额</span>
-                <span className='tabular-nums'>{formatFenCNY(subscribeCostFen)}</span>
+                <span className='tabular-nums'>{formatMinorCurrency(subscribeCostFen, currency)}</span>
               </div>
               <div className='enterprise-membership-price-row'>
                 <span>扣费方式</span>
-                <span>单次扫码支付，不扣算力余额、无自动续费</span>
+                <span>{isUSD ? 'One-time card payment; does not deduct compute credit' : '单次扫码支付，不扣算力余额、无自动续费'}</span>
               </div>
             </div>
 
@@ -473,8 +516,10 @@ export default function MembershipModals({
                 disabled={busy || !hasPayMethod || !subscribeModal.paymentMethod}
               >
                 {busy
-                  ? '正在生成付款码…'
-                  : `生成${payMethodLabel(subscribeModal.paymentMethod)}付款码 ${formatFenCNY(subscribeCostFen)}`}
+                  ? (subscribeModal.paymentMethod === 'anyway_card' ? 'Opening checkout…' : '正在生成付款码…')
+                  : subscribeModal.paymentMethod === 'anyway_card'
+                    ? `Pay ${formatMinorCurrency(subscribeCostFen, currency)} by Card`
+                    : `生成${payMethodLabel(subscribeModal.paymentMethod)}付款码 ${formatMinorCurrency(subscribeCostFen, currency)}`}
               </button>
             </div>
           </form>
@@ -712,6 +757,7 @@ export default function MembershipModals({
               paymentMethods={paymentMethods}
               value={seatsModal.paymentMethod}
               disabled={busy}
+              currency={currency}
               onChange={(method) =>
                 setSeatsModal((prev) => ({ ...prev, paymentMethod: method }))
               }
@@ -720,11 +766,11 @@ export default function MembershipModals({
             <div className='enterprise-membership-price-box'>
               <div className='enterprise-membership-price-row is-total'>
                 <span>本次独立应付金额</span>
-                <span className='tabular-nums'>{formatFenCNY(seatExpansionCostFen)}</span>
+                <span className='tabular-nums'>{formatMinorCurrency(seatExpansionCostFen, currency)}</span>
               </div>
               <div className='enterprise-membership-price-row'>
                 <span>扣费方式</span>
-                <span>单次扫码支付，不扣算力余额</span>
+                <span>{isUSD ? 'One-time card payment; does not deduct compute credit' : '单次扫码支付，不扣算力余额'}</span>
               </div>
             </div>
             {modalError && (
@@ -747,8 +793,10 @@ export default function MembershipModals({
                 disabled={busy || !hasPayMethod || !seatsModal.paymentMethod}
               >
                 {busy
-                  ? '正在生成付款码…'
-                  : `生成${payMethodLabel(seatsModal.paymentMethod)}付款码 ${formatFenCNY(seatExpansionCostFen)}`}
+                  ? (seatsModal.paymentMethod === 'anyway_card' ? 'Opening checkout…' : '正在生成付款码…')
+                  : seatsModal.paymentMethod === 'anyway_card'
+                    ? `Pay ${formatMinorCurrency(seatExpansionCostFen, currency)} by Card`
+                    : `生成${payMethodLabel(seatsModal.paymentMethod)}付款码 ${formatMinorCurrency(seatExpansionCostFen, currency)}`}
               </button>
             </div>
           </form>

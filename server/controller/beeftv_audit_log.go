@@ -97,7 +97,11 @@ func recordBeefTVMembershipPurchaseLog(order *model.BeefTVMembershipOrder, res *
 	if model.LOG_DB == nil || order == nil || order.UserID <= 0 {
 		return
 	}
-	amountCNY := float64(order.AmountFen) / 100.0
+	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if currency == "" {
+		currency = "CNY"
+	}
+	amount := float64(order.AmountFen) / 100.0
 	planLabel := strings.TrimSpace(order.PlanName)
 	if planLabel == "" {
 		planLabel = strings.TrimSpace(order.PlanCode)
@@ -124,8 +128,13 @@ func recordBeefTVMembershipPurchaseLog(order *model.BeefTVMembershipOrder, res *
 		"plan_name":      planLabel,
 		"billing_cycle":  order.BillingCycle,
 		"payment_method": order.PaymentMethod,
+		"currency":       currency,
 		"amount_fen":     order.AmountFen,
-		"amount_cny":     fmt.Sprintf("%.2f", amountCNY),
+	}
+	if currency == "USD" {
+		other["amount_usd"] = fmt.Sprintf("%.2f", amount)
+	} else {
+		other["amount_cny"] = fmt.Sprintf("%.2f", amount)
 	}
 	if teamPublicID != "" {
 		other["team_public_id"] = teamPublicID
@@ -171,13 +180,19 @@ func recordBeefTVMembershipPurchaseLog(order *model.BeefTVMembershipOrder, res *
 		}
 		detailParts = append(detailParts, subDesc)
 	}
-	detailParts = append(detailParts, fmt.Sprintf("实付 ¥%.2f", amountCNY))
+	logMarket := model.WalletMarketEnterprise
+	if currency == "USD" {
+		logMarket = model.WalletMarketGlobal
+		detailParts = append(detailParts, fmt.Sprintf("实付 $%.2f", amount))
+	} else {
+		detailParts = append(detailParts, fmt.Sprintf("实付 ¥%.2f", amount))
+	}
 	if len(entitlements) > 0 {
 		detailParts = append(detailParts, strings.Join(entitlements, " / "))
 	}
 
 	content := fmt.Sprintf("%s完成会员订单 %s（%s）", channelLabel, order.TradeNo, strings.Join(detailParts, "，"))
-	model.RecordLogForMarketWithOther(order.UserID, model.LogTypeTopup, content, model.WalletMarketEnterprise, other)
+	model.RecordLogForMarketWithOther(order.UserID, model.LogTypeTopup, content, logMarket, other)
 }
 
 func recordCloudSyncEventLog(userID int, teamPublicID, action, content string, extra map[string]interface{}) {

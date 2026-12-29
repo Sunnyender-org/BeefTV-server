@@ -1090,9 +1090,9 @@ func businessGlobalPaymentsBetween(start, end int64) (UserTopUpSummary, error) {
 func businessSubscriptionsBetween(start, end int64, scope string) (SubscriptionOrdersSummary, error) {
 	switch scope {
 	case BusinessMarketGlobal:
-		return SubscriptionOrdersSummary{}, nil
+		return SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween(start, end, "USD")
 	case BusinessMarketEnterprise:
-		return SumSuccessfulBeefTVMembershipOrdersBetween(start, end)
+		return SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween(start, end, "CNY")
 	case BusinessMarketDomestic:
 		return SumSuccessfulSubscriptionOrdersBetween(start, end)
 	default:
@@ -1608,33 +1608,46 @@ func businessPaymentBreakdown(start, end int64, rate float64, requestedScope ...
 			RevenueCNYEquivalent: cny + usd*rate,
 		})
 	}
-	if (scope == BusinessMarketEnterprise || scope == BusinessMarketConsolidated) &&
+	if (scope == BusinessMarketEnterprise || scope == BusinessMarketGlobal || scope == BusinessMarketConsolidated) &&
 		DB != nil && DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
 		btRows := []struct {
 			PaymentMethod string
+			Currency      string
 			Count         int64
-			AmountFen     int64
+			AmountMinor   int64
 		}{}
 		btQuery := DB.Model(&BeefTVMembershipOrder{}).Where("status = ?", common.TopUpStatusSuccess)
+		if scope == BusinessMarketGlobal {
+			btQuery = btQuery.Where("UPPER(TRIM(currency)) = 'USD'")
+		} else if scope == BusinessMarketEnterprise {
+			btQuery = btQuery.Where("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'")
+		}
 		if start > 0 {
 			btQuery = btQuery.Where("complete_time >= ?", start)
 		}
 		if end > 0 {
 			btQuery = btQuery.Where("complete_time <= ?", end)
 		}
-		if err := btQuery.Select("payment_method, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS amount_fen").
-			Group("payment_method").Scan(&btRows).Error; err != nil {
+		if err := btQuery.Select("payment_method, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') AS currency, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS amount_minor").
+			Group("payment_method, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY')").Scan(&btRows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range btRows {
-			cny := float64(row.AmountFen) / 100.0
+			amount := float64(row.AmountMinor) / 100.0
 			key := firstNonEmptyAnalyticsString(row.PaymentMethod, "other")
+			var cny, usd float64
+			if row.Currency == "USD" {
+				usd = amount
+			} else {
+				cny = amount
+			}
 			items = append(items, BusinessBreakdownItem{
 				Key:                  "beeftv_membership:" + key,
 				Label:                "会员 · " + key,
 				Count:                row.Count,
 				AmountCNY:            cny,
-				RevenueCNYEquivalent: cny,
+				AmountUSD:            usd,
+				RevenueCNYEquivalent: cny + usd*rate,
 			})
 		}
 	}

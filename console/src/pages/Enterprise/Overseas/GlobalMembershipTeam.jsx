@@ -21,8 +21,8 @@ import TeamControlTab from './TeamControlTab';
 import MembershipModals from './MembershipModals';
 import {
   bytesToGBInput,
-  computeSubscribeCostFen,
-  estimateSeatExpansionFen,
+  computeSubscribeCostMinor,
+  estimateSeatExpansionMinor,
   formatBytes,
   makeClientRequestId,
   parseGBInputToBytes,
@@ -120,17 +120,19 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         ? Number(statusState.status.quota_per_unit)
         : getQuotaPerUnit();
 
+  const currency = String(overview?.currency || 'CNY').trim().toUpperCase() === 'USD' ? 'USD' : 'CNY';
+
   const fmtQuota = useCallback(
     (q) => {
-      const yuan = Number(q || 0) / quotaPerUnit;
-      return new Intl.NumberFormat('zh-CN', {
+      const val = Number(q || 0) / quotaPerUnit;
+      return new Intl.NumberFormat(currency === 'USD' ? 'en-US' : 'zh-CN', {
         style: 'currency',
-        currency: 'CNY',
+        currency,
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
-      }).format(yuan);
+      }).format(val);
     },
-    [quotaPerUnit],
+    [quotaPerUnit, currency],
   );
 
   const plans = overview?.plans || [];
@@ -708,11 +710,45 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
   const beginMembershipCheckout = async ({ modal, payload, fallbackDesc, paymentMethod }) => {
     const useMobileAlipayPage =
       paymentMethod === 'alipay_direct' && isMobileWalletViewport();
-    const popup = useMobileAlipayPage ? openPaymentWindow() : null;
+    const useCardExternalPage = paymentMethod === 'anyway_card';
+    const popup = useMobileAlipayPage || useCardExternalPage ? openPaymentWindow() : null;
     try {
       const res = await API.post('/api/beeftv/membership/orders/checkout', payload);
       const d = res?.data?.data || {};
       const resolvedMethod = d.payment_method || paymentMethod;
+      if (resolvedMethod === 'anyway_card') {
+        let targetHref = '';
+        try {
+          const parsed = new URL(String(d.checkout_url || ''));
+          if (parsed.protocol === 'https:') targetHref = parsed.toString();
+        } catch {
+          targetHref = '';
+        }
+        if (!targetHref) {
+          popup?.close();
+          throw new Error('Card checkout link is invalid. Please try again.');
+        }
+        if (popup && !popup.closed) {
+          popup.location.replace(targetHref);
+        }
+        setCheckoutOrder({
+          modal,
+          status: 'pending',
+          trade_no: d.trade_no,
+          payment_method: resolvedMethod,
+          currency: 'USD',
+          amount_usd: d.amount_usd,
+          amount_cny: '',
+          checkout_url: targetHref,
+          description: d.description || fallbackDesc,
+          code_url: '',
+          qr_embed: null,
+          qr_embed_validated: null,
+          opened_external: true,
+          expires_at: d.expires_at || '',
+        });
+        return;
+      }
       if (resolvedMethod === 'alipay_direct') {
         if (useMobileAlipayPage) {
           const targetHref = resolveAllowedAlipayGatewayURL(d.action_url);
@@ -791,7 +827,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       return;
     }
     if (!paymentMethod) {
-      setModalError('请选择微信支付或支付宝。');
+      setModalError(currency === 'USD' ? 'Please choose card checkout.' : '请选择微信支付或支付宝。');
       return;
     }
     await runModalAction(async () => {
@@ -909,7 +945,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       return;
     }
     if (!seatsModal.paymentMethod) {
-      setModalError('请选择微信支付或支付宝。');
+      setModalError(currency === 'USD' ? 'Please choose card checkout.' : '请选择微信支付或支付宝。');
       return;
     }
     await runModalAction(async () => {
@@ -1099,10 +1135,11 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
 
   const studioPlan = useMemo(() => plans.find((p) => p.code === 'studio') || null, [plans]);
   const subscribeCostFen = subscribeModal
-    ? computeSubscribeCostFen(
+    ? computeSubscribeCostMinor(
         subscribeModal.plan,
         subscribeModal.billingCycle,
         subscribeModal.extraSeats,
+        currency,
       )
     : 0;
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -1120,12 +1157,13 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     return Math.max(0, Math.min(100, maxSeats - currentLimit));
   }, [studioPlan, activeTeamDetail]);
   const seatExpansionCostFen = seatsModal
-    ? estimateSeatExpansionFen(
+    ? estimateSeatExpansionMinor(
         studioPlan,
         activeTeamDetail?.membership?.billing_cycle || 'monthly',
         seatsModal.addSeats,
         activeTeamDetail?.membership?.current_period_end || 0,
         nowSeconds,
+        currency,
       )
     : 0;
 
@@ -1274,6 +1312,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                   <MembershipPlansTab
                     plans={plans}
                     billingCycle={billingCycle}
+                    currency={currency}
                     personalMembership={personalMembership}
                     ownedTeams={ownedTeams}
                     membershipOrders={membershipOrders}
@@ -1351,6 +1390,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         isTeamOwner={isTeamOwner}
         teamDetail={activeTeamDetail}
         paymentMethods={paymentMethods}
+        currency={currency}
         checkoutOrder={checkoutOrder}
         checkoutCountdownSec={checkoutCountdownSec}
         checkoutReconciling={checkoutReconciling}

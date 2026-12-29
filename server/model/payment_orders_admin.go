@@ -57,6 +57,10 @@ func formatAdminMembershipOrderProductName(o BeefTVMembershipOrder) string {
 }
 
 func projectBeefTVMembershipOrderAsTopUp(o BeefTVMembershipOrder) *TopUp {
+	currency := strings.ToUpper(strings.TrimSpace(o.Currency))
+	if currency == "" {
+		currency = "CNY"
+	}
 	return &TopUp{
 		OrderKey:        fmt.Sprintf("%s:%d", AdminPaymentOrderTypeMembership, o.ID),
 		OrderSource:     AdminPaymentOrderTypeMembership,
@@ -64,7 +68,7 @@ func projectBeefTVMembershipOrderAsTopUp(o BeefTVMembershipOrder) *TopUp {
 		UserId:          o.UserID,
 		Amount:          0,
 		Money:           float64(o.AmountFen) / 100.0,
-		PaymentCurrency: "CNY",
+		PaymentCurrency: currency,
 		TradeNo:         o.TradeNo,
 		PaymentMethod:   o.PaymentMethod,
 		ProviderTradeNo: o.ProviderTradeNo,
@@ -126,10 +130,21 @@ func applyAdminMembershipOrderKeyword(tx *gorm.DB, query *gorm.DB, keyword strin
 	)
 }
 
+func scopeAdminMembershipOrderMarket(query *gorm.DB, market string) *gorm.DB {
+	switch market {
+	case WalletMarketGlobal:
+		return query.Where("UPPER(TRIM(currency)) = 'USD'")
+	case WalletMarketEnterprise:
+		return query.Where("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'")
+	default:
+		return query
+	}
+}
+
 func buildAdminPaymentOrdersUnionKeysQuery(tx *gorm.DB, market, keyword string, pageInfo *common.PageInfo) *gorm.DB {
 	topupKeysQ := applyAdminTopUpKeyword(tx, scopeUserTopUpMarket(tx.Model(&TopUp{}), market), keyword).
 		Select("0 AS source, id AS row_id, create_time")
-	memKeysQ := applyAdminMembershipOrderKeyword(tx, tx.Model(&BeefTVMembershipOrder{}), keyword).
+	memKeysQ := applyAdminMembershipOrderKeyword(tx, scopeAdminMembershipOrderMarket(tx.Model(&BeefTVMembershipOrder{}), market), keyword).
 		Select("1 AS source, id AS row_id, create_time")
 	return tx.Raw(
 		"SELECT source, row_id, create_time FROM ("+
@@ -152,7 +167,7 @@ func ListAdminPaymentOrders(keyword, market, orderType string, pageInfo *common.
 	}
 	includeTopups := normalizedType != AdminPaymentOrderTypeMembership
 	includeMemberships := normalizedType != AdminPaymentOrderTypeTopup &&
-		(market == "" || market == WalletMarketEnterprise) &&
+		(market == "" || market == WalletMarketEnterprise || market == WalletMarketGlobal) &&
 		DB != nil && DB.Migrator().HasTable(&BeefTVMembershipOrder{})
 
 	if !includeTopups && !includeMemberships {
@@ -181,7 +196,7 @@ func ListAdminPaymentOrders(keyword, market, orderType string, pageInfo *common.
 	}
 	if !includeTopups && includeMemberships {
 		var total int64
-		q := applyAdminMembershipOrderKeyword(DB, DB.Model(&BeefTVMembershipOrder{}), keyword)
+		q := applyAdminMembershipOrderKeyword(DB, scopeAdminMembershipOrderMarket(DB.Model(&BeefTVMembershipOrder{}), market), keyword)
 		if err := q.Count(&total).Error; err != nil {
 			return nil, 0, err
 		}
@@ -205,7 +220,7 @@ func ListAdminPaymentOrders(keyword, market, orderType string, pageInfo *common.
 	// Unified SQL path: count both sources and paginate by (create_time DESC, source ASC, id DESC)
 	// via a narrow 3-column ANSI-compatible UNION ALL subquery, then batch-hydrate only this page.
 	topupBase := applyAdminTopUpKeyword(DB, scopeUserTopUpMarket(DB.Model(&TopUp{}), market), keyword)
-	memBase := applyAdminMembershipOrderKeyword(DB, DB.Model(&BeefTVMembershipOrder{}), keyword)
+	memBase := applyAdminMembershipOrderKeyword(DB, scopeAdminMembershipOrderMarket(DB.Model(&BeefTVMembershipOrder{}), market), keyword)
 
 	var topupTotal int64
 	if err := topupBase.Count(&topupTotal).Error; err != nil {

@@ -171,14 +171,21 @@ func GetLogsStat(c *gin.Context) {
 			if sterr != nil {
 				common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersForUsersBetween failed: " + sterr.Error())
 			}
-			if market == "" || market == model.WalletMarketEnterprise {
-				btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersForUsersBetween(userIDs, startTimestamp, endTimestamp)
+			if market == "" || market == model.WalletMarketEnterprise || market == model.WalletMarketGlobal {
+				btCurrency := ""
+				if market == model.WalletMarketGlobal {
+					btCurrency = "USD"
+				} else if market == model.WalletMarketEnterprise {
+					btCurrency = "CNY"
+				}
+				btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersForUsersCurrencyBetween(userIDs, startTimestamp, endTimestamp, btCurrency)
 				if bterr != nil {
 					topupError = true
-					common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersForUsersBetween failed: " + bterr.Error())
+					common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersForUsersCurrencyBetween failed: " + bterr.Error())
 				} else if btSub.Count > 0 {
 					topup.Count += btSub.Count
 					topup.MoneyCNY += btSub.MoneyCNY
+					topup.MoneyUSD += btSub.MoneyUSD
 					subStat = model.MergeSubscriptionOrdersSummary(subStat, btSub)
 				}
 			}
@@ -198,14 +205,21 @@ func GetLogsStat(c *gin.Context) {
 		if sterr != nil {
 			common.SysError("GetLogsStat: SumSuccessfulSubscriptionOrdersBetween failed: " + sterr.Error())
 		}
-		if market == "" || market == model.WalletMarketEnterprise {
-			btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersBetween(startTimestamp, endTimestamp)
+		if market == "" || market == model.WalletMarketEnterprise || market == model.WalletMarketGlobal {
+			btCurrency := ""
+			if market == model.WalletMarketGlobal {
+				btCurrency = "USD"
+			} else if market == model.WalletMarketEnterprise {
+				btCurrency = "CNY"
+			}
+			btSub, bterr := model.SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween(startTimestamp, endTimestamp, btCurrency)
 			if bterr != nil {
 				topupError = true
-				common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersBetween failed: " + bterr.Error())
+				common.SysError("GetLogsStat: SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween failed: " + bterr.Error())
 			} else if btSub.Count > 0 {
 				topup.Count += btSub.Count
 				topup.MoneyCNY += btSub.MoneyCNY
+				topup.MoneyUSD += btSub.MoneyUSD
 				subStat = model.MergeSubscriptionOrdersSummary(subStat, btSub)
 			}
 		}

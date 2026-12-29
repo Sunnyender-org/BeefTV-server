@@ -15,21 +15,60 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
 
 const (
+	PaymentMethodAnywayCard                = "anyway_card"
 	beefTVMembershipPendingWindowSec       = 10 * 60
 	beefTVMembershipMaxPendingPerWindow    = 6
 	beefTVMembershipReconcileRetryAfterSec = 20
 	beefTVMembershipAlipayQRWidth          = 192
+	beefTVAnywayMembershipOrderExpirySec   = 3600
 )
 
 type beefTVMembershipPaymentMethodView struct {
 	Type string `json:"type"`
 	Name string `json:"name"`
+}
+
+func isAnywayMembershipTradeNo(tradeNo string) bool {
+	trimmed := strings.TrimSpace(tradeNo)
+	if len(trimmed) < 18 || len(trimmed) > 32 || !strings.HasPrefix(trimmed, "AWM") {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		isAlphaNum := (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+		if !isAlphaNum {
+			return false
+		}
+	}
+	return true
+}
+
+func anywayMembershipCardConfig() (setting.GlobalAnywayConfiguration, bool) {
+	cfg := setting.GetGlobalAnywayConfiguration()
+	ready := cfg.Enabled && cfg.CardEnabled && cfg.FlexibleAmount &&
+		strings.TrimSpace(cfg.MerchantAPIKey) != "" &&
+		strings.TrimSpace(cfg.ProductID) != ""
+	return cfg, ready
+}
+
+func availableBeefTVMembershipPaymentMethodsForSite(userID int, site service.SiteContext) []beefTVMembershipPaymentMethodView {
+	if site.Market == service.SiteMarketGlobal {
+		if _, ok := anywayMembershipCardConfig(); !ok {
+			return []beefTVMembershipPaymentMethodView{}
+		}
+		return []beefTVMembershipPaymentMethodView{{
+			Type: PaymentMethodAnywayCard,
+			Name: "Card (Visa / Mastercard)",
+		}}
+	}
+	return availableBeefTVMembershipPaymentMethods(userID)
 }
 
 func availableBeefTVMembershipPaymentMethods(userID int) []beefTVMembershipPaymentMethodView {
@@ -72,6 +111,10 @@ func newBeefTVMembershipTradeNo(prefix string) (string, error) {
 		if !operation_setting.IsAlipayDirectMembershipTradeNo(tradeNo) {
 			return "", errors.New("generated invalid alipay membership trade number")
 		}
+	case "AWM":
+		if !isAnywayMembershipTradeNo(tradeNo) {
+			return "", errors.New("generated invalid anyway membership trade number")
+		}
 	default:
 		return "", errors.New("unknown membership trade number prefix")
 	}
@@ -90,7 +133,12 @@ type beefTVMembershipCheckoutRequest struct {
 }
 
 func projectBeefTVMembershipOrder(o model.BeefTVMembershipOrder) gin.H {
-	return gin.H{
+	currency := strings.ToUpper(strings.TrimSpace(o.Currency))
+	if currency == "" {
+		currency = "CNY"
+	}
+	amountStr := decimal.New(o.AmountFen, -2).StringFixed(2)
+	view := gin.H{
 		"trade_no":               o.TradeNo,
 		"action":                 o.Action,
 		"plan_code":              o.PlanCode,
@@ -101,14 +149,22 @@ func projectBeefTVMembershipOrder(o model.BeefTVMembershipOrder) gin.H {
 		"team_name":              o.TeamName,
 		"extra_seats":            o.ExtraSeats,
 		"add_seats":              o.AddSeats,
+		"currency":               currency,
+		"amount_minor":           o.AmountFen,
 		"amount_fen":             o.AmountFen,
-		"amount_cny":             decimal.New(o.AmountFen, -2).StringFixed(2),
 		"payment_method":         o.PaymentMethod,
 		"status":                 o.Status,
 		"expires_at":             o.ExpiresAt,
 		"create_time":            o.CreateTime,
 		"complete_time":          o.CompleteTime,
 	}
+	if currency == "USD" {
+		view["amount_usd"] = amountStr
+		view["amount_cny"] = ""
+	} else {
+		view["amount_cny"] = amountStr
+	}
+	return view
 }
 
 func projectBeefTVMembershipOrders(orders []model.BeefTVMembershipOrder) []gin.H {
@@ -123,11 +179,15 @@ func projectBeefTVMembershipOrders(orders []model.BeefTVMembershipOrder) []gin.H
 // membership & seat payment orders (separate from compute wallet top-ups).
 // Route: GET /api/beeftv/membership/orders
 func ListBeefTVMembershipOrders(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
-	orders, err := model.ListUserBeefTVMembershipOrders(userID, 20)
+	orderCurrency := "CNY"
+	if middleware.GetSiteContext(c).Market == service.SiteMarketGlobal {
+		orderCurrency = "USD"
+	}
+	orders, err := model.ListUserBeefTVMembershipOrdersForCurrency(userID, 20, orderCurrency)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -142,7 +202,7 @@ func ListBeefTVMembershipOrders(c *gin.Context) {
 // compute wallet balance and never sets up balance auto-deduction.
 // Route: POST /api/beeftv/membership/orders/checkout
 func CreateBeefTVMembershipCheckout(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -151,8 +211,15 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
 		return
 	}
+	site := middleware.GetSiteContext(c)
+	isGlobal := site.Market == service.SiteMarketGlobal
 	method := strings.TrimSpace(req.PaymentMethod)
-	if method != PaymentMethodWeChatNative && method != PaymentMethodAlipayDirect {
+	if isGlobal {
+		if method != PaymentMethodAnywayCard {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Please choose card checkout"})
+			return
+		}
+	} else if method != PaymentMethodWeChatNative && method != PaymentMethodAlipayDirect {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请选择微信支付或支付宝"})
 		return
 	}
@@ -165,10 +232,18 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 		return
 	}
 	if pendingCount >= beefTVMembershipMaxPendingPerWindow {
-		c.JSON(http.StatusTooManyRequests, gin.H{"success": false, "message": "未支付会员订单过多，请先完成现有订单或稍后再试"})
+		msg := "未支付会员订单过多，请先完成现有订单或稍后再试"
+		if isGlobal {
+			msg = "Too many pending membership orders. Please complete or wait for an existing order to expire."
+		}
+		c.JSON(http.StatusTooManyRequests, gin.H{"success": false, "message": msg})
 		return
 	}
 
+	orderCurrency := "CNY"
+	if isGlobal {
+		orderCurrency = "USD"
+	}
 	quote, err := model.PrepareBeefTVMembershipOrderQuote(model.BeefTVMembershipOrderQuoteParams{
 		UserID:       userID,
 		Action:       req.Action,
@@ -178,17 +253,114 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 		TeamName:     req.TeamName,
 		ExtraSeats:   req.ExtraSeats,
 		AddSeats:     req.AddSeats,
+		Currency:     orderCurrency,
 	}, now)
 	if err != nil {
 		writeBeefTVDomainError(c, err)
 		return
 	}
 
-	site := middleware.GetSiteContext(c)
-	amountCNY := decimal.New(quote.AmountFen, -2).StringFixed(2)
+	amountFormatted := decimal.New(quote.AmountFen, -2).StringFixed(2)
 	moneyFloat := decimal.New(quote.AmountFen, -2).InexactFloat64()
 
 	switch method {
+	case PaymentMethodAnywayCard:
+		cfg, ready := anywayMembershipCardConfig()
+		if !ready {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Card checkout is temporarily unavailable"})
+			return
+		}
+		tradeNo, tErr := newBeefTVMembershipTradeNo("AWM")
+		if tErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to create membership order"})
+			return
+		}
+		expiresAt := time.Unix(nowUnix, 0).Add(beefTVAnywayMembershipOrderExpirySec * time.Second)
+		order := &model.BeefTVMembershipOrder{
+			TradeNo:       tradeNo,
+			UserID:        userID,
+			Action:        quote.Action,
+			PlanCode:      quote.PlanCode,
+			PlanName:      quote.PlanName,
+			BillingCycle:  quote.BillingCycle,
+			TeamPublicID:  quote.TeamPublicID,
+			TeamName:      quote.TeamName,
+			ExtraSeats:    quote.ExtraSeats,
+			AddSeats:      quote.AddSeats,
+			AmountFen:     quote.AmountFen,
+			Currency:      "USD",
+			Money:         moneyFloat,
+			PaymentMethod: PaymentMethodAnywayCard,
+			Status:        common.TopUpStatusPending,
+			EntryHost:     site.EntryHost,
+			ExpiresAt:     expiresAt.Unix(),
+			CreateTime:    nowUnix,
+			UpdatedAt:     nowUnix,
+		}
+		if err := model.CreateBeefTVMembershipOrder(order); err != nil {
+			if errors.Is(err, model.ErrBeefTVMembershipOrderConflict) || errors.Is(err, model.ErrBeefTVTeamNotFound) {
+				writeBeefTVDomainError(c, err)
+				return
+			}
+			log.Printf("membership anyway create order failed: trade_no=%s user_id=%d err=%v", tradeNo, userID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to create membership order"})
+			return
+		}
+		origin := strings.TrimRight(strings.TrimSpace(site.AppOrigin), "/")
+		if origin == "" {
+			origin = "https://beeftv.ai"
+		}
+		successURL := origin + "/console/cloud-space?tab=plans&payment_return=1&order_id=" + url.QueryEscape(tradeNo)
+		cancelURL := origin + "/console/cloud-space?tab=plans"
+		callCtx, cancel := context.WithTimeout(c.Request.Context(), weChatNativeRequestTimeout)
+		defer cancel()
+		session, sErr := createAnywayCheckoutSession(callCtx, service.AnywayCheckoutSessionInput{
+			ProductID:   cfg.ProductID,
+			AmountMinor: quote.AmountFen,
+			TradeNo:     tradeNo,
+			UserID:      userID,
+			SuccessURL:  successURL,
+			CancelURL:   cancelURL,
+		}, cfg)
+		if sErr != nil {
+			log.Printf("membership anyway CreateAnywayCheckoutSession failed: trade_no=%s user_id=%d err=%v", tradeNo, userID, sErr)
+			var httpErr *service.AnywaySessionHTTPError
+			if errors.As(sErr, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 {
+				_ = model.MarkBeefTVMembershipOrderFailed(tradeNo, time.Now().Unix())
+			}
+			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Unable to start card checkout. Please try again."})
+			return
+		}
+		if session.ID == "" || session.URL == "" || session.MerchantReference != tradeNo ||
+			!strings.EqualFold(session.Status, "CREATED") ||
+			!strings.EqualFold(session.Provider, "STRIPE") ||
+			session.Amount != quote.AmountFen || !strings.EqualFold(session.Currency, "USD") ||
+			session.Product.ProductID != cfg.ProductID {
+			log.Printf("membership anyway session mismatch: trade_no=%s session_id=%s status=%s provider=%s", tradeNo, session.ID, session.Status, session.Provider)
+			_ = model.MarkBeefTVMembershipOrderFailed(tradeNo, time.Now().Unix())
+			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Card checkout verification failed. Please try again."})
+			return
+		}
+		if bErr := model.SetBeefTVMembershipOrderProviderCheckoutID(tradeNo, session.ID); bErr != nil {
+			log.Printf("membership anyway bind session failed: trade_no=%s session_id=%s err=%v", tradeNo, session.ID, bErr)
+			_ = model.MarkBeefTVMembershipOrderFailed(tradeNo, time.Now().Unix())
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Unable to save card checkout session"})
+			return
+		}
+		order.ProviderCheckoutID = session.ID
+		common.ApiSuccess(c, gin.H{
+			"trade_no":       tradeNo,
+			"payment_method": PaymentMethodAnywayCard,
+			"currency":       "USD",
+			"amount_minor":   quote.AmountFen,
+			"amount_usd":     amountFormatted,
+			"description":    quote.Description,
+			"checkout_url":   session.URL,
+			"expires_at":     expiresAt.Format(time.RFC3339),
+			"order":          projectBeefTVMembershipOrder(*order),
+		})
+		return
+
 	case PaymentMethodWeChatNative:
 		cfg := operation_setting.GetWeChatPayNativeConfig()
 		if !cfg.Configured() {
@@ -269,7 +441,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 			"trade_no":       tradeNo,
 			"payment_method": PaymentMethodWeChatNative,
 			"amount_fen":     quote.AmountFen,
-			"amount_cny":     amountCNY,
+			"amount_cny":     amountFormatted,
 			"description":    quote.Description,
 			"code_url":       orderResp.CodeURL,
 			"expires_at":     orderResp.ExpiresAt.Format(time.RFC3339),
@@ -380,7 +552,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 			"trade_no":       tradeNo,
 			"payment_method": PaymentMethodAlipayDirect,
 			"amount_fen":     quote.AmountFen,
-			"amount_cny":     amountCNY,
+			"amount_cny":     amountFormatted,
 			"description":    quote.Description,
 			"action_url":     form.ActionURL,
 			"fields":         form.Fields,
@@ -399,7 +571,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 // owned membership order and atomically activates the membership/seats once paid.
 // Route: POST /api/beeftv/membership/orders/reconcile
 func ReconcileBeefTVMembershipOrder(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -417,6 +589,16 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 		return
 	}
 	if order == nil || order.UserID != userID {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		return
+	}
+	site := middleware.GetSiteContext(c)
+	orderCurrency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if orderCurrency == "" {
+		orderCurrency = "CNY"
+	}
+	if (site.Market == service.SiteMarketGlobal && orderCurrency != "USD") ||
+		(site.Market == service.SiteMarketEnterprise && orderCurrency == "USD") {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
 		return
 	}
@@ -438,6 +620,109 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 	}
 
 	switch order.PaymentMethod {
+	case PaymentMethodAnywayCard:
+		cfg := setting.GetGlobalAnywayConfiguration()
+		if strings.TrimSpace(cfg.MerchantAPIKey) == "" {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Card checkout is temporarily unavailable"})
+			return
+		}
+		if strings.TrimSpace(order.ProviderCheckoutID) == "" {
+			common.ApiSuccess(c, gin.H{
+				"status":      common.TopUpStatusPending,
+				"settled":     false,
+				"retry_after": beefTVMembershipReconcileRetryAfterSec,
+				"message":     "Checkout session is not confirmed yet. Please check again shortly.",
+				"order":       projectBeefTVMembershipOrder(*order),
+			})
+			return
+		}
+		qCtx, cancel := context.WithTimeout(c.Request.Context(), weChatNativeRequestTimeout)
+		defer cancel()
+		session, qErr := getAnywayCheckoutSession(qCtx, order.ProviderCheckoutID, cfg)
+		if qErr != nil {
+			log.Printf("membership anyway reconcile session failed: trade_no=%s err=%v", order.TradeNo, qErr)
+			common.ApiSuccess(c, gin.H{
+				"status":      common.TopUpStatusPending,
+				"settled":     false,
+				"retry_after": beefTVMembershipReconcileRetryAfterSec,
+				"message":     "Unable to verify payment status right now. Please try again shortly.",
+				"order":       projectBeefTVMembershipOrder(*order),
+			})
+			return
+		}
+		if session.ID != order.ProviderCheckoutID || session.MerchantReference != order.TradeNo ||
+			session.Amount != order.AmountFen || !strings.EqualFold(session.Currency, "USD") ||
+			(session.Provider != "" && !strings.EqualFold(session.Provider, "STRIPE")) ||
+			(session.Product.ProductID != "" && !cfg.AcceptsSettlementProduct(session.Product.ProductID)) {
+			common.SecurityAlert("anyway_membership_reconcile_mismatch", fmt.Sprintf("trade_no=%s user_id=%d", order.TradeNo, userID))
+			common.ApiSuccess(c, gin.H{"status": common.TopUpStatusPending, "settled": false, "message": "Payment verification mismatch. Please contact support."})
+			return
+		}
+		if strings.TrimSpace(session.OrderID) != "" {
+			authoritative, oErr := getAnywayOrder(session.OrderID, cfg)
+			if oErr != nil {
+				log.Printf("membership anyway reconcile order failed: trade_no=%s order_id=%s err=%v", order.TradeNo, session.OrderID, oErr)
+				common.ApiSuccess(c, gin.H{
+					"status":      common.TopUpStatusPending,
+					"settled":     false,
+					"retry_after": beefTVMembershipReconcileRetryAfterSec,
+					"message":     "Unable to verify payment status right now. Please try again shortly.",
+					"order":       projectBeefTVMembershipOrder(*order),
+				})
+				return
+			}
+			if authoritative.OrderID == session.OrderID && strings.EqualFold(authoritative.Status, "PAID") {
+				LockOrder(order.TradeNo)
+				completedOrder, res, _, compErr := settleVerifiedAnywayMembershipOrder(order, authoritative, cfg, "Anyway Card")
+				UnlockOrder(order.TradeNo)
+				if compErr != nil {
+					log.Printf("membership anyway reconcile complete failed: trade_no=%s err=%v", order.TradeNo, compErr)
+					common.ApiSuccess(c, gin.H{"status": common.TopUpStatusPending, "settled": false, "message": "Payment received but activation failed. Please contact support."})
+					return
+				}
+				payload := gin.H{
+					"status":      common.TopUpStatusSuccess,
+					"settled":     true,
+					"trade_state": authoritative.Status,
+					"order":       projectBeefTVMembershipOrder(*completedOrder),
+				}
+				if res != nil {
+					payload["membership"] = res.Membership
+					if res.Team != nil {
+						payload["team"] = gin.H{"id": res.Team.PublicID, "name": res.Team.Name}
+					}
+				}
+				common.ApiSuccess(c, payload)
+				return
+			}
+			if authoritative.OrderID == session.OrderID && authoritative.MerchantReference == order.TradeNo && strings.EqualFold(authoritative.Status, "FAILED") {
+				if strings.EqualFold(session.Status, "EXPIRED") || strings.EqualFold(session.Status, "CANCELED") || strings.EqualFold(session.Status, "CANCELLED") {
+					expireOrReturnSettledMembershipOrder(c, order, session.Status)
+					return
+				}
+				common.ApiSuccess(c, gin.H{
+					"status":      common.TopUpStatusPending,
+					"settled":     false,
+					"trade_state": authoritative.Status,
+					"retry_after": beefTVMembershipReconcileRetryAfterSec,
+					"order":       projectBeefTVMembershipOrder(*order),
+				})
+				return
+			}
+		}
+		if strings.EqualFold(session.Status, "EXPIRED") || strings.EqualFold(session.Status, "CANCELED") || strings.EqualFold(session.Status, "CANCELLED") {
+			expireOrReturnSettledMembershipOrder(c, order, session.Status)
+			return
+		}
+		common.ApiSuccess(c, gin.H{
+			"status":      common.TopUpStatusPending,
+			"settled":     false,
+			"trade_state": session.Status,
+			"retry_after": beefTVMembershipReconcileRetryAfterSec,
+			"order":       projectBeefTVMembershipOrder(*order),
+		})
+		return
+
 	case PaymentMethodWeChatNative:
 		cfg := operation_setting.GetWeChatPayNativeConfig()
 		if !cfg.Configured() {
@@ -652,6 +937,81 @@ func expireOrReturnSettledMembershipOrder(c *gin.Context, order *model.BeefTVMem
 	})
 }
 
+// settleVerifiedAnywayMembershipOrder validates every authoritative Anyway order
+// fact against the stored USD membership order and completes activation atomically.
+// Caller must hold LockOrder(order.TradeNo).
+func settleVerifiedAnywayMembershipOrder(order *model.BeefTVMembershipOrder, authoritative service.AnywayOrder, config setting.GlobalAnywayConfiguration, channelLabel string) (*model.BeefTVMembershipOrder, *model.BeefTVSubscribeResult, bool, error) {
+	if order == nil || order.PaymentMethod != PaymentMethodAnywayCard || !strings.EqualFold(strings.TrimSpace(order.Currency), "USD") {
+		return nil, nil, false, errors.New("membership order channel or currency mismatch")
+	}
+	if !strings.EqualFold(authoritative.Status, "PAID") {
+		return nil, nil, false, errors.New("Anyway order is not paid")
+	}
+	if authoritative.Refunded || authoritative.AmountRefunded > 0 || authoritative.Disputed {
+		return nil, nil, false, errors.New("Anyway order requires refund or dispute reconciliation")
+	}
+	if !strings.EqualFold(strings.TrimSpace(authoritative.Currency), "USD") ||
+		authoritative.MerchantReference != order.TradeNo ||
+		!config.AcceptsSettlementProduct(authoritative.ProductID) ||
+		strings.TrimSpace(order.ProviderCheckoutID) == "" ||
+		authoritative.CheckoutSessionID != order.ProviderCheckoutID ||
+		authoritative.AmountCents != order.AmountFen ||
+		strings.TrimSpace(authoritative.OrderID) == "" {
+		return nil, nil, false, errors.New("Anyway membership order facts mismatch")
+	}
+	completed, subRes, transitioned, compErr := model.CompleteBeefTVMembershipOrder(order.TradeNo, authoritative.OrderID, authoritative.AmountCents, time.Now())
+	if compErr != nil {
+		return nil, nil, false, compErr
+	}
+	if transitioned {
+		_ = model.InvalidateUserCache(completed.UserID)
+		recordBeefTVMembershipPurchaseLog(completed, subRes, channelLabel)
+	}
+	return completed, subRes, transitioned, nil
+}
+
+// handleAnywayMembershipNotify settles verified Anyway webhooks for AWM...
+// standalone BeefTV Global USD membership orders without touching compute wallets.
+func handleAnywayMembershipNotify(c *gin.Context, authoritative service.AnywayOrder, config setting.GlobalAnywayConfiguration, webhookID string) {
+	LockOrder(authoritative.MerchantReference)
+	defer UnlockOrder(authoritative.MerchantReference)
+
+	if webhookID != "" && common.IsWebhookEventProcessed("anyway:"+webhookID) {
+		c.JSON(http.StatusOK, gin.H{"success": true, "replayed": true})
+		return
+	}
+
+	order, err := model.FindBeefTVMembershipOrderByTradeNo(authoritative.MerchantReference)
+	if err != nil {
+		log.Printf("anyway membership notify query failed: trade_no=%s err=%v", authoritative.MerchantReference, err)
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	if order == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "membership order not found"})
+		return
+	}
+	if order.Status != common.TopUpStatusPending && order.Status != common.TopUpStatusSuccess {
+		common.SecurityAlert("anyway_membership_status_mismatch", fmt.Sprintf("trade_no=%s status=%s", order.TradeNo, order.Status))
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid membership order status"})
+		return
+	}
+	_, _, transitioned, compErr := settleVerifiedAnywayMembershipOrder(order, authoritative, config, "Anyway Card webhook")
+	if compErr != nil {
+		log.Printf("anyway membership notify settle failed: trade_no=%s err=%v", order.TradeNo, compErr)
+		if errors.Is(compErr, model.ErrDatabase) {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": compErr.Error()})
+		return
+	}
+	if webhookID != "" {
+		common.MarkWebhookEventProcessed("anyway:" + webhookID)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "replayed": !transitioned})
+}
+
 // handleWeChatMembershipNotify settles verified WeChat Pay Native callbacks for
 // WXM... standalone BeefTV membership orders.
 func handleWeChatMembershipNotify(c *gin.Context, tx *service.WeChatPayTransaction, dedupKey string) {
@@ -817,7 +1177,7 @@ func handleAlipayMembershipReturn(c *gin.Context, outTradeNo string, queryValues
 // Route: GET /v1/beeftv/membership (TokenAuth + loadBeefTVConnection)
 func GetDesktopBeefTVMembership(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+	if _, _, _, ok := loadBeefTVMembershipConnection(c); !ok {
 		return
 	}
 	GetBeefTVMembership(c)
@@ -826,10 +1186,10 @@ func GetDesktopBeefTVMembership(c *gin.Context) {
 // CreateDesktopBeefTVMembershipCheckout creates a standalone WeChat Native or
 // Alipay Direct (embedded QR) membership/seat order for a connected Desktop client.
 // It never touches compute wallet balances or creates auto-deduct agreements.
-// Route: POST /v1/beeftv/membership/orders/checkout (TokenAuth + loadBeefTVConnection)
+// Route: POST /v1/beeftv/membership/orders/checkout (TokenAuth + loadBeefTVMembershipConnection)
 func CreateDesktopBeefTVMembershipCheckout(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+	if _, _, _, ok := loadBeefTVMembershipConnection(c); !ok {
 		return
 	}
 	CreateBeefTVMembershipCheckout(c)
@@ -840,7 +1200,7 @@ func CreateDesktopBeefTVMembershipCheckout(c *gin.Context) {
 // Route: GET /v1/beeftv/membership/orders/status (TokenAuth + DesktopTopUpStatusRateLimit)
 func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
 	}
@@ -859,6 +1219,16 @@ func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
 		return
 	}
+	site := middleware.GetSiteContext(c)
+	orderCurrency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if orderCurrency == "" {
+		orderCurrency = "CNY"
+	}
+	if (site.Market == service.SiteMarketGlobal && orderCurrency != "USD") ||
+		(site.Market == service.SiteMarketEnterprise && orderCurrency == "USD") {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		return
+	}
 	common.ApiSuccess(c, gin.H{
 		"trade_no": order.TradeNo,
 		"status":   order.Status,
@@ -872,7 +1242,7 @@ func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 // Route: POST /v1/beeftv/membership/orders/reconcile (TokenAuth + EpayReconcileRateLimit)
 func ReconcileDesktopBeefTVMembershipOrder(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	if _, _, _, ok := loadBeefTVConnection(c); !ok {
+	if _, _, _, ok := loadBeefTVMembershipConnection(c); !ok {
 		return
 	}
 	ReconcileBeefTVMembershipOrder(c)

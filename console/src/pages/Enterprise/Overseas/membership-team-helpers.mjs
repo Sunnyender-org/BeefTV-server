@@ -79,18 +79,70 @@ export function formatFenCNY(fen) {
   }).format(yuan);
 }
 
-export function computeSubscribeCostFen(plan, billingCycle = 'monthly', extraSeats = 0) {
+export function formatMinorCurrency(minor, currency = 'CNY') {
+  const norm = String(currency || 'CNY').trim().toUpperCase();
+  if (norm !== 'USD') {
+    return formatFenCNY(minor);
+  }
+  const value = Number(minor || 0);
+  if (!Number.isFinite(value)) return '$0';
+  const dollars = value / 100;
+  const isWhole = value % 100 === 0;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(dollars);
+}
+
+export function computeSubscribeCostMinor(plan, billingCycle = 'monthly', extraSeats = 0, currency = 'CNY') {
   if (!plan) return 0;
+  const isUSD = String(currency || 'CNY').trim().toUpperCase() === 'USD';
   const cycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
-  const baseFen = cycle === 'yearly' ? Number(plan.yearly_price_fen || 0) : Number(plan.monthly_price_fen || 0);
-  if (plan.scope !== 'team') return baseFen;
+  const baseMinor = isUSD
+    ? (cycle === 'yearly' ? Number(plan.yearly_price_usd_cents || 0) : Number(plan.monthly_price_usd_cents || 0))
+    : (cycle === 'yearly' ? Number(plan.yearly_price_fen || 0) : Number(plan.monthly_price_fen || 0));
+  if (plan.scope !== 'team') return baseMinor;
   const seats = Math.max(0, Math.floor(Number(extraSeats) || 0));
-  const monthlySeatFen = Number(plan.extra_seat_monthly_fen || 0);
-  const rawYearlySeatFen = Number(plan.extra_seat_yearly_fen || 0);
-  const seatUnitFen = cycle === 'yearly'
-    ? (rawYearlySeatFen > 0 ? rawYearlySeatFen : monthlySeatFen * 12)
-    : monthlySeatFen;
-  return baseFen + seats * seatUnitFen;
+  const monthlySeatMinor = isUSD ? Number(plan.extra_seat_monthly_usd_cents || 0) : Number(plan.extra_seat_monthly_fen || 0);
+  const rawYearlySeatMinor = isUSD ? Number(plan.extra_seat_yearly_usd_cents || 0) : Number(plan.extra_seat_yearly_fen || 0);
+  const seatUnitMinor = cycle === 'yearly'
+    ? (rawYearlySeatMinor > 0 ? rawYearlySeatMinor : monthlySeatMinor * 12)
+    : monthlySeatMinor;
+  return baseMinor + seats * seatUnitMinor;
+}
+
+export function computeSubscribeCostFen(plan, billingCycle = 'monthly', extraSeats = 0) {
+  return computeSubscribeCostMinor(plan, billingCycle, extraSeats, 'CNY');
+}
+
+export function estimateSeatExpansionMinor(
+  plan,
+  billingCycle = 'monthly',
+  addSeats = 1,
+  periodEndUnix = 0,
+  nowUnix = Math.floor(Date.now() / 1000),
+  currency = 'CNY',
+) {
+  const isUSD = String(currency || 'CNY').trim().toUpperCase() === 'USD';
+  const count = Math.max(0, Math.floor(Number(addSeats) || 0));
+  if (!plan || count <= 0) return 0;
+  const monthlySeatMinor = isUSD ? Number(plan.extra_seat_monthly_usd_cents || 0) : Number(plan.extra_seat_monthly_fen || 0);
+  const rawYearlySeatMinor = isUSD ? Number(plan.extra_seat_yearly_usd_cents || 0) : Number(plan.extra_seat_yearly_fen || 0);
+  const yearlySeatMinor = rawYearlySeatMinor > 0 ? rawYearlySeatMinor : monthlySeatMinor * 12;
+  const remainingSec = Math.max(0, Number(periodEndUnix || 0) - Number(nowUnix || 0));
+  let months = 1;
+  if (remainingSec > 0) {
+    months = Math.min(12, Math.max(1, Math.ceil(remainingSec / (30 * 86400))));
+  }
+  let perSeatMinor = monthlySeatMinor * months;
+  if (billingCycle === 'yearly' && yearlySeatMinor > 0) {
+    if (remainingSec >= 335 * 86400 || perSeatMinor > yearlySeatMinor) {
+      perSeatMinor = yearlySeatMinor;
+    }
+  }
+  return count * perSeatMinor;
 }
 
 export function estimateSeatExpansionFen(
@@ -100,23 +152,7 @@ export function estimateSeatExpansionFen(
   periodEndUnix = 0,
   nowUnix = Math.floor(Date.now() / 1000),
 ) {
-  const count = Math.max(0, Math.floor(Number(addSeats) || 0));
-  if (!plan || count <= 0) return 0;
-  const monthlySeatFen = Number(plan.extra_seat_monthly_fen || 0);
-  const rawYearlySeatFen = Number(plan.extra_seat_yearly_fen || 0);
-  const yearlySeatFen = rawYearlySeatFen > 0 ? rawYearlySeatFen : monthlySeatFen * 12;
-  const remainingSec = Math.max(0, Number(periodEndUnix || 0) - Number(nowUnix || 0));
-  let months = 1;
-  if (remainingSec > 0) {
-    months = Math.min(12, Math.max(1, Math.ceil(remainingSec / (30 * 86400))));
-  }
-  let perSeatFen = monthlySeatFen * months;
-  if (billingCycle === 'yearly' && yearlySeatFen > 0) {
-    if (remainingSec >= 335 * 86400 || perSeatFen > yearlySeatFen) {
-      perSeatFen = yearlySeatFen;
-    }
-  }
-  return count * perSeatFen;
+  return estimateSeatExpansionMinor(plan, billingCycle, addSeats, periodEndUnix, nowUnix, 'CNY');
 }
 
 export function validateCNYInput(raw, { allowZero = false, max = 1000000 } = {}) {

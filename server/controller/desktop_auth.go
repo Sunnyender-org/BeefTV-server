@@ -499,6 +499,47 @@ func loadBeefTVConnection(c *gin.Context) (*model.DesktopAuthDevice, *model.Toke
 	return device, token, user, true
 }
 
+func loadBeefTVMembershipConnection(c *gin.Context) (*model.DesktopAuthDevice, *model.Token, *model.User, bool) {
+	site := middleware.GetSiteContext(c)
+	if site.Market == service.SiteMarketEnterprise {
+		return loadBeefTVConnection(c)
+	}
+	if site.Market != service.SiteMarketGlobal || site.Brand != "beeftv" {
+		desktopAuthError(c, http.StatusForbidden, "invalid_request")
+		return nil, nil, nil, false
+	}
+	tokenId := c.GetInt("token_id")
+	userId := c.GetInt("id")
+	device, err := model.GetDesktopAuthDeviceForConnection(tokenId, userId, desktopAuthBeefTVClientID, service.SiteMarketGlobal)
+	if err != nil {
+		if errors.Is(err, model.ErrDesktopAuthConnectionDenied) {
+			isWebToken, webErr := model.HasWebAuthTokenForConnection(tokenId, userId, webAuthClientID)
+			if webErr != nil {
+				desktopAuthError(c, http.StatusInternalServerError, "internal")
+				return nil, nil, nil, false
+			}
+			if !isWebToken {
+				desktopAuthError(c, http.StatusForbidden, "desktop_token_required")
+				return nil, nil, nil, false
+			}
+		} else {
+			desktopAuthError(c, http.StatusInternalServerError, "internal")
+			return nil, nil, nil, false
+		}
+	}
+	token, err := model.GetTokenById(tokenId)
+	if err != nil || token.UserId != userId || token.EffectiveSiteScope() != model.WalletMarketGlobal {
+		desktopAuthError(c, http.StatusForbidden, "desktop_token_required")
+		return nil, nil, nil, false
+	}
+	user, err := model.GetUserById(userId, false)
+	if err != nil {
+		desktopAuthError(c, http.StatusBadRequest, "invalid_request")
+		return nil, nil, nil, false
+	}
+	return device, token, user, true
+}
+
 func writeDesktopAuthTokenResponse(c *gin.Context, profile desktopAuthClientProfile, origin string, device *model.DesktopAuthDevice) {
 	token, err := model.GetTokenById(device.TokenId)
 	if err != nil || token.UserId != device.UserId {

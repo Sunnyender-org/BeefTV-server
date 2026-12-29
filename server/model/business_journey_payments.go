@@ -1,8 +1,10 @@
 package model
 
 import (
-	"github.com/QuantumNous/new-api/common"
 	"sort"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 type journeyPayment struct {
@@ -97,17 +99,31 @@ func loadJourneyPayments(ids []int, market string, now int64) (map[int][]journey
 				out[s.UserId] = append(out[s.UserId], journeyPayment{order: s.TradeNo, at: s.CompleteTime, usd: usd, cny: cny})
 			}
 		}
-		if (market == BusinessMarketConsolidated || market == BusinessMarketEnterprise) &&
+		if (market == BusinessMarketConsolidated || market == BusinessMarketEnterprise || market == BusinessMarketGlobal) &&
 			DB != nil && DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
+			q := DB.Where("user_id IN ? AND status = ? AND complete_time > 0 AND complete_time <= ?", batch, common.TopUpStatusSuccess, now)
+			if market == BusinessMarketGlobal {
+				q = q.Where("UPPER(TRIM(currency)) = 'USD'")
+			} else if market == BusinessMarketEnterprise {
+				q = q.Where("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'")
+			}
 			var btOrders []BeefTVMembershipOrder
-			if err := DB.Where("user_id IN ? AND status = ? AND complete_time > 0 AND complete_time <= ?", batch, common.TopUpStatusSuccess, now).Find(&btOrders).Error; err != nil {
+			if err := q.Find(&btOrders).Error; err != nil {
 				return nil, err
 			}
 			for _, o := range btOrders {
+				amt := float64(o.AmountFen) / 100.0
+				var cny, usd float64
+				if strings.EqualFold(strings.TrimSpace(o.Currency), "USD") {
+					usd = amt
+				} else {
+					cny = amt
+				}
 				out[o.UserID] = append(out[o.UserID], journeyPayment{
 					order: o.TradeNo,
 					at:    o.CompleteTime,
-					cny:   float64(o.AmountFen) / 100.0,
+					usd:   usd,
+					cny:   cny,
 				})
 			}
 		}

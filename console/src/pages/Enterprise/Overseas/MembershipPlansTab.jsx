@@ -1,10 +1,13 @@
 import React from 'react';
 import { Check } from 'lucide-react';
-import { formatBytes, formatDateTimeShort, formatFenCNY } from './membership-team-helpers.mjs';
+import { formatBytes, formatDateTimeShort, formatMinorCurrency } from './membership-team-helpers.mjs';
 
-function formatPaymentMethodLabel(method) {
+function formatPaymentMethodLabel(method, currency = 'CNY') {
   if (method === 'wechat_native') return '微信支付';
   if (method === 'alipay_direct') return '支付宝';
+  if (method === 'anyway_card') {
+    return String(currency || 'CNY').toUpperCase() === 'USD' ? 'Card (Visa / Mastercard)' : '银行卡支付';
+  }
   return method || '在线支付';
 }
 
@@ -26,6 +29,7 @@ function formatOrderStatus(status) {
 export default function MembershipPlansTab({
   plans,
   billingCycle,
+  currency = 'CNY',
   personalMembership,
   ownedTeams,
   membershipOrders = [],
@@ -34,6 +38,7 @@ export default function MembershipPlansTab({
   onSubscribe,
   onRecheckOrder,
 }) {
+  const isUSD = String(currency || 'CNY').trim().toUpperCase() === 'USD';
   return (
     <section aria-label='会员方案'>
       <div className='enterprise-plans-grid'>
@@ -42,18 +47,16 @@ export default function MembershipPlansTab({
           const isStudio = plan.scope === 'team';
           const isCurrentPersonal =
             !isStudio && personalMembership?.plan_code === plan.code;
-          const priceFen =
-            billingCycle === 'yearly'
-              ? plan.yearly_price_fen
-              : plan.monthly_price_fen;
-          const seatFen =
-            billingCycle === 'yearly'
-              ? plan.extra_seat_yearly_fen
-              : plan.extra_seat_monthly_fen;
+          const monthlyMinor = isUSD ? Number(plan.monthly_price_usd_cents || 0) : Number(plan.monthly_price_fen || 0);
+          const yearlyMinor = isUSD ? Number(plan.yearly_price_usd_cents || 0) : Number(plan.yearly_price_fen || 0);
+          const priceMinor = billingCycle === 'yearly' ? yearlyMinor : monthlyMinor;
+          const seatMinor = isUSD
+            ? (billingCycle === 'yearly' ? Number(plan.extra_seat_yearly_usd_cents || 0) : Number(plan.extra_seat_monthly_usd_cents || 0))
+            : (billingCycle === 'yearly' ? Number(plan.extra_seat_yearly_fen || 0) : Number(plan.extra_seat_monthly_fen || 0));
           const cycleUnit = billingCycle === 'yearly' ? '/ 年' : '/ 月';
-          const yearlySaveFen =
-            !isFree && plan.monthly_price_fen > 0 && plan.yearly_price_fen > 0
-              ? Math.max(0, plan.monthly_price_fen * 12 - plan.yearly_price_fen)
+          const yearlySaveMinor =
+            !isFree && monthlyMinor > 0 && yearlyMinor > 0
+              ? Math.max(0, monthlyMinor * 12 - yearlyMinor)
               : 0;
 
           return (
@@ -74,11 +77,11 @@ export default function MembershipPlansTab({
               </div>
 
               <div className='enterprise-plan-price'>
-                <strong>{isFree ? '¥0' : formatFenCNY(priceFen)}</strong>
+                <strong>{isFree ? formatMinorCurrency(0, currency) : formatMinorCurrency(priceMinor, currency)}</strong>
                 {!isFree && <span>{cycleUnit}</span>}
-                {billingCycle === 'yearly' && yearlySaveFen > 0 && (
+                {billingCycle === 'yearly' && yearlySaveMinor > 0 && (
                   <span className='enterprise-pill enterprise-pill--success'>
-                    省 {formatFenCNY(yearlySaveFen)}
+                    省 {formatMinorCurrency(yearlySaveMinor, currency)}
                   </span>
                 )}
               </div>
@@ -122,10 +125,10 @@ export default function MembershipPlansTab({
                     </span>
                   </li>
                 )}
-                {isStudio && seatFen > 0 && (
+                {isStudio && seatMinor > 0 && (
                   <li>
                     <Check aria-hidden='true' />
-                    <span>增购席位 {formatFenCNY(seatFen)} / 人 {cycleUnit}</span>
+                    <span>增购席位 {formatMinorCurrency(seatMinor, currency)} / 人 {cycleUnit}</span>
                   </li>
                 )}
               </ul>
@@ -187,9 +190,11 @@ export default function MembershipPlansTab({
                         <div className='enterprise-order-title'>{title}</div>
                         <div className='enterprise-order-sub'>{o.trade_no}</div>
                       </td>
-                      <td>{formatPaymentMethodLabel(o.payment_method)}</td>
+                      <td>{formatPaymentMethodLabel(o.payment_method, o.currency || currency)}</td>
                       <td className='tabular-nums'>
-                        {o.amount_cny ? `¥${o.amount_cny}` : formatFenCNY(o.amount_fen)}
+                        {String(o.currency || '').toUpperCase() === 'USD'
+                          ? (o.amount_usd ? `$${o.amount_usd}` : formatMinorCurrency(o.amount_minor ?? o.amount_fen, 'USD'))
+                          : (o.amount_cny ? `¥${o.amount_cny}` : formatMinorCurrency(o.amount_fen, 'CNY'))}
                       </td>
                       <td>
                         <span className={`enterprise-pill enterprise-pill--${st.tone}`}>

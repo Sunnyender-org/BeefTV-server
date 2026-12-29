@@ -1,6 +1,7 @@
 const BEEFTV_PAYMENT_METHOD_LABELS = {
   wechat_native: '微信支付',
   alipay_direct: '支付宝',
+  anyway_card: 'Card (Visa / Mastercard)',
 };
 
 const BEEFTV_LIMIT_REASON_LABELS = {
@@ -57,6 +58,19 @@ export const formatBeefTVMembershipPurchaseAmount = (record, other) => {
     record?.type !== 1 ||
     other?.category !== 'beeftv_membership_purchase'
   ) {
+    return null;
+  }
+  const currency = String(other?.currency || 'CNY').trim().toUpperCase();
+  if (currency === 'USD') {
+    const usdStr = String(other?.amount_usd || '').trim();
+    const usdNum = Number(usdStr);
+    if (usdStr && Number.isFinite(usdNum) && usdNum > 0) {
+      return `$${usdNum.toFixed(2)}`;
+    }
+    const minor = Number(other?.amount_minor ?? other?.amount_fen);
+    if (Number.isFinite(minor) && minor > 0) {
+      return `$${(minor / 100).toFixed(2)}`;
+    }
     return null;
   }
   const fen = Number(other?.amount_fen);

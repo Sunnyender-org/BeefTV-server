@@ -904,6 +904,39 @@ func effectiveExtraSeatYearlyFen(plan *BeefTVMembershipPlan) int64 {
 	return plan.ExtraSeatMonthlyFen * 12
 }
 
+func effectiveExtraSeatYearlyUSDCents(plan *BeefTVMembershipPlan) int64 {
+	if plan == nil {
+		return 0
+	}
+	if plan.ExtraSeatYearlyUSDCents > 0 {
+		return plan.ExtraSeatYearlyUSDCents
+	}
+	return plan.ExtraSeatMonthlyUSDCents * 12
+}
+
+func computeSubscriptionPriceMinor(plan *BeefTVMembershipPlan, cycle string, extraSeats int, currency string) (int64, error) {
+	if !strings.EqualFold(strings.TrimSpace(currency), "USD") {
+		return computeSubscriptionPriceFen(plan, cycle, extraSeats)
+	}
+	if plan == nil {
+		return 0, ErrBeefTVPlanNotFound
+	}
+	if extraSeats < 0 {
+		return 0, ErrBeefTVInvalidSeatCount
+	}
+	if plan.MaxSeats > 0 && plan.IncludedSeats+extraSeats > plan.MaxSeats {
+		return 0, fmt.Errorf("%w: up to %d seats supported", ErrBeefTVInvalidSeatCount, plan.MaxSeats)
+	}
+	switch cycle {
+	case BeefTVBillingCycleMonthly:
+		return plan.MonthlyPriceUSDCents + int64(extraSeats)*plan.ExtraSeatMonthlyUSDCents, nil
+	case BeefTVBillingCycleYearly:
+		return plan.YearlyPriceUSDCents + int64(extraSeats)*effectiveExtraSeatYearlyUSDCents(plan), nil
+	default:
+		return 0, ErrBeefTVInvalidBillingCycle
+	}
+}
+
 func computeSubscriptionPriceFen(plan *BeefTVMembershipPlan, cycle string, extraSeats int) (int64, error) {
 	if plan == nil {
 		return 0, ErrBeefTVPlanNotFound
@@ -928,6 +961,37 @@ func computeSubscriptionPriceFen(plan *BeefTVMembershipPlan, cycle string, extra
 // Uses billing-cycle-aware pricing: 30-day remaining months × monthly seat price, capped at the
 // yearly seat price for yearly memberships (so adding seats on a 12-month yearly plan never
 // costs more than the advertised annual seat price).
+// ComputeSeatExpansionPriceMinor computes the exact minor-unit cost (CNY fen or USD cents)
+// for adding `addSeats` mid-cycle using the same 30-day remaining month & yearly cap formula.
+func ComputeSeatExpansionPriceMinor(plan *BeefTVMembershipPlan, billingCycle string, addSeats int, nowUnix, periodEnd int64, currency string) int64 {
+	if !strings.EqualFold(strings.TrimSpace(currency), "USD") {
+		return ComputeSeatExpansionPriceFen(plan, billingCycle, addSeats, nowUnix, periodEnd)
+	}
+	if plan == nil || addSeats <= 0 {
+		return 0
+	}
+	months := int64(1)
+	remainingSec := int64(0)
+	if periodEnd > nowUnix {
+		remainingSec = periodEnd - nowUnix
+		months = (remainingSec + 30*86400 - 1) / (30 * 86400)
+		if months < 1 {
+			months = 1
+		}
+		if months > 12 {
+			months = 12
+		}
+	}
+	perSeatCents := plan.ExtraSeatMonthlyUSDCents * months
+	if strings.EqualFold(strings.TrimSpace(billingCycle), BeefTVBillingCycleYearly) {
+		yearlySeat := effectiveExtraSeatYearlyUSDCents(plan)
+		if yearlySeat > 0 && (remainingSec >= 335*86400 || perSeatCents > yearlySeat) {
+			perSeatCents = yearlySeat
+		}
+	}
+	return int64(addSeats) * perSeatCents
+}
+
 func ComputeSeatExpansionPriceFen(plan *BeefTVMembershipPlan, billingCycle string, addSeats int, nowUnix, periodEnd int64) int64 {
 	if plan == nil || addSeats <= 0 {
 		return 0

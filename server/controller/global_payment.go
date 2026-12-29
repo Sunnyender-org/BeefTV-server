@@ -282,6 +282,47 @@ func AnywayWebhook(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "ignored": true})
 		return
 	case "order.failed":
+		if isAnywayMembershipTradeNo(order.MerchantReference) {
+			if webhookID != "" && common.IsWebhookEventProcessed("anyway:"+webhookID) {
+				c.JSON(http.StatusOK, gin.H{"success": true, "replayed": true})
+				return
+			}
+			if strings.TrimSpace(order.OrderID) == "" {
+				c.Status(http.StatusBadRequest)
+				return
+			}
+			authoritative, err := getAnywayOrder(order.OrderID, config)
+			if err != nil {
+				c.Status(http.StatusServiceUnavailable)
+				return
+			}
+			stored, dbErr := model.FindBeefTVMembershipOrderByTradeNo(order.MerchantReference)
+			if dbErr != nil {
+				c.Status(http.StatusServiceUnavailable)
+				return
+			}
+			if stored == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "membership order not found"})
+				return
+			}
+			if authoritative.OrderID != order.OrderID ||
+				authoritative.MerchantReference != order.MerchantReference ||
+				strings.TrimSpace(stored.ProviderCheckoutID) == "" ||
+				authoritative.CheckoutSessionID != stored.ProviderCheckoutID ||
+				!config.AcceptsSettlementProduct(authoritative.ProductID) ||
+				!strings.EqualFold(authoritative.Status, "FAILED") {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Anyway failed membership order facts mismatch"})
+				return
+			}
+			// Do not mark the membership order terminal failed on a single declined
+			// card attempt: the hosted Checkout Session stays open for 1h so retries
+			// within the same session must still be able to settle.
+			if webhookID != "" {
+				common.MarkWebhookEventProcessed("anyway:" + webhookID)
+			}
+			c.JSON(http.StatusOK, gin.H{"success": true, "ignored": true})
+			return
+		}
 		if strings.HasPrefix(order.MerchantReference, "enterprise_") {
 			authoritative, err := getAnywayOrder(order.OrderID, config)
 			if err != nil {
@@ -320,6 +361,10 @@ func AnywayWebhook(c *gin.Context) {
 	}
 	if authoritative.OrderID != order.OrderID {
 		c.Status(http.StatusBadRequest)
+		return
+	}
+	if isAnywayMembershipTradeNo(authoritative.MerchantReference) {
+		handleAnywayMembershipNotify(c, authoritative, config, webhookID)
 		return
 	}
 	credited, replayed, err := applyVerifiedAnywayOrder(authoritative, config, webhookID, event.Type, common.Sha256(payload))

@@ -48,6 +48,18 @@ func requireBeefTVEnterpriseSite(c *gin.Context) bool {
 	return true
 }
 
+func requireBeefTVMembershipSite(c *gin.Context) bool {
+	site := middleware.GetSiteContext(c)
+	if site.Market == service.SiteMarketEnterprise {
+		return true
+	}
+	if site.Market == service.SiteMarketGlobal && site.Brand == "beeftv" {
+		return true
+	}
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"success": false, "message": "Not found"})
+	return false
+}
+
 func writeBeefTVDomainError(c *gin.Context, err error) {
 	if err == nil {
 		return
@@ -276,7 +288,7 @@ func listProjectedUserBeefTVTeams(userID int, now time.Time) ([]gin.H, error) {
 // GetBeefTVMembership returns available BeefTV plans, the user's effective personal plan,
 // personal enterprise wallet balance, and role-scoped team summaries.
 func GetBeefTVMembership(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -291,7 +303,15 @@ func GetBeefTVMembership(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	wallet, err := model.GetUserWalletForMarket(userID, model.WalletMarketEnterprise)
+	site := middleware.GetSiteContext(c)
+	isGlobal := site.Market == service.SiteMarketGlobal
+	walletMarket := model.WalletMarketEnterprise
+	currency := "CNY"
+	if isGlobal {
+		walletMarket = model.WalletMarketGlobal
+		currency = "USD"
+	}
+	wallet, err := model.GetUserWalletForMarket(userID, walletMarket)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -301,7 +321,7 @@ func GetBeefTVMembership(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	orders, _ := model.ListUserBeefTVMembershipOrders(userID, 15)
+	orders, _ := model.ListUserBeefTVMembershipOrdersForCurrency(userID, 15, currency)
 	common.ApiSuccess(c, gin.H{
 		"plans":               buildBeefTVPlanViews(plans),
 		"personal_membership": personal,
@@ -309,9 +329,9 @@ func GetBeefTVMembership(c *gin.Context) {
 		"teams":               teams,
 		"wallet_quota":        wallet.Quota,
 		"quota_per_unit":      common.QuotaPerUnit,
-		"currency":            "CNY",
+		"currency":            currency,
 		"billing_month":       model.BeefTVBillingMonthCST(now),
-		"payment_methods":     availableBeefTVMembershipPaymentMethods(userID),
+		"payment_methods":     availableBeefTVMembershipPaymentMethodsForSite(userID, site),
 		"membership_orders":   projectBeefTVMembershipOrders(orders),
 	})
 }
@@ -327,7 +347,7 @@ func SubscribeBeefTVMembership(c *gin.Context) {
 }
 
 func ListBeefTVTeams(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -397,7 +417,7 @@ func CreateBeefTVTeam(c *gin.Context) {
 }
 
 func GetBeefTVTeamDetail(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -432,6 +452,10 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 		cloudSyncSummary.TrashCanvasCount = 0
 		cloudSyncSummary.MonthlyDownloadUsedBytes = 0
 	}
+	teamCurrency := "CNY"
+	if middleware.GetSiteContext(c).Market == service.SiteMarketGlobal {
+		teamCurrency = "USD"
+	}
 	resp := gin.H{
 		"team":           teamPayload,
 		"my_role":        member.Role,
@@ -439,7 +463,7 @@ func GetBeefTVTeamDetail(c *gin.Context) {
 		"membership":     effPlan,
 		"cloud_sync":     cloudSyncSummary,
 		"quota_per_unit": common.QuotaPerUnit,
-		"currency":       "CNY",
+		"currency":       teamCurrency,
 		"billing_month":  model.BeefTVBillingMonthCST(now),
 	}
 
@@ -609,7 +633,7 @@ type beefTVUpdateTeamRequest struct {
 }
 
 func UpdateBeefTVTeam(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -785,7 +809,7 @@ type beefTVCreateInviteRequest struct {
 }
 
 func CreateBeefTVTeamInvite(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -844,7 +868,7 @@ func CreateBeefTVTeamInvite(c *gin.Context) {
 }
 
 func ListBeefTVTeamInvites(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -868,7 +892,7 @@ func ListBeefTVTeamInvites(c *gin.Context) {
 }
 
 func RevokeBeefTVTeamInvite(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -899,7 +923,7 @@ type beefTVAcceptInviteRequest struct {
 }
 
 func AcceptBeefTVTeamInvite(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -949,7 +973,7 @@ type beefTVUpdateMemberRequest struct {
 }
 
 func UpdateBeefTVTeamMember(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")
@@ -1010,7 +1034,7 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 }
 
 func RemoveBeefTVTeamMember(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	userID := c.GetInt("id")

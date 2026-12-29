@@ -59,9 +59,11 @@ type BeefTVMembershipOrder struct {
 	ExtraSeats          int     `json:"extra_seats" gorm:"not null;default:0"`
 	AddSeats            int     `json:"add_seats" gorm:"not null;default:0"`
 	AmountFen           int64   `json:"amount_fen" gorm:"not null;default:0"`
+	Currency            string  `json:"currency" gorm:"type:varchar(8);not null;default:'CNY'"`
 	Money               float64 `json:"money" gorm:"not null;default:0"`
 	PaymentMethod       string  `json:"payment_method" gorm:"type:varchar(32);not null"`
 	Status              string  `json:"status" gorm:"type:varchar(24);index;not null;default:'pending'"`
+	ProviderCheckoutID  string  `json:"provider_checkout_id" gorm:"type:varchar(96);not null;default:''"`
 	ProviderTradeNo     string  `json:"provider_trade_no" gorm:"type:varchar(96);not null;default:''"`
 	CreatedTeamPublicID string  `json:"created_team_public_id" gorm:"type:varchar(64);not null;default:''"`
 	MembershipID        int     `json:"membership_id" gorm:"not null;default:0"`
@@ -85,6 +87,7 @@ type BeefTVMembershipOrderQuoteParams struct {
 	TeamName     string
 	ExtraSeats   *int
 	AddSeats     int
+	Currency     string
 }
 
 type BeefTVMembershipOrderQuote struct {
@@ -97,7 +100,19 @@ type BeefTVMembershipOrderQuote struct {
 	ExtraSeats   int
 	AddSeats     int
 	AmountFen    int64
+	Currency     string
 	Description  string
+}
+
+func normalizeMembershipOrderCurrency(raw string) (string, error) {
+	c := strings.ToUpper(strings.TrimSpace(raw))
+	if c == "" {
+		return "CNY", nil
+	}
+	if c == "CNY" || c == "USD" {
+		return c, nil
+	}
+	return "", fmt.Errorf("%w: unsupported currency %q", ErrBeefTVInvalidInput, raw)
 }
 
 func paymentMethodDisplayCN(method string) string {
@@ -106,9 +121,18 @@ func paymentMethodDisplayCN(method string) string {
 		return "微信支付"
 	case "alipay_direct":
 		return "支付宝"
+	case "anyway_card":
+		return "Anyway Card"
 	default:
 		return "在线支付"
 	}
+}
+
+func billingCycleDisplayEN(cycle string) string {
+	if cycle == BeefTVBillingCycleYearly {
+		return "Yearly"
+	}
+	return "Monthly"
 }
 
 func billingCycleDisplayCN(cycle string) string {
@@ -123,6 +147,10 @@ func billingCycleDisplayCN(cycle string) string {
 func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, now time.Time) (*BeefTVMembershipOrderQuote, error) {
 	if params.UserID <= 0 {
 		return nil, fmt.Errorf("%w: 无效用户", ErrBeefTVInvalidInput)
+	}
+	currency, err := normalizeMembershipOrderCurrency(params.Currency)
+	if err != nil {
+		return nil, err
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -239,17 +267,25 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 			}
 		}
 
-		priceFen, err := computeSubscriptionPriceFen(plan, cycle, extraSeats)
+		priceMinor, err := computeSubscriptionPriceMinor(plan, cycle, extraSeats, currency)
 		if err != nil {
 			return nil, err
 		}
-		if priceFen <= 0 {
+		if priceMinor <= 0 {
 			return nil, ErrBeefTVPlanNotPurchasable
 		}
 
-		desc := fmt.Sprintf("BeefTV %s（%s）", plan.Name, billingCycleDisplayCN(cycle))
-		if plan.Scope == BeefTVMembershipScopeTeam && extraSeats > 0 {
-			desc = fmt.Sprintf("BeefTV %s（%s·含%d席）", plan.Name, billingCycleDisplayCN(cycle), plan.IncludedSeats+extraSeats)
+		var desc string
+		if currency == "USD" {
+			desc = fmt.Sprintf("BeefTV %s (%s)", plan.Name, billingCycleDisplayEN(cycle))
+			if plan.Scope == BeefTVMembershipScopeTeam && extraSeats > 0 {
+				desc = fmt.Sprintf("BeefTV %s (%s, %d seats)", plan.Name, billingCycleDisplayEN(cycle), plan.IncludedSeats+extraSeats)
+			}
+		} else {
+			desc = fmt.Sprintf("BeefTV %s（%s）", plan.Name, billingCycleDisplayCN(cycle))
+			if plan.Scope == BeefTVMembershipScopeTeam && extraSeats > 0 {
+				desc = fmt.Sprintf("BeefTV %s（%s·含%d席）", plan.Name, billingCycleDisplayCN(cycle), plan.IncludedSeats+extraSeats)
+			}
 		}
 		return &BeefTVMembershipOrderQuote{
 			Action:       BeefTVMembershipOrderActionSubscribe,
@@ -260,7 +296,8 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 			TeamName:     truncateBeefTVRunes(teamName, 60),
 			ExtraSeats:   extraSeats,
 			AddSeats:     0,
-			AmountFen:    priceFen,
+			AmountFen:    priceMinor,
+			Currency:     currency,
 			Description:  truncateBeefTVRunes(desc, 120),
 		}, nil
 
@@ -310,11 +347,14 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 		if conflict {
 			return nil, ErrBeefTVMembershipOrderConflict
 		}
-		priceFen := ComputeSeatExpansionPriceFen(plan, membership.BillingCycle, params.AddSeats, nowUnix, membership.CurrentPeriodEnd)
-		if priceFen <= 0 {
+		priceMinor := ComputeSeatExpansionPriceMinor(plan, membership.BillingCycle, params.AddSeats, nowUnix, membership.CurrentPeriodEnd, currency)
+		if priceMinor <= 0 {
 			return nil, fmt.Errorf("%w: 当前无可计费扩容周期，请先续费团队套餐", ErrBeefTVInvalidInput)
 		}
 		desc := fmt.Sprintf("BeefTV %s 增购 %d 席位", plan.Name, params.AddSeats)
+		if currency == "USD" {
+			desc = fmt.Sprintf("BeefTV %s +%d seats", plan.Name, params.AddSeats)
+		}
 		return &BeefTVMembershipOrderQuote{
 			Action:       BeefTVMembershipOrderActionAddSeats,
 			PlanCode:     plan.Code,
@@ -324,7 +364,8 @@ func PrepareBeefTVMembershipOrderQuote(params BeefTVMembershipOrderQuoteParams, 
 			TeamName:     team.Name,
 			ExtraSeats:   membership.ExtraSeats,
 			AddSeats:     params.AddSeats,
-			AmountFen:    priceFen,
+			AmountFen:    priceMinor,
+			Currency:     currency,
 			Description:  truncateBeefTVRunes(desc, 120),
 		}, nil
 
@@ -393,15 +434,24 @@ func FindBeefTVMembershipOrderByTradeNo(tradeNo string) (*BeefTVMembershipOrder,
 }
 
 func ListUserBeefTVMembershipOrders(userID int, limit int) ([]BeefTVMembershipOrder, error) {
+	return ListUserBeefTVMembershipOrdersForCurrency(userID, limit, "")
+}
+
+func ListUserBeefTVMembershipOrdersForCurrency(userID int, limit int, currency string) ([]BeefTVMembershipOrder, error) {
 	if userID <= 0 {
 		return []BeefTVMembershipOrder{}, nil
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 15
 	}
+	q := DB.Where("user_id = ?", userID)
+	if normCur := strings.ToUpper(strings.TrimSpace(currency)); normCur == "USD" {
+		q = q.Where("UPPER(TRIM(currency)) = 'USD'")
+	} else if normCur == "CNY" {
+		q = q.Where("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'")
+	}
 	var orders []BeefTVMembershipOrder
-	err := DB.Where("user_id = ?", userID).
-		Order("create_time DESC, id DESC").
+	err := q.Order("create_time DESC, id DESC").
 		Limit(limit).
 		Find(&orders).Error
 	return orders, err
@@ -429,6 +479,33 @@ func MarkBeefTVMembershipOrderFailed(tradeNo string, nowUnix int64) error {
 			"status":     common.TopUpStatusFailed,
 			"updated_at": nowUnix,
 		}).Error
+}
+
+func SetBeefTVMembershipOrderProviderCheckoutID(tradeNo, checkoutID string) error {
+	trimmedTradeNo := strings.TrimSpace(tradeNo)
+	trimmedCheckoutID := strings.TrimSpace(checkoutID)
+	if trimmedTradeNo == "" || trimmedCheckoutID == "" {
+		return ErrBeefTVInvalidInput
+	}
+	res := DB.Model(&BeefTVMembershipOrder{}).
+		Where("trade_no = ? AND (provider_checkout_id = '' OR provider_checkout_id = ?)", trimmedTradeNo, trimmedCheckoutID).
+		Updates(map[string]any{
+			"provider_checkout_id": trimmedCheckoutID,
+			"updated_at":           time.Now().Unix(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		var current BeefTVMembershipOrder
+		if err := DB.Select("provider_checkout_id").Where("trade_no = ?", trimmedTradeNo).First(&current).Error; err != nil {
+			return err
+		}
+		if current.ProviderCheckoutID != trimmedCheckoutID {
+			return ErrBeefTVMembershipOrderConflict
+		}
+	}
+	return nil
 }
 
 // CompleteBeefTVMembershipOrder atomically verifies paidFen == order.AmountFen,
@@ -475,6 +552,14 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 		}
 
 		methodLabel := paymentMethodDisplayCN(order.PaymentMethod)
+		orderCurrency := strings.ToUpper(strings.TrimSpace(order.Currency))
+		if orderCurrency == "" {
+			orderCurrency = "CNY"
+		}
+		paidAmountLabel := fmt.Sprintf("¥%.2f", float64(order.AmountFen)/100.0)
+		if orderCurrency == "USD" {
+			paidAmountLabel = fmt.Sprintf("$%.2f", float64(order.AmountFen)/100.0)
+		}
 		reqID := order.TradeNo
 
 		switch order.Action {
@@ -611,7 +696,7 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 				Source:               order.PaymentMethod,
 				PaidQuota:            0,
 				RequestID:            &reqID,
-				Note:                 truncateBeefTVRunes(fmt.Sprintf("%s%s %s（%s，实付 ¥%.2f）", methodLabel, actionLabel, plan.Name, billingCycleDisplayCN(order.BillingCycle), float64(order.AmountFen)/100.0), 255),
+				Note:                 truncateBeefTVRunes(fmt.Sprintf("%s%s %s（%s，实付 %s）", methodLabel, actionLabel, plan.Name, billingCycleDisplayCN(order.BillingCycle), paidAmountLabel), 255),
 				CreatedAt:            nowUnix,
 				UpdatedAt:            nowUnix,
 			}
@@ -682,7 +767,7 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 				DeltaQuota:   0,
 				BalanceAfter: team.Quota,
 				RequestID:    &reqID,
-				Note:         truncateBeefTVRunes(fmt.Sprintf("%s增购 %d 个席位（总席位 %d，实付 ¥%.2f）", methodLabel, order.AddSeats, nextSeats, float64(order.AmountFen)/100.0), 255),
+				Note:         truncateBeefTVRunes(fmt.Sprintf("%s增购 %d 个席位（总席位 %d，实付 %s）", methodLabel, order.AddSeats, nextSeats, paidAmountLabel), 255),
 				CreatedAt:    nowUnix,
 			}
 			if err := tx.Create(&seatLedger).Error; err != nil {
@@ -733,11 +818,17 @@ func CompleteBeefTVMembershipOrder(tradeNo, providerTradeNo string, paidFen int6
 	return &finalOrder, finalResult, transitioned, nil
 }
 
-// SumSuccessfulBeefTVMembershipOrdersBetween returns count, paid CNY cash, and
+// SumSuccessfulBeefTVMembershipOrdersBetween returns count, paid CNY/USD cash, and
 // plan breakdown of settled BeefTV standalone membership / seat-expansion orders
 // in [start, end] (by complete_time). These orders never write to top_ups.
 func SumSuccessfulBeefTVMembershipOrdersBetween(start, end int64) (SubscriptionOrdersSummary, error) {
-	return sumSuccessfulBeefTVMembershipOrders(nil, start, end)
+	return sumSuccessfulBeefTVMembershipOrders(nil, start, end, "")
+}
+
+// SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween scopes settled BeefTV
+// membership orders to one currency ("CNY" or "USD").
+func SumSuccessfulBeefTVMembershipOrdersForCurrencyBetween(start, end int64, currency string) (SubscriptionOrdersSummary, error) {
+	return sumSuccessfulBeefTVMembershipOrders(nil, start, end, currency)
 }
 
 // SumSuccessfulBeefTVMembershipOrdersForUsersBetween scopes settled BeefTV
@@ -746,7 +837,16 @@ func SumSuccessfulBeefTVMembershipOrdersForUsersBetween(userIDs []int, start, en
 	if len(userIDs) == 0 {
 		return SubscriptionOrdersSummary{}, nil
 	}
-	return sumSuccessfulBeefTVMembershipOrders(userIDs, start, end)
+	return sumSuccessfulBeefTVMembershipOrders(userIDs, start, end, "")
+}
+
+// SumSuccessfulBeefTVMembershipOrdersForUsersCurrencyBetween scopes settled BeefTV
+// membership orders for specific users to a single currency ("CNY" or "USD").
+func SumSuccessfulBeefTVMembershipOrdersForUsersCurrencyBetween(userIDs []int, start, end int64, currency string) (SubscriptionOrdersSummary, error) {
+	if len(userIDs) == 0 {
+		return SubscriptionOrdersSummary{}, nil
+	}
+	return sumSuccessfulBeefTVMembershipOrders(userIDs, start, end, currency)
 }
 
 func beefTVMembershipOrderSummaryTitle(action, planName, planCode string) string {
@@ -766,18 +866,24 @@ func beefTVMembershipOrderSummaryTitle(action, planName, planCode string) string
 	return base
 }
 
-func sumSuccessfulBeefTVMembershipOrders(userIDs []int, start, end int64) (SubscriptionOrdersSummary, error) {
+func sumSuccessfulBeefTVMembershipOrders(userIDs []int, start, end int64, currencyFilter string) (SubscriptionOrdersSummary, error) {
 	if DB == nil || !DB.Migrator().HasTable(&BeefTVMembershipOrder{}) {
 		return SubscriptionOrdersSummary{}, nil
 	}
 	type aggRow struct {
-		Action   string
-		PlanCode string
-		PlanName string
-		Count    int64
-		TotalFen int64
+		Action     string
+		PlanCode   string
+		PlanName   string
+		Currency   string
+		Count      int64
+		TotalMinor int64
 	}
 	q := DB.Model(&BeefTVMembershipOrder{}).Where("status = ?", common.TopUpStatusSuccess)
+	if normCur := strings.ToUpper(strings.TrimSpace(currencyFilter)); normCur == "USD" {
+		q = q.Where("UPPER(TRIM(currency)) = 'USD'")
+	} else if normCur == "CNY" {
+		q = q.Where("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'")
+	}
 	if len(userIDs) > 0 {
 		q = q.Where("user_id IN ?", userIDs)
 	}
@@ -788,17 +894,22 @@ func sumSuccessfulBeefTVMembershipOrders(userIDs []int, start, end int64) (Subsc
 		q = q.Where("complete_time <= ?", end)
 	}
 	var rows []aggRow
-	if err := q.Select("action, plan_code, plan_name, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS total_fen").
-		Group("action, plan_code, plan_name").
+	if err := q.Select("action, plan_code, plan_name, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') AS currency, COUNT(*) AS count, COALESCE(SUM(amount_fen), 0) AS total_minor").
+		Group("action, plan_code, plan_name, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY')").
 		Scan(&rows).Error; err != nil {
 		return SubscriptionOrdersSummary{}, err
 	}
 	var totalCount int64
 	var totalFen int64
+	var totalUSDCents int64
 	byTitle := make(map[string]int64, len(rows))
 	for _, r := range rows {
 		totalCount += r.Count
-		totalFen += r.TotalFen
+		if r.Currency == "USD" {
+			totalUSDCents += r.TotalMinor
+		} else {
+			totalFen += r.TotalMinor
+		}
 		title := beefTVMembershipOrderSummaryTitle(r.Action, r.PlanName, r.PlanCode)
 		byTitle[title] += r.Count
 	}
@@ -819,6 +930,7 @@ func sumSuccessfulBeefTVMembershipOrders(userIDs []int, start, end int64) (Subsc
 	return SubscriptionOrdersSummary{
 		Count:    totalCount,
 		MoneyCNY: float64(totalFen) / 100.0,
+		MoneyUSD: float64(totalUSDCents) / 100.0,
 		Plans:    plans,
 	}, nil
 }

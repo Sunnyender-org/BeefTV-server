@@ -448,7 +448,7 @@ func PurgeCloudSyncTrash(c *gin.Context) {
 // PurgeCloudSyncTrashWeb exposes one-click trash cleanup to logged-in browser
 // users on beeftv.cn (/console/membership) for their personal or managed team space.
 func PurgeCloudSyncTrashWeb(c *gin.Context) {
-	if !requireBeefTVEnterpriseSite(c) {
+	if !requireBeefTVMembershipSite(c) {
 		return
 	}
 	teamID, ok := resolveCloudSyncTeamID(c)
