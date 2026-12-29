@@ -262,7 +262,7 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			"ratios":     spec.Ratios, "defaultRatio": spec.Ratios[0], "resolutions": spec.Resolutions, "defaultResolution": spec.DefaultResolution(),
 			"generateAudio": map[string]any{"supported": h3MuteSupported(spec.ID, group), "default": true}, "watermark": map[string]any{"supported": false, "default": false},
 			"operations": operations, "defaultOperation": "text_to_video",
-			"frameRatioAdaptive":  true,
+			"frameRatioAdaptive":  spec.ID != ratio_setting.FalH3BeefTVModel,
 			"middleFrame":         spec.ID == ratio_setting.FalH3MaxModel && hasReferenceOp,
 			"referenceOrder":      (spec.ID == ratio_setting.FalH3MaxModel || spec.ID == ratio_setting.FalH3Model) && hasReferenceOp,
 			"operationReferences": operationReferences,

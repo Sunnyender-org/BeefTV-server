@@ -416,6 +416,27 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 		if p.Request.AspectRatio == "adaptive" {
 			return nil, fmt.Errorf("adaptive ratio requires reference-to-video")
 		}
+	} else if modelName == ratio_setting.FalH3BeefTVModel {
+		ratio := value("aspect_ratio")
+		if ratio == nil {
+			ratio = value("ratio")
+		}
+		explicitRatio := ""
+		if ratio != nil {
+			s, ok := ratio.(string)
+			if !ok {
+				return nil, fmt.Errorf("aspect_ratio must be a string")
+			}
+			explicitRatio = strings.TrimSpace(s)
+		} else if sizeVal, ok := value("size").(string); ok {
+			explicitRatio = strings.TrimSpace(relaycommon.AspectRatioFromVideoSize(sizeVal))
+		}
+		if explicitRatio != "" && explicitRatio != "adaptive" {
+			if !common.StringsContains(spec.Ratios, explicitRatio) {
+				return nil, fmt.Errorf("unsupported fal H3 aspect ratio")
+			}
+			p.Request.AspectRatio = explicitRatio
+		}
 	}
 	if p.Request.TargetAudioURL != "" {
 		if spec.Audios.Max < 1 || p.Duration < 2 {
