@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"fmt"
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,8 +18,14 @@ func GetEnterpriseCNYPricebookOption() (map[string]ratio_setting.EnterpriseCNYMo
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, "", err
 	}
-	prices, err := ratio_setting.ParseEnterpriseCNYPricebook(raw)
-	return prices, ratio_setting.EnterpriseCNYPricebookVersionForJSON(raw), err
+	prices, skipped, err := ratio_setting.ParseEnterpriseCNYPricebookResilient(raw)
+	if err != nil {
+		return nil, ratio_setting.EnterpriseCNYPricebookRawVersionForJSON(raw), err
+	}
+	for modelID, skipErr := range skipped {
+		common.SysError(fmt.Sprintf("skipped invalid EnterpriseCNYPricebook entry %q on read: %v", modelID, skipErr))
+	}
+	return prices, ratio_setting.EnterpriseCNYPricebookRawVersionForJSON(raw), nil
 }
 
 func UpdateEnterpriseCNYPricebookOption(expectedVersion, raw string) error {
@@ -42,7 +50,7 @@ func UpdateEnterpriseCNYPricebookOption(expectedVersion, raw string) error {
 		} else if err != nil {
 			return err
 		}
-		if ratio_setting.EnterpriseCNYPricebookVersionForJSON(row.Value) != expectedVersion {
+		if ratio_setting.EnterpriseCNYPricebookRawVersionForJSON(row.Value) != expectedVersion {
 			return ErrOptionVersionConflict
 		}
 		// The value predicate also guards concurrent writers on SQLite (FOR UPDATE

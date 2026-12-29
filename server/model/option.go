@@ -1194,60 +1194,6 @@ func MutateExternalAPIModelLimitsOption(mutate func(current map[string]operation
 	return finalMap, nil
 }
 
-// UpdateWorkBuddyCNYPricebookOption performs a database-backed compare-and-swap.
-// The DB row is the concurrency source of truth; the in-memory pricebook is
-// updated only after the transaction commits.
-func UpdateWorkBuddyCNYPricebookOption(expectedVersion string, value string) error {
-	if err := validateLegacyVideoPriceWrite(ratio_setting.WorkBuddyCNYPricebookOptionKey, value); err != nil {
-		return err
-	}
-	if expectedVersion == "" {
-		return errors.New("expected WorkBuddy pricebook version is required")
-	}
-	if err := validateOptionValue(ratio_setting.WorkBuddyCNYPricebookOptionKey, value); err != nil {
-		return err
-	}
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var option Option
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("key = ?", ratio_setting.WorkBuddyCNYPricebookOptionKey).First(&option).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			option = Option{Key: ratio_setting.WorkBuddyCNYPricebookOptionKey, Value: "{}"}
-			if err := tx.Create(&option).Error; err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		currentVersion := ratio_setting.WorkBuddyCNYPricebookVersionForJSON(option.Value)
-		if currentVersion == "" || currentVersion != expectedVersion {
-			return ErrOptionVersionConflict
-		}
-		return tx.Model(&Option{}).
-			Where("key = ?", ratio_setting.WorkBuddyCNYPricebookOptionKey).
-			Update("value", value).Error
-	})
-	if err != nil {
-		return err
-	}
-	return updateOptionMap(ratio_setting.WorkBuddyCNYPricebookOptionKey, value)
-}
-
-func GetWorkBuddyCNYPricebookOption() (map[string]ratio_setting.WorkBuddyCNYModelPrice, string, error) {
-	raw := "{}"
-	var option Option
-	err := DB.Where("key = ?", ratio_setting.WorkBuddyCNYPricebookOptionKey).First(&option).Error
-	if err == nil {
-		raw = option.Value
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, "", err
-	}
-	prices, err := ratio_setting.ParseWorkBuddyCNYPricebook(raw)
-	if err != nil {
-		return nil, "", err
-	}
-	return prices, ratio_setting.WorkBuddyCNYPricebookVersionForJSON(raw), nil
-}
-
 func GetVideoPriceLadderOption() (map[string]ratio_setting.VideoPriceLadder, string, error) {
 	raw := ratio_setting.VideoPriceLadder2JSONString()
 	var option Option
@@ -1443,7 +1389,7 @@ func updateOptionMap(key string, value string) (err error) {
 	// 时 log + skip apply（OptionMap 和 Go 变量都不动），保证启动不被旧的
 	// 脏数据 fatal 掉。Admin/cron 写入路径已经在 UpdateOption 里严格校验过，
 	// 不会到这条分支。
-	if key != ratio_setting.VideoCatalogOptionKey {
+	if key != ratio_setting.VideoCatalogOptionKey && key != ratio_setting.EnterpriseCNYPricebookOptionKey {
 		if err := validateOptionValue(key, value); err != nil {
 			common.SysLog(fmt.Sprintf("updateOptionMap: skip invalid %s=%q: %v", key, value, err))
 			return nil
@@ -1874,7 +1820,11 @@ func updateOptionMap(key string, value string) (err error) {
 	case "ModelRatio":
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case ratio_setting.EnterpriseCNYPricebookOptionKey:
-		err = ratio_setting.UpdateEnterpriseCNYPricebook(value)
+		var skipped map[string]error
+		skipped, err = ratio_setting.UpdateEnterpriseCNYPricebookResilient(value)
+		for modelID, skipErr := range skipped {
+			common.SysError(fmt.Sprintf("skipped invalid EnterpriseCNYPricebook entry %q: %v", modelID, skipErr))
+		}
 	case ratio_setting.EnterpriseModelGroupsOptionKey:
 		err = ratio_setting.UpdateEnterpriseModelGroups(value)
 	case "GroupRatio":

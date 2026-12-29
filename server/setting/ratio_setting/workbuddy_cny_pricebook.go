@@ -163,36 +163,36 @@ func WorkBuddyRouteAllowsChannel(usingGroup string, model string, channelGroups 
 
 func validateWorkBuddyCNYModelPrice(model string, price WorkBuddyCNYModelPrice) error {
 	if model == "" || model != strings.TrimSpace(model) {
-		return fmt.Errorf("WorkBuddy pricebook model names must be non-empty without surrounding whitespace: %q", model)
+		return fmt.Errorf("CNY pricebook model names must be non-empty without surrounding whitespace: %q", model)
 	}
 	if price.FixedCNY != nil {
 		if math.IsNaN(*price.FixedCNY) || math.IsInf(*price.FixedCNY, 0) || *price.FixedCNY <= 0 {
-			return fmt.Errorf("WorkBuddy price %s.fixed_cny must be finite and greater than zero", model)
+			return fmt.Errorf("CNY price %s.fixed_cny must be finite and greater than zero", model)
 		}
 		if price.InputCNY != 0 || price.OutputCNY != 0 || price.AudioInputCNY != nil {
-			return fmt.Errorf("WorkBuddy fixed price %s cannot also set token prices", model)
+			return fmt.Errorf("CNY fixed price %s cannot also set token prices", model)
 		}
 		return nil
 	}
 	if math.IsNaN(price.InputCNY) || math.IsInf(price.InputCNY, 0) || price.InputCNY <= 0 {
-		return fmt.Errorf("WorkBuddy price %s.input_cny must be finite and greater than zero", model)
+		return fmt.Errorf("CNY price %s.input_cny must be finite and greater than zero", model)
 	}
 	if math.IsNaN(price.OutputCNY) || math.IsInf(price.OutputCNY, 0) || price.OutputCNY < 0 {
-		return fmt.Errorf("WorkBuddy price %s.output_cny must be finite and non-negative", model)
+		return fmt.Errorf("CNY price %s.output_cny must be finite and non-negative", model)
 	}
 	if price.AudioInputCNY != nil && (math.IsNaN(*price.AudioInputCNY) || math.IsInf(*price.AudioInputCNY, 0) || *price.AudioInputCNY <= 0) {
-		return fmt.Errorf("WorkBuddy price %s.audio_input_cny must be finite and greater than zero", model)
+		return fmt.Errorf("CNY price %s.audio_input_cny must be finite and greater than zero", model)
 	}
 	for field, value := range map[string]*float64{
 		"cache_read_cny":  price.CacheReadCNY,
 		"cache_write_cny": price.CacheWriteCNY,
 	} {
 		if value != nil && (math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0) {
-			return fmt.Errorf("WorkBuddy price %s.%s must be finite and non-negative", model, field)
+			return fmt.Errorf("CNY price %s.%s must be finite and non-negative", model, field)
 		}
 	}
 	if price.CacheReadCNY == nil || price.CacheWriteCNY == nil {
-		return fmt.Errorf("WorkBuddy price %s must explicitly set cache_read_cny and cache_write_cny (zero is allowed)", model)
+		return fmt.Errorf("CNY price %s must explicitly set cache_read_cny and cache_write_cny (zero is allowed for non-cached/audio models)", model)
 	}
 	return nil
 }

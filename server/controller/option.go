@@ -413,7 +413,7 @@ func UpdateOption(c *gin.Context) {
 	case ratio_setting.WorkBuddyCNYPricebookOptionKey:
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"message": "WorkBuddy pricebook must be updated through its dedicated versioned API",
+			"message": "Legacy CNY pricebook (WorkBuddyCNYPricebook) is read-only and cannot be updated here",
 		})
 		return
 	case ratio_setting.VideoPriceLadderOptionKey:
