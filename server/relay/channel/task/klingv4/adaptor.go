@@ -415,7 +415,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	return taskID, body, nil
 }
 
-func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
+func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	if a.plan == nil {
 		return nil
 	}
@@ -427,23 +427,37 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) 
 	if a.plan.InputVideoSeconds > 0 {
 		totalSeconds = math.Max(float64(billSec)*2, a.plan.InputVideoSeconds+float64(billSec))
 	}
+	currency := "CNY"
+	if info != nil && info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
 	billing := map[string]any{
-		"billing_mode":          "kling_v4_seconds",
-		"resolution":            a.plan.Resolution,
-		"dynamic_range":         a.plan.DynamicRange,
-		"output_seconds":        float64(billSec),
-		"input_video_seconds":   a.plan.InputVideoSeconds,
-		"total_seconds":         totalSeconds,
-		"output_price_cny":      a.plan.OutputRateCNY,
-		"video_input_price_cny": a.plan.VideoInputRateCNY,
-		"hdr_price_cny":         a.plan.HDRRateCNY,
-		"currency":              "CNY",
+		"billing_mode":        "kling_v4_seconds",
+		"resolution":          a.plan.Resolution,
+		"dynamic_range":       a.plan.DynamicRange,
+		"output_seconds":      float64(billSec),
+		"input_video_seconds": a.plan.InputVideoSeconds,
+		"total_seconds":       totalSeconds,
+		"currency":            currency,
+	}
+	if currency == "USD" {
+		billing["output_price_usd"] = a.plan.OutputRateCNY
+		billing["video_input_price_usd"] = a.plan.VideoInputRateCNY
+		billing["hdr_price_usd"] = a.plan.HDRRateCNY
+	} else {
+		billing["output_price_cny"] = a.plan.OutputRateCNY
+		billing["video_input_price_cny"] = a.plan.VideoInputRateCNY
+		billing["hdr_price_cny"] = a.plan.HDRRateCNY
 	}
 	if a.plan.Duration == -1 || a.plan.Mode == modeDraftToVideo {
 		billing["smart_duration"] = true
 	}
 	if billSec > 0 {
-		billing["per_second_cny"] = a.plan.Cost / float64(billSec)
+		if currency == "USD" {
+			billing["per_second_usd"] = a.plan.Cost / float64(billSec)
+		} else {
+			billing["per_second_cny"] = a.plan.Cost / float64(billSec)
+		}
 	}
 	reserveCost := a.plan.Cost
 	// When referencing Kling elements, up to 3 elements may be video-character

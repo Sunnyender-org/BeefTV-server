@@ -83,6 +83,10 @@ type BeefTVMembershipPlan struct {
 	YearlyPriceFen            int64  `json:"yearly_price_fen" gorm:"not null;default:0"`
 	ExtraSeatMonthlyFen       int64  `json:"extra_seat_monthly_fen" gorm:"not null;default:0"`
 	ExtraSeatYearlyFen        int64  `json:"extra_seat_yearly_fen" gorm:"not null;default:0"`
+	MonthlyPriceUSDCents      int64  `json:"monthly_price_usd_cents" gorm:"not null;default:0"`
+	YearlyPriceUSDCents       int64  `json:"yearly_price_usd_cents" gorm:"not null;default:0"`
+	ExtraSeatMonthlyUSDCents  int64  `json:"extra_seat_monthly_usd_cents" gorm:"not null;default:0"`
+	ExtraSeatYearlyUSDCents   int64  `json:"extra_seat_yearly_usd_cents" gorm:"not null;default:0"`
 	StorageLimitBytes         int64  `json:"storage_limit_bytes" gorm:"not null;default:0"`
 	MonthlyDownloadBytes      int64  `json:"monthly_download_bytes" gorm:"not null;default:0"`
 	VersionHistoryDays        int    `json:"version_history_days" gorm:"not null;default:7"`
@@ -248,6 +252,10 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			YearlyPriceFen:            29900,
 			ExtraSeatMonthlyFen:       0,
 			ExtraSeatYearlyFen:        0,
+			MonthlyPriceUSDCents:      900,
+			YearlyPriceUSDCents:       8900,
+			ExtraSeatMonthlyUSDCents:  0,
+			ExtraSeatYearlyUSDCents:   0,
 			StorageLimitBytes:         50 * beefTVGiB,
 			MonthlyDownloadBytes:      100 * beefTVGiB,
 			VersionHistoryDays:        30,
@@ -275,6 +283,10 @@ func defaultBeefTVMembershipPlans(now int64) []BeefTVMembershipPlan {
 			YearlyPriceFen:            298000,
 			ExtraSeatMonthlyFen:       4900,
 			ExtraSeatYearlyFen:        49000,
+			MonthlyPriceUSDCents:      5900,
+			YearlyPriceUSDCents:       59000,
+			ExtraSeatMonthlyUSDCents:  1000,
+			ExtraSeatYearlyUSDCents:   10000,
 			StorageLimitBytes:         200 * beefTVGiB,
 			MonthlyDownloadBytes:      1 * beefTVTiB,
 			VersionHistoryDays:        90,
@@ -343,7 +355,49 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 	if err := backfillBeefTVStudioPlanCopyOnce(tx, plans); err != nil {
 		return err
 	}
-	return backfillBeefTVWebCopyOnce(tx, plans)
+	if err := backfillBeefTVWebCopyOnce(tx, plans); err != nil {
+		return err
+	}
+	return backfillBeefTVUSDPricesOnce(tx, plans)
+}
+
+const beefTVUSDPricesV1OptionKey = "beeftv_usd_prices_v1"
+
+// backfillBeefTVUSDPricesOnce populates USD cents columns for existing plan rows
+// whose USD pricing fields are all zero, preserving any operator customizations.
+func backfillBeefTVUSDPricesOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
+	if tx == nil || !tx.Migrator().HasTable(&Option{}) {
+		return nil
+	}
+	var done Option
+	err := tx.Where(&Option{Key: beefTVUSDPricesV1OptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.MonthlyPriceUSDCents == 0 && plan.YearlyPriceUSDCents == 0 &&
+			plan.ExtraSeatMonthlyUSDCents == 0 && plan.ExtraSeatYearlyUSDCents == 0 {
+			continue
+		}
+		if err := tx.Model(&BeefTVMembershipPlan{}).
+			Where("code = ? AND monthly_price_usd_cents = 0 AND yearly_price_usd_cents = 0 AND extra_seat_monthly_usd_cents = 0 AND extra_seat_yearly_usd_cents = 0", plan.Code).
+			Updates(map[string]any{
+				"monthly_price_usd_cents":      plan.MonthlyPriceUSDCents,
+				"yearly_price_usd_cents":       plan.YearlyPriceUSDCents,
+				"extra_seat_monthly_usd_cents": plan.ExtraSeatMonthlyUSDCents,
+				"extra_seat_yearly_usd_cents":  plan.ExtraSeatYearlyUSDCents,
+				"updated_at":                   plan.UpdatedAt,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Save(&Option{
+		Key:   beefTVUSDPricesV1OptionKey,
+		Value: "true",
+	}).Error
 }
 
 const beefTVWebCopyV1OptionKey = "beeftv_web_copy_v1"
@@ -908,6 +962,10 @@ type BeefTVPlanUpdateInput struct {
 	YearlyPriceFen            *int64   `json:"yearly_price_fen"`
 	ExtraSeatMonthlyFen       *int64   `json:"extra_seat_monthly_fen"`
 	ExtraSeatYearlyFen        *int64   `json:"extra_seat_yearly_fen"`
+	MonthlyPriceUSDCents      *int64   `json:"monthly_price_usd_cents"`
+	YearlyPriceUSDCents       *int64   `json:"yearly_price_usd_cents"`
+	ExtraSeatMonthlyUSDCents  *int64   `json:"extra_seat_monthly_usd_cents"`
+	ExtraSeatYearlyUSDCents   *int64   `json:"extra_seat_yearly_usd_cents"`
 	StorageLimitBytes         *int64   `json:"storage_limit_bytes"`
 	MonthlyDownloadBytes      *int64   `json:"monthly_download_bytes"`
 	VersionHistoryDays        *int     `json:"version_history_days"`
@@ -964,6 +1022,30 @@ func UpdateBeefTVMembershipPlan(code string, input BeefTVPlanUpdateInput) (*Beef
 				return fmt.Errorf("%w: 额外席位年付价格不能为负", ErrBeefTVInvalidInput)
 			}
 			plan.ExtraSeatYearlyFen = *input.ExtraSeatYearlyFen
+		}
+		if input.MonthlyPriceUSDCents != nil {
+			if *input.MonthlyPriceUSDCents < 0 {
+				return fmt.Errorf("%w: 美元月付价格不能为负", ErrBeefTVInvalidInput)
+			}
+			plan.MonthlyPriceUSDCents = *input.MonthlyPriceUSDCents
+		}
+		if input.YearlyPriceUSDCents != nil {
+			if *input.YearlyPriceUSDCents < 0 {
+				return fmt.Errorf("%w: 美元年付价格不能为负", ErrBeefTVInvalidInput)
+			}
+			plan.YearlyPriceUSDCents = *input.YearlyPriceUSDCents
+		}
+		if input.ExtraSeatMonthlyUSDCents != nil {
+			if *input.ExtraSeatMonthlyUSDCents < 0 {
+				return fmt.Errorf("%w: 美元额外席位月付价格不能为负", ErrBeefTVInvalidInput)
+			}
+			plan.ExtraSeatMonthlyUSDCents = *input.ExtraSeatMonthlyUSDCents
+		}
+		if input.ExtraSeatYearlyUSDCents != nil {
+			if *input.ExtraSeatYearlyUSDCents < 0 {
+				return fmt.Errorf("%w: 美元额外席位年付价格不能为负", ErrBeefTVInvalidInput)
+			}
+			plan.ExtraSeatYearlyUSDCents = *input.ExtraSeatYearlyUSDCents
 		}
 		if input.StorageLimitBytes != nil {
 			if *input.StorageLimitBytes < 0 {

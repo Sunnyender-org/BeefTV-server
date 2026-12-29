@@ -149,6 +149,10 @@ func EstimateFalUpscale(c *gin.Context) {
 	}
 	info.InitChannelMeta(c)
 
+	currency := "CNY"
+	if info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
 	if _, isMPS := ratio_setting.MPSUpscaleForModel(info.OriginModelName); isMPS {
 		c.Set("platform", string(constant.TaskPlatformMPSUpscale))
 		adapter := &mps.TaskAdaptor{}
@@ -158,13 +162,17 @@ func EstimateFalUpscale(c *gin.Context) {
 			return
 		}
 		reserve := adapter.EstimateBilling(c, info)["billable_units"]
+		finalPrice := "actual_output_seconds / 60 * effective_rate_cny_per_minute"
+		if currency == "USD" {
+			finalPrice = "actual_output_seconds / 60 * effective_rate_usd_per_minute"
+		}
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusOK, gin.H{
 			"model":                info.OriginModelName,
-			"currency":             "CNY",
+			"currency":             currency,
 			"reservation":          reserve,
 			"billing_mode":         service.MPSVideoBillingMode,
-			"final_price":          "actual_output_seconds / 60 * effective_rate_cny_per_minute",
+			"final_price":          finalPrice,
 			"generation_submitted": false,
 		})
 		return
@@ -181,12 +189,21 @@ func EstimateFalUpscale(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	if spec, ok := ratio_setting.FalUpscaleForModel(info.OriginModelName); ok && spec.SelfHosted {
 		finalPrice := "fixed_cny_per_image"
+		rateKey := "per_second_cny"
+		if currency == "USD" {
+			finalPrice = "fixed_usd_per_image"
+			rateKey = "per_second_usd"
+		}
 		if spec.MediaType == "video" {
-			finalPrice = "duration_seconds * tier_rate_cny_per_second"
+			if currency == "USD" {
+				finalPrice = "duration_seconds * tier_rate_usd_per_second"
+			} else {
+				finalPrice = "duration_seconds * tier_rate_cny_per_second"
+			}
 		}
 		resp := gin.H{
 			"model":                info.OriginModelName,
-			"currency":             "CNY",
+			"currency":             currency,
 			"reservation":          reserve,
 			"billing_mode":         service.SelfHostedUpscaleBillingMode,
 			"final_price":          finalPrice,
@@ -197,8 +214,8 @@ func EstimateFalUpscale(c *gin.Context) {
 				if tier, _ := details["tier"].(string); tier != "" {
 					resp["tier"] = tier
 				}
-				if rate, ok := details["per_second_cny"].(float64); ok && rate > 0 {
-					resp["per_second_cny"] = rate
+				if rate, ok := details[rateKey].(float64); ok && rate > 0 {
+					resp[rateKey] = rate
 				}
 			}
 		}

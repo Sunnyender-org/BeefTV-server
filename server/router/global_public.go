@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -343,14 +344,14 @@ func sortEnglishPricingRowsByFamily(rows []controller.GlobalUSDPublicPriceRow) [
 }
 
 // splitEnglishPricingRows separates the catalog into the three billing shapes
-// the page renders with different columns: per 1M tokens, per image, and per
-// generated video second.
+// the page renders with different columns: per 1M tokens, per image/unit, and per
+// video second/token.
 func splitEnglishPricingRows(rows []controller.GlobalUSDPublicPriceRow) (text, image, video []controller.GlobalUSDPublicPriceRow) {
 	for _, item := range rows {
 		switch {
-		case item.Mode == "per_request" && len(item.PerSecondUSD) > 0:
+		case item.Mode == ratio_setting.GlobalUSDPriceModeVideo || (item.Mode == ratio_setting.GlobalUSDPriceModeRequest && len(item.PerSecondUSD) > 0):
 			video = append(video, item)
-		case item.Mode == "per_request":
+		case item.Mode == ratio_setting.GlobalUSDPriceModeRequest:
 			image = append(image, item)
 		default:
 			text = append(text, item)
@@ -419,8 +420,15 @@ func renderEnglishImagePricingRows(rows []controller.GlobalUSDPublicPriceRow) st
 	var out strings.Builder
 	for _, item := range rows {
 		unit := " / image"
-		if item.Unit == "request" {
+		switch item.Unit {
+		case "request":
 			unit = " / request"
+		case "minute":
+			unit = " / minute"
+		case "credit":
+			unit = " / credit"
+		case "second":
+			unit = " / second"
 		}
 		out.WriteString(`<tr>` + englishPricingModelCell(item))
 		price := englishImageDefaultPrice(item.ImagePriceTable)
@@ -453,20 +461,42 @@ func renderEnglishVideoPricingRows(rows []controller.GlobalUSDPublicPriceRow, re
 			referenceImage = `<span>` + formatEnglishUSD(*item.ReferenceImageUSD) + `<small> / image</small></span>`
 		}
 		out.WriteString(`<tr>` + englishPricingModelCell(item))
-		for _, resolution := range resolutions {
-			label := resolution
-			if resolution == "4k" {
-				label = "4K"
+		if len(item.VideoTokenRates) > 0 && len(item.PerSecondUSD) == 0 {
+			rateByRes := make(map[string]controller.GlobalUSDVideoTokenRate, len(item.VideoTokenRates))
+			for _, r := range item.VideoTokenRates {
+				rateByRes[r.Resolution] = r
 			}
-			rate := item.PerSecondUSD[resolution]
-			cell := "—"
-			if rate > 0 {
-				cell = `<span>` + formatEnglishUSD(rate) + `<small> / second</small></span>`
-				if hdr := item.HDRPerSecondUSD[resolution]; hdr > 0 {
-					cell += `<br><small>HDR +` + formatEnglishUSD(hdr) + ` / second</small>`
+			for _, resolution := range resolutions {
+				label := resolution
+				if resolution == "4k" {
+					label = "4K"
 				}
+				r, ok := rateByRes[resolution]
+				cell := "—"
+				if ok && r.OutputUSD > 0 {
+					cell = `<span>` + formatEnglishUSD(r.OutputUSD) + `<small> / 1M tok</small></span>`
+					if r.InputUSD > 0 {
+						cell += `<br><small>ref ` + formatEnglishUSD(r.InputUSD) + ` / 1M tok</small>`
+					}
+				}
+				out.WriteString(`<td data-label="` + label + `">` + cell + `</td>`)
 			}
-			out.WriteString(`<td data-label="` + label + `">` + cell + `</td>`)
+		} else {
+			for _, resolution := range resolutions {
+				label := resolution
+				if resolution == "4k" {
+					label = "4K"
+				}
+				rate := item.PerSecondUSD[resolution]
+				cell := "—"
+				if rate > 0 {
+					cell = `<span>` + formatEnglishUSD(rate) + `<small> / second</small></span>`
+					if hdr := item.HDRPerSecondUSD[resolution]; hdr > 0 {
+						cell += `<br><small>HDR +` + formatEnglishUSD(hdr) + ` / second</small>`
+					}
+				}
+				out.WriteString(`<td data-label="` + label + `">` + cell + `</td>`)
+			}
 		}
 		out.WriteString(`<td data-label="Input image">` + referenceImage + `</td>`)
 		out.WriteString(englishPricingComparisonCell(item) + `</tr>`)

@@ -27,6 +27,10 @@ export const buildGlobalUSDPricebookValue = (draft) => {
   Object.entries(draft || {}).forEach(([modelName, item]) => {
     const name = String(modelName || '').trim();
     if (!name) return;
+    if (item?.mode === 'video' && item?.video_pricing && typeof item.video_pricing === 'object') {
+      result[name] = { ...item, mode: 'video' };
+      return;
+    }
     if (item?.mode === 'per_request') {
       const perRequest = positiveNumber(item.per_request_usd);
       if (perRequest === null) return;

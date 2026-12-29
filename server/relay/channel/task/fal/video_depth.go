@@ -136,7 +136,7 @@ func buildVideoDepthPlan(c *gin.Context, info *relaycommon.RelayInfo, modelName 
 	if meta.Width <= 0 || meta.Height <= 0 || meta.DurationSeconds <= 0 {
 		return nil, fmt.Errorf("could not read source video dimensions or duration")
 	}
-	cost, rate, err := ratio_setting.VideoDepthCost(spec.ID, meta.DurationSeconds)
+	cost, rate, err := ratio_setting.VideoDepthCostForMarket(spec.ID, info.WalletMarket, meta.DurationSeconds)
 	if err != nil {
 		return nil, err
 	}

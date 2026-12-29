@@ -86,9 +86,20 @@ func klingV4FinalQuota(task *model.Task, result *rc.TaskInfo) (int, map[string]a
 		return 0, nil, fmt.Errorf("invalid Kling 4.0 input duration %.2f", inSec)
 	}
 
-	outRate, _ := klingBillingFloat64(sb["output_price_cny"])
-	inRate, _ := klingBillingFloat64(sb["video_input_price_cny"])
-	hdrRate, _ := klingBillingFloat64(sb["hdr_price_cny"])
+	currency := bc.BillingCurrency
+	if currency == "" {
+		currency = "CNY"
+	}
+	var outRate, inRate, hdrRate float64
+	if currency == "USD" {
+		outRate, _ = klingBillingFloat64(sb["output_price_usd"])
+		inRate, _ = klingBillingFloat64(sb["video_input_price_usd"])
+		hdrRate, _ = klingBillingFloat64(sb["hdr_price_usd"])
+	} else {
+		outRate, _ = klingBillingFloat64(sb["output_price_cny"])
+		inRate, _ = klingBillingFloat64(sb["video_input_price_cny"])
+		hdrRate, _ = klingBillingFloat64(sb["hdr_price_cny"])
+	}
 	dr, _ := sb["dynamic_range"].(string)
 	res, _ := sb["resolution"].(string)
 
@@ -119,18 +130,26 @@ func klingV4FinalQuota(task *model.Task, result *rc.TaskInfo) (int, map[string]a
 	}
 	quota := common.QuotaFromFloat(cost * common.QuotaPerUnit * groupRatio)
 	receipt := map[string]any{
-		"billing_mode":          "kling_v4_seconds",
-		"resolution":            res,
-		"dynamic_range":         dr,
-		"output_seconds":        outSec,
-		"input_video_seconds":   inSec,
-		"total_seconds":         totalSec,
-		"output_price_cny":      outRate,
-		"video_input_price_cny": inRate,
-		"hdr_price_cny":         hdrRate,
-		"per_second_cny":        cost / outSec,
-		"settled_amount_cny":    cost,
-		"currency":              "CNY",
+		"billing_mode":        "kling_v4_seconds",
+		"resolution":          res,
+		"dynamic_range":       dr,
+		"output_seconds":      outSec,
+		"input_video_seconds": inSec,
+		"total_seconds":       totalSec,
+		"currency":            currency,
+	}
+	if currency == "USD" {
+		receipt["output_price_usd"] = outRate
+		receipt["video_input_price_usd"] = inRate
+		receipt["hdr_price_usd"] = hdrRate
+		receipt["per_second_usd"] = cost / outSec
+		receipt["settled_amount_usd"] = cost
+	} else {
+		receipt["output_price_cny"] = outRate
+		receipt["video_input_price_cny"] = inRate
+		receipt["hdr_price_cny"] = hdrRate
+		receipt["per_second_cny"] = cost / outSec
+		receipt["settled_amount_cny"] = cost
 	}
 	return quota, receipt, nil
 }

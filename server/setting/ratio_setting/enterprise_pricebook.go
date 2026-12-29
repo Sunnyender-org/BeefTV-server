@@ -24,28 +24,7 @@ type EnterpriseCNYModelPrice struct {
 
 var enterpriseCNYPricebook = types.NewRWMap[string, EnterpriseCNYModelPrice]()
 
-func validateEnterpriseCNYModelPrice(name string, p EnterpriseCNYModelPrice) error {
-	if name == "" || strings.TrimSpace(name) != name || len(name) > 191 {
-		return fmt.Errorf("企业模型名称无效")
-	}
-	if p.LongContextTier != nil {
-		if p.VideoPricing != nil || p.FixedCNY != nil {
-			return fmt.Errorf("长上下文加价仅适用于文本模型: %s", name)
-		}
-		if err := validateLongContextPriceTier(name, *p.LongContextTier); err != nil {
-			return err
-		}
-	}
-	if p.VideoPricing == nil {
-		if err := validateWorkBuddyCNYModelPrice(name, p.WorkBuddyCNYModelPrice); err != nil {
-			return fmt.Errorf("企业价格 %s 无效: %w", name, err)
-		}
-		return nil
-	}
-	if p.InputCNY != 0 || p.OutputCNY != 0 || p.AudioInputCNY != nil || p.FixedCNY != nil || p.CacheReadCNY != nil || p.CacheWriteCNY != nil {
-		return fmt.Errorf("视频价格不能同时设置文本或按次价格: %s", name)
-	}
-	video := p.VideoPricing
+func validateVideoPricing(name string, video *VideoPricing) error {
 	if invoice := video.FalReference; invoice != nil {
 		if IsFalH3BaseModel(name) {
 			return fmt.Errorf("该模型不支持参考生成美元账单预留: %s", name)
@@ -69,6 +48,30 @@ func validateEnterpriseCNYModelPrice(name string, p EnterpriseCNYModelPrice) err
 		}
 	}
 	return nil
+}
+
+func validateEnterpriseCNYModelPrice(name string, p EnterpriseCNYModelPrice) error {
+	if name == "" || strings.TrimSpace(name) != name || len(name) > 191 {
+		return fmt.Errorf("企业模型名称无效")
+	}
+	if p.LongContextTier != nil {
+		if p.VideoPricing != nil || p.FixedCNY != nil {
+			return fmt.Errorf("长上下文加价仅适用于文本模型: %s", name)
+		}
+		if err := validateLongContextPriceTier(name, *p.LongContextTier); err != nil {
+			return err
+		}
+	}
+	if p.VideoPricing == nil {
+		if err := validateWorkBuddyCNYModelPrice(name, p.WorkBuddyCNYModelPrice); err != nil {
+			return fmt.Errorf("企业价格 %s 无效: %w", name, err)
+		}
+		return nil
+	}
+	if p.InputCNY != 0 || p.OutputCNY != 0 || p.AudioInputCNY != nil || p.FixedCNY != nil || p.CacheReadCNY != nil || p.CacheWriteCNY != nil {
+		return fmt.Errorf("视频价格不能同时设置文本或按次价格: %s", name)
+	}
+	return validateVideoPricing(name, p.VideoPricing)
 }
 
 func ParseEnterpriseCNYPricebook(raw string) (map[string]EnterpriseCNYModelPrice, error) {
@@ -192,7 +195,11 @@ func ResolveEnterpriseVideoModel(name string) (VideoModelSpec, bool) {
 	return ResolveEnterpriseVideoModelFromPrice(name, p)
 }
 func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice) (VideoModelSpec, bool) {
-	if p.VideoPricing == nil {
+	return resolveVideoModelFromPricing(name, p.VideoPricing)
+}
+
+func resolveVideoModelFromPricing(name string, videoPricing *VideoPricing) (VideoModelSpec, bool) {
+	if videoPricing == nil {
 		return VideoModelSpec{}, false
 	}
 	spec, inCatalog := EffectiveVideoCatalog()[name]
@@ -228,14 +235,14 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 	if !ok {
 		return VideoModelSpec{}, false
 	}
-	if spec.Pricing.Mode != p.VideoPricing.Mode {
+	if spec.Pricing.Mode != videoPricing.Mode {
 		return VideoModelSpec{}, false
 	}
-	if IsFalH3BaseModel(name) && p.VideoPricing.FalReference != nil {
+	if IsFalH3BaseModel(name) && videoPricing.FalReference != nil {
 		return VideoModelSpec{}, false
 	}
 	for _, resolution := range spec.Resolutions {
-		if _, ok := p.VideoPricing.Rates[resolution]; !ok {
+		if _, ok := videoPricing.Rates[resolution]; !ok {
 			return VideoModelSpec{}, false
 		}
 	}
@@ -245,12 +252,12 @@ func ResolveEnterpriseVideoModelFromPrice(name string, p EnterpriseCNYModelPrice
 			candidates = []string{"1080p", "480p"}
 		}
 		for _, extra := range candidates {
-			if _, priced := p.VideoPricing.Rates[extra]; priced && !common.StringsContains(spec.Resolutions, extra) {
+			if _, priced := videoPricing.Rates[extra]; priced && !common.StringsContains(spec.Resolutions, extra) {
 				spec.Resolutions = append(spec.Resolutions, extra)
 			}
 		}
 	}
-	spec.Pricing = *p.VideoPricing
+	spec.Pricing = *videoPricing
 	return spec, true
 }
 

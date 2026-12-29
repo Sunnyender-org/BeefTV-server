@@ -980,7 +980,7 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 			}
 			return FinalizeTaskBilling(ctx, task, fromStatus, q, "腾讯云 WAND Previs 按实际 Token 与渲染时长官方原价结算")
 		}
-		if bc != nil && !bc.PerCallBilling && (len(ratio_setting.SeedancePriceTiers(bc.OriginModelName)) > 0 || bc.PricebookID == ratio_setting.VideoCatalogOptionKey || bc.PricebookID == ratio_setting.EnterpriseCNYPricebookID) &&
+		if bc != nil && !bc.PerCallBilling && (len(ratio_setting.SeedancePriceTiers(bc.OriginModelName)) > 0 || bc.PricebookID == ratio_setting.VideoCatalogOptionKey || bc.PricebookID == ratio_setting.EnterpriseCNYPricebookID || bc.PricebookID == ratio_setting.GlobalUSDPricebookID) &&
 			(taskResult == nil || taskResult.TotalTokens <= 0) {
 			return false, errors.New("successful video task is missing billable token usage")
 		}

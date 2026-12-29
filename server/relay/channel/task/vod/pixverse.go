@@ -102,6 +102,8 @@ func resolveVODPixVerseVideoSpec(info *relaycommon.RelayInfo) (ratio_setting.Vid
 		if spec, ok := ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName); ok {
 			return spec, true
 		}
+	} else if info.WalletMarket == "global" {
+		return ratio_setting.ResolveGlobalUSDVideoModel(info.OriginModelName)
 	}
 	group := info.UsingGroup
 	if group == "" {
@@ -581,7 +583,7 @@ func pixVerseV7ReserveInputSeconds(hasReferenceVideo bool, measuredRefSeconds *f
 	return inSec
 }
 
-func (a *TaskAdaptor) estimateVODPixVerse(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
+func (a *TaskAdaptor) estimateVODPixVerse(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	if a.pixverse == nil {
 		return nil
 	}
@@ -593,16 +595,26 @@ func (a *TaskAdaptor) estimateVODPixVerse(c *gin.Context, _ *relaycommon.RelayIn
 	inSec := pixVerseV7ReserveInputSeconds(len(p.ReferenceVideoURL) > 0, measured)
 	p.InputVideoSeconds = inSec
 	p.Cost = float64(p.Duration)*p.OutputRate + inSec*p.InputRate
+	currency := "CNY"
+	if info != nil && info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
 	billing := map[string]any{
-		"billing_mode":          "video_seconds",
-		"resolution":            p.Resolution,
-		"output_seconds":        float64(p.Duration),
-		"input_video_seconds":   inSec,
-		"total_seconds":         float64(p.Duration) + inSec,
-		"output_price_cny":      p.OutputRate,
-		"video_input_price_cny": p.InputRate,
-		"per_second_cny":        p.OutputRate,
-		"currency":              "CNY",
+		"billing_mode":        "video_seconds",
+		"resolution":          p.Resolution,
+		"output_seconds":      float64(p.Duration),
+		"input_video_seconds": inSec,
+		"total_seconds":       float64(p.Duration) + inSec,
+		"currency":            currency,
+	}
+	if currency == "USD" {
+		billing["output_price_usd"] = p.OutputRate
+		billing["video_input_price_usd"] = p.InputRate
+		billing["per_second_usd"] = p.OutputRate
+	} else {
+		billing["output_price_cny"] = p.OutputRate
+		billing["video_input_price_cny"] = p.InputRate
+		billing["per_second_cny"] = p.OutputRate
 	}
 	if c != nil {
 		c.Set("video_second_billing", billing)

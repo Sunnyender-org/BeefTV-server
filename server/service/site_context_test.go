@@ -50,3 +50,26 @@ func TestRegistrationGroupForSiteKeepsGlobalAccountsIsolated(t *testing.T) {
 	require.Equal(t, "gpt-plus", RegistrationGroupForSite(domestic, " gpt-plus "))
 	require.Empty(t, RegistrationGroupForSite(domestic, ""))
 }
+
+func TestBeefTVGlobalHostsResolveToGlobalUSDAndAreAllowedInDedicatedMode(t *testing.T) {
+	t.Setenv("BEEFTV_DEDICATED_SERVER", "true")
+	for _, host := range []string{"beeftv.ai", "www.beeftv.ai", "api.beeftv.ai", "app.beeftv.ai"} {
+		require.True(t, IsRequestHostAllowed(host), host)
+		require.Equal(t, "en", SiteLocaleForHost(host), host)
+		ctx := ResolveSiteContext(host)
+		require.Equal(t, "beeftv", ctx.Brand)
+		require.Equal(t, SiteMarketGlobal, ctx.Market)
+		require.Equal(t, "global", ctx.SiteVariant)
+		require.Equal(t, "USD", ctx.DisplayCurrency)
+		require.Equal(t, "global_usd_v1", ctx.PricebookID)
+		require.Equal(t, "https://beeftv.ai/", ctx.PublicOrigin)
+		require.Equal(t, "https://app.beeftv.ai/", ctx.AppOrigin)
+		require.Equal(t, "https://api.beeftv.ai/v1", ctx.APIBase)
+	}
+	require.Equal(t, "https://api.beeftv.ai/v1", SiteContextForMarket(SiteMarketGlobal).APIBase)
+	// Domestic BeefTV stays CNY / enterprise and global.beefapi.com stays rejected in dedicated mode.
+	cn := ResolveSiteContext("beeftv.cn")
+	require.Equal(t, SiteMarketEnterprise, cn.Market)
+	require.Equal(t, "CNY", cn.DisplayCurrency)
+	require.False(t, IsRequestHostAllowed("global.beefapi.com"))
+}

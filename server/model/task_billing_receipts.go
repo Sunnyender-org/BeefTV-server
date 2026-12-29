@@ -464,12 +464,18 @@ func mpsPublicVideoSecondBilling(task *Task) map[string]any {
 	if mode != "mps_video_seconds" && mode != "ark_audio_seconds" {
 		return nil
 	}
+	currency := "CNY"
+	totalKey := "output_price_cny"
+	if strings.EqualFold(bc.BillingCurrency, "USD") {
+		currency = "USD"
+		totalKey = "output_price_usd"
+	}
 	outputSeconds, okSec := anyFloat(raw["output_seconds"])
-	totalCNY, okTotal := anyFloat(raw["output_price_cny"])
-	if !okSec || !okTotal || !finitePositive(outputSeconds) || !finitePositive(totalCNY) {
+	totalCost, okTotal := anyFloat(raw[totalKey])
+	if !okSec || !okTotal || !finitePositive(outputSeconds) || !finitePositive(totalCost) {
 		return nil
 	}
-	expectedQuota := common.QuotaFromFloat(totalCNY * common.QuotaPerUnit)
+	expectedQuota := common.QuotaFromFloat(totalCost * common.QuotaPerUnit)
 	if expectedQuota < 1 {
 		expectedQuota = 1
 	}
@@ -480,16 +486,16 @@ func mpsPublicVideoSecondBilling(task *Task) map[string]any {
 	if mode == "mps_video_seconds" {
 		billableSeconds = math.Max(1.0, outputSeconds)
 	}
-	unitPrice := roundBillingFloat(totalCNY / billableSeconds)
+	unitPrice := roundBillingFloat(totalCost / billableSeconds)
 	if !finitePositive(unitPrice) {
 		return nil
 	}
 	out := map[string]any{
-		"billing_mode":     "video_seconds",
-		"output_seconds":   roundBillingFloat(billableSeconds),
-		"total_seconds":    roundBillingFloat(billableSeconds),
-		"currency":         "CNY",
-		"output_price_cny": unitPrice,
+		"billing_mode":   "video_seconds",
+		"output_seconds": roundBillingFloat(billableSeconds),
+		"total_seconds":  roundBillingFloat(billableSeconds),
+		"currency":       currency,
+		totalKey:         unitPrice,
 	}
 	if res, _ := raw["resolution"].(string); strings.TrimSpace(res) != "" {
 		out["resolution"] = strings.ToLower(strings.TrimSpace(res))
@@ -514,28 +520,38 @@ func selfHostedUpscalePublicVideoSecondBilling(task *Task) map[string]any {
 	if mediaType, _ := raw["media_type"].(string); mediaType != "video" {
 		return nil
 	}
+	currency := "CNY"
+	totalKey := "output_price_cny"
+	rateKey := "per_second_cny"
+	minKey := "minimum_charge_cny"
+	if strings.EqualFold(bc.BillingCurrency, "USD") {
+		currency = "USD"
+		totalKey = "output_price_usd"
+		rateKey = "per_second_usd"
+		minKey = "minimum_charge_usd"
+	}
 	outputSeconds, okSec := anyFloat(raw["output_seconds"])
-	totalCNY, okTotal := anyFloat(raw["output_price_cny"])
-	if !okSec || !okTotal || !finitePositive(outputSeconds) || !finitePositive(totalCNY) {
+	totalCost, okTotal := anyFloat(raw[totalKey])
+	if !okSec || !okTotal || !finitePositive(outputSeconds) || !finitePositive(totalCost) {
 		return nil
 	}
-	expectedQuota := common.QuotaFromFloat(totalCNY * common.QuotaPerUnit)
+	expectedQuota := common.QuotaFromFloat(totalCost * common.QuotaPerUnit)
 	if expectedQuota <= 0 || task.Quota <= 0 || math.Abs(float64(expectedQuota-task.Quota)) > 1 {
 		return nil
 	}
-	unitPrice, okRate := anyFloat(raw["per_second_cny"])
+	unitPrice, okRate := anyFloat(raw[rateKey])
 	if !okRate || !finitePositive(unitPrice) {
-		unitPrice = roundBillingFloat(totalCNY / outputSeconds)
+		unitPrice = roundBillingFloat(totalCost / outputSeconds)
 	}
 	if !finitePositive(unitPrice) {
 		return nil
 	}
 	out := map[string]any{
-		"billing_mode":     "video_seconds",
-		"output_seconds":   roundBillingFloat(outputSeconds),
-		"total_seconds":    roundBillingFloat(outputSeconds),
-		"currency":         "CNY",
-		"output_price_cny": roundBillingFloat(unitPrice),
+		"billing_mode":   "video_seconds",
+		"output_seconds": roundBillingFloat(outputSeconds),
+		"total_seconds":  roundBillingFloat(outputSeconds),
+		"currency":       currency,
+		totalKey:         roundBillingFloat(unitPrice),
 	}
 	res, _ := raw["resolution"].(string)
 	if strings.TrimSpace(res) == "" {
@@ -544,8 +560,8 @@ func selfHostedUpscalePublicVideoSecondBilling(task *Task) map[string]any {
 	if trimmedRes := strings.ToLower(strings.TrimSpace(res)); trimmedRes != "" && trimmedRes != "source" {
 		out["resolution"] = trimmedRes
 	}
-	if minCharge, okMin := anyFloat(raw["minimum_charge_cny"]); okMin && finitePositive(minCharge) {
-		out["minimum_charge_cny"] = roundBillingFloat(minCharge)
+	if minCharge, okMin := anyFloat(raw[minKey]); okMin && finitePositive(minCharge) {
+		out[minKey] = roundBillingFloat(minCharge)
 	}
 	AttachSettledAmount(out, task.Quota)
 	return out

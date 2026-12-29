@@ -92,6 +92,7 @@ type previsSubmitPlan struct {
 	PreviousTaskID string
 	AspectRatio    string
 	ReserveCNY     float64
+	Currency       string
 }
 
 var resolveOwnedPrevisPreviousTask = service.ResolveOwnedPrevisPreviousTask
@@ -245,9 +246,20 @@ func (a *PrevisTaskAdaptor) buildPlan(c *gin.Context, info *relaycommon.RelayInf
 	if modelName == "" {
 		modelName = strings.TrimSpace(req.Model)
 	}
-	pricing, ok := ratio_setting.TokenHubPrevisPricingFor(modelName)
+	market := model.WalletMarketEnterprise
+	if info != nil && info.WalletMarket != "" {
+		market = info.WalletMarket
+	}
+	pricing, ok := ratio_setting.TokenHubPrevisPricingForMarket(modelName, market)
 	if !ok {
+		if market == model.WalletMarketGlobal {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("WAND Previs USD pricing is not configured for %q", modelName), "billing_unavailable", http.StatusServiceUnavailable)
+		}
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unsupported TokenHub Previs model %q", modelName), "invalid_video_parameters", http.StatusBadRequest)
+	}
+	currency := "CNY"
+	if market == model.WalletMarketGlobal {
+		currency = "USD"
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
@@ -326,6 +338,7 @@ func (a *PrevisTaskAdaptor) buildPlan(c *gin.Context, info *relaycommon.RelayInf
 		PreviousTaskID: upstreamPrevID,
 		AspectRatio:    ratio,
 		ReserveCNY:     pricing.ReserveCNY,
+		Currency:       currency,
 	}, nil
 }
 
@@ -562,17 +575,31 @@ func (a *PrevisTaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.Relay
 	if a.plan == nil || a.plan.ReserveCNY <= 0 {
 		return nil
 	}
+	currency := a.plan.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
 	if c != nil {
-		c.Set("video_second_billing", map[string]any{
-			"billing_mode":          service.TokenHubPrevisBillingMode,
-			"currency":              "CNY",
-			"input_cny_per_m":       a.plan.Pricing.InputCNYPerM,
-			"cache_write_cny_per_m": a.plan.Pricing.CacheWritePerM,
-			"cache_hit_cny_per_m":   a.plan.Pricing.CacheHitPerM,
-			"output_cny_per_m":      a.plan.Pricing.OutputCNYPerM,
-			"render_cny_per_min":    a.plan.Pricing.RenderCNYPerMin,
-			"reserve_cny":           a.plan.ReserveCNY,
-		})
+		meta := map[string]any{
+			"billing_mode": service.TokenHubPrevisBillingMode,
+			"currency":     currency,
+		}
+		if currency == "USD" {
+			meta["input_usd_per_m"] = a.plan.Pricing.InputCNYPerM
+			meta["cache_write_usd_per_m"] = a.plan.Pricing.CacheWritePerM
+			meta["cache_hit_usd_per_m"] = a.plan.Pricing.CacheHitPerM
+			meta["output_usd_per_m"] = a.plan.Pricing.OutputCNYPerM
+			meta["render_usd_per_min"] = a.plan.Pricing.RenderCNYPerMin
+			meta["reserve_usd"] = a.plan.ReserveCNY
+		} else {
+			meta["input_cny_per_m"] = a.plan.Pricing.InputCNYPerM
+			meta["cache_write_cny_per_m"] = a.plan.Pricing.CacheWritePerM
+			meta["cache_hit_cny_per_m"] = a.plan.Pricing.CacheHitPerM
+			meta["output_cny_per_m"] = a.plan.Pricing.OutputCNYPerM
+			meta["render_cny_per_min"] = a.plan.Pricing.RenderCNYPerMin
+			meta["reserve_cny"] = a.plan.ReserveCNY
+		}
+		c.Set("video_second_billing", meta)
 	}
 	return map[string]float64{"billable_units": a.plan.ReserveCNY}
 }

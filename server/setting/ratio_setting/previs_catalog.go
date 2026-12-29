@@ -86,6 +86,54 @@ func TokenHubPrevisPricingFor(id string) (TokenHubPrevisPricing, bool) {
 	return TokenHubPrevisPricing{}, false
 }
 
+// TokenHubPrevisPricingForMarket returns the Previs unit pricing in the requested
+// wallet market ("global" reads USD rates from GlobalUSDPricebook; otherwise CNY).
+func TokenHubPrevisPricingForMarket(id, market string) (TokenHubPrevisPricing, bool) {
+	base, ok := TokenHubPrevisPricingFor(id)
+	if !ok {
+		return TokenHubPrevisPricing{}, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(market), "global") {
+		return base, true
+	}
+	price, exists := GetGlobalUSDModelPrice(base.ID)
+	if !exists || price.Mode != GlobalUSDPriceModeToken || price.InputUSD <= 0 {
+		return TokenHubPrevisPricing{}, false
+	}
+	cacheHit := price.InputUSD * 0.1
+	if price.CacheReadUSD != nil && *price.CacheReadUSD >= 0 {
+		cacheHit = *price.CacheReadUSD
+	}
+	cacheWrite := price.InputUSD * 2.0
+	if price.CacheWriteUSD != nil && *price.CacheWriteUSD >= 0 {
+		cacheWrite = *price.CacheWriteUSD
+	}
+	renderPerMin := 0.05
+	if price.RenderUSDPerMin != nil && *price.RenderUSDPerMin >= 0 {
+		renderPerMin = *price.RenderUSDPerMin
+	}
+	reserveUSD := 1.00
+	switch base.ID {
+	case WandVegaPrevisLiteModel:
+		reserveUSD = 0.25
+	case WandVegaPrevisFlashModel:
+		reserveUSD = 1.00
+	case WandVegaPrevisProModel:
+		reserveUSD = 3.00
+	}
+	return TokenHubPrevisPricing{
+		ID:              base.ID,
+		Label:           base.Label,
+		InputCNYPerM:    price.InputUSD,
+		CacheWritePerM:  cacheWrite,
+		CacheHitPerM:    cacheHit,
+		OutputCNYPerM:   price.OutputUSD,
+		RenderCNYPerMin: renderPerMin,
+		ReserveCNY:      reserveUSD,
+		OutputsBlender:  base.OutputsBlender,
+	}, true
+}
+
 // ComputeCostCNY returns the exact 1.0x TokenHub CNY cost for 4-bucket planning tokens + cloud rendering.
 // Live TokenHub responses report input_tokens inclusive of cached_read_tokens and cache_write_tokens
 // (verified: input_tokens + output_tokens == total_tokens), so uncached input is input - hit - write.

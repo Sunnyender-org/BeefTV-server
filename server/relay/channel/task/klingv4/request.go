@@ -465,6 +465,8 @@ func resolveVideoSpecForRequest(info *relaycommon.RelayInfo) (ratio_setting.Vide
 		if spec, ok := ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName); ok {
 			return spec, true
 		}
+	} else if info.WalletMarket == "global" {
+		return ratio_setting.ResolveGlobalUSDVideoModel(info.OriginModelName)
 	}
 	group := info.UsingGroup
 	if group == "" {

@@ -83,8 +83,9 @@ type arkSeedAudioPlan struct {
 	prompt         string
 	targetLanguage string
 	outputFormat   string
-	rateCNYPerMin  float64
-	reserveCNY     float64
+	ratePerMin     float64
+	reserveAmount  float64
+	currency       string
 }
 
 func (a *SeedAudioAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -664,8 +665,9 @@ func isValidArkSeedAudioChannel(channelType int) bool {
 }
 
 func (a *SeedAudioAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	if !isValidArkSeedAudioChannel(info.ChannelType) || c.GetString("platform") != string(constant.TaskPlatformArkSeedAudio) || info.WalletMarket != model.WalletMarketEnterprise {
-		return service.TaskErrorWrapperLocal(fmt.Errorf("Seed Audio 1.5 requires an enterprise BytePlus/Ark channel"), "invalid_seed_audio_channel", http.StatusBadRequest)
+	if !isValidArkSeedAudioChannel(info.ChannelType) || c.GetString("platform") != string(constant.TaskPlatformArkSeedAudio) ||
+		(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+		return service.TaskErrorWrapperLocal(fmt.Errorf("Seed Audio 1.5 requires an enterprise or global BytePlus/Ark channel"), "invalid_seed_audio_channel", http.StatusBadRequest)
 	}
 	spec, ok := ratio_setting.SeedAudioForModel(info.OriginModelName)
 	if !ok {
@@ -679,7 +681,11 @@ func (a *SeedAudioAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rel
 		return nil
 	}
 	isBytePlus := relaycommon.IsBytePlusArkBaseURL(a.baseURL)
-	rateCNYPerMin, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(spec.ID, isBytePlus, operation_setting.USDExchangeRate)
+	currency := "CNY"
+	if info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
+	ratePerMin, err := ratio_setting.ResolveSeedAudioRateForMarket(spec.ID, info.WalletMarket, isBytePlus, operation_setting.USDExchangeRate)
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "seed_audio_pricing_unavailable", http.StatusServiceUnavailable)
 	}
@@ -690,15 +696,16 @@ func (a *SeedAudioAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rel
 		}
 		return service.TaskErrorWrapperLocal(err, "invalid_seed_audio_parameters", http.StatusBadRequest)
 	}
-	reserveCNY, err := ratio_setting.EstimateSeedAudioReserveCNYForInput(spec.ID, rateCNYPerMin, ratio_setting.SeedAudioReserveInput{
+	reserveAmount, err := ratio_setting.EstimateSeedAudioReserveForMarket(spec.ID, info.WalletMarket, ratePerMin, ratio_setting.SeedAudioReserveInput{
 		MediaDurationSeconds: durationSec,
 		Prompt:               p.prompt,
 	})
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "seed_audio_pricing_unavailable", http.StatusServiceUnavailable)
 	}
-	p.rateCNYPerMin = rateCNYPerMin
-	p.reserveCNY = reserveCNY
+	p.ratePerMin = ratePerMin
+	p.reserveAmount = reserveAmount
+	p.currency = currency
 	a.plan = p
 	info.Action = spec.Operation
 	info.UpstreamModelName = upstreamModel
@@ -709,17 +716,27 @@ func (a *SeedAudioAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayI
 	if a.plan == nil {
 		return nil
 	}
-	c.Set("video_second_billing", map[string]any{
-		"billing_mode":        ratio_setting.ArkSeedAudioBillingMode,
-		"media_type":          a.plan.spec.MediaType,
-		"operation":           a.plan.spec.Operation,
-		"target_language":     a.plan.targetLanguage,
-		"output_format":       a.plan.outputFormat,
-		"rate_cny_per_minute": a.plan.rateCNYPerMin,
-		"reserve_cny":         a.plan.reserveCNY,
-		"currency":            "CNY",
-	})
-	return map[string]float64{"billable_units": a.plan.reserveCNY}
+	currency := a.plan.currency
+	if currency == "" {
+		currency = "CNY"
+	}
+	meta := map[string]any{
+		"billing_mode":    ratio_setting.ArkSeedAudioBillingMode,
+		"media_type":      a.plan.spec.MediaType,
+		"operation":       a.plan.spec.Operation,
+		"target_language": a.plan.targetLanguage,
+		"output_format":   a.plan.outputFormat,
+		"currency":        currency,
+	}
+	if currency == "USD" {
+		meta["rate_usd_per_minute"] = a.plan.ratePerMin
+		meta["reserve_usd"] = a.plan.reserveAmount
+	} else {
+		meta["rate_cny_per_minute"] = a.plan.ratePerMin
+		meta["reserve_cny"] = a.plan.reserveAmount
+	}
+	c.Set("video_second_billing", meta)
+	return map[string]float64{"billable_units": a.plan.reserveAmount}
 }
 
 func (a *SeedAudioAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) {

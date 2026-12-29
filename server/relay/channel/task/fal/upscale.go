@@ -56,6 +56,7 @@ type upscalePlan struct {
 	tier                 string
 	durationSeconds      float64
 	rateCNY              float64
+	currency             string
 }
 
 var (
@@ -269,13 +270,17 @@ func buildUpscaleRequestWithMode(c *gin.Context, modelName string, estimateOnly 
 }
 
 func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	if info.ChannelType != constant.ChannelTypeFal || c.GetString("platform") != string(constant.TaskPlatformFalUpscale) || info.WalletMarket != model.WalletMarketEnterprise {
+	if info.ChannelType != constant.ChannelTypeFal || c.GetString("platform") != string(constant.TaskPlatformFalUpscale) ||
+		(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("Topaz requires the enterprise media-upscale endpoint and a fal channel"), "invalid_upscale_channel", 400)
 	}
 	estimateOnly := taskcommon.IsEstimateOnly(c)
 	p, err := buildUpscaleRequestWithMode(c, info.OriginModelName, estimateOnly)
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_upscale_parameters", 400)
+	}
+	if !p.spec.SelfHosted && info.WalletMarket != model.WalletMarketEnterprise {
+		return service.TaskErrorWrapperLocal(fmt.Errorf("Topaz invoice upscaling requires the enterprise wallet market"), "invalid_upscale_channel", 400)
 	}
 	if info.UpstreamModelName != "" && info.UpstreamModelName != info.OriginModelName {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("Topaz model mapping must preserve model identity"), "invalid_upscale_model", 400)
@@ -313,15 +318,19 @@ func (a *UpscaleAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relay
 				http.StatusBadRequest,
 			)
 		}
-		cost, tier, costErr := ratio_setting.FalUpscaleSelfHostedCost(p.spec.ID, sourceMeta.Width, sourceMeta.Height, *p.request.UpscaleFactor, sourceMeta.DurationSeconds)
+		cost, tier, costErr := ratio_setting.FalUpscaleSelfHostedCostForMarket(p.spec.ID, info.WalletMarket, sourceMeta.Width, sourceMeta.Height, *p.request.UpscaleFactor, sourceMeta.DurationSeconds)
 		if costErr != nil {
 			return service.TaskErrorWrapperLocal(costErr, "invalid_upscale_source", http.StatusBadRequest)
 		}
 		p.cost = cost
 		p.tier = tier
 		p.durationSeconds = sourceMeta.DurationSeconds
+		p.currency = "CNY"
+		if info.WalletMarket == model.WalletMarketGlobal {
+			p.currency = "USD"
+		}
 		if p.spec.MediaType == "video" {
-			p.rateCNY = ratio_setting.FalUpscaleSelfHostedRates(p.spec.ID)[tier]
+			p.rateCNY = ratio_setting.FalUpscaleSelfHostedRatesForMarket(p.spec.ID, info.WalletMarket)[tier]
 		} else {
 			p.rateCNY = cost
 		}
@@ -365,17 +374,29 @@ func (a *UpscaleAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInf
 		return nil
 	}
 	if a.plan.spec.SelfHosted {
+		currency := a.plan.currency
+		if currency == "" {
+			currency = "CNY"
+		}
 		details := map[string]any{
-			"billing_mode":     service.SelfHostedUpscaleBillingMode,
-			"media_type":       a.plan.spec.MediaType,
-			"tier":             a.plan.tier,
-			"output_price_cny": a.plan.cost,
-			"currency":         "CNY",
+			"billing_mode": service.SelfHostedUpscaleBillingMode,
+			"media_type":   a.plan.spec.MediaType,
+			"tier":         a.plan.tier,
+			"currency":     currency,
+		}
+		if currency == "USD" {
+			details["output_price_usd"] = a.plan.cost
+		} else {
+			details["output_price_cny"] = a.plan.cost
 		}
 		if a.plan.spec.MediaType == "video" {
 			details["resolution"] = a.plan.tier
 			details["output_seconds"] = a.plan.durationSeconds
-			details["per_second_cny"] = a.plan.rateCNY
+			if currency == "USD" {
+				details["per_second_usd"] = a.plan.rateCNY
+			} else {
+				details["per_second_cny"] = a.plan.rateCNY
+			}
 		}
 		c.Set("video_second_billing", details)
 		return map[string]float64{"billable_units": a.plan.cost}

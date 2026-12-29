@@ -21,6 +21,9 @@ var publicVideoSecondBillingKeys = []string{
 	"video_input_price_cny",
 	"video_input_price_usd",
 	"per_second_cny",
+	"per_second_usd",
+	"minimum_charge_cny",
+	"minimum_charge_usd",
 	"total_tokens",
 	"price_per_million_cny",
 	"price_per_million_usd",
@@ -241,7 +244,8 @@ func hasCompletePublicVideoBilling(out map[string]any) bool {
 			positiveAnyFloat(out["output_price_usd"]) ||
 			positiveAnyFloat(out["video_input_price_cny"]) ||
 			positiveAnyFloat(out["video_input_price_usd"]) ||
-			positiveAnyFloat(out["per_second_cny"])
+			positiveAnyFloat(out["per_second_cny"]) ||
+			positiveAnyFloat(out["per_second_usd"])
 		hasSeconds := positiveAnyFloat(out["total_seconds"]) || positiveAnyFloat(out["output_seconds"])
 		return hasPrice && hasSeconds
 	case "video_tokens":

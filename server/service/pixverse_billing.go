@@ -77,8 +77,18 @@ func additiveSecondVideoFinalQuota(task *model.Task, result *rc.TaskInfo, maxOut
 		return 0, nil, fmt.Errorf("unexpected %s billing mode %q", label, mode)
 	}
 
-	outRate, _ := klingBillingFloat64(sb["output_price_cny"])
-	inRate, _ := klingBillingFloat64(sb["video_input_price_cny"])
+	currency := bc.BillingCurrency
+	if currency == "" {
+		currency = "CNY"
+	}
+	var outRate, inRate float64
+	if currency == "USD" {
+		outRate, _ = klingBillingFloat64(sb["output_price_usd"])
+		inRate, _ = klingBillingFloat64(sb["video_input_price_usd"])
+	} else {
+		outRate, _ = klingBillingFloat64(sb["output_price_cny"])
+		inRate, _ = klingBillingFloat64(sb["video_input_price_cny"])
+	}
 	frozenOut, _ := klingBillingFloat64(sb["output_seconds"])
 	frozenIn, _ := klingBillingFloat64(sb["input_video_seconds"])
 	res, _ := sb["resolution"].(string)
@@ -145,15 +155,21 @@ func additiveSecondVideoFinalQuota(task *model.Task, result *rc.TaskInfo, maxOut
 	}
 	quota := common.QuotaFromFloat(cost * common.QuotaPerUnit * groupRatio)
 	receipt := map[string]any{
-		"billing_mode":          "video_seconds",
-		"resolution":            res,
-		"output_seconds":        outSec,
-		"input_video_seconds":   inSec,
-		"total_seconds":         totalSec,
-		"output_price_cny":      outRate,
-		"video_input_price_cny": inRate,
-		"per_second_cny":        outRate,
-		"currency":              "CNY",
+		"billing_mode":        "video_seconds",
+		"resolution":          res,
+		"output_seconds":      outSec,
+		"input_video_seconds": inSec,
+		"total_seconds":       totalSec,
+		"currency":            currency,
+	}
+	if currency == "USD" {
+		receipt["output_price_usd"] = outRate
+		receipt["video_input_price_usd"] = inRate
+		receipt["per_second_usd"] = outRate
+	} else {
+		receipt["output_price_cny"] = outRate
+		receipt["video_input_price_cny"] = inRate
+		receipt["per_second_cny"] = outRate
 	}
 	return quota, receipt, nil
 }

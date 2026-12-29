@@ -1288,12 +1288,10 @@ func mpsVideoFinalQuota(task *model.Task, result *relaycommon.TaskInfo) (int, er
 		return 0, fmt.Errorf("MPS task is missing its billing snapshot or identity")
 	}
 	bc := task.PrivateData.BillingContext
-	if bc.BillingCurrency != "CNY" {
-		return 0, fmt.Errorf("MPS billing requires a CNY wallet snapshot")
+	if bc.BillingCurrency != "CNY" && bc.BillingCurrency != "USD" {
+		return 0, fmt.Errorf("MPS billing requires a CNY or USD wallet snapshot")
 	}
 	billing := bc.VideoSecondBilling
-	ratePerMin, _ := billing["rate_cny_per_minute"].(float64)
-	markup, _ := billing["markup"].(float64)
 	sourceSeconds, _ := billing["source_seconds"].(float64)
 	seconds := result.BillableSeconds
 	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
@@ -1302,16 +1300,27 @@ func mpsVideoFinalQuota(task *model.Task, result *relaycommon.TaskInfo) (int, er
 	if seconds <= 0 {
 		return 0, fmt.Errorf("MPS completion is missing billable duration")
 	}
-	cny, err := ratio_setting.MPSVideoSellCNY(ratePerMin, markup, seconds)
+	var amount float64
+	var err error
+	priceKey := "output_price_cny"
+	if bc.BillingCurrency == "USD" {
+		priceKey = "output_price_usd"
+		rateUSDPerMin, _ := billing["rate_usd_per_minute"].(float64)
+		amount, err = ratio_setting.MPSVideoSellUSD(rateUSDPerMin, 1.0, seconds)
+	} else {
+		ratePerMin, _ := billing["rate_cny_per_minute"].(float64)
+		markup, _ := billing["markup"].(float64)
+		amount, err = ratio_setting.MPSVideoSellCNY(ratePerMin, markup, seconds)
+	}
 	if err != nil {
 		return 0, err
 	}
-	quota := cny * common.QuotaPerUnit
+	quota := amount * common.QuotaPerUnit
 	if math.IsNaN(quota) || math.IsInf(quota, 0) || quota > float64(math.MaxInt) {
 		return 0, fmt.Errorf("MPS settlement exceeds quota limits")
 	}
 	billing["output_seconds"] = math.Max(1.0, seconds)
-	billing["output_price_cny"] = cny
+	billing[priceKey] = amount
 	return common.QuotaFromFloat(quota), nil
 }
 

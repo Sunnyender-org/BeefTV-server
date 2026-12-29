@@ -267,13 +267,25 @@ func TokenHub3DReceipt(task *model.Task) map[string]any {
 		if q.ResultCreditConsumed != nil && *q.ResultCreditConsumed >= 0 {
 			credits := *q.ResultCreditConsumed
 			out["credits_consumed"] = credits
-			creditPrice := ratio_setting.Hy3DCreditPriceCNY
-			if task.PrivateData.BillingContext != nil {
-				if frozenPrice, ok := billingFloat(task.PrivateData.BillingContext.VideoSecondBilling, "credit_price_cny"); ok && frozenPrice > 0 {
-					creditPrice = frozenPrice
-				}
+			currency := "CNY"
+			if task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.BillingCurrency == "USD" {
+				currency = "USD"
 			}
-			out["cost_cny"] = math.Round(float64(credits)*creditPrice*10000) / 10000
+			out["currency"] = currency
+			if currency == "USD" {
+				if frozenPrice, ok := billingFloat(task.PrivateData.BillingContext.VideoSecondBilling, "credit_price_usd"); ok && frozenPrice > 0 {
+					out["credit_price_usd"] = frozenPrice
+					out["cost_usd"] = math.Round(float64(credits)*frozenPrice*10000) / 10000
+				}
+			} else {
+				creditPrice := ratio_setting.Hy3DCreditPriceCNY
+				if task.PrivateData.BillingContext != nil {
+					if frozenPrice, ok := billingFloat(task.PrivateData.BillingContext.VideoSecondBilling, "credit_price_cny"); ok && frozenPrice > 0 {
+						creditPrice = frozenPrice
+					}
+				}
+				out["cost_cny"] = math.Round(float64(credits)*creditPrice*10000) / 10000
+			}
 		}
 		out["billing_status"] = tokenHub3DPublicBillingStatus(task.PrivateData.BillingState)
 	}
@@ -397,12 +409,20 @@ func tokenHub3DFinalQuota(task *model.Task) (int, error) {
 		return 0, errors.New("3D task is missing")
 	}
 	bc := task.PrivateData.BillingContext
-	if bc == nil || bc.BillingCurrency != "CNY" || bc.VideoSecondBilling == nil || bc.VideoSecondBilling["billing_mode"] != TokenHub3DBillingMode {
-		return 0, errors.New("TokenHub 3D task is missing its frozen CNY billing snapshot")
+	if bc == nil || (bc.BillingCurrency != "CNY" && bc.BillingCurrency != "USD") || bc.VideoSecondBilling == nil || bc.VideoSecondBilling["billing_mode"] != TokenHub3DBillingMode {
+		return 0, errors.New("TokenHub 3D task is missing its frozen billing snapshot")
 	}
-	creditPrice, ok := billingFloat(bc.VideoSecondBilling, "credit_price_cny")
+	var creditPrice float64
+	var ok bool
+	priceKey := "output_price_cny"
+	if bc.BillingCurrency == "USD" {
+		priceKey = "output_price_usd"
+		creditPrice, ok = billingFloat(bc.VideoSecondBilling, "credit_price_usd")
+	} else {
+		creditPrice, ok = billingFloat(bc.VideoSecondBilling, "credit_price_cny")
+	}
 	if !ok || creditPrice <= 0 {
-		return 0, errors.New("TokenHub 3D task billing snapshot has invalid credit_price_cny")
+		return 0, errors.New("TokenHub 3D task billing snapshot has invalid credit unit price")
 	}
 	var q tokenHub3DStoredResponse
 	if err := common.Unmarshal(task.Data, &q); err != nil {
@@ -421,7 +441,7 @@ func tokenHub3DFinalQuota(task *model.Task) (int, error) {
 		quota = 1
 	}
 	bc.VideoSecondBilling["credits_consumed"] = credits
-	bc.VideoSecondBilling["output_price_cny"] = costCNY
+	bc.VideoSecondBilling[priceKey] = costCNY
 	return quota, nil
 }
 
@@ -437,15 +457,27 @@ func tokenHubPrevisFinalQuota(task *model.Task, _ *relaycommon.TaskInfo) (int, e
 		return 0, errors.New("TokenHub Previs task is missing")
 	}
 	bc := task.PrivateData.BillingContext
-	if bc == nil || bc.BillingCurrency != "CNY" || bc.VideoSecondBilling == nil || bc.VideoSecondBilling["billing_mode"] != TokenHubPrevisBillingMode {
-		return 0, errors.New("TokenHub Previs task is missing its frozen CNY billing snapshot")
+	if bc == nil || (bc.BillingCurrency != "CNY" && bc.BillingCurrency != "USD") || bc.VideoSecondBilling == nil || bc.VideoSecondBilling["billing_mode"] != TokenHubPrevisBillingMode {
+		return 0, errors.New("TokenHub Previs task is missing its frozen billing snapshot")
 	}
 	billing := bc.VideoSecondBilling
-	inRate, okIn := billingFloat(billing, "input_cny_per_m")
-	cwRate, okCW := billingFloat(billing, "cache_write_cny_per_m")
-	chRate, okCH := billingFloat(billing, "cache_hit_cny_per_m")
-	outRate, okOut := billingFloat(billing, "output_cny_per_m")
-	renderRate, okRender := billingFloat(billing, "render_cny_per_min")
+	var inRate, cwRate, chRate, outRate, renderRate float64
+	var okIn, okCW, okCH, okOut, okRender bool
+	priceKey := "output_price_cny"
+	if bc.BillingCurrency == "USD" {
+		priceKey = "output_price_usd"
+		inRate, okIn = billingFloat(billing, "input_usd_per_m")
+		cwRate, okCW = billingFloat(billing, "cache_write_usd_per_m")
+		chRate, okCH = billingFloat(billing, "cache_hit_usd_per_m")
+		outRate, okOut = billingFloat(billing, "output_usd_per_m")
+		renderRate, okRender = billingFloat(billing, "render_usd_per_min")
+	} else {
+		inRate, okIn = billingFloat(billing, "input_cny_per_m")
+		cwRate, okCW = billingFloat(billing, "cache_write_cny_per_m")
+		chRate, okCH = billingFloat(billing, "cache_hit_cny_per_m")
+		outRate, okOut = billingFloat(billing, "output_cny_per_m")
+		renderRate, okRender = billingFloat(billing, "render_cny_per_min")
+	}
 	if !okIn || !okCW || !okCH || !okOut || !okRender || inRate < 0 || cwRate < 0 || chRate < 0 || outRate < 0 || renderRate < 0 || (inRate == 0 && outRate == 0) {
 		return 0, errors.New("TokenHub Previs task billing snapshot has invalid rates")
 	}
@@ -487,6 +519,6 @@ func tokenHubPrevisFinalQuota(task *model.Task, _ *relaycommon.TaskInfo) (int, e
 		quota = 1
 	}
 	billing["render_duration"] = q.RenderDuration
-	billing["output_price_cny"] = costCNY
+	billing[priceKey] = costCNY
 	return quota, nil
 }

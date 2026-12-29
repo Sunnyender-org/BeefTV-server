@@ -22,7 +22,10 @@ func wandVideoAllowsRequest(c *gin.Context, name string, ch *model.Channel) (han
 		return false, false
 	}
 	version := rc.WandVideoVersion(name, upstream)
-	if version == "" || c == nil || c.Request == nil || c.GetString("token_site_scope") != model.WalletMarketEnterprise {
+	if version == "" || c == nil || c.Request == nil {
+		return true, false
+	}
+	if scope := c.GetString("token_site_scope"); scope != model.WalletMarketEnterprise && scope != model.WalletMarketGlobal {
 		return true, false
 	}
 	var raw map[string]any

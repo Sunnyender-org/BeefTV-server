@@ -154,6 +154,23 @@ func ValidSeedAudioDialogueEnhancement(level string) bool {
 	return false
 }
 
+// ResolveSeedAudioRateForMarket returns the authoritative per-minute sell rate
+// for a Seed Audio 1.5 capability in the requested wallet market ("global" reads
+// USD from GlobalUSDPricebook; all other markets resolve CNY).
+func ResolveSeedAudioRateForMarket(modelID, market string, isBytePlus bool, fx float64) (float64, error) {
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		spec, ok := SeedAudioForModel(modelID)
+		if !ok {
+			return 0, fmt.Errorf("unsupported Seed Audio 1.5 model")
+		}
+		if price, exists := GetGlobalUSDModelPrice(spec.ID); exists && price.Mode == GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 && !math.IsNaN(price.PerRequestUSD) && !math.IsInf(price.PerRequestUSD, 0) {
+			return price.PerRequestUSD, nil
+		}
+		return 0, fmt.Errorf("Seed Audio 1.5 USD price is not configured for %s", spec.ID)
+	}
+	return ResolveSeedAudioRateCNYPerMin(modelID, isBytePlus, fx)
+}
+
 // ResolveSeedAudioRateCNYPerMin returns the authoritative CNY/minute sell rate
 // for a Seed Audio 1.5 capability. EnterpriseCNYPricebook FixedCNY (when set)
 // takes precedence so price/discount updates require zero code changes;
@@ -199,6 +216,14 @@ func EstimateSeedAudioReserveCNY(modelID string, rateCNYPerMin, mediaDurationSec
 // for Seed Audio 1.5 models using server-measured input durations where available
 // and conservative worst-case ceilings for unparameterized generative output.
 func EstimateSeedAudioReserveCNYForInput(modelID string, rateCNYPerMin float64, in SeedAudioReserveInput) (float64, error) {
+	return EstimateSeedAudioReserveForMarket(modelID, "enterprise", rateCNYPerMin, in)
+}
+
+// EstimateSeedAudioReserveForMarket computes a pre-consume reservation for
+// Seed Audio 1.5 models using market-appropriate minimum floors (0.0001 USD for
+// global, 0.01 CNY otherwise).
+func EstimateSeedAudioReserveForMarket(modelID, market string, ratePerMin float64, in SeedAudioReserveInput) (float64, error) {
+	rateCNYPerMin := ratePerMin
 	spec, ok := SeedAudioForModel(modelID)
 	if !ok || math.IsNaN(rateCNYPerMin) || math.IsInf(rateCNYPerMin, 0) || rateCNYPerMin <= 0 {
 		return 0, fmt.Errorf("Seed Audio 1.5 pricing is unavailable")
@@ -255,8 +280,12 @@ func EstimateSeedAudioReserveCNYForInput(modelID string, rateCNYPerMin float64, 
 		maxMinutes = 1.0
 	}
 	reserve := maxMinutes * rateCNYPerMin
-	if reserve < 0.01 {
-		reserve = 0.01
+	floor := 0.01
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		floor = 0.0001
+	}
+	if reserve < floor {
+		reserve = floor
 	}
 	return reserve, nil
 }

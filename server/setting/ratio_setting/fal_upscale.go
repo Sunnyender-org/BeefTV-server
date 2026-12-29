@@ -177,9 +177,50 @@ func FalUpscaleSelfHostedImagePriceCNY(id string) float64 {
 	return SeedVR2DefaultPerImageCNY
 }
 
-// FalUpscaleSelfHostedCost computes the exact fixed CNY charge and resolved tier
-// for a self-hosted upscale model.
-func FalUpscaleSelfHostedCost(id string, width, height int, factor, durationSeconds float64) (float64, string, error) {
+// FalUpscaleSelfHostedRatesForMarket returns per-second sell rates for a
+// self-hosted video upscale model ("global" reads USD from GlobalUSDPricebook).
+func FalUpscaleSelfHostedRatesForMarket(id, market string) map[string]float64 {
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		spec, ok := FalUpscaleForModel(id)
+		if !ok || !spec.SelfHosted || spec.MediaType != "video" {
+			return nil
+		}
+		price, exists := GetGlobalUSDModelPrice(spec.ID)
+		if !exists || price.Mode != GlobalUSDPriceModeVideo || price.VideoPricing == nil || price.VideoPricing.Mode != "seconds" {
+			return nil
+		}
+		rates := make(map[string]float64, 3)
+		for _, tier := range []string{"1080p", "2k", "4k"} {
+			rate, ok := price.VideoPricing.Rates[tier]
+			if !ok || math.IsNaN(rate.Output) || math.IsInf(rate.Output, 0) || rate.Output <= 0 {
+				return nil
+			}
+			rates[tier] = rate.Output
+		}
+		return rates
+	}
+	return FalUpscaleSelfHostedRates(id)
+}
+
+// FalUpscaleSelfHostedImagePriceForMarket returns the per-image sell price for a
+// self-hosted image upscale model ("global" reads USD from GlobalUSDPricebook).
+func FalUpscaleSelfHostedImagePriceForMarket(id, market string) (float64, bool) {
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		spec, ok := FalUpscaleForModel(id)
+		if !ok || !spec.SelfHosted || spec.MediaType != "image" {
+			return 0, false
+		}
+		if price, exists := GetGlobalUSDModelPrice(spec.ID); exists && price.Mode == GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 && !math.IsNaN(price.PerRequestUSD) && !math.IsInf(price.PerRequestUSD, 0) {
+			return price.PerRequestUSD, true
+		}
+		return 0, false
+	}
+	return FalUpscaleSelfHostedImagePriceCNY(id), true
+}
+
+// FalUpscaleSelfHostedCostForMarket computes the exact fixed charge and resolved
+// tier for a self-hosted upscale model in the requested wallet market.
+func FalUpscaleSelfHostedCostForMarket(id, market string, width, height int, factor, durationSeconds float64) (float64, string, error) {
 	spec, ok := FalUpscaleForModel(id)
 	if !ok || !spec.SelfHosted {
 		return 0, "", fmt.Errorf("unsupported self-hosted upscale model %q", id)
@@ -188,7 +229,10 @@ func FalUpscaleSelfHostedCost(id string, width, height int, factor, durationSeco
 		return 0, "", fmt.Errorf("upscale_factor must be between 1 and 4")
 	}
 	if spec.MediaType == "image" {
-		cost := FalUpscaleSelfHostedImagePriceCNY(spec.ID)
+		cost, ok := FalUpscaleSelfHostedImagePriceForMarket(spec.ID, market)
+		if !ok || cost <= 0 {
+			return 0, "", fmt.Errorf("self-hosted upscale image price is unavailable for %s", spec.ID)
+		}
 		return math.Round(cost*10000) / 10000, "image", nil
 	}
 	if width <= 0 || height <= 0 {
@@ -212,16 +256,26 @@ func FalUpscaleSelfHostedCost(id string, width, height int, factor, durationSeco
 	case targetShort <= 1440:
 		tier = "2k"
 	}
-	rates := FalUpscaleSelfHostedRates(spec.ID)
+	rates := FalUpscaleSelfHostedRatesForMarket(spec.ID, market)
 	rate := rates[tier]
 	if rate <= 0 {
 		return 0, "", fmt.Errorf("self-hosted upscale tier %q price is unavailable", tier)
 	}
 	cost := math.Round(durationSeconds*rate*10000) / 10000
-	if cost < 0.01 {
-		cost = 0.01
+	floor := 0.01
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		floor = 0.0001
+	}
+	if cost < floor {
+		cost = floor
 	}
 	return cost, tier, nil
+}
+
+// FalUpscaleSelfHostedCost computes the exact fixed CNY charge and resolved tier
+// for a self-hosted upscale model.
+func FalUpscaleSelfHostedCost(id string, width, height int, factor, durationSeconds float64) (float64, string, error) {
+	return FalUpscaleSelfHostedCostForMarket(id, "enterprise", width, height, factor, durationSeconds)
 }
 
 func FalUpscaleReservation(name string, fx, usd float64) (float64, error) {

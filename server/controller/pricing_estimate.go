@@ -74,6 +74,7 @@ type PricingEstimateSummary struct {
 type PricingEstimateResponse struct {
 	Items         []PricingEstimateItem  `json:"items"`
 	Summary       PricingEstimateSummary `json:"summary"`
+	Currency      string                 `json:"currency,omitempty"`
 	DisplayUnit   string                 `json:"display_unit,omitempty"`
 	CreditsPerCNY int                    `json:"credits_per_cny,omitempty"`
 }
@@ -111,7 +112,10 @@ func EstimatePricing(c *gin.Context) {
 		Items:   items,
 		Summary: summarizePricingEstimates(items),
 	}
-	if middleware.GetSiteContext(c).Market == service.SiteMarketEnterprise && common.IsBizCreditsEnabled() {
+	site := middleware.GetSiteContext(c)
+	if site.Market == service.SiteMarketGlobal {
+		applyUSDPricingEstimate(&resp)
+	} else if site.Market == service.SiteMarketEnterprise && common.IsBizCreditsEnabled() {
 		applyBizCreditsPricingEstimate(&resp, common.BizCreditsPerCNY())
 	}
 
@@ -244,6 +248,131 @@ func validatePricingEstimateRequest(req *PricingEstimateRequest) string {
 	return ""
 }
 
+func applyUSDPricingEstimate(resp *PricingEstimateResponse) {
+	if resp == nil {
+		return
+	}
+	resp.Currency = "USD"
+	for i := range resp.Items {
+		item := &resp.Items[i]
+		item.Label = strings.ReplaceAll(item.Label, "¥", "$")
+		item.Basis = strings.ReplaceAll(item.Basis, "¥", "$")
+		item.Text = strings.ReplaceAll(item.Text, "¥", "$")
+	}
+	resp.Summary.Text = strings.ReplaceAll(resp.Summary.Text, "¥", "$")
+}
+
+func resolveGlobalUSDPricingEstimateTables(limited bool, allow map[string]bool) map[string]*pricingQuoteTable {
+	tables := map[string]*pricingQuoteTable{}
+	for _, item := range globalUSDPricebookPricing(model.GetPricing()) {
+		if limited && !allow[item.ModelName] {
+			continue
+		}
+		price, ok := ratio_setting.GetGlobalUSDModelPrice(item.ModelName)
+		if !ok {
+			continue
+		}
+		if table, ok := pricingTableFromGlobalUSD(item.ModelName, price); ok {
+			tables[item.ModelName] = table
+		}
+	}
+	return tables
+}
+
+func pricingTableFromGlobalUSD(name string, price ratio_setting.GlobalUSDModelPrice) (*pricingQuoteTable, bool) {
+	row := buildGlobalUSDPublicPriceRow(name, price)
+	table := &pricingQuoteTable{
+		Unit:                strings.ToLower(strings.TrimSpace(row.Unit)),
+		VideoMode:           strings.ToLower(strings.TrimSpace(row.VideoPricingMode)),
+		MinReferenceSeconds: row.MinReferenceSeconds,
+	}
+	if row.ImagePriceTable != nil {
+		normalized, valid := normalizePricingImageTable(row.ImagePriceTable)
+		if !valid {
+			return nil, false
+		}
+		table.Image = normalized
+	}
+	if perSecond, ok := normalizeResolutionPrices(row.PerSecondUSD); ok {
+		table.PerSecond = perSecond
+	}
+	if inputPerSecond, ok := normalizeResolutionPrices(row.VideoInputPerSecondUSD); ok {
+		table.VideoInputPerSecond = inputPerSecond
+	}
+	if hdrPerSecond, ok := normalizeResolutionPrices(row.HDRPerSecondUSD); ok {
+		table.HDRPerSecond = hdrPerSecond
+	}
+	switch price.Mode {
+	case ratio_setting.GlobalUSDPriceModeVideo:
+		if price.VideoPricing == nil {
+			return nil, false
+		}
+		if price.VideoPricing.ReferenceImage > 0 {
+			ref := price.VideoPricing.ReferenceImage
+			table.ReferenceImage = &ref
+		}
+		table.FreeReferenceImages = price.VideoPricing.FreeReferenceImages
+		if price.VideoPricing.Mode == "tokens" {
+			table.Mode = "video_tokens"
+			tps24 := map[string]float64{"480p": 9720, "720p": 21600, "1080p": 48600, "2k": 86400, "4k": 194400}
+			for res, rate := range price.VideoPricing.Rates {
+				normRes := normalizeVideoResolution(res)
+				if normRes == "" || !pricingPositive(rate.Output) || !pricingFinite(rate.Input) || rate.Input < 0 {
+					continue
+				}
+				table.VideoTokens = append(table.VideoTokens, pricingVideoTokenRate{
+					Resolution: normRes,
+					Output:     rate.Output,
+					Input:      rate.Input,
+				})
+				if tps, ok := tps24[strings.ToLower(normRes)]; ok && tps > 0 {
+					table.VideoSeconds = append(table.VideoSeconds, pricingVideoSecondRate{
+						Resolution: normRes,
+						Output:     math.Round((rate.Output*tps/1_000_000.0)*10000) / 10000,
+						Input:      math.Round((rate.Input*tps/1_000_000.0)*10000) / 10000,
+					})
+				}
+			}
+		} else {
+			table.Mode = "per_request"
+			for res, rate := range price.VideoPricing.Rates {
+				normRes := normalizeVideoResolution(res)
+				if normRes == "" || !pricingPositive(rate.Output) {
+					continue
+				}
+				inputRate := 0.0
+				if pricingFinite(rate.Input) && rate.Input >= 0 {
+					inputRate = rate.Input
+				}
+				table.VideoSeconds = append(table.VideoSeconds, pricingVideoSecondRate{
+					Resolution: normRes,
+					Output:     rate.Output,
+					Input:      inputRate,
+				})
+			}
+		}
+	case ratio_setting.GlobalUSDPriceModeRequest:
+		table.Mode = "per_request"
+		if len(table.PerSecond) == 0 && pricingPositive(row.PerRequestUSD) {
+			v := row.PerRequestUSD
+			table.PerRequest = &v
+		}
+	case ratio_setting.GlobalUSDPriceModeToken:
+		table.Mode = "tokens"
+		if pricingPositive(price.InputUSD) {
+			v := price.InputUSD
+			table.InputPerMillion = &v
+		}
+	default:
+		return nil, false
+	}
+	if table.PerRequest == nil && len(table.PerSecond) == 0 && len(table.VideoSeconds) == 0 && len(table.VideoTokens) == 0 &&
+		table.Image == nil && table.InputPerMillion == nil {
+		return nil, false
+	}
+	return table, true
+}
+
 func resolvePricingEstimateTables(c *gin.Context) map[string]*pricingQuoteTable {
 	tables := map[string]*pricingQuoteTable{}
 	limited, allow := service.TokenModelAllowlist(c)
@@ -263,7 +392,7 @@ func resolvePricingEstimateTables(c *gin.Context) map[string]*pricingQuoteTable 
 	}
 
 	if site.Market == service.SiteMarketGlobal {
-		return tables
+		return resolveGlobalUSDPricingEstimateTables(limited, allow)
 	}
 
 	group := strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyTokenGroup))

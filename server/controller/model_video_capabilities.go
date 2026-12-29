@@ -21,20 +21,37 @@ import (
 )
 
 func projectHy3DModelCapabilities(entry *dto.OpenAIModels) bool {
+	return projectHy3DModelCapabilitiesForGroup(entry, ratio_setting.EnterpriseBillingGroup)
+}
+
+func projectHy3DModelCapabilitiesForGroup(entry *dto.OpenAIModels, group string) bool {
 	hy3dSpec, ok := ratio_setting.Hy3DForModel(entry.Id)
 	if !ok {
 		return false
 	}
-	entry.DisplayName = hy3dSpec.Label
-	entry.VideoPricing = map[string]any{
-		"currency":         "CNY",
-		"mode":             "credit_cny",
-		"credit_price_cny": ratio_setting.Hy3DCreditPriceCNY,
-		"min_credits":      hy3dSpec.MinCredits,
-		"max_credits":      hy3dSpec.MaxCredits,
-		"reserve_cny":      hy3dSpec.ReserveCNY,
+	isGlobal := group == ratio_setting.GlobalUSDPricebookGroup
+	currency := "CNY"
+	mode := "credit_cny"
+	creditPrice := ratio_setting.Hy3DCreditPriceCNY
+	reserve := hy3dSpec.ReserveCNY
+	if isGlobal {
+		priceUSD, priced := ratio_setting.Hy3DCreditPriceForMarket(hy3dSpec.ID, model.WalletMarketGlobal)
+		if !priced {
+			return false
+		}
+		currency = "USD"
+		mode = "credit_usd"
+		creditPrice = priceUSD
+		reserve = math.Round(float64(hy3dSpec.MaxCredits)*priceUSD*10000) / 10000
 	}
-	setVideoModelCapabilities(entry, map[string]any{
+	entry.DisplayName = hy3dSpec.Label
+	vp := map[string]any{
+		"currency":    currency,
+		"mode":        mode,
+		"min_credits": hy3dSpec.MinCredits,
+		"max_credits": hy3dSpec.MaxCredits,
+	}
+	capMap := map[string]any{
 		"endpoint":        "/v1/3d/tasks",
 		"operations":      []string{"text_to_3d", "image_to_3d", "multi_view_to_3d"},
 		"formats":         []string{"glb", "obj", "fbx", "stl", "usdz", "preview"},
@@ -45,8 +62,18 @@ func projectHy3DModelCapabilities(entry *dto.OpenAIModels) bool {
 		"faceStrictMode":  map[string]any{"supported": true, "default": false},
 		"polygonTypes":    []string{"triangle", "quadrilateral"},
 		"multiViewImages": map[string]any{"supported": true, "maxViews": 8, "viewTypes": []string{"front", "left", "right", "back", "top", "bottom", "left_back", "right_back"}},
-		"creditPriceCny":  ratio_setting.Hy3DCreditPriceCNY,
-	})
+	}
+	if isGlobal {
+		vp["credit_price_usd"] = creditPrice
+		vp["reserve_usd"] = reserve
+		capMap["creditPriceUsd"] = creditPrice
+	} else {
+		vp["credit_price_cny"] = creditPrice
+		vp["reserve_cny"] = reserve
+		capMap["creditPriceCny"] = creditPrice
+	}
+	entry.VideoPricing = vp
+	setVideoModelCapabilities(entry, capMap)
 	return true
 }
 
@@ -55,17 +82,27 @@ func projectHy3DModelCapabilities(entry *dto.OpenAIModels) bool {
 func applyVideoModelCapabilities(entry *dto.OpenAIModels, group string) {
 	entry.VideoCapabilities, entry.VideoCapabilitiesVersion = nil, ""
 	entry.VideoPricing = nil
-	if group == ratio_setting.EnterpriseBillingGroup && projectHy3DModelCapabilities(entry) {
+	if (group == ratio_setting.EnterpriseBillingGroup || group == ratio_setting.GlobalUSDPricebookGroup) && projectHy3DModelCapabilitiesForGroup(entry, group) {
 		return
 	}
 	if projectWanVideoCapabilities(entry, group) {
 		return
 	}
 	spec, ok := ratio_setting.ResolveVideoCapability(entry.Id, group)
+	if !ok && group == ratio_setting.GlobalUSDPricebookGroup {
+		spec, ok = ratio_setting.ResolveGlobalUSDVideoModel(entry.Id)
+	}
 	if !ok {
-		if _, isPrevis := ratio_setting.TokenHubPrevisPricingFor(entry.Id); isPrevis && group == ratio_setting.EnterpriseBillingGroup {
-			spec = ratio_setting.WandVegaPrevisTemplate(entry.Id)
-			ok = true
+		if _, isPrevis := ratio_setting.TokenHubPrevisPricingFor(entry.Id); isPrevis {
+			if group == ratio_setting.EnterpriseBillingGroup {
+				spec = ratio_setting.WandVegaPrevisTemplate(entry.Id)
+				ok = true
+			} else if group == ratio_setting.GlobalUSDPricebookGroup {
+				if _, priced := ratio_setting.TokenHubPrevisPricingForMarket(entry.Id, model.WalletMarketGlobal); priced {
+					spec = ratio_setting.WandVegaPrevisTemplate(entry.Id)
+					ok = true
+				}
+			}
 		}
 	}
 	if !ok {
@@ -153,7 +190,16 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		return
 	}
 	if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
-		previsPricing, _ := ratio_setting.TokenHubPrevisPricingFor(spec.ID)
+		isGlobal := group == ratio_setting.GlobalUSDPricebookGroup
+		market := ""
+		currency := "CNY"
+		sym := "¥"
+		if isGlobal {
+			market = model.WalletMarketGlobal
+			currency = "USD"
+			sym = "$"
+		}
+		previsPricing, _ := ratio_setting.TokenHubPrevisPricingForMarket(spec.ID, market)
 		operations := []string{"text_to_video", "image_to_video", "reference_to_video", "edit"}
 		defaultRatio := "16:9"
 		if len(spec.Ratios) > 0 && !common.StringsContains(spec.Ratios, defaultRatio) {
@@ -165,17 +211,21 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		}
 		entry.DisplayName = spec.Label
 		entry.VideoPricing = map[string]any{
-			"currency": "CNY",
+			"currency": currency,
 			"mode":     "previs_tokens_and_render",
 			"display_lines": []string{
-				fmt.Sprintf("规划推理：输入 ¥%s / 缓存写 ¥%s / 缓存命中 ¥%s / 输出 ¥%s（每百万 tokens）",
-					trimFloat4(previsPricing.InputCNYPerM), trimFloat4(previsPricing.CacheWritePerM),
-					trimFloat4(previsPricing.CacheHitPerM), trimFloat4(previsPricing.OutputCNYPerM)),
-				fmt.Sprintf("云端白模渲染：¥%s / 分钟（不足 1 分钟按秒折算）", trimFloat4(previsPricing.RenderCNYPerMin)),
+				fmt.Sprintf("规划推理：输入 %s%s / 缓存写 %s%s / 缓存命中 %s%s / 输出 %s%s（每百万 tokens）",
+					sym, trimFloat4(previsPricing.InputCNYPerM), sym, trimFloat4(previsPricing.CacheWritePerM),
+					sym, trimFloat4(previsPricing.CacheHitPerM), sym, trimFloat4(previsPricing.OutputCNYPerM)),
+				fmt.Sprintf("云端白模渲染：%s%s / 分钟（不足 1 分钟按秒折算）", sym, trimFloat4(previsPricing.RenderCNYPerMin)),
 			},
 		}
 		if previsPricing.ReserveCNY > 0 {
-			entry.VideoPricing["reserve_cny"] = previsPricing.ReserveCNY
+			if isGlobal {
+				entry.VideoPricing["reserve_usd"] = previsPricing.ReserveCNY
+			} else {
+				entry.VideoPricing["reserve_cny"] = previsPricing.ReserveCNY
+			}
 		}
 		setVideoModelCapabilities(entry, map[string]any{
 			"references": map[string]any{
@@ -200,15 +250,16 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	}
 	if spec.Payload == ratio_setting.PayloadFalH3 && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
+		currency := videoPricingCurrencyForGroup(group)
 		h3Pricing := spec.Pricing
 		if h3Pricing.Mode == "" {
 			h3Pricing.Mode = "seconds"
 		}
 		entry.VideoPricing = map[string]any{
-			"currency":      "CNY",
+			"currency":      currency,
 			"mode":          "seconds",
 			"rates":         spec.Pricing.Rates,
-			"display_lines": formatVideoPricingDisplayLines(h3Pricing),
+			"display_lines": formatVideoPricingDisplayLinesForCurrency(h3Pricing, currency),
 		}
 		if spec.Pricing.FalReference != nil {
 			entry.VideoPricing["reference_invoice"] = spec.Pricing.FalReference
@@ -280,16 +331,17 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	}
 	if ratio_setting.IsMagi2Payload(spec.Payload) && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
+		currency := videoPricingCurrencyForGroup(group)
 		magiPricing := spec.Pricing
 		if magiPricing.Mode == "" {
 			magiPricing.Mode = "seconds"
 		}
 		if len(magiPricing.Rates) > 0 {
 			entry.VideoPricing = map[string]any{
-				"currency":      "CNY",
+				"currency":      currency,
 				"mode":          "seconds",
 				"rates":         magiPricing.Rates,
-				"display_lines": formatVideoPricingDisplayLines(magiPricing),
+				"display_lines": formatVideoPricingDisplayLinesForCurrency(magiPricing, currency),
 			}
 		}
 		operations := []string{"text_to_video"}
@@ -384,16 +436,17 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	}
 	if ratio_setting.IsKlingV4Payload(spec.Payload) && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
+		currency := videoPricingCurrencyForGroup(group)
 		klingPricing := spec.Pricing
 		if klingPricing.Mode == "" {
 			klingPricing.Mode = "kling_v4_seconds"
 		}
 		if len(klingPricing.Rates) > 0 {
 			entry.VideoPricing = map[string]any{
-				"currency":      "CNY",
+				"currency":      currency,
 				"mode":          klingPricing.Mode,
 				"rates":         klingPricing.Rates,
-				"display_lines": formatVideoPricingDisplayLines(klingPricing),
+				"display_lines": formatVideoPricingDisplayLinesForCurrency(klingPricing, currency),
 			}
 		}
 		isFlash := ratio_setting.IsKlingV4FlashModel(spec.ID)
@@ -664,16 +717,17 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	}
 	if spec.Payload == ratio_setting.PayloadVODPixVerse && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
+		currency := videoPricingCurrencyForGroup(group)
 		pixPricing := spec.Pricing
 		if pixPricing.Mode == "" {
 			pixPricing.Mode = "seconds"
 		}
 		if len(pixPricing.Rates) > 0 {
 			entry.VideoPricing = map[string]any{
-				"currency":      "CNY",
+				"currency":      currency,
 				"mode":          "seconds",
 				"rates":         pixPricing.Rates,
-				"display_lines": formatPixVerseV7PricingDisplayLines(pixPricing),
+				"display_lines": formatPixVerseV7PricingDisplayLinesForCurrency(pixPricing, currency),
 			}
 		}
 		ratios := make([]string, 0, len(spec.Ratios))
@@ -750,16 +804,17 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 	}
 	if spec.Payload == ratio_setting.PayloadVODVegaLite && spec.Seconds != nil {
 		entry.DisplayName = spec.Label
+		currency := videoPricingCurrencyForGroup(group)
 		vegaPricing := spec.Pricing
 		if vegaPricing.Mode == "" {
 			vegaPricing.Mode = "seconds"
 		}
 		if len(vegaPricing.Rates) > 0 {
 			entry.VideoPricing = map[string]any{
-				"currency":      "CNY",
+				"currency":      currency,
 				"mode":          "seconds",
 				"rates":         vegaPricing.Rates,
-				"display_lines": formatPixVerseV7PricingDisplayLines(vegaPricing),
+				"display_lines": formatPixVerseV7PricingDisplayLinesForCurrency(vegaPricing, currency),
 			}
 		}
 		ratios := make([]string, 0, len(spec.Ratios))
@@ -847,11 +902,12 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		}
 	}
 	if spec.Pricing.Mode != "" && len(spec.Pricing.Rates) > 0 {
+		currency := videoPricingCurrencyForGroup(group)
 		entry.VideoPricing = map[string]any{
-			"currency":      "CNY",
+			"currency":      currency,
 			"mode":          spec.Pricing.Mode,
 			"rates":         spec.Pricing.Rates,
-			"display_lines": formatVideoPricingDisplayLines(spec.Pricing),
+			"display_lines": formatVideoPricingDisplayLinesForCurrency(spec.Pricing, currency),
 		}
 		if spec.Pricing.MinReferenceSeconds > 0 {
 			entry.VideoPricing["min_reference_seconds"] = spec.Pricing.MinReferenceSeconds
@@ -1055,7 +1111,26 @@ var videoResolutionDisplayOrder = map[string]int{
 	"4k":    6,
 }
 
+func videoPricingCurrencyForGroup(group string) string {
+	if group == ratio_setting.GlobalUSDPricebookGroup {
+		return "USD"
+	}
+	return "CNY"
+}
+
+func currencySymbol(currency string) string {
+	if strings.EqualFold(currency, "USD") {
+		return "$"
+	}
+	return "¥"
+}
+
 func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string {
+	return formatVideoPricingDisplayLinesForCurrency(pricing, "CNY")
+}
+
+func formatVideoPricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricing, currency string) []string {
+	sym := currencySymbol(currency)
 	lines := make([]string, 0, len(pricing.Rates)+2)
 	resolutions := sortedVideoPricingResolutions(pricing.Rates)
 	switch pricing.Mode {
@@ -1063,13 +1138,13 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
 			if pricing.FalReference != nil {
-				lines = append(lines, fmt.Sprintf("%s：普通生成 ¥%s / 秒", res, trimFloat4(rate.Output)))
+				lines = append(lines, fmt.Sprintf("%s：普通生成 %s%s / 秒", res, sym, trimFloat4(rate.Output)))
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
 			}
 		}
 		if pricing.ReferenceImage > 0 {
-			lines = append(lines, fmt.Sprintf("前 %d 张参考图免费，之后 ¥%s / 张", pricing.FreeReferenceImages, trimFloat4(pricing.ReferenceImage)))
+			lines = append(lines, fmt.Sprintf("前 %d 张参考图免费，之后 %s%s / 张", pricing.FreeReferenceImages, sym, trimFloat4(pricing.ReferenceImage)))
 		}
 		if inv := pricing.FalReference; inv != nil {
 			lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
@@ -1084,9 +1159,9 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 			}
 			if math.Abs(referenceRate-rate.Output) > 1e-9 {
 				sameRate = false
-				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒，含参考视频按合计秒数 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(referenceRate)))
+				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒，含参考视频按合计秒数 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(referenceRate)))
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
 			}
 		}
 		if sameRate && len(resolutions) > 0 {
@@ -1098,32 +1173,37 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 	case "kling_v4_seconds":
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
-			line := fmt.Sprintf("%s：无视频输入 ¥%s / 秒", res, trimFloat4(rate.Output))
+			line := fmt.Sprintf("%s：无视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output))
 			if rate.Input > 0 {
-				line += fmt.Sprintf("，含视频输入 ¥%s / 秒（按 max(输出×2, 输入+输出)）", trimFloat4(rate.Input))
+				line += fmt.Sprintf("，含视频输入 %s%s / 秒（按 max(输出×2, 输入+输出)）", sym, trimFloat4(rate.Input))
 			}
 			if rate.HDR > 0 {
-				line += fmt.Sprintf("，HDR +¥%s / 秒", trimFloat4(rate.HDR))
+				line += fmt.Sprintf("，HDR +%s%s / 秒", sym, trimFloat4(rate.HDR))
 			}
 			lines = append(lines, line)
 		}
 	case "tokens":
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
-			lines = append(lines, fmt.Sprintf("%s：无视频输入 ¥%s，含视频输入 ¥%s / 百万视频 Token", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+			lines = append(lines, fmt.Sprintf("%s：无视频输入 %s%s，含视频输入 %s%s / 百万视频 Token", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
 		}
 	}
 	return lines
 }
 
 func formatPixVerseV7PricingDisplayLines(pricing ratio_setting.VideoPricing) []string {
+	return formatPixVerseV7PricingDisplayLinesForCurrency(pricing, "CNY")
+}
+
+func formatPixVerseV7PricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricing, currency string) []string {
+	sym := currencySymbol(currency)
 	resolutions := sortedVideoPricingResolutions(pricing.Rates)
 	lines := make([]string, 0, len(resolutions))
 	for _, res := range resolutions {
 		rate := pricing.Rates[res]
-		line := fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output))
+		line := fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output))
 		if rate.Input > 0 && math.Abs(rate.Input-rate.Output) > 1e-9 {
-			line += fmt.Sprintf("；参考视频输入 ¥%s / 秒", trimFloat4(rate.Input))
+			line += fmt.Sprintf("；参考视频输入 %s%s / 秒", sym, trimFloat4(rate.Input))
 		}
 		lines = append(lines, line)
 	}

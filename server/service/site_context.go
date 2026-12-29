@@ -92,6 +92,22 @@ func IsAllowedDedicatedHTTPHost(host string) bool {
 	return hostInList(normalized, parseHostAllowlistEnv("BEEFTV_ALLOW_INSECURE_HTTP_HOSTS"))
 }
 
+func isBeefTVGlobalHost(host string) bool {
+	if host == "global.beefapi.com" || host == "global.localhost" {
+		return false
+	}
+	switch host {
+	case "beeftv.ai", "www.beeftv.ai", "api.beeftv.ai", "app.beeftv.ai":
+		return true
+	}
+	return hostInList(host, parseHostAllowlistEnv("BEEFTV_GLOBAL_ALLOWED_HOSTS"))
+}
+
+// IsBeefTVGlobalHost reports whether rawHost is a recognized BeefTV Global host.
+func IsBeefTVGlobalHost(rawHost string) bool {
+	return isBeefTVGlobalHost(canonicalHost(rawHost))
+}
+
 func isBeefTVHost(host string) bool {
 	switch host {
 	case constant.BeefTVHost, "www.beeftv.app", "beeftv.cn", "www.beeftv.cn", "biz.beeftv.cn", "beeftv.xyz", "www.beeftv.xyz":
@@ -115,7 +131,7 @@ func IsRequestHostAllowed(rawHost string) bool {
 	if host == "" {
 		return false
 	}
-	if isBeefTVHost(host) || host == "127.0.0.1" || host == "localhost" || host == "::1" ||
+	if isBeefTVHost(host) || isBeefTVGlobalHost(host) || host == "127.0.0.1" || host == "localhost" || host == "::1" ||
 		hostInList(host, parseHostAllowlistEnv("BEEFTV_ALLOW_INSECURE_HTTP_HOSTS")) {
 		return true
 	}
@@ -149,6 +165,20 @@ func ResolveSiteContext(rawHost string) SiteContext {
 		}
 		origin := "http://" + target
 		return applyBizSiteFields(SiteContext{Brand: "beeftv", Market: SiteMarketEnterprise, SiteVariant: "beeftv", Locale: "zh-CN", DisplayCurrency: "CNY", PublicOrigin: origin + "/", AppOrigin: origin + "/", APIBase: origin + "/v1", PricebookID: "enterprise_cny_v1", EntryHost: host})
+	}
+	if isBeefTVGlobalHost(host) {
+		return SiteContext{
+			Brand:           "beeftv",
+			Market:          SiteMarketGlobal,
+			SiteVariant:     "global",
+			Locale:          "en",
+			DisplayCurrency: "USD",
+			PublicOrigin:    "https://beeftv.ai/",
+			AppOrigin:       "https://app.beeftv.ai/",
+			APIBase:         "https://api.beeftv.ai/v1",
+			PricebookID:     "global_usd_v1",
+			EntryHost:       host,
+		}
 	}
 	if isBeefTVHost(host) {
 		origin := "https://" + strings.TrimPrefix(host, "www.")
@@ -197,6 +227,9 @@ func SiteContextForMarket(market string) SiteContext {
 		return ResolveSiteContext("enterprise.beefapi.com")
 	}
 	if market == SiteMarketGlobal {
+		if IsDedicatedBeefTVServer() {
+			return ResolveSiteContext("beeftv.ai")
+		}
 		return ResolveSiteContext("global.beefapi.com")
 	}
 	return ResolveSiteContext("beefapi.com")
@@ -214,7 +247,7 @@ func SiteLocaleForHost(rawHost string) string {
 	if host == "" {
 		return ""
 	}
-	if host == "global.beefapi.com" || host == "global.localhost" {
+	if isBeefTVGlobalHost(host) || host == "global.beefapi.com" || host == "global.localhost" {
 		return "en"
 	}
 	if isBeefTVHost(host) || host == "beefapi.com" || strings.HasSuffix(host, ".beefapi.com") {

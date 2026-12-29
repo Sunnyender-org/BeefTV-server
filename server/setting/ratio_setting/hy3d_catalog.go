@@ -59,6 +59,22 @@ func IsHy3DUpstreamModel(names ...string) bool {
 	return false
 }
 
+// Hy3DCreditPriceForMarket returns the per-credit unit price in the requested
+// wallet market ("global" reads USD from GlobalUSDPricebook; otherwise CNY).
+func Hy3DCreditPriceForMarket(id, market string) (float64, bool) {
+	spec, ok := Hy3DForModel(id)
+	if !ok {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		if price, exists := GetGlobalUSDModelPrice(spec.ID); exists && price.Mode == GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 && !math.IsNaN(price.PerRequestUSD) && !math.IsInf(price.PerRequestUSD, 0) {
+			return price.PerRequestUSD, true
+		}
+		return 0, false
+	}
+	return Hy3DCreditPriceCNY, true
+}
+
 func Hy3DCreditCostCNY(credits int) float64 {
 	if credits <= 0 {
 		return 0

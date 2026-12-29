@@ -92,8 +92,10 @@ func tokenHubNativeAllowsRequest(c *gin.Context, name string, channel *model.Cha
 	if strings.HasPrefix(strings.TrimSpace(channel.Key), "vod|") {
 		return true, false
 	}
-	if c != nil && c.GetString("token_site_scope") != model.WalletMarketEnterprise {
-		return true, false
+	if c != nil {
+		if scope := c.GetString("token_site_scope"); scope != model.WalletMarketEnterprise && scope != model.WalletMarketGlobal {
+			return true, false
+		}
 	}
 	return true, true
 }

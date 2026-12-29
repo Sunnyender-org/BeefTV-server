@@ -381,7 +381,7 @@ func refreshVODTaskSessionFields(body map[string]any, info *rc.RelayInfo) {
 // This also operates on frozen batch/deferred bodies, where a.vega is not populated.
 func (a *TaskAdaptor) prepareMaterials(c *gin.Context, info *rc.RelayInfo, reader io.Reader) (io.Reader, error) {
 	version := rc.WandVideoVersion(info.OriginModelName, info.UpstreamModelName)
-	if version != "" && info.WalletMarket != model.WalletMarketEnterprise {
+	if version != "" && info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal {
 		return nil, errors.New("invalid material market")
 	}
 	var body map[string]any

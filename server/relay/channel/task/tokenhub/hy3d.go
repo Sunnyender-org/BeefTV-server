@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -97,6 +98,9 @@ type hy3DSubmitPlan struct {
 	TexRes          string
 	ResultFormat    string
 	PolygonType     string
+	CreditPrice     float64
+	ReserveAmount   float64
+	Currency        string
 }
 
 // Hy3DTaskAdaptor implements Tencent TokenHub Hunyuan 3D (hy-3d-3.6 & hy-3d-3.6-flash)
@@ -327,6 +331,21 @@ func (a *Hy3DTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rela
 		return service.TaskErrorWrapperLocal(errors.New("polygon_type must be triangle or quadrilateral"), "invalid_request", http.StatusBadRequest)
 	}
 
+	market := model.WalletMarketEnterprise
+	if info != nil && info.WalletMarket != "" {
+		market = info.WalletMarket
+	}
+	creditPrice, ok := ratio_setting.Hy3DCreditPriceForMarket(spec.ID, market)
+	if !ok {
+		return service.TaskErrorWrapperLocal(fmt.Errorf("3D USD pricing is not configured for %q", spec.ID), "billing_unavailable", http.StatusServiceUnavailable)
+	}
+	currency := "CNY"
+	reserveAmount := spec.ReserveCNY
+	if market == model.WalletMarketGlobal {
+		currency = "USD"
+		reserveAmount = math.Round(float64(spec.MaxCredits)*creditPrice*10000) / 10000
+	}
+
 	a.plan = &hy3DSubmitPlan{
 		Spec:            spec,
 		Prompt:          prompt,
@@ -340,6 +359,9 @@ func (a *Hy3DTaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rela
 		TexRes:          texRes,
 		ResultFormat:    resultFormat,
 		PolygonType:     polygonType,
+		CreditPrice:     creditPrice,
+		ReserveAmount:   reserveAmount,
+		Currency:        currency,
 	}
 	action := "text_to_3d"
 	if len(multiViews) > 0 {
@@ -600,18 +622,35 @@ func PickHy3DArtifactURL(files []Hy3DFileArtifact, preferredType string) string 
 }
 
 func (a *Hy3DTaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
-	if a.plan == nil || a.plan.Spec.ReserveCNY <= 0 {
+	if a.plan == nil {
+		return nil
+	}
+	currency := a.plan.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
+	reserve := a.plan.ReserveAmount
+	if reserve <= 0 && currency != "USD" {
+		reserve = a.plan.Spec.ReserveCNY
+	}
+	if reserve <= 0 {
 		return nil
 	}
 	if c != nil {
-		c.Set("video_second_billing", map[string]any{
-			"billing_mode":     service.TokenHub3DBillingMode,
-			"currency":         "CNY",
-			"credit_price_cny": ratio_setting.Hy3DCreditPriceCNY,
-			"reserve_cny":      a.plan.Spec.ReserveCNY,
-		})
+		meta := map[string]any{
+			"billing_mode": service.TokenHub3DBillingMode,
+			"currency":     currency,
+		}
+		if currency == "USD" {
+			meta["credit_price_usd"] = a.plan.CreditPrice
+			meta["reserve_usd"] = reserve
+		} else {
+			meta["credit_price_cny"] = ratio_setting.Hy3DCreditPriceCNY
+			meta["reserve_cny"] = reserve
+		}
+		c.Set("video_second_billing", meta)
 	}
-	return map[string]float64{"billable_units": a.plan.Spec.ReserveCNY}
+	return map[string]float64{"billable_units": reserve}
 }
 
 func (a *Hy3DTaskAdaptor) AdjustBillingOnSubmit(_ *relaycommon.RelayInfo, _ []byte) map[string]float64 {

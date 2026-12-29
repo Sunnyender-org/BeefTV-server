@@ -7129,6 +7129,10 @@
           "summary": {
             "$ref": "#/components/schemas/PricingEstimateSummary"
           },
+          "currency": {
+            "type": "string",
+            "description": "估算响应币种（海外美元站返回 USD，国内站省略或为 CNY）。"
+          },
           "display_unit": {
             "type": "string",
             "description": "文案展示单位（企业积分版返回 credits，表示 label/basis/text 以积分展示，数值字段 amount/reserve 仍以人民币 CNY 计价）。"

@@ -23,6 +23,7 @@ const (
 	VideoDepthMaxDurationTolerance = 0.1
 	VideoDepthSmallDefaultRateCNY  = 0.02
 	VideoDepthMinChargeCNY         = 0.01
+	VideoDepthMinChargeUSD         = 0.01
 )
 
 func VideoDepthModels() []VideoDepthModel {
@@ -126,9 +127,26 @@ func VideoDepthRateCNY(id string) float64 {
 	return spec.DefaultRateCNY
 }
 
-// VideoDepthCost computes the fixed CNY charge and effective per-second rate
-// for a self-hosted video depth capture request.
-func VideoDepthCost(id string, durationSeconds float64) (float64, float64, error) {
+// VideoDepthRateForMarket returns the per-second rate in the requested wallet market
+// ("global" reads USD from GlobalUSDPricebook; otherwise CNY code-owned rate).
+func VideoDepthRateForMarket(id, market string) (float64, bool) {
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		spec, ok := VideoDepthForModel(id)
+		if !ok {
+			return 0, false
+		}
+		if price, exists := GetGlobalUSDModelPrice(spec.ID); exists && price.Mode == GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 && !math.IsNaN(price.PerRequestUSD) && !math.IsInf(price.PerRequestUSD, 0) {
+			return price.PerRequestUSD, true
+		}
+		return 0, false
+	}
+	r := VideoDepthRateCNY(id)
+	return r, r > 0
+}
+
+// VideoDepthCostForMarket computes the fixed charge and effective per-second rate
+// in the requested wallet market ("global" USD, otherwise CNY).
+func VideoDepthCostForMarket(id, market string, durationSeconds float64) (float64, float64, error) {
 	spec, ok := VideoDepthForModel(id)
 	if !ok || !spec.SelfHosted {
 		return 0, 0, fmt.Errorf("unsupported video depth model %q", id)
@@ -139,13 +157,23 @@ func VideoDepthCost(id string, durationSeconds float64) (float64, float64, error
 	if spec.MaxVideoSeconds > 0 && durationSeconds > spec.MaxVideoSeconds+VideoDepthMaxDurationTolerance {
 		return 0, 0, fmt.Errorf("video duration_seconds must be at most %d seconds", int(spec.MaxVideoSeconds))
 	}
-	rate := VideoDepthRateCNY(spec.ID)
-	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+	rate, ok := VideoDepthRateForMarket(spec.ID, market)
+	if !ok || math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
 		return 0, 0, fmt.Errorf("video depth rate is unavailable")
 	}
 	cost := math.Round(durationSeconds*rate*10000) / 10000
-	if cost < VideoDepthMinChargeCNY {
-		cost = VideoDepthMinChargeCNY
+	floor := VideoDepthMinChargeCNY
+	if strings.EqualFold(strings.TrimSpace(market), "global") {
+		floor = VideoDepthMinChargeUSD
+	}
+	if cost < floor {
+		cost = floor
 	}
 	return cost, rate, nil
+}
+
+// VideoDepthCost computes the fixed CNY charge and effective per-second rate
+// for a self-hosted video depth capture request.
+func VideoDepthCost(id string, durationSeconds float64) (float64, float64, error) {
+	return VideoDepthCostForMarket(id, "enterprise", durationSeconds)
 }

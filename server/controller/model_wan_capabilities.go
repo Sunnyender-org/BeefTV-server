@@ -45,6 +45,11 @@ func enterpriseAliOmniVideoRates(modelName string, fixedCNY float64) (map[string
 }
 
 func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_setting.VideoRate) []string {
+	return formatAliOmniPricingDisplayLinesForCurrency(modelID, rates, "CNY")
+}
+
+func formatAliOmniPricingDisplayLinesForCurrency(modelID string, rates map[string]ratio_setting.VideoRate, currency string) []string {
+	sym := currencySymbol(currency)
 	resolutions := sortedVideoPricingResolutions(rates)
 	lines := make([]string, 0, len(resolutions)+1)
 	splitInput := ratio_setting.AliOmniInputVideoRatio(modelID) != 1.0
@@ -52,12 +57,12 @@ func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_set
 		rate := rates[res]
 		if splitInput {
 			if rate.HDR > 0 {
-				lines = append(lines, fmt.Sprintf("%s：SDR 输出 ¥%s / 秒，HDR 输出 ¥%s / 秒（HDR +¥%s / 秒），参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Output+rate.HDR), trimFloat4(rate.HDR), trimFloat4(rate.Input)))
+				lines = append(lines, fmt.Sprintf("%s：SDR 输出 %s%s / 秒，HDR 输出 %s%s / 秒（HDR +%s%s / 秒），参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Output+rate.HDR), sym, trimFloat4(rate.HDR), sym, trimFloat4(rate.Input)))
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：输出 ¥%s / 秒，参考视频输入 ¥%s / 秒", res, trimFloat4(rate.Output), trimFloat4(rate.Input)))
+				lines = append(lines, fmt.Sprintf("%s：输出 %s%s / 秒，参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
 			}
 		} else {
-			lines = append(lines, fmt.Sprintf("%s：¥%s / 秒", res, trimFloat4(rate.Output)))
+			lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
 		}
 	}
 	if !splitInput {
@@ -87,6 +92,12 @@ func projectWanVideoCapabilities(entry *dto.OpenAIModels, group string) bool {
 		if price, ok := ratio_setting.EnterpriseCNYModelPriceFor(entry.Id); ok && price.FixedCNY != nil && *price.FixedCNY > 0 {
 			if rates, hasRates := enterpriseAliOmniVideoRates(entry.Id, *price.FixedCNY); hasRates {
 				entry.VideoPricing = map[string]any{"currency": "CNY", "mode": "combined_seconds", "rates": rates}
+			}
+		}
+	} else if group == ratio_setting.GlobalUSDPricebookGroup {
+		if price, ok := ratio_setting.GetGlobalUSDModelPrice(entry.Id); ok && price.Mode == ratio_setting.GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 {
+			if rates, hasRates := enterpriseAliOmniVideoRates(entry.Id, price.PerRequestUSD); hasRates {
+				entry.VideoPricing = map[string]any{"currency": "USD", "mode": "combined_seconds", "rates": rates}
 			}
 		}
 	}
@@ -140,6 +151,22 @@ func projectHappyWanVideoCapabilities(entry *dto.OpenAIModels, group string) boo
 					"mode":          pricingMode,
 					"rates":         rates,
 					"display_lines": formatAliOmniPricingDisplayLines(entry.Id, rates),
+				}
+			}
+		}
+	} else if group == ratio_setting.GlobalUSDPricebookGroup {
+		if price, ok := ratio_setting.GetGlobalUSDModelPrice(entry.Id); ok && price.Mode == ratio_setting.GlobalUSDPriceModeRequest && price.PerRequestUSD > 0 {
+			if rates, hasRates := enterpriseAliOmniVideoRates(entry.Id, price.PerRequestUSD); hasRates {
+				inputRatio := ratio_setting.AliOmniInputVideoRatio(entry.Id)
+				pricingMode := "combined_seconds"
+				if math.Abs(inputRatio-1.0) > 1e-9 {
+					pricingMode = "seconds"
+				}
+				entry.VideoPricing = map[string]any{
+					"currency":      "USD",
+					"mode":          pricingMode,
+					"rates":         rates,
+					"display_lines": formatAliOmniPricingDisplayLinesForCurrency(entry.Id, rates, "USD"),
 				}
 			}
 		}

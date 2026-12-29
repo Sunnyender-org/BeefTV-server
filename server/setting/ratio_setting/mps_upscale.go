@@ -414,6 +414,55 @@ func MPSSmartEraseRate(width, height int, spec MPSSmartErasePricingSpec) (ratePe
 	return math.Round(ratePerMin*1e6) / 1e6, tier, shortEdge, nil
 }
 
+// MPSGlobalUSDScaleForModel returns the USD-per-CNY multiplier anchored on the
+// model's 720p USD/minute price in GlobalUSDPricebook divided by its official
+// 720p 30fps CNY/minute base rate.
+func MPSGlobalUSDScaleForModel(modelID string) (float64, bool) {
+	price, ok := GetGlobalUSDModelPrice(modelID)
+	if !ok || price.Mode != GlobalUSDPriceModeRequest || price.PerRequestUSD <= 0 || math.IsNaN(price.PerRequestUSD) || math.IsInf(price.PerRequestUSD, 0) {
+		return 0, false
+	}
+	var baseCNYPerMin float64
+	if _, isUpscale := MPSUpscaleForModel(modelID); isUpscale {
+		r, err := MPSUpscaleRate(modelID, 720, 30)
+		if err != nil || r <= 0 {
+			return 0, false
+		}
+		baseCNYPerMin = r
+	} else if IsMPSSubtitleEraseModel(modelID) {
+		eraseType, subModel := DefaultMPSSmartEraseDefaults(modelID)
+		r, _, _, err := MPSSmartEraseRate(1280, 720, MPSSmartErasePricingSpec{EraseType: eraseType, SubtitleModel: subModel})
+		if err != nil || r <= 0 {
+			return 0, false
+		}
+		baseCNYPerMin = r
+	} else {
+		return 0, false
+	}
+	scale := price.PerRequestUSD / baseCNYPerMin
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 {
+		return 0, false
+	}
+	return scale, true
+}
+
+// MPSVideoSellUSD computes the USD charge for a video duration (seconds) using
+// a USD-per-CNY scale factor derived from GlobalUSDPricebook.
+func MPSVideoSellUSD(ratePerMinuteCNY, scale, durationSeconds float64) (float64, error) {
+	if math.IsNaN(ratePerMinuteCNY) || math.IsInf(ratePerMinuteCNY, 0) || ratePerMinuteCNY <= 0 {
+		return 0, fmt.Errorf("invalid MPS rate per minute")
+	}
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 || scale > 10.0 {
+		return 0, fmt.Errorf("MPS USD scale must be between 0 and 10.0")
+	}
+	if math.IsNaN(durationSeconds) || math.IsInf(durationSeconds, 0) || durationSeconds <= 0 {
+		return 0, fmt.Errorf("video duration must be positive")
+	}
+	billableSeconds := math.Max(1.0, durationSeconds)
+	usd := (billableSeconds / 60.0) * ratePerMinuteCNY * scale
+	return math.Round(usd*1e6) / 1e6, nil
+}
+
 // MPSVideoSellCNY computes the CNY charge for a video duration (seconds) at
 // ratePerMinute * markup, enforcing a minimum billable duration of 1 second.
 func MPSVideoSellCNY(ratePerMinute, markup, durationSeconds float64) (float64, error) {

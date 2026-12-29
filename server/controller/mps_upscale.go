@@ -338,22 +338,50 @@ func EstimateMPSSubtitleErase(c *gin.Context) {
 	}
 	reserve := adapter.EstimateBilling(c, info)["billable_units"]
 	billingMeta, _ := c.Get("video_second_billing")
+	currency := "CNY"
+	if info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
 	var tier string
 	var ratePerMin float64
 	var billedSeconds int
 	markup := ratio_setting.DefaultMPSMarkup
 	if m, ok := billingMeta.(map[string]any); ok {
 		tier, _ = m["resolution"].(string)
-		ratePerMin, _ = m["rate_cny_per_minute"].(float64)
-		if mv, ok := m["markup"].(float64); ok && mv >= 1.0 && mv <= 10.0 {
-			markup = mv
+		if currency == "USD" {
+			ratePerMin, _ = m["rate_usd_per_minute"].(float64)
+		} else {
+			ratePerMin, _ = m["rate_cny_per_minute"].(float64)
+			if mv, ok := m["markup"].(float64); ok && mv >= 1.0 && mv <= 10.0 {
+				markup = mv
+			}
 		}
 		if sec, ok := m["source_seconds"].(float64); ok && sec > 0 {
 			billedSeconds = int(math.Ceil(sec))
 		}
 	}
-	displayRatePerMin := scaleMPSDisplayRate(ratePerMin, markup)
+	displayRatePerMin := ratePerMin
+	if currency != "USD" {
+		displayRatePerMin = scaleMPSDisplayRate(ratePerMin, markup)
+	}
 	c.Header("Cache-Control", "private, no-store")
+	if currency == "USD" {
+		c.JSON(http.StatusOK, gin.H{
+			"model":                info.OriginModelName,
+			"currency":             "USD",
+			"reservation":          reserve,
+			"tier":                 tier,
+			"resolution_tier":      tier,
+			"billed_seconds":       billedSeconds,
+			"rate_usd_per_minute":  displayRatePerMin,
+			"rate_per_minute_usd":  displayRatePerMin,
+			"billing_mode":         service.MPSVideoBillingMode,
+			"billing_summary":      "Preserves original audio track · billed on actual duration with automatic refund on failure",
+			"final_price":          "actual_output_seconds / 60 * effective_rate_usd_per_minute",
+			"generation_submitted": false,
+		})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"model":                info.OriginModelName,
 		"currency":             "CNY",

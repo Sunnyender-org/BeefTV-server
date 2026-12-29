@@ -1389,7 +1389,7 @@ func updateOptionMap(key string, value string) (err error) {
 	// 时 log + skip apply（OptionMap 和 Go 变量都不动），保证启动不被旧的
 	// 脏数据 fatal 掉。Admin/cron 写入路径已经在 UpdateOption 里严格校验过，
 	// 不会到这条分支。
-	if key != ratio_setting.VideoCatalogOptionKey && key != ratio_setting.EnterpriseCNYPricebookOptionKey {
+	if key != ratio_setting.VideoCatalogOptionKey && key != ratio_setting.EnterpriseCNYPricebookOptionKey && key != ratio_setting.GlobalUSDPricebookOptionKey {
 		if err := validateOptionValue(key, value); err != nil {
 			common.SysLog(fmt.Sprintf("updateOptionMap: skip invalid %s=%q: %v", key, value, err))
 			return nil
@@ -1838,7 +1838,11 @@ func updateOptionMap(key string, value string) (err error) {
 	case "ModelPrice":
 		err = ratio_setting.UpdateModelPriceByJSONString(value)
 	case ratio_setting.GlobalUSDPricebookOptionKey:
-		err = ratio_setting.UpdateGlobalUSDPricebookByJSONString(value)
+		var skipped map[string]error
+		skipped, err = ratio_setting.UpdateGlobalUSDPricebookResilient(value)
+		for modelID, skipErr := range skipped {
+			common.SysError(fmt.Sprintf("skipped invalid GlobalUSDPricebook entry %q: %v", modelID, skipErr))
+		}
 	case ratio_setting.WorkBuddyCNYPricebookOptionKey:
 		err = ratio_setting.UpdateWorkBuddyCNYPricebookByJSONString(value)
 	case ratio_setting.VideoPriceLadderOptionKey:

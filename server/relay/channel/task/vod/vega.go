@@ -43,8 +43,8 @@ func (a *TaskAdaptor) validateVega(c *gin.Context, info *rc.RelayInfo, req rc.Ta
 	fail := func(err error) *dto.TaskError {
 		return service.TaskErrorWrapperLocal(err, "invalid_video_parameters", http.StatusBadRequest)
 	}
-	if info.WalletMarket != model.WalletMarketEnterprise {
-		return fail(fmt.Errorf("video route is available only in the enterprise market"))
+	if info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal {
+		return fail(fmt.Errorf("video route is available only in the enterprise or global market"))
 	}
 	mappedUpstream := rc.ResolveWandVideoUpstream(c, info)
 	version := rc.WandVideoVersion(info.OriginModelName, mappedUpstream)
@@ -252,7 +252,13 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 	}
 	c.Set("wand_video_billing", billing)
 	if rc.IsWandVega15LiteVersion(p.version) {
-		spec, specOK := ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName)
+		var spec ratio_setting.VideoModelSpec
+		var specOK bool
+		if info.WalletMarket == model.WalletMarketGlobal {
+			spec, specOK = ratio_setting.ResolveGlobalUSDVideoModel(info.OriginModelName)
+		} else {
+			spec, specOK = ratio_setting.ResolveEnterpriseVideoModel(info.OriginModelName)
+		}
 		if !specOK || !ratio_setting.IsVODVegaLitePayload(spec.Payload) {
 			return fmt.Errorf("HappyWan Lite model %s is not configured in the video pricebook", info.OriginModelName)
 		}
@@ -311,18 +317,29 @@ func (p *vegaPlan) buildPro(c *gin.Context, info *rc.RelayInfo, req rc.TaskSubmi
 		}
 		p.seconds = outSec
 		p.cost = outSec*rate.Output + inSec*rate.Input
-		c.Set("video_second_billing", map[string]any{
-			"billing_mode":          "video_seconds",
-			"resolution":            p.resolution,
-			"output_seconds":        outSec,
-			"input_video_seconds":   inSec,
-			"total_seconds":         outSec + inSec,
-			"is_auto_duration":      isAutoDuration,
-			"output_price_cny":      rate.Output,
-			"video_input_price_cny": rate.Input,
-			"per_second_cny":        rate.Output,
-			"currency":              "CNY",
-		})
+		currency := "CNY"
+		if info.WalletMarket == model.WalletMarketGlobal {
+			currency = "USD"
+		}
+		vsb := map[string]any{
+			"billing_mode":        "video_seconds",
+			"resolution":          p.resolution,
+			"output_seconds":      outSec,
+			"input_video_seconds": inSec,
+			"total_seconds":       outSec + inSec,
+			"is_auto_duration":    isAutoDuration,
+			"currency":            currency,
+		}
+		if currency == "USD" {
+			vsb["output_price_usd"] = rate.Output
+			vsb["video_input_price_usd"] = rate.Input
+			vsb["per_second_usd"] = rate.Output
+		} else {
+			vsb["output_price_cny"] = rate.Output
+			vsb["video_input_price_cny"] = rate.Input
+			vsb["per_second_cny"] = rate.Output
+		}
+		c.Set("video_second_billing", vsb)
 	}
 	p.body["Prompt"], p.body["OutputConfig"] = strings.Join(texts, "\n"), out
 	return nil
@@ -403,7 +420,7 @@ func hasOnlyKeyframeFiles(files []map[string]string) bool {
 func (a *TaskAdaptor) buildVegaBody(info *rc.RelayInfo) (io.Reader, error) {
 	p := a.vega
 	expectedModel, expectedVersion, ok := rc.ParseVODVegaUpstream(info.UpstreamModelName)
-	if p == nil || info.WalletMarket != model.WalletMarketEnterprise || !ok ||
+	if p == nil || (info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) || !ok ||
 		expectedModel != p.modelName || expectedVersion != p.version ||
 		rc.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != p.version {
 		return nil, fmt.Errorf("video model requires an explicit compatible supplier mapping")

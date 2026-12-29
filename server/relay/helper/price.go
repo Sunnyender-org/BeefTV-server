@@ -161,7 +161,9 @@ func modelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}
 
 	var longContextTier *types.LongContextPriceTier
-	tierFrozen := exactCNY.ID == ratio_setting.EnterpriseCNYPricebookID
+	tierFrozen := exactCNY.ID == ratio_setting.EnterpriseCNYPricebookID ||
+		info.UsingGroup == ratio_setting.GlobalUSDPricebookGroup ||
+		info.WalletMarket == model.WalletMarketGlobal
 	if tierFrozen {
 		longContextTier = exactCNY.LongContextTier
 	} else if tier, ok := ratio_setting.ResolveLongContextPriceTier(info.OriginModelName); ok {
@@ -389,16 +391,23 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	}
 
 	if c.GetString("platform") == string(constant.TaskPlatformArkSeedAudio) {
-		if (info.ChannelType != constant.ChannelTypeVolcEngine && info.ChannelType != constant.ChannelTypeDoubaoVideo) || info.WalletMarket != model.WalletMarketEnterprise {
-			return types.PriceData{}, fmt.Errorf("Seed Audio 1.5 requires an enterprise BytePlus/Ark channel")
+		if (info.ChannelType != constant.ChannelTypeVolcEngine && info.ChannelType != constant.ChannelTypeDoubaoVideo) ||
+			(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+			return types.PriceData{}, fmt.Errorf("Seed Audio 1.5 requires an enterprise or global BytePlus/Ark channel")
 		}
 		isBytePlus := relaycommon.IsBytePlusArkBaseURL(info.ChannelBaseUrl)
-		if _, err := ratio_setting.ResolveSeedAudioRateCNYPerMin(info.OriginModelName, isBytePlus, operation_setting.USDExchangeRate); err != nil {
+		if _, err := ratio_setting.ResolveSeedAudioRateForMarket(info.OriginModelName, info.WalletMarket, isBytePlus, operation_setting.USDExchangeRate); err != nil {
 			return types.PriceData{}, err
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", "ark_seed_audio_cny")
-		c.Set("pricing_version", "1")
+		if info.WalletMarket == model.WalletMarketGlobal {
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "ark_seed_audio_cny")
+			c.Set("pricing_version", "1")
+		}
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 
@@ -406,21 +415,30 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		if info.ChannelType != constant.ChannelTypeFal {
 			return types.PriceData{}, fmt.Errorf("video depth capture requires a self-hosted fal channel")
 		}
-		if info.WalletMarket != model.WalletMarketEnterprise && !ratio_setting.IsCNYPricebookGroup(info.UsingGroup) {
-			return types.PriceData{}, fmt.Errorf("video depth capture requires a CNY billing group")
+		if info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal && !ratio_setting.IsCNYPricebookGroup(info.UsingGroup) {
+			return types.PriceData{}, fmt.Errorf("video depth capture requires a CNY or global USD billing group")
 		}
 		if err := ratio_setting.ValidateSelfHostedFalBaseURL(info.ChannelBaseUrl); err != nil {
 			return types.PriceData{}, err
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", "selfhosted_video_depth_cny")
-		c.Set("pricing_version", "1")
+		if info.WalletMarket == model.WalletMarketGlobal {
+			if _, ok := ratio_setting.VideoDepthRateForMarket(info.OriginModelName, info.WalletMarket); !ok {
+				return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+			}
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "selfhosted_video_depth_cny")
+			c.Set("pricing_version", "1")
+		}
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 
 	if c.GetString("platform") == string(constant.TaskPlatformFalUpscale) {
-		if info.ChannelType != constant.ChannelTypeFal || info.WalletMarket != model.WalletMarketEnterprise {
-			return types.PriceData{}, fmt.Errorf("upscale requires the enterprise fal channel")
+		if info.ChannelType != constant.ChannelTypeFal || (info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+			return types.PriceData{}, fmt.Errorf("upscale requires the enterprise or global fal channel")
 		}
 		spec, ok := ratio_setting.FalUpscaleForModel(info.OriginModelName)
 		if !ok {
@@ -430,10 +448,28 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 			if err := ratio_setting.ValidateSelfHostedFalBaseURL(info.ChannelBaseUrl); err != nil {
 				return types.PriceData{}, err
 			}
-			c.Set("billing_currency", "CNY")
-			c.Set("pricebook_id", "selfhosted_upscale_cny")
-			c.Set("pricing_version", "1")
+			if info.WalletMarket == model.WalletMarketGlobal {
+				configured := false
+				if spec.MediaType == "image" {
+					_, configured = ratio_setting.FalUpscaleSelfHostedImagePriceForMarket(spec.ID, info.WalletMarket)
+				} else {
+					configured = len(ratio_setting.FalUpscaleSelfHostedRatesForMarket(spec.ID, info.WalletMarket)) > 0
+				}
+				if !configured {
+					return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+				}
+				c.Set("billing_currency", "USD")
+				c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+				c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+			} else {
+				c.Set("billing_currency", "CNY")
+				c.Set("pricebook_id", "selfhosted_upscale_cny")
+				c.Set("pricing_version", "1")
+			}
 			return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
+		}
+		if info.WalletMarket != model.WalletMarketEnterprise {
+			return types.PriceData{}, fmt.Errorf("Topaz invoice upscaling requires the enterprise fal channel")
 		}
 		settings := info.ChannelSetting.FalUpscale
 		if settings == nil {
@@ -448,30 +484,51 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 	if c.GetString("platform") == string(constant.TaskPlatformTokenHub3D) {
-		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
-			return types.PriceData{}, fmt.Errorf("混元 3D 仅支持企业算力通道")
+		if info.ChannelType != constant.ChannelTypeTencent ||
+			(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) ||
+			strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+			return types.PriceData{}, fmt.Errorf("混元 3D 仅支持企业或海外算力通道")
 		}
 		if _, ok := ratio_setting.Hy3DForModel(info.OriginModelName); !ok {
 			return types.PriceData{}, fmt.Errorf("不支持的 3D 模型 %q", info.OriginModelName)
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", "tokenhub_3d_cny")
-		c.Set("pricing_version", "1")
+		if info.WalletMarket == model.WalletMarketGlobal {
+			if _, ok := ratio_setting.Hy3DCreditPriceForMarket(info.OriginModelName, info.WalletMarket); !ok {
+				return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+			}
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "tokenhub_3d_cny")
+			c.Set("pricing_version", "1")
+		}
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 	if constant.IsMPSTaskPlatform(constant.TaskPlatform(c.GetString("platform"))) {
-		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise {
-			return types.PriceData{}, fmt.Errorf("Tencent MPS requires an enterprise Tencent channel")
+		if info.ChannelType != constant.ChannelTypeTencent || (info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+			return types.PriceData{}, fmt.Errorf("Tencent MPS requires an enterprise or global Tencent channel")
 		}
-		if _, ok := info.ChannelSetting.MPSUpscale.EffectiveMarkupForModel(info.OriginModelName); !ok {
+		if info.WalletMarket == model.WalletMarketGlobal {
+			if _, ok := ratio_setting.MPSGlobalUSDScaleForModel(info.OriginModelName); !ok {
+				return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+			}
+		} else if _, ok := info.ChannelSetting.MPSUpscale.EffectiveMarkupForModel(info.OriginModelName); !ok {
 			return types.PriceData{}, fmt.Errorf("Tencent MPS pricing markup is invalid")
 		}
 		if _, _, _, _, err := tencentmps.ParseStorage(info.ApiKey); err != nil {
 			return types.PriceData{}, fmt.Errorf("Tencent MPS staging storage is not configured")
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", "mps_video_cny")
-		c.Set("pricing_version", "1")
+		if info.WalletMarket == model.WalletMarketGlobal {
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "mps_video_cny")
+			c.Set("pricing_version", "1")
+		}
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 	// Resolve "auto" before any group-keyed pricebook check; HandleGroupRatio
@@ -480,10 +537,14 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		info.UsingGroup = autoGroup
 	}
 	if spec, ok := relaycommon.RequestVideoModel(c, info); ok {
-		wand := info.ChannelType == constant.ChannelTypeTencent && info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != ""
+		wand := info.ChannelType == constant.ChannelTypeTencent &&
+			(info.WalletMarket == model.WalletMarketEnterprise || info.WalletMarket == model.WalletMarketGlobal) &&
+			relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != ""
 		if spec.Payload == ratio_setting.PayloadTokenHubPrevis {
-			if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
-				return types.PriceData{}, fmt.Errorf("%s 仅支持企业算力通道", info.OriginModelName)
+			if info.ChannelType != constant.ChannelTypeTencent ||
+				(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) ||
+				strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+				return types.PriceData{}, fmt.Errorf("%s 仅支持企业或海外算力通道", info.OriginModelName)
 			}
 		}
 		if !wand && (spec.Payload == ratio_setting.PayloadFalH3 || ratio_setting.IsMagi2Payload(spec.Payload) || ratio_setting.IsKlingV4Payload(spec.Payload) || ratio_setting.IsVODPixVersePayload(spec.Payload) || ratio_setting.IsVODVegaLitePayload(spec.Payload)) && !ratio_setting.VideoSpecAllowsChannel(spec, info.ChannelType) {
@@ -493,11 +554,17 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 			(spec.Pricing.Mode == "combined_seconds" && info.ChannelType != constant.ChannelTypeOpenAI)) {
 			return types.PriceData{}, fmt.Errorf("video billing rule does not match channel protocol")
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", ratio_setting.VideoCatalogOptionKey)
-		c.Set("pricing_version", relaycommon.VideoSpecVersion(spec))
-		if info.WalletMarket == model.WalletMarketEnterprise && ratio_setting.EnterpriseCNYPricebookEnabled() {
-			c.Set("pricebook_id", ratio_setting.EnterpriseCNYPricebookID)
+		if info.WalletMarket == model.WalletMarketGlobal {
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", ratio_setting.VideoCatalogOptionKey)
+			c.Set("pricing_version", relaycommon.VideoSpecVersion(spec))
+			if info.WalletMarket == model.WalletMarketEnterprise && ratio_setting.EnterpriseCNYPricebookEnabled() {
+				c.Set("pricebook_id", ratio_setting.EnterpriseCNYPricebookID)
+			}
 		}
 		p := types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}
 		if spec.Pricing.Mode == "tokens" && spec.Payload != ratio_setting.PayloadTokenHubPrevis {
@@ -509,12 +576,23 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		return p, nil
 	}
 	if previsSpec, ok := ratio_setting.TokenHubPrevisPricingFor(info.OriginModelName); ok {
-		if info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise || strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
-			return types.PriceData{}, fmt.Errorf("%s 仅支持企业算力通道", previsSpec.ID)
+		if info.ChannelType != constant.ChannelTypeTencent ||
+			(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) ||
+			strings.HasPrefix(strings.TrimSpace(info.ApiKey), "vod|") {
+			return types.PriceData{}, fmt.Errorf("%s 仅支持企业或海外算力通道", previsSpec.ID)
 		}
-		c.Set("billing_currency", "CNY")
-		c.Set("pricebook_id", "tokenhub_previs_cny")
-		c.Set("pricing_version", "1")
+		if info.WalletMarket == model.WalletMarketGlobal {
+			if _, ok := ratio_setting.TokenHubPrevisPricingForMarket(info.OriginModelName, info.WalletMarket); !ok {
+				return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+			}
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "tokenhub_previs_cny")
+			c.Set("pricing_version", "1")
+		}
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
 	if ratio_setting.IsTokenBoxVideoRoute(info.UsingGroup, info.OriginModelName) {

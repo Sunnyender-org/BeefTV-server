@@ -191,26 +191,39 @@ func (a *TaskAdaptor) validateVODKling(c *gin.Context, info *relaycommon.RelayIn
 	return nil
 }
 
-func (a *TaskAdaptor) estimateVODKling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
+func (a *TaskAdaptor) estimateVODKling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	if a.kling == nil || a.kling.plan == nil {
 		return nil
 	}
 	p := a.kling.plan
 	reserveSeconds := float64(p.ReserveDuration)
-	billing := map[string]any{
-		"billing_mode":          "kling_v4_seconds",
-		"resolution":            p.Resolution,
-		"dynamic_range":         "sdr",
-		"output_seconds":        reserveSeconds,
-		"input_video_seconds":   0.0,
-		"total_seconds":         reserveSeconds,
-		"output_price_cny":      p.OutputRateCNY,
-		"video_input_price_cny": p.VideoInputRateCNY,
-		"hdr_price_cny":         0.0,
-		"currency":              "CNY",
+	currency := "CNY"
+	if info != nil && info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
 	}
-	if reserveSeconds > 0 {
-		billing["per_second_cny"] = p.Cost / reserveSeconds
+	billing := map[string]any{
+		"billing_mode":        "kling_v4_seconds",
+		"resolution":          p.Resolution,
+		"dynamic_range":       "sdr",
+		"output_seconds":      reserveSeconds,
+		"input_video_seconds": 0.0,
+		"total_seconds":       reserveSeconds,
+		"currency":            currency,
+	}
+	if currency == "USD" {
+		billing["output_price_usd"] = p.OutputRateCNY
+		billing["video_input_price_usd"] = p.VideoInputRateCNY
+		billing["hdr_price_usd"] = 0.0
+		if reserveSeconds > 0 {
+			billing["per_second_usd"] = p.Cost / reserveSeconds
+		}
+	} else {
+		billing["output_price_cny"] = p.OutputRateCNY
+		billing["video_input_price_cny"] = p.VideoInputRateCNY
+		billing["hdr_price_cny"] = 0.0
+		if reserveSeconds > 0 {
+			billing["per_second_cny"] = p.Cost / reserveSeconds
+		}
 	}
 	if p.Duration < 0 {
 		billing["smart_duration"] = true

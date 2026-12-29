@@ -564,7 +564,7 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		require.Equal(t, "预计费用：约 ¥4.97", resp.Summary.Text)
 	})
 
-	t.Run("global USD market does not misquote USD as CNY", func(t *testing.T) {
+	t.Run("global USD market quotes in USD without CNY symbol", func(t *testing.T) {
 		body, err := common.Marshal(PricingEstimateRequest{
 			Targets: []PricingEstimateTarget{
 				{Model: "midjourney-v8.2", Kind: "image", Count: 4},
@@ -576,8 +576,12 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		var resp PricingEstimateResponse
 		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
 		require.Len(t, resp.Items, 1)
-		require.Nil(t, resp.Items[0].Amount)
-		require.Equal(t, "预计费用：暂无价格，按所选渠道实际计费", resp.Summary.Text)
+		require.Equal(t, "USD", resp.Currency)
+		require.NotNil(t, resp.Items[0].Amount)
+		require.NotContains(t, resp.Items[0].Text, "¥")
+		require.Contains(t, resp.Items[0].Text, "$")
+		require.NotContains(t, resp.Summary.Text, "¥")
+		require.Contains(t, resp.Summary.Text, "$")
 	})
 }
 

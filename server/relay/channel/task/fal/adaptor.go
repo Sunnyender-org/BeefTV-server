@@ -264,26 +264,43 @@ func validID(id string) bool {
 	}
 	return true
 }
-func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
+func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	if a.plan == nil {
 		return nil
 	}
+	currency := "CNY"
+	if info != nil && info.WalletMarket == model.WalletMarketGlobal {
+		currency = "USD"
+	}
 	if a.plan.VideoDepth != nil {
 		details := map[string]any{
-			"billing_mode":     service.SelfHostedUpscaleBillingMode,
-			"media_type":       "video",
-			"output_seconds":   a.plan.Duration,
-			"per_second_cny":   a.plan.PerSecondCNY,
-			"output_price_cny": a.plan.Cost,
-			"currency":         "CNY",
+			"billing_mode":   service.SelfHostedUpscaleBillingMode,
+			"media_type":     "video",
+			"output_seconds": a.plan.Duration,
+			"currency":       currency,
 		}
-		if math.Round(a.plan.Duration*a.plan.PerSecondCNY*10000)/10000 < ratio_setting.VideoDepthMinChargeCNY {
-			details["minimum_charge_cny"] = ratio_setting.VideoDepthMinChargeCNY
+		if currency == "USD" {
+			details["per_second_usd"] = a.plan.PerSecondCNY
+			details["output_price_usd"] = a.plan.Cost
+			if math.Round(a.plan.Duration*a.plan.PerSecondCNY*10000)/10000 < ratio_setting.VideoDepthMinChargeUSD {
+				details["minimum_charge_usd"] = ratio_setting.VideoDepthMinChargeUSD
+			}
+		} else {
+			details["per_second_cny"] = a.plan.PerSecondCNY
+			details["output_price_cny"] = a.plan.Cost
+			if math.Round(a.plan.Duration*a.plan.PerSecondCNY*10000)/10000 < ratio_setting.VideoDepthMinChargeCNY {
+				details["minimum_charge_cny"] = ratio_setting.VideoDepthMinChargeCNY
+			}
 		}
 		c.Set("video_second_billing", details)
 		return map[string]float64{"billable_units": a.plan.Cost}
 	}
-	details := map[string]any{"billing_mode": "video_seconds", "resolution": a.plan.Resolution, "output_seconds": a.plan.Duration, "currency": "CNY", "per_second_cny": a.plan.Cost / a.plan.Duration}
+	details := map[string]any{"billing_mode": "video_seconds", "resolution": a.plan.Resolution, "output_seconds": a.plan.Duration, "currency": currency}
+	if currency == "USD" {
+		details["per_second_usd"] = a.plan.Cost / a.plan.Duration
+	} else {
+		details["per_second_cny"] = a.plan.Cost / a.plan.Duration
+	}
 	if p := a.plan.InvoicePricing; p != nil {
 		details["billing_mode"] = "fal_invoice"
 		details["usd_cny"] = p.USDCNY

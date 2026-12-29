@@ -32,14 +32,25 @@ type GlobalUSDPublicPriceRow struct {
 	PerRequestUSD          float64                `json:"per_request_usd,omitempty"`
 	// Video models charge PerRequestUSD per billable 480p second; the table
 	// below is what a customer actually pays at each resolution.
-	PerSecondUSD           map[string]float64 `json:"per_second_usd,omitempty"`
-	VideoInputPerSecondUSD map[string]float64 `json:"video_input_per_second_usd,omitempty"`
-	HDRPerSecondUSD        map[string]float64 `json:"hdr_per_second_usd,omitempty"`
-	ReferenceImageUSD      *float64           `json:"reference_image_usd,omitempty"`
-	// Unit names what one PerRequestUSD buys: "image", "second" (480p video)
-	// or "request" when the model is fixed-price but not image or video.
+	PerSecondUSD           map[string]float64         `json:"per_second_usd,omitempty"`
+	VideoInputPerSecondUSD map[string]float64         `json:"video_input_per_second_usd,omitempty"`
+	HDRPerSecondUSD        map[string]float64         `json:"hdr_per_second_usd,omitempty"`
+	VideoPricingMode       string                     `json:"video_pricing_mode,omitempty"`
+	MinReferenceSeconds    int                        `json:"min_reference_seconds,omitempty"`
+	VideoTokenRates        []GlobalUSDVideoTokenRate  `json:"video_token_rates,omitempty"`
+	RenderUSDPerMin        *float64                   `json:"render_usd_per_min,omitempty"`
+	CreditPriceUSD         *float64                   `json:"credit_price_usd,omitempty"`
+	ReferenceImageUSD      *float64                   `json:"reference_image_usd,omitempty"`
+	// Unit names what one PerRequestUSD buys: "image", "second" (480p video),
+	// "minute", "credit", "token", or "request" when fixed-price.
 	Unit string `json:"unit,omitempty"`
 	Mode string `json:"mode"`
+}
+
+type GlobalUSDVideoTokenRate struct {
+	Resolution string  `json:"resolution"`
+	OutputUSD  float64 `json:"output_usd"`
+	InputUSD   float64 `json:"input_usd"`
 }
 
 const (
@@ -73,7 +84,72 @@ func BuildGlobalUSDPublicPricebook() GlobalUSDPublicPricebook {
 }
 
 func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDModelPrice) GlobalUSDPublicPriceRow {
-	row := GlobalUSDPublicPriceRow{ModelName: name, Mode: price.Mode, InputUSD: price.InputUSD, OutputUSD: price.OutputUSD, PerRequestUSD: price.PerRequestUSD, CacheReadUSD: price.CacheReadUSD, CacheWriteUSD: price.CacheWriteUSD}
+	row := GlobalUSDPublicPriceRow{ModelName: name, Mode: price.Mode, InputUSD: price.InputUSD, OutputUSD: price.OutputUSD, PerRequestUSD: price.PerRequestUSD, CacheReadUSD: price.CacheReadUSD, CacheWriteUSD: price.CacheWriteUSD, RenderUSDPerMin: price.RenderUSDPerMin}
+	if price.Mode == ratio_setting.GlobalUSDPriceModeVideo && price.VideoPricing != nil {
+		row.VideoPricingMode = price.VideoPricing.Mode
+		row.MinReferenceSeconds = price.VideoPricing.MinReferenceSeconds
+		if price.VideoPricing.ReferenceImage > 0 {
+			refImg := price.VideoPricing.ReferenceImage
+			row.ReferenceImageUSD = &refImg
+		}
+		switch price.VideoPricing.Mode {
+		case "tokens":
+			row.Unit = "token"
+			rates := make([]GlobalUSDVideoTokenRate, 0, len(price.VideoPricing.Rates))
+			for res, r := range price.VideoPricing.Rates {
+				rates = append(rates, GlobalUSDVideoTokenRate{
+					Resolution: res,
+					OutputUSD:  r.Output,
+					InputUSD:   r.Input,
+				})
+			}
+			sort.Slice(rates, func(i, j int) bool { return rates[i].Resolution < rates[j].Resolution })
+			row.VideoTokenRates = rates
+		default:
+			row.Unit = publicPriceUnitSecond
+			row.PerSecondUSD = make(map[string]float64, len(price.VideoPricing.Rates))
+			hasVideoInput := false
+			hasHDR := false
+			for res, r := range price.VideoPricing.Rates {
+				row.PerSecondUSD[res] = r.Output
+				if r.Input > 0 {
+					hasVideoInput = true
+				}
+				if r.HDR > 0 {
+					hasHDR = true
+				}
+			}
+			if hasVideoInput {
+				row.VideoInputPerSecondUSD = make(map[string]float64, len(price.VideoPricing.Rates))
+				for res, r := range price.VideoPricing.Rates {
+					row.VideoInputPerSecondUSD[res] = r.Input
+				}
+			}
+			if hasHDR {
+				row.HDRPerSecondUSD = make(map[string]float64, len(price.VideoPricing.Rates))
+				for res, r := range price.VideoPricing.Rates {
+					if r.HDR > 0 {
+						row.HDRPerSecondUSD[res] = r.HDR
+					}
+				}
+			}
+			for _, preferred := range []string{"480p", "720p", "1080p", "2k", "4k"} {
+				if v, ok := row.PerSecondUSD[preferred]; ok && v > 0 {
+					row.PerRequestUSD = v
+					break
+				}
+			}
+			if row.PerRequestUSD == 0 && len(row.PerSecondUSD) > 0 {
+				for _, v := range row.PerSecondUSD {
+					if v > 0 {
+						row.PerRequestUSD = v
+						break
+					}
+				}
+			}
+		}
+		return row
+	}
 	if table := ratio_setting.ImagePrices(name, ratio_setting.GlobalUSDPricebookID); table != nil {
 		row.ImagePriceTable = table
 		quality := table.DefaultQuality
@@ -119,6 +195,16 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 			default:
 				row.PricingNote = "Billed on generated and reference video seconds."
 			}
+		} else if _, isHy3D := ratio_setting.Hy3DForModel(name); isHy3D {
+			row.Unit = "credit"
+			v := row.PerRequestUSD
+			row.CreditPriceUSD = &v
+		} else if _, isSeedAudio := ratio_setting.SeedAudioForModel(name); isSeedAudio {
+			row.Unit = "minute"
+		} else if _, isMPSUpscale := ratio_setting.MPSUpscaleForModel(name); isMPSUpscale || ratio_setting.IsMPSSubtitleEraseModel(name) {
+			row.Unit = "minute"
+		} else if _, isDepth := ratio_setting.VideoDepthForModel(name); isDepth {
+			row.Unit = publicPriceUnitSecond
 		} else if hasReference && reference.Unit == model.OfficialPriceUnitSecond {
 			row.Unit = publicPriceUnitSecond
 		} else if (hasReference && reference.Unit == model.OfficialPriceUnitImage) || looksLikeImageModel(name) {
@@ -180,9 +266,12 @@ func looksLikeImageModel(name string) bool {
 func globalUSDPricebookPricing(pricing []model.Pricing) []model.Pricing {
 	result := make([]model.Pricing, 0, len(pricing))
 	version := ratio_setting.GlobalUSDPricebookVersion()
+	dedicated := common.IsDedicatedBeefTVServer()
 	for _, item := range pricing {
-		if !common.StringsContains(item.EnableGroup, ratio_setting.GlobalUSDPricebookGroup) &&
-			!common.StringsContains(item.EnableGroup, "all") {
+		allowed := common.StringsContains(item.EnableGroup, ratio_setting.GlobalUSDPricebookGroup) ||
+			common.StringsContains(item.EnableGroup, "all") ||
+			(dedicated && common.StringsContains(item.EnableGroup, ratio_setting.EnterpriseBillingGroup))
+		if !allowed {
 			continue
 		}
 		price, ok := ratio_setting.GetGlobalUSDModelPrice(item.ModelName)
@@ -204,7 +293,16 @@ func globalUSDPricebookPricing(pricing []model.Pricing) []model.Pricing {
 		item.ImageRatio = nil
 		item.AudioRatio = nil
 		item.AudioCompletionRatio = nil
-		if price.Mode == ratio_setting.GlobalUSDPriceModeRequest {
+		if price.Mode == ratio_setting.GlobalUSDPriceModeVideo {
+			if price.VideoPricing != nil && price.VideoPricing.Mode == "tokens" {
+				item.QuotaType = 0
+				item.ModelPrice = 0
+			} else {
+				item.QuotaType = 1
+				item.ModelPrice = buildGlobalUSDPublicPriceRow(item.ModelName, price).PerRequestUSD
+			}
+			item.LongContextTier = nil
+		} else if price.Mode == ratio_setting.GlobalUSDPriceModeRequest {
 			item.QuotaType = 1
 			item.LongContextTier = nil
 		} else {

@@ -64,6 +64,8 @@ func RequestVideoModel(c *gin.Context, info *RelayInfo) (ratio_setting.VideoMode
 	spec, ok := resolveStoredVideoModel(origin, upstream, group)
 	if info != nil && info.WalletMarket == "enterprise" && ratio_setting.EnterpriseCNYPricebookEnabled() {
 		spec, ok = ratio_setting.ResolveEnterpriseVideoModel(origin)
+	} else if info != nil && info.WalletMarket == "global" {
+		spec, ok = ratio_setting.ResolveGlobalUSDVideoModel(origin)
 	}
 	c.Set("request_video_catalog", requestVideoCatalog{Spec: spec, Found: ok, Model: origin, Group: group, Upstream: upstream})
 	return spec, ok

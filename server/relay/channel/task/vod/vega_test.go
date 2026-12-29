@@ -162,7 +162,7 @@ func TestVegaSeedanceControlsReferencesAndFrozenRetailPrice(t *testing.T) {
 
 func TestVegaRejectsCrossMarketWrongMappingAndUnsupportedOptionsBeforeSubmission(t *testing.T) {
 	vegaCatalog(t)
-	for _, market := range []string{"", "domestic", "global"} {
+	for _, market := range []string{"", "domestic"} {
 		c, info, a := vegaContext(t, "seedance-2.0", `"duration":5`)
 		info.WalletMarket = market
 		require.NotNil(t, a.ValidateRequestAndSetAction(c, info))

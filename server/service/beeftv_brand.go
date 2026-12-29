@@ -13,8 +13,12 @@ import (
 
 // Brand changes presentation only. The persisted order still owns its wallet.
 func SiteContextForTopUp(order *model.TopUp) SiteContext {
-	if order != nil && order.WalletMarket() == SiteMarketEnterprise {
-		if host := canonicalHost(order.EntryHost); isBeefTVHost(host) {
+	if order != nil {
+		host := canonicalHost(order.EntryHost)
+		if order.WalletMarket() == SiteMarketEnterprise && isBeefTVHost(host) {
+			return ResolveSiteContext(host)
+		}
+		if order.WalletMarket() == SiteMarketGlobal && isBeefTVGlobalHost(host) {
 			return ResolveSiteContext(host)
 		}
 	}

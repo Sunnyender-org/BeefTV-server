@@ -503,20 +503,26 @@ func arkSeedAudioFinalQuota(task *model.Task, result *relaycommon.TaskInfo) (int
 		return 0, fmt.Errorf("Seed Audio 1.5 task is missing its billing snapshot or identity")
 	}
 	bc := task.PrivateData.BillingContext
-	if bc.BillingCurrency != "CNY" {
-		return 0, fmt.Errorf("Seed Audio 1.5 billing requires a CNY wallet snapshot")
+	if bc.BillingCurrency != "CNY" && bc.BillingCurrency != "USD" {
+		return 0, fmt.Errorf("Seed Audio 1.5 billing requires a CNY or USD wallet snapshot")
 	}
 	billing := bc.VideoSecondBilling
-	ratePerMin, _ := billing["rate_cny_per_minute"].(float64)
+	rateKey := "rate_cny_per_minute"
+	priceKey := "output_price_cny"
+	if bc.BillingCurrency == "USD" {
+		rateKey = "rate_usd_per_minute"
+		priceKey = "output_price_usd"
+	}
+	ratePerMin, _ := billing[rateKey].(float64)
 	seconds := result.BillableSeconds
 	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 		return 0, fmt.Errorf("Seed Audio 1.5 completion is missing billable duration")
 	}
-	cny, err := ratio_setting.SeedAudioSellCNY(ratePerMin, seconds)
+	amount, err := ratio_setting.SeedAudioSellCNY(ratePerMin, seconds)
 	if err != nil {
 		return 0, err
 	}
-	quota := cny * common.QuotaPerUnit
+	quota := amount * common.QuotaPerUnit
 	if math.IsNaN(quota) || math.IsInf(quota, 0) || quota > float64(math.MaxInt) {
 		return 0, fmt.Errorf("Seed Audio 1.5 settlement exceeds quota limits")
 	}
@@ -525,7 +531,7 @@ func arkSeedAudioFinalQuota(task *model.Task, result *relaycommon.TaskInfo) (int
 		settled = 1
 	}
 	billing["output_seconds"] = seconds
-	billing["output_price_cny"] = cny
+	billing[priceKey] = amount
 	return settled, nil
 }
 

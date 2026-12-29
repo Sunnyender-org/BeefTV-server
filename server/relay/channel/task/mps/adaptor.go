@@ -81,6 +81,7 @@ type mpsTaskPlan struct {
 	ratePerMinute   float64
 	markup          float64
 	reserveCNY      float64
+	currency        string
 	cosRegion       string
 	cosBucket       string
 	signedPayload   []byte
@@ -105,8 +106,9 @@ func (a *TaskAdaptor) GetModelList() []string {
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	platform := constant.TaskPlatform(c.GetString("platform"))
-	if !constant.IsMPSTaskPlatform(platform) || info.ChannelType != constant.ChannelTypeTencent || info.WalletMarket != model.WalletMarketEnterprise {
-		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS requires an enterprise Tencent channel"), "invalid_mps_channel", http.StatusBadRequest)
+	if !constant.IsMPSTaskPlatform(platform) || info.ChannelType != constant.ChannelTypeTencent ||
+		(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS requires an enterprise or global Tencent channel"), "invalid_mps_channel", http.StatusBadRequest)
 	}
 	if info.UpstreamModelName != "" && info.UpstreamModelName != info.OriginModelName {
 		return service.TaskErrorWrapperLocal(errors.New("MPS model mapping must preserve model identity"), "invalid_mps_model", http.StatusBadRequest)
@@ -122,12 +124,16 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS staging storage is not configured"), "mps_storage_unavailable", http.StatusServiceUnavailable)
 	}
 	mpsSettings := info.ChannelSetting.MPSUpscale
-	if _, ok := mpsSettings.EffectiveMarkupForModel(info.OriginModelName); !ok {
+	if info.WalletMarket == model.WalletMarketGlobal {
+		if _, ok := ratio_setting.MPSGlobalUSDScaleForModel(info.OriginModelName); !ok {
+			return service.TaskErrorWrapperLocal(errors.New("Tencent MPS USD price is not configured"), "mps_billing_unavailable", http.StatusServiceUnavailable)
+		}
+	} else if _, ok := mpsSettings.EffectiveMarkupForModel(info.OriginModelName); !ok {
 		return service.TaskErrorWrapperLocal(errors.New("Tencent MPS pricing markup is invalid"), "mps_billing_unavailable", http.StatusServiceUnavailable)
 	}
 
 	estimateOnly := taskcommon.IsEstimateOnly(c)
-	plan, code, status, buildErr := buildMPSTaskPlan(c, platform, info.OriginModelName, cosRegion, cosBucket, mpsSettings, estimateOnly)
+	plan, code, status, buildErr := buildMPSTaskPlanForMarket(c, platform, info.OriginModelName, info.WalletMarket, cosRegion, cosBucket, mpsSettings, estimateOnly)
 	if buildErr != nil {
 		return service.TaskErrorWrapperLocal(buildErr, code, status)
 	}
@@ -157,6 +163,10 @@ func effectiveMPSMarkupModelID(modelName string, se *mpsSmartErasePlan) string {
 }
 
 func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName, cosRegion, cosBucket string, mpsSettings *dto.MPSUpscaleSettings, estimateOnly bool) (*mpsTaskPlan, string, int, error) {
+	return buildMPSTaskPlanForMarket(c, platform, modelName, model.WalletMarketEnterprise, cosRegion, cosBucket, mpsSettings, estimateOnly)
+}
+
+func buildMPSTaskPlanForMarket(c *gin.Context, platform constant.TaskPlatform, modelName, walletMarket, cosRegion, cosBucket string, mpsSettings *dto.MPSUpscaleSettings, estimateOnly bool) (*mpsTaskPlan, string, int, error) {
 	var raw map[string]any
 	if err := common.UnmarshalBodyReusable(c, &raw); err != nil {
 		return nil, "invalid_request", http.StatusBadRequest, errors.New("invalid MPS media request")
@@ -211,15 +221,29 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		}
 	}
 
-	markup, ok := mpsSettings.EffectiveMarkupForModel(modelName)
-	if !ok {
-		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+	isGlobal := walletMarket == model.WalletMarketGlobal
+	currency := "CNY"
+	var markup float64
+	if isGlobal {
+		currency = "USD"
+		scale, ok := ratio_setting.MPSGlobalUSDScaleForModel(modelName)
+		if !ok {
+			return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS USD price is not configured")
+		}
+		markup = scale
+	} else {
+		var ok bool
+		markup, ok = mpsSettings.EffectiveMarkupForModel(modelName)
+		if !ok {
+			return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+		}
 	}
 	plan := &mpsTaskPlan{
 		platform:  platform,
 		modelID:   modelName,
 		videoURL:  videoURL,
 		markup:    markup,
+		currency:  currency,
 		cosRegion: cosRegion,
 		cosBucket: cosBucket,
 	}
@@ -285,7 +309,13 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		if exceedsMPSManagedVideoCeiling(outShort, plan.sourceMeta.FrameRate, plan.sourceMeta.DurationSeconds) {
 			return nil, "invalid_upscale_parameters", http.StatusBadRequest, errors.New("预计增强后视频体积超过单任务 2 GiB 交付上限，请缩短时长或选择较低目标分辨率")
 		}
-		cny, sellErr := ratio_setting.MPSVideoSellCNY(rate, markup, plan.sourceMeta.DurationSeconds)
+		var charge float64
+		var sellErr error
+		if isGlobal {
+			charge, sellErr = ratio_setting.MPSVideoSellUSD(rate, markup, plan.sourceMeta.DurationSeconds)
+		} else {
+			charge, sellErr = ratio_setting.MPSVideoSellCNY(rate, markup, plan.sourceMeta.DurationSeconds)
+		}
 		if sellErr != nil {
 			return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, sellErr
 		}
@@ -296,7 +326,7 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		plan.tier = tier
 		plan.outputShortEdge = outShort
 		plan.ratePerMinute = rate
-		plan.reserveCNY = cny
+		plan.reserveCNY = charge
 		return plan, "", http.StatusOK, nil
 	}
 
@@ -315,12 +345,28 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 		return nil, "invalid_subtitle_erase_parameters", http.StatusBadRequest, errors.New("预计擦除后视频体积超过单任务 2 GiB 交付上限，请分段处理后重试")
 	}
 	markupModelID := effectiveMPSMarkupModelID(modelName, se)
-	effectiveMarkup, ok := mpsSettings.EffectiveMarkupForModel(markupModelID)
-	if !ok {
-		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+	var effectiveMarkup float64
+	var charge float64
+	var sellErr error
+	if isGlobal {
+		scale, ok := ratio_setting.MPSGlobalUSDScaleForModel(markupModelID)
+		if !ok {
+			scale, ok = ratio_setting.MPSGlobalUSDScaleForModel(modelName)
+		}
+		if !ok {
+			return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS USD price is not configured")
+		}
+		effectiveMarkup = scale
+		charge, sellErr = ratio_setting.MPSVideoSellUSD(rate, effectiveMarkup, plan.sourceMeta.DurationSeconds)
+	} else {
+		var ok bool
+		effectiveMarkup, ok = mpsSettings.EffectiveMarkupForModel(markupModelID)
+		if !ok {
+			return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, errors.New("Tencent MPS pricing markup is invalid")
+		}
+		charge, sellErr = ratio_setting.MPSVideoSellCNY(rate, effectiveMarkup, plan.sourceMeta.DurationSeconds)
 	}
 	plan.markup = effectiveMarkup
-	cny, sellErr := ratio_setting.MPSVideoSellCNY(rate, effectiveMarkup, plan.sourceMeta.DurationSeconds)
 	if sellErr != nil {
 		return nil, "mps_billing_unavailable", http.StatusServiceUnavailable, sellErr
 	}
@@ -330,7 +376,7 @@ func buildMPSTaskPlan(c *gin.Context, platform constant.TaskPlatform, modelName,
 	plan.tier = tier
 	plan.outputShortEdge = shortEdge
 	plan.ratePerMinute = rate
-	plan.reserveCNY = cny
+	plan.reserveCNY = charge
 	return plan, "", http.StatusOK, nil
 }
 
@@ -346,18 +392,27 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, _ *relaycommon.RelayInfo) 
 			outputExt = mpsSmartEraseContainerExt(a.plan.videoURL, a.plan.sourceMeta.Mime)
 		}
 	}
+	currency := a.plan.currency
+	if currency == "" {
+		currency = "CNY"
+	}
 	meta := map[string]any{
-		"billing_mode":        service.MPSVideoBillingMode,
-		"media_type":          "video",
-		"resolution":          a.plan.tier,
-		"rate_cny_per_minute": a.plan.ratePerMinute,
-		"markup":              a.plan.markup,
-		"source_seconds":      a.plan.sourceMeta.DurationSeconds,
-		"output_seconds":      math.Max(1.0, a.plan.sourceMeta.DurationSeconds),
-		"output_price_cny":    a.plan.reserveCNY,
-		"currency":            "CNY",
-		"source_ext":          mpsSmartEraseContainerExt(a.plan.videoURL, a.plan.sourceMeta.Mime),
-		"output_ext":          outputExt,
+		"billing_mode":   service.MPSVideoBillingMode,
+		"media_type":     "video",
+		"resolution":     a.plan.tier,
+		"markup":         a.plan.markup,
+		"source_seconds": a.plan.sourceMeta.DurationSeconds,
+		"output_seconds": math.Max(1.0, a.plan.sourceMeta.DurationSeconds),
+		"currency":       currency,
+		"source_ext":     mpsSmartEraseContainerExt(a.plan.videoURL, a.plan.sourceMeta.Mime),
+		"output_ext":     outputExt,
+	}
+	if currency == "USD" {
+		meta["rate_usd_per_minute"] = math.Round(a.plan.ratePerMinute*a.plan.markup*1e6) / 1e6
+		meta["output_price_usd"] = a.plan.reserveCNY
+	} else {
+		meta["rate_cny_per_minute"] = a.plan.ratePerMinute
+		meta["output_price_cny"] = a.plan.reserveCNY
 	}
 	c.Set("video_second_billing", meta)
 	return map[string]float64{"billable_units": a.plan.reserveCNY}
