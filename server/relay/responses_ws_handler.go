@@ -474,6 +474,7 @@ func mergeResponsesWebSocketUsage(usage *dto.Usage, responsesUsage *dto.Usage) {
 	}
 	if responsesUsage.InputTokensDetails != nil {
 		usage.PromptTokensDetails.CachedTokens = responsesUsage.InputTokensDetails.CachedTokens
+		usage.PromptTokensDetails.CachedCreationTokens = responsesUsage.InputTokensDetails.GetCacheCreationTokens()
 		usage.PromptTokensDetails.ImageTokens = responsesUsage.InputTokensDetails.ImageTokens
 		usage.PromptTokensDetails.AudioTokens = responsesUsage.InputTokensDetails.AudioTokens
 	}

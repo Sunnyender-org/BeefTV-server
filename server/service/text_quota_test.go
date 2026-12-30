@@ -1174,3 +1174,49 @@ func TestCalculateTextQuotaSummaryEnterpriseCNYBuiltInToolPricing(t *testing.T) 
 		require.Greater(t, gemSummary.Quota, 0)
 	})
 }
+
+func TestCalculateTextQuotaSummaryHonorsCacheWriteTokensAlias(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "kimi-k3.2-flash",
+		WalletMarket:    model.WalletMarketEnterprise,
+		PriceData: types.PriceData{
+			ModelRatio:         1.0,
+			CompletionRatio:    4.0,
+			CacheRatio:         0.02,
+			CacheCreationRatio: 1.0,
+			GroupRatioInfo:     types.GroupRatioInfo{GroupRatio: 1.0},
+		},
+		StartTime: time.Now(),
+	}
+	// Volcengine Ark Chat Completions reports cache writes under
+	// prompt_tokens_details.cache_write_tokens while prompt_tokens is inclusive.
+	summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{
+		PromptTokens:     8110,
+		CompletionTokens: 20,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CacheWriteTokens: 7936,
+		},
+	})
+	require.Equal(t, 7936, summary.CacheCreationTokens)
+	// base = 8110 - 7936 = 174; cache_write = 7936 * 1.0; completion = 20 * 4.0 = 80 -> total = 8190
+	require.Equal(t, 8190, summary.Quota)
+
+	// When a model does not configure a separate cache-write rate (CacheCreationRatio == 0),
+	// inclusive cache_write_tokens must remain billed at the standard 1.0x input rate rather
+	// than being subtracted from baseTokens and charged 0.
+	zeroRateInfo := *info
+	zeroRateInfo.PriceData.CacheCreationRatio = 0
+	zeroRateSummary := calculateTextQuotaSummary(ctx, &zeroRateInfo, &dto.Usage{
+		PromptTokens:     8110,
+		CompletionTokens: 20,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CacheWriteTokens: 7936,
+		},
+	})
+	require.Equal(t, 7936, zeroRateSummary.CacheCreationTokens)
+	require.Equal(t, 1.0, zeroRateSummary.CacheCreationRatio)
+	require.Equal(t, 8190, zeroRateSummary.Quota)
+}

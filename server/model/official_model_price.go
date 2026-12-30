@@ -86,7 +86,8 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 		Note:   "Fast variant is referenced at 2x grok-4.7, matching the upstream Grok Build metering step and the composer-2.5-fast premium convention.",
 	},
 	"glm-5.2": {Input: 1.4, Output: 4.4, CacheRead: officialPricePointer(0.26), CacheWrite: officialPricePointer(0), Source: "https://docs.z.ai/guides/overview/pricing"},
-	"kimi-k3": {Input: 3, Output: 15, CacheRead: officialPricePointer(0.3), CacheWrite: officialPricePointer(0), Source: "https://forum.moonshot.ai/t/kimi-k3-is-here-our-most-capable-model/480"},
+	"kimi-k3":         {Input: 3, Output: 15, CacheRead: officialPricePointer(0.3), CacheWrite: officialPricePointer(0), Source: "https://forum.moonshot.ai/t/kimi-k3-is-here-our-most-capable-model/480"},
+	"kimi-k3.2-flash": {Input: 0.30, Output: 1.20, CacheRead: officialPricePointer(0.006), CacheWrite: officialPricePointer(0.30), Source: "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart"},
 
 	"claude-fable-5": {
 		CacheRead: officialPricePointer(1), CacheWrite: officialPricePointer(12.5),

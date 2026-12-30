@@ -21,6 +21,8 @@ var ModelList = []string{
 	"doubao-seed-1-6-thinking-250715",
 	"seed-1-6-thinking-250715",
 	"coze-2-2-turbo-261215",
+	"kimi-k3.2-flash",
+	"kimi-k3-2-flash-261221",
 }
 
 var ChannelName = "volcengine"

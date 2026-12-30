@@ -104,7 +104,7 @@ func PatchWarning(out Output, to types.RelayFormat, warning string, sent bool) (
 
 func PatchUsage(out Output, to types.RelayFormat, usage *dto.Usage) (Output, error) {
 	input := usage.PromptTokens
-	read, write := usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.CachedCreationTokens
+	read, write := usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.GetCacheCreationTokens()
 	if usage.UsageSemantic == "anthropic" {
 		input += read + write
 	}

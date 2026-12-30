@@ -444,6 +444,7 @@ const (
 	tokenHubMiniMaxM4ContextWindow = 1024000
 	qwen38OmniFlashContextWindow   = 1000000
 	coze22TurboContextWindow       = 1000000
+	kimiK32FlashContextWindow      = 1048576
 )
 
 func declaredModelContextWindow(modelName string) int {
@@ -466,6 +467,8 @@ func declaredModelContextWindow(modelName string) int {
 		return qwen38OmniFlashContextWindow
 	case "coze-2-2-turbo", "coze-2-2-turbo-261215":
 		return coze22TurboContextWindow
+	case "kimi-k3.2-flash", "kimi-k3-2-flash-261221":
+		return kimiK32FlashContextWindow
 	default:
 		return 0
 	}
@@ -481,6 +484,8 @@ func declaredModelInputModalities(modelName string) []string {
 	case "glm-5.3-flash",
 		"glm-5.4",
 		"kimi-k3.1-pro",
+		"kimi-k3.2-flash",
+		"kimi-k3-2-flash-261221",
 		"minimax-m4":
 		return []string{"text", "image", "video"}
 	case "qwen3.8-omni-flash",
@@ -540,7 +545,9 @@ func declaredModelReasoningEfforts(modelName string) (string, []dto.ReasoningEff
 		"deepseek-v4-pro",
 		"qwen3.8-omni-flash",
 		"coze-2-2-turbo",
-		"coze-2-2-turbo-261215":
+		"coze-2-2-turbo-261215",
+		"kimi-k3.2-flash",
+		"kimi-k3-2-flash-261221":
 		return "low", fullReasoningEffortOptions
 	case "glm-5.3-flash":
 		return "low", alwaysOnReasoningEffortOptions

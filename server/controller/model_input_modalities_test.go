@@ -18,6 +18,7 @@ func TestDeclaredModelInputModalities(t *testing.T) {
 		{model: "glm-5.3-flash", want: []string{"text", "image", "video"}},
 		{model: "glm-5.4", want: []string{"text", "image", "video"}},
 		{model: "kimi-k3.1-pro", want: []string{"text", "image", "video"}},
+		{model: "kimi-k3.2-flash", want: []string{"text", "image", "video"}},
 		{model: "minimax-m4", want: []string{"text", "image", "video"}},
 		{model: "qwen3.8-omni-flash", want: []string{"text", "image", "audio", "video"}},
 		{model: "coze-2-2-turbo", want: []string{"text", "image", "audio", "video"}},

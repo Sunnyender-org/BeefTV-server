@@ -56,6 +56,12 @@ func TestDeclaredModelReasoningEfforts(t *testing.T) {
 			wantValues:  []string{"none", "minimal", "low", "medium", "high"},
 		},
 		{
+			model:       "kimi-k3.2-flash",
+			wantSupport: true,
+			wantDefault: "low",
+			wantValues:  []string{"none", "minimal", "low", "medium", "high"},
+		},
+		{
 			model:       "unknown-text-model",
 			wantSupport: false,
 			wantDefault: "",

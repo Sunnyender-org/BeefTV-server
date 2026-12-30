@@ -148,7 +148,7 @@ func calculateOnlineExperienceImageActualQuota(snapshot OnlineExperienceTaskPric
 			usage.PromptTokens,
 			usage.CompletionTokens,
 			usage.PromptTokensDetails.CachedTokens,
-			usage.PromptTokensDetails.CachedCreationTokens,
+			usage.PromptTokensDetails.GetCacheCreationTokens(),
 			usage.ClaudeCacheCreation5mTokens,
 			usage.ClaudeCacheCreation1hTokens,
 			usage.PromptTokensDetails.ImageTokens,
@@ -160,18 +160,23 @@ func calculateOnlineExperienceImageActualQuota(snapshot OnlineExperienceTaskPric
 		}
 		prompt := decimal.NewFromInt(int64(usage.PromptTokens))
 		cached := decimal.NewFromInt(int64(usage.PromptTokensDetails.CachedTokens))
-		cacheCreated := decimal.NewFromInt(int64(usage.PromptTokensDetails.CachedCreationTokens))
+		cacheCreated := decimal.NewFromInt(int64(usage.PromptTokensDetails.GetCacheCreationTokens()))
 		cacheCreated5m := decimal.NewFromInt(int64(usage.ClaudeCacheCreation5mTokens))
 		cacheCreated1h := decimal.NewFromInt(int64(usage.ClaudeCacheCreation1hTokens))
 		image := decimal.NewFromInt(int64(usage.PromptTokensDetails.ImageTokens))
-		base := prompt.Sub(cached).Sub(cacheCreated).Sub(image)
+		hasPositiveCacheCreationRate := snapshot.CacheCreationRatio > 0 || snapshot.CacheCreation5mRatio > 0 || snapshot.CacheCreation1hRatio > 0
+		subtractedCacheCreated := cacheCreated
+		if !hasPositiveCacheCreationRate {
+			subtractedCacheCreated = decimal.Zero
+		}
+		base := prompt.Sub(cached).Sub(subtractedCacheCreated).Sub(image)
 		if base.IsNegative() {
 			return 0, errors.New("invalid online experience usage breakdown")
 		}
 		weightedPrompt := base.
 			Add(cached.Mul(decimal.NewFromFloat(snapshot.CacheRatio))).
 			Add(image.Mul(decimal.NewFromFloat(snapshot.ImageRatio)))
-		if !cacheCreated.IsZero() || !cacheCreated5m.IsZero() || !cacheCreated1h.IsZero() {
+		if hasPositiveCacheCreationRate && (!cacheCreated.IsZero() || !cacheCreated5m.IsZero() || !cacheCreated1h.IsZero()) {
 			remaining := cacheCreated.Sub(cacheCreated5m).Sub(cacheCreated1h)
 			if remaining.IsNegative() {
 				remaining = decimal.Zero
