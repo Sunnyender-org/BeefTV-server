@@ -90,14 +90,22 @@ func enforceWebTokenEntitlement(c *gin.Context) bool {
 	if err != nil {
 		common.SysError("enforceWebTokenEntitlement failed: " + err.Error())
 		c.Set(service.VideoSubmissionReleaseClaimKey, true)
-		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "网页版权限校验暂时不可用，请稍后重试", types.ErrorCodeQueryDataError)
+		msg := "网页版权限校验暂时不可用，请稍后重试"
+		if i18n.GetLangFromContext(c) == i18n.LangEn {
+			msg = "Web edition entitlement check is temporarily unavailable. Please try again later."
+		}
+		abortWithOpenAiMessage(c, http.StatusServiceUnavailable, msg, types.ErrorCodeQueryDataError)
 		return false
 	}
 	if !allowed {
 		c.Set(service.VideoSubmissionReleaseClaimKey, true)
+		msg := "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐"
+		if i18n.GetLangFromContext(c) == i18n.LangEn {
+			msg = "Your current plan does not include web edition access. Please upgrade to a plan with web access."
+		}
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 			"error": gin.H{
-				"message": "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐",
+				"message": msg,
 				"type":    types.ErrorCodeAccessDenied,
 				"code":    "web_membership_required",
 			},

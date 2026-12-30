@@ -526,18 +526,23 @@ func TokenAuth() func(c *gin.Context) {
 			// 影响，仍然按 user_usable_groups 校验。
 			isAdmin := userCache.Role >= common.RoleAdminUser
 			enterpriseKey := token.EffectiveSiteScope() == model.WalletMarketEnterprise
+			globalKey := token.EffectiveSiteScope() == model.WalletMarketGlobal
 			if (enterpriseKey && tokenGroup != service.EnterpriseUserGroup) || (!enterpriseKey && tokenGroup == service.EnterpriseUserGroup) {
 				abortWithOpenAiMessage(c, http.StatusForbidden, "API key resource scope mismatch", types.ErrorCodeAccessDenied)
 				return
 			}
-			if !isAdmin && !enterpriseKey {
+			if (globalKey && tokenGroup != service.GlobalUserGroup) || (!globalKey && tokenGroup == service.GlobalUserGroup) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, "API key resource scope mismatch", types.ErrorCodeAccessDenied)
+				return
+			}
+			if !isAdmin && !enterpriseKey && !globalKey {
 				if _, ok := service.GetUserUsableGroups(userGroup)[tokenGroup]; !ok {
 					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgRelayGroupAccessDenied, map[string]any{"Group": tokenGroup}), types.ErrorCodeAccessDenied)
 					return
 				}
 			}
 			// check group in common.GroupRatio——分组废弃校验对所有人生效
-			if !ratio_setting.ContainsGroupRatio(tokenGroup) && !enterpriseKey {
+			if !ratio_setting.ContainsGroupRatio(tokenGroup) && !enterpriseKey && !globalKey {
 				if tokenGroup != "auto" {
 					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgRelayGroupDeprecated, map[string]any{"Group": tokenGroup}), types.ErrorCodeAccessDenied)
 					return

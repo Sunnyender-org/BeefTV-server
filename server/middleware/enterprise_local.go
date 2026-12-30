@@ -193,6 +193,30 @@ func RequireEnterpriseSite() gin.HandlerFunc {
 	}
 }
 
+// RequireBeefTVSite admits both the domestic BeefTV enterprise site
+// (beeftv.cn / api.beeftv.cn) and the global BeefTV site
+// (beeftv.ai / app.beeftv.ai / api.beeftv.ai) while rejecting non-BeefTV hosts.
+func RequireBeefTVSite() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		site := GetSiteContext(c)
+		allowed := site.Market == service.SiteMarketEnterprise ||
+			(site.Brand == "beeftv" && site.Market == service.SiteMarketGlobal)
+		if !allowed {
+			msg := "此服务仅对 BeefTV 站点开放"
+			if i18n.GetLangFromContext(c) == i18n.LangEn {
+				msg = "This endpoint is only available on BeefTV."
+			}
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"code":    "invalid_request",
+				"message": msg,
+			})
+			return
+		}
+		c.Next()
+	}
+}
+
 func enterpriseCloudSyncRoute(method, path string) bool {
 	if !strings.HasPrefix(path, "/v1/beeftv/sync/") {
 		return false

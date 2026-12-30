@@ -45,7 +45,7 @@ func SetApiRouter(router *gin.Engine) {
 	// shares a single BFF egress IP, so it uses its own isolated WebAuthServerRateLimit
 	// before GlobalAPIRateLimit attaches below.
 	webOAuthServerRoute := apiRouter.Group("/oauth/web")
-	webOAuthServerRoute.Use(middleware.RequireEnterpriseSite(), middleware.DisableCache(), middleware.WebAuthServerRateLimit())
+	webOAuthServerRoute.Use(middleware.RequireBeefTVSite(), middleware.DisableCache(), middleware.WebAuthServerRateLimit())
 	{
 		webOAuthServerRoute.GET("/methods", controller.GetWebAuthMethods)
 		webOAuthServerRoute.POST("/direct-login", anonymousRequestBodyLimit, controller.DirectLoginWebOAuth)
@@ -187,7 +187,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/oauth/device/session", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.ApproveDesktopAuth)
 		apiRouter.POST("/oauth/device/session/deny", middleware.UserAuth(), middleware.DesktopAuthSessionRateLimit(), controller.DenyDesktopAuth)
 		// BeefTV Web Edition OAuth browser authorize endpoint (behind GlobalAPIRateLimit + UserAuth)
-		apiRouter.POST("/oauth/web/authorize", middleware.RequireEnterpriseSite(), middleware.DisableCache(), middleware.UserAuth(), middleware.WebAuthAuthorizeRateLimit(), anonymousRequestBodyLimit, controller.AuthorizeWebOAuth)
+		apiRouter.POST("/oauth/web/authorize", middleware.RequireBeefTVSite(), middleware.DisableCache(), middleware.UserAuth(), middleware.WebAuthAuthorizeRateLimit(), anonymousRequestBodyLimit, controller.AuthorizeWebOAuth)
 		// Non-standard OAuth (WeChat, Telegram) - keep original routes
 		apiRouter.GET("/oauth/wechat", middleware.CriticalRateLimit(), controller.WeChatAuth)
 		apiRouter.POST("/oauth/wechat/bind", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.AccountSecurityRateLimit(), anonymousRequestBodyLimit, controller.WeChatBind)

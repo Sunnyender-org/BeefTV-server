@@ -43,6 +43,7 @@ type WebAuthCode struct {
 	CodeChallenge       string `json:"-" gorm:"type:varchar(128);not null"`
 	CodeChallengeMethod string `json:"-" gorm:"type:varchar(16);not null;default:'S256'"`
 	State               string `json:"state" gorm:"type:varchar(256);default:''"`
+	Market              string `json:"market" gorm:"type:varchar(32);not null;default:''"`
 	CreatedTime         int64  `json:"created_time" gorm:"bigint;not null;default:0"`
 	ExpiresTime         int64  `json:"expires_time" gorm:"bigint;index;not null;default:0"`
 	UsedTime            int64  `json:"used_time" gorm:"bigint;not null;default:0"`
@@ -85,6 +86,20 @@ func ExchangeWebAuthCode(
 	maxUserTokens int,
 	buildToken func(userID int) (*Token, error),
 ) (*WebAuthCode, *Token, *User, error) {
+	return ExchangeWebAuthCodeForMarket(ctx, codeHash, clientID, redirectURI, expectedChallenge, "", now, maxUserTokens, buildToken)
+}
+
+func ExchangeWebAuthCodeForMarket(
+	ctx context.Context,
+	codeHash string,
+	clientID string,
+	redirectURI string,
+	expectedChallenge string,
+	expectedMarket string,
+	now int64,
+	maxUserTokens int,
+	buildToken func(userID int) (*Token, error),
+) (*WebAuthCode, *Token, *User, error) {
 	if DB == nil {
 		return nil, nil, nil, errors.New("database is nil")
 	}
@@ -109,6 +124,15 @@ func ExchangeWebAuthCode(
 		}
 		if row.ClientID != clientID || row.RedirectURI != redirectURI || row.CodeChallengeMethod != WebAuthCodeChallengeS256 {
 			return ErrWebAuthInvalidGrant
+		}
+		if expected := strings.TrimSpace(expectedMarket); expected != "" {
+			rowMarket := strings.TrimSpace(row.Market)
+			if rowMarket == "" {
+				rowMarket = WalletMarketEnterprise
+			}
+			if rowMarket != expected {
+				return ErrWebAuthInvalidGrant
+			}
 		}
 		if row.UsedTime != 0 {
 			return ErrWebAuthCodeUsed
@@ -321,6 +345,10 @@ func DirectIssueWebAuthToken(
 }
 
 func RevokeBeefTVWebToken(ctx context.Context, rawToken string, tokenID int, userID int) (bool, error) {
+	return RevokeBeefTVWebTokenForMarket(ctx, rawToken, tokenID, userID, "")
+}
+
+func RevokeBeefTVWebTokenForMarket(ctx context.Context, rawToken string, tokenID int, userID int, expectedMarket string) (bool, error) {
 	if DB == nil {
 		return false, errors.New("database is nil")
 	}
@@ -349,7 +377,12 @@ func RevokeBeefTVWebToken(ctx context.Context, rawToken string, tokenID int, use
 	if err != nil {
 		return false, err
 	}
-	if token.Id <= 0 || token.EffectiveSiteScope() != WalletMarketEnterprise {
+	scope := token.EffectiveSiteScope()
+	if token.Id <= 0 || (scope != WalletMarketEnterprise && scope != WalletMarketGlobal) {
+		return false, ErrWebAuthTokenScopeMismatch
+	}
+	expected := strings.TrimSpace(expectedMarket)
+	if expected != "" && scope != expected {
 		return false, ErrWebAuthTokenScopeMismatch
 	}
 	var provenanceCount int64

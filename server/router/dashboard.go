@@ -51,7 +51,7 @@ func SetDashboardRouter(router *gin.Engine) {
 	syncRouter.Use(middleware.CORS())
 	syncRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
 	syncRouter.Use(middleware.TokenAuth())
-	syncRouter.Use(middleware.RequireEnterpriseSite())
+	syncRouter.Use(middleware.RequireBeefTVSite())
 	{
 		syncRouter.GET("/status", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetCloudSyncStatus)
 		syncRouter.POST("/blobs/presign-upload", middleware.BeefTVCloudSyncWriteRateLimit(), controller.PresignCloudSyncBlobUpload)
@@ -82,6 +82,8 @@ func SetDashboardRouter(router *gin.Engine) {
 	mediaRouter.Use(middleware.CORS())
 	mediaRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
 	mediaRouter.Use(middleware.TokenAuth())
+	// MPS overage billing still settles against Enterprise CNY wallet only;
+	// keep mediaRouter Enterprise-only until USD MPS pricing is wired.
 	mediaRouter.Use(middleware.RequireEnterpriseSite())
 	{
 		mediaRouter.POST("/compose", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaComposeJob)
@@ -96,6 +98,7 @@ func SetDashboardRouter(router *gin.Engine) {
 	voiceRouter.Use(middleware.DisableCache())
 	voiceRouter.Use(middleware.CORS())
 	voiceRouter.Use(middleware.TokenAuth())
+	// Realtime voice handlers call loadBeefTVConnection (Enterprise-only).
 	voiceRouter.Use(middleware.RequireEnterpriseSite())
 	{
 		voiceRouter.GET("/status", controller.GetDesktopRealtimeVoiceStatus)
@@ -108,7 +111,7 @@ func SetDashboardRouter(router *gin.Engine) {
 	sandboxRouter.Use(middleware.CORS())
 	sandboxRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
 	sandboxRouter.Use(middleware.TokenAuth())
-	sandboxRouter.Use(middleware.RequireEnterpriseSite())
+	sandboxRouter.Use(middleware.RequireBeefTVSite())
 	{
 		sandboxRouter.POST("/skill-script/run", middleware.BeefTVCloudSyncWriteRateLimit(), controller.RunBeefTVSkillScriptInSandbox)
 	}

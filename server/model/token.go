@@ -289,7 +289,8 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			return token, ErrTokenInvalid
 		}
 		token.BeefTVDesktopManaged = authoritative
-		if !authoritative && token.EffectiveSiteScope() == WalletMarketEnterprise {
+		scope := token.EffectiveSiteScope()
+		if !authoritative && (scope == WalletMarketEnterprise || scope == WalletMarketGlobal) {
 			isWebManaged, webErr := IsBeefTVWebAuthTokenID(token.Id)
 			if webErr != nil {
 				common.SysError("validate web auth token provenance failed: " + webErr.Error())

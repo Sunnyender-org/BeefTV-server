@@ -19,9 +19,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 )
@@ -177,7 +179,7 @@ func resolveWebAuthTokenTTLSeconds() int64 {
 	return v
 }
 
-func buildWebAuthToken(userID int, now int64, ttlSeconds int64) (*model.Token, error) {
+func buildWebAuthToken(site service.SiteContext, userID int, now int64, ttlSeconds int64) (*model.Token, error) {
 	key, err := common.GenerateKey()
 	if err != nil {
 		return nil, err
@@ -193,6 +195,12 @@ func buildWebAuthToken(userID int, now int64, ttlSeconds int64) (*model.Token, e
 	if ttlSeconds < model.WebAuthMinTokenTTLSeconds {
 		ttlSeconds = model.WebAuthDefaultTokenTTLSeconds
 	}
+	group := service.EnterpriseUserGroup
+	siteScope := model.WalletMarketEnterprise
+	if site.Brand == "beeftv" && site.Market == service.SiteMarketGlobal {
+		group = ratio_setting.GlobalUSDPricebookGroup
+		siteScope = model.WalletMarketGlobal
+	}
 	return &model.Token{
 		UserId:          userID,
 		Name:            name,
@@ -203,9 +211,9 @@ func buildWebAuthToken(userID int, now int64, ttlSeconds int64) (*model.Token, e
 		ExpiredTime:     now + ttlSeconds,
 		RemainQuota:     0,
 		UnlimitedQuota:  true,
-		Group:           service.EnterpriseUserGroup,
+		Group:           group,
 		CrossGroupRetry: false,
-		SiteScope:       model.WalletMarketEnterprise,
+		SiteScope:       siteScope,
 	}, nil
 }
 
@@ -277,6 +285,7 @@ func AuthorizeWebOAuth(c *gin.Context) {
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: model.WebAuthCodeChallengeS256,
 		State:               req.State,
+		Market:              middleware.GetSiteContext(c).Market,
 		CreatedTime:         now,
 		ExpiresTime:         now + model.WebAuthCodeTTLSeconds,
 	}
@@ -316,19 +325,21 @@ func ExchangeWebOAuthToken(c *gin.Context) {
 		return
 	}
 
+	site := middleware.GetSiteContext(c)
 	now := common.GetTimestamp()
 	ttlSeconds := resolveWebAuthTokenTTLSeconds()
 	expectedChallenge := computePKCES256Challenge(codeVerifier)
-	_, token, user, err := model.ExchangeWebAuthCode(
+	_, token, user, err := model.ExchangeWebAuthCodeForMarket(
 		c.Request.Context(),
 		model.HashWebAuthCode(rawCode),
 		webAuthClientID,
 		redirectURI,
 		expectedChallenge,
+		site.Market,
 		now,
 		operation_setting.GetMaxUserTokens(),
 		func(userID int) (*model.Token, error) {
-			return buildWebAuthToken(userID, now, ttlSeconds)
+			return buildWebAuthToken(site, userID, now, ttlSeconds)
 		},
 	)
 	if err != nil {
@@ -534,11 +545,17 @@ func clearWebDirectLoginFailures(ctx context.Context, username string) {
 
 func GetWebAuthMethods(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	wechatEnabled := common.WeChatAuthEnabled
+	wechatQRCode := common.WeChatAccountQRCodeImageURL
+	if middleware.GetSiteContext(c).Market == service.SiteMarketGlobal {
+		wechatEnabled = false
+		wechatQRCode = ""
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":           true,
 		"password_enabled":  common.PasswordLoginEnabled,
-		"wechat_enabled":    common.WeChatAuthEnabled,
-		"wechat_qrcode":     common.WeChatAccountQRCodeImageURL,
+		"wechat_enabled":    wechatEnabled,
+		"wechat_qrcode":     wechatQRCode,
 		"phone_sms_enabled": false,
 	})
 }
@@ -642,6 +659,7 @@ func DirectLoginWebOAuth(c *gin.Context) {
 		return
 	}
 
+	site := middleware.GetSiteContext(c)
 	now := common.GetTimestamp()
 	ttlSeconds := resolveWebAuthTokenTTLSeconds()
 	token, filledUser, err := model.DirectIssueWebAuthToken(
@@ -651,7 +669,7 @@ func DirectLoginWebOAuth(c *gin.Context) {
 		now,
 		operation_setting.GetMaxUserTokens(),
 		func(userID int) (*model.Token, error) {
-			return buildWebAuthToken(userID, now, ttlSeconds)
+			return buildWebAuthToken(site, userID, now, ttlSeconds)
 		},
 	)
 	if err != nil {
@@ -692,7 +710,7 @@ func RevokeWebOAuthToken(c *gin.Context) {
 		return
 	}
 
-	revoked, err := model.RevokeBeefTVWebToken(c.Request.Context(), rawToken, req.TokenID, req.UserID)
+	revoked, err := model.RevokeBeefTVWebTokenForMarket(c.Request.Context(), rawToken, req.TokenID, req.UserID, middleware.GetSiteContext(c).Market)
 	if err != nil {
 		if errors.Is(err, model.ErrWebAuthTokenScopeMismatch) {
 			webAuthError(c, http.StatusForbidden, "invalid_request", webAuthMsg(c, "仅允许撤销 BeefTV Web 授权令牌", "Only BeefTV Web authorization tokens can be revoked"))
