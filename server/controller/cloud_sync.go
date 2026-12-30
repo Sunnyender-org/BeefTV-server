@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -169,7 +170,8 @@ func PresignCloudSyncBlobUpload(c *gin.Context) {
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.PresignCloudSyncBlobUploadForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.PresignCloudSyncBlobUploadForSpace(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -186,7 +188,8 @@ func ConfirmCloudSyncBlobs(c *gin.Context) {
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.ConfirmCloudSyncBlobsForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.ConfirmCloudSyncBlobsForSpace(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -203,7 +206,8 @@ func ImportCloudSyncBlob(c *gin.Context) {
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.ImportCloudSyncBlobForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.ImportCloudSyncBlobForSpace(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -220,7 +224,8 @@ func PresignCloudSyncBlobDownload(c *gin.Context) {
 	if !decodeCloudSyncJSON(c, cloudSyncSmallJSONBodyLimit, &req) {
 		return
 	}
-	resp, err := service.PresignCloudSyncBlobDownloadForSpace(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.PresignCloudSyncBlobDownloadForSpace(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return

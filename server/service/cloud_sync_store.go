@@ -193,8 +193,8 @@ type cloudSyncS3Presigner interface {
 	PresignGetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error)
 }
 
-// COSCloudSyncStore implements CloudSyncBlobStore on a dedicated Tencent COS
-// bucket using AWS SDK v2 S3 SigV4 signing.
+// COSCloudSyncStore implements CloudSyncBlobStore on a dedicated S3-compatible
+// bucket (Tencent COS or Cloudflare R2) using AWS SDK v2 S3 SigV4 signing.
 type COSCloudSyncStore struct {
 	api          cloudSyncS3API
 	presigner    cloudSyncS3Presigner
@@ -203,11 +203,34 @@ type COSCloudSyncStore struct {
 	maxBlobBytes int64
 	cdn          *cosCDNSigner
 	ciEnabled    bool
+	isR2         bool
+}
+
+type cloudSyncMarketContextKey struct{}
+
+// WithCloudSyncMarket records the resolved request site market on ctx so
+// cloud-sync upload routing can select global R2 vs domestic COS without
+// changing exported service function signatures.
+func WithCloudSyncMarket(ctx context.Context, market string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cloudSyncMarketContextKey{}, strings.TrimSpace(strings.ToLower(market)))
+}
+
+// CloudSyncMarketFromContext returns the normalized site market stored on ctx.
+func CloudSyncMarketFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	market, _ := ctx.Value(cloudSyncMarketContextKey{}).(string)
+	return strings.TrimSpace(strings.ToLower(market))
 }
 
 var (
 	cloudSyncStoreMu sync.RWMutex
 	cloudSyncStore   CloudSyncBlobStore
+	cloudSyncR2Store CloudSyncBlobStore
 	cloudSyncCfg     = defaultCloudSyncConfig()
 )
 
@@ -281,7 +304,7 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		cloudSyncStore = nil
 		cloudSyncCfg = cfg
 		cloudSyncStoreMu.Unlock()
-		return nil
+		return InitGlobalCloudSyncR2Storage(ctx, maxBlobBytes)
 	}
 
 	ciEnabled := false
@@ -341,6 +364,80 @@ func InitCloudSyncStorage(ctx context.Context) error {
 	cloudSyncCfg = cfg
 	cloudSyncStoreMu.Unlock()
 	common.SysLog(fmt.Sprintf("cloud sync COS storage enabled region=%s default_quota_bytes=%d max_blob_bytes=%d allowlist_count=%d cdn_enabled=%t ci_enabled=%t", region, quotaBytes, maxBlobBytes, len(allowedUserIDs), syncCDN != nil, ciEnabled))
+	return InitGlobalCloudSyncR2Storage(ctx, maxBlobBytes)
+}
+
+// InitGlobalCloudSyncR2Storage configures the optional Cloudflare R2 bucket
+// for global (beeftv.ai / api.beeftv.ai) cloud sync blobs. Direct secret env
+// vars are rejected in favor of *_FILE paths.
+func InitGlobalCloudSyncR2Storage(ctx context.Context, maxBlobBytes int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, name := range []string{"SYNC_GLOBAL_R2_ACCESS_KEY_ID", "SYNC_GLOBAL_R2_SECRET_ACCESS_KEY"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return fmt.Errorf("%s must not be set; provide %s_FILE instead", name, name)
+		}
+	}
+	bucket := strings.TrimSpace(os.Getenv("SYNC_GLOBAL_R2_BUCKET"))
+	if bucket == "" {
+		cloudSyncStoreMu.Lock()
+		cloudSyncR2Store = nil
+		cloudSyncStoreMu.Unlock()
+		return nil
+	}
+	accountID := strings.TrimSpace(os.Getenv("SYNC_GLOBAL_R2_ACCOUNT_ID"))
+	if accountID == "" {
+		return fmt.Errorf("SYNC_GLOBAL_R2_ACCOUNT_ID is required when SYNC_GLOBAL_R2_BUCKET is set")
+	}
+	if !validR2AccountID(accountID) {
+		return fmt.Errorf("SYNC_GLOBAL_R2_ACCOUNT_ID is invalid")
+	}
+	if err := validateBucketName(bucket); err != nil {
+		return fmt.Errorf("SYNC_GLOBAL_R2_BUCKET is invalid: %w", err)
+	}
+	endpoint, err := canonicalizeR2Endpoint(accountID, strings.TrimSpace(os.Getenv("SYNC_GLOBAL_R2_ENDPOINT")))
+	if err != nil {
+		return err
+	}
+	accessKeyID, err := common.ReadRestrictedSingleLineSecretFile("SYNC_GLOBAL_R2_ACCESS_KEY_ID", "SYNC_GLOBAL_R2_ACCESS_KEY_ID_FILE")
+	if err != nil {
+		return err
+	}
+	secretAccessKey, err := common.ReadRestrictedSingleLineSecretFile("SYNC_GLOBAL_R2_SECRET_ACCESS_KEY", "SYNC_GLOBAL_R2_SECRET_ACCESS_KEY_FILE")
+	if err != nil {
+		return err
+	}
+	awsCfg, err := config.LoadDefaultConfig(
+		ctx,
+		config.WithRegion("auto"),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, "")),
+		config.WithHTTPClient(newObjectStoreHTTPClient()),
+	)
+	if err != nil {
+		return fmt.Errorf("cloud sync global R2 client configuration failed")
+	}
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(endpoint)
+		o.UsePathStyle = true
+		o.AuthSchemePreference = []string{"sigv4"}
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+	storeCeiling := maxBlobBytes
+	if storeCeiling <= 0 {
+		storeCeiling = DefaultCloudSyncMaxBlobBytes
+	}
+	if storeCeiling < CloudSyncHardMaxBlobBytes {
+		storeCeiling = CloudSyncHardMaxBlobBytes
+	}
+	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, storeCeiling)
+	store.region = "auto"
+	store.isR2 = true
+	cloudSyncStoreMu.Lock()
+	cloudSyncR2Store = store
+	cloudSyncStoreMu.Unlock()
+	common.SysLog(fmt.Sprintf("cloud sync global R2 storage enabled bucket=%s max_blob_bytes=%d", bucket, storeCeiling))
 	return nil
 }
 
@@ -374,6 +471,63 @@ func GetCloudSyncBlobStore() CloudSyncBlobStore {
 	cloudSyncStoreMu.RLock()
 	defer cloudSyncStoreMu.RUnlock()
 	return cloudSyncStore
+}
+
+func GetGlobalCloudSyncR2Store() CloudSyncBlobStore {
+	cloudSyncStoreMu.RLock()
+	defer cloudSyncStoreMu.RUnlock()
+	return cloudSyncR2Store
+}
+
+func SetGlobalCloudSyncR2StoreForTest(store CloudSyncBlobStore) func() {
+	cloudSyncStoreMu.Lock()
+	prev := cloudSyncR2Store
+	cloudSyncR2Store = store
+	cloudSyncStoreMu.Unlock()
+	return func() {
+		cloudSyncStoreMu.Lock()
+		cloudSyncR2Store = prev
+		cloudSyncStoreMu.Unlock()
+	}
+}
+
+func normalizeCloudSyncStorageBackend(backend string) string {
+	if strings.EqualFold(strings.TrimSpace(backend), model.CloudSyncStorageBackendR2) {
+		return model.CloudSyncStorageBackendR2
+	}
+	return model.CloudSyncStorageBackendCOS
+}
+
+func cloudSyncStorageBackendName(store CloudSyncBlobStore) string {
+	if cs, ok := store.(*COSCloudSyncStore); ok && cs != nil && cs.isR2 {
+		return model.CloudSyncStorageBackendR2
+	}
+	if r2 := GetGlobalCloudSyncR2Store(); r2 != nil && store == r2 {
+		return model.CloudSyncStorageBackendR2
+	}
+	return model.CloudSyncStorageBackendCOS
+}
+
+func selectCloudSyncUploadStore(ctx context.Context, fallback CloudSyncBlobStore) (CloudSyncBlobStore, string) {
+	if CloudSyncMarketFromContext(ctx) == SiteMarketGlobal {
+		if r2 := GetGlobalCloudSyncR2Store(); r2 != nil {
+			return r2, model.CloudSyncStorageBackendR2
+		}
+	}
+	if fallback != nil {
+		return fallback, cloudSyncStorageBackendName(fallback)
+	}
+	return nil, model.CloudSyncStorageBackendCOS
+}
+
+func cloudSyncStoreForBackend(backend string, fallback CloudSyncBlobStore) CloudSyncBlobStore {
+	if normalizeCloudSyncStorageBackend(backend) == model.CloudSyncStorageBackendR2 {
+		if r2 := GetGlobalCloudSyncR2Store(); r2 != nil {
+			return r2
+		}
+		return nil
+	}
+	return fallback
 }
 
 func GetCloudSyncConfig() CloudSyncConfig {
@@ -438,7 +592,7 @@ func GetCloudSyncConfig() CloudSyncConfig {
 }
 
 func IsCloudSyncEnabled() bool {
-	return GetCloudSyncBlobStore() != nil
+	return GetCloudSyncBlobStore() != nil || GetGlobalCloudSyncR2Store() != nil
 }
 
 func SetCloudSyncStoreForTest(store CloudSyncBlobStore, cfg *CloudSyncConfig) func() {
@@ -538,14 +692,16 @@ func (s *COSCloudSyncStore) PresignImportTempPut(ctx context.Context, tempKey st
 		Key:    aws.String(tempKey),
 	}, func(o *s3.PresignOptions) {
 		o.Expires = ttl
-		o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
-			options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
-				return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSForbidOverwrite", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
-					in.Request.(*smithyhttp.Request).Header.Set("x-cos-forbid-overwrite", "true")
-					return next.HandleBuild(ctx, in)
-				}), awsmiddleware.After)
+		if !s.isR2 {
+			o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
+				options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
+					return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSForbidOverwrite", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
+						in.Request.(*smithyhttp.Request).Header.Set("x-cos-forbid-overwrite", "true")
+						return next.HandleBuild(ctx, in)
+					}), awsmiddleware.After)
+				})
 			})
-		})
+		}
 	})
 	if err != nil {
 		return "", classifyObjectStoreError(err)
@@ -553,20 +709,21 @@ func (s *COSCloudSyncStore) PresignImportTempPut(ctx context.Context, tempKey st
 	if req == nil || strings.TrimSpace(req.URL) == "" {
 		return "", errors.New("cloud sync import temp presign returned empty url")
 	}
-	forbidSigned := false
-	for name, values := range req.SignedHeader {
-		if strings.EqualFold(name, "x-cos-forbid-overwrite") && len(values) == 1 && values[0] == "true" {
-			forbidSigned = true
-		}
-	}
 	signedURL, parseErr := url.Parse(req.URL)
-	signedHeaders := ""
-	if parseErr == nil {
-		signedHeaders = ";" + strings.ToLower(signedURL.Query().Get("X-Amz-SignedHeaders")) + ";"
-	}
-	if parseErr != nil || signedURL.Query().Get("X-Amz-Signature") == "" ||
-		!forbidSigned || !strings.Contains(signedHeaders, ";x-cos-forbid-overwrite;") {
+	if parseErr != nil || signedURL.Query().Get("X-Amz-Signature") == "" {
 		return "", errors.New("cloud sync import temp presign missing required headers")
+	}
+	if !s.isR2 {
+		forbidSigned := false
+		for name, values := range req.SignedHeader {
+			if strings.EqualFold(name, "x-cos-forbid-overwrite") && len(values) == 1 && values[0] == "true" {
+				forbidSigned = true
+			}
+		}
+		signedHeaders := ";" + strings.ToLower(signedURL.Query().Get("X-Amz-SignedHeaders")) + ";"
+		if !forbidSigned || !strings.Contains(signedHeaders, ";x-cos-forbid-overwrite;") {
+			return "", errors.New("cloud sync import temp presign missing required headers")
+		}
 	}
 	return req.URL, nil
 }
@@ -647,7 +804,11 @@ func (s *COSCloudSyncStore) CopyObjectIfAbsent(ctx context.Context, srcKey, dstK
 		ContentType:       aws.String(cleanMime),
 		MetadataDirective: types.MetadataDirectiveReplace,
 	}, func(o *s3.Options) {
-		o.APIOptions = append(o.APIOptions, smithyhttp.SetHeaderValue("x-cos-forbid-overwrite", "true"))
+		if s.isR2 {
+			o.APIOptions = append(o.APIOptions, smithyhttp.SetHeaderValue("cf-copy-destination-if-none-match", "*"))
+		} else {
+			o.APIOptions = append(o.APIOptions, smithyhttp.SetHeaderValue("x-cos-forbid-overwrite", "true"))
+		}
 	})
 	if err != nil {
 		var apiErr smithy.APIError
@@ -698,14 +859,16 @@ func (s *COSCloudSyncStore) PresignPut(ctx context.Context, objectKey, mimeType 
 	}
 	req, err := s.presigner.PresignPutObject(ctx, input, func(o *s3.PresignOptions) {
 		o.Expires = ttl
-		o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
-			options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
-				return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSForbidOverwrite", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
-					in.Request.(*smithyhttp.Request).Header.Set("x-cos-forbid-overwrite", "true")
-					return next.HandleBuild(ctx, in)
-				}), awsmiddleware.After)
+		if !s.isR2 {
+			o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
+				options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
+					return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSForbidOverwrite", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
+						in.Request.(*smithyhttp.Request).Header.Set("x-cos-forbid-overwrite", "true")
+						return next.HandleBuild(ctx, in)
+					}), awsmiddleware.After)
+				})
 			})
-		})
+		}
 	})
 	if err != nil {
 		return "", nil, classifyObjectStoreError(err)
@@ -713,28 +876,31 @@ func (s *COSCloudSyncStore) PresignPut(ctx context.Context, objectKey, mimeType 
 	if req == nil || strings.TrimSpace(req.URL) == "" {
 		return "", nil, errors.New("cloud sync presigned upload returned empty url")
 	}
-	forbidSigned := false
-	for name, values := range req.SignedHeader {
-		if strings.EqualFold(name, "x-cos-forbid-overwrite") && len(values) == 1 && values[0] == "true" {
-			forbidSigned = true
-		}
-	}
 	signedURL, parseErr := url.Parse(req.URL)
 	signedHeaders := ""
 	if parseErr == nil {
 		signedHeaders = ";" + strings.ToLower(signedURL.Query().Get("X-Amz-SignedHeaders")) + ";"
 	}
 	if parseErr != nil || signedURL.Query().Get("X-Amz-Signature") == "" ||
-		!forbidSigned ||
 		!strings.Contains(signedHeaders, ";content-length;") ||
-		!strings.Contains(signedHeaders, ";content-type;") ||
-		!strings.Contains(signedHeaders, ";x-cos-forbid-overwrite;") {
+		!strings.Contains(signedHeaders, ";content-type;") {
 		return "", nil, errors.New("cloud sync presigned upload signature missing required headers")
 	}
 	headers := map[string]string{
-		"Content-Type":           mimeType,
-		"Content-Length":         strconv.FormatInt(sizeBytes, 10),
-		"x-cos-forbid-overwrite": "true",
+		"Content-Type":   mimeType,
+		"Content-Length": strconv.FormatInt(sizeBytes, 10),
+	}
+	if !s.isR2 {
+		forbidSigned := false
+		for name, values := range req.SignedHeader {
+			if strings.EqualFold(name, "x-cos-forbid-overwrite") && len(values) == 1 && values[0] == "true" {
+				forbidSigned = true
+			}
+		}
+		if !forbidSigned || !strings.Contains(signedHeaders, ";x-cos-forbid-overwrite;") {
+			return "", nil, errors.New("cloud sync presigned upload signature missing required headers")
+		}
+		headers["x-cos-forbid-overwrite"] = "true"
 	}
 	return req.URL, headers, nil
 }

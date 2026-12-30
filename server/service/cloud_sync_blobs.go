@@ -96,6 +96,10 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 	if err != nil {
 		return nil, err
 	}
+	uploadStore, uploadBackend := selectCloudSyncUploadStore(ctx, store)
+	if uploadStore == nil {
+		return nil, newCloudSyncError(http.StatusServiceUnavailable, "sync_disabled", "云同步服务尚未启用")
+	}
 	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
@@ -187,7 +191,11 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 				},
 			}
 		}
-		exists, actualSize, headErr := store.HeadObject(runCtx, existing.ObjectKey)
+		rowStore := cloudSyncStoreForBackend(existing.StorageBackend, store)
+		if rowStore == nil {
+			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端待确认素材失败，请稍后重试")
+		}
+		exists, actualSize, headErr := rowStore.HeadObject(runCtx, existing.ObjectKey)
 		if headErr != nil {
 			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端待确认素材失败，请稍后重试")
 		}
@@ -199,7 +207,7 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 			promotedMask[i] = true
 			return nil
 		}
-		if delErr := store.DeleteObject(runCtx, existing.ObjectKey); delErr != nil {
+		if delErr := rowStore.DeleteObject(runCtx, existing.ObjectKey); delErr != nil {
 			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "清理异常待确认素材失败，请稍后重试")
 		}
 		return nil
@@ -342,7 +350,7 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 			if keyErr != nil {
 				return newCloudSyncError(http.StatusBadRequest, "invalid_request", "素材键生成失败")
 			}
-			uploadURL, headers, signErr := store.PresignPut(ctx, objectKey, item.MimeType, item.SizeBytes, cloudSyncDefaultPresignTTL)
+			uploadURL, headers, signErr := uploadStore.PresignPut(ctx, objectKey, item.MimeType, item.SizeBytes, cloudSyncDefaultPresignTTL)
 			if signErr != nil {
 				return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "生成云端上传凭证失败，请稍后重试")
 			}
@@ -353,6 +361,7 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 					existing.SizeBytes == item.SizeBytes &&
 					existing.MimeType == item.MimeType &&
 					existing.UploaderUserID == userID &&
+					normalizeCloudSyncStorageBackend(existing.StorageBackend) == uploadBackend &&
 					existing.CreatedAt == now &&
 					existing.ConfirmedAt == 0
 				if !unchangedUnexpired {
@@ -363,6 +372,7 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 							"object_key":       objectKey,
 							"size_bytes":       item.SizeBytes,
 							"mime_type":        item.MimeType,
+							"storage_backend":  uploadBackend,
 							"created_at":       now,
 							"confirmed_at":     0,
 						})
@@ -383,6 +393,7 @@ func PresignCloudSyncBlobUploadForSpace(ctx context.Context, userID int, teamPub
 					SizeBytes:      item.SizeBytes,
 					MimeType:       item.MimeType,
 					Status:         model.CloudSyncBlobStatusPending,
+					StorageBackend: uploadBackend,
 					CreatedAt:      now,
 					ConfirmedAt:    0,
 				}
@@ -510,7 +521,11 @@ func ConfirmCloudSyncBlobsForSpace(ctx context.Context, userID int, teamPublicID
 	checkedSizes := make([]int64, len(pendingToCheck))
 	if err := runBoundedParallel(ctx, len(pendingToCheck), cloudSyncCOSParallelLimit, func(runCtx context.Context, i int) error {
 		row := pendingToCheck[i]
-		exists, actualSize, headErr := store.HeadObject(runCtx, row.ObjectKey)
+		rowStore := cloudSyncStoreForBackend(row.StorageBackend, store)
+		if rowStore == nil {
+			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端素材失败，请稍后重试")
+		}
+		exists, actualSize, headErr := rowStore.HeadObject(runCtx, row.ObjectKey)
 		if headErr != nil {
 			return newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验云端素材失败，请稍后重试")
 		}
@@ -696,7 +711,7 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	default:
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "mode 仅支持 attachment、inline 或 preview")
 	}
-	if mode == "preview" && !store.CIEnabled() {
+	if mode == "preview" && (store == nil || !store.CIEnabled()) && GetGlobalCloudSyncR2Store() == nil {
 		return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
 	}
 	shas, err := normalizeCloudSyncSHA256List(req.SHA256s)
@@ -742,6 +757,13 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	}
 
 	for _, row := range readyRows {
+		rowStore := cloudSyncStoreForBackend(row.StorageBackend, store)
+		if rowStore == nil {
+			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "生成云端下载凭证失败，请稍后重试")
+		}
+		if mode == "preview" && !rowStore.CIEnabled() {
+			return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
+		}
 		opts := CloudSyncPresignGetOptions{
 			Disposition: "attachment",
 		}
@@ -751,7 +773,7 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 			opts.Disposition = "inline"
 			opts.ImageProcess = cloudSyncPreviewImageProcess
 		}
-		downloadURL, signErr := store.PresignGetWithOptions(ctx, row.ObjectKey, cloudSyncDefaultPresignTTL, opts)
+		downloadURL, signErr := rowStore.PresignGetWithOptions(ctx, row.ObjectKey, cloudSyncDefaultPresignTTL, opts)
 		if signErr != nil {
 			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "生成云端下载凭证失败，请稍后重试")
 		}

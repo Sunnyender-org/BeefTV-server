@@ -196,8 +196,9 @@ func claimExpiredCloudSyncPendingBlobsInternal(ctx context.Context, scoped bool,
 }
 
 func tryDrainDeletingCloudSyncBlob(ctx context.Context, store CloudSyncBlobStore, row model.CloudSyncBlob, nowUnix int64) (deleted bool, failed bool) {
-	if store == nil || model.DB == nil {
-		return false, false
+	targetStore := cloudSyncStoreForBackend(row.StorageBackend, store)
+	if targetStore == nil || model.DB == nil {
+		return false, targetStore == nil && model.DB != nil
 	}
 	if freshNow := cloudSyncNow().Unix(); freshNow > nowUnix {
 		nowUnix = freshNow
@@ -222,7 +223,7 @@ func tryDrainDeletingCloudSyncBlob(ctx context.Context, store CloudSyncBlobStore
 	}
 
 	delCtx, cancel := context.WithTimeout(ctx, cloudSyncDeletingCOSDeleteTimeout)
-	delErr := store.DeleteObject(delCtx, row.ObjectKey)
+	delErr := targetStore.DeleteObject(delCtx, row.ObjectKey)
 	cancel()
 	if delErr != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("cloud sync COS delete failed, will retry after lease (blob_id=%d team_id=%d user_id=%d key=%s): %v", row.ID, row.TeamID, row.UserID, row.ObjectKey, delErr))
@@ -249,7 +250,7 @@ func drainDeletingCloudSyncBlobsAll(ctx context.Context, store CloudSyncBlobStor
 }
 
 func drainDeletingCloudSyncBlobsInternal(ctx context.Context, store CloudSyncBlobStore, scoped bool, teamID, ownerUserID int, nowUnix int64, limit int) (int, int64) {
-	if store == nil || model.DB == nil {
+	if (store == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
 		return 0, 0
 	}
 	drainStarted := time.Now()
@@ -518,7 +519,7 @@ func PurgeCloudSyncTrashForSpace(ctx context.Context, userID int, teamPublicID s
 func CleanupCloudSyncStorage(ctx context.Context, now time.Time) (CloudSyncCleanupResult, error) {
 	var result CloudSyncCleanupResult
 	store := GetCloudSyncBlobStore()
-	if store == nil || model.DB == nil {
+	if (store == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
 		return result, nil
 	}
 	cfg := GetCloudSyncConfig()

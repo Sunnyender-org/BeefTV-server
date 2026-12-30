@@ -581,6 +581,7 @@ func RunBeefTVSkillScriptInSandbox(ctx context.Context, userID int, teamPublicID
 						SizeBytes:      fileSize,
 						MimeType:       mimeType,
 						Status:         model.CloudSyncBlobStatusReady,
+						StorageBackend: model.CloudSyncStorageBackendCOS,
 						CreatedAt:      now,
 						ConfirmedAt:    now,
 					}
@@ -614,7 +615,7 @@ func RunBeefTVSkillScriptInSandbox(ctx context.Context, userID int, teamPublicID
 							}
 							return tx.Clauses(clause.OnConflict{
 								Columns:   []clause.Column{{Name: "team_id"}, {Name: "user_id"}, {Name: "sha256"}},
-								DoUpdates: clause.AssignmentColumns([]string{"status", "size_bytes", "mime_type", "confirmed_at"}),
+								DoUpdates: clause.AssignmentColumns([]string{"uploader_user_id", "object_key", "status", "size_bytes", "mime_type", "storage_backend", "confirmed_at"}),
 							}).Create(&blobRow).Error
 						})
 						if txErr != nil {

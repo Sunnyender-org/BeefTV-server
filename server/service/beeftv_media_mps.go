@@ -514,6 +514,9 @@ func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext,
 		if !strings.HasPrefix(r.ObjectKey, expectedPrefix) || !IsValidCloudSyncObjectKey(r.ObjectKey) {
 			return nil, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
 		}
+		if normalizeCloudSyncStorageBackend(r.StorageBackend) == model.CloudSyncStorageBackendR2 {
+			return nil, newCloudSyncError(http.StatusNotImplemented, "media_storage_unsupported", "Cloud media processing is not yet supported for global R2 media blobs.")
+		}
 		bySHA[r.SHA256] = r
 	}
 

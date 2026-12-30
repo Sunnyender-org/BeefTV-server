@@ -288,6 +288,10 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 	if err != nil {
 		return nil, err
 	}
+	targetStore, targetBackend := selectCloudSyncUploadStore(ctx, store)
+	if targetStore == nil || targetBackend == model.CloudSyncStorageBackendR2 {
+		return nil, newCloudSyncError(http.StatusNotImplemented, "sync_import_unavailable", "服务端直导入服务暂未启用")
+	}
 	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return nil, err
@@ -295,7 +299,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 	if err := space.requireWriteAccess(); err != nil {
 		return nil, err
 	}
-	importStore, ok := store.(cloudSyncBlobImportStore)
+	importStore, ok := targetStore.(cloudSyncBlobImportStore)
 	validatorEndpoint := resolveCloudSyncValidatorEndpoint()
 	delivery := getImageDelivery()
 	if !ok || validatorEndpoint == "" || delivery == nil || delivery.keyring == nil {
@@ -546,6 +550,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 					"object_key":       dstKey,
 					"size_bytes":       receipt.SizeBytes,
 					"mime_type":        mimeType,
+					"storage_backend":  targetBackend,
 					"created_at":       now,
 					"confirmed_at":     0,
 				})
@@ -566,6 +571,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 			SizeBytes:      receipt.SizeBytes,
 			MimeType:       mimeType,
 			Status:         model.CloudSyncBlobStatusPending,
+			StorageBackend: targetBackend,
 			CreatedAt:      now,
 			ConfirmedAt:    0,
 		}
@@ -596,7 +602,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 		return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "写入云端素材对象失败")
 	}
 	if !copiedCreated {
-		exists, headSize, headErr := store.HeadObject(ctx, dstKey)
+		exists, headSize, headErr := targetStore.HeadObject(ctx, dstKey)
 		if headErr != nil || !exists || headSize != receipt.SizeBytes {
 			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验已存在云端素材对象失败")
 		}

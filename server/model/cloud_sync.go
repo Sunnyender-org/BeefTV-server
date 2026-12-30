@@ -18,6 +18,9 @@ const (
 	CloudSyncScopeTypeUser = "user"
 	CloudSyncScopeTypeTeam = "team"
 
+	CloudSyncStorageBackendCOS = "cos"
+	CloudSyncStorageBackendR2  = "r2"
+
 	CloudSyncMaxCustomStorageBytes = int64(100) << 40 // 100 TiB safety ceiling
 )
 
@@ -31,6 +34,7 @@ type CloudSyncBlob struct {
 	SizeBytes      int64  `gorm:"not null" json:"size_bytes"`
 	MimeType       string `gorm:"type:varchar(120);not null;default:'application/octet-stream'" json:"mime_type"`
 	Status         string `gorm:"type:varchar(16);not null;default:'pending';index:idx_cloud_sync_blobs_space_status,priority:3" json:"status"`
+	StorageBackend string `gorm:"type:varchar(16);not null;default:''" json:"storage_backend,omitempty"`
 	CreatedAt      int64  `gorm:"bigint;not null" json:"created_at"`
 	ConfirmedAt    int64  `gorm:"bigint;not null;default:0" json:"confirmed_at"`
 }

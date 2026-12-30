@@ -98,6 +98,9 @@ func CreateVideoReferenceFromSyncBlob(ctx context.Context, userID, tokenID int, 
 	if !IsValidCloudSyncObjectKey(blob.ObjectKey) || !strings.HasPrefix(blob.ObjectKey, space.objectPrefix()) || !strings.HasSuffix(blob.ObjectKey, "/"+shaHex) {
 		return VideoReferenceCompleteResult{}, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
 	}
+	if normalizeCloudSyncStorageBackend(blob.StorageBackend) == model.CloudSyncStorageBackendR2 {
+		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+	}
 	if blob.SizeBytes != size {
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadMismatch
 	}
