@@ -468,3 +468,248 @@ func TestFormatUpstreamImageReferenceErrorCoversMultiImageWithoutURL(t *testing.
 	require.Contains(t, msg, "3600 万像素")
 	require.False(t, strings.Contains(msg, "@图片1"), "must not guess slot #1 on multi-image request without echoed URL")
 }
+
+func TestNormalizeH3SGLangMediaErrorAndGatewayWrappers(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantZH   string
+		wantEN   string
+		wantCode string
+	}{
+		{
+			name:     "ref_image_ratio_with_dimensions_wrapped",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"reference image ratio must be within the inclusive range 1:4 to 4:1, got 400x2000"}`,
+			wantZH:   "参考图比例过长或过扁（当前 400×2000 像素，约 1:5，需在 1:4 到 4:1 之间），本次未扣费，请裁剪图片比例后重试",
+			wantEN:   "Reference image aspect ratio is out of range (current 400×2000 px, about 1:5; must be between 1:4 and 4:1). You were not charged. Please crop the image and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "ref_image_ratio_bare_json",
+			raw:      `{"detail":"reference image ratio must be within the inclusive range 1:4 to 4:1"}`,
+			wantZH:   "参考图比例过长或过扁（需在 1:4 到 4:1 之间），本次未扣费，请裁剪图片比例后重试",
+			wantEN:   "Reference image aspect ratio is out of range (must be between 1:4 and 4:1). You were not charged. Please crop the image and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "adapt_shape_ratio_wrapped",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"adapt_shape_v1 ratio must be within the inclusive range 1:4 to 4:1, got 1:5"}`,
+			wantZH:   "参考图或所选画面比例太细长或太扁（当前 1:5，需在 1:4 到 4:1 之间），本次未扣费，请裁剪图片或换个画面比例后重试",
+			wantEN:   "Reference image or selected aspect ratio is out of range (current 1:5; must be between 1:4 and 4:1). You were not charged. Please crop the image or choose another aspect ratio and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "no_usable_display_geometry",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[0] has no usable display geometry"}`,
+			wantZH:   "无法识别参考图或参考视频的画面尺寸（文件可能已损坏或格式不支持），本次未扣费，请重新导出为标准 JPG/PNG 图片或 MP4 视频后重试",
+			wantEN:   "Could not read reference image or video dimensions (the file may be damaged or unsupported). You were not charged. Please re-export as standard JPG/PNG or MP4 and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "ref_image_non_positive_dimensions",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"reference image width and height must be positive finite numbers"}`,
+			wantZH:   "无法识别参考图或参考视频的画面尺寸（文件可能已损坏或格式不支持），本次未扣费，请重新导出为标准 JPG/PNG 图片或 MP4 视频后重试",
+			wantEN:   "Could not read reference image or video dimensions (the file may be damaged or unsupported). You were not charged. Please re-export as standard JPG/PNG or MP4 and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "audio_duration_out_of_range_with_got",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"audio reference duration must be in [1.0, 15.0] seconds, got 18.75"}`,
+			wantZH:   "参考音频时长不符合要求（当前约 18.75 秒，需在 1–15 秒之间），本次未扣费，请裁剪或更换音频后重试",
+			wantEN:   "Reference audio duration is out of range (current 18.75s, must be 1–15s). You were not charged. Please trim or replace the audio and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "audio_duration_out_of_range_without_got",
+			raw:      `{"detail":"audio reference duration must be in [2, 10] seconds"}`,
+			wantZH:   "参考音频时长不符合要求（需在 2–10 秒之间），本次未扣费，请裁剪或更换音频后重试",
+			wantEN:   "Reference audio duration is out of range (must be 2–10s). You were not charged. Please trim or replace the audio and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "audio_no_positive_duration",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"audio reference has no positive probed duration"}`,
+			wantZH:   "参考音频无法读取时长（文件可能损坏或里面没有声音），本次未扣费，请重新导出为 MP3/WAV 格式后重试（请勿直接改文件后缀）",
+			wantEN:   "Reference audio has no readable duration (the file may be damaged or contain no sound). You were not charged. Please re-export as MP3/WAV and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "conditions_no_usable_audio_duration",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[1] has no usable audio duration"}`,
+			wantZH:   "参考音频无法读取时长（文件可能损坏或里面没有声音），本次未扣费，请重新导出为 MP3/WAV 格式后重试（请勿直接改文件后缀）",
+			wantEN:   "Reference audio has no readable duration (the file may be damaged or contain no sound). You were not charged. Please re-export as MP3/WAV and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "start_time_exceeds_video_duration",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[0].start_time_seconds must be less than the video duration 5.5, got 6.0"}`,
+			wantZH:   "参考视频的起始截取时间超出素材总时长（当前设为 6 秒，素材总长约 5.5 秒，需小于 5.5 秒），本次未扣费，请调小起始时间后重试",
+			wantEN:   "Reference video start time exceeds media duration (current 6s, total 5.5s). You were not charged. Please lower the start time and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "start_time_exceeds_soundtrack_duration",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[0].start_time_seconds must be less than the soundtrack duration 3.25, got 4.5"}`,
+			wantZH:   "参考音频的起始截取时间超出素材总时长（当前设为 4.5 秒，素材总长约 3.25 秒，需小于 3.25 秒），本次未扣费，请调小起始时间后重试",
+			wantEN:   "Reference audio start time exceeds media duration (current 4.5s, total 3.25s). You were not charged. Please lower the start time and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "start_time_requires_positive_video_duration",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[0].start_time_seconds requires a video with a positive probed duration"}`,
+			wantZH:   "参考视频无法读取有效时长，无法按起始时间截取，本次未扣费，请重新导出为标准 MP4 视频后重试",
+			wantEN:   "Reference video has no readable duration for start-time trimming. You were not charged. Please re-export as standard MP4 and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "fl2va_keyframe_count",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"fl2va requires one or two keyframe materials, got 0"}`,
+			wantZH:   "首尾帧生成需要 1 张（首帧）或 2 张（首帧+尾帧）参考图，本次未扣费，请保留 1 张或 2 张参考图后重试",
+			wantEN:   "First/last frame generation requires 1 (first frame) or 2 (first + last frame) reference images. You were not charged. Please keep 1 or 2 images and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "frame_index_out_of_range",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"conditions[0].frame_index must be -1 or in [0, 121)"}`,
+			wantZH:   "参考图指定出现的位置超出了当前视频时长，本次未扣费，请把位置/时间往回调小后重试",
+			wantEN:   "The specified reference frame position is past the end of the target video. You were not charged. Please choose an earlier position and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "gateway_download_403_image",
+			raw:      `Failed to download reference image (HTTP 403): AccessDenied`,
+			wantZH:   "参考图暂时读取不到（可能是上传状态已过期或无访问权限），本次未扣费，请重新上传这张图片后重试（错误码：403）",
+			wantEN:   "The reference image could not be accessed (the upload may have expired or lack permission). You were not charged. Please re-upload it and retry (code 403)",
+			wantCode: "media_download_failed",
+		},
+		{
+			name:     "gateway_download_404_video",
+			raw:      `Failed to download reference video (HTTP 404): NoSuchKey`,
+			wantZH:   "参考视频暂时读取不到（可能是上传状态已过期或无访问权限），本次未扣费，请重新上传这段视频后重试（错误码：404）",
+			wantEN:   "The reference video could not be accessed (the upload may have expired or lack permission). You were not charged. Please re-upload it and retry (code 404)",
+			wantCode: "media_download_failed",
+		},
+		{
+			name:     "gateway_download_408_image",
+			raw:      `Failed to download reference image (HTTP 408): Request Timeout`,
+			wantZH:   "读取参考图时出现临时网络波动，不用改素材，本次未扣费，请等几秒后直接重试（错误码：408）",
+			wantEN:   "A temporary error occurred while reading the reference image. You were not charged. Please retry in a few seconds (code 408)",
+			wantCode: "media_download_timeout",
+		},
+		{
+			name:     "gateway_download_502_audio",
+			raw:      `Failed to download reference audio (HTTP 502): Bad Gateway`,
+			wantZH:   "读取参考音频时出现临时网络波动，不用改素材，本次未扣费，请等几秒后直接重试（错误码：502）",
+			wantEN:   "A temporary network error occurred while reading the reference audio. You were not charged. Please retry in a few seconds (code 502)",
+			wantCode: "media_download_timeout",
+		},
+		{
+			name:     "gateway_max_input_bytes_video",
+			raw:      `Reference video exceeds max_input_bytes (104857600)`,
+			wantZH:   "参考视频文件体积超出上限（最大 100 MB），本次未扣费，请压缩后重试",
+			wantEN:   "Reference video file size exceeds the limit (max 100 MB). You were not charged. Please compress it and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "gateway_empty_inline_image",
+			raw:      `Empty inline image`,
+			wantZH:   "参考图文件内容为空或已损坏，请先确认文件能正常打开，再重新上传重试（本次未扣费）",
+			wantEN:   "Reference image file is empty or unreadable. You were not charged. Please check that the file opens normally and re-upload it",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "unknown_wrapped_http_400",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"some new validation failure"}`,
+			wantZH:   "当前模型不支持这次的设置或内容，本次未扣费。请先检查：① 提示词是否包含敏感词或过长；② 视频时长、画面比例和参考素材是否符合要求；③ 若多次失败，请复制错误信息联系客服",
+			wantEN:   "This model rejected the current settings or content. You were not charged. Please check your prompt length/content, video duration, aspect ratio, and reference media before retrying",
+			wantCode: "upstream_rejected",
+		},
+		{
+			name:     "unknown_wrapped_http_422_multiline",
+			raw:      "Upstream HTTP error (HTTP 422): {\n  \"detail\": \"unprocessable input\"\n}",
+			wantZH:   "当前模型不支持这次的设置或内容，本次未扣费。请先检查：① 提示词是否包含敏感词或过长；② 视频时长、画面比例和参考素材是否符合要求；③ 若多次失败，请复制错误信息联系客服",
+			wantEN:   "This model rejected the current settings or content. You were not charged. Please check your prompt length/content, video duration, aspect ratio, and reference media before retrying",
+			wantCode: "upstream_rejected",
+		},
+		{
+			name:     "unknown_wrapped_http_429",
+			raw:      `Upstream HTTP error (HTTP 429): {"detail":"too many requests"}`,
+			wantZH:   CrowdedTaskPublicMessage,
+			wantEN:   "The generation channel is currently busy; no charge was incurred, please retry later",
+			wantCode: "upstream_crowded",
+		},
+		{
+			name:     "unknown_wrapped_http_502",
+			raw:      `Upstream HTTP error (HTTP 502): bad gateway`,
+			wantZH:   InternalTaskPublicMessage,
+			wantEN:   "Upstream generation service encountered an internal error; no charge was incurred, please retry later",
+			wantCode: "upstream_error",
+		},
+		{
+			name:     "wrapped_400_voice_id_not_swallowed",
+			raw:      `Upstream HTTP error (HTTP 400): {"detail":"voice id not exist"}`,
+			wantZH:   "当前选择的音色不存在或已失效，本次未扣费，请重新选择音色后重试",
+			wantEN:   "The selected voice does not exist or is no longer available; no charge was incurred, please choose another voice and retry",
+			wantCode: "invalid_voice",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, ShouldNormalizeTaskPublicError("video_generation_failed", tc.raw))
+
+			gotZH, codeZH := NormalizeTaskPublicErrorForLang(tc.raw, "video_generation_failed", nil, true)
+			require.Equal(t, tc.wantZH, gotZH)
+			require.Equal(t, tc.wantCode, codeZH)
+			require.NotContains(t, gotZH, "Upstream HTTP error")
+			require.NotContains(t, gotZH, `{"detail"`)
+			require.NotContains(t, gotZH, "conditions[")
+			require.NotContains(t, gotZH, "frame_index")
+
+			againZH, _ := NormalizeTaskPublicErrorForLang(gotZH, "", nil, true)
+			require.Equal(t, gotZH, againZH, "zh normalization must be idempotent")
+
+			gotEN, codeEN := NormalizeTaskPublicErrorForLang(tc.raw, "video_generation_failed", nil, false)
+			require.Equal(t, tc.wantEN, gotEN)
+			require.Equal(t, tc.wantCode, codeEN)
+			require.NotContains(t, gotEN, "Upstream HTTP error")
+			require.NotContains(t, gotEN, `{"detail"`)
+			require.NotContains(t, gotEN, "conditions[")
+			require.NotContains(t, gotEN, "frame_index")
+			require.NotContains(t, gotEN, "start_time_seconds")
+
+			againEN, _ := NormalizeTaskPublicErrorForLang(gotEN, "", nil, false)
+			require.Equal(t, gotEN, againEN, "en normalization must be idempotent")
+		})
+	}
+
+	// Sync validation path translates deterministic H3 400 errors (both ZH and EN),
+	// preserves specific non-H3 errors inside wrappers, and leaves transient 408/429/5xx unmatched.
+	detRaw := `Upstream HTTP error (HTTP 400): {"detail":"reference image ratio must be within the inclusive range 1:4 to 4:1, got 400x2000"}`
+	zhSync, ok := LocalizeMediaValidationError("invalid_video_parameters", detRaw, true)
+	require.True(t, ok)
+	require.Contains(t, zhSync, "400×2000")
+	require.Contains(t, zhSync, "1:5")
+	enSync, ok := LocalizeMediaValidationError("invalid_video_parameters", detRaw, false)
+	require.True(t, ok)
+	require.Contains(t, enSync, "400×2000")
+	require.Contains(t, enSync, "1:5")
+
+	voiceWrapped := `Upstream HTTP error (HTTP 400): {"detail":"voice id not exist"}`
+	voiceSync, ok := LocalizeMediaValidationError("invalid_video_parameters", voiceWrapped, true)
+	require.True(t, ok)
+	require.Contains(t, voiceSync, "音色不存在")
+
+	for _, transient := range []string{
+		`Upstream HTTP error (HTTP 502): bad gateway`,
+		`Upstream HTTP error (HTTP 429): {"detail":"too many requests"}`,
+		`Failed to download reference image (HTTP 408): Request Timeout`,
+		`Failed to download reference image (HTTP 429): Too Many Requests`,
+		`Failed to download reference image (HTTP 502): Bad Gateway`,
+	} {
+		_, matchedZH := LocalizeMediaValidationError("invalid_video_parameters", transient, true)
+		require.False(t, matchedZH, "sync path must not claim transient error: %s", transient)
+		_, matchedEN := LocalizeMediaValidationError("invalid_video_parameters", transient, false)
+		require.False(t, matchedEN, "sync path must not claim transient error: %s", transient)
+	}
+}

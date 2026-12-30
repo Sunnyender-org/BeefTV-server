@@ -1378,6 +1378,12 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 		}
 		return "首尾帧模式不能与参考图、参考视频或参考音频同时混用，本次未扣费，请切换为纯首尾帧或纯多模态参考后重试（建议将客户端更新至最新版）", "InvalidParameter"
 	}
+	if h3FallbackMsg, h3FallbackCode, ok := NormalizeH3GatewayHTTPFallbackError(rawReason, true, zh); ok {
+		return h3FallbackMsg, h3FallbackCode
+	}
+	if h3FallbackMsg, h3FallbackCode, ok := NormalizeH3GatewayHTTPFallbackError(msg, true, zh); ok {
+		return h3FallbackMsg, h3FallbackCode
+	}
 	msg = StripGatewayRequestID(msg)
 	msg = urlClauseNoisePattern.ReplaceAllString(msg, "")
 	msg = strings.TrimRight(strings.TrimSpace(msg), ".")

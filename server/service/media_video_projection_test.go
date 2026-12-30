@@ -1021,6 +1021,25 @@ func TestManagedVideoProjectionLocalizesWan3SlotAndHistoricalErrors(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, "Reference image #5 (@image5) pixel dimensions are out of range (each side must be 240–8000 px with aspect ratio <= 8:1); no charge was incurred, please resize or crop the image and retry", outHWEN.Error.UserMessage)
 	require.Equal(t, outHWEN.Error.UserMessage, outHWEN.Error.Message)
+
+	// Self-hosted MiniMax-H3 SGLang HTTP 400 surfaces specific actionable copy (not generic).
+	task.Platform = constant.TaskPlatform("66") // ChannelTypeFal
+	task.PrivateData.FailureErrorCode = "video_generation_failed"
+	task.PrivateData.ReferenceMediaKinds = nil
+	task.FailReason = `Upstream HTTP error (HTTP 400): {"detail":"reference image ratio must be within the inclusive range 1:4 to 4:1, got 400x2000"}`
+	require.NoError(t, task.Update())
+	outH3ZH, err := ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "failed", outH3ZH.Status)
+	require.NotNil(t, outH3ZH.Error)
+	require.Equal(t, "参考图比例过长或过扁（当前 400×2000 像素，约 1:5，需在 1:4 到 4:1 之间），本次未扣费，请裁剪图片比例后重试", outH3ZH.Error.UserMessage)
+	require.Equal(t, outH3ZH.Error.UserMessage, outH3ZH.Error.Message)
+	outH3EN, err := ResolveManagedVideoTask(context.Background(), enCaller, "video/attempt")
+	require.NoError(t, err)
+	require.Equal(t, "Reference image aspect ratio is out of range (current 400×2000 px, about 1:5; must be between 1:4 and 4:1). You were not charged. Please crop the image and retry", outH3EN.Error.UserMessage)
+	require.Equal(t, outH3EN.Error.UserMessage, outH3EN.Error.Message)
+	_, _, generic := publicProjectedTaskFailCauseForLang(task, true)
+	require.False(t, generic, "H3 aspect ratio 400 must be projected as a specific user-actionable cause")
 }
 
 func TestManagedAudioProjectionDirectDelivery(t *testing.T) {

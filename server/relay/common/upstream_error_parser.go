@@ -86,6 +86,18 @@ func UnwrapUpstreamEnvelope(raw string) UpstreamEnvelope {
 		return out
 	}
 	if !strings.HasPrefix(msg, "{") {
+		if inner, httpStatus, wrapped := unwrapH3GatewayHTTPError(msg); wrapped && inner != "" {
+			if m := h3GatewayUpstreamHTTPPattern.FindStringSubmatch(msg); len(m) == 3 {
+				body := strings.TrimSpace(m[2])
+				if strings.HasPrefix(body, "{") {
+					nested := UnwrapUpstreamEnvelope(body)
+					if nested.HTTPStatus == 0 && httpStatus > 0 {
+						nested.HTTPStatus = httpStatus
+					}
+					return nested
+				}
+			}
+		}
 		out.PrimaryMessage = msg
 		out.Candidates = []UpstreamErrorCandidate{{Text: msg}}
 		unwrapNestedErrorText(&out, msg)
@@ -492,11 +504,21 @@ func ClassifyCanonicalError(in CanonicalClassifyInput) *types.CanonicalError {
 		case "upstream_crowded":
 			out.Kind = types.ErrKindUpstreamCapacity
 			out.Retryable = out.Certainty.CanSafelyRefund()
+			out.IsGenericTemplate = true
 		case "model_unavailable":
 			out.Kind = types.ErrKindModelUnavailable
 			out.Retryable = out.Certainty.CanSafelyRefund()
 		case "InvalidParameter":
 			out.Kind = types.ErrKindLocalValidation
+		case "upstream_rejected":
+			out.Kind = types.ErrKindLocalValidation
+			out.IsGenericTemplate = true
+		case "invalid_reference_media":
+			out.Kind = types.ErrKindMediaConstraint
+		case "media_download_failed":
+			out.Kind = types.ErrKindMediaDownload
+		case "media_download_timeout":
+			out.Kind = types.ErrKindMediaDownloadTime
 		case "submission_interrupted", "provider_restarted", "provider_acceptance_timeout", "video_submission_not_started":
 			out.Kind = types.ErrKindResultUnknown
 			// Never upgrade a dispatched/5xx/408/2xx response to refundable based on raw text.

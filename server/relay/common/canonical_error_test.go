@@ -317,4 +317,36 @@ func TestCanonicalReviewRegressions(t *testing.T) {
 		require.Equal(t, "InputImageSensitiveContentDetected.PolicyViolation", code)
 		require.Empty(t, c.PublicCode)
 	})
+
+	t.Run("H3 SGLang 400 and gateway 403 classify as specific media errors", func(t *testing.T) {
+		ratioErr := ClassifyCanonicalError(CanonicalClassifyInput{
+			Provider:   "fal",
+			HTTPStatus: http.StatusBadRequest,
+			RawMessage: `Upstream HTTP error (HTTP 400): {"detail":"reference image ratio must be within the inclusive range 1:4 to 4:1, got 400x2000"}`,
+		})
+		require.Equal(t, types.ErrKindMediaConstraint, ratioErr.Kind)
+		require.Equal(t, "invalid_reference_media", ratioErr.PublicCode)
+		require.False(t, ratioErr.IsGenericTemplate)
+		require.Contains(t, ratioErr.PublicMessageZH, "400×2000")
+
+		dlErr := ClassifyCanonicalError(CanonicalClassifyInput{
+			Provider:   "fal",
+			HTTPStatus: http.StatusBadRequest,
+			RawMessage: `Failed to download reference image (HTTP 403): AccessDenied`,
+		})
+		require.Equal(t, types.ErrKindMediaDownload, dlErr.Kind)
+		require.Equal(t, "media_download_failed", dlErr.PublicCode)
+		require.False(t, dlErr.IsGenericTemplate)
+		require.Contains(t, dlErr.PublicMessageZH, "403")
+
+		dl502 := ClassifyCanonicalError(CanonicalClassifyInput{
+			Provider:         "fal",
+			HTTPStatus:       http.StatusBadGateway,
+			RawMessage:       `Failed to download reference audio (HTTP 502): Bad Gateway`,
+			TerminalNoOutput: true,
+		})
+		require.Equal(t, types.ErrKindMediaDownloadTime, dl502.Kind)
+		require.Equal(t, "media_download_timeout", dl502.PublicCode)
+		require.False(t, dl502.IsGenericTemplate)
+	})
 }

@@ -63,6 +63,16 @@ var (
 	localSeedanceUnsupportedField  = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?(seed|camera_fixed|frames|draft|service_tier)\s+is\s+not\s+supported\b`)
 	localSeedanceToolsUnsupported  = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?tools\s+is\s+not\s+supported\.?$`)
 	localPriorityRangePattern      = regexp.MustCompile(`(?i)^(?:status_code=\d+,\s*)?priority\s+must\s+be\s+between\s+(\d+)\s+and\s+(\d+)\b`)
+
+	h3GatewayUpstreamHTTPPattern = regexp.MustCompile(`(?is)^upstream\s+http\s+error\s*\(\s*http\s+(\d{3})\s*\)\s*:\s*(.+)$`)
+	h3RefImageRatioRangePattern  = regexp.MustCompile(`(?i)\breference\s+image\s+ratio\s+must\s+be\s+within\s+the\s+inclusive\s+range\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)\s+to\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)(?:,\s*got\s+(\d{1,6})\s*[x×]\s*(\d{1,6}))?`)
+	h3AdaptShapeRatioPattern     = regexp.MustCompile(`(?i)\badapt_shape_v1\s+ratio\s+must\s+be\s+within\s+the\s+inclusive\s+range\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)\s+to\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)(?:,\s*got\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?))?`)
+	h3AudioDurationRangePattern  = regexp.MustCompile(`(?i)\baudio\s+reference\s+duration\s+must\s+be\s+in\s*\[\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*\]\s*seconds(?:,\s*got\s+([0-9]+(?:\.[0-9]+)?))?`)
+	h3StartTimeExceedsPattern    = regexp.MustCompile(`(?i)\bstart_time_seconds\s+must\s+be\s+less\s+than\s+the\s+(video|soundtrack)\s+duration\s+([0-9]+(?:\.[0-9]+)?)(?:,\s*got\s+([0-9]+(?:\.[0-9]+)?))?`)
+	h3GatewayRefDL4xxPattern     = regexp.MustCompile(`(?i)^failed\s+to\s+download\s+reference\s+(image|video|audio)\s*\(\s*http\s+(4\d{2})\s*\)`)
+	h3GatewayRefDL5xxPattern     = regexp.MustCompile(`(?i)^failed\s+to\s+download\s+reference\s+(image|video|audio)\s*\(\s*http\s+(5\d{2})\s*\)`)
+	h3GatewayRefSizeLimitPattern = regexp.MustCompile(`(?i)^(?:inline|reference)\s+(image|video|audio)\s+exceeds\s+max_input_bytes\s*\(\s*(\d+)\s*\)`)
+	h3GatewayRefEmptyPattern     = regexp.MustCompile(`(?i)^empty\s+(?:inline|reference)\s+(image|video|audio)\b`)
 )
 
 // formatCompactSeconds renders a floating-point duration string cleanly for
@@ -801,6 +811,296 @@ func NormalizeProviderOrLifecycleTaskError(raw, code string, zh bool) (string, s
 		return "Upstream service request failed; no charge was incurred, please retry later", "upstream_error", true
 	}
 
+	if h3Msg, h3Code, ok := NormalizeH3SGLangMediaError(trimmed, true, zh); ok {
+		return h3Msg, h3Code, true
+	}
+
+	return "", "", false
+}
+
+func unwrapH3GatewayHTTPError(raw string) (inner string, httpStatus int, wrapped bool) {
+	trimmed := strings.TrimSpace(raw)
+	m := h3GatewayUpstreamHTTPPattern.FindStringSubmatch(trimmed)
+	if len(m) != 3 {
+		return trimmed, 0, false
+	}
+	status, _ := strconv.Atoi(m[1])
+	body := strings.TrimSpace(m[2])
+	if strings.HasPrefix(body, "{") {
+		if env := UnwrapUpstreamEnvelope(body); strings.TrimSpace(env.PrimaryMessage) != "" {
+			body = strings.TrimSpace(env.PrimaryMessage)
+		}
+	}
+	return body, status, true
+}
+
+func h3MediaKindLabels(kind string) (zhLabel, enLabel string) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "image":
+		return "图", "image"
+	case "video":
+		return "视频", "video"
+	case "audio", "soundtrack":
+		return "音频", "audio"
+	default:
+		return "素材", "media"
+	}
+}
+
+func formatH3Seconds(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 86400 {
+		return trimmed
+	}
+	if math.Abs(v-math.Round(v)) < 1e-6 {
+		return strconv.FormatInt(int64(math.Round(v)), 10)
+	}
+	s := fmt.Sprintf("%.2f", v)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimRight(s, ".")
+}
+
+func formatH3AspectRatio(wStr, hStr string) string {
+	w, errW := strconv.ParseFloat(strings.TrimSpace(wStr), 64)
+	h, errH := strconv.ParseFloat(strings.TrimSpace(hStr), 64)
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return ""
+	}
+	if w >= h {
+		r := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", w/h), "0"), ".")
+		return r + ":1"
+	}
+	r := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", h/w), "0"), ".")
+	return "1:" + r
+}
+
+func formatH3MaxMB(maxBytes int64) string {
+	mb := float64(maxBytes) / (1024 * 1024)
+	if math.Abs(mb-math.Round(mb)) < 0.01 {
+		return fmt.Sprintf("%.0f MB", math.Round(mb))
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", mb), "0"), ".") + " MB"
+}
+
+// NormalizeH3SGLangMediaError translates specific self-hosted MiniMax-H3
+// SGLang pre-queue HTTP 400 validation errors and h3_gateway.py reference-media
+// download/size errors into clear, user-actionable copy.
+// It intentionally does NOT match generic wrapped HTTP 400/422/429/5xx bodies
+// so callers can run other provider-specific matchers before falling back via
+// NormalizeH3GatewayHTTPFallbackError.
+// When allowTransientFallback is false (sync validation path), HTTP 408/429/5xx
+// download errors are deliberately left unmatched.
+func NormalizeH3SGLangMediaError(raw string, allowTransientFallback, zh bool) (string, string, bool) {
+	inner, _, wrapped := unwrapH3GatewayHTTPError(raw)
+	if inner == "" && !wrapped {
+		return "", "", false
+	}
+	if !wrapped && strings.HasPrefix(inner, "{") {
+		if env := UnwrapUpstreamEnvelope(inner); strings.TrimSpace(env.PrimaryMessage) != "" {
+			inner = strings.TrimSpace(env.PrimaryMessage)
+		}
+	}
+	lower := strings.ToLower(inner)
+
+	if m := h3RefImageRatioRangePattern.FindStringSubmatch(inner); len(m) == 5 {
+		minR, maxR, w, h := m[1], m[2], m[3], m[4]
+		if w != "" && h != "" {
+			ratio := formatH3AspectRatio(w, h)
+			if zh {
+				if ratio != "" {
+					return fmt.Sprintf("参考图比例过长或过扁（当前 %s×%s 像素，约 %s，需在 %s 到 %s 之间），本次未扣费，请裁剪图片比例后重试", w, h, ratio, minR, maxR), "invalid_reference_media", true
+				}
+				return fmt.Sprintf("参考图比例过长或过扁（当前 %s×%s 像素，需在 %s 到 %s 之间），本次未扣费，请裁剪图片比例后重试", w, h, minR, maxR), "invalid_reference_media", true
+			}
+			if ratio != "" {
+				return fmt.Sprintf("Reference image aspect ratio is out of range (current %s×%s px, about %s; must be between %s and %s). You were not charged. Please crop the image and retry", w, h, ratio, minR, maxR), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("Reference image aspect ratio is out of range (current %s×%s px; must be between %s and %s). You were not charged. Please crop the image and retry", w, h, minR, maxR), "invalid_reference_media", true
+		}
+		if zh {
+			return fmt.Sprintf("参考图比例过长或过扁（需在 %s 到 %s 之间），本次未扣费，请裁剪图片比例后重试", minR, maxR), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("Reference image aspect ratio is out of range (must be between %s and %s). You were not charged. Please crop the image and retry", minR, maxR), "invalid_reference_media", true
+	}
+
+	if m := h3AdaptShapeRatioPattern.FindStringSubmatch(inner); len(m) == 4 {
+		minR, maxR, gotR := m[1], m[2], m[3]
+		if gotR != "" {
+			if zh {
+				return fmt.Sprintf("参考图或所选画面比例太细长或太扁（当前 %s，需在 %s 到 %s 之间），本次未扣费，请裁剪图片或换个画面比例后重试", gotR, minR, maxR), "invalid_reference_media", true
+			}
+			return fmt.Sprintf("Reference image or selected aspect ratio is out of range (current %s; must be between %s and %s). You were not charged. Please crop the image or choose another aspect ratio and retry", gotR, minR, maxR), "invalid_reference_media", true
+		}
+		if zh {
+			return fmt.Sprintf("参考图或所选画面比例太细长或太扁（需在 %s 到 %s 之间），本次未扣费，请裁剪图片或换个画面比例后重试", minR, maxR), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("Reference image or selected aspect ratio is out of range (must be between %s and %s). You were not charged. Please crop the image or choose another aspect ratio and retry", minR, maxR), "invalid_reference_media", true
+	}
+
+	if strings.Contains(lower, "has no usable display geometry") ||
+		strings.Contains(lower, "reference image width and height must be positive finite numbers") {
+		if zh {
+			return "无法识别参考图或参考视频的画面尺寸（文件可能已损坏或格式不支持），本次未扣费，请重新导出为标准 JPG/PNG 图片或 MP4 视频后重试", "invalid_reference_media", true
+		}
+		return "Could not read reference image or video dimensions (the file may be damaged or unsupported). You were not charged. Please re-export as standard JPG/PNG or MP4 and retry", "invalid_reference_media", true
+	}
+
+	if m := h3AudioDurationRangePattern.FindStringSubmatch(inner); len(m) == 4 {
+		minS := formatH3Seconds(m[1])
+		maxS := formatH3Seconds(m[2])
+		if m[3] != "" {
+			got := formatH3Seconds(m[3])
+			if zh {
+				return fmt.Sprintf("参考音频时长不符合要求（当前约 %s 秒，需在 %s–%s 秒之间），本次未扣费，请裁剪或更换音频后重试", got, minS, maxS), "InvalidParameter", true
+			}
+			return fmt.Sprintf("Reference audio duration is out of range (current %ss, must be %s–%ss). You were not charged. Please trim or replace the audio and retry", got, minS, maxS), "InvalidParameter", true
+		}
+		if zh {
+			return fmt.Sprintf("参考音频时长不符合要求（需在 %s–%s 秒之间），本次未扣费，请裁剪或更换音频后重试", minS, maxS), "InvalidParameter", true
+		}
+		return fmt.Sprintf("Reference audio duration is out of range (must be %s–%ss). You were not charged. Please trim or replace the audio and retry", minS, maxS), "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "audio reference has no positive probed duration") ||
+		strings.Contains(lower, "has no usable audio duration") {
+		if zh {
+			return "参考音频无法读取时长（文件可能损坏或里面没有声音），本次未扣费，请重新导出为 MP3/WAV 格式后重试（请勿直接改文件后缀）", "invalid_reference_media", true
+		}
+		return "Reference audio has no readable duration (the file may be damaged or contain no sound). You were not charged. Please re-export as MP3/WAV and retry", "invalid_reference_media", true
+	}
+
+	if m := h3StartTimeExceedsPattern.FindStringSubmatch(inner); len(m) == 4 {
+		kindZh, kindEn := h3MediaKindLabels(m[1])
+		dur := formatH3Seconds(m[2])
+		if m[3] != "" {
+			got := formatH3Seconds(m[3])
+			if zh {
+				return fmt.Sprintf("参考%s的起始截取时间超出素材总时长（当前设为 %s 秒，素材总长约 %s 秒，需小于 %s 秒），本次未扣费，请调小起始时间后重试", kindZh, got, dur, dur), "InvalidParameter", true
+			}
+			return fmt.Sprintf("Reference %s start time exceeds media duration (current %ss, total %ss). You were not charged. Please lower the start time and retry", kindEn, got, dur), "InvalidParameter", true
+		}
+		if zh {
+			return fmt.Sprintf("参考%s的起始截取时间超出素材总时长（素材总长约 %s 秒），本次未扣费，请调小起始时间后重试", kindZh, dur), "InvalidParameter", true
+		}
+		return fmt.Sprintf("Reference %s start time exceeds media duration (total %ss). You were not charged. Please lower the start time and retry", kindEn, dur), "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "start_time_seconds requires a video with a positive probed duration") {
+		if zh {
+			return "参考视频无法读取有效时长，无法按起始时间截取，本次未扣费，请重新导出为标准 MP4 视频后重试", "invalid_reference_media", true
+		}
+		return "Reference video has no readable duration for start-time trimming. You were not charged. Please re-export as standard MP4 and retry", "invalid_reference_media", true
+	}
+
+	if strings.Contains(lower, "fl2va requires one or two keyframe materials") {
+		if zh {
+			return "首尾帧生成需要 1 张（首帧）或 2 张（首帧+尾帧）参考图，本次未扣费，请保留 1 张或 2 张参考图后重试", "InvalidParameter", true
+		}
+		return "First/last frame generation requires 1 (first frame) or 2 (first + last frame) reference images. You were not charged. Please keep 1 or 2 images and retry", "InvalidParameter", true
+	}
+
+	if strings.Contains(lower, "frame_index must be -1 or in [0,") {
+		if zh {
+			return "参考图指定出现的位置超出了当前视频时长，本次未扣费，请把位置/时间往回调小后重试", "InvalidParameter", true
+		}
+		return "The specified reference frame position is past the end of the target video. You were not charged. Please choose an earlier position and retry", "InvalidParameter", true
+	}
+
+	if m := h3GatewayRefDL4xxPattern.FindStringSubmatch(inner); len(m) == 3 {
+		kindZh, kindEn := h3MediaKindLabels(m[1])
+		status := m[2]
+		if status == "408" || status == "429" {
+			if !allowTransientFallback {
+				return "", "", false
+			}
+			if zh {
+				return fmt.Sprintf("读取参考%s时出现临时网络波动，不用改素材，本次未扣费，请等几秒后直接重试（错误码：%s）", kindZh, status), "media_download_timeout", true
+			}
+			return fmt.Sprintf("A temporary error occurred while reading the reference %s. You were not charged. Please retry in a few seconds (code %s)", kindEn, status), "media_download_timeout", true
+		}
+		reuploadNoun := "该素材"
+		switch kindEn {
+		case "image":
+			reuploadNoun = "这张图片"
+		case "video":
+			reuploadNoun = "这段视频"
+		case "audio":
+			reuploadNoun = "这段音频"
+		}
+		if zh {
+			return fmt.Sprintf("参考%s暂时读取不到（可能是上传状态已过期或无访问权限），本次未扣费，请重新上传%s后重试（错误码：%s）", kindZh, reuploadNoun, status), "media_download_failed", true
+		}
+		return fmt.Sprintf("The reference %s could not be accessed (the upload may have expired or lack permission). You were not charged. Please re-upload it and retry (code %s)", kindEn, status), "media_download_failed", true
+	}
+
+	if allowTransientFallback {
+		if m := h3GatewayRefDL5xxPattern.FindStringSubmatch(inner); len(m) == 3 {
+			kindZh, kindEn := h3MediaKindLabels(m[1])
+			status := m[2]
+			if zh {
+				return fmt.Sprintf("读取参考%s时出现临时网络波动，不用改素材，本次未扣费，请等几秒后直接重试（错误码：%s）", kindZh, status), "media_download_timeout", true
+			}
+			return fmt.Sprintf("A temporary network error occurred while reading the reference %s. You were not charged. Please retry in a few seconds (code %s)", kindEn, status), "media_download_timeout", true
+		}
+	}
+
+	if m := h3GatewayRefSizeLimitPattern.FindStringSubmatch(inner); len(m) == 3 {
+		kindZh, kindEn := h3MediaKindLabels(m[1])
+		if maxBytes, err := strconv.ParseInt(m[2], 10, 64); err == nil && maxBytes >= 1024*1024 {
+			limitLabel := formatH3MaxMB(maxBytes)
+			if zh {
+				return fmt.Sprintf("参考%s文件体积超出上限（最大 %s），本次未扣费，请压缩后重试", kindZh, limitLabel), "InvalidParameter", true
+			}
+			return fmt.Sprintf("Reference %s file size exceeds the limit (max %s). You were not charged. Please compress it and retry", kindEn, limitLabel), "InvalidParameter", true
+		}
+		if zh {
+			return fmt.Sprintf("参考%s文件体积超出上限，本次未扣费，请压缩后重试", kindZh), "InvalidParameter", true
+		}
+		return fmt.Sprintf("Reference %s file size exceeds the limit. You were not charged. Please compress it and retry", kindEn), "InvalidParameter", true
+	}
+
+	if m := h3GatewayRefEmptyPattern.FindStringSubmatch(inner); len(m) == 2 {
+		kindZh, kindEn := h3MediaKindLabels(m[1])
+		if zh {
+			return fmt.Sprintf("参考%s文件内容为空或已损坏，请先确认文件能正常打开，再重新上传重试（本次未扣费）", kindZh), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("Reference %s file is empty or unreadable. You were not charged. Please check that the file opens normally and re-upload it", kindEn), "invalid_reference_media", true
+	}
+
+	return "", "", false
+}
+
+// NormalizeH3GatewayHTTPFallbackError translates unrecognized
+// "Upstream HTTP error (HTTP NNN): ..." wrappers into safe, jargon-free
+// fallback copy. Call this ONLY after all specific provider/media matchers.
+func NormalizeH3GatewayHTTPFallbackError(raw string, allowTransientFallback, zh bool) (string, string, bool) {
+	_, httpStatus, wrapped := unwrapH3GatewayHTTPError(raw)
+	if !wrapped {
+		return "", "", false
+	}
+	switch {
+	case httpStatus == 400 || httpStatus == 413 || httpStatus == 422:
+		if zh {
+			return "当前模型不支持这次的设置或内容，本次未扣费。请先检查：① 提示词是否包含敏感词或过长；② 视频时长、画面比例和参考素材是否符合要求；③ 若多次失败，请复制错误信息联系客服", "upstream_rejected", true
+		}
+		return "This model rejected the current settings or content. You were not charged. Please check your prompt length/content, video duration, aspect ratio, and reference media before retrying", "upstream_rejected", true
+	case allowTransientFallback && httpStatus == 429:
+		if zh {
+			return CrowdedTaskPublicMessage, "upstream_crowded", true
+		}
+		return "The generation channel is currently busy; no charge was incurred, please retry later", "upstream_crowded", true
+	case allowTransientFallback && httpStatus >= 500 && httpStatus <= 599:
+		if zh {
+			return InternalTaskPublicMessage, "upstream_error", true
+		}
+		return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error", true
+	case allowTransientFallback && httpStatus >= 401 && httpStatus <= 499:
+		if zh {
+			return "当前模型暂时无法处理这个请求，本次未扣费。请检查参考素材与设置后重试；若多次失败，请联系客服", "upstream_rejected", true
+		}
+		return "This model could not process the request right now. You were not charged. Please check your reference media and settings before retrying", "upstream_rejected", true
+	}
 	return "", "", false
 }
 
@@ -867,7 +1167,16 @@ func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
 			return true
 		}
 	}
-	return strings.EqualFold(strings.TrimRight(trimmed, "."), "generation failed")
+	if strings.EqualFold(strings.TrimRight(trimmed, "."), "generation failed") {
+		return true
+	}
+	if _, _, ok := NormalizeH3SGLangMediaError(unwrapped, true, true); ok {
+		return true
+	}
+	if _, _, ok := NormalizeH3GatewayHTTPFallbackError(unwrapped, true, true); ok {
+		return true
+	}
+	return false
 }
 
 func wan3MediaItemLabelZh(rawType string) string {
@@ -941,6 +1250,9 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 		if msg, _, ok := NormalizeImageConstraintUpstreamError(cleaned, code, "", zh); ok {
 			return msg, true
 		}
+	}
+	if msg, _, ok := NormalizeH3SGLangMediaError(cleaned, false, zh); ok {
+		return msg, true
 	}
 	lowerRaw := strings.ToLower(cleaned)
 	if strings.Contains(lowerRaw, "voice id not exist") || strings.Contains(lowerRaw, "voice_id not exist") || strings.Contains(lowerRaw, "voice does not exist") {
@@ -1202,6 +1514,10 @@ func LocalizeMediaValidationError(code, raw string, zh bool) (string, bool) {
 		return "参考视频时长需在 2–15 秒之间且不超过体积上限，本次未扣费，请裁剪或压缩参考视频后重试", true
 	case strings.Contains(lower, "reference audio must be 2–15 seconds within the size limit") || strings.Contains(lower, "reference audio must be 2-15 seconds within the size limit"):
 		return "参考音频时长需在 2–15 秒之间且不超过体积上限，本次未扣费，请裁剪或压缩参考音频后重试", true
+	}
+
+	if msg, _, ok := NormalizeH3GatewayHTTPFallbackError(cleaned, false, true); ok {
+		return msg, true
 	}
 
 	return "", false
