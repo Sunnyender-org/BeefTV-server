@@ -370,6 +370,13 @@ func IsUpstreamUnreadableMediaFetch(apiErr *types.NewAPIError, slots []relaycomm
 	return cls.BlamesInputMedia
 }
 
+// ShouldRetryUpstreamReferenceDownloadTimeout reports whether an upstream
+// 4xx error indicates a transient download timeout on an input reference image
+// across any channel (overseas R2-bridgeable or domestic direct COS retry).
+func ShouldRetryUpstreamReferenceDownloadTimeout(apiErr *types.NewAPIError, slots []relaycommon.ReferenceMediaSlot) bool {
+	return ShouldBridgeOverseasReferenceTimeout(apiErr, slots)
+}
+
 // ShouldBridgeOverseasReferenceTimeout reuses the shared download classifier and
 // requires any embedded URL in the 4xx error to match one of the request's input
 // reference slots (or a trusted COS reference object), preventing retries on

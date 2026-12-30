@@ -112,41 +112,69 @@ func inspectFalUpscaleImage(ctx context.Context, imageURL string) (UpscaleSource
 	return inspectFalUpscaleImageWithClient(ctx, imageURL, client)
 }
 
+type boundedBodyReadCloser struct {
+	io.ReadCloser
+	r io.Reader
+}
+
+func (b *boundedBodyReadCloser) Read(p []byte) (int, error) { return b.r.Read(p) }
+
 func inspectFalUpscaleImageWithClient(ctx context.Context, imageURL string, client *http.Client) (UpscaleSourceMeta, error) {
 	invalidErr := fmt.Errorf("image input must be a readable public JPEG, PNG or WebP of at most 30 MiB and 32 megapixels")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
-	if err != nil {
-		return UpscaleSourceMeta{}, invalidErr
+	var openErr error
+	open := func() (io.ReadCloser, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+		if err != nil {
+			openErr = invalidErr
+			return nil, invalidErr
+		}
+		req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
+		resp, err := client.Do(req)
+		if err != nil {
+			if isTransientMediaProbeError(err) {
+				openErr = &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: err}
+				return nil, openErr
+			}
+			openErr = invalidErr
+			return nil, invalidErr
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+			_ = resp.Body.Close()
+			openErr = &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: ErrUpscaleSourceUnavailable}
+			return nil, openErr
+		}
+		if resp.StatusCode != http.StatusOK || resp.ContentLength > falUpscaleMaxImageBytes {
+			_ = resp.Body.Close()
+			openErr = invalidErr
+			return nil, invalidErr
+		}
+		return &boundedBodyReadCloser{
+			ReadCloser: resp.Body,
+			r:          io.LimitReader(resp.Body, falUpscaleMaxImageBytes+1),
+		}, nil
 	}
-	req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
-	resp, err := client.Do(req)
+	// Stream encoded bytes through the bounded header+decode validator without
+	// buffering up to 30 MiB inside the API process.
+	result, err := imagefetch.ValidateStreamWithFormats(open, FalUpscaleMaxImagePixels, func(format string) string {
+		switch format {
+		case "png", "jpeg", "webp":
+			return "image/" + format
+		}
+		return ""
+	})
+	if openErr != nil {
+		return UpscaleSourceMeta{}, openErr
+	}
 	if err != nil {
 		if isTransientMediaProbeError(err) {
 			return UpscaleSourceMeta{}, &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: err}
 		}
 		return UpscaleSourceMeta{}, invalidErr
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-		return UpscaleSourceMeta{}, &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: ErrUpscaleSourceUnavailable}
-	}
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > falUpscaleMaxImageBytes {
+	if result.SizeBytes == 0 || result.SizeBytes > falUpscaleMaxImageBytes {
 		return UpscaleSourceMeta{}, invalidErr
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, falUpscaleMaxImageBytes+1))
-	if err != nil {
-		return UpscaleSourceMeta{}, &sourceProbeUnavailableError{msg: "upscale source could not be verified in time; please retry", cause: err}
-	}
-	if int64(len(body)) == 0 || int64(len(body)) > falUpscaleMaxImageBytes {
-		return UpscaleSourceMeta{}, invalidErr
-	}
-	// Dimensions alone cannot prove a partial image is decodable. Keep full
-	// validation bounded by bytes and decoded pixels before admitting a source.
-	contentType, width, height, err := imagefetch.ValidateWithDimensions(body)
-	if err != nil {
-		return UpscaleSourceMeta{}, invalidErr
-	}
-	return UpscaleSourceMeta{Width: width, Height: height, Mime: contentType}, nil
+	return UpscaleSourceMeta{Width: result.Width, Height: result.Height, Mime: result.ContentType}, nil
 }
 
 func ValidateFalUpscaleSource(ctx context.Context, imageURL, videoURL string) error {

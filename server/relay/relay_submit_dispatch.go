@@ -320,7 +320,7 @@ func runVideoSubmitPumpPass() bool {
 			limit, resolveErr := ResolveVideoDispatchMaxInflight(&channels[i])
 			if resolveErr != nil {
 				common.SysLog(fmt.Sprintf("video dispatch watermark config error channel=%d err=%v", channels[i].Id, resolveErr))
-				if IsSelfHostedFalChannel(&channels[i]) {
+				if IsSelfHostedGatewayChannel(&channels[i]) {
 					limit = DefaultSelfHostedDispatchMaxInflight
 				} else {
 					limit = 0
@@ -441,7 +441,7 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && (channel.Type == constant.ChannelTypeSandAI || channel.Type == constant.ChannelTypeKlingV4 || isVODRateLimitFailover) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
 		result, taskErr = tryVideoSubmitRateLimitFailover(ctx, plan, channel, key, relayCtx, info, adaptor, platform, taskErr)
 	}
-	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && IsSelfHostedFalChannel(channel) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
+	if taskErr != nil && strings.TrimSpace(plan.OriginTaskID) == "" && IsSelfHostedGatewayChannel(channel) && relayCtx.GetBool("video_submission_rejected") && taskErr.StatusCode == http.StatusTooManyRequests {
 		retryAfter := parseRetryAfterSeconds(relayCtx.GetString("video_provider_retry_after"))
 		provisionalBackoff := max(selfHosted429RequeueBackoff(task.PrivateData.VideoSubmitAttempt+1), retryAfter)
 		videoSubmitDispatchMu.Lock()
@@ -463,7 +463,7 @@ func dispatchReservedVideoSubmit(ctx context.Context, plan *model.VideoSubmitPla
 		videoSubmitDispatchMu.Lock()
 		delete(videoSubmitBackoffUntil, task.ID)
 		videoSubmitDispatchMu.Unlock()
-		service.FinishFailedVideoSubmit(relayCtx, "视频服务当前排队已满，请稍后重试")
+		service.FinishFailedVideoSubmit(relayCtx, "当前服务排队已满，本次未扣费，请稍后重试")
 		return
 	}
 	if taskErr != nil {

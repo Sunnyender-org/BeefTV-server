@@ -152,11 +152,34 @@ func IsSelfHostedFalChannel(ch *model.Channel) bool {
 	return channelServesSelfHostedFalModel(ch)
 }
 
+// IsSelfHostedUtilityChannel identifies OpenAI-protocol channels pointing at
+// BeefTV's own GPU utility gateway (e.g. qwen3-tts-beeftv, birefnet-beeftv).
+func IsSelfHostedUtilityChannel(ch *model.Channel) bool {
+	if ch == nil || ch.Type != constant.ChannelTypeOpenAI {
+		return false
+	}
+	if service.ValidateSelfHostedOpenAIBaseURL(ch.GetBaseURL()) != nil {
+		return false
+	}
+	for _, m := range ch.GetModels() {
+		if service.IsSelfHostedUtilityOpenAIModel(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSelfHostedGatewayChannel reports whether ch targets any BeefTV self-hosted
+// GPU gateway (FAL video/upscale/depth or OpenAI utility TTS/matting).
+func IsSelfHostedGatewayChannel(ch *model.Channel) bool {
+	return IsSelfHostedFalChannel(ch) || IsSelfHostedUtilityChannel(ch)
+}
+
 // ResolveVideoDispatchMaxInflight determines the upstream in-flight watermark
 // for deferred dispatch on ch:
 //  1. VIDEO_DISPATCH_CHANNEL_LIMITS[<id>] (0 explicitly uncaps)
 //  2. ch.Setting.VideoDispatchMaxInflight (when > 0)
-//  3. DefaultSelfHostedDispatchMaxInflight (6) for self-hosted FAL channels
+//  3. DefaultSelfHostedDispatchMaxInflight (6) for self-hosted gateway channels
 //  4. 0 (uncapped) otherwise
 func ResolveVideoDispatchMaxInflight(ch *model.Channel) (int, error) {
 	var envLimits map[string]int
@@ -174,7 +197,7 @@ func ResolveVideoDispatchMaxInflight(ch *model.Channel) (int, error) {
 			return settingLimit, nil
 		}
 	}
-	if IsSelfHostedFalChannel(ch) {
+	if IsSelfHostedGatewayChannel(ch) {
 		return DefaultSelfHostedDispatchMaxInflight, nil
 	}
 	return 0, nil

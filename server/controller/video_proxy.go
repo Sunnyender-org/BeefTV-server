@@ -151,6 +151,9 @@ func VideoProxy(c *gin.Context) {
 				if errors.Is(err, service.ErrManagedVideoProxyBusy) {
 					c.Header("Retry-After", "5")
 					videoProxyError(c, http.StatusServiceUnavailable, "video_delivery_busy", "Video delivery is busy; retry later")
+				} else if service.IsManagedVideoObjectMissing(err) {
+					logger.LogWarn(c.Request.Context(), fmt.Sprintf("Managed video object expired or missing for task %s", taskID))
+					videoProxyError(c, http.StatusGone, "video_expired", "历史视频文件已过期清理，如需长期保存请提前下载或转存")
 				} else {
 					videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to retrieve managed video")
 				}
@@ -169,6 +172,11 @@ func VideoProxy(c *gin.Context) {
 		}
 		deliveryURL, err := service.ManagedVideoClientDeliveryURL(c.Request.Context(), task.PrivateData.ResultObjectKey)
 		if err != nil {
+			if service.IsManagedVideoObjectMissing(err) {
+				logger.LogWarn(c.Request.Context(), fmt.Sprintf("Managed video object expired or missing for task %s", taskID))
+				videoProxyError(c, http.StatusGone, "video_expired", "历史视频文件已过期清理，如需长期保存请提前下载或转存")
+				return
+			}
 			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to create managed video URL for task %s: %s", taskID, err.Error()))
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to retrieve managed video")
 			return

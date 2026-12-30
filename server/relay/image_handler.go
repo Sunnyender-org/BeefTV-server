@@ -2,12 +2,15 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -85,6 +88,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return apiErr
 	}
 	slots := relaycommon.ImageReferenceSlots(request)
+	if err := validateImageReferenceURLSchemes(slots); err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	info.ImageReferenceSlots = slots
 	relaycommon.SetImageReferenceSlots(c, slots)
 
@@ -319,12 +325,93 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 						prepareSyncImageResponse(retryResp)
 						if httpResp.StatusCode != http.StatusOK {
 							newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-							allBridged := append(append([]service.OverseasReferenceReplacement(nil), warmReplacements...), replacements...)
-							if service.ShouldInvalidateOverseasBridgeFailure(newAPIError, allBridged) {
-								service.InvalidateOverseasReferenceReplacements(allBridged)
+							if service.ShouldRetryUpstreamReferenceDownloadTimeout(newAPIError, info.ImageReferenceSlots) {
+								// Allow one bounded backoff retry on the bridged URLs (2 retries total).
+								if waitErr := imageRefDownloadRetryWait(c.Request.Context(), 0); waitErr == nil {
+									common.SysLog(fmt.Sprintf("image overseas reference download retry channel=%d model=%s attempt=2", info.ChannelId, info.OriginModelName))
+									capture = &syncImageCapture{}
+									retry2Resp, retry2Err := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
+									if retry2Err != nil {
+										newAPIError = types.NewErrorWithStatusCode(retry2Err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+										service.ApplyImageRetryPolicy(c, newAPIError, 0)
+										return newAPIError
+									}
+									if retry2Resp != nil {
+										prepareSyncImageResponse(retry2Resp)
+										if httpResp.StatusCode != http.StatusOK {
+											newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+										} else {
+											newAPIError = nil
+										}
+									}
+								}
+							}
+							if httpResp.StatusCode != http.StatusOK {
+								allBridged := append(append([]service.OverseasReferenceReplacement(nil), warmReplacements...), replacements...)
+								if service.ShouldInvalidateOverseasBridgeFailure(newAPIError, allBridged) {
+									service.InvalidateOverseasReferenceReplacements(allBridged)
+								}
 							}
 						} else {
 							newAPIError = nil
+						}
+					}
+				}
+			}
+			// Universal reference download timeout retry for domestic/non-overseas channels (e.g. Volcengine Seedream #541).
+			// Strictly limited to deterministic pre-generation 4xx statuses (never replay 408/5xx).
+			isDomesticRefDownloadRetryStatus := httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusUnprocessableEntity || httpResp.StatusCode == http.StatusFailedDependency
+			if isDomesticRefDownloadRetryStatus && !warmFallbackAttempted && !overseasTarget && len(jsonPayload) > 0 && (c.Writer == nil || !c.Writer.Written()) && service.ShouldRetryUpstreamReferenceDownloadTimeout(newAPIError, info.ImageReferenceSlots) {
+				for attempt := 0; attempt < len(imageRefDownloadRetryBackoffs); attempt++ {
+					if waitErr := imageRefDownloadRetryWait(c.Request.Context(), attempt); waitErr != nil {
+						break
+					}
+					common.SysLog(fmt.Sprintf("image upstream reference download timeout retry channel=%d model=%s attempt=%d", info.ChannelId, info.OriginModelName, attempt+1))
+					capture = &syncImageCapture{}
+					retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
+					if retryErr != nil {
+						newAPIError = types.NewErrorWithStatusCode(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+						service.ApplyImageRetryPolicy(c, newAPIError, 0)
+						return newAPIError
+					}
+					if retryResp != nil {
+						prepareSyncImageResponse(retryResp)
+						if httpResp.StatusCode == http.StatusOK {
+							newAPIError = nil
+							break
+						}
+						newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+						isStillDeterministic4xx := httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusUnprocessableEntity || httpResp.StatusCode == http.StatusFailedDependency
+						if !isStillDeterministic4xx || !service.ShouldRetryUpstreamReferenceDownloadTimeout(newAPIError, info.ImageReferenceSlots) {
+							break
+						}
+					}
+				}
+			}
+			// Bounded 429 retry for self-hosted BiRefNet matting when the utility gateway queue briefly fills.
+			if httpResp.StatusCode == http.StatusTooManyRequests && isSelfHostedBiRefNetRoute(info, adaptor) && len(jsonPayload) > 0 && (c.Writer == nil || !c.Writer.Written()) {
+				for attempt := 0; attempt < maxSelfHostedBiRefNet429Retries; attempt++ {
+					delay := selfHostedBiRefNetRetryDelay(httpResp.Header.Get("Retry-After"), attempt)
+					if waitErr := imageWaitWithContext(c.Request.Context(), delay); waitErr != nil {
+						break
+					}
+					common.SysLog(fmt.Sprintf("self-hosted birefnet 429 retry channel=%d model=%s attempt=%d delay=%s", info.ChannelId, info.OriginModelName, attempt+1, delay))
+					capture = &syncImageCapture{}
+					retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
+					if retryErr != nil {
+						newAPIError = types.NewErrorWithStatusCode(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+						service.ApplyImageRetryPolicy(c, newAPIError, 0)
+						return newAPIError
+					}
+					if retryResp != nil {
+						prepareSyncImageResponse(retryResp)
+						if httpResp.StatusCode == http.StatusOK {
+							newAPIError = nil
+							break
+						}
+						newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+						if httpResp.StatusCode != http.StatusTooManyRequests {
+							break
 						}
 					}
 				}
@@ -437,6 +524,73 @@ func isImageAccountSidecarBaseURL(baseURL string) bool {
 }
 
 var isOverseasImageEndpoint = service.IsOverseasUpstreamEndpoint
+
+var imageRefDownloadRetryBackoffs = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+}
+
+const maxSelfHostedBiRefNet429Retries = 2
+
+var imageRefDownloadRetryWait = func(ctx context.Context, attempt int) error {
+	if attempt < 0 || attempt >= len(imageRefDownloadRetryBackoffs) {
+		return nil
+	}
+	return imageWaitWithContext(ctx, imageRefDownloadRetryBackoffs[attempt])
+}
+
+var imageWaitWithContext = func(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func selfHostedBiRefNetRetryDelay(retryAfterHeader string, attempt int) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && secs > 0 {
+		if secs > 5 {
+			secs = 5
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if attempt == 0 {
+		return 1500 * time.Millisecond
+	}
+	return 3 * time.Second
+}
+
+func validateImageReferenceURLSchemes(slots []relaycommon.ReferenceMediaSlot) error {
+	for _, slot := range slots {
+		for _, raw := range slot.URLs {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "data:") {
+				continue
+			}
+			if slot.Kind == "mask" {
+				if slot.Ordinal > 0 {
+					return fmt.Errorf("第 %d 张遮罩图链接格式无效，请先上传图片获取公网 HTTPS 链接后重试", slot.Ordinal)
+				}
+				return errors.New("遮罩图链接格式无效，请先上传图片获取公网 HTTPS 链接后重试")
+			}
+			if slot.Ordinal > 0 {
+				return fmt.Errorf("第 %d 张参考图链接格式无效，请先上传图片获取公网 HTTPS 链接后重试", slot.Ordinal)
+			}
+			return errors.New("参考图链接格式无效，请先上传图片获取公网 HTTPS 链接后重试")
+		}
+	}
+	return nil
+}
 
 func recordImageSlotReplacements(c *gin.Context, info *relaycommon.RelayInfo, replacements []service.OverseasReferenceReplacement) {
 	if info == nil || len(info.ImageReferenceSlots) == 0 || len(replacements) == 0 {

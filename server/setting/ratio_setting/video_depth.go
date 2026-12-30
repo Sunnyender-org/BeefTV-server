@@ -71,15 +71,19 @@ func IsSelfHostedFalModel(id string) bool {
 	return false
 }
 
+// SelfHostedQwen3TTSModelID identifies BeefTV's self-hosted Qwen3-TTS model
+// served on the utility gateway channel (OpenAI protocol, type 1).
+const SelfHostedQwen3TTSModelID = "qwen3-tts-beeftv"
+
 // IsSelfHostedBatchToolModel reports whether id is a self-hosted batchable
-// utility model (depth capture, video/image upscaling) that defaults to low
-// priority for external API callers.
+// utility model (depth capture, video/image upscaling, Qwen3-TTS) that defaults
+// to low priority for external API callers so bursts queue in the reservoir.
 func IsSelfHostedBatchToolModel(id string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(id))
 	if trimmed == "" {
 		return false
 	}
-	if IsSelfHostedVideoDepthModel(trimmed) {
+	if trimmed == SelfHostedQwen3TTSModelID || IsSelfHostedVideoDepthModel(trimmed) {
 		return true
 	}
 	if spec, ok := FalUpscaleForModel(trimmed); ok && spec.SelfHosted {
@@ -114,6 +118,7 @@ func SelfHostedBatchToolModelIDs() []string {
 			add(spec.ID)
 		}
 	}
+	add(SelfHostedQwen3TTSModelID)
 	return ids
 }
 

@@ -488,11 +488,12 @@ func TestCanInspectManagedUpscaleSourcePredicate(t *testing.T) {
 	require.True(t, CanInspectManagedUpscaleSource("", cosVidURL))
 	require.False(t, CanInspectManagedUpscaleSource(otherBucketImgURL, ""))
 
-	// Public external HTTPS URLs, generated artifacts, and delivery-bucket keys must use InspectFalUpscaleSource.
+	// Public external HTTPS URLs and generated artifacts must use InspectFalUpscaleSource;
+	// COS primary delivery videos now route through the isolated reference-validator.
 	require.False(t, CanInspectManagedUpscaleSource("https://cdn.example.com/photo.png", ""))
 	require.False(t, CanInspectManagedUpscaleSource("", "https://cdn.example.com/clip.mp4"))
 	require.False(t, CanInspectManagedUpscaleSource(artImgURL, ""))
-	require.False(t, CanInspectManagedUpscaleSource("", deliveryVidURL))
+	require.True(t, CanInspectManagedUpscaleSource("", deliveryVidURL))
 	// Kind mismatches, unsigned URLs, and missing/ambiguous inputs must not hit validator.
 	require.False(t, CanInspectManagedUpscaleSource(cosVidURL, ""))
 	require.False(t, CanInspectManagedUpscaleSource("", cosImgURL))

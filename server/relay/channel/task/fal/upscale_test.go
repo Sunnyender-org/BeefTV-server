@@ -421,7 +421,7 @@ func TestFalUpscaleMediaTasksSmartPreflightRouting(t *testing.T) {
 	}{
 		{"seedvr2 public HTTPS image uses fal preflight", ratio_setting.SeedVR2BeefTV, "image", externalImgURL, true, false},
 		{"flashvsr public HTTPS video uses fal preflight", ratio_setting.FlashVSRPlusBeefTV, "video", externalVidURL, true, false},
-		{"flashvsr generated delivery COS video uses fal preflight", ratio_setting.FlashVSRPlusBeefTV, "video", generatedDeliveryVidURL, true, false},
+		{"flashvsr generated delivery COS video uses validator", ratio_setting.FlashVSRPlusBeefTV, "video", generatedDeliveryVidURL, true, true},
 		{"topaz image public HTTPS URL uses fal preflight", ratio_setting.TopazStandard, "image", externalImgURL, false, false},
 		{"topaz video public HTTPS URL uses fal preflight", ratio_setting.TopazProteus, "video", externalVidURL, false, false},
 		{"seedvr2 managed COS transient image stays on validator", ratio_setting.SeedVR2BeefTV, "image", managedImgURL, true, true},

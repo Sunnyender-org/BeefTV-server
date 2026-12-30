@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -393,7 +394,7 @@ func TestBuildTokenHubSeedAudioRequestAndResponse(t *testing.T) {
 		require.NotNil(t, got.AudioConfig)
 		require.Equal(t, "mp3", got.AudioConfig.Format)
 		require.NotNil(t, got.AudioConfig.SpeechRate)
-		require.InDelta(t, 1.2, *got.AudioConfig.SpeechRate, 1e-6)
+		require.Equal(t, 20, *got.AudioConfig.SpeechRate)
 	})
 
 	t.Run("maps BeefTV OpenAI voice aliases and instructions to seedaudio", func(t *testing.T) {
@@ -413,7 +414,7 @@ func TestBuildTokenHubSeedAudioRequestAndResponse(t *testing.T) {
 		require.Equal(t, "zh_female_cancan_uranus_bigtts", got.References[0].Speaker)
 		require.Equal(t, "mp3", got.AudioConfig.Format)
 		require.NotNil(t, got.AudioConfig.SpeechRate)
-		require.InDelta(t, 1.0, *got.AudioConfig.SpeechRate, 1e-6)
+		require.Equal(t, 0, *got.AudioConfig.SpeechRate)
 
 		maleGot, err := buildTokenHubSeedAudioRequest(info, dto.AudioRequest{
 			Model: "seed-audio-1.0",
@@ -436,9 +437,45 @@ func TestBuildTokenHubSeedAudioRequestAndResponse(t *testing.T) {
 		require.Len(t, got.References, 1)
 		require.Empty(t, got.References[0].Speaker)
 		require.Equal(t, "https://cos.example.com/ref.wav", got.References[0].AudioURL)
-		require.InDelta(t, 0.85, *got.AudioConfig.SpeechRate, 1e-6)
+		require.Equal(t, -15, *got.AudioConfig.SpeechRate)
 		require.Equal(t, 0, *got.AudioConfig.PitchRate)
 		require.False(t, *got.AudioConfig.EnableSubtitle)
+	})
+
+	t.Run("converts float multipliers to TokenHub integer speech_rate percentages", func(t *testing.T) {
+		for _, tc := range []struct {
+			speed float64
+			want  int
+		}{
+			{0.5, -50},
+			{0.75, -25},
+			{1.0, 0},
+			{1.05, 5},
+			{1.15, 15},
+			{1.18, 18},
+			{2.0, 100},
+		} {
+			sp := tc.speed
+			got, err := buildTokenHubSeedAudioRequest(info, dto.AudioRequest{
+				Model: "seed-audio-1.0",
+				Input: "语速测试",
+				Speed: &sp,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, got.AudioConfig.SpeechRate)
+			require.Equal(t, tc.want, *got.AudioConfig.SpeechRate, "speed=%v", tc.speed)
+			raw, err := json.Marshal(got)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), `"speech_rate":`+fmt.Sprintf("%.2f", tc.speed))
+		}
+		metaGot, err := buildTokenHubSeedAudioRequest(info, dto.AudioRequest{
+			Model:    "seed-audio-1.0",
+			Input:    "元数据倍率测试",
+			Metadata: json.RawMessage(`{"audio_config":{"speech_rate":1.15}}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, metaGot.AudioConfig.SpeechRate)
+		require.Equal(t, 15, *metaGot.AudioConfig.SpeechRate)
 	})
 
 	t.Run("supports prompt-only synthesis, MiniMax voice compatibility, and rejects invalid empty reference items or oversize text", func(t *testing.T) {

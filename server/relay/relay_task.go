@@ -874,7 +874,12 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 			msg := sanitizeSelfHostedManagedAudioError(resp.StatusCode, responseBody)
 			code := "invalid_audio_parameters"
 			callerStatus := resp.StatusCode
-			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				code = "audio_rate_limited"
+				if retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After")); retryAfter != "" {
+					c.Set("video_provider_retry_after", retryAfter)
+				}
+			} else if resp.StatusCode >= 500 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				code = "audio_provider_error"
 				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 					callerStatus = http.StatusBadGateway

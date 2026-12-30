@@ -35,6 +35,54 @@ func ValidateManagedUpscaleSource(ctx context.Context, imageURL, videoURL string
 // managed transient COS path. External public URLs, generated delivery URLs,
 // and non-matching buckets return false so callers fall back to bounded direct
 // source inspection.
+func isManagedUpscaleCOSKey(key string, expected ObjectKind) bool {
+	kind, _, err := ParseObjectKey(key)
+	if err != nil || kind != expected {
+		return false
+	}
+	return isCOSObjectKey(key) || (expected == ObjectKindTransientVideo && common.IsCOSPrimaryVideoKey(key))
+}
+
+func isSignedCOSUpscaleURL(u *url.URL, key string, expected ObjectKind) bool {
+	return u != nil && isManagedUpscaleCOSKey(key, expected) && u.Scheme == "https" && u.User == nil && u.Fragment == "" && u.EscapedPath() == "/"+key && u.Query().Get("X-Amz-Algorithm") == "AWS4-HMAC-SHA256" && u.Query().Get("X-Amz-Signature") != ""
+}
+
+// resolveVerifiedUpscaleCDNURL verifies an operator-signed CDN Type D delivery URL
+// (e.g. cdn.beeftv.cn) and mints a short-lived COS SigV4 GET URL for that exact
+// key so the isolated reference-validator inspects it over Guangzhou COS without
+// pulling media bytes into the API process.
+func resolveVerifiedUpscaleCDNURL(ctx context.Context, imageURL, videoURL string) (string, string, bool) {
+	if !referenceValidatorConfigured() || (imageURL == "") == (videoURL == "") {
+		return imageURL, videoURL, false
+	}
+	raw := imageURL
+	expected := ObjectKindTransientImage
+	if videoURL != "" {
+		raw = videoURL
+		expected = ObjectKindTransientVideo
+	}
+	if cosObjectStore != nil && cosObjectStore.cdn != nil {
+		if key, ok := cosObjectStore.cdn.Verify(raw); ok && isCOSObjectKey(key) && isManagedUpscaleCOSKey(key, expected) {
+			signed, err := cosObjectStore.SignedURL(ctx, key, referenceValidatorTimeout)
+			if err == nil && signed != "" {
+				if videoURL != "" {
+					return "", signed, true
+				}
+				return signed, "", true
+			}
+		}
+	}
+	if expected == ObjectKindTransientVideo && cosVideoStore != nil && cosVideoStore.cdn != nil {
+		if key, ok := cosVideoStore.cdn.Verify(raw); ok && common.IsCOSPrimaryVideoKey(key) && isManagedUpscaleCOSKey(key, expected) {
+			signed, err := cosVideoStore.SignedURL(ctx, key, referenceValidatorTimeout)
+			if err == nil && signed != "" {
+				return "", signed, true
+			}
+		}
+	}
+	return imageURL, videoURL, false
+}
+
 func CanInspectManagedUpscaleSource(imageURL, videoURL string) bool {
 	if !referenceValidatorConfigured() || (imageURL == "") == (videoURL == "") {
 		return false
@@ -47,32 +95,35 @@ func CanInspectManagedUpscaleSource(imageURL, videoURL string) bool {
 	if err != nil {
 		return false
 	}
-	return isManagedUpscaleValidatorHost(u.Host) && isSignedCOSReferenceURL(u, strings.TrimPrefix(u.Path, "/"), expected)
+	return isManagedUpscaleValidatorHostForKind(u.Host, expected) && isSignedCOSUpscaleURL(u, strings.TrimPrefix(u.Path, "/"), expected)
 }
 
 func isManagedUpscaleValidatorHost(host string) bool {
+	return isManagedUpscaleValidatorHostForKind(host, ObjectKindTransientImage)
+}
+
+func isManagedUpscaleValidatorHostForKind(host string, expected ObjectKind) bool {
 	if !validReferenceValidatorHost(host) {
 		return false
 	}
+	var allowedHost string
 	if configuredHost := strings.TrimSpace(os.Getenv("REFERENCE_VALIDATOR_COS_HOST")); configuredHost != "" {
-		return host == configuredHost
-	}
-	if region := strings.TrimSpace(os.Getenv("COS_OBJECT_REGION")); region != "" && region != "ap-guangzhou" {
+		allowedHost = configuredHost
+	} else if region := strings.TrimSpace(os.Getenv("COS_OBJECT_REGION")); region != "" && region != "ap-guangzhou" {
+		return false
+	} else if cosObjectStore != nil && cosObjectStore.R2ObjectStore != nil && strings.TrimSpace(cosObjectStore.bucket) != "" {
+		allowedHost = strings.TrimSpace(cosObjectStore.bucket) + ".cos.ap-guangzhou.myqcloud.com"
+	} else if bucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET")); bucket != "" {
+		allowedHost = bucket + ".cos.ap-guangzhou.myqcloud.com"
+	} else {
 		return false
 	}
-	if cosObjectStore != nil && cosObjectStore.R2ObjectStore != nil {
-		if bucket := strings.TrimSpace(cosObjectStore.bucket); bucket != "" {
-			return host == bucket+".cos.ap-guangzhou.myqcloud.com"
-		}
-	}
-	if bucket := strings.TrimSpace(os.Getenv("COS_OBJECT_BUCKET")); bucket != "" {
-		return host == bucket+".cos.ap-guangzhou.myqcloud.com"
-	}
-	return false
+	return validValidatorTransferTargetHost(host, allowedHost, expected == ObjectKindTransientVideo)
 }
 
 // InspectUpscaleSource inspects an upscale image or video source, routing only
-// signed managed Guangzhou COS transient uploads to the isolated reference
+// signed managed Guangzhou COS transient uploads (including COS primary video
+// objects and verified first-party CDN delivery URLs) to the isolated reference
 // validator and all other public HTTPS URLs to bounded direct inspection.
 func InspectUpscaleSource(ctx context.Context, imageURL, videoURL string) (UpscaleSourceMeta, error) {
 	return InspectUpscaleSourceWithMaxVideoSeconds(ctx, imageURL, videoURL, FalUpscaleMaxVideoSeconds)
@@ -84,6 +135,9 @@ func InspectUpscaleSource(ctx context.Context, imageURL, videoURL string) (Upsca
 func InspectUpscaleSourceWithMaxVideoSeconds(ctx context.Context, imageURL, videoURL string, maxVideoSeconds float64) (UpscaleSourceMeta, error) {
 	if maxVideoSeconds <= 0 {
 		maxVideoSeconds = FalUpscaleMaxVideoSeconds
+	}
+	if !CanInspectManagedUpscaleSource(imageURL, videoURL) {
+		imageURL, videoURL, _ = resolveVerifiedUpscaleCDNURL(ctx, imageURL, videoURL)
 	}
 	if CanInspectManagedUpscaleSource(imageURL, videoURL) {
 		meta, err := InspectManagedUpscaleSource(ctx, imageURL, videoURL)
@@ -218,7 +272,7 @@ func validUpscaleValidationRequest(job referenceValidationRequest, allowedHost s
 	}
 	nonce, nonceErr := hex.DecodeString(job.Nonce)
 	now := time.Now().Unix()
-	return isSignedCOSReferenceURL(source, job.Key, expected) && source.Host == allowedHost && validBytes && nonceErr == nil && len(nonce) == 16 && job.ExpiresAt > now && job.ExpiresAt <= now+120
+	return isSignedCOSUpscaleURL(source, job.Key, expected) && validValidatorTransferTargetHost(source.Host, allowedHost, expected == ObjectKindTransientVideo) && validBytes && nonceErr == nil && len(nonce) == 16 && job.ExpiresAt > now && job.ExpiresAt <= now+120
 }
 
 func inspectUpscaleValidationSource(ctx context.Context, source *referenceCapabilitySource, job referenceValidationRequest) (referenceValidationReceipt, error) {

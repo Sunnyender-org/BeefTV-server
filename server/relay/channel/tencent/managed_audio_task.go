@@ -425,6 +425,17 @@ func (a *ManagedAudioTaskAdaptor) DoResponse(c *gin.Context, resp *http.Response
 			common.SetContextKey(c, constant.ContextKeyExecPool, pool)
 		}
 		resp.Header.Del(constant.HeaderBeefTVExecPool)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			if len(raw) > 0 {
+				c.Set(service.VideoProviderDiagnosticKey, strings.TrimSpace(string(raw)))
+			}
+			c.Set("video_submission_rejected", true)
+			if retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After")); retryAfter != "" {
+				c.Set("video_provider_retry_after", retryAfter)
+			}
+			return "", nil, service.TaskErrorWrapperLocal(errors.New("当前音频生成通道繁忙，本次未扣费，请稍后重试"), "audio_rate_limited", http.StatusTooManyRequests)
+		}
 	}
 	fail := func(message string) (string, []byte, *dto.TaskError) {
 		return "", nil, service.TaskErrorWrapperLocal(errors.New(message), "audio_result_unknown", 502)

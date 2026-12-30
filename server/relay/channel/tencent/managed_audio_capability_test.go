@@ -82,7 +82,7 @@ func TestManagedAudioCapabilityMatchesNativeValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "zh_female_cancan_uranus_bigtts", gjson.GetBytes(raw, "voice").String())
 	require.Equal(t, "zh_female_cancan_uranus_bigtts", gjson.GetBytes(raw, "references.0.speaker").String())
-	require.Equal(t, 1.2, gjson.GetBytes(raw, "audio_config.speech_rate").Float())
+	require.Equal(t, int64(20), gjson.GetBytes(raw, "audio_config.speech_rate").Int())
 	require.Equal(t, int64(2), gjson.GetBytes(raw, "audio_config.pitch_rate").Int())
 	require.Equal(t, 1.3, gjson.GetBytes(raw, "audio_config.loudness_rate").Float())
 	require.Equal(t, "mp3", gjson.GetBytes(raw, "audio_config.format").String())

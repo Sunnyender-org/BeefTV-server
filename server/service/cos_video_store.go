@@ -40,7 +40,23 @@ type COSVideoStore struct {
 }
 
 var cosVideoStore *COSVideoStore
-var errCOSVideoObjectMissing = errors.New("COS video object missing")
+
+// ErrCOSVideoObjectMissing indicates a managed COS video object no longer exists
+// (for example, expired by bucket lifecycle rules).
+var ErrCOSVideoObjectMissing = errors.New("COS video object missing")
+var errCOSVideoObjectMissing = ErrCOSVideoObjectMissing
+
+// IsManagedVideoObjectMissing reports whether err indicates that a managed
+// video object has expired or been removed from object storage.
+func IsManagedVideoObjectMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrCOSVideoObjectMissing) || isObjectNotFound(err) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "object not found")
+}
 var cosVideoBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}-[0-9]{5,20}$`)
 var cosMainlandRegion = regexp.MustCompile(`^ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)$`)
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -137,7 +138,7 @@ func (r tokenHubSeedAudioReference) hasSource() bool {
 type tokenHubSeedAudioConfig struct {
 	Format         string   `json:"format,omitempty"`
 	SampleRate     *int     `json:"sample_rate,omitempty"`
-	SpeechRate     *float64 `json:"speech_rate,omitempty"`
+	SpeechRate     *int     `json:"speech_rate,omitempty"`
 	LoudnessRate   *float64 `json:"loudness_rate,omitempty"`
 	PitchRate      *int     `json:"pitch_rate,omitempty"`
 	EnableSubtitle *bool    `json:"enable_subtitle,omitempty"`
@@ -294,11 +295,46 @@ func buildTokenHubSeedAudioRequest(info *relaycommon.RelayInfo, request dto.Audi
 		TextPrompt:   request.Input,
 		OutputFormat: "hex",
 	}
+	var metadataSpeechRate *float64
 	if len(request.Metadata) > 0 {
+		var metaProbe struct {
+			AudioConfig *struct {
+				SpeechRate *float64 `json:"speech_rate"`
+			} `json:"audio_config"`
+		}
+		if err := common.Unmarshal(request.Metadata, &metaProbe); err == nil && metaProbe.AudioConfig != nil && metaProbe.AudioConfig.SpeechRate != nil {
+			v := *metaProbe.AudioConfig.SpeechRate
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, errors.New("audio_config.speech_rate must be a finite number")
+			}
+			metadataSpeechRate = &v
+			// Strip speech_rate before unmarshaling into the strict *int struct so
+			// float multipliers (e.g. 0.5, 1.15) are converted cleanly below.
+			var rawMeta map[string]json.RawMessage
+			if err := common.Unmarshal(request.Metadata, &rawMeta); err == nil {
+				var rawAudioCfg map[string]json.RawMessage
+				if rawAC, ok := rawMeta["audio_config"]; ok && common.Unmarshal(rawAC, &rawAudioCfg) == nil {
+					delete(rawAudioCfg, "speech_rate")
+					if updatedAC, err := common.Marshal(rawAudioCfg); err == nil {
+						rawMeta["audio_config"] = updatedAC
+						if sanitized, err := common.Marshal(rawMeta); err == nil {
+							request.Metadata = sanitized
+						}
+					}
+				}
+			}
+		}
 		if err := common.Unmarshal(request.Metadata, out); err != nil {
 			return nil, fmt.Errorf("metadata must be a JSON object matching the TokenHub Seed-Audio body: %w", err)
 		}
 		out.Model = upstreamModel
+		if metadataSpeechRate != nil {
+			if out.AudioConfig == nil {
+				out.AudioConfig = &tokenHubSeedAudioConfig{}
+			}
+			rate := normaliseTokenHubSeedAudioSpeechRate(*metadataSpeechRate)
+			out.AudioConfig.SpeechRate = &rate
+		}
 	}
 	if strings.TrimSpace(request.Input) != "" {
 		out.TextPrompt = request.Input
@@ -351,9 +387,6 @@ func buildTokenHubSeedAudioRequest(info *relaycommon.RelayInfo, request dto.Audi
 	if request.Speed != nil && out.AudioConfig.SpeechRate == nil {
 		rate := normaliseTokenHubSeedAudioSpeechRate(*request.Speed)
 		out.AudioConfig.SpeechRate = &rate
-	} else if out.AudioConfig.SpeechRate != nil {
-		rate := normaliseTokenHubSeedAudioSpeechRate(*out.AudioConfig.SpeechRate)
-		out.AudioConfig.SpeechRate = &rate
 	}
 	if request.Volume != nil && out.AudioConfig.LoudnessRate == nil {
 		loudness := normaliseTokenHubSeedAudioLoudnessRate(*request.Volume)
@@ -375,12 +408,24 @@ func buildTokenHubSeedAudioRequest(info *relaycommon.RelayInfo, request dto.Audi
 	return out, nil
 }
 
-func normaliseTokenHubSeedAudioSpeechRate(v float64) float64 {
+func normaliseTokenHubSeedAudioSpeechRate(v float64) int {
+	// TokenHub /v1/wand/tts/sync_tts expects audio_config.speech_rate as an
+	// integer percentage delta in [-50, 100] (0 = 1.0x, -50 = 0.5x, 100 = 2.0x).
+	// Callers sending OpenAI-style multipliers in [0.5, 2.0] are converted to
+	// match normalizeSeedAudio10Speed in billing estimation.
+	var rate int
 	if v >= 0.5 && v <= 2.0 {
-		return math.Round(v*100) / 100
+		rate = int(math.Round((v - 1.0) * 100.0))
+	} else {
+		rate = int(math.Round(v))
 	}
-	converted := 1.0 + (v / 100.0)
-	return math.Round(math.Min(2.0, math.Max(0.5, converted))*100) / 100
+	if rate < -50 {
+		return -50
+	}
+	if rate > 100 {
+		return 100
+	}
+	return rate
 }
 
 func normaliseTokenHubSeedAudioLoudnessRate(v float64) float64 {
