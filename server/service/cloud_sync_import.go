@@ -88,15 +88,13 @@ func resolveTrustedRemoteImportURL(ctx context.Context, syncStore CloudSyncBlobS
 	if clean == "" {
 		return "", false, newCloudSyncError(http.StatusBadRequest, "invalid_request", "source_url 不能为空")
 	}
-	if normalizeCloudSyncStorageBackend(storageBackend) == model.CloudSyncStorageBackendCOSGlobal {
-		cosSync, ok := syncStore.(*COSCloudSyncStore)
-		if !ok || cosSync == nil {
-			return "", false, nil
+	isGlobal := normalizeCloudSyncStorageBackend(storageBackend) == model.CloudSyncStorageBackendCOSGlobal
+	if isGlobal {
+		if cosSync, ok := syncStore.(*COSCloudSyncStore); ok && cosSync != nil {
+			if isDirectCOSBucketPresignedURL(clean, cosSync.Bucket(), cosSync.Region()) || isRegionalCOSHostURL(clean, cosSync.Region()) {
+				return clean, true, nil
+			}
 		}
-		if isDirectCOSBucketPresignedURL(clean, cosSync.Bucket(), cosSync.Region()) || isRegionalCOSHostURL(clean, cosSync.Region()) {
-			return clean, true, nil
-		}
-		return "", false, nil
 	}
 	// Tier 1a: signed image/object CDN Type D URL -> internal COS SigV4 GET.
 	if cosObjectStore != nil && cosObjectStore.cdn != nil {
@@ -162,7 +160,7 @@ func resolveTrustedRemoteImportURL(ctx context.Context, syncStore CloudSyncBlobS
 				return "", false, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "签名内部云同步对象读取地址失败")
 			}
 			// Ensure we returned a direct COS presigned URL (not the CDN URL again).
-			if isGuangzhouCOSHostURL(signed) {
+			if isRegionalCOSHostURL(signed, cosSync.Region()) {
 				return signed, true, nil
 			}
 			if cosSync.presigner != nil && cosSync.bucket != "" {
@@ -180,7 +178,8 @@ func resolveTrustedRemoteImportURL(ctx context.Context, syncStore CloudSyncBlobS
 	// Tier 2: guaranteed Guangzhou COS region presigned HTTPS URLs only (internal 169.254.0.47).
 	// Arbitrary .cn hostnames are intentionally excluded so DNS pointing overseas
 	// cannot silently pull external bytes across the Guangzhou 5Mbps public pipe.
-	if isGuangzhouCOSHostURL(clean) {
+	// Global COS spaces only admit official delivery buckets via Tier 1a-1d and same-region COS above.
+	if !isGlobal && isGuangzhouCOSHostURL(clean) {
 		return clean, true, nil
 	}
 	// Tier 3: unmanaged / overseas URL — explicitly decline server-side Guangzhou fetch.

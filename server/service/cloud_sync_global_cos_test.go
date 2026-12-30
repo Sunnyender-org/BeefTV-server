@@ -1,11 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
@@ -190,4 +193,73 @@ func TestGlobalCOSValidatorAndImportSecurity(t *testing.T) {
 	referenceValidatorSourceTransport = nil
 	require.Same(t, globalValidatorSourceTransferTransport, resolveValidatorSourceTransferTransport(svAllowed))
 	require.Same(t, validatorSourceTransferTransport, resolveValidatorSourceTransferTransport(gzSameApp))
+}
+
+func TestCloudSyncGlobalCOSCrossRegionDeliveryImport(t *testing.T) {
+	require.True(t, isOwnMediaHost("api.beeftv.ai"))
+	require.True(t, isOwnMediaHost("beeftv.ai"))
+
+	_, _, objStore, _, _ := setupImportTestEnv(t, 10<<20, 5<<20)
+	svStore := &COSCloudSyncStore{bucket: "beeftv-sync-global-1234567890", region: "na-siliconvalley", isGlobalCOS: true}
+	svAllowed := "beeftv-sync-global-1234567890.cos.na-siliconvalley.myqcloud.com"
+	gzSameAppSigned := "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/gen/img.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+	gzSameAppUnsigned := "https://beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com/gen/img.png"
+	gzOtherAppSigned := "https://beeftv-prod-9999999999.cos.ap-guangzhou.myqcloud.com/gen/img.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+	gzArbitrarySigned := "https://other-bucket-1234567890.cos.ap-guangzhou.myqcloud.com/gen/img.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+
+	// resolveTrustedRemoteImportURL with cos_global admits official delivery bucket presigned URLs.
+	presignedOfficial := "https://" + objStore.bucket + ".cos." + objStore.Region() + ".myqcloud.com/gen/img.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+	resolvedOfficial, okOfficial, err := resolveTrustedRemoteImportURL(context.Background(), svStore, model.CloudSyncStorageBackendCOSGlobal, presignedOfficial)
+	require.NoError(t, err)
+	require.True(t, okOfficial)
+	require.Equal(t, presignedOfficial, resolvedOfficial)
+
+	// Tier 1c: api.beeftv.ai /v1/images/proxy?t=<v2token> resolves to an internal COS GET URL.
+	objID := bytes.Repeat([]byte{0xcd}, 16)
+	proxyToken, err := EncodeProxyV2Token(getImageDelivery().keyring, ProxyV2Claims{
+		Namespace:    deliveryNamespaceGPTImage,
+		Kind:         ObjectKindTransientImage,
+		ObjectID:     objID,
+		COS:          true,
+		DigestPrefix: []byte{1, 2, 3, 4, 5, 6, 7, 8},
+		Expiry:       time.Now().Add(10 * time.Minute),
+	})
+	require.NoError(t, err)
+	resolvedProxy, okProxy, err := resolveTrustedRemoteImportURL(context.Background(), svStore, model.CloudSyncStorageBackendCOSGlobal, "https://api.beeftv.ai/v1/images/proxy?t="+url.QueryEscape(proxyToken))
+	require.NoError(t, err)
+	require.True(t, okProxy)
+	require.Contains(t, resolvedProxy, objStore.bucket+".cos."+objStore.Region()+".myqcloud.com")
+
+	// Arbitrary non-delivery Guangzhou COS buckets remain rejected for cos_global.
+	_, okArb, err := resolveTrustedRemoteImportURL(context.Background(), svStore, model.CloudSyncStorageBackendCOSGlobal, gzArbitrarySigned)
+	require.NoError(t, err)
+	require.False(t, okArb)
+
+	// Validator source URL checks: global host accepts signed same-AppID GZ COS only.
+	require.True(t, isAllowedCloudSyncImportSourceURL(gzSameAppSigned, svAllowed))
+	require.False(t, isAllowedCloudSyncImportSourceURL(gzSameAppUnsigned, svAllowed))
+	require.False(t, isAllowedCloudSyncImportSourceURL(gzOtherAppSigned, svAllowed))
+	// Guangzhou validator must still reject overseas SV COS URLs.
+	gzAllowed := "beeftv-sync-1234567890.cos.ap-guangzhou.myqcloud.com"
+	require.False(t, isAllowedCloudSyncImportSourceURL("https://"+svAllowed+"/sync/blobs/v1/u1/ab/cd", gzAllowed))
+
+	// Cross-region Guangzhou COS IP/DNS checks: strictly public unicast only (never 169.254.0.47).
+	gzHost := "beeftv-prod-1234567890.cos.ap-guangzhou.myqcloud.com"
+	require.True(t, isAllowedGlobalCOSImportSourceIP(gzHost, net.ParseIP("159.75.57.118")))
+	require.False(t, isAllowedGlobalCOSImportSourceIP(gzHost, net.ParseIP("169.254.0.47")))
+	require.False(t, isAllowedGlobalCOSImportSourceIP(gzHost, net.ParseIP("10.0.0.5")))
+	require.False(t, isAllowedGlobalCOSImportSourceIP(gzHost, net.ParseIP("169.254.169.254")))
+	// Same-region SV COS still allows intranet 169.254.0.47.
+	require.True(t, isAllowedGlobalCOSImportSourceIP(svAllowed, net.ParseIP("169.254.0.47")))
+
+	origLookup := validatorTransferLookupIP
+	t.Cleanup(func() { validatorTransferLookupIP = origLookup })
+	validatorTransferLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("159.75.57.118")}}, nil
+	}
+	require.True(t, validCloudSyncDNSForAllowedHost(context.Background(), gzSameAppSigned, svAllowed))
+	validatorTransferLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("169.254.0.47")}}, nil
+	}
+	require.False(t, validCloudSyncDNSForAllowedHost(context.Background(), gzSameAppSigned, svAllowed))
 }

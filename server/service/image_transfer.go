@@ -51,7 +51,7 @@ func isOwnMediaHost(host string) bool {
 	if normalized == "" {
 		return false
 	}
-	if isBeefTVHost(normalized) {
+	if isBeefTVHost(normalized) || isBeefTVGlobalHost(normalized) {
 		return true
 	}
 	switch normalized {
