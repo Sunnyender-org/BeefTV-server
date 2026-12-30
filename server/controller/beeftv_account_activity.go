@@ -7,9 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
@@ -29,6 +32,7 @@ type beefTVActivityUsageItem struct {
 	Summary   string `json:"summary"`
 	Quota     int64  `json:"quota"`
 	AmountCNY string `json:"amount_cny"`
+	AmountUSD string `json:"amount_usd,omitempty"`
 	Credits   int64  `json:"credits"`
 }
 
@@ -41,6 +45,8 @@ type beefTVActivityTopUpItem struct {
 	Status          string `json:"status"`
 	AmountCNY       string `json:"amount_cny"`
 	CreditCNY       string `json:"credit_cny"`
+	AmountUSD       string `json:"amount_usd,omitempty"`
+	CreditUSD       string `json:"credit_usd,omitempty"`
 	Credits         int64  `json:"credits"`
 	CreatedAt       int64  `json:"created_at"`
 	CompletedAt     int64  `json:"completed_at,omitempty"`
@@ -107,6 +113,10 @@ func activityUsageKind(logType int) string {
 }
 
 func redactActivityUsageSummary(entry *model.Log) string {
+	return redactActivityUsageSummaryForSite(entry, false)
+}
+
+func redactActivityUsageSummaryForSite(entry *model.Log, isGlobal bool) string {
 	if entry == nil {
 		return ""
 	}
@@ -115,11 +125,33 @@ func redactActivityUsageSummary(entry *model.Log) string {
 			var other map[string]any
 			if err := json.Unmarshal([]byte(entry.Other), &other); err == nil {
 				if msg, ok := other[model.LogOtherUserMessage].(string); ok && strings.TrimSpace(msg) != "" {
-					return strings.TrimSpace(msg)
+					trimmed := strings.TrimSpace(msg)
+					if isGlobal && containsHan(trimmed) {
+						return "Request failed"
+					}
+					return trimmed
 				}
 			}
 		}
+		if isGlobal {
+			return "Request failed"
+		}
 		return "请求未成功"
+	}
+	if isGlobal {
+		switch entry.Type {
+		case model.LogTypeConsume:
+			if strings.TrimSpace(entry.ModelName) != "" {
+				return "Model usage"
+			}
+			return "Compute usage"
+		case model.LogTypeTopup:
+			return "Top up"
+		case model.LogTypeRefund:
+			return "Refund"
+		default:
+			return "Account update"
+		}
 	}
 	switch entry.Type {
 	case model.LogTypeConsume:
@@ -134,6 +166,15 @@ func redactActivityUsageSummary(entry *model.Log) string {
 	default:
 		return "账户变动"
 	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
 }
 
 func activityAPIError(c *gin.Context, status int, code, message string) {
@@ -204,17 +245,45 @@ func mapActivityTopUpItem(order *model.TopUp) beefTVActivityTopUpItem {
 	return item
 }
 
+func mapActivityTopUpItemForMarket(order *model.TopUp, isGlobal bool) beefTVActivityTopUpItem {
+	if isGlobal {
+		payValue := decimal.NewFromFloat(order.Money).StringFixed(2)
+		creditValue := payValue
+		if order.Amount > 0 && common.QuotaPerUnit > 0 {
+			creditValue = decimal.NewFromInt(order.Amount).Div(decimal.NewFromFloat(common.QuotaPerUnit)).StringFixed(2)
+		}
+		if payValue == "0.00" && creditValue != "0.00" {
+			payValue = creditValue
+		}
+		return beefTVActivityTopUpItem{
+			Id:              order.Id,
+			TradeNo:         order.TradeNo,
+			PaymentMethod:   order.PaymentMethod,
+			PaymentCurrency: "USD",
+			PaymentAmount:   payValue,
+			Status:          order.Status,
+			AmountUSD:       payValue,
+			CreditUSD:       creditValue,
+			CreatedAt:       order.CreateTime,
+			CompletedAt:     order.CompleteTime,
+		}
+	}
+	return mapActivityTopUpItem(order)
+}
+
 func GetBeefTVAccountActivity(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
 	}
 	userID := user.Id
+	site := middleware.GetSiteContext(c)
+	isGlobal := site.Market == service.SiteMarketGlobal
 
 	tab := strings.ToLower(strings.TrimSpace(c.DefaultQuery("tab", beefTVActivityTabUsage)))
 	if tab != beefTVActivityTabUsage && tab != beefTVActivityTabTopUps && tab != beefTVActivityTabLots {
-		activityAPIError(c, http.StatusBadRequest, "invalid_tab", "不支持的明细类型")
+		activityAPIError(c, http.StatusBadRequest, "invalid_tab", beefTVSiteMsg(c, "不支持的明细类型", "Unsupported activity tab."))
 		return
 	}
 
@@ -233,18 +302,24 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 	}
 
 	market := model.WalletMarketEnterprise
+	currency := "CNY"
+	if isGlobal {
+		market = model.WalletMarketGlobal
+		currency = "USD"
+	}
 	data := gin.H{
 		"tab":       tab,
 		"page":      page,
 		"page_size": pageSize,
+		"currency":  currency,
 	}
-	appendBeefTVWalletFields(data, userID)
+	appendBeefTVWalletFieldsForMarket(data, userID, market)
 
 	switch tab {
 	case beefTVActivityTabUsage:
 		logs, total, err := model.GetUserConsoleLogs(userID, 0, 0, 0, "", "", offset, pageSize, "", "", false, market)
 		if err != nil {
-			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", "消费明细读取失败，请稍后重试")
+			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", beefTVSiteMsg(c, "消费明细读取失败，请稍后重试", "Unable to load usage history. Please try again later."))
 			return
 		}
 		items := make([]beefTVActivityUsageItem, 0, len(logs))
@@ -253,16 +328,22 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 				continue
 			}
 			q := int64(entry.Quota)
-			items = append(items, beefTVActivityUsageItem{
+			formatted := quotaToCNYFixed(q)
+			row := beefTVActivityUsageItem{
 				Id:        entry.Id,
 				CreatedAt: entry.CreatedAt,
 				Kind:      activityUsageKind(entry.Type),
 				ModelName: strings.TrimSpace(entry.ModelName),
-				Summary:   redactActivityUsageSummary(entry),
+				Summary:   redactActivityUsageSummaryForSite(entry, isGlobal),
 				Quota:     q,
-				AmountCNY: quotaToCNYFixed(q),
-				Credits:   activityQuotaToCredits(q),
-			})
+			}
+			if isGlobal {
+				row.AmountUSD = formatted
+			} else {
+				row.AmountCNY = formatted
+				row.Credits = activityQuotaToCredits(q)
+			}
+			items = append(items, row)
 		}
 		data["total"] = total
 		data["has_more"] = int64(offset+len(items)) < total
@@ -275,7 +356,7 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 		}
 		topups, total, err := model.GetUserTopUps(userID, pageInfo, market)
 		if err != nil {
-			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", "充值记录读取失败，请稍后重试")
+			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", beefTVSiteMsg(c, "充值记录读取失败，请稍后重试", "Unable to load top-up history. Please try again later."))
 			return
 		}
 		items := make([]beefTVActivityTopUpItem, 0, len(topups))
@@ -283,14 +364,14 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 			if order == nil {
 				continue
 			}
-			items = append(items, mapActivityTopUpItem(order))
+			items = append(items, mapActivityTopUpItemForMarket(order, isGlobal))
 		}
 		data["total"] = total
 		data["has_more"] = int64(offset+len(items)) < total
 		data["items"] = items
 
 	case beefTVActivityTabLots:
-		if !common.IsBizCreditsEnabled() || model.DB == nil || !model.DB.Migrator().HasTable(&model.BizCreditLot{}) {
+		if isGlobal || !common.IsBizCreditsEnabled() || model.DB == nil || !model.DB.Migrator().HasTable(&model.BizCreditLot{}) {
 			data["total"] = int64(0)
 			data["has_more"] = false
 			data["items"] = []beefTVActivityLotItem{}
@@ -300,7 +381,7 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 		var total int64
 		base := model.DB.Model(&model.BizCreditLot{}).Where("user_id = ?", userID)
 		if err := base.Count(&total).Error; err != nil {
-			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", "积分有效期读取失败，请稍后重试")
+			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", beefTVSiteMsg(c, "积分有效期读取失败，请稍后重试", "Unable to load credit expiration records. Please try again later."))
 			return
 		}
 		var lots []model.BizCreditLot
@@ -309,7 +390,7 @@ func GetBeefTVAccountActivity(c *gin.Context) {
 			Limit(pageSize).
 			Offset(offset).
 			Find(&lots).Error; err != nil {
-			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", "积分有效期读取失败，请稍后重试")
+			activityAPIError(c, http.StatusInternalServerError, "activity_read_failed", beefTVSiteMsg(c, "积分有效期读取失败，请稍后重试", "Unable to load credit expiration records. Please try again later."))
 			return
 		}
 		items := make([]beefTVActivityLotItem, 0, len(lots))

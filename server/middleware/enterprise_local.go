@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"net/http"
@@ -177,10 +178,14 @@ func enterpriseWebAuthRoute(method, path string) bool {
 func RequireEnterpriseSite() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if GetSiteContext(c).Market != service.SiteMarketEnterprise {
+			msg := "此服务仅对 BeefTV 企业站开放"
+			if i18n.GetLangFromContext(c) == i18n.LangEn {
+				msg = "This endpoint is only available on the BeefTV enterprise site."
+			}
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"success": false,
 				"code":    "invalid_request",
-				"message": "此服务仅对 BeefTV 企业站开放",
+				"message": msg,
 			})
 			return
 		}

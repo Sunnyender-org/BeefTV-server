@@ -69,7 +69,29 @@ button{padding:10px 20px;border:0;border-radius:8px;background:#f5f6f8;color:#0f
 </html>`))
 
 func appendBeefTVWalletFields(payload gin.H, userID int) {
+	appendBeefTVWalletFieldsForMarket(payload, userID, model.WalletMarketEnterprise)
+}
+
+func appendBeefTVWalletFieldsForMarket(payload gin.H, userID int, walletMarket string) {
 	if payload == nil || userID <= 0 || common.QuotaPerUnit <= 0 {
+		return
+	}
+	if walletMarket == model.WalletMarketGlobal {
+		wallet, err := model.GetUserWalletForMarket(userID, model.WalletMarketGlobal)
+		if err != nil {
+			return
+		}
+		displayQuota := wallet.Quota
+		if displayQuota < 0 {
+			displayQuota = 0
+		}
+		balanceUSD := decimal.NewFromInt(int64(displayQuota)).
+			Div(decimal.NewFromFloat(common.QuotaPerUnit)).
+			StringFixed(2)
+		payload["currency"] = "USD"
+		payload["quota"] = wallet.Quota
+		payload["quota_per_unit"] = int64(common.QuotaPerUnit)
+		payload["balance_usd"] = balanceUSD
 		return
 	}
 	now := time.Now()
@@ -228,8 +250,36 @@ func desktopAvailableCNYPayMethods(c *gin.Context, userID int) []map[string]stri
 
 func GetBeefTVTopUpInfo(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
+		return
+	}
+	site := middleware.GetSiteContext(c)
+	if site.Market == service.SiteMarketGlobal {
+		cfg := setting.GetGlobalAnywayConfiguration()
+		link, hasCardLink := cfg.PaymentLinkForMethod(setting.AnywayPaymentMethodCard)
+		cardReady := service.IsGlobalAnywayConfigurationReady(cfg) && hasCardLink && link.FlexibleAmount
+		data := gin.H{
+			"currency":            "USD",
+			"enable_online_topup": false,
+			"pay_methods":         []map[string]string{},
+			"min_topup":           setting.AnywayMinCreditUSD,
+			"max_topup":           setting.AnywayMaxCreditUSD,
+			"amount_options":      []int{10, 29, 79, 249},
+			"topup_bonus":         gin.H{"enabled": false, "tiers": []any{}},
+			"enable_card_topup":   cardReady,
+		}
+		if cardReady {
+			data["card"] = gin.H{
+				"payment_currency": "USD",
+				"credit_currency":  "USD",
+				"min_amount":       setting.AnywayMinCreditUSD,
+				"max_amount":       setting.AnywayMaxCreditUSD,
+				"usd_cny_rate":     "",
+			}
+		}
+		appendBeefTVWalletFieldsForMarket(data, user.Id, model.WalletMarketGlobal)
+		common.ApiSuccess(c, data)
 		return
 	}
 	payMethods := desktopAvailableCNYPayMethods(c, user.Id)
@@ -271,16 +321,25 @@ type beefTVTopUpCheckoutRequest struct {
 
 func CreateBeefTVTopUpCheckout(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
 	}
+	site := middleware.GetSiteContext(c)
 	var req beefTVTopUpCheckoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值参数无效"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值参数无效", "Invalid top-up parameters.")})
 		return
 	}
 	method := strings.ToLower(strings.TrimSpace(req.PaymentMethod))
+	if site.Market == service.SiteMarketGlobal {
+		if method != "card" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Please choose card payment."})
+			return
+		}
+		createBeefTVGlobalCardCheckout(c, user.Id, req)
+		return
+	}
 	switch method {
 	case "card":
 		createBeefTVCardCheckout(c, user.Id, req)
@@ -289,6 +348,131 @@ func CreateBeefTVTopUpCheckout(c *gin.Context) {
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请选择有效的支付方式"})
 	}
+}
+
+func createBeefTVGlobalCardCheckout(c *gin.Context, userID int, req beefTVTopUpCheckoutRequest) {
+	site := middleware.GetSiteContext(c)
+	config := setting.GetGlobalAnywayConfiguration()
+	link, ok := config.PaymentLinkForMethod(setting.AnywayPaymentMethodCard)
+	if !service.IsGlobalAnywayConfigurationReady(config) || !ok || !link.FlexibleAmount {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Card checkout is not available right now. Please try again later."})
+		return
+	}
+	minCreditMinor := int64(setting.AnywayMinCreditUSD) * 100
+	maxCreditMinor := int64(setting.AnywayMaxCreditUSD) * 100
+	var (
+		transaction    *model.PaymentTransaction
+		order          *model.TopUp
+		quotePayMinor  int64
+		desiredCredit  int64
+	)
+	if strings.TrimSpace(req.TradeNo) != "" {
+		var existingOrder model.TopUp
+		if err := model.DB.Where("trade_no = ? AND user_id = ?", strings.TrimSpace(req.TradeNo), userID).First(&existingOrder).Error; err != nil || existingOrder.WalletMarket() != model.WalletMarketGlobal {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Top-up order not found."})
+			return
+		}
+		if existingOrder.Status != common.TopUpStatusPending || existingOrder.PaymentMethod != "anyway" {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "This order can no longer be resumed. Please check its status."})
+			return
+		}
+		var existingTx model.PaymentTransaction
+		if err := model.DB.Where(
+			"top_up_id = ? AND market = ? AND provider = ? AND product_id = ? AND payment_method = ?",
+			existingOrder.Id, model.WalletMarketGlobal, "anyway", model.GlobalFlexibleCreditProductID, setting.AnywayPaymentMethodCard,
+		).First(&existingTx).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Top-up order not found."})
+			return
+		}
+		if existingTx.Status != model.PaymentStatusPending {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "This order can no longer be resumed. Please check its status."})
+			return
+		}
+		order = &existingOrder
+		transaction = &existingTx
+		if strings.TrimSpace(req.AmountUSD.String()) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Please provide the USD amount to reopen this checkout."})
+			return
+		}
+		creditMinor, parseErr := model.USDStringToMinor(req.AmountUSD.String())
+		if parseErr != nil || creditMinor < minCreditMinor || creditMinor > maxCreditMinor {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": checkoutCreditRangeMessage()})
+			return
+		}
+		desiredCredit = creditMinor
+		payMinor, payErr := model.PayMinorFromCreditMinor(desiredCredit, transaction.RechargePayRateBps)
+		if payErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": checkoutCreditRangeMessage()})
+			return
+		}
+		quotePayMinor = payMinor
+	} else {
+		creditMinor, parseErr := model.USDStringToMinor(req.AmountUSD.String())
+		if parseErr != nil || creditMinor < minCreditMinor || creditMinor > maxCreditMinor {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": checkoutCreditRangeMessage()})
+			return
+		}
+		desiredCredit = creditMinor
+		var err error
+		transaction, order, err = model.CreateGlobalPaymentOrder(model.GlobalPaymentOrder{
+			UserID:             userID,
+			Provider:           "anyway",
+			PaymentMethod:      setting.AnywayPaymentMethodCard,
+			ProductID:          model.GlobalFlexibleCreditProductID,
+			PaymentAmountMinor: 0,
+			PaymentCurrency:    "USD",
+			QuotaGranted:       0,
+			Source:             firstNonEmptyCookieOrQuery(c, "utm_source", "beefapi_source"),
+			Medium:             firstNonEmptyCookieOrQuery(c, "utm_medium", "beefapi_medium"),
+			Campaign:           firstNonEmptyCookieOrQuery(c, "utm_campaign", "beefapi_campaign"),
+			ClickID:            businessFirstNonEmpty(strings.TrimSpace(c.Query("click_id")), strings.TrimSpace(c.Query("utm_content"))),
+			EntryHost:          site.EntryHost,
+		})
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Unable to create top-up order. Please try again later."})
+			return
+		}
+		payMinor, payErr := model.PayMinorFromCreditMinor(desiredCredit, transaction.RechargePayRateBps)
+		if payErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Unable to calculate checkout amount."})
+			return
+		}
+		quotePayMinor = payMinor
+	}
+	intendedAmount := model.FormatUSDMinor(quotePayMinor)
+	checkoutURL, err := service.AnywayCheckoutURL(link.PaymentLink, order.TradeNo, userID, transaction.Source, intendedAmount)
+	if err != nil {
+		if strings.TrimSpace(req.TradeNo) == "" {
+			withOrderLock(order.TradeNo, func() {
+				_, _ = model.ApplyAnywayPaymentFailureEvent(model.AnywayPaymentEventInput{
+					EventID:       "checkout_url_failed_" + order.TradeNo,
+					EventType:     "checkout.failed",
+					ReferenceID:   order.TradeNo,
+					PayloadDigest: common.Sha256([]byte(order.TradeNo + err.Error())),
+				})
+			})
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Unable to open card checkout. Please try again later."})
+		return
+	}
+	creditQuota, quotaErr := model.QuotaGrantedFromPaidMinor(quotePayMinor, transaction.RechargePayRateBps)
+	if quotaErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Unable to calculate credit amount."})
+		return
+	}
+	creditMinor, creditErr := model.CreditMinorFromPaidMinor(quotePayMinor, transaction.RechargePayRateBps)
+	if creditErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Unable to calculate credit amount."})
+		return
+	}
+	common.ApiSuccess(c, gin.H{
+		"checkout_url":   checkoutURL,
+		"trade_no":       order.TradeNo,
+		"transaction_id": transaction.Id,
+		"payment_method": "card",
+		"amount":         gin.H{"currency": "USD", "value": intendedAmount},
+		"credit":         gin.H{"currency": "USD", "value": model.FormatUSDMinor(creditMinor), "quota": creditQuota},
+	})
 }
 
 func createBeefTVCardCheckout(c *gin.Context, userID int, req beefTVTopUpCheckoutRequest) {
@@ -876,28 +1060,33 @@ func LaunchEnterpriseTopUp(c *gin.Context) {
 // Route: GET /v1/beeftv/topup/status (TokenAuth + DesktopTopUpStatusRateLimit)
 func GetBeefTVTopUpStatus(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
 	}
+	site := middleware.GetSiteContext(c)
+	expectedMarket := model.WalletMarketEnterprise
+	if site.Market == service.SiteMarketGlobal {
+		expectedMarket = model.WalletMarketGlobal
+	}
 	tradeNo := strings.TrimSpace(c.Query("trade_no"))
 	if tradeNo == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值订单号不能为空"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值订单号不能为空", "Order ID is required.")})
 		return
 	}
 	var order model.TopUp
 	dbErr := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&order).Error
 	if dbErr != nil {
 		if errors.Is(dbErr, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值订单不存在", "Top-up order not found.")})
 			return
 		}
 		log.Printf("beeftv topup status 查询订单失败: trade_no=%s user_id=%d err=%v", tradeNo, user.Id, dbErr)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "查询订单状态暂不可用，请稍后重试"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": beefTVSiteMsg(c, "查询订单状态暂不可用，请稍后重试", "Unable to check order status right now. Please try again shortly.")})
 		return
 	}
-	if order.WalletMarket() != model.WalletMarketEnterprise {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+	if order.WalletMarket() != expectedMarket {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值订单不存在", "Top-up order not found.")})
 		return
 	}
 	payload := gin.H{
@@ -905,34 +1094,43 @@ func GetBeefTVTopUpStatus(c *gin.Context) {
 		"status":   order.Status,
 		"settled":  order.Status == common.TopUpStatusSuccess,
 	}
-	appendBeefTVWalletFields(payload, user.Id)
+	appendBeefTVWalletFieldsForMarket(payload, user.Id, expectedMarket)
 	common.ApiSuccess(c, payload)
 }
 
 func ReconcileBeefTVTopUp(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	_, _, user, ok := loadBeefTVConnection(c)
+	_, _, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
+	}
+	site := middleware.GetSiteContext(c)
+	expectedMarket := model.WalletMarketEnterprise
+	if site.Market == service.SiteMarketGlobal {
+		expectedMarket = model.WalletMarketGlobal
 	}
 	var req struct {
 		TradeNo string `json:"trade_no"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.TradeNo) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "充值订单号不能为空"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值订单号不能为空", "Order ID is required.")})
 		return
 	}
 	tradeNo := strings.TrimSpace(req.TradeNo)
 	loadOrder := func() (model.TopUp, bool) {
 		var item model.TopUp
-		if err := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&item).Error; err != nil || item.WalletMarket() != model.WalletMarketEnterprise {
+		if err := model.DB.Where("trade_no = ? AND user_id = ?", tradeNo, user.Id).First(&item).Error; err != nil || item.WalletMarket() != expectedMarket {
 			return model.TopUp{}, false
 		}
 		return item, true
 	}
 	order, exists := loadOrder()
 	if !exists {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "充值订单不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "充值订单不存在", "Top-up order not found.")})
+		return
+	}
+	if site.Market == service.SiteMarketGlobal {
+		reconcileBeefTVGlobalCardOrder(c, user.Id, &order)
 		return
 	}
 	if serveDesktopTopUpReconcileCacheIfPending(c, user.Id, order) {
@@ -1006,6 +1204,129 @@ func reconcileBeefTVWeChatNativeOrder(c *gin.Context, userID int, order *model.T
 	storeDesktopTopUpReconcilePendingCache(*order, payload)
 	appendBeefTVWalletFields(payload, userID)
 	common.ApiSuccess(c, payload)
+}
+
+func reconcileBeefTVGlobalCardOrder(c *gin.Context, userID int, order *model.TopUp) {
+	respond := func(payload gin.H) {
+		appendBeefTVWalletFieldsForMarket(payload, userID, model.WalletMarketGlobal)
+		common.ApiSuccess(c, payload)
+	}
+	if order.Status == common.TopUpStatusSuccess {
+		respond(gin.H{"status": common.TopUpStatusSuccess, "credited": false, "settled": true})
+		return
+	}
+	if order.Status != common.TopUpStatusPending {
+		respond(gin.H{"status": order.Status, "credited": false, "settled": false})
+		return
+	}
+	var payment model.PaymentTransaction
+	if err := model.DB.Where("top_up_id = ? AND market = ? AND provider = ?", order.Id, model.WalletMarketGlobal, "anyway").First(&payment).Error; err != nil {
+		respond(gin.H{
+			"status":      common.TopUpStatusPending,
+			"credited":    false,
+			"settled":     false,
+			"retry_after": 10,
+			"message":     "Waiting for payment confirmation. Your balance will update automatically once completed.",
+		})
+		return
+	}
+	providerOrderID := strings.TrimSpace(payment.ProviderOrderID)
+	if providerOrderID == "" {
+		respond(gin.H{
+			"status":      common.TopUpStatusPending,
+			"credited":    false,
+			"settled":     false,
+			"retry_after": 10,
+			"message":     "Waiting for payment confirmation. Your balance will update automatically once completed.",
+		})
+		return
+	}
+	config := setting.GetGlobalAnywayConfiguration()
+	if !service.IsGlobalAnywayConfigurationReady(config) {
+		respond(gin.H{
+			"status":      common.TopUpStatusPending,
+			"credited":    false,
+			"settled":     false,
+			"retry_after": 15,
+			"message":     "Payment verification is temporarily unavailable. Your balance will update automatically once confirmed.",
+		})
+		return
+	}
+	authoritative, err := getAnywayOrder(providerOrderID, config)
+	if err != nil {
+		respond(gin.H{
+			"status":      common.TopUpStatusPending,
+			"credited":    false,
+			"settled":     false,
+			"retry_after": 15,
+			"message":     "Unable to verify payment status right now. Please check again shortly.",
+		})
+		return
+	}
+	if authoritative.OrderID != providerOrderID || authoritative.MerchantReference != order.TradeNo {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Payment details did not match this order. Please contact support with your order ID."})
+		return
+	}
+	if !strings.EqualFold(authoritative.Currency, "USD") {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Payment currency did not match this order. Please contact support with your order ID."})
+		return
+	}
+	if authoritative.Refunded || authoritative.AmountRefunded > 0 || authoritative.Disputed || strings.EqualFold(authoritative.Status, "REFUNDED") {
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "This payment is refunded or disputed. Please contact support with your order ID."})
+		return
+	}
+	if strings.EqualFold(authoritative.Status, "FAILED") {
+		var failErr error
+		withOrderLock(order.TradeNo, func() {
+			_, failErr = model.ApplyAnywayPaymentFailureEvent(model.AnywayPaymentEventInput{
+				EventID:         "reconcile_failed_" + authoritative.OrderID,
+				EventType:       "order.failed",
+				ReferenceID:     order.TradeNo,
+				ProviderOrderID: authoritative.OrderID,
+				PayloadDigest:   common.Sha256([]byte(authoritative.OrderID + authoritative.Status)),
+			})
+		})
+		if failErr != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Unable to update failed order status. Please try again shortly."})
+			return
+		}
+		status := common.TopUpStatusExpired
+		if fresh := model.GetTopUpById(order.Id); fresh != nil {
+			status = fresh.Status
+		}
+		respond(gin.H{"status": status, "credited": false, "settled": status == common.TopUpStatusSuccess})
+		return
+	}
+	if strings.EqualFold(authoritative.Status, "PAID") {
+		digest, _ := common.Marshal(authoritative)
+		var (
+			credited bool
+			applyErr error
+		)
+		withOrderLock(order.TradeNo, func() {
+			credited, _, applyErr = applyVerifiedAnywayOrder(authoritative, config, "reconcile_"+authoritative.OrderID, "order.paid", common.Sha256(digest))
+		})
+		if applyErr != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "Unable to finalize payment confirmation. Please contact support with your order ID."})
+			return
+		}
+		if !credited {
+			if fresh := model.GetTopUpById(order.Id); fresh != nil && fresh.Status != common.TopUpStatusSuccess {
+				respond(gin.H{"status": fresh.Status, "credited": false, "settled": false})
+				return
+			}
+		}
+		queueGlobalTopUpReceipt(credited, authoritative.MerchantReference)
+		respond(gin.H{"status": common.TopUpStatusSuccess, "credited": credited, "settled": true})
+		return
+	}
+	respond(gin.H{
+		"status":      common.TopUpStatusPending,
+		"credited":    false,
+		"settled":     false,
+		"retry_after": 10,
+		"message":     "Waiting for payment confirmation. Your balance will update automatically once completed.",
+	})
 }
 
 func reconcileBeefTVCardOrder(c *gin.Context, userID int, tradeNo string) {

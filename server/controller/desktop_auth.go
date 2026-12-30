@@ -374,13 +374,18 @@ func CancelDesktopAuth(c *gin.Context) {
 
 func GetBeefTVConnection(c *gin.Context) {
 	setDesktopAuthResponseHeaders(c)
-	device, token, user, ok := loadBeefTVConnection(c)
+	device, token, user, ok := loadBeefTVMembershipConnection(c)
 	if !ok {
 		return
 	}
 	_ = device
+	site := middleware.GetSiteContext(c)
+	market := site.Market
+	if market == "" {
+		market = service.SiteMarketEnterprise
+	}
 	payload := gin.H{
-		"market":   service.SiteMarketEnterprise,
+		"market":   market,
 		"account":  desktopAuthAccountView(user),
 		"token_id": token.Id,
 		"key_name": token.Name,
@@ -388,7 +393,11 @@ func GetBeefTVConnection(c *gin.Context) {
 	if catalogETag := setEnterpriseCatalogETagHeader(c); catalogETag != "" {
 		payload["catalog_etag"] = catalogETag
 	}
-	appendBeefTVWalletFields(payload, user.Id)
+	walletMarket := model.WalletMarketEnterprise
+	if site.Market == service.SiteMarketGlobal {
+		walletMarket = model.WalletMarketGlobal
+	}
+	appendBeefTVWalletFieldsForMarket(payload, user.Id, walletMarket)
 	now := time.Now()
 	if membership, err := model.ResolveEffectiveUserMembership(user.Id, now.Unix()); err == nil {
 		payload["membership"] = membership
