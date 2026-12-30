@@ -399,7 +399,11 @@ func GetPricing(c *gin.Context) {
 
 	usableGroup = service.GetUserUsableGroups(group)
 	if isGlobalPricebook {
-		usableGroup = map[string]string{ratio_setting.GlobalUSDPricebookGroup: "BeefAPI"}
+		groupLabel := "BeefAPI"
+		if service.IsDedicatedBeefTVServer() || service.ResolveSiteContext(c.Request.Host).Brand == "beeftv" {
+			groupLabel = "BeefTV"
+		}
+		usableGroup = map[string]string{ratio_setting.GlobalUSDPricebookGroup: groupLabel}
 	}
 	pricing = filterPricingByUsableGroups(pricing, usableGroup)
 	// check groupRatio contains usableGroup

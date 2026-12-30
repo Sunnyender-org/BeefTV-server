@@ -110,7 +110,7 @@ const analyticsEntryMap = {
 const IS_GLOBAL_HOST = isBeefTVGlobalHost();
 const GLOBAL_SIDEBAR_COPY = IS_GLOBAL_HOST
   ? {
-      brand: 'BeefAPI',
+      brand: 'BeefTV',
       dashboard: 'Overview',
       apiKeys: 'API Keys',
       usage: 'Usage',
@@ -129,7 +129,7 @@ const GLOBAL_SIDEBAR_COPY = IS_GLOBAL_HOST
       compute: 'Deployments',
     }
   : {
-      brand: 'BeefAPI',
+      brand: 'BeefTV',
       dashboard: '概览',
       apiKeys: 'API Key',
       usage: '用量记录',

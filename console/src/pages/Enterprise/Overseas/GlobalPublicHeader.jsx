@@ -28,8 +28,8 @@ import { beefTVDocsOrigin, isBeefTVSite, siteBrand } from '../../../helpers/site
 import '../../../components/layout/GlobalPublicHeader.css';
 
 export const GLOBAL_PUBLIC_HEADER_COPY = {
-  brandHome: 'BeefAPI 首页',
-  brand: 'BeefAPI',
+  brandHome: 'BeefTV 首页',
+  brand: 'BeefTV',
   primaryNavigation: '主导航',
   pricing: '模型与价格',
   docs: '开发文档',

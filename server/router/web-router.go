@@ -298,14 +298,21 @@ func globalAppShellMiddleware(indexPage []byte) gin.HandlerFunc {
 func serveGlobalAppShell(c *gin.Context, indexPage []byte) {
 	page := strings.Replace(string(indexPage), `<html lang="zh">`, `<html lang="en">`, 1)
 	page = strings.Replace(page, `<html lang="zh-CN">`, `<html lang="en">`, 1)
+	isBeefTV := service.ResolveSiteContext(c.Request.Host).Brand == "beeftv"
 	title, description := globalAppShellTitle, globalAppShellDescription
-	if normalizeEnglishPublicPath(c.Request.URL.Path) == "/status" {
+	if isBeefTV {
+		title = "BeefTV"
+		description = "AI filmmaking & short-drama creation workspace."
+		page = strings.ReplaceAll(page, `href="/logo.png"`, `href="/account-ui/beeftv/favicon.svg"`)
+	} else if normalizeEnglishPublicPath(c.Request.URL.Path) == "/status" {
 		title = "Status | BeefAPI"
 		description = "Model-route observations on BeefAPI. Open the page to load current status."
 		page = strings.Replace(page, `<div id="root"></div>`, `<div id="root"><main><h1>Model availability</h1><p>Open this page with JavaScript enabled to load current route observations and hourly history. No current status is included in this initial response.</p><p>For request failures, read the <a href="/docs/errors">error guide</a> or contact <a href="mailto:support@beefapi.com">support</a>.</p></main></div>`, 1)
 	}
 	page = injectGlobalAppMetadata(page, title, description)
-	page = injectEnglishShareMeta(page, title, description, englishPublicCanonicalURL(c.Request.URL.Path))
+	if !isBeefTV {
+		page = injectEnglishShareMeta(page, title, description, englishPublicCanonicalURL(c.Request.URL.Path))
+	}
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Content-Language", "en")
 	status := http.StatusOK

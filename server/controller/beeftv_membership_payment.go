@@ -133,16 +133,24 @@ type beefTVMembershipCheckoutRequest struct {
 }
 
 func projectBeefTVMembershipOrder(o model.BeefTVMembershipOrder) gin.H {
+	return projectBeefTVMembershipOrderForMarket(o, "")
+}
+
+func projectBeefTVMembershipOrderForMarket(o model.BeefTVMembershipOrder, market string) gin.H {
 	currency := strings.ToUpper(strings.TrimSpace(o.Currency))
 	if currency == "" {
 		currency = "CNY"
+	}
+	planName := o.PlanName
+	if market != "" {
+		planName = service.LocalizePlanNameForMarket(market, o.PlanCode, o.PlanName)
 	}
 	amountStr := decimal.New(o.AmountFen, -2).StringFixed(2)
 	view := gin.H{
 		"trade_no":               o.TradeNo,
 		"action":                 o.Action,
 		"plan_code":              o.PlanCode,
-		"plan_name":              o.PlanName,
+		"plan_name":              planName,
 		"billing_cycle":          o.BillingCycle,
 		"team_public_id":         o.TeamPublicID,
 		"created_team_public_id": o.CreatedTeamPublicID,
@@ -168,9 +176,13 @@ func projectBeefTVMembershipOrder(o model.BeefTVMembershipOrder) gin.H {
 }
 
 func projectBeefTVMembershipOrders(orders []model.BeefTVMembershipOrder) []gin.H {
+	return projectBeefTVMembershipOrdersForMarket(orders, "")
+}
+
+func projectBeefTVMembershipOrdersForMarket(orders []model.BeefTVMembershipOrder, market string) []gin.H {
 	out := make([]gin.H, 0, len(orders))
 	for _, o := range orders {
-		out = append(out, projectBeefTVMembershipOrder(o))
+		out = append(out, projectBeefTVMembershipOrderForMarket(o, market))
 	}
 	return out
 }
@@ -183,8 +195,9 @@ func ListBeefTVMembershipOrders(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt("id")
+	site := middleware.GetSiteContext(c)
 	orderCurrency := "CNY"
-	if middleware.GetSiteContext(c).Market == service.SiteMarketGlobal {
+	if site.Market == service.SiteMarketGlobal {
 		orderCurrency = "USD"
 	}
 	orders, err := model.ListUserBeefTVMembershipOrdersForCurrency(userID, 20, orderCurrency)
@@ -193,7 +206,7 @@ func ListBeefTVMembershipOrders(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"orders": projectBeefTVMembershipOrders(orders),
+		"orders": projectBeefTVMembershipOrdersForMarket(orders, site.Market),
 	})
 }
 
@@ -357,7 +370,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 			"description":    quote.Description,
 			"checkout_url":   session.URL,
 			"expires_at":     expiresAt.Format(time.RFC3339),
-			"order":          projectBeefTVMembershipOrder(*order),
+			"order":          projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 		return
 
@@ -445,7 +458,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 			"description":    quote.Description,
 			"code_url":       orderResp.CodeURL,
 			"expires_at":     orderResp.ExpiresAt.Format(time.RFC3339),
-			"order":          projectBeefTVMembershipOrder(*order),
+			"order":          projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 
 	case PaymentMethodAlipayDirect:
@@ -562,7 +575,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 				"width":      beefTVMembershipAlipayQRWidth,
 			},
 			"expires_at": expiresAt.Format(time.RFC3339),
-			"order":      projectBeefTVMembershipOrder(*order),
+			"order":      projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 	}
 }
@@ -606,7 +619,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{
 			"status":  common.TopUpStatusSuccess,
 			"settled": true,
-			"order":   projectBeefTVMembershipOrder(*order),
+			"order":   projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 		return
 	}
@@ -614,7 +627,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{
 			"status":  order.Status,
 			"settled": false,
-			"order":   projectBeefTVMembershipOrder(*order),
+			"order":   projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 		return
 	}
@@ -632,7 +645,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
 				"message":     "Checkout session is not confirmed yet. Please check again shortly.",
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -646,7 +659,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
 				"message":     "Unable to verify payment status right now. Please try again shortly.",
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -667,7 +680,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 					"settled":     false,
 					"retry_after": beefTVMembershipReconcileRetryAfterSec,
 					"message":     "Unable to verify payment status right now. Please try again shortly.",
-					"order":       projectBeefTVMembershipOrder(*order),
+					"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 				})
 				return
 			}
@@ -684,7 +697,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 					"status":      common.TopUpStatusSuccess,
 					"settled":     true,
 					"trade_state": authoritative.Status,
-					"order":       projectBeefTVMembershipOrder(*completedOrder),
+					"order":       projectBeefTVMembershipOrderForMarket(*completedOrder, middleware.GetSiteContext(c).Market),
 				}
 				if res != nil {
 					payload["membership"] = res.Membership
@@ -705,7 +718,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 					"settled":     false,
 					"trade_state": authoritative.Status,
 					"retry_after": beefTVMembershipReconcileRetryAfterSec,
-					"order":       projectBeefTVMembershipOrder(*order),
+					"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 				})
 				return
 			}
@@ -719,7 +732,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 			"settled":     false,
 			"trade_state": session.Status,
 			"retry_after": beefTVMembershipReconcileRetryAfterSec,
-			"order":       projectBeefTVMembershipOrder(*order),
+			"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 		})
 		return
 
@@ -744,7 +757,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
 				"message":     "查询支付结果失败，请稍后重试",
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -776,7 +789,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"status":      common.TopUpStatusSuccess,
 				"settled":     true,
 				"trade_state": tx.TradeState,
-				"order":       projectBeefTVMembershipOrder(*completedOrder),
+				"order":       projectBeefTVMembershipOrderForMarket(*completedOrder, middleware.GetSiteContext(c).Market),
 			}
 			if res != nil {
 				payload["membership"] = res.Membership
@@ -798,7 +811,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"trade_state": tx.TradeState,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -824,7 +837,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
 				"message":     "查询支付结果失败，请稍后重试",
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -838,7 +851,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"trade_state": "ACQ.TRADE_NOT_EXIST",
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -876,7 +889,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"status":      common.TopUpStatusSuccess,
 				"settled":     true,
 				"trade_state": res.TradeStatus,
-				"order":       projectBeefTVMembershipOrder(*completedOrder),
+				"order":       projectBeefTVMembershipOrderForMarket(*completedOrder, middleware.GetSiteContext(c).Market),
 			}
 			if subRes != nil {
 				payload["membership"] = subRes.Membership
@@ -895,7 +908,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 				"settled":     false,
 				"trade_state": res.TradeStatus,
 				"retry_after": beefTVMembershipReconcileRetryAfterSec,
-				"order":       projectBeefTVMembershipOrder(*order),
+				"order":       projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 			})
 			return
 		}
@@ -915,7 +928,7 @@ func expireOrReturnSettledMembershipOrder(c *gin.Context, order *model.BeefTVMem
 			"status":      common.TopUpStatusSuccess,
 			"settled":     true,
 			"trade_state": tradeState,
-			"order":       projectBeefTVMembershipOrder(*latest),
+			"order":       projectBeefTVMembershipOrderForMarket(*latest, middleware.GetSiteContext(c).Market),
 		})
 		return
 	}
@@ -933,7 +946,7 @@ func expireOrReturnSettledMembershipOrder(c *gin.Context, order *model.BeefTVMem
 		"status":      view.Status,
 		"settled":     view.Status == common.TopUpStatusSuccess,
 		"trade_state": tradeState,
-		"order":       projectBeefTVMembershipOrder(view),
+		"order":       projectBeefTVMembershipOrderForMarket(view, middleware.GetSiteContext(c).Market),
 	})
 }
 
@@ -1233,7 +1246,7 @@ func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 		"trade_no": order.TradeNo,
 		"status":   order.Status,
 		"settled":  order.Status == common.TopUpStatusSuccess,
-		"order":    projectBeefTVMembershipOrder(*order),
+		"order":    projectBeefTVMembershipOrderForMarket(*order, middleware.GetSiteContext(c).Market),
 	})
 }
 

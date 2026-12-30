@@ -180,6 +180,7 @@ func GetStatus(c *gin.Context) {
 		applyGlobalStatusBoundary(data)
 		if site.Brand == "beeftv" {
 			data["logo"] = "/account-ui/beeftv/favicon.svg"
+			data["docs_link"] = "https://github.com/glanderness/BeefTV#readme"
 		}
 	}
 
@@ -253,7 +254,11 @@ func applyGlobalStatusBoundary(data gin.H) {
 	data["wechat_qrcode"] = ""
 	data["footer_html"] = ""
 	data["top_up_link"] = ""
-	data["docs_link"] = "https://global.beefapi.com/docs"
+	if common.IsDedicatedBeefTVServer() {
+		data["docs_link"] = "https://github.com/glanderness/BeefTV#readme"
+	} else {
+		data["docs_link"] = "https://global.beefapi.com/docs"
+	}
 	data["chats"] = ""
 	data["api_info_enabled"] = false
 	data["announcements_enabled"] = false

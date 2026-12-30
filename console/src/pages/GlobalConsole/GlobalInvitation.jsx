@@ -32,7 +32,7 @@ import './invitation.css';
 
 export const GLOBAL_INVITATION_COPY = {
   title: 'Invitations',
-  subtitle: 'Share BeefAPI. Earn commission.',
+  subtitle: 'Share BeefTV. Earn commission.',
   activity: 'Your activity',
   ratePaused: 'Commission is currently paused.',
   completed: 'Completed',

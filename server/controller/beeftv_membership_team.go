@@ -427,7 +427,7 @@ func GetBeefTVMembership(c *gin.Context) {
 	}
 	orders, _ := model.ListUserBeefTVMembershipOrdersForCurrency(userID, 15, currency)
 	planViews := buildBeefTVPlanViews(plans)
-	orderViews := projectBeefTVMembershipOrders(orders)
+	orderViews := projectBeefTVMembershipOrdersForMarket(orders, site.Market)
 	if isGlobal {
 		if personal != nil {
 			personalCopy := *personal
@@ -450,11 +450,6 @@ func GetBeefTVMembership(c *gin.Context) {
 				effCopy.PlanName = service.LocalizePlanNameForMarket(site.Market, effCopy.PlanCode, effCopy.PlanName)
 				tv["membership"] = &effCopy
 			}
-		}
-		for _, ov := range orderViews {
-			code, _ := ov["plan_code"].(string)
-			name, _ := ov["plan_name"].(string)
-			ov["plan_name"] = service.LocalizePlanNameForMarket(site.Market, code, name)
 		}
 	}
 	common.ApiSuccess(c, gin.H{

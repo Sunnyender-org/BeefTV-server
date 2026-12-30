@@ -41,7 +41,7 @@ export const FIRST_REQUEST_COPY = {
   step2Number: '02',
   step2Title: '复制请求',
   step2Copy: '文本接入示例。请使用模型列表中实际可用的模型。',
-  pasteHint: '将 $BEEFAPI_KEY 替换为你创建的密钥。',
+  pasteHint: '将 $BEEFTV_KEY 替换为你创建的密钥。',
   loadingKey: '正在读取所选密钥…',
   codeLabel: 'curl',
   copy: '复制',

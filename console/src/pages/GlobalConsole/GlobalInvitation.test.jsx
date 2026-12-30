@@ -76,7 +76,7 @@ describe('invitation activity presentation', () => {
   test('retains the global commission percentage and paused state', () => {
     const document = renderInvitation({ copy: GLOBAL_INVITATION_COPY });
     expect(document.querySelector('.invitation-rate-value').textContent).toBe('12.5%');
-    expect(document.body.textContent).toContain('Share BeefAPI. Earn commission.');
+    expect(document.body.textContent).toContain('Share BeefTV. Earn commission.');
     expect(document.querySelector('[aria-label="邀请规则与分享"]')).toBeNull();
     const paused = renderInvitation({ copy: GLOBAL_INVITATION_COPY, summaryOverrides: { rate: 0 } });
     expect(paused.body.textContent).toContain('Commission is currently paused.');

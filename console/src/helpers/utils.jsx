@@ -86,7 +86,7 @@ export function isRoot() {
 export function getSystemName() {
   if (isBeefTVSite()) return siteBrand().name;
   let system_name = localStorage.getItem('system_name');
-  if (!system_name) return 'BeefAPI';
+  if (!system_name) return 'BeefTV';
   return system_name;
 }
 

@@ -50,7 +50,7 @@ export async function loadEnterpriseDashboardSnapshot(
 }
 
 export const FIRST_REQUEST_MODEL = 'gpt-5.6-sol';
-export const FIRST_REQUEST_KEY_PLACEHOLDER = '$BEEFAPI_KEY';
+export const FIRST_REQUEST_KEY_PLACEHOLDER = '$BEEFTV_KEY';
 
 export const formatRevealedApiKey = (raw) => {
   const key = String(raw || '').trim();
@@ -70,7 +70,7 @@ export const buildFirstCallCurl = (apiKey, model = FIRST_REQUEST_MODEL) =>
   `curl ${window.location.origin}/v1/chat/completions \\
   -H "Authorization: Bearer ${apiKey}" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello from BeefAPI"}]}'`;
+  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello from BeefTV"}]}'`;
 
 export const isGlobalCreditOrder = (order) =>
   order?.product_type === 'enterprise_credit' ||

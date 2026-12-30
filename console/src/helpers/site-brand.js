@@ -62,7 +62,7 @@ export function siteBrand(hostname) {
         logo: '/account-ui/beeftv/favicon.svg',
         help: '/help',
       }
-    : { name: 'BeefAPI', title: 'BeefAPI 企业版', logo: '/logo.png' };
+    : { name: 'BeefTV', title: 'BeefTV', logo: '/logo.png' };
 }
 
 export function accountLabel(user, hostname = globalThis.window?.location?.hostname) {

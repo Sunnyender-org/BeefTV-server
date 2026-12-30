@@ -374,6 +374,10 @@ func ListPublicModels(c *gin.Context) {
 	names := model.GetGroupEnabledModels(ratio_setting.GlobalUSDPricebookGroup)
 	resolveEndpoints := model.ResolveSupportEndpointTypesForGroups([]string{ratio_setting.GlobalUSDPricebookGroup})
 	out := make([]dto.OpenAIModels, 0, len(names))
+	defaultOwnedBy := "beefapi"
+	if service.IsDedicatedBeefTVServer() || service.ResolveSiteContext(c.Request.Host).Brand == "beeftv" {
+		defaultOwnedBy = "beeftv"
+	}
 	created := int64(1626777600) // 与 ListModels 默认 OwnedBy=custom 路径一致
 	for _, name := range names {
 		if isRetiredCatalogModel(name) {
@@ -386,7 +390,7 @@ func ListPublicModels(c *gin.Context) {
 			Id:                     name,
 			Object:                 "model",
 			Created:                int(created),
-			OwnedBy:                "beefapi",
+			OwnedBy:                defaultOwnedBy,
 			SupportedEndpointTypes: resolveEndpoints(name),
 		}
 		if oai, ok := openAIModelsMap[name]; ok {
