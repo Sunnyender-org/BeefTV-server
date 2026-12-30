@@ -1,5 +1,5 @@
 import { readCachedUser, expireUserSession } from '../../helpers/user-session';
-import { isBeefTVSite } from '../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite } from '../../helpers/site-brand';
 import { rateLimitMessage } from '../../helpers/rate-limit-toast';
 const HTML_CONTENT_TYPE_RE = /\b(?:text\/html|application\/xhtml\+xml)\b/i;
 let siteCheck;
@@ -27,15 +27,20 @@ function createResponseError(response, message, { retryAfter, data } = {}) {
 function buildNonJsonResponseError(response, fallbackMessage) {
   const status = typeof response?.status === 'number' ? response.status : 0;
   const retryAfter = readHeader(response, 'Retry-After');
+  const isEn = isBeefTVGlobalHost();
   let message;
   if (status === 429) {
-    message = rateLimitMessage(retryAfter, false);
+    message = rateLimitMessage(retryAfter, isEn);
   } else if (status >= 500) {
-    message = `服务暂时不可用（HTTP ${status}），请稍后重试。`;
+    message = isEn
+      ? `Service temporarily unavailable (HTTP ${status}). Please try again later.`
+      : `服务暂时不可用（HTTP ${status}），请稍后重试。`;
   } else if (status >= 400) {
-    message = `请求暂时无法完成（HTTP ${status}），请稍后重试。`;
+    message = isEn
+      ? `Request could not be completed (HTTP ${status}). Please try again.`
+      : `请求暂时无法完成（HTTP ${status}），请稍后重试。`;
   } else {
-    message = fallbackMessage || '服务响应异常，请稍后重试。';
+    message = fallbackMessage || (isEn ? 'Unexpected server response. Please try again later.' : '服务响应异常，请稍后重试。');
   }
   return createResponseError(response, message, { retryAfter });
 }
@@ -74,19 +79,29 @@ export async function verifyEnterpriseBackend() {
     })
       .then(async (response) => {
         const payload = await parseJsonResponse(response);
+        const ctx = payload.data?.site_context;
+        const isGlobal = isBeefTVGlobalHost();
+        const validEnterprise =
+          ctx?.market === 'enterprise' &&
+          (!isBeefTVSite() || ctx?.site_variant === 'beeftv');
+        const validGlobal =
+          isGlobal &&
+          ctx?.market === 'global' &&
+          ctx?.site_variant === 'global' &&
+          ctx?.brand === 'beeftv';
         if (
           !response.ok ||
           !payload.success ||
-          payload.data?.site_context?.market !== 'enterprise' ||
-          (isBeefTVSite() &&
-            payload.data?.site_context?.site_variant !== 'beeftv')
+          !(validEnterprise || validGlobal)
         )
           throw createResponseError(
             response,
             payload.message ||
-              (isBeefTVSite()
-                ? 'BeefTV 服务尚未就绪，请稍后重试。'
-                : '企业服务尚未就绪，请稍后重试。'),
+              (isGlobal
+                ? 'BeefTV service is not ready yet. Please try again later.'
+                : isBeefTVSite()
+                  ? 'BeefTV 服务尚未就绪，请稍后重试。'
+                  : '企业服务尚未就绪，请稍后重试。'),
             {
               retryAfter: readHeader(response, 'Retry-After'),
               data: payload.data,
@@ -126,12 +141,15 @@ export async function enterpriseRequest(path, options = {}) {
   const response = await enterpriseFetch(path, options);
   const retryAfter = readHeader(response, 'Retry-After');
   const payload = await parseJsonResponse(response);
+  const isEn = isBeefTVGlobalHost();
   if (!response.ok || !payload.success) {
     const message =
       payload.message ||
       (response.status === 429
-        ? rateLimitMessage(retryAfter, false)
-        : '请求未完成，请重试');
+        ? rateLimitMessage(retryAfter, isEn)
+        : isEn
+          ? 'Request failed. Please try again.'
+          : '请求未完成，请重试');
     throw createResponseError(response, message, {
       retryAfter,
       data: payload.data,

@@ -419,3 +419,44 @@ test('verifyEnterpriseBackend and enterpriseRequest guard HTML 502/504/200 respo
     Object.assign(globalThis, previous);
   }
 });
+
+test('verifyEnterpriseBackend accepts global BeefTV site_context on beeftv.ai hosts', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    sessionStorage: globalThis.sessionStorage,
+    window: globalThis.window,
+  };
+  const session = new Map();
+  globalThis.sessionStorage = {
+    getItem: (key) => session.get(key) || null,
+    setItem: (key, value) => session.set(key, String(value)),
+    removeItem: (key) => session.delete(key),
+  };
+  globalThis.window = {
+    location: { hostname: 'beeftv.ai', pathname: '/register', search: '', hash: '' },
+    sessionStorage: globalThis.sessionStorage,
+  };
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          site_context: { brand: 'beeftv', market: 'global', site_variant: 'global' },
+          quota_per_unit: 500000,
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  try {
+    const { resetEnterpriseSiteCheck, verifyEnterpriseBackend } =
+      await import('./enterprise-api.js');
+    resetEnterpriseSiteCheck();
+    const data = await verifyEnterpriseBackend();
+    expect(data.site_context.market).toBe('global');
+    expect(data.site_context.brand).toBe('beeftv');
+  } finally {
+    const { resetEnterpriseSiteCheck } = await import('./enterprise-api.js');
+    resetEnterpriseSiteCheck();
+    Object.assign(globalThis, previous);
+  }
+});

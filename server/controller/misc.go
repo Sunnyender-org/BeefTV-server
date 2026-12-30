@@ -178,6 +178,9 @@ func GetStatus(c *gin.Context) {
 			setting.AnywayPaymentMethodCrypto: creditPresetsForAnywayMethod(anywayConfig, setting.AnywayPaymentMethodCrypto),
 		}
 		applyGlobalStatusBoundary(data)
+		if site.Brand == "beeftv" {
+			data["logo"] = "/account-ui/beeftv/favicon.svg"
+		}
 	}
 
 	// 根据启用状态注入可选内容
@@ -243,6 +246,10 @@ func applyGlobalStatusBoundary(data gin.H) {
 	data["oidc_enabled"] = false
 	data["wechat_login"] = false
 	data["passkey_login"] = false
+	data["passkey_display_name"] = ""
+	data["passkey_rp_id"] = ""
+	data["passkey_origins"] = ""
+	data["custom_currency_symbol"] = "$"
 	data["wechat_qrcode"] = ""
 	data["footer_html"] = ""
 	data["top_up_link"] = ""
