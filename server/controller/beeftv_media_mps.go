@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -99,7 +100,8 @@ func CreateBeefTVMediaComposeJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.CreateBeefTVMediaComposeJob(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.CreateBeefTVMediaComposeJob(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -120,7 +122,8 @@ func CreateBeefTVMediaEditJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.CreateBeefTVMediaEditJob(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.CreateBeefTVMediaEditJob(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -141,7 +144,8 @@ func CreateBeefTVMediaTranscribeJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.CreateBeefTVMediaTranscribeJob(c.Request.Context(), c.GetInt("id"), teamID, req)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.CreateBeefTVMediaTranscribeJob(ctx, c.GetInt("id"), teamID, req)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -154,7 +158,8 @@ func GetBeefTVMediaJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.GetBeefTVMediaJobForSpace(c.Request.Context(), c.GetInt("id"), teamID, c.Param("job_id"))
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.GetBeefTVMediaJobForSpace(ctx, c.GetInt("id"), teamID, c.Param("job_id"))
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return
@@ -167,7 +172,8 @@ func GetBeefTVMediaQuota(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.GetBeefTVMediaQuotaForSpace(c.Request.Context(), c.GetInt("id"), teamID)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.GetBeefTVMediaQuotaForSpace(ctx, c.GetInt("id"), teamID)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return

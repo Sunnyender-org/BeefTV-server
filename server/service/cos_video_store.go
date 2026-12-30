@@ -59,6 +59,11 @@ func IsManagedVideoObjectMissing(err error) bool {
 }
 var cosVideoBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}-[0-9]{5,20}$`)
 var cosMainlandRegion = regexp.MustCompile(`^ap-(beijing|beijing-1|shanghai|guangzhou|chengdu|chongqing|nanjing)$`)
+var cosGlobalRegion = regexp.MustCompile(`^(na-(siliconvalley|ashburn)|ap-(singapore|tokyo|seoul|bangkok|jakarta|mumbai|hongkong)|eu-frankfurt|sa-saopaulo)$`)
+
+func isSupportedCOSRegion(region string) bool {
+	return cosMainlandRegion.MatchString(region) || cosGlobalRegion.MatchString(region)
+}
 
 func initCOSVideoStore(ctx context.Context) error {
 	cosVideoStore = nil

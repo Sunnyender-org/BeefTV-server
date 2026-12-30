@@ -182,27 +182,31 @@ func shouldUseSCFForEditOp(op string) bool {
 }
 
 func resolveBeefTVMediaSCFConfig() (BeefTVMediaSCFRuntimeConfig, error) {
-	sid, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_SCF_SECRET_ID", "BEEFTV_SCF_SECRET_ID_FILE")
+	return resolveBeefTVMediaSCFConfigWithPrefix("BEEFTV_SCF", tencentscf.DefaultRegion)
+}
+
+func resolveBeefTVMediaSCFConfigWithPrefix(prefix, defaultRegion string) (BeefTVMediaSCFRuntimeConfig, error) {
+	sid, err := common.ReadRestrictedSingleLineSecretFile(prefix+"_SECRET_ID", prefix+"_SECRET_ID_FILE")
 	if err != nil {
 		return BeefTVMediaSCFRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "scf_config_unavailable", "云端 FFmpeg SCF 计算服务未配置完整")
 	}
-	skey, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_SCF_SECRET_KEY", "BEEFTV_SCF_SECRET_KEY_FILE")
+	skey, err := common.ReadRestrictedSingleLineSecretFile(prefix+"_SECRET_KEY", prefix+"_SECRET_KEY_FILE")
 	if err != nil {
 		return BeefTVMediaSCFRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "scf_config_unavailable", "云端 FFmpeg SCF 计算服务未配置完整")
 	}
-	hmacRaw, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_SCF_HMAC_SECRET", "BEEFTV_SCF_HMAC_SECRET_FILE")
+	hmacRaw, err := common.ReadRestrictedSingleLineSecretFile(prefix+"_HMAC_SECRET", prefix+"_HMAC_SECRET_FILE")
 	if err != nil {
 		return BeefTVMediaSCFRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "scf_config_unavailable", "云端 FFmpeg SCF 计算服务未配置完整")
 	}
-	region := strings.TrimSpace(os.Getenv("BEEFTV_SCF_REGION"))
+	region := strings.TrimSpace(os.Getenv(prefix + "_REGION"))
 	if region == "" {
-		region = tencentscf.DefaultRegion
+		region = defaultRegion
 	}
-	ns := strings.TrimSpace(os.Getenv("BEEFTV_SCF_NAMESPACE"))
+	ns := strings.TrimSpace(os.Getenv(prefix + "_NAMESPACE"))
 	if ns == "" {
 		ns = tencentscf.DefaultNS
 	}
-	fn := strings.TrimSpace(os.Getenv("BEEFTV_SCF_FUNCTION_NAME"))
+	fn := strings.TrimSpace(os.Getenv(prefix + "_FUNCTION_NAME"))
 	if fn == "" {
 		fn = "beeftv-ffmpeg-worker"
 	}
@@ -213,8 +217,39 @@ func resolveBeefTVMediaSCFConfig() (BeefTVMediaSCFRuntimeConfig, error) {
 		SecretID:     sid,
 		SecretKey:    skey,
 		HMACSecret:   []byte(hmacRaw),
-		Endpoint:     strings.TrimSpace(os.Getenv("BEEFTV_SCF_ENDPOINT")),
+		Endpoint:     strings.TrimSpace(os.Getenv(prefix + "_ENDPOINT")),
 	}, nil
+}
+
+// resolveBeefTVMediaSCFConfigForBackend returns (cfg, enabled, err).
+// For cos_global, if BEEFTV_GLOBAL_SCF_REGION is empty it returns enabled=false
+// so edit jobs cleanly fall back to regional MPS instead of sending overseas
+// COS objects to Guangzhou SCF.
+func resolveBeefTVMediaSCFConfigForBackend(storageBackend string) (BeefTVMediaSCFRuntimeConfig, bool, error) {
+	if normalizeCloudSyncStorageBackend(storageBackend) == model.CloudSyncStorageBackendCOSGlobal {
+		for _, name := range []string{"BEEFTV_GLOBAL_SCF_SECRET_ID", "BEEFTV_GLOBAL_SCF_SECRET_KEY", "BEEFTV_GLOBAL_SCF_HMAC_SECRET"} {
+			if strings.TrimSpace(os.Getenv(name)) != "" {
+				return BeefTVMediaSCFRuntimeConfig{}, false, fmt.Errorf("%s must not be set; provide %s_FILE instead", name, name)
+			}
+		}
+		region := strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_SCF_REGION"))
+		if region == "" {
+			return BeefTVMediaSCFRuntimeConfig{}, false, nil
+		}
+		if !cosGlobalRegion.MatchString(region) {
+			return BeefTVMediaSCFRuntimeConfig{}, false, newCloudSyncError(http.StatusServiceUnavailable, "scf_config_unavailable", "海外 SCF 地域配置无效")
+		}
+		cfg, err := resolveBeefTVMediaSCFConfigWithPrefix("BEEFTV_GLOBAL_SCF", region)
+		if err != nil {
+			return BeefTVMediaSCFRuntimeConfig{}, false, err
+		}
+		return cfg, true, nil
+	}
+	cfg, err := resolveBeefTVMediaSCFConfig()
+	if err != nil {
+		return BeefTVMediaSCFRuntimeConfig{}, false, err
+	}
+	return cfg, true, nil
 }
 
 // presignMediaDirectInputGet bypasses CDN so Guangzhou SCF reads directly from
@@ -533,10 +568,13 @@ func reconcileBeefTVMediaSCFJob(
 	job *model.BeefTVMediaJob,
 	meta beefTVMediaJobMeta,
 ) (*model.BeefTVMediaJob, int64, error) {
-	scfCfg, cfgErr := resolveBeefTVMediaSCFConfig()
-	if cfgErr != nil {
-		logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media scf poll config missing job=%s: %v", job.PublicID, cfgErr))
+	scfCfg, scfEnabled, cfgErr := resolveBeefTVMediaSCFConfigForBackend(meta.effectiveStorageBackend())
+	if cfgErr != nil || !scfEnabled {
+		logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media scf poll config missing job=%s backend=%s: %v", job.PublicID, meta.effectiveStorageBackend(), cfgErr))
 		return job, 0, nil
+	}
+	if meta.effectiveStorageBackend() == model.CloudSyncStorageBackendCOSGlobal && cosGlobalRegion.MatchString(strings.TrimSpace(meta.SCFRegion)) {
+		scfCfg.Region = strings.TrimSpace(meta.SCFRegion)
 	}
 	expectedJobPrefix := fmt.Sprintf("sync/mps-out/v1/%s/%s/", mediaScopeFolder(space), job.PublicID)
 	if meta.SCFReceiptKey == "" || meta.SCFRequestSHA256 == "" || len(meta.ExpectedOutputs) == 0 {

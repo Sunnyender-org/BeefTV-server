@@ -250,7 +250,7 @@ func drainDeletingCloudSyncBlobsAll(ctx context.Context, store CloudSyncBlobStor
 }
 
 func drainDeletingCloudSyncBlobsInternal(ctx context.Context, store CloudSyncBlobStore, scoped bool, teamID, ownerUserID int, nowUnix int64, limit int) (int, int64) {
-	if (store == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
+	if (store == nil && GetGlobalCloudSyncCOSStore() == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
 		return 0, 0
 	}
 	drainStarted := time.Now()
@@ -519,7 +519,7 @@ func PurgeCloudSyncTrashForSpace(ctx context.Context, userID int, teamPublicID s
 func CleanupCloudSyncStorage(ctx context.Context, now time.Time) (CloudSyncCleanupResult, error) {
 	var result CloudSyncCleanupResult
 	store := GetCloudSyncBlobStore()
-	if (store == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
+	if (store == nil && GetGlobalCloudSyncCOSStore() == nil && GetGlobalCloudSyncR2Store() == nil) || model.DB == nil {
 		return result, nil
 	}
 	cfg := GetCloudSyncConfig()

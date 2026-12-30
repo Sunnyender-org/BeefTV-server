@@ -71,17 +71,6 @@ func CreateVideoReferenceFromSyncBlob(ctx context.Context, userID, tokenID int, 
 	if err != nil {
 		return VideoReferenceCompleteResult{}, err
 	}
-	syncSrc, ok := syncStore.(cosCloudSyncSource)
-	if !ok {
-		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
-	}
-	srcBucket := strings.TrimSpace(syncSrc.Bucket())
-	srcRegion := strings.TrimSpace(syncSrc.Region())
-	dstRegion := strings.TrimSpace(cosObjectStore.Region())
-	if !cosVideoBucket.MatchString(srcBucket) || srcRegion == "" || dstRegion == "" || !strings.EqualFold(srcRegion, dstRegion) {
-		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
-	}
-
 	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
 	if err != nil {
 		return VideoReferenceCompleteResult{}, err
@@ -98,7 +87,19 @@ func CreateVideoReferenceFromSyncBlob(ctx context.Context, userID, tokenID int, 
 	if !IsValidCloudSyncObjectKey(blob.ObjectKey) || !strings.HasPrefix(blob.ObjectKey, space.objectPrefix()) || !strings.HasSuffix(blob.ObjectKey, "/"+shaHex) {
 		return VideoReferenceCompleteResult{}, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
 	}
-	if normalizeCloudSyncStorageBackend(blob.StorageBackend) == model.CloudSyncStorageBackendR2 {
+	rowBackend := normalizeCloudSyncStorageBackend(blob.StorageBackend)
+	if rowBackend == model.CloudSyncStorageBackendR2 {
+		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+	}
+	rowStore := cloudSyncStoreForBackend(rowBackend, syncStore)
+	syncSrc, ok := rowStore.(cosCloudSyncSource)
+	if !ok {
+		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+	}
+	srcBucket := strings.TrimSpace(syncSrc.Bucket())
+	srcRegion := strings.TrimSpace(syncSrc.Region())
+	dstRegion := strings.TrimSpace(cosObjectStore.Region())
+	if !cosVideoBucket.MatchString(srcBucket) || srcRegion == "" || dstRegion == "" || !strings.EqualFold(srcRegion, dstRegion) {
 		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
 	}
 	if blob.SizeBytes != size {

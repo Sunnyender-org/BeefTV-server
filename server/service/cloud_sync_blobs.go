@@ -711,7 +711,8 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	default:
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "mode 仅支持 attachment、inline 或 preview")
 	}
-	if mode == "preview" && (store == nil || !store.CIEnabled()) && GetGlobalCloudSyncR2Store() == nil {
+	globalCOS := GetGlobalCloudSyncCOSStore()
+	if mode == "preview" && (store == nil || !store.CIEnabled()) && (globalCOS == nil || !globalCOS.CIEnabled()) && GetGlobalCloudSyncR2Store() == nil {
 		return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
 	}
 	shas, err := normalizeCloudSyncSHA256List(req.SHA256s)

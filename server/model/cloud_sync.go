@@ -18,8 +18,9 @@ const (
 	CloudSyncScopeTypeUser = "user"
 	CloudSyncScopeTypeTeam = "team"
 
-	CloudSyncStorageBackendCOS = "cos"
-	CloudSyncStorageBackendR2  = "r2"
+	CloudSyncStorageBackendCOS       = "cos"
+	CloudSyncStorageBackendCOSGlobal = "cos_global"
+	CloudSyncStorageBackendR2        = "r2"
 
 	CloudSyncMaxCustomStorageBytes = int64(100) << 40 // 100 TiB safety ceiling
 )

@@ -53,6 +53,15 @@ var validatorSourceTransferTransport http.RoundTripper = &http.Transport{
 	TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8,
 }
 
+var globalValidatorSourceTransferTransport http.RoundTripper = &http.Transport{
+	Proxy: nil, DisableCompression: true, ForceAttemptHTTP2: true,
+	DialContext: common.NewSSRFSafeDialContext(common.SSRFDialOptions{
+		Dialer:      &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
+		AllowHostIP: isAllowedGlobalCOSIP,
+	}),
+	TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 8,
+}
+
 var (
 	validatorImageTransferTimeout = 45 * time.Second
 	validatorImageStallTimeout    = 20 * time.Second
@@ -125,10 +134,20 @@ func (s *stallTimeoutReader) TimedOut() bool {
 	return s.timedOut
 }
 
-// referenceValidatorSourceTransport is explicitly separated from
-// referenceValidatorTransport so source fetches always keep IP pinning unless
-// a test explicitly overrides this variable.
-var referenceValidatorSourceTransport http.RoundTripper = validatorSourceTransferTransport
+// referenceValidatorSourceTransport overrides source-fetch transport in tests.
+// When nil (production default), resolveValidatorSourceTransferTransport selects
+// globalValidatorSourceTransferTransport or validatorSourceTransferTransport.
+var referenceValidatorSourceTransport http.RoundTripper
+
+func resolveValidatorSourceTransferTransport(allowedHost string) http.RoundTripper {
+	if referenceValidatorSourceTransport != nil {
+		return referenceValidatorSourceTransport
+	}
+	if isGlobalCOSValidatorHost(allowedHost) {
+		return globalValidatorSourceTransferTransport
+	}
+	return validatorSourceTransferTransport
+}
 
 func isAllowedValidatorProxySourceURL(rawURL string) bool {
 	rawList := strings.TrimSpace(os.Getenv("REFERENCE_VALIDATOR_PROXY_ALLOWED_HOSTS"))
@@ -510,9 +529,38 @@ func NewReferenceValidatorHandler(keys, allowedHost string) (http.Handler, error
 	}), nil
 }
 
+func extractCOSHostBucketRegion(host string) (bucket, region string, ok bool) {
+	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	var withoutSuffix string
+	for _, suffix := range []string{".myqcloud.com", ".tencentcos.cn"} {
+		if strings.HasSuffix(normalized, suffix) {
+			withoutSuffix = strings.TrimSuffix(normalized, suffix)
+			break
+		}
+	}
+	if withoutSuffix == "" {
+		return "", "", false
+	}
+	idx := strings.Index(withoutSuffix, ".cos.")
+	if idx <= 0 {
+		return "", "", false
+	}
+	bucket = withoutSuffix[:idx]
+	region = withoutSuffix[idx+len(".cos."):]
+	if !cosVideoBucket.MatchString(bucket) || !isSupportedCOSRegion(region) {
+		return "", "", false
+	}
+	return bucket, region, true
+}
+
+func isGlobalCOSValidatorHost(host string) bool {
+	_, region, ok := extractCOSHostBucketRegion(host)
+	return ok && cosGlobalRegion.MatchString(region)
+}
+
 func validReferenceValidatorHost(host string) bool {
-	const suffix = ".cos.ap-guangzhou.myqcloud.com"
-	return strings.HasSuffix(host, suffix) && cosVideoBucket.MatchString(strings.TrimSuffix(host, suffix))
+	_, _, ok := extractCOSHostBucketRegion(host)
+	return ok
 }
 
 func validReferenceValidationRequest(job referenceValidationRequest, allowedHost string) bool {
@@ -672,12 +720,14 @@ func validValidatorTransferTargetHost(targetHost, allowedHost string, isVideo bo
 	if targetHost == allowedHost {
 		return true
 	}
-	if !isVideo || !validReferenceValidatorHost(targetHost) || !validReferenceValidatorHost(allowedHost) {
+	if !isVideo {
 		return false
 	}
-	const suffix = ".cos.ap-guangzhou.myqcloud.com"
-	allowedBucket := strings.TrimSuffix(allowedHost, suffix)
-	targetBucket := strings.TrimSuffix(targetHost, suffix)
+	targetBucket, targetRegion, targetOK := extractCOSHostBucketRegion(targetHost)
+	allowedBucket, allowedRegion, allowedOK := extractCOSHostBucketRegion(allowedHost)
+	if !targetOK || !allowedOK || targetRegion != allowedRegion {
+		return false
+	}
 	idxAllowed := strings.LastIndex(allowedBucket, "-")
 	idxTarget := strings.LastIndex(targetBucket, "-")
 	return idxAllowed > 0 && idxTarget > 0 && allowedBucket[idxAllowed:] == targetBucket[idxTarget:]
@@ -835,12 +885,27 @@ var validatorTransferLookupIP = func(ctx context.Context, host string) ([]net.IP
 }
 
 func validValidatorTransferSourceDNS(ctx context.Context, rawURL string) bool {
+	return validValidatorTransferSourceDNSForAllowedHost(ctx, rawURL, "")
+}
+
+func validValidatorTransferSourceDNSForAllowedHost(ctx context.Context, rawURL, allowedHost string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if validReferenceValidatorHost(host) || strings.HasSuffix(host, ".cos.ap-guangzhou.myqcloud.com") || strings.HasSuffix(host, ".cos.ap-guangzhou.tencentcos.cn") {
+	if allowedRegion := ""; func() bool {
+		_, reg, ok := extractCOSHostBucketRegion(allowedHost)
+		if ok && cosGlobalRegion.MatchString(reg) {
+			allowedRegion = reg
+			return true
+		}
+		return false
+	}() {
+		if isRegionalCOSHostURL(rawURL, allowedRegion) {
+			return validCloudSyncGlobalCOSDNS(ctx, rawURL, allowedRegion)
+		}
+	} else if strings.HasSuffix(host, ".cos.ap-guangzhou.myqcloud.com") || strings.HasSuffix(host, ".cos.ap-guangzhou.tencentcos.cn") {
 		return true
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -924,10 +989,7 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 		Timeout:       transferTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	srcTransport := referenceValidatorSourceTransport
-	if srcTransport == nil {
-		srcTransport = validatorSourceTransferTransport
-	}
+	srcTransport := resolveValidatorSourceTransferTransport(allowedHost)
 	srcClient := &http.Client{
 		Transport:     srcTransport,
 		Timeout:       transferTimeout,
@@ -963,7 +1025,7 @@ func handleValidatorCOSTransfer(w http.ResponseWriter, r *http.Request, keyring 
 			writeValidatorTransferJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "source_redirect_invalid"})
 			return
 		}
-		if !validValidatorTransferSourceDNS(streamCtx, sourceURL) {
+		if !validValidatorTransferSourceDNSForAllowedHost(streamCtx, sourceURL, allowedHost) {
 			writeValidatorTransferJSON(w, http.StatusBadGateway, map[string]any{"error": "source_fetch_failed"})
 			return
 		}

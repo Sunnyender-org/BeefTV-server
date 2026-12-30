@@ -36,6 +36,11 @@ const (
 	BeefTVMediaEditCNYPerMin            = 0.15
 	BeefTVMediaTranscribeCNYPerMin      = 0.15
 
+	BeefTVMediaComposeStandardUSDPerMin = 0.05
+	BeefTVMediaComposeTopSpeedUSDPerMin = 0.12
+	BeefTVMediaEditUSDPerMin            = 0.03
+	BeefTVMediaTranscribeUSDPerMin      = 0.03
+
 	beefTVMediaDefaultEstimatedSec   = 60.0
 	beefTVMediaMaxRequestIDLen       = 96
 	beefTVMediaPresignTTL            = 15 * time.Minute
@@ -281,10 +286,15 @@ type BeefTVMediaJobResponse struct {
 }
 
 type BeefTVMediaPricingSchedule struct {
+	Currency                 string  `json:"currency,omitempty"`
 	ComposeStandardCNYPerMin float64 `json:"compose_standard_cny_per_min"`
 	ComposeTopSpeedCNYPerMin float64 `json:"compose_top_speed_cny_per_min"`
 	EditCNYPerMin            float64 `json:"edit_cny_per_min"`
 	TranscribeCNYPerMin      float64 `json:"transcribe_cny_per_min"`
+	ComposeStandardUSDPerMin float64 `json:"compose_standard_usd_per_min,omitempty"`
+	ComposeTopSpeedUSDPerMin float64 `json:"compose_top_speed_usd_per_min,omitempty"`
+	EditUSDPerMin            float64 `json:"edit_usd_per_min,omitempty"`
+	TranscribeUSDPerMin      float64 `json:"transcribe_usd_per_min,omitempty"`
 }
 
 type BeefTVMediaQuotaResponse struct {
@@ -309,6 +319,11 @@ type BeefTVMediaQuotaResponse struct {
 type beefTVMediaJobMeta struct {
 	RequestFingerprint string   `json:"request_fingerprint,omitempty"`
 	RateCNYPerMin      float64  `json:"rate_cny_per_min"`
+	RateUSDPerMin      float64  `json:"rate_usd_per_min,omitempty"`
+	WalletMarket       string   `json:"wallet_market,omitempty"`
+	StorageBackend     string   `json:"storage_backend,omitempty"`
+	StorageRegion      string   `json:"storage_region,omitempty"`
+	StorageBucket      string   `json:"storage_bucket,omitempty"`
 	OverageMinutesPre  float64  `json:"overage_minutes_pre,omitempty"`
 	SubTaskIDs         []string `json:"sub_task_ids,omitempty"`
 	ExpectedOutputs    []string `json:"expected_outputs,omitempty"`
@@ -317,9 +332,44 @@ type beefTVMediaJobMeta struct {
 	ChannelID          int      `json:"channel_id,omitempty"`
 	Backend            string   `json:"backend,omitempty"`
 	SCFFunctionName    string   `json:"scf_function_name,omitempty"`
+	SCFRegion          string   `json:"scf_region,omitempty"`
 	SCFReceiptKey      string   `json:"scf_receipt_key,omitempty"`
 	SCFRequestSHA256   string   `json:"scf_request_sha256,omitempty"`
 	SCFFinishedSeenAt  int64    `json:"scf_finished_seen_at,omitempty"`
+}
+
+func (m beefTVMediaJobMeta) effectiveStorageBackend() string {
+	return normalizeCloudSyncStorageBackend(m.StorageBackend)
+}
+
+func (m beefTVMediaJobMeta) effectiveWalletMarket() string {
+	if strings.EqualFold(strings.TrimSpace(m.WalletMarket), model.WalletMarketGlobal) {
+		return model.WalletMarketGlobal
+	}
+	return model.WalletMarketEnterprise
+}
+
+func (m beefTVMediaJobMeta) effectiveRatePerMin() float64 {
+	if m.effectiveWalletMarket() == model.WalletMarketGlobal {
+		return m.RateUSDPerMin
+	}
+	return m.RateCNYPerMin
+}
+
+func mediaWalletMarketFromContext(ctx context.Context) string {
+	if CloudSyncMarketFromContext(ctx) == SiteMarketGlobal {
+		return model.WalletMarketGlobal
+	}
+	return model.WalletMarketEnterprise
+}
+
+// mediaWalletMarketForSpace keeps CNY-denominated BeefTVTeam shared wallets on
+// Enterprise CNY pricing even if accessed via the global API host.
+func mediaWalletMarketForSpace(ctx context.Context, space cloudSyncSpaceContext) string {
+	if space.TeamID > 0 {
+		return model.WalletMarketEnterprise
+	}
+	return mediaWalletMarketFromContext(ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +406,7 @@ func resolveBeefTVMediaSpace(ctx context.Context, userID int, teamPublicID strin
 	}
 	store := GetCloudSyncBlobStore()
 	cfg := GetCloudSyncConfig()
-	if store == nil || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
+	if (store == nil && GetGlobalCloudSyncCOSStore() == nil) || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
 		return cloudSyncSpaceContext{}, nil, cfg, 0, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
 	}
 	if !cfg.IsUserAllowed(userID) {
@@ -377,12 +427,102 @@ func resolveBeefTVMediaSpace(ctx context.Context, userID int, teamPublicID strin
 }
 
 func buildMPSRuntimeConfigFromChannel(chosen *model.Channel) (BeefTVMediaMPSRuntimeConfig, error) {
+	return buildMPSRuntimeConfigFromChannelForBackend(chosen, model.CloudSyncStorageBackendCOS, "", "")
+}
+
+func buildMPSRuntimeConfigFromChannelForBackend(chosen *model.Channel, storageBackend, overrideRegion, overrideBucket string) (BeefTVMediaMPSRuntimeConfig, error) {
+	if normalizeCloudSyncStorageBackend(storageBackend) == model.CloudSyncStorageBackendCOSGlobal {
+		for _, name := range []string{"BEEFTV_GLOBAL_MPS_SECRET_ID", "BEEFTV_GLOBAL_MPS_SECRET_KEY"} {
+			if strings.TrimSpace(os.Getenv(name)) != "" {
+				return BeefTVMediaMPSRuntimeConfig{}, fmt.Errorf("%s must not be set; provide %s_FILE instead", name, name)
+			}
+		}
+		region := strings.TrimSpace(overrideRegion)
+		bucket := strings.TrimSpace(overrideBucket)
+		if region == "" || bucket == "" {
+			if globalCOS, ok := GetGlobalCloudSyncCOSStore().(*COSCloudSyncStore); ok && globalCOS != nil {
+				if region == "" {
+					region = globalCOS.Region()
+				}
+				if bucket == "" {
+					bucket = globalCOS.Bucket()
+				}
+			}
+		}
+		if !cosGlobalRegion.MatchString(region) || !cosVideoBucket.MatchString(bucket) {
+			return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_storage_unavailable", "海外云同步 COS 存储桶未配置")
+		}
+
+		sidFile := strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_MPS_SECRET_ID_FILE"))
+		skeyFile := strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_MPS_SECRET_KEY_FILE"))
+		globalProxy := strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_MPS_PROXY"))
+		if sidFile != "" || skeyFile != "" {
+			if sidFile == "" || skeyFile == "" {
+				return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "海外腾讯 MPS 凭证文件配置不完整")
+			}
+			sid, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_GLOBAL_MPS_SECRET_ID", "BEEFTV_GLOBAL_MPS_SECRET_ID_FILE")
+			if err != nil {
+				return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "海外腾讯 MPS SecretId 文件读取失败")
+			}
+			skey, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_GLOBAL_MPS_SECRET_KEY", "BEEFTV_GLOBAL_MPS_SECRET_KEY_FILE")
+			if err != nil {
+				return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "海外腾讯 MPS SecretKey 文件读取失败")
+			}
+			selectedKey := fmt.Sprintf("mps|%s|%s|%s|%s", region, bucket, sid, skey)
+			if _, _, parseErr := tencentmps.ParseCredential(selectedKey); parseErr != nil {
+				return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "海外腾讯 MPS 凭证格式无效")
+			}
+			endpoint := tencentmps.ResolveEndpoint(strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_MPS_ENDPOINT")))
+			return BeefTVMediaMPSRuntimeConfig{
+				ChannelID:  0,
+				Endpoint:   endpoint,
+				ChannelKey: selectedKey,
+				Region:     region,
+				Bucket:     bucket,
+				Proxy:      globalProxy,
+			}, nil
+		}
+
+		// Same-account fallback: reuse the enabled domestic tencent-mps-media channel.
+		if chosen == nil {
+			return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "腾讯 MPS 媒体处理渠道未配置")
+		}
+		keys := chosen.GetKeys()
+		if len(keys) == 0 && strings.TrimSpace(chosen.Key) != "" {
+			keys = []string{chosen.Key}
+		}
+		var selectedKey string
+		for _, k := range keys {
+			if _, _, err := tencentmps.ParseCredential(k); err != nil {
+				continue
+			}
+			selectedKey = k
+			break
+		}
+		if selectedKey == "" {
+			return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "腾讯 MPS 渠道凭证格式无效")
+		}
+		endpoint := tencentmps.ResolveEndpoint(chosen.GetBaseURL())
+		if globalEP := strings.TrimSpace(os.Getenv("BEEFTV_GLOBAL_MPS_ENDPOINT")); globalEP != "" {
+			endpoint = tencentmps.ResolveEndpoint(globalEP)
+		}
+		proxy := chosen.GetSetting().Proxy
+		if globalProxy != "" {
+			proxy = globalProxy
+		}
+		return BeefTVMediaMPSRuntimeConfig{
+			ChannelID:  chosen.Id,
+			Endpoint:   endpoint,
+			ChannelKey: selectedKey,
+			Region:     region,
+			Bucket:     bucket,
+			Proxy:      proxy,
+		}, nil
+	}
+
 	if chosen == nil {
 		return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "腾讯 MPS 媒体处理渠道未配置")
 	}
-	syncBucket := strings.TrimSpace(os.Getenv("SYNC_COS_BUCKET"))
-	syncRegion := strings.TrimSpace(os.Getenv("SYNC_COS_REGION"))
-
 	keys := chosen.GetKeys()
 	if len(keys) == 0 && strings.TrimSpace(chosen.Key) != "" {
 		keys = []string{chosen.Key}
@@ -404,6 +544,8 @@ func buildMPSRuntimeConfigFromChannel(chosen *model.Channel) (BeefTVMediaMPSRunt
 		return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "腾讯 MPS 渠道凭证格式无效")
 	}
 
+	syncBucket := strings.TrimSpace(os.Getenv("SYNC_COS_BUCKET"))
+	syncRegion := strings.TrimSpace(os.Getenv("SYNC_COS_REGION"))
 	region := syncRegion
 	bucket := syncBucket
 	if region == "" {
@@ -426,8 +568,12 @@ func buildMPSRuntimeConfigFromChannel(chosen *model.Channel) (BeefTVMediaMPSRunt
 }
 
 func resolveBeefTVMediaMPSConfigForChannel(ctx context.Context, channelID int) (BeefTVMediaMPSRuntimeConfig, error) {
+	return resolveBeefTVMediaMPSConfigForChannelAndBackend(ctx, channelID, model.CloudSyncStorageBackendCOS, "", "")
+}
+
+func resolveBeefTVMediaMPSConfigForChannelAndBackend(ctx context.Context, channelID int, storageBackend, overrideRegion, overrideBucket string) (BeefTVMediaMPSRuntimeConfig, error) {
 	if channelID <= 0 {
-		return resolveBeefTVMediaMPSConfig(ctx)
+		return resolveBeefTVMediaMPSConfigForBackend(ctx, storageBackend, overrideRegion, overrideBucket)
 	}
 	ch, err := model.CacheGetChannel(channelID)
 	if err != nil || ch == nil {
@@ -436,10 +582,14 @@ func resolveBeefTVMediaMPSConfigForChannel(ctx context.Context, channelID int) (
 	if err != nil || ch == nil || ch.Type != constant.ChannelTypeTencent {
 		return BeefTVMediaMPSRuntimeConfig{}, newCloudSyncError(http.StatusServiceUnavailable, "mps_channel_unavailable", "原任务关联的腾讯 MPS 渠道已不可用")
 	}
-	return buildMPSRuntimeConfigFromChannel(ch)
+	return buildMPSRuntimeConfigFromChannelForBackend(ch, storageBackend, overrideRegion, overrideBucket)
 }
 
 func resolveBeefTVMediaMPSConfig(ctx context.Context) (BeefTVMediaMPSRuntimeConfig, error) {
+	return resolveBeefTVMediaMPSConfigForBackend(ctx, model.CloudSyncStorageBackendCOS, "", "")
+}
+
+func resolveBeefTVMediaMPSConfigForBackend(ctx context.Context, storageBackend, overrideRegion, overrideBucket string) (BeefTVMediaMPSRuntimeConfig, error) {
 	var chosen *model.Channel
 	for _, chID := range model.GetEnabledChannelIDsForAbility(EnterpriseUserGroup, "tencent-mps-media", constant.ChannelTypeTencent) {
 		ch, err := model.CacheGetChannel(chID)
@@ -478,23 +628,23 @@ func resolveBeefTVMediaMPSConfig(ctx context.Context) (BeefTVMediaMPSRuntimeConf
 			}
 		}
 	}
-	return buildMPSRuntimeConfigFromChannel(chosen)
+	return buildMPSRuntimeConfigFromChannelForBackend(chosen, storageBackend, overrideRegion, overrideBucket)
 }
 
 // ---------------------------------------------------------------------------
 // Zero-SSRF Blob Lookup & Output Store Wrappers
 // ---------------------------------------------------------------------------
 
-func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext, rawSHAs []string) (map[string]model.CloudSyncBlob, error) {
+func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext, rawSHAs []string) (map[string]model.CloudSyncBlob, string, error) {
 	if len(rawSHAs) == 0 {
-		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "缺少输入素材 sha256")
+		return nil, "", newCloudSyncError(http.StatusBadRequest, "invalid_request", "缺少输入素材 sha256")
 	}
 	seen := make(map[string]struct{}, len(rawSHAs))
 	shas := make([]string, 0, len(rawSHAs))
 	for _, raw := range rawSHAs {
 		s := strings.ToLower(strings.TrimSpace(raw))
 		if !cloudSyncSHA256Regex.MatchString(s) {
-			return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "输入素材必须为合法的 sha256 摘要")
+			return nil, "", newCloudSyncError(http.StatusBadRequest, "invalid_request", "输入素材必须为合法的 sha256 摘要")
 		}
 		if _, dup := seen[s]; !dup {
 			seen[s] = struct{}{}
@@ -506,16 +656,23 @@ func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext,
 	if err := model.DB.WithContext(ctx).
 		Where("team_id = ? AND user_id = ? AND status = ? AND sha256 IN ?", space.TeamID, space.OwnerUserID, model.CloudSyncBlobStatusReady, shas).
 		Find(&rows).Error; err != nil {
-		return nil, newCloudSyncError(http.StatusInternalServerError, "media_internal_error", "查询云端素材失败")
+		return nil, "", newCloudSyncError(http.StatusInternalServerError, "media_internal_error", "查询云端素材失败")
 	}
 	bySHA := make(map[string]model.CloudSyncBlob, len(rows))
 	expectedPrefix := space.objectPrefix()
+	resolvedBackend := ""
 	for _, r := range rows {
 		if !strings.HasPrefix(r.ObjectKey, expectedPrefix) || !IsValidCloudSyncObjectKey(r.ObjectKey) {
-			return nil, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
+			return nil, "", newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问该素材对象")
 		}
-		if normalizeCloudSyncStorageBackend(r.StorageBackend) == model.CloudSyncStorageBackendR2 {
-			return nil, newCloudSyncError(http.StatusNotImplemented, "media_storage_unsupported", "Cloud media processing is not yet supported for global R2 media blobs.")
+		backend := normalizeCloudSyncStorageBackend(r.StorageBackend)
+		if backend == model.CloudSyncStorageBackendR2 {
+			return nil, "", newCloudSyncError(http.StatusNotImplemented, "media_storage_unsupported", "Cloud media processing is not yet supported for global R2 media blobs.")
+		}
+		if resolvedBackend == "" {
+			resolvedBackend = backend
+		} else if resolvedBackend != backend {
+			return nil, "", newCloudSyncError(http.StatusBadRequest, "invalid_request", "Input media blobs must belong to the same storage region")
 		}
 		bySHA[r.SHA256] = r
 	}
@@ -532,10 +689,10 @@ func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext,
 			Model(&model.CloudSyncBlob{}).
 			Where("status = ? AND sha256 IN ?", model.CloudSyncBlobStatusReady, missing).
 			Count(&crossSpaceCount).Error; err == nil && crossSpaceCount > 0 {
-			return nil, newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问其他空间的素材对象")
+			return nil, "", newCloudSyncError(http.StatusForbidden, "sync_access_denied", "无权访问其他空间的素材对象")
 		}
 		sort.Strings(missing)
-		return nil, &CloudSyncError{
+		return nil, "", &CloudSyncError{
 			HTTPStatus:    http.StatusNotFound,
 			Code:          "sync_blob_not_found",
 			Message:       "输入素材不存在或尚未完成上传确认",
@@ -543,7 +700,10 @@ func resolveVerifiedSpaceBlobs(ctx context.Context, space cloudSyncSpaceContext,
 			Data:          map[string]any{"missing_sha256s": missing},
 		}
 	}
-	return bySHA, nil
+	if resolvedBackend == "" {
+		resolvedBackend = model.CloudSyncStorageBackendCOS
+	}
+	return bySHA, resolvedBackend, nil
 }
 
 func isValidBeefTVMediaOutputKey(objectKey string) bool {
@@ -723,19 +883,50 @@ func durationSecondsToMinutes(seconds float64) float64 {
 	return math.Round((billable/60.0)*1e6) / 1e6
 }
 
-func cnyToEnterpriseQuota(cny float64) int64 {
-	if cny <= 0 || math.IsNaN(cny) || math.IsInf(cny, 0) {
+func currencyAmountToQuota(amount float64) int64 {
+	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return 0
 	}
 	unit := common.QuotaPerUnit
 	if unit <= 0 {
 		unit = 500_000
 	}
-	q := int64(common.QuotaRound(cny * unit))
-	if q == 0 && cny > 0 {
+	q := int64(common.QuotaRound(amount * unit))
+	if q == 0 && amount > 0 {
 		return 1
 	}
 	return q
+}
+
+func cnyToEnterpriseQuota(cny float64) int64 {
+	return currencyAmountToQuota(cny)
+}
+
+func mediaRateForOpAndMarket(op, quality, walletMarket string) float64 {
+	isGlobal := strings.EqualFold(strings.TrimSpace(walletMarket), model.WalletMarketGlobal)
+	switch op {
+	case model.BeefTVMediaOpCompose:
+		if quality == model.BeefTVMediaQualityTopSpeed {
+			if isGlobal {
+				return BeefTVMediaComposeTopSpeedUSDPerMin
+			}
+			return BeefTVMediaComposeTopSpeedCNYPerMin
+		}
+		if isGlobal {
+			return BeefTVMediaComposeStandardUSDPerMin
+		}
+		return BeefTVMediaComposeStandardCNYPerMin
+	case model.BeefTVMediaOpTranscribe:
+		if isGlobal {
+			return BeefTVMediaTranscribeUSDPerMin
+		}
+		return BeefTVMediaTranscribeCNYPerMin
+	default:
+		if isGlobal {
+			return BeefTVMediaEditUSDPerMin
+		}
+		return BeefTVMediaEditCNYPerMin
+	}
 }
 
 func validateBeefTVMediaRequestID(raw string) (*string, error) {
@@ -865,7 +1056,15 @@ func preholdBeefTVMediaJob(ctx context.Context, p mediaPreholdParams) (*model.Be
 		includedUsed = math.Round(includedUsed*1e6) / 1e6
 		overageMin := math.Max(0, estMinutes-includedUsed)
 		overageMin = math.Round(overageMin*1e6) / 1e6
-		preholdQuota := cnyToEnterpriseQuota(overageMin * p.RateCNY)
+		walletMarket := p.Meta.effectiveWalletMarket()
+		effectiveRate := p.RateCNY
+		if walletMarket == model.WalletMarketGlobal {
+			if p.Meta.RateUSDPerMin <= 0 {
+				return newCloudSyncError(http.StatusInternalServerError, "media_billing_error", "海外媒体处理美元单价未配置")
+			}
+			effectiveRate = p.Meta.RateUSDPerMin
+		}
+		preholdQuota := currencyAmountToQuota(overageMin * effectiveRate)
 
 		if preholdQuota > 0 {
 			if p.Space.TeamID > 0 {
@@ -873,7 +1072,7 @@ func preholdBeefTVMediaJob(ctx context.Context, p mediaPreholdParams) (*model.Be
 					return mapBillingDebitError(decErr)
 				}
 			} else {
-				if decErr := model.DecreaseUserQuotaStrictForMarketWithDB(tx, p.UserID, model.WalletMarketEnterprise, int(preholdQuota)); decErr != nil {
+				if decErr := model.DecreaseUserQuotaStrictForMarketWithDB(tx, p.UserID, walletMarket, int(preholdQuota)); decErr != nil {
 					return mapBillingDebitError(decErr)
 				}
 			}
@@ -1052,7 +1251,7 @@ func failAndRefundBeefTVMediaJob(ctx context.Context, space cloudSyncSpaceContex
 					return err
 				}
 			} else {
-				if err := model.IncreaseUserQuotaForMarketWithDB(tx, job.UserID, model.WalletMarketEnterprise, int(job.PreholdQuota)); err != nil {
+				if err := model.IncreaseUserQuotaForMarketWithDB(tx, job.UserID, meta.effectiveWalletMarket(), int(job.PreholdQuota)); err != nil {
 					return err
 				}
 			}
@@ -1147,7 +1346,12 @@ func settleSucceededBeefTVMediaJob(
 			newOvg = math.Round((prevOvg+extraOvg)*1e6) / 1e6
 		}
 
-		settledQuota := cnyToEnterpriseQuota(newOvg * meta.RateCNYPerMin)
+		walletMarket := meta.effectiveWalletMarket()
+		ratePerMin := meta.effectiveRatePerMin()
+		if walletMarket == model.WalletMarketGlobal && ratePerMin <= 0 {
+			return newCloudSyncError(http.StatusInternalServerError, "media_billing_error", "海外媒体处理美元单价未配置")
+		}
+		settledQuota := currencyAmountToQuota(newOvg * ratePerMin)
 		deltaQuota := settledQuota - job.PreholdQuota
 		if deltaQuota < 0 {
 			refund := -deltaQuota
@@ -1156,7 +1360,7 @@ func settleSucceededBeefTVMediaJob(
 					return err
 				}
 			} else {
-				if err := model.IncreaseUserQuotaForMarketWithDB(tx, job.UserID, model.WalletMarketEnterprise, int(refund)); err != nil {
+				if err := model.IncreaseUserQuotaForMarketWithDB(tx, job.UserID, walletMarket, int(refund)); err != nil {
 					return err
 				}
 			}
@@ -1166,7 +1370,7 @@ func settleSucceededBeefTVMediaJob(
 					return err
 				}
 			} else {
-				if err := model.DecreaseUserQuotaForMarketWithDB(tx, job.UserID, model.WalletMarketEnterprise, int(deltaQuota)); err != nil {
+				if err := model.DecreaseUserQuotaForMarketWithDB(tx, job.UserID, walletMarket, int(deltaQuota)); err != nil {
 					return err
 				}
 			}
@@ -1243,10 +1447,6 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 	if err := checkBeefTVMediaStorageHeadroom(ctx, space); err != nil {
 		return nil, err
 	}
-	mpsCfg, err := resolveBeefTVMediaMPSConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
 	reqID, err := validateBeefTVMediaRequestID(req.RequestID)
 	if err != nil {
 		return nil, err
@@ -1256,15 +1456,12 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 	if quality == "" {
 		quality = model.BeefTVMediaQualityStandard
 	}
-	var rateCNY float64
-	switch quality {
-	case model.BeefTVMediaQualityStandard:
-		rateCNY = BeefTVMediaComposeStandardCNYPerMin
-	case model.BeefTVMediaQualityTopSpeed:
-		rateCNY = BeefTVMediaComposeTopSpeedCNYPerMin
-	default:
+	if quality != model.BeefTVMediaQualityStandard && quality != model.BeefTVMediaQualityTopSpeed {
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "quality 仅支持 standard 或 top_speed")
 	}
+	walletMarket := mediaWalletMarketForSpace(ctx, space)
+	rateCNY := mediaRateForOpAndMarket(model.BeefTVMediaOpCompose, quality, model.WalletMarketEnterprise)
+	rateUSD := mediaRateForOpAndMarket(model.BeefTVMediaOpCompose, quality, model.WalletMarketGlobal)
 
 	outName, err := resolveOutputNameOrDefault(req.OutputName, "compose")
 	if err != nil {
@@ -1280,7 +1477,15 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 			}
 		}
 	}
-	blobsBySHA, err := resolveVerifiedSpaceBlobs(ctx, space, shaList)
+	blobsBySHA, storageBackend, err := resolveVerifiedSpaceBlobs(ctx, space, shaList)
+	if err != nil {
+		return nil, err
+	}
+	jobStore := cloudSyncStoreForBackend(storageBackend, store)
+	if jobStore == nil {
+		return nil, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
+	}
+	mpsCfg, err := resolveBeefTVMediaMPSConfigForBackend(ctx, storageBackend, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -1314,6 +1519,10 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 	}
 
 	fp := computeRequestFingerprint(model.BeefTVMediaOpCompose, req)
+	jobRateUSD := 0.0
+	if walletMarket == model.WalletMarketGlobal {
+		jobRateUSD = rateUSD
+	}
 	job, replayed, err := preholdBeefTVMediaJob(ctx, mediaPreholdParams{
 		UserID:       userID,
 		Space:        space,
@@ -1326,6 +1535,11 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 		Meta: beefTVMediaJobMeta{
 			RequestFingerprint: fp,
 			RateCNYPerMin:      rateCNY,
+			RateUSDPerMin:      jobRateUSD,
+			WalletMarket:       walletMarket,
+			StorageBackend:     storageBackend,
+			StorageRegion:      mpsCfg.Region,
+			StorageBucket:      mpsCfg.Bucket,
 			ChannelID:          mpsCfg.ChannelID,
 		},
 	})
@@ -1333,7 +1547,7 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 		return nil, err
 	}
 	if replayed {
-		return buildMediaJobResponse(ctx, store, space, job, 0)
+		return buildMediaJobResponse(ctx, jobStore, space, job, 0)
 	}
 
 	outKey := fmt.Sprintf("sync/mps-out/v1/%s/%s/%s.%s", scopeFolder, job.PublicID, outName, container)
@@ -1362,6 +1576,11 @@ func CreateBeefTVMediaComposeJob(ctx context.Context, userID int, teamPublicID s
 	meta := beefTVMediaJobMeta{
 		RequestFingerprint: fp,
 		RateCNYPerMin:      rateCNY,
+		RateUSDPerMin:      jobRateUSD,
+		WalletMarket:       walletMarket,
+		StorageBackend:     storageBackend,
+		StorageRegion:      mpsCfg.Region,
+		StorageBucket:      mpsCfg.Bucket,
 		SubTaskIDs:         []string{mpsTaskID},
 		ExpectedOutputs:    []string{outKey},
 		ChannelID:          mpsCfg.ChannelID,
@@ -1482,21 +1701,6 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		return nil, err
 	}
 
-	useSCF := shouldUseSCFForEditOp(op)
-	var mpsCfg BeefTVMediaMPSRuntimeConfig
-	var scfCfg BeefTVMediaSCFRuntimeConfig
-	if useSCF {
-		scfCfg, err = resolveBeefTVMediaSCFConfig()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		mpsCfg, err = resolveBeefTVMediaMPSConfig(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	outName, err := resolveOutputNameOrDefault(req.OutputName, op)
 	if err != nil {
 		return nil, err
@@ -1520,9 +1724,33 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 	} else {
 		shaList = append(shaList, req.SHA256)
 	}
-	blobsBySHA, err := resolveVerifiedSpaceBlobs(ctx, space, shaList)
+	blobsBySHA, storageBackend, err := resolveVerifiedSpaceBlobs(ctx, space, shaList)
 	if err != nil {
 		return nil, err
+	}
+	jobStore := cloudSyncStoreForBackend(storageBackend, store)
+	if jobStore == nil {
+		return nil, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
+	}
+
+	useSCF := shouldUseSCFForEditOp(op)
+	var mpsCfg BeefTVMediaMPSRuntimeConfig
+	var scfCfg BeefTVMediaSCFRuntimeConfig
+	if useSCF {
+		var scfEnabled bool
+		scfCfg, scfEnabled, err = resolveBeefTVMediaSCFConfigForBackend(storageBackend)
+		if err != nil {
+			return nil, err
+		}
+		if !scfEnabled {
+			useSCF = false
+		}
+	}
+	if !useSCF {
+		mpsCfg, err = resolveBeefTVMediaMPSConfigForBackend(ctx, storageBackend, "", "")
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	estSeconds, validateErr := estimateEditSeconds(op, req)
@@ -1575,15 +1803,30 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		}
 	}
 
+	walletMarket := mediaWalletMarketForSpace(ctx, space)
+	jobRateUSD := 0.0
+	if walletMarket == model.WalletMarketGlobal {
+		jobRateUSD = BeefTVMediaEditUSDPerMin
+	}
 	fp := computeRequestFingerprint(op, req)
 	jobMeta := beefTVMediaJobMeta{
 		RequestFingerprint: fp,
 		RateCNYPerMin:      BeefTVMediaEditCNYPerMin,
+		RateUSDPerMin:      jobRateUSD,
+		WalletMarket:       walletMarket,
+		StorageBackend:     storageBackend,
+		StorageRegion:      mpsCfg.Region,
+		StorageBucket:      mpsCfg.Bucket,
 		ChannelID:          mpsCfg.ChannelID,
 	}
 	if useSCF {
 		jobMeta.Backend = beefTVMediaBackendSCF
 		jobMeta.SCFFunctionName = scfCfg.FunctionName
+		jobMeta.SCFRegion = scfCfg.Region
+		if cs, ok := jobStore.(*COSCloudSyncStore); ok && cs != nil {
+			jobMeta.StorageRegion = cs.Region()
+			jobMeta.StorageBucket = cs.Bucket()
+		}
 	}
 	job, replayed, err := preholdBeefTVMediaJob(ctx, mediaPreholdParams{
 		UserID:       userID,
@@ -1600,7 +1843,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 		return nil, err
 	}
 	if replayed {
-		return buildMediaJobResponse(ctx, store, space, job, 0)
+		return buildMediaJobResponse(ctx, jobStore, space, job, 0)
 	}
 
 	var primaryTaskID string
@@ -1608,7 +1851,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 	var scfReceiptKey, scfReqSHA string
 	var submitErr error
 	if useSCF {
-		primaryTaskID, scfReceiptKey, scfReqSHA, expectedOutputs, submitErr = dispatchEditJobToSCF(ctx, scfCfg, store, space, job.PublicID, op, outName, container, req, blobsBySHA)
+		primaryTaskID, scfReceiptKey, scfReqSHA, expectedOutputs, submitErr = dispatchEditJobToSCF(ctx, scfCfg, jobStore, space, job.PublicID, op, outName, container, req, blobsBySHA)
 		if submitErr == nil {
 			subTaskIDs = []string{primaryTaskID}
 		}
@@ -1635,6 +1878,11 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 	meta := beefTVMediaJobMeta{
 		RequestFingerprint: fp,
 		RateCNYPerMin:      BeefTVMediaEditCNYPerMin,
+		RateUSDPerMin:      jobRateUSD,
+		WalletMarket:       walletMarket,
+		StorageBackend:     storageBackend,
+		StorageRegion:      jobMeta.StorageRegion,
+		StorageBucket:      jobMeta.StorageBucket,
 		SubTaskIDs:         subTaskIDs,
 		ExpectedOutputs:    expectedOutputs,
 		ChannelID:          mpsCfg.ChannelID,
@@ -1642,6 +1890,7 @@ func CreateBeefTVMediaEditJob(ctx context.Context, userID int, teamPublicID stri
 	if useSCF {
 		meta.Backend = beefTVMediaBackendSCF
 		meta.SCFFunctionName = scfCfg.FunctionName
+		meta.SCFRegion = scfCfg.Region
 		meta.SCFReceiptKey = scfReceiptKey
 		meta.SCFRequestSHA256 = scfReqSHA
 	}
@@ -1985,10 +2234,6 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 	if err := checkBeefTVMediaStorageHeadroom(ctx, space); err != nil {
 		return nil, err
 	}
-	mpsCfg, err := resolveBeefTVMediaMPSConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
 	reqID, err := validateBeefTVMediaRequestID(req.RequestID)
 	if err != nil {
 		return nil, err
@@ -2001,7 +2246,15 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", fmt.Sprintf("duration_seconds 须在 0 到 %d 秒之间", int(tencentmps.MaxOutputDurationSeconds)))
 	}
 
-	blobsBySHA, err := resolveVerifiedSpaceBlobs(ctx, space, []string{req.SHA256})
+	blobsBySHA, storageBackend, err := resolveVerifiedSpaceBlobs(ctx, space, []string{req.SHA256})
+	if err != nil {
+		return nil, err
+	}
+	jobStore := cloudSyncStoreForBackend(storageBackend, store)
+	if jobStore == nil {
+		return nil, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
+	}
+	mpsCfg, err := resolveBeefTVMediaMPSConfigForBackend(ctx, storageBackend, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -2038,6 +2291,11 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 		estSeconds = *req.DurationSeconds
 	}
 
+	walletMarket := mediaWalletMarketForSpace(ctx, space)
+	jobRateUSD := 0.0
+	if walletMarket == model.WalletMarketGlobal {
+		jobRateUSD = BeefTVMediaTranscribeUSDPerMin
+	}
 	fp := computeRequestFingerprint(model.BeefTVMediaOpTranscribe, req)
 	job, replayed, err := preholdBeefTVMediaJob(ctx, mediaPreholdParams{
 		UserID:       userID,
@@ -2051,6 +2309,11 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 		Meta: beefTVMediaJobMeta{
 			RequestFingerprint: fp,
 			RateCNYPerMin:      BeefTVMediaTranscribeCNYPerMin,
+			RateUSDPerMin:      jobRateUSD,
+			WalletMarket:       walletMarket,
+			StorageBackend:     storageBackend,
+			StorageRegion:      mpsCfg.Region,
+			StorageBucket:      mpsCfg.Bucket,
 			Language:           lang,
 			Format:             format,
 			ChannelID:          mpsCfg.ChannelID,
@@ -2060,7 +2323,7 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 		return nil, err
 	}
 	if replayed {
-		return buildMediaJobResponse(ctx, store, space, job, 0)
+		return buildMediaJobResponse(ctx, jobStore, space, job, 0)
 	}
 
 	outDir := fmt.Sprintf("/sync/mps-out/v1/%s/%s/", scopeFolder, job.PublicID)
@@ -2095,6 +2358,11 @@ func CreateBeefTVMediaTranscribeJob(ctx context.Context, userID int, teamPublicI
 	meta := beefTVMediaJobMeta{
 		RequestFingerprint: fp,
 		RateCNYPerMin:      BeefTVMediaTranscribeCNYPerMin,
+		RateUSDPerMin:      jobRateUSD,
+		WalletMarket:       walletMarket,
+		StorageBackend:     storageBackend,
+		StorageRegion:      mpsCfg.Region,
+		StorageBucket:      mpsCfg.Bucket,
 		SubTaskIDs:         []string{mpsTaskID},
 		ExpectedOutputs:    []string{outKey},
 		Language:           lang,
@@ -2140,11 +2408,12 @@ func reconcileBeefTVMediaJob(ctx context.Context, store CloudSyncBlobStore, spac
 
 	var meta beefTVMediaJobMeta
 	_ = json.Unmarshal([]byte(job.InputSummaryJSON), &meta)
+	jobStore := cloudSyncStoreForBackend(meta.effectiveStorageBackend(), store)
 	if meta.Backend == beefTVMediaBackendSCF || strings.HasPrefix(strings.TrimSpace(job.MPSTaskID), "scf:") {
-		return reconcileBeefTVMediaSCFJob(ctx, store, space, job, meta)
+		return reconcileBeefTVMediaSCFJob(ctx, jobStore, space, job, meta)
 	}
 
-	mpsCfg, cfgErr := resolveBeefTVMediaMPSConfigForChannel(ctx, job.ChannelID)
+	mpsCfg, cfgErr := resolveBeefTVMediaMPSConfigForChannelAndBackend(ctx, job.ChannelID, meta.effectiveStorageBackend(), meta.StorageRegion, meta.StorageBucket)
 	if cfgErr != nil {
 		logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media poll channel resolve failed job=%s ch=%d: %v", job.PublicID, job.ChannelID, cfgErr))
 		return job, 0, nil
@@ -2204,7 +2473,7 @@ func reconcileBeefTVMediaJob(ctx context.Context, store CloudSyncBlobStore, spac
 		if !strings.HasPrefix(key, expectedJobPrefix) || !isValidBeefTVMediaOutputKey(key) {
 			return nil, 0, newCloudSyncError(http.StatusBadGateway, "mps_invalid_output", "任务输出路径校验失败")
 		}
-		exists, sizeBytes, headErr := headMediaOutputObject(ctx, store, key)
+		exists, sizeBytes, headErr := headMediaOutputObject(ctx, jobStore, key)
 		if headErr != nil {
 			return nil, 0, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "校验输出文件失败，请稍后重试")
 		}
@@ -2229,7 +2498,7 @@ func reconcileBeefTVMediaJob(ctx context.Context, store CloudSyncBlobStore, spac
 		if subKey == "" || !strings.HasPrefix(subKey, expectedJobPrefix) {
 			return nil, 0, newCloudSyncError(http.StatusBadGateway, "mps_invalid_output", "转写任务缺少有效字幕输出")
 		}
-		subBytes, readErr := readMediaOutputSubtitle(ctx, store, subKey)
+		subBytes, readErr := readMediaOutputSubtitle(ctx, jobStore, subKey)
 		if readErr != nil {
 			logger.LogWarn(context.WithoutCancel(ctx), fmt.Sprintf("beeftv media inline subtitle hydration skipped job=%s key=%s: %v", job.PublicID, subKey, readErr))
 		} else {
@@ -2267,7 +2536,7 @@ func GetBeefTVMediaJobForSpace(ctx context.Context, userID int, teamPublicID, jo
 	}
 	store := GetCloudSyncBlobStore()
 	cfg := GetCloudSyncConfig()
-	if store == nil || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
+	if (store == nil && GetGlobalCloudSyncCOSStore() == nil) || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
 		return nil, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
 	}
 	space, err := resolveCloudSyncSpace(ctx, userID, teamPublicID, cfg)
@@ -2290,11 +2559,14 @@ func GetBeefTVMediaJobForSpace(ctx context.Context, userID int, teamPublicID, jo
 		return nil, newCloudSyncError(http.StatusNotFound, "media_job_not_found", "任务不存在")
 	}
 
+	var jobMeta beefTVMediaJobMeta
+	_ = json.Unmarshal([]byte(job.InputSummaryJSON), &jobMeta)
+	jobStore := cloudSyncStoreForBackend(jobMeta.effectiveStorageBackend(), store)
 	resolvedJob, progress, err := reconcileBeefTVMediaJob(ctx, store, space, &job)
 	if err != nil {
 		return nil, err
 	}
-	return buildMediaJobResponse(ctx, store, space, resolvedJob, progress)
+	return buildMediaJobResponse(ctx, jobStore, space, resolvedJob, progress)
 }
 
 // StartBeefTVMediaReconcilerTask launches the master-only periodic worker that
@@ -2464,7 +2736,7 @@ func GetBeefTVMediaQuotaForSpace(ctx context.Context, userID int, teamPublicID s
 	}
 	store := GetCloudSyncBlobStore()
 	cfg := GetCloudSyncConfig()
-	if store == nil || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
+	if (store == nil && GetGlobalCloudSyncCOSStore() == nil) || cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {
 		return nil, newCloudSyncError(http.StatusServiceUnavailable, "media_service_disabled", "云端媒体处理服务尚未启用")
 	}
 	if !cfg.IsUserAllowed(userID) {
@@ -2492,6 +2764,20 @@ func GetBeefTVMediaQuotaForSpace(ctx context.Context, userID int, teamPublicID s
 		return nil, newCloudSyncError(http.StatusInternalServerError, "media_internal_error", "查询媒体处理额度失败")
 	}
 	rem := math.Max(0, math.Round((allowance-incUsed)*1e6)/1e6)
+	pricing := BeefTVMediaPricingSchedule{
+		Currency:                 "CNY",
+		ComposeStandardCNYPerMin: BeefTVMediaComposeStandardCNYPerMin,
+		ComposeTopSpeedCNYPerMin: BeefTVMediaComposeTopSpeedCNYPerMin,
+		EditCNYPerMin:            BeefTVMediaEditCNYPerMin,
+		TranscribeCNYPerMin:      BeefTVMediaTranscribeCNYPerMin,
+	}
+	if mediaWalletMarketForSpace(ctx, space) == model.WalletMarketGlobal {
+		pricing.Currency = "USD"
+		pricing.ComposeStandardUSDPerMin = BeefTVMediaComposeStandardUSDPerMin
+		pricing.ComposeTopSpeedUSDPerMin = BeefTVMediaComposeTopSpeedUSDPerMin
+		pricing.EditUSDPerMin = BeefTVMediaEditUSDPerMin
+		pricing.TranscribeUSDPerMin = BeefTVMediaTranscribeUSDPerMin
+	}
 	return &BeefTVMediaQuotaResponse{
 		Eligible:                 eligible && space.CanWrite,
 		PlanCode:                 space.PlanCode,
@@ -2504,11 +2790,6 @@ func GetBeefTVMediaQuotaForSpace(ctx context.Context, userID int, teamPublicID s
 		IncludedMinutesUsed:      incUsed,
 		IncludedMinutesRemaining: rem,
 		OverageMinutesUsed:       ovgUsed,
-		Pricing: BeefTVMediaPricingSchedule{
-			ComposeStandardCNYPerMin: BeefTVMediaComposeStandardCNYPerMin,
-			ComposeTopSpeedCNYPerMin: BeefTVMediaComposeTopSpeedCNYPerMin,
-			EditCNYPerMin:            BeefTVMediaEditCNYPerMin,
-			TranscribeCNYPerMin:      BeefTVMediaTranscribeCNYPerMin,
-		},
+		Pricing:                  pricing,
 	}, nil
 }

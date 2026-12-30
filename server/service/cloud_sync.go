@@ -195,7 +195,7 @@ func requireCloudSyncStoreAndUser(userID int) (CloudSyncBlobStore, CloudSyncConf
 	}
 	store := GetCloudSyncBlobStore()
 	cfg := GetCloudSyncConfig()
-	if store == nil && GetGlobalCloudSyncR2Store() == nil {
+	if store == nil && GetGlobalCloudSyncCOSStore() == nil && GetGlobalCloudSyncR2Store() == nil {
 		return nil, cfg, newCloudSyncError(http.StatusServiceUnavailable, "sync_disabled", "云同步服务尚未启用")
 	}
 	if cfg.EffectiveAccessMode() == CloudSyncAccessModeDisabled {

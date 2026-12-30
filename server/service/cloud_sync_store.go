@@ -203,6 +203,7 @@ type COSCloudSyncStore struct {
 	maxBlobBytes int64
 	cdn          *cosCDNSigner
 	ciEnabled    bool
+	isGlobalCOS  bool
 	isR2         bool
 }
 
@@ -228,10 +229,11 @@ func CloudSyncMarketFromContext(ctx context.Context) string {
 }
 
 var (
-	cloudSyncStoreMu sync.RWMutex
-	cloudSyncStore   CloudSyncBlobStore
-	cloudSyncR2Store CloudSyncBlobStore
-	cloudSyncCfg     = defaultCloudSyncConfig()
+	cloudSyncStoreMu        sync.RWMutex
+	cloudSyncStore          CloudSyncBlobStore
+	cloudSyncGlobalCOSStore CloudSyncBlobStore
+	cloudSyncR2Store        CloudSyncBlobStore
+	cloudSyncCfg            = defaultCloudSyncConfig()
 )
 
 func parsePositiveInt64Env(envName string, fallback int64) (int64, error) {
@@ -304,6 +306,9 @@ func InitCloudSyncStorage(ctx context.Context) error {
 		cloudSyncStore = nil
 		cloudSyncCfg = cfg
 		cloudSyncStoreMu.Unlock()
+		if err := InitGlobalCloudSyncCOSStorage(ctx, maxBlobBytes); err != nil {
+			return err
+		}
 		return InitGlobalCloudSyncR2Storage(ctx, maxBlobBytes)
 	}
 
@@ -364,7 +369,84 @@ func InitCloudSyncStorage(ctx context.Context) error {
 	cloudSyncCfg = cfg
 	cloudSyncStoreMu.Unlock()
 	common.SysLog(fmt.Sprintf("cloud sync COS storage enabled region=%s default_quota_bytes=%d max_blob_bytes=%d allowlist_count=%d cdn_enabled=%t ci_enabled=%t", region, quotaBytes, maxBlobBytes, len(allowedUserIDs), syncCDN != nil, ciEnabled))
+	if err := InitGlobalCloudSyncCOSStorage(ctx, maxBlobBytes); err != nil {
+		return err
+	}
 	return InitGlobalCloudSyncR2Storage(ctx, maxBlobBytes)
+}
+
+// InitGlobalCloudSyncCOSStorage configures the optional overseas Tencent Cloud
+// COS bucket (e.g. na-siliconvalley or ap-singapore) for global (beeftv.ai /
+// api.beeftv.ai) cloud sync blobs and regional MPS/SCF media processing. Direct
+// secret env vars are rejected in favor of *_FILE paths.
+func InitGlobalCloudSyncCOSStorage(ctx context.Context, maxBlobBytes int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, name := range []string{"SYNC_GLOBAL_COS_SECRET_ID", "SYNC_GLOBAL_COS_SECRET_KEY"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return fmt.Errorf("%s must not be set; provide %s_FILE instead", name, name)
+		}
+	}
+	bucket := strings.TrimSpace(os.Getenv("SYNC_GLOBAL_COS_BUCKET"))
+	if bucket == "" {
+		cloudSyncStoreMu.Lock()
+		cloudSyncGlobalCOSStore = nil
+		cloudSyncStoreMu.Unlock()
+		return nil
+	}
+	ciEnabled := false
+	if rawCI := strings.TrimSpace(os.Getenv("SYNC_GLOBAL_COS_CI_ENABLED")); rawCI != "" {
+		parsedCI, ciErr := strconv.ParseBool(rawCI)
+		if ciErr != nil {
+			return fmt.Errorf("SYNC_GLOBAL_COS_CI_ENABLED must be a boolean")
+		}
+		ciEnabled = parsedCI
+	}
+	region := strings.TrimSpace(os.Getenv("SYNC_GLOBAL_COS_REGION"))
+	if !cosVideoBucket.MatchString(bucket) || !cosGlobalRegion.MatchString(region) {
+		return fmt.Errorf("SYNC_GLOBAL_COS_BUCKET and SYNC_GLOBAL_COS_REGION require a valid private bucket and overseas Tencent Cloud region")
+	}
+	secretID, err := common.ReadRestrictedSingleLineSecretFile("SYNC_GLOBAL_COS_SECRET_ID", "SYNC_GLOBAL_COS_SECRET_ID_FILE")
+	if err != nil {
+		return err
+	}
+	secretKey, err := common.ReadRestrictedSingleLineSecretFile("SYNC_GLOBAL_COS_SECRET_KEY", "SYNC_GLOBAL_COS_SECRET_KEY_FILE")
+	if err != nil {
+		return err
+	}
+	awsCfg, err := config.LoadDefaultConfig(
+		ctx,
+		config.WithRegion(region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(secretID, secretKey, "")),
+		config.WithHTTPClient(newObjectStoreHTTPClient()),
+	)
+	if err != nil {
+		return fmt.Errorf("cloud sync global COS client configuration failed")
+	}
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String("https://cos." + region + ".myqcloud.com")
+		o.UsePathStyle = false
+		o.AuthSchemePreference = []string{"sigv4"}
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+	storeCeiling := maxBlobBytes
+	if storeCeiling <= 0 {
+		storeCeiling = DefaultCloudSyncMaxBlobBytes
+	}
+	if storeCeiling < CloudSyncHardMaxBlobBytes {
+		storeCeiling = CloudSyncHardMaxBlobBytes
+	}
+	store := NewCOSCloudSyncStoreWithClients(client, s3.NewPresignClient(client), bucket, storeCeiling)
+	store.region = region
+	store.isGlobalCOS = true
+	store.ciEnabled = ciEnabled
+	cloudSyncStoreMu.Lock()
+	cloudSyncGlobalCOSStore = store
+	cloudSyncStoreMu.Unlock()
+	common.SysLog(fmt.Sprintf("cloud sync global COS storage enabled region=%s bucket=%s max_blob_bytes=%d ci_enabled=%t", region, bucket, storeCeiling, ciEnabled))
+	return nil
 }
 
 // InitGlobalCloudSyncR2Storage configures the optional Cloudflare R2 bucket
@@ -473,6 +555,24 @@ func GetCloudSyncBlobStore() CloudSyncBlobStore {
 	return cloudSyncStore
 }
 
+func GetGlobalCloudSyncCOSStore() CloudSyncBlobStore {
+	cloudSyncStoreMu.RLock()
+	defer cloudSyncStoreMu.RUnlock()
+	return cloudSyncGlobalCOSStore
+}
+
+func SetGlobalCloudSyncCOSStoreForTest(store CloudSyncBlobStore) func() {
+	cloudSyncStoreMu.Lock()
+	prev := cloudSyncGlobalCOSStore
+	cloudSyncGlobalCOSStore = store
+	cloudSyncStoreMu.Unlock()
+	return func() {
+		cloudSyncStoreMu.Lock()
+		cloudSyncGlobalCOSStore = prev
+		cloudSyncStoreMu.Unlock()
+	}
+}
+
 func GetGlobalCloudSyncR2Store() CloudSyncBlobStore {
 	cloudSyncStoreMu.RLock()
 	defer cloudSyncStoreMu.RUnlock()
@@ -492,15 +592,27 @@ func SetGlobalCloudSyncR2StoreForTest(store CloudSyncBlobStore) func() {
 }
 
 func normalizeCloudSyncStorageBackend(backend string) string {
-	if strings.EqualFold(strings.TrimSpace(backend), model.CloudSyncStorageBackendR2) {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case model.CloudSyncStorageBackendCOSGlobal:
+		return model.CloudSyncStorageBackendCOSGlobal
+	case model.CloudSyncStorageBackendR2:
 		return model.CloudSyncStorageBackendR2
+	default:
+		return model.CloudSyncStorageBackendCOS
 	}
-	return model.CloudSyncStorageBackendCOS
 }
 
 func cloudSyncStorageBackendName(store CloudSyncBlobStore) string {
-	if cs, ok := store.(*COSCloudSyncStore); ok && cs != nil && cs.isR2 {
-		return model.CloudSyncStorageBackendR2
+	if cs, ok := store.(*COSCloudSyncStore); ok && cs != nil {
+		if cs.isGlobalCOS {
+			return model.CloudSyncStorageBackendCOSGlobal
+		}
+		if cs.isR2 {
+			return model.CloudSyncStorageBackendR2
+		}
+	}
+	if globalCOS := GetGlobalCloudSyncCOSStore(); globalCOS != nil && store == globalCOS {
+		return model.CloudSyncStorageBackendCOSGlobal
 	}
 	if r2 := GetGlobalCloudSyncR2Store(); r2 != nil && store == r2 {
 		return model.CloudSyncStorageBackendR2
@@ -510,6 +622,9 @@ func cloudSyncStorageBackendName(store CloudSyncBlobStore) string {
 
 func selectCloudSyncUploadStore(ctx context.Context, fallback CloudSyncBlobStore) (CloudSyncBlobStore, string) {
 	if CloudSyncMarketFromContext(ctx) == SiteMarketGlobal {
+		if globalCOS := GetGlobalCloudSyncCOSStore(); globalCOS != nil {
+			return globalCOS, model.CloudSyncStorageBackendCOSGlobal
+		}
 		if r2 := GetGlobalCloudSyncR2Store(); r2 != nil {
 			return r2, model.CloudSyncStorageBackendR2
 		}
@@ -521,13 +636,20 @@ func selectCloudSyncUploadStore(ctx context.Context, fallback CloudSyncBlobStore
 }
 
 func cloudSyncStoreForBackend(backend string, fallback CloudSyncBlobStore) CloudSyncBlobStore {
-	if normalizeCloudSyncStorageBackend(backend) == model.CloudSyncStorageBackendR2 {
+	switch normalizeCloudSyncStorageBackend(backend) {
+	case model.CloudSyncStorageBackendCOSGlobal:
+		if globalCOS := GetGlobalCloudSyncCOSStore(); globalCOS != nil {
+			return globalCOS
+		}
+		return nil
+	case model.CloudSyncStorageBackendR2:
 		if r2 := GetGlobalCloudSyncR2Store(); r2 != nil {
 			return r2
 		}
 		return nil
+	default:
+		return fallback
 	}
-	return fallback
 }
 
 func GetCloudSyncConfig() CloudSyncConfig {
@@ -592,7 +714,7 @@ func GetCloudSyncConfig() CloudSyncConfig {
 }
 
 func IsCloudSyncEnabled() bool {
-	return GetCloudSyncBlobStore() != nil || GetGlobalCloudSyncR2Store() != nil
+	return GetCloudSyncBlobStore() != nil || GetGlobalCloudSyncCOSStore() != nil || GetGlobalCloudSyncR2Store() != nil
 }
 
 func SetCloudSyncStoreForTest(store CloudSyncBlobStore, cfg *CloudSyncConfig) func() {

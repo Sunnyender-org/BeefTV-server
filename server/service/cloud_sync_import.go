@@ -56,6 +56,14 @@ func resolveCloudSyncValidatorEndpoint() string {
 	return ""
 }
 
+func resolveCloudSyncValidatorEndpointForBackend(backend string) string {
+	if normalizeCloudSyncStorageBackend(backend) == model.CloudSyncStorageBackendCOSGlobal {
+		// Fail closed: never route overseas COS media through Guangzhou's 5Mbps validator.
+		return strings.TrimSpace(os.Getenv("SYNC_GLOBAL_REFERENCE_VALIDATOR_URL"))
+	}
+	return resolveCloudSyncValidatorEndpoint()
+}
+
 func isDirectCOSBucketPresignedURL(rawURL, bucket, region string) bool {
 	if bucket == "" || region == "" {
 		return false
@@ -75,10 +83,20 @@ func isDirectCOSBucketPresignedURL(rawURL, bucket, region string) bool {
 	return q.Get("X-Amz-Algorithm") == "AWS4-HMAC-SHA256" && q.Get("X-Amz-Signature") != ""
 }
 
-func resolveTrustedRemoteImportURL(ctx context.Context, syncStore CloudSyncBlobStore, rawURL string) (string, bool, error) {
+func resolveTrustedRemoteImportURL(ctx context.Context, syncStore CloudSyncBlobStore, storageBackend, rawURL string) (string, bool, error) {
 	clean := strings.TrimSpace(rawURL)
 	if clean == "" {
 		return "", false, newCloudSyncError(http.StatusBadRequest, "invalid_request", "source_url 不能为空")
+	}
+	if normalizeCloudSyncStorageBackend(storageBackend) == model.CloudSyncStorageBackendCOSGlobal {
+		cosSync, ok := syncStore.(*COSCloudSyncStore)
+		if !ok || cosSync == nil {
+			return "", false, nil
+		}
+		if isDirectCOSBucketPresignedURL(clean, cosSync.Bucket(), cosSync.Region()) || isRegionalCOSHostURL(clean, cosSync.Region()) {
+			return clean, true, nil
+		}
+		return "", false, nil
 	}
 	// Tier 1a: signed image/object CDN Type D URL -> internal COS SigV4 GET.
 	if cosObjectStore != nil && cosObjectStore.cdn != nil {
@@ -300,7 +318,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 		return nil, err
 	}
 	importStore, ok := targetStore.(cloudSyncBlobImportStore)
-	validatorEndpoint := resolveCloudSyncValidatorEndpoint()
+	validatorEndpoint := resolveCloudSyncValidatorEndpointForBackend(targetBackend)
 	delivery := getImageDelivery()
 	if !ok || validatorEndpoint == "" || delivery == nil || delivery.keyring == nil {
 		return nil, newCloudSyncError(http.StatusNotImplemented, "sync_import_unavailable", "服务端直导入服务暂未启用")
@@ -337,6 +355,13 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 		if job.Status != model.BeefTVMediaStatusSucceeded {
 			return nil, newCloudSyncError(http.StatusConflict, "media_job_not_ready", "媒体任务尚未完成")
 		}
+		var jobMeta beefTVMediaJobMeta
+		if strings.TrimSpace(job.InputSummaryJSON) != "" {
+			_ = json.Unmarshal([]byte(job.InputSummaryJSON), &jobMeta)
+		}
+		if jobMeta.effectiveStorageBackend() != targetBackend {
+			return nil, newCloudSyncError(http.StatusConflict, "sync_region_mismatch", "媒体任务输出与当前存储地域不一致")
+		}
 		expectedPrefix := fmt.Sprintf("sync/mps-out/v1/%s/%s/", mediaScopeFolder(space), job.PublicID)
 		if !strings.HasPrefix(objKey, expectedPrefix) {
 			return nil, newCloudSyncError(http.StatusNotFound, "media_job_not_found", "任务输出对象不存在")
@@ -369,7 +394,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 				return nil, pf.quotaErr(matchedOut.SizeBytes)
 			}
 		}
-		sourceGET, signErr := presignMediaOutputGet(ctx, store, objKey, 10*time.Minute)
+		sourceGET, signErr := presignMediaOutputGet(ctx, targetStore, objKey, 10*time.Minute)
 		if signErr != nil {
 			return nil, newCloudSyncError(http.StatusBadGateway, "sync_storage_error", "签名媒体输出读取地址失败")
 		}
@@ -392,7 +417,7 @@ func ImportCloudSyncBlobForSpace(ctx context.Context, userID int, teamPublicID s
 		copySrcKey = objKey
 
 	case CloudSyncImportSourceRemoteURL:
-		resolvedURL, supported, resolveErr := resolveTrustedRemoteImportURL(ctx, store, req.SourceURL)
+		resolvedURL, supported, resolveErr := resolveTrustedRemoteImportURL(ctx, targetStore, targetBackend, req.SourceURL)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}

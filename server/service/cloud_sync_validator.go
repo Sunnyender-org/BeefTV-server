@@ -79,8 +79,9 @@ func isSameAppIDGuangzhouCOSURL(rawURL, allowedHost string) bool {
 	return validValidatorTransferTargetHost(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), allowedHost, true)
 }
 
-func isGuangzhouCOSHostURL(rawURL string) bool {
-	if len(rawURL) > 16384 || rawURL != strings.TrimSpace(rawURL) {
+func isRegionalCOSHostURL(rawURL, region string) bool {
+	reg := strings.TrimSpace(strings.ToLower(region))
+	if !isSupportedCOSRegion(reg) || len(rawURL) > 16384 || rawURL != strings.TrimSpace(rawURL) {
 		return false
 	}
 	u, err := url.Parse(rawURL)
@@ -91,17 +92,119 @@ func isGuangzhouCOSHostURL(rawURL string) bool {
 		return false
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if strings.HasSuffix(host, ".cos.ap-guangzhou.myqcloud.com") {
-		return cosVideoBucket.MatchString(strings.TrimSuffix(host, ".cos.ap-guangzhou.myqcloud.com"))
-	}
-	if strings.HasSuffix(host, ".cos.ap-guangzhou.tencentcos.cn") {
-		return cosVideoBucket.MatchString(strings.TrimSuffix(host, ".cos.ap-guangzhou.tencentcos.cn"))
+	for _, domain := range []string{".cos." + reg + ".myqcloud.com", ".cos." + reg + ".tencentcos.cn"} {
+		if strings.HasSuffix(host, domain) {
+			return cosVideoBucket.MatchString(strings.TrimSuffix(host, domain))
+		}
 	}
 	return false
 }
 
+func isGuangzhouCOSHostURL(rawURL string) bool {
+	return isRegionalCOSHostURL(rawURL, "ap-guangzhou")
+}
+
 func isAllowedCloudSyncImportSourceURL(rawURL, allowedHost string) bool {
-	return isSameAppIDGuangzhouCOSURL(rawURL, allowedHost) || isGuangzhouCOSHostURL(rawURL)
+	if isSameAppIDGuangzhouCOSURL(rawURL, allowedHost) {
+		return true
+	}
+	if _, region, ok := extractCOSHostBucketRegion(allowedHost); ok && cosGlobalRegion.MatchString(region) {
+		return isRegionalCOSHostURL(rawURL, region)
+	}
+	return isGuangzhouCOSHostURL(rawURL)
+}
+
+func isAllowedGlobalCOSIP(host string, ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	_, region, ok := extractCOSHostBucketRegion(normalized)
+	if !ok || !cosGlobalRegion.MatchString(region) {
+		return false
+	}
+	// Accept Tencent Cloud intra-region COS VIP (169.254.0.47) or strictly public unicast IPs;
+	// block RFC1918, loopback, link-local (including IMDS 169.254.169.254), and multicast.
+	if ip.Equal(net.ParseIP("169.254.0.47")) {
+		return true
+	}
+	v4 := ip.To4()
+	publicOnly := common.SSRFProtection{}
+	return ip.IsGlobalUnicast() && publicOnly.IsIPAccessAllowed(ip) &&
+		!(v4 != nil && (v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127)))
+}
+
+func validCloudSyncGlobalCOSDNS(ctx context.Context, rawURL, expectedRegion string) bool {
+	if !isRegionalCOSHostURL(rawURL, expectedRegion) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := validatorTransferLookupIP(lookupCtx, host)
+	if err != nil || len(addresses) == 0 || lookupCtx.Err() != nil {
+		return false
+	}
+	for _, address := range addresses {
+		if !isAllowedGlobalCOSIP(host, address.IP) {
+			return false
+		}
+	}
+	return true
+}
+
+func dialCloudSyncGlobalCOS(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("cloud sync global COS: invalid address %q: %w", addr, err)
+	}
+	normalizedHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := validatorTransferLookupIP(lookupCtx, normalizedHost)
+	if err != nil || len(ips) == 0 || lookupCtx.Err() != nil {
+		return nil, fmt.Errorf("cloud sync global COS: dns lookup failed for %s", normalizedHost)
+	}
+	for _, entry := range ips {
+		if !isAllowedGlobalCOSIP(normalizedHost, entry.IP) {
+			return nil, fmt.Errorf("cloud sync global COS: disallowed IP %s rejected for %s", entry.IP.String(), normalizedHost)
+		}
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	var lastErr error
+	for _, entry := range ips {
+		conn, dialErr := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(entry.IP.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
+
+var cloudSyncGlobalCOSTransport http.RoundTripper = &http.Transport{
+	Proxy:                 nil,
+	DisableCompression:    true,
+	ForceAttemptHTTP2:     true,
+	DialContext:           dialCloudSyncGlobalCOS,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 15 * time.Second,
+	IdleConnTimeout:       60 * time.Second,
+	MaxIdleConns:          8,
+}
+
+func validCloudSyncDNSForAllowedHost(ctx context.Context, rawURL, allowedHost string) bool {
+	if _, region, ok := extractCOSHostBucketRegion(allowedHost); ok && cosGlobalRegion.MatchString(region) {
+		return validCloudSyncGlobalCOSDNS(ctx, rawURL, region)
+	}
+	return validCloudSyncInternalCOSDNS(ctx, rawURL)
 }
 
 func validCloudSyncInternalCOSDNS(ctx context.Context, rawURL string) bool {
@@ -463,8 +566,12 @@ func handleValidatorCloudSyncInspect(w http.ResponseWriter, r *http.Request, key
 	}
 	streamCtx, cancelStream := context.WithTimeout(r.Context(), cloudSyncImportStreamTimeout)
 	defer cancelStream()
+	inspectTransport := referenceValidatorTransport
+	if isGlobalCOSValidatorHost(allowedHost) {
+		inspectTransport = cloudSyncGlobalCOSTransport
+	}
 	client := &http.Client{
-		Transport:     referenceValidatorTransport,
+		Transport:     inspectTransport,
 		Timeout:       cloudSyncImportStreamTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -474,7 +581,7 @@ func handleValidatorCloudSyncInspect(w http.ResponseWriter, r *http.Request, key
 		writeSignedCloudSyncReceipt(w, key, cloudSyncInspectReceiptDomain, receipt)
 		return
 	}
-	if !validCloudSyncInternalCOSDNS(streamCtx, job.SourceURL) {
+	if !validCloudSyncDNSForAllowedHost(streamCtx, job.SourceURL, allowedHost) {
 		receipt.Error = "source_fetch_failed"
 		writeSignedCloudSyncReceipt(w, key, cloudSyncInspectReceiptDomain, receipt)
 		return
@@ -589,14 +696,22 @@ func handleValidatorCloudSyncImport(w http.ResponseWriter, r *http.Request, keyr
 	}
 	streamCtx, cancelStream := context.WithTimeout(r.Context(), cloudSyncImportStreamTimeout)
 	defer cancelStream()
+	cosTransport := referenceValidatorTransport
+	if isGlobalCOSValidatorHost(allowedHost) {
+		cosTransport = cloudSyncGlobalCOSTransport
+	}
 	cosClient := &http.Client{
-		Transport:     referenceValidatorTransport,
+		Transport:     cosTransport,
 		Timeout:       cloudSyncImportStreamTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	srcTransport := cloudSyncImportSourceTransport
-	if srcTransport == nil {
-		srcTransport = cloudSyncInternalCOSTransport
+	if srcTransport == nil || srcTransport == cloudSyncInternalCOSTransport {
+		if isGlobalCOSValidatorHost(allowedHost) {
+			srcTransport = cloudSyncGlobalCOSTransport
+		} else {
+			srcTransport = cloudSyncInternalCOSTransport
+		}
 	}
 	srcClient := &http.Client{
 		Transport:     srcTransport,
@@ -619,7 +734,7 @@ func handleValidatorCloudSyncImport(w http.ResponseWriter, r *http.Request, keyr
 			writeSignedCloudSyncReceipt(w, key, cloudSyncImportReceiptDomain, receipt)
 			return
 		}
-		if !validCloudSyncInternalCOSDNS(streamCtx, sourceURL) {
+		if !validCloudSyncDNSForAllowedHost(streamCtx, sourceURL, allowedHost) {
 			receipt.Error = "source_fetch_failed"
 			writeSignedCloudSyncReceipt(w, key, cloudSyncImportReceiptDomain, receipt)
 			return

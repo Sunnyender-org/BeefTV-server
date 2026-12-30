@@ -82,9 +82,7 @@ func SetDashboardRouter(router *gin.Engine) {
 	mediaRouter.Use(middleware.CORS())
 	mediaRouter.Use(middleware.BeefTVCloudSyncIngressRateLimit())
 	mediaRouter.Use(middleware.TokenAuth())
-	// MPS overage billing still settles against Enterprise CNY wallet only;
-	// keep mediaRouter Enterprise-only until USD MPS pricing is wired.
-	mediaRouter.Use(middleware.RequireEnterpriseSite())
+	mediaRouter.Use(middleware.RequireBeefTVSite())
 	{
 		mediaRouter.POST("/compose", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaComposeJob)
 		mediaRouter.POST("/edit", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaEditJob)

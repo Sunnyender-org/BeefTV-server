@@ -408,9 +408,13 @@ func putSandboxBlobToCOS(ctx context.Context, store CloudSyncBlobStore, objectKe
 // isolated Guangzhou AGSX MicroVM and persists any declared output files to the
 // caller's Guangzhou COS space.
 func RunBeefTVSkillScriptInSandbox(ctx context.Context, userID int, teamPublicID string, req BeefTVSandboxRunRequest) (*BeefTVSandboxRunResponse, error) {
-	space, store, _, _, err := resolveBeefTVMediaSpace(ctx, userID, teamPublicID)
+	space, _, _, _, err := resolveBeefTVMediaSpace(ctx, userID, teamPublicID)
 	if err != nil {
 		return nil, err
+	}
+	store := GetCloudSyncBlobStore()
+	if req.UseOutputDir && store == nil {
+		return nil, newCloudSyncError(http.StatusServiceUnavailable, "sandbox_storage_unavailable", "云端沙箱暂不支持当前区域的产物持久化")
 	}
 	sbCfg, err := resolveBeefTVSandboxConfig()
 	if err != nil {
@@ -581,7 +585,7 @@ func RunBeefTVSkillScriptInSandbox(ctx context.Context, userID int, teamPublicID
 						SizeBytes:      fileSize,
 						MimeType:       mimeType,
 						Status:         model.CloudSyncBlobStatusReady,
-						StorageBackend: model.CloudSyncStorageBackendCOS,
+						StorageBackend: cloudSyncStorageBackendName(store),
 						CreatedAt:      now,
 						ConfirmedAt:    now,
 					}
