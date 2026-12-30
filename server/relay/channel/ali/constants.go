@@ -2,6 +2,7 @@ package ali
 
 var ModelList = []string{
 	"qwen3.8-omni-flash",
+	"qwen-image-3.5",
 	"qwen-turbo",
 	"qwen-plus",
 	"qwen-max",

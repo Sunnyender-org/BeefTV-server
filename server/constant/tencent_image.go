@@ -57,6 +57,9 @@ func ImageDefaultPriceKey(model string) string {
 	if IsNanoBanana3Model(model) {
 		return model + "/standard/1K"
 	}
+	if IsQwenImage35Model(model) {
+		return model + "/standard/1K"
+	}
 	if TencentImageFamily(model) != "" {
 		return model + "/medium/1K"
 	}

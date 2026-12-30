@@ -141,6 +141,7 @@ func buildEnterpriseOpenAIModels(c *gin.Context, filtered []model.Pricing, price
 // set here; request routing always uses entry.Id.
 var enterpriseModelDisplayNames = map[string]string{
 	"dola-seedream-5-5-261028":          "Seedream 5.5",
+	"qwen-image-3.5":                    "Qwen Image 3.5",
 	"dola-seedream-5-0-pro-260628":      "Seedream 5.0 Pro",
 	"dola-seedream-5-0-flash-260915":    "Seedream 5.0 Flash",
 	"seedream-5-0-260128":               "Seedream 5.0 Lite",

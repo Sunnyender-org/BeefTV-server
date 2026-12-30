@@ -69,6 +69,7 @@ var defaultOfficialModelPricesUSD = map[string]officialModelPriceUSD{
 	ratio_setting.PixVerseV7Model:         {PerRequest: officialPricePointer(0.036), Unit: OfficialPriceUnitSecond, Source: "https://cloud.tencent.com/document/product/266", Note: "PixVerse V7 腾讯云点播刊例价：480P ¥0.235/秒、720P ¥0.469/秒、1080P ¥0.939/秒、2K ¥1.760/秒（国际站 480P $0.036/秒；参考视频输入按输出档同价并向上取整）。"},
 	"kling-image-4.0":                     {PerRequest: officialPricePointer(0.06), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling Image 4.0 官方国内原价：2K ¥0.40/张、4K ¥0.60/张、8K ¥1.00/张，参考图与参考主体 ¥0.02/张。"},
 	"kling-long-image-4.0":                {PerRequest: officialPricePointer(0.45), Unit: OfficialPriceUnitImage, Source: "https://klingai.com/document-api/pricing/base/image", Note: "可灵 Kling 4.0 长图生成官方国内原价：网页设计 1K ¥3.50 / 2K ¥3.80；电商详情页 短 1K ¥1.50 / 2K ¥1.80、中 1K ¥3.00 / 2K ¥3.50、长 1K ¥5.00 / 2K ¥5.50；参考图 ¥0.02/张。"},
+	"qwen-image-3.5":                      {PerRequest: officialPricePointer(0.012), Unit: OfficialPriceUnitImage, Source: "https://docs.qwencloud.com/models/qwen-image-3-5", Note: "通义千问图像 3.5 官方原价：1K ¥0.08/张（$0.012）、2K ¥0.16/张（$0.024）、输入参考图 ¥0.05/张（$0.008）。"},
 	ratio_setting.HappyWanVideoModel:      {PerRequest: officialPricePointer(0.05), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 基准价 ¥0.30/秒（输入与输出同价，美元参考值记为 $0.05/秒）；720P 与 1080P 按 1/2/4 倍率换算。"},
 	ratio_setting.HappyWanVideoPrimeModel: {PerRequest: officialPricePointer(0.068), Unit: OfficialPriceUnitSecond, Source: "https://help.aliyun.com/zh/model-studio/model-pricing", Note: "百炼官方北京 480P 输出基准价 ¥0.45/秒（参考视频输入 ¥0.27/秒，为输出 60%）；720P ¥0.90/秒、1080P ¥1.80/秒、4K SDR ¥3.30/秒（参考 ¥1.98/秒）、4K HDR ¥3.80/秒（HDR +¥0.50/秒）。"},
 	"qwen3.8-omni-flash":                  {Input: 0.113, Output: 0.382, CacheRead: officialPricePointer(0.014), CacheWrite: officialPricePointer(0), Source: "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/model-pricing", Note: "百炼官方北京/全球原价：输入 $0.113/M（¥0.80/M）、缓存命中 $0.014/M（¥0.10/M）、输出 $0.382/M（¥2.70/M）。"},
@@ -613,6 +614,10 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 	out["kling-image-4.0"] = OfficialModelPrice{
 		PerRequest: 0.40,
 		Source:     klingOfficialImageSource,
+	}
+	out["qwen-image-3.5"] = OfficialModelPrice{
+		PerRequest: 0.08,
+		Source:     aliyunSource,
 	}
 
 	// Audio models (CNY / 1M chars or tokens, CNY / song, CNY / minute)

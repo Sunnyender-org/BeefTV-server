@@ -24,6 +24,7 @@ func TestApplyEnterpriseModelDisplayName(t *testing.T) {
 		expected string
 	}{
 		{id: "dola-seedream-5-5-261028", expected: "Seedream 5.5"},
+		{id: "qwen-image-3.5", expected: "Qwen Image 3.5"},
 		{id: "dola-seedream-5-0-pro-260628", expected: "Seedream 5.0 Pro"},
 		{id: "dola-seedream-5-0-flash-260915", expected: "Seedream 5.0 Flash"},
 		{id: "seedream-5-0-260128", expected: "Seedream 5.0 Lite"},

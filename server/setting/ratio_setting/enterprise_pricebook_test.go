@@ -62,3 +62,89 @@ func TestUpdateEnterpriseCNYPricebookResilientKeepsValidEntries(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, EnterpriseCNYPricebookCopy(), "good-model")
 }
+
+func TestTieredStandardImagePricebookLookupFallback(t *testing.T) {
+	prevCNY := EnterpriseCNYPricebookJSON()
+	prevUSD := GlobalUSDPricebook2JSONString()
+	prevGroups := GroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, UpdateEnterpriseCNYPricebook(prevCNY))
+		require.NoError(t, UpdateGlobalUSDPricebookByJSONString(prevUSD))
+		require.NoError(t, UpdateGroupRatioByJSONString(prevGroups))
+	})
+
+	require.NoError(t, UpdateGroupRatioByJSONString(`{"企业":1,"global":1}`))
+	require.NoError(t, UpdateEnterpriseCNYPricebook(`{
+		"qwen-image-3.5/standard/1K":{"fixed_cny":0.08},
+		"qwen-image-3.5/standard/2K":{"fixed_cny":0.16},
+		"qwen-image-3.5/reference":{"fixed_cny":0.05}
+	}`))
+	require.NoError(t, UpdateGlobalUSDPricebookByJSONString(`{
+		"qwen-image-3.5/standard/1K":{"mode":"per_request","per_request_usd":0.012,"pricing_mode":"manual"},
+		"qwen-image-3.5/standard/2K":{"mode":"per_request","per_request_usd":0.024,"pricing_mode":"manual"},
+		"qwen-image-3.5/reference":{"mode":"per_request","per_request_usd":0.008,"pricing_mode":"manual"}
+	}`))
+
+	p, ok := EnterpriseCNYModelPriceFor("qwen-image-3.5")
+	require.True(t, ok)
+	require.NotNil(t, p.FixedCNY)
+	require.InDelta(t, 0.08, *p.FixedCNY, 1e-9)
+
+	resolved, ok, _, _ := ResolveEnterpriseCNYPriceSnapshot("qwen-image-3.5")
+	require.True(t, ok)
+	require.True(t, resolved.UsePrice)
+	require.InDelta(t, 0.08, resolved.ModelPrice, 1e-9)
+
+	group, eligible := EnterprisePricedModelSourceGroup("qwen-image-3.5")
+	require.True(t, eligible)
+	require.Equal(t, EnterpriseBillingGroup, group)
+
+	usd, ok := GetGlobalUSDModelPrice("qwen-image-3.5")
+	require.True(t, ok)
+	require.Equal(t, GlobalUSDPriceModeRequest, usd.Mode)
+	require.InDelta(t, 0.012, usd.PerRequestUSD, 1e-9)
+
+	// ImagePrices exposes both 1K and 2K output tiers + reference fee for billing & UI.
+	cnyTable := ImagePrices("qwen-image-3.5", EnterpriseCNYPricebookID)
+	require.NotNil(t, cnyTable)
+	require.Equal(t, "area_1k_2k", cnyTable.TierMode)
+	require.InDelta(t, 0.08, cnyTable.Output["standard"]["1K"], 1e-9)
+	require.InDelta(t, 0.16, cnyTable.Output["standard"]["2K"], 1e-9)
+	require.NotNil(t, cnyTable.Reference)
+	require.InDelta(t, 0.05, *cnyTable.Reference, 1e-9)
+
+	// Guard: incomplete 2K-only config (missing canonical 1K tier) fails closed.
+	require.NoError(t, UpdateEnterpriseCNYPricebook(`{"qwen-image-3.5/standard/2K":{"fixed_cny":0.16}}`))
+	require.NoError(t, UpdateGlobalUSDPricebookByJSONString(`{"qwen-image-3.5/standard/2K":{"mode":"per_request","per_request_usd":0.024,"pricing_mode":"manual"}}`))
+	_, ok = EnterpriseCNYModelPriceFor("qwen-image-3.5")
+	require.False(t, ok)
+	_, ok = GetGlobalUSDModelPrice("qwen-image-3.5")
+	require.False(t, ok)
+
+	// Guard: qualified sub-keys must not falsely match nested sub-keys.
+	_, ok = EnterpriseCNYModelPriceFor("qwen-image-3.5/nonexistent")
+	require.False(t, ok)
+	_, ok = GetGlobalUSDModelPrice("qwen-image-3.5/nonexistent")
+	require.False(t, ok)
+
+	// Guard: dedicated image families with explicit ImageDefaultPriceKey must NOT
+	// fall back to another tier when their canonical default key is absent.
+	require.NoError(t, UpdateEnterpriseCNYPricebook(`{
+		"dola-seedream-5-5-261028/standard/1K":{"fixed_cny":0.0135628},
+		"nano-banana-3/standard/2K":{"fixed_cny":0.70}
+	}`))
+	require.NoError(t, UpdateGlobalUSDPricebookByJSONString(`{
+		"dola-seedream-5-5-261028/standard/1K":{"mode":"per_request","per_request_usd":0.03,"pricing_mode":"manual"},
+		"nano-banana-3/standard/2K":{"mode":"per_request","per_request_usd":0.10,"pricing_mode":"manual"}
+	}`))
+	_, ok = EnterpriseCNYModelPriceFor("dola-seedream-5-5-261028")
+	require.False(t, ok)
+	_, ok, _, _ = ResolveEnterpriseCNYPriceSnapshot("dola-seedream-5-5-261028")
+	require.False(t, ok)
+	_, ok = GetGlobalUSDModelPrice("dola-seedream-5-5-261028")
+	require.False(t, ok)
+	_, ok = EnterpriseCNYModelPriceFor("nano-banana-3")
+	require.False(t, ok)
+	_, ok = GetGlobalUSDModelPrice("nano-banana-3")
+	require.False(t, ok)
+}

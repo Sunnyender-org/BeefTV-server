@@ -167,6 +167,16 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 					} else {
 						row.Note = "每次生成 4 张，按 1K 标准分辨率计费，参考图免费。"
 					}
+				} else if table.TierMode == "area_1k_2k" {
+					threshold := "225 万"
+					if table.LowTierMaxPixels > 0 {
+						threshold = fmt.Sprintf("%g 万", float64(table.LowTierMaxPixels)/10000)
+					}
+					if table.Reference != nil && *table.Reference > 0 {
+						row.Note = fmt.Sprintf("按输出总像素分档计费（≤%s像素按 1K，超过按 2K）；输入参考图按张另计。", threshold)
+					} else {
+						row.Note = fmt.Sprintf("按输出总像素分档计费（≤%s像素按 1K，超过按 2K）。", threshold)
+					}
 				}
 			}
 			if spec, ok := ratio_setting.FalUpscaleForModel(p.ModelName); ok {
