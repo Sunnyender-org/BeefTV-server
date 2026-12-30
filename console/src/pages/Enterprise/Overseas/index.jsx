@@ -33,7 +33,7 @@ import {
 import GlobalFirstRequest from './GlobalFirstRequest.jsx';
 import { getLogOther } from '../../../helpers/log';
 import '../../GlobalConsole/global-console.css';
-import { beefTVDocsOrigin, isBeefTVSite } from '../../../helpers/site-brand';
+import { beefTVDocsUrl, beefTVWebOrigin, isBeefTVGlobalHost, isBeefTVSite } from '../../../helpers/site-brand';
 
 const COPY = {
   title: '概览',
@@ -69,7 +69,7 @@ const COPY = {
 };
 
 const formatRecentTime = (timestamp) =>
-  new Date(Number(timestamp || 0) * 1000).toLocaleString('zh-CN', {
+  new Date(Number(timestamp || 0) * 1000).toLocaleString(isBeefTVGlobalHost() ? 'en-US' : 'zh-CN', {
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',
@@ -199,6 +199,8 @@ export function EnterpriseSetupStage({
 const GlobalConsole = () => {
   const { t } = useTranslation();
   const beefTV = isBeefTVSite();
+  const globalSite = isBeefTVGlobalHost();
+  const numberLocale = globalSite ? 'en-US' : 'zh-CN';
   const [userState, userDispatch] = useContext(UserContext);
   const [tokens, setTokens] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -246,12 +248,12 @@ const GlobalConsole = () => {
       setSnapshot(activity.snapshot || null);
       if (activity.error) {
         setLoadError(true);
-        showError(activity.error.message || COPY.activityError);
+        showError(activity.error.message || t(COPY.activityError));
       }
     } catch (error) {
       setLoadError(true);
       setSnapshot(null);
-      showError(error?.message || '暂时读不到概览');
+      showError(error?.message || t('暂时读不到概览'));
     } finally {
       setLoading(false);
     }
@@ -274,26 +276,30 @@ const GlobalConsole = () => {
   const funded = state.hasCredit || state.hasPayment;
   const metrics = [
     {
-      label: COPY.balance,
+      key: 'balance',
+      label: t(COPY.balance),
       value: loading ? '—' : renderQuota(userState?.user?.quota || 0),
     },
     {
-      label: COPY.spend,
+      key: 'spend',
+      label: t(COPY.spend),
       value: loading || !snapshot ? '—' : renderQuota(snapshot.spentQuota),
     },
     {
-      label: COPY.requests,
+      key: 'requests',
+      label: t(COPY.requests),
       value:
         loading || !snapshot
           ? '—'
-          : snapshot.requestCount.toLocaleString('zh-CN'),
+          : snapshot.requestCount.toLocaleString(numberLocale),
     },
     {
-      label: COPY.keys,
+      key: 'keys',
+      label: t(COPY.keys),
       value:
         loading || keyCount == null
           ? '—'
-          : Number(keyCount).toLocaleString('zh-CN'),
+          : Number(keyCount).toLocaleString(numberLocale),
     },
   ];
 
@@ -309,7 +315,7 @@ const GlobalConsole = () => {
         <section className='global-workspace' aria-labelledby='dashboard-title'>
           <header className='global-workspace-header'>
             <div className='global-workspace-title'>
-              <h1 id='dashboard-title'>{beefTV ? '账户概览' : COPY.title}</h1>
+              <h1 id='dashboard-title'>{beefTV ? t('账户概览') : t(COPY.title)}</h1>
             </div>
             <Link className='global-button' to='/console/token'><KeyRound aria-hidden='true' />API Key</Link>
           </header>
@@ -317,14 +323,14 @@ const GlobalConsole = () => {
           <div className='global-workspace-content'>
             <section
               className='global-dashboard-metrics'
-              aria-label={COPY.accountSummary}
+              aria-label={t(COPY.accountSummary)}
             >
               {(beefTV ? metrics.slice(0, 3) : metrics).map((metric) => (
-                <article className='global-dashboard-metric' key={metric.label}>
-                  {metric.label === COPY.balance ? (
+                <article className='global-dashboard-metric' key={metric.key}>
+                  {metric.key === 'balance' ? (
                     <div className='workspace-balance-metric-head'>
                       <span>{metric.label}</span>
-                      <Link className='global-button workspace-balance-topup' to='/console/topup'>充值</Link>
+                      <Link className='global-button workspace-balance-topup' to='/console/topup'>{t('充值')}</Link>
                     </div>
                   ) : <span>{metric.label}</span>}
                   <strong>{metric.value}</strong>
@@ -335,8 +341,8 @@ const GlobalConsole = () => {
             <div className='global-dashboard-main'>
               <section className='global-dashboard-panel global-dashboard-activity'>
                 <div className='global-dashboard-panel-head'>
-                  <h2>{beefTV ? t('最近生成') : COPY.recent}</h2>
-                  <Link to='/console/log'>{COPY.viewUsage}</Link>
+                  <h2>{beefTV ? t('最近生成') : t(COPY.recent)}</h2>
+                  <Link to='/console/log'>{t(COPY.viewUsage)}</Link>
                 </div>
                 {snapshot?.recent.length > 0 ? (
                   <div className='global-dashboard-request-list'>
@@ -344,11 +350,11 @@ const GlobalConsole = () => {
                       className='global-dashboard-request-head'
                       aria-hidden='true'
                     >
-                      <span>{COPY.time}</span>
-                      <span>{COPY.model}</span>
-                      <span>{COPY.tokens}</span>
-                      <span>{COPY.cost}</span>
-                      <span>{COPY.status}</span>
+                      <span>{t(COPY.time)}</span>
+                      <span>{t(COPY.model)}</span>
+                      <span>{t(COPY.tokens)}</span>
+                      <span>{t(COPY.cost)}</span>
+                      <span>{t(COPY.status)}</span>
                     </div>
                     {snapshot.recent.map((log) => {
                       const other = getLogOther(log.other);
@@ -365,10 +371,10 @@ const GlobalConsole = () => {
                         >
                           <time>{formatRecentTime(log.created_at)}</time>
                           <strong title={log.model_name}>
-                            {log.model_name || COPY.unknownModel}
+                            {log.model_name || t(COPY.unknownModel)}
                           </strong>
                           <span>
-                            {formatTokenCount(log).toLocaleString('zh-CN')}
+                            {formatTokenCount(log).toLocaleString(numberLocale)}
                           </span>
                           <span className='global-dashboard-request-cost'>
                             {pending || Number(log.type) === 5
@@ -385,10 +391,10 @@ const GlobalConsole = () => {
                             }
                           >
                             {failed
-                              ? COPY.failed
+                              ? t(COPY.failed)
                               : pending
-                                ? COPY.pending
-                                : COPY.succeeded}
+                                ? t(COPY.pending)
+                                : t(COPY.succeeded)}
                           </b>
                         </div>
                       );
@@ -398,12 +404,12 @@ const GlobalConsole = () => {
                   <div className='global-dashboard-empty'>
                     <span>
                       {loading
-                        ? COPY.loadingActivity
+                        ? t(COPY.loadingActivity)
                         : loadError
-                          ? COPY.activityError
+                          ? t(COPY.activityError)
                           : beefTV
                             ? t('在 BeefTV 中创作后，生成记录会显示在这里。')
-                            : COPY.emptyActivity}
+                            : t(COPY.emptyActivity)}
                     </span>
                     {!loading &&
                       (loadError ? (
@@ -411,12 +417,12 @@ const GlobalConsole = () => {
                           className='global-button secondary'
                           onClick={refresh}
                         >
-                          {COPY.retry}
+                          {t(COPY.retry)}
                         </button>
                       ) : beefTV ? (
                         <a href='/help'>{t('连接 BeefTV')}</a>
                       ) : (
-                        <Link to='/console/token'>{COPY.createKey}</Link>
+                        <Link to='/console/token'>{t(COPY.createKey)}</Link>
                       ))}
                   </div>
                 )}
@@ -476,7 +482,7 @@ export function BeefTVGettingStarted() {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
               <a
                 className='global-button beeftv-connection-primary'
-                href='https://web.beeftv.cn'
+                href={beefTVWebOrigin()}
                 target='_blank'
                 rel='noopener noreferrer'
               >
@@ -509,7 +515,7 @@ export function BeefTVGettingStarted() {
         </a>
         <a
           className='beeftv-connection-guide'
-          href={`${beefTVDocsOrigin()}/docs/overview/user-guide`}
+          href={beefTVDocsUrl()}
           target='_blank'
           rel='noopener noreferrer'
         >

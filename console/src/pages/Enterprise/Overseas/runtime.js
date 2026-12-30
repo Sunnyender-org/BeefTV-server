@@ -16,6 +16,7 @@ import {
   EMAIL_BIND_START_URL,
 } from '../../../helpers/email-bind-flow';
 import { rateLimitMessage } from '../../../helpers/rate-limit-toast';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 export { setUserData } from '../../../helpers/data';
 
 const EMAIL_BIND_PATHS = new Set([
@@ -25,19 +26,25 @@ const EMAIL_BIND_PATHS = new Set([
 ]);
 export const getQuotaPerUnit = () =>
   Number(sessionStorage.getItem('enterprise-quota-unit') || 500000);
-export const renderQuota = (value, decimals = 2) =>
-  new Intl.NumberFormat('zh-CN', {
+export const renderQuota = (value, decimals = 2) => {
+  const global = isBeefTVGlobalHost();
+  return new Intl.NumberFormat(global ? 'en-US' : 'zh-CN', {
     style: 'currency',
-    currency: 'CNY',
+    currency: global ? 'USD' : 'CNY',
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(Number(value || 0) / getQuotaPerUnit());
+};
 export const formatCNY = (value) =>
   value == null
     ? '—'
     : `¥${Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 6 })}`;
-export const formatEnterpriseQuota = (value) =>
-  formatCNY(Number(value || 0) / getQuotaPerUnit());
+export const formatEnterpriseQuota = (value) => {
+  const amount = Number(value || 0) / getQuotaPerUnit();
+  return isBeefTVGlobalHost()
+    ? `$${amount.toLocaleString('en-US', { maximumFractionDigits: 6 })}`
+    : formatCNY(amount);
+};
 
 export const updateAPI = refreshAPI;
 async function request(method, path, body) {
@@ -56,7 +63,10 @@ async function request(method, path, body) {
       error.status = response.status;
       throw error;
     }
-    if (data.currency !== 'CNY') throw new Error('账单币种不匹配');
+    const expectedCurrency = isBeefTVGlobalHost() ? 'USD' : 'CNY';
+    if (data.currency && data.currency !== expectedCurrency) {
+      throw new Error(isBeefTVGlobalHost() ? 'Billing currency mismatch' : '账单币种不匹配');
+    }
     return { data };
   }
   if (url.pathname === '/api/enterprise/prices')

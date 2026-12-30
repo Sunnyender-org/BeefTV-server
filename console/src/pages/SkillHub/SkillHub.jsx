@@ -33,7 +33,7 @@ import {
 } from "./common";
 import { MySubmissions, SubmissionEditor } from "./SubmissionEditor";
 import { Authorization } from "./management";
-import { beefTVDocsOrigin, isBeefTVCNHost, siteBrand } from "../../helpers/site-brand";
+import { beefTVDocsUrl, isBeefTVCNHost, siteBrand } from "../../helpers/site-brand";
 import "./skillhub.css";
 
 export default function SkillHub() {
@@ -152,7 +152,7 @@ export default function SkillHub() {
             <a href="/">首页</a>
             <a href="/help">使用指南</a>
             <a
-              href={`${beefTVDocsOrigin()}/docs/overview/user-guide`}
+              href={beefTVDocsUrl()}
               target="_blank"
               rel="noopener noreferrer"
             >

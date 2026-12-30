@@ -5,6 +5,7 @@ import {
   beefTVDocsUrl,
   beefTVRouteRedirect,
   beefTVSiteOrigin,
+  beefTVWebOrigin,
   isBeefTVCNHost,
   isBeefTVGlobalHost,
   isBeefTVSite,
@@ -48,6 +49,8 @@ describe('BeefTV site brand and navigation contract', () => {
     expect(beefTVDocsUrl('beeftv.cn')).toBe('https://docs.beeftv.cn/docs/overview/user-guide');
     expect(beefTVDocsUrl('beeftv.ai')).toBe('https://github.com/glanderness/BeefTV#readme');
     expect(beefTVDocsUrl('app.beeftv.ai')).toBe('https://github.com/glanderness/BeefTV#readme');
+    expect(beefTVWebOrigin('beeftv.ai')).toBe('https://app.beeftv.ai');
+    expect(beefTVWebOrigin('beeftv.cn')).toBe('https://web.beeftv.cn');
     expect(beefTVSiteOrigin('beeftv.cn')).toBe('https://beeftv.cn');
     expect(beefTVSiteOrigin('beeftv.app')).toBe('https://beeftv.app');
     expect(isBeefTVGlobalHost('beeftv.ai')).toBe(true);

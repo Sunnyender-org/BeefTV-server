@@ -92,6 +92,17 @@ describe('enterprise dashboard', () => {
       expect(sidebarDocs).toContain('https://github.com/glanderness/BeefTV#readme');
       expect(sidebarDocs).not.toContain('https://docs.beeftv.app');
       expect(sidebarDocs).not.toContain('/help/videos/');
+      const dashboard = renderToStaticMarkup(
+        <MemoryRouter>
+          <UserContext.Provider value={[{ user: { quota: 500000000 } }, () => {}]}>
+            <GlobalConsole />
+          </UserContext.Provider>
+        </MemoryRouter>,
+      );
+      expect(dashboard).toContain('https://app.beeftv.ai');
+      expect(dashboard).toContain('https://github.com/glanderness/BeefTV#readme');
+      expect(dashboard).not.toContain('https://web.beeftv.cn');
+      expect(dashboard).not.toContain('https://docs.beeftv.app');
     } finally {
       if (previous) Object.defineProperty(globalThis, 'window', previous);
       else delete globalThis.window;
