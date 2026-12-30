@@ -36,6 +36,7 @@ import GlobalDocsLink from './GlobalDocsLink';
 import EnterpriseContact from '../EnterpriseContact';
 import GlobalBrandMark, { BrandHomeLink } from '../EnterpriseBrandMark.jsx';
 import {
+  isBeefTVGlobalHost,
   isBeefTVSite,
   siteBrand,
   accountLabel,
@@ -106,25 +107,46 @@ const analyticsEntryMap = {
   compute: 'compute_status',
 };
 
-const GLOBAL_SIDEBAR_COPY = {
-  brand: 'BeefAPI',
-  dashboard: '概览',
-  apiKeys: 'API Key',
-  usage: '用量记录',
-  account: '账号设置',
-  accountMenu: '账号菜单',
-  billing: '余额充值',
-  membership: '会员与团队',
-  cloudSpace: '云空间同步',
-  team: '团队协作',
-  invite: '邀请',
-  pricing: '模型与价格',
-  docs: '开发文档',
-  status: '服务状态',
-  signOut: '退出登录',
-  task: '任务日志',
-  compute: '自部署模型',
-};
+const IS_GLOBAL_HOST = isBeefTVGlobalHost();
+const GLOBAL_SIDEBAR_COPY = IS_GLOBAL_HOST
+  ? {
+      brand: 'BeefAPI',
+      dashboard: 'Overview',
+      apiKeys: 'API Keys',
+      usage: 'Usage',
+      account: 'Account',
+      accountMenu: 'Account Menu',
+      billing: 'Billing',
+      membership: 'Membership & Team',
+      cloudSpace: 'Cloud Space',
+      team: 'Team',
+      invite: 'Invites',
+      pricing: 'Models & Pricing',
+      docs: 'Docs',
+      status: 'Status',
+      signOut: 'Sign out',
+      task: 'Tasks',
+      compute: 'Deployments',
+    }
+  : {
+      brand: 'BeefAPI',
+      dashboard: '概览',
+      apiKeys: 'API Key',
+      usage: '用量记录',
+      account: '账号设置',
+      accountMenu: '账号菜单',
+      billing: '余额充值',
+      membership: '会员与团队',
+      cloudSpace: '云空间同步',
+      team: '团队协作',
+      invite: '邀请',
+      pricing: '模型与价格',
+      docs: '开发文档',
+      status: '服务状态',
+      signOut: '退出登录',
+      task: '任务日志',
+      compute: '自部署模型',
+    };
 
 // Console-hosted copies of the public pages so the sidebar stays in place.
 const GLOBAL_CONSOLE_ROUTES = {
@@ -179,7 +201,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
   const workspaceItems = useMemo(() => {
     const items = [
       {
-        text: fixedExpanded ? '账户概览' : globalSite ? GLOBAL_SIDEBAR_COPY.dashboard : t('数据看板'),
+        text: fixedExpanded ? (IS_GLOBAL_HOST ? GLOBAL_SIDEBAR_COPY.dashboard : '账户概览') : globalSite ? GLOBAL_SIDEBAR_COPY.dashboard : t('数据看板'),
         itemKey: 'detail',
         to: '/detail',
         className:
@@ -220,7 +242,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
                   },
                 ]),
             {
-              text: fixedExpanded ? '邀请有礼' : GLOBAL_SIDEBAR_COPY.invite,
+              text: fixedExpanded ? (IS_GLOBAL_HOST ? GLOBAL_SIDEBAR_COPY.invite : '邀请有礼') : GLOBAL_SIDEBAR_COPY.invite,
               itemKey: 'invitation',
               to: GLOBAL_CONSOLE_ROUTES.invitation,
             },
@@ -357,7 +379,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         className: hasAdminRole ? '' : 'tableHiddle',
       },
       {
-        text: isBeefTVSite() ? '会员与云同步' : t('订阅管理'),
+        text: isBeefTVSite() ? (IS_GLOBAL_HOST ? 'Membership & Cloud Sync' : '会员与云同步') : t('订阅管理'),
         itemKey: 'subscription',
         to: '/subscription',
         className: hasAdminRole ? '' : 'tableHiddle',
@@ -671,7 +693,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
           <button
             type='button'
             className='global-sidebar-collapse-button'
-            aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={collapsed ? (IS_GLOBAL_HOST ? 'Expand sidebar' : '展开侧栏') : (IS_GLOBAL_HOST ? 'Collapse sidebar' : '收起侧栏')}
             aria-expanded={!collapsed}
             onClick={(event) => {
               event.preventDefault();
@@ -810,7 +832,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
                   name={
                     isBeefTVSite()
                       ? accountLabel(userState?.user)
-                      : userState?.user?.username || '账号'
+                      : userState?.user?.username || (IS_GLOBAL_HOST ? 'Account' : '账号')
                   }
                   variant='bauhaus'
                   colors={GLOBAL_AVATAR_COLORS}
@@ -820,10 +842,10 @@ const SiderBar = ({ onNavigate = () => {} }) => {
               <span className='global-sidebar-account-copy'>
                 <strong title={isBeefTVSite()
                   ? accountLabel(userState?.user)
-                  : userState?.user?.username || '账号'}>
+                  : userState?.user?.username || (IS_GLOBAL_HOST ? 'Account' : '账号')}>
                   {isBeefTVSite()
                     ? accountLabel(userState?.user)
-                    : userState?.user?.username || '账号'}
+                    : userState?.user?.username || (IS_GLOBAL_HOST ? 'Account' : '账号')}
                 </strong>
               </span>
               <span
@@ -854,7 +876,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
               target='_blank'
               rel='noopener noreferrer'
             >
-              开源代码 (AGPL-3.0)
+              {IS_GLOBAL_HOST ? 'Open Source (AGPL-3.0)' : '开源代码 (AGPL-3.0)'}
             </a>
             {' · '}
             <a

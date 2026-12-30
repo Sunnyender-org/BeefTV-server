@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isBeefTVSite } from '../../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite } from '../../../helpers/site-brand';
 
 function unitBezier(p1x, p1y, p2x, p2y) {
   const cx = 3 * p1x;
@@ -277,6 +277,7 @@ const EnterpriseAuthHero = ({ variant = 'default' }) => {
     };
   }, []);
 
+  const isEn = isBeefTVGlobalHost();
   if (isBeefTVSite() && variant === 'web')
     return (
       <aside
@@ -286,9 +287,9 @@ const EnterpriseAuthHero = ({ variant = 'default' }) => {
         <div className='beeftv-web-hero-backdrop' />
         <div className='beeftv-web-hero-inner'>
           <div className='beeftv-web-hero-pills'>
-            <span>{t('AI 导演画布')}</span>
-            <span>{t('云空间实时同源')}</span>
-            <span>{t('云端极速成片')}</span>
+            <span>{isEn ? 'AI Director Canvas' : t('AI 导演画布')}</span>
+            <span>{isEn ? 'Synced Cloud Space' : t('云空间实时同源')}</span>
+            <span>{isEn ? 'Cloud Media Rendering' : t('云端极速成片')}</span>
           </div>
           <div className='beeftv-web-hero-frame'>
             <img
@@ -300,8 +301,8 @@ const EnterpriseAuthHero = ({ variant = 'default' }) => {
           </div>
         </div>
         <div className='enterprise-auth-hero-copy beeftv-web-hero-copy'>
-          <p>{t('BeefTV 网页工作台。')}</p>
-          <span>{t('打开浏览器，与桌面端云空间无缝接力创作。')}</span>
+          <p>{isEn ? 'BeefTV Web Studio.' : t('BeefTV 网页工作台。')}</p>
+          <span>{isEn ? 'Open your browser and pick up right where desktop left off.' : t('打开浏览器，与桌面端云空间无缝接力创作。')}</span>
         </div>
       </aside>
     );
@@ -316,8 +317,8 @@ const EnterpriseAuthHero = ({ variant = 'default' }) => {
           <img className='beeftv-brand-lockup' src='/assets/beeftv-logo.svg' alt='' width='730' height='164' />
         </div>
         <div className='enterprise-auth-hero-copy'>
-          <p>{t('BeefTV，让想法成为作品。')}</p>
-          <span>{t('连接桌面端，开始图片与视频创作。')}</span>
+          <p>{isEn ? 'BeefTV — turn ideas into films.' : t('BeefTV，让想法成为作品。')}</p>
+          <span>{isEn ? 'Connect web or desktop to start creating.' : t('连接桌面端，开始图片与视频创作。')}</span>
         </div>
       </aside>
     );

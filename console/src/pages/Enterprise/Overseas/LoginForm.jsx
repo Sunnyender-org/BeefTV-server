@@ -99,24 +99,40 @@ import {
   hasOAuthOptionsForSite,
   isGlobalSiteHost,
 } from './site-context';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 import GlobalAuthFrame from './GlobalAuthFrame.jsx';
 import { extractAuthErrorMessage } from '../../../helpers/auth-error';
 
 const DEFAULT_POST_LOGIN_PATH = globalConsolePath();
-const GLOBAL_GOOGLE_OAUTH_LABEL = '使用 Google 登录';
-const GLOBAL_LOGIN_FEEDBACK = {
-  signedIn: '登录成功',
-  signInFailed: '登录失败，请核对账号和密码。',
-  signInRetryFailed: '登录失败，请稍后重试。',
-  credentialsRequired: '请输入用户名或邮箱及密码。',
-  passkeyUnavailable: '当前环境不支持通行密钥。',
-  passkeyUnsupported: '此浏览器不支持通行密钥。',
-  passkeyStartFailed: '无法启动通行密钥登录。',
-  passkeyVerificationFailed: '通行密钥验证失败，请重试。',
-  passkeyCancelled: '已取消通行密钥登录。',
-  usernamePlaceholder: '用户名或邮箱',
-  passwordPlaceholder: '请输入密码',
-};
+const IS_GLOBAL_EN_HOST = isBeefTVGlobalHost();
+const GLOBAL_GOOGLE_OAUTH_LABEL = IS_GLOBAL_EN_HOST ? 'Continue with Google' : '使用 Google 登录';
+const GLOBAL_LOGIN_FEEDBACK = IS_GLOBAL_EN_HOST
+  ? {
+      signedIn: 'Signed in.',
+      signInFailed: 'Sign in failed. Please check your account and password.',
+      signInRetryFailed: 'Sign in failed. Please try again later.',
+      credentialsRequired: 'Please enter your username or email and password.',
+      passkeyUnavailable: 'Passkeys are not available in this environment.',
+      passkeyUnsupported: 'Passkeys are not supported in this browser.',
+      passkeyStartFailed: 'Unable to start passkey sign-in.',
+      passkeyVerificationFailed: 'Passkey verification failed. Please try again.',
+      passkeyCancelled: 'Passkey sign-in cancelled.',
+      usernamePlaceholder: 'Username or email',
+      passwordPlaceholder: 'Enter your password',
+    }
+  : {
+      signedIn: '登录成功',
+      signInFailed: '登录失败，请核对账号和密码。',
+      signInRetryFailed: '登录失败，请稍后重试。',
+      credentialsRequired: '请输入用户名或邮箱及密码。',
+      passkeyUnavailable: '当前环境不支持通行密钥。',
+      passkeyUnsupported: '此浏览器不支持通行密钥。',
+      passkeyStartFailed: '无法启动通行密钥登录。',
+      passkeyVerificationFailed: '通行密钥验证失败，请重试。',
+      passkeyCancelled: '已取消通行密钥登录。',
+      usernamePlaceholder: '用户名或邮箱',
+      passwordPlaceholder: '请输入密码',
+    };
 
 const LoginForm = () => {
   const globalSite = isGlobalSiteHost();
@@ -180,11 +196,14 @@ const LoginForm = () => {
     );
   }, [postLoginPath]);
   const displaySystemName = isDesktopAuthLogin ? siteBrand().name : systemName;
-  const loginTitle = globalSite
-    ? '登录'
-    : isDesktopAuthLogin
-      ? `登录 ${siteBrand().name}`
-      : '登 录';
+  const isEn = isBeefTVGlobalHost();
+  const loginTitle = isEn
+    ? 'Sign in'
+    : globalSite
+      ? '登录'
+      : isDesktopAuthLogin
+        ? `登录 ${siteBrand().name}`
+        : '登 录';
 
   useEffect(() => {
     if (postLoginPath && !isAuthEntryPath(postLoginPath)) {
@@ -250,7 +269,7 @@ const LoginForm = () => {
 
   const onWeChatLoginClicked = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setWechatLoading(true);
@@ -298,7 +317,7 @@ const LoginForm = () => {
 
   async function handleSubmit(e) {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setSubmitted(true);
@@ -374,7 +393,7 @@ const LoginForm = () => {
   // 添加Telegram登录处理函数
   const onTelegramLoginClicked = async (response) => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     const fields = [
@@ -421,7 +440,7 @@ const LoginForm = () => {
   // 包装的GitHub登录点击处理
   const handleGitHubClick = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     if (githubButtonDisabled) {
@@ -448,7 +467,7 @@ const LoginForm = () => {
 
   const handleGoogleClick = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setGoogleLoading(true);
@@ -465,7 +484,7 @@ const LoginForm = () => {
   // 包装的Discord登录点击处理
   const handleDiscordClick = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setDiscordLoading(true);
@@ -480,7 +499,7 @@ const LoginForm = () => {
   // 包装的OIDC登录点击处理
   const handleOIDCClick = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setOidcLoading(true);
@@ -500,7 +519,7 @@ const LoginForm = () => {
   // 包装的LinuxDO登录点击处理
   const handleLinuxDOClick = () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setLinuxdoLoading(true);
@@ -515,7 +534,7 @@ const LoginForm = () => {
   // 包装的自定义OAuth登录点击处理
   const handleCustomOAuthClick = (provider) => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     setCustomOAuthLoading((prev) => ({ ...prev, [provider.slug]: true }));
@@ -538,7 +557,7 @@ const LoginForm = () => {
 
   const handlePasskeyLogin = async () => {
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
-      showInfo(t('请先阅读并同意用户协议和隐私政策'));
+      showInfo(isEn ? 'Please accept the Terms of Service and Privacy Policy first.' : t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
     if (!passkeySupported) {
@@ -820,12 +839,12 @@ const LoginForm = () => {
                     onClick={handlePasskeyLogin}
                     loading={passkeyLoading}
                   >
-                    <span className='ml-3'>{t('使用 Passkey 登录')}</span>
+                    <span className='ml-3'>{isEn ? 'Continue with Passkey' : t('使用 Passkey 登录')}</span>
                   </Button>
                 )}
 
                 <Divider margin='12px' align='center'>
-                  {t('或')}
+                  {isEn ? 'or' : t('或')}
                 </Divider>
 
                 <Button
@@ -836,7 +855,7 @@ const LoginForm = () => {
                   onClick={handleEmailLoginClick}
                   loading={emailLoginLoading}
                 >
-                  <span className='ml-3'>{t('使用 邮箱或用户名 登录')}</span>
+                  <span className='ml-3'>{isEn ? 'Continue with email or username' : t('使用 邮箱或用户名 登录')}</span>
                 </Button>
               </div>
 
@@ -847,7 +866,7 @@ const LoginForm = () => {
                     onChange={(e) => setAgreedToTerms(e.target.checked)}
                   >
                     <Text size='small' className='text-gray-600'>
-                      {t('我已阅读并同意')}
+                      {isEn ? 'I agree to the' : t('我已阅读并同意')}
                       {hasUserAgreement && (
                         <>
                           <a
@@ -856,11 +875,11 @@ const LoginForm = () => {
                             rel='noopener noreferrer'
                             className='text-blue-600 hover:text-blue-800 mx-1'
                           >
-                            {t('用户协议')}
+                            {isEn ? 'Terms of Service' : t('用户协议')}
                           </a>
                         </>
                       )}
-                      {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                      {hasUserAgreement && hasPrivacyPolicy && (isEn ? 'and' : t('和'))}
                       {hasPrivacyPolicy && (
                         <>
                           <a
@@ -869,7 +888,7 @@ const LoginForm = () => {
                             rel='noopener noreferrer'
                             className='text-blue-600 hover:text-blue-800 mx-1'
                           >
-                            {t('隐私政策')}
+                            {isEn ? 'Privacy Policy' : t('隐私政策')}
                           </a>
                         </>
                       )}
@@ -881,13 +900,13 @@ const LoginForm = () => {
               {!status.self_use_mode_enabled && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
-                    {t('没有账户？')}{' '}
+                    {isEn ? "Don't have an account?" : t('没有账户？')}{' '}
                     <Link
                       to='/register'
                       state={location.state}
                       className='text-blue-600 hover:text-blue-800 font-medium'
                     >
-                      {t('注册')}
+                      {isEn ? 'Sign up' : t('注册')}
                     </Link>
                   </Text>
                 </div>
@@ -930,7 +949,7 @@ const LoginForm = () => {
               <Form className='space-y-3'>
                 <Form.Input
                   field='username'
-                  label={globalSite ? '用户名或邮箱' : t('用户名或邮箱')}
+                  label={isEn ? 'Username or email' : globalSite ? '用户名或邮箱' : t('用户名或邮箱')}
                   placeholder={
                     globalSite
                       ? GLOBAL_LOGIN_FEEDBACK.usernamePlaceholder
@@ -943,7 +962,7 @@ const LoginForm = () => {
 
                 <Form.Input
                   field='password'
-                  label={t('密码')}
+                  label={isEn ? 'Password' : t('密码')}
                   placeholder={
                     globalSite
                       ? GLOBAL_LOGIN_FEEDBACK.passwordPlaceholder
@@ -962,7 +981,7 @@ const LoginForm = () => {
                       onChange={(e) => setAgreedToTerms(e.target.checked)}
                     >
                       <Text size='small' className='text-gray-600'>
-                        {t('我已阅读并同意')}
+                        {isEn ? 'I agree to the' : t('我已阅读并同意')}
                         {hasUserAgreement && (
                           <>
                             <a
@@ -971,11 +990,11 @@ const LoginForm = () => {
                               rel='noopener noreferrer'
                               className='text-blue-600 hover:text-blue-800 mx-1'
                             >
-                              {t('用户协议')}
+                              {isEn ? 'Terms of Service' : t('用户协议')}
                             </a>
                           </>
                         )}
-                        {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                        {hasUserAgreement && hasPrivacyPolicy && (isEn ? 'and' : t('和'))}
                         {hasPrivacyPolicy && (
                           <>
                             <a
@@ -984,7 +1003,7 @@ const LoginForm = () => {
                               rel='noopener noreferrer'
                               className='text-blue-600 hover:text-blue-800 mx-1'
                             >
-                              {t('隐私政策')}
+                              {isEn ? 'Privacy Policy' : t('隐私政策')}
                             </a>
                           </>
                         )}
@@ -1012,7 +1031,7 @@ const LoginForm = () => {
                         (hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms
                       }
                     >
-                      {t('继续')}
+                      {isEn ? 'Continue' : t('继续')}
                     </Button>
                   </div>
 
@@ -1023,7 +1042,7 @@ const LoginForm = () => {
                     onClick={handleResetPasswordClick}
                     loading={resetPasswordLoading}
                   >
-                    {t('忘记密码？')}
+                    {isEn ? 'Forgot password?' : t('忘记密码？')}
                   </Button>
                 </div>
               </Form>
@@ -1031,7 +1050,7 @@ const LoginForm = () => {
               {hasOAuthLoginOptions && (
                 <>
                   <Divider margin='12px' align='center'>
-                    {t('或')}
+                    {isEn ? 'or' : t('或')}
                   </Divider>
 
                   <div className='mt-4 text-center'>
@@ -1042,7 +1061,7 @@ const LoginForm = () => {
                       onClick={handleOtherLoginOptionsClick}
                       loading={otherLoginOptionsLoading}
                     >
-                      {t('其他登录选项')}
+                      {isEn ? 'Other sign-in options' : t('其他登录选项')}
                     </Button>
                   </div>
                 </>
@@ -1051,13 +1070,13 @@ const LoginForm = () => {
               {!status.self_use_mode_enabled && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
-                    {t('没有账户？')}{' '}
+                    {isEn ? "Don't have an account?" : t('没有账户？')}{' '}
                     <Link
                       to='/register'
                       state={location.state}
                       className='text-blue-600 hover:text-blue-800 font-medium'
                     >
-                      {t('注册')}
+                      {isEn ? 'Sign up' : t('注册')}
                     </Link>
                   </Text>
                 </div>
@@ -1132,7 +1151,7 @@ const LoginForm = () => {
                 />
               </svg>
             </div>
-            {t('两步验证')}
+            {isEn ? 'Two-factor authentication' : t('两步验证')}
           </div>
         }
         visible={showTwoFA}

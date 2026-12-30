@@ -29,6 +29,7 @@ import { Button, Card, Form, Typography, Banner } from '@douyinfe/semi-ui';
 import { IconMail, IconLock, IconCopy } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import { isGlobalSiteHost } from './site-context';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 
 import GlobalAuthFrame from './GlobalAuthFrame';
 import { extractAuthErrorMessage } from '../../../helpers/auth-error';
@@ -37,6 +38,7 @@ const { Text, Title } = Typography;
 
 const PasswordResetConfirm = () => {
   const globalSite = isGlobalSiteHost();
+  const isEn = isBeefTVGlobalHost();
   const { t } = useTranslation();
   const [inputs, setInputs] = useState({
     email: '',
@@ -85,7 +87,7 @@ const PasswordResetConfirm = () => {
 
   async function handleSubmit(e) {
     if (!email || !token) {
-      showError(t('无效的重置链接，请重新发起密码重置请求'));
+      showError(isEn ? 'Invalid reset link. Please request a new password reset.' : t('无效的重置链接，请重新发起密码重置请求'));
       return;
     }
     setDisableButton(true);
@@ -100,7 +102,7 @@ const PasswordResetConfirm = () => {
         let password = res.data.data;
         setNewPassword(password);
         await copy(password);
-        showNotice(`${t('密码已重置并已复制到剪贴板：')} ${password}`);
+        showNotice(`${isEn ? 'Password reset and copied to clipboard:' : t('密码已重置并已复制到剪贴板：')} ${password}`);
       } else {
         setDisableButton(false);
         showError(message);
@@ -109,7 +111,7 @@ const PasswordResetConfirm = () => {
       setDisableButton(false);
       showError(
         extractAuthErrorMessage(error, {
-          fallback: t('重置失败，请重试'),
+          fallback: isEn ? 'Reset failed. Please try again.' : t('重置失败，请重试'),
         }),
       );
     } finally {
@@ -153,14 +155,14 @@ const PasswordResetConfirm = () => {
             <Card className='border-0 !rounded-2xl overflow-hidden'>
               <div className='flex justify-center pt-6 pb-2'>
                 <Title heading={3} className='text-gray-800 dark:text-gray-200'>
-                  {globalSite ? '确认重置密码' : t('密码重置确认')}
+                  {isEn ? 'Confirm password reset' : globalSite ? '确认重置密码' : t('密码重置确认')}
                 </Title>
               </div>
               <div className='px-2 py-8'>
                 {!isValidResetLink && (
                   <Banner
                     type='danger'
-                    description={t('无效的重置链接，请重新发起密码重置请求')}
+                    description={isEn ? 'Invalid reset link. Please request a new password reset.' : t('无效的重置链接，请重新发起密码重置请求')}
                     className='mb-4 !rounded-lg'
                     closeIcon={null}
                   />
@@ -175,17 +177,17 @@ const PasswordResetConfirm = () => {
                 >
                   <Form.Input
                     field='email'
-                    label={t('邮箱')}
+                    label={isEn ? 'Email' : t('邮箱')}
                     name='email'
                     disabled={true}
                     prefix={<IconMail />}
-                    placeholder={email ? '' : t('等待获取邮箱信息...')}
+                    placeholder={email ? '' : (isEn ? 'Loading email...' : t('等待获取邮箱信息...'))}
                   />
 
                   {newPassword && (
                     <Form.Input
                       field='newPassword'
-                      label={t('新密码')}
+                      label={isEn ? 'New password' : t('新密码')}
                       name='newPassword'
                       disabled={true}
                       prefix={<IconLock />}
@@ -197,11 +199,11 @@ const PasswordResetConfirm = () => {
                           onClick={async () => {
                             await copy(newPassword);
                             showNotice(
-                              `${t('密码已复制到剪贴板：')} ${newPassword}`,
+                              `${isEn ? 'Password copied to clipboard:' : t('密码已复制到剪贴板：')} ${newPassword}`,
                             );
                           }}
                         >
-                          {t('复制')}
+                          {isEn ? 'Copy' : t('复制')}
                         </Button>
                       }
                     />
@@ -219,7 +221,9 @@ const PasswordResetConfirm = () => {
                         disableButton || newPassword || !isValidResetLink
                       }
                     >
-                      {newPassword ? t('密码重置完成') : t('确认重置密码')}
+                      {newPassword
+                        ? (isEn ? 'Password reset complete' : t('密码重置完成'))
+                        : (isEn ? 'Confirm password reset' : t('确认重置密码'))}
                     </Button>
                   </div>
                 </Form>
@@ -230,7 +234,7 @@ const PasswordResetConfirm = () => {
                       to='/login'
                       className='text-blue-600 hover:text-blue-800 font-medium'
                     >
-                      {t('返回登录')}
+                      {isEn ? 'Back to sign in' : t('返回登录')}
                     </Link>
                   </Text>
                 </div>

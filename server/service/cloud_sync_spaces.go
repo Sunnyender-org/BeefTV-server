@@ -581,14 +581,15 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 		_ = db.Model(&model.CloudSyncCanvas{}).Where("team_id = 0 AND user_id = ? AND deleted = ?", userID, false).Count(&personalCanvasCount).Error
 	}
 
+	market := CloudSyncMarketFromContext(ctx)
 	spaces := []CloudSyncSpaceSummary{
 		{
 			SpaceType:                 CloudSyncSpaceTypePersonal,
 			TeamID:                    "",
-			Name:                      "个人空间",
+			Name:                      LocalizeSpaceNameForMarket(market, "个人空间"),
 			Role:                      model.BeefTVTeamRoleOwner,
 			PlanCode:                  personalCtx.PlanCode,
-			PlanName:                  personalCtx.PlanName,
+			PlanName:                  LocalizePlanNameForMarket(market, personalCtx.PlanCode, personalCtx.PlanName),
 			PlanStatus:                personalCtx.PlanStatus,
 			WebAccessEnabled:          personalCtx.WebAccessEnabled,
 			MonthlyCloudExportMinutes: personalCtx.MonthlyCloudExportMinutes,
@@ -657,7 +658,7 @@ func listCloudSyncUserSpaces(ctx context.Context, userID int, cfg CloudSyncConfi
 			Name:                      t.Name,
 			Role:                      tCtx.Role,
 			PlanCode:                  tCtx.PlanCode,
-			PlanName:                  tCtx.PlanName,
+			PlanName:                  LocalizePlanNameForMarket(market, tCtx.PlanCode, tCtx.PlanName),
 			PlanStatus:                tCtx.PlanStatus,
 			WebAccessEnabled:          tCtx.WebAccessEnabled,
 			MonthlyCloudExportMinutes: tCtx.MonthlyCloudExportMinutes,

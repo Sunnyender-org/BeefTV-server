@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+  accountLabel,
   beefTVDocsOrigin,
   beefTVRouteRedirect,
   beefTVSiteOrigin,
   isBeefTVCNHost,
+  isBeefTVGlobalHost,
   isBeefTVSite,
   isDedicatedBeefTVMode,
   siteBrand,
   visibleBrandNavigation,
 } from './site-brand.js';
+import { isGlobalSiteHost } from './site-context.js';
 import { setStatusData } from './data.js';
 
 function createMemoryStorage() {
@@ -43,6 +46,16 @@ describe('BeefTV site brand and navigation contract', () => {
     expect(beefTVDocsOrigin('beeftv.app')).toBe('https://docs.beeftv.app');
     expect(beefTVSiteOrigin('beeftv.cn')).toBe('https://beeftv.cn');
     expect(beefTVSiteOrigin('beeftv.app')).toBe('https://beeftv.app');
+    expect(isBeefTVGlobalHost('beeftv.ai')).toBe(true);
+    expect(isBeefTVGlobalHost('www.beeftv.ai')).toBe(true);
+    expect(isBeefTVGlobalHost('api.beeftv.ai')).toBe(true);
+    expect(isBeefTVGlobalHost('app.beeftv.ai')).toBe(true);
+    expect(isBeefTVGlobalHost('beeftv.cn')).toBe(false);
+    expect(isGlobalSiteHost('beeftv.ai')).toBe(true);
+    expect(isGlobalSiteHost('beeftv.cn')).toBe(false);
+    expect(beefTVSiteOrigin('beeftv.ai')).toBe('https://beeftv.ai');
+    expect(accountLabel({}, 'beeftv.ai')).toBe('Account');
+    expect(accountLabel({}, 'beeftv.cn')).toBe('账号');
     expect(siteBrand('beeftv.cn').name).toBe('BeefTV');
     expect(beefTVRouteRedirect('/console/token', 'beeftv.cn')).toBe(null);
     expect(beefTVRouteRedirect('/token', 'beeftv.cn')).toBe('/console/token');

@@ -79,6 +79,7 @@ import {
   saveAuthReturnTo,
 } from '../../../helpers/auth-return-to.js';
 import { hasOAuthOptionsForSite, isGlobalSiteHost } from './site-context';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 import GlobalAuthFrame from './GlobalAuthFrame.jsx';
 import {
   extractRegisterErrorMessage,
@@ -89,18 +90,29 @@ export {
   requestRegisterVerificationCode,
 } from './register-error.mjs';
 
-const GLOBAL_GOOGLE_OAUTH_LABEL = '使用 Google 登录';
-const GLOBAL_REGISTER_FEEDBACK = {
-  signedIn: '登录成功',
-  signInFailed: '登录失败，请重试。',
-  emailPlaceholder: '输入邮箱地址',
-  passwordPlaceholder: '至少 8 个字符',
-  invitationPlaceholder: '如有邀请码请填入',
-  invitationHelp: '选填。填错了可以改或清空。',
-};
+const IS_GLOBAL_EN_HOST = isBeefTVGlobalHost();
+const GLOBAL_GOOGLE_OAUTH_LABEL = IS_GLOBAL_EN_HOST ? 'Continue with Google' : '使用 Google 登录';
+const GLOBAL_REGISTER_FEEDBACK = IS_GLOBAL_EN_HOST
+  ? {
+      signedIn: 'Signed in.',
+      signInFailed: 'Sign in failed. Please try again.',
+      emailPlaceholder: 'Enter your email address',
+      passwordPlaceholder: 'At least 8 characters',
+      invitationPlaceholder: 'Optional invite code',
+      invitationHelp: 'Optional. You can edit or leave this blank.',
+    }
+  : {
+      signedIn: '登录成功',
+      signInFailed: '登录失败，请重试。',
+      emailPlaceholder: '输入邮箱地址',
+      passwordPlaceholder: '至少 8 个字符',
+      invitationPlaceholder: '如有邀请码请填入',
+      invitationHelp: '选填。填错了可以改或清空。',
+    };
 
 const RegisterForm = () => {
   const globalSite = isGlobalSiteHost();
+  const isEn = isBeefTVGlobalHost();
   let navigate = useNavigate();
   const location = useLocation();
   const { t, i18n } = useTranslation();
@@ -273,15 +285,15 @@ const RegisterForm = () => {
 
   async function handleSubmit(e) {
     if (!email) {
-      showInfo(t('请输入邮箱'));
+      showInfo(isEn ? 'Please enter your email address.' : t('请输入邮箱'));
       return;
     }
     if (password.length < 8) {
-      showInfo(t('密码长度不得小于 8 位！'));
+      showInfo(isEn ? 'Password must be at least 8 characters.' : t('密码长度不得小于 8 位！'));
       return;
     }
     if (showEmailVerification && !inputs.verification_code) {
-      showInfo(t('请输入验证码'));
+      showInfo(isEn ? 'Please enter the verification code.' : t('请输入验证码'));
       return;
     }
     setRegisterLoading(true);
@@ -313,12 +325,12 @@ const RegisterForm = () => {
       if (success) {
         clearStoredAffCode();
         navigate('/login', { state: location.state });
-        showSuccess(t('注册成功！'));
+        showSuccess(isEn ? 'Account created! Please sign in.' : t('注册成功！'));
       } else {
-        showError(message || t('注册失败，请重试'));
+        showError(message || (isEn ? 'Sign up failed. Please try again.' : t('注册失败，请重试')));
       }
     } catch (error) {
-      showError(extractRegisterErrorMessage(error, t('注册失败，请重试')));
+      showError(extractRegisterErrorMessage(error, isEn ? 'Sign up failed. Please try again.' : t('注册失败，请重试')));
     } finally {
       setRegisterLoading(false);
     }
@@ -345,13 +357,13 @@ const RegisterForm = () => {
       }
       const { success, message } = outcome.res.data;
       if (success) {
-        showSuccess('验证码发送成功，请检查你的邮箱！');
+        showSuccess(isEn ? 'Verification code sent. Please check your inbox.' : '验证码发送成功，请检查你的邮箱！');
         setDisableButton(true); // 发送成功后禁用按钮，开始倒计时
       } else {
-        showError(message || '发送验证码失败，请重试');
+        showError(message || (isEn ? 'Failed to send verification code. Please try again.' : '发送验证码失败，请重试'));
       }
     } catch (error) {
-      showError(extractRegisterErrorMessage(error, '发送验证码失败，请重试'));
+      showError(extractRegisterErrorMessage(error, isEn ? 'Failed to send verification code. Please try again.' : '发送验证码失败，请重试'));
     } finally {
       setVerificationCodeLoading(false);
     }
@@ -514,7 +526,7 @@ const RegisterForm = () => {
           <Card className='global-auth-card border-0 !rounded-2xl overflow-hidden'>
             <div className='global-auth-card-title flex justify-center pt-6 pb-2'>
               <Title heading={3} className='text-gray-800 dark:text-gray-200'>
-                {globalSite ? '注册账号' : t('注 册')}
+                {isEn ? 'Create account' : globalSite ? '注册账号' : t('注 册')}
               </Title>
             </div>
             <div className='px-2 py-8'>
@@ -655,7 +667,7 @@ const RegisterForm = () => {
                 )}
 
                 <Divider margin='12px' align='center'>
-                  {t('或')}
+                  {isEn ? 'or' : t('或')}
                 </Divider>
 
                 <Button
@@ -666,19 +678,19 @@ const RegisterForm = () => {
                   onClick={handleEmailRegisterClick}
                   loading={emailRegisterLoading}
                 >
-                  <span className='ml-3'>{t('使用 邮箱 注册')}</span>
+                  <span className='ml-3'>{isEn ? 'Continue with email' : t('使用 邮箱 注册')}</span>
                 </Button>
               </div>
 
               <div className='mt-6 text-center text-sm'>
                 <Text>
-                  {t('已有账户？')}{' '}
+                  {isEn ? 'Already have an account?' : t('已有账户？')}{' '}
                   <Link
                     to='/login'
                     state={location.state}
                     className='text-blue-600 hover:text-blue-800 font-medium'
                   >
-                    {t('登录')}
+                    {isEn ? 'Sign in' : t('登录')}
                   </Link>
                 </Text>
               </div>
@@ -703,7 +715,7 @@ const RegisterForm = () => {
           <Card className='global-auth-card border-0 !rounded-2xl overflow-hidden'>
             <div className='global-auth-card-title flex justify-center pt-6 pb-2'>
               <Title heading={3} className='text-gray-800 dark:text-gray-200'>
-                {globalSite ? '注册账号' : t('注 册')}
+                {isEn ? 'Create account' : globalSite ? '注册账号' : t('注 册')}
               </Title>
             </div>
             <div className='px-2 py-8'>
@@ -713,7 +725,7 @@ const RegisterForm = () => {
               >
                 <Form.Input
                   field='email'
-                  label={t('邮箱')}
+                  label={isEn ? 'Email' : t('邮箱')}
                   placeholder={
                     globalSite
                       ? GLOBAL_REGISTER_FEEDBACK.emailPlaceholder
@@ -731,8 +743,8 @@ const RegisterForm = () => {
                         disabled={disableButton || verificationCodeLoading}
                       >
                         {disableButton
-                          ? `${t('重新发送')} (${countdown})`
-                          : t('获取验证码')}
+                          ? `${isEn ? 'Resend' : t('重新发送')} (${countdown})`
+                          : (isEn ? 'Send code' : t('获取验证码'))}
                       </Button>
                     ) : null
                   }
@@ -740,7 +752,7 @@ const RegisterForm = () => {
 
                 <Form.Input
                   field='password'
-                  label={t('密码')}
+                  label={isEn ? 'Password' : t('密码')}
                   placeholder={
                     globalSite
                       ? GLOBAL_REGISTER_FEEDBACK.passwordPlaceholder
@@ -755,8 +767,8 @@ const RegisterForm = () => {
                 {showEmailVerification && (
                   <Form.Input
                     field='verification_code'
-                    label={t('验证码')}
-                    placeholder={t('输入验证码')}
+                    label={isEn ? 'Verification code' : t('验证码')}
+                    placeholder={isEn ? 'Enter verification code' : t('输入验证码')}
                     name='verification_code'
                     onChange={(value) =>
                       handleChange('verification_code', value)
@@ -767,7 +779,7 @@ const RegisterForm = () => {
 
                 <Form.Input
                   field='aff_code'
-                  label={t('邀请码（可选）')}
+                  label={isEn ? 'Invite code (optional)' : t('邀请码（可选）')}
                   placeholder={
                     globalSite
                       ? GLOBAL_REGISTER_FEEDBACK.invitationPlaceholder
@@ -791,7 +803,7 @@ const RegisterForm = () => {
                       onChange={(e) => setAgreedToTerms(e.target.checked)}
                     >
                       <Text size='small' className='text-gray-600'>
-                        {t('我已阅读并同意')}
+                        {isEn ? 'I agree to the' : t('我已阅读并同意')}
                         {hasUserAgreement && (
                           <>
                             <a
@@ -800,11 +812,11 @@ const RegisterForm = () => {
                               rel='noopener noreferrer'
                               className='text-blue-600 hover:text-blue-800 mx-1'
                             >
-                              {t('用户协议')}
+                              {isEn ? 'Terms of Service' : t('用户协议')}
                             </a>
                           </>
                         )}
-                        {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                        {hasUserAgreement && hasPrivacyPolicy && (isEn ? 'and' : t('和'))}
                         {hasPrivacyPolicy && (
                           <>
                             <a
@@ -813,7 +825,7 @@ const RegisterForm = () => {
                               rel='noopener noreferrer'
                               className='text-blue-600 hover:text-blue-800 mx-1'
                             >
-                              {t('隐私政策')}
+                              {isEn ? 'Privacy Policy' : t('隐私政策')}
                             </a>
                           </>
                         )}
@@ -834,7 +846,7 @@ const RegisterForm = () => {
                       (hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms
                     }
                   >
-                    {t('注册')}
+                    {isEn ? 'Create account' : t('注册')}
                   </Button>
                 </div>
               </Form>
@@ -842,7 +854,7 @@ const RegisterForm = () => {
               {hasOAuthRegisterOptions && (
                 <>
                   <Divider margin='12px' align='center'>
-                    {t('或')}
+                    {isEn ? 'or' : t('或')}
                   </Divider>
 
                   <div className='mt-4 text-center'>
@@ -853,7 +865,7 @@ const RegisterForm = () => {
                       onClick={handleOtherRegisterOptionsClick}
                       loading={otherRegisterOptionsLoading}
                     >
-                      {t('其他注册选项')}
+                      {isEn ? 'Other sign-up options' : t('其他注册选项')}
                     </Button>
                   </div>
                 </>
@@ -861,13 +873,13 @@ const RegisterForm = () => {
 
               <div className='mt-6 text-center text-sm'>
                 <Text>
-                  {t('已有账户？')}{' '}
+                  {isEn ? 'Already have an account?' : t('已有账户？')}{' '}
                   <Link
                     to='/login'
                     state={location.state}
                     className='text-blue-600 hover:text-blue-800 font-medium'
                   >
-                    {t('登录')}
+                    {isEn ? 'Sign in' : t('登录')}
                   </Link>
                 </Text>
               </div>

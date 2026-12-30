@@ -2781,7 +2781,7 @@ func GetBeefTVMediaQuotaForSpace(ctx context.Context, userID int, teamPublicID s
 	return &BeefTVMediaQuotaResponse{
 		Eligible:                 eligible && space.CanWrite,
 		PlanCode:                 space.PlanCode,
-		PlanName:                 space.PlanName,
+		PlanName:                 LocalizePlanNameForMarket(CloudSyncMarketFromContext(ctx), space.PlanCode, space.PlanName),
 		PlanStatus:               space.PlanStatus,
 		SpaceType:                space.SpaceType,
 		TeamID:                   space.TeamPublicID,

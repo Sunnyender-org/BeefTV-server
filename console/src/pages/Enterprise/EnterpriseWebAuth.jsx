@@ -16,13 +16,14 @@ import {
   readCachedUser,
 } from '../../helpers/user-session';
 import { clearAuthReturnTo, saveAuthReturnTo } from '../../helpers/auth-return-to';
-import { isBeefTVSite } from '../../helpers/site-brand';
-import { formatBytes, formatFenCNY } from './Overseas/membership-team-helpers.mjs';
+import { isBeefTVGlobalHost, isBeefTVSite } from '../../helpers/site-brand';
+import { formatBytes, formatMinorCurrency } from './Overseas/membership-team-helpers.mjs';
 
 export const WEB_OAUTH_CLIENT_ID = 'beeftv-web';
 const CODE_CHALLENGE_REGEX = /^[A-Za-z0-9_-]{43,128}$/;
 
 export function parseWebOAuthQuery(searchParams) {
+  const isEn = isBeefTVGlobalHost();
   const clientId = (searchParams.get('client_id') || '').trim();
   const redirectUri = (searchParams.get('redirect_uri') || '').trim();
   const codeChallenge = (searchParams.get('code_challenge') || '').trim();
@@ -30,16 +31,16 @@ export function parseWebOAuthQuery(searchParams) {
   const state = searchParams.get('state') || '';
 
   if (clientId !== WEB_OAUTH_CLIENT_ID) {
-    return { valid: false, reason: '无效的应用标识（client_id）' };
+    return { valid: false, reason: isEn ? 'Invalid application ID (client_id).' : '无效的应用标识（client_id）' };
   }
   if (!redirectUri) {
-    return { valid: false, reason: '缺少回调地址（redirect_uri）' };
+    return { valid: false, reason: isEn ? 'Missing callback URL (redirect_uri).' : '缺少回调地址（redirect_uri）' };
   }
   let parsedRedirect;
   try {
     parsedRedirect = new URL(redirectUri);
   } catch {
-    return { valid: false, reason: '回调地址格式无效' };
+    return { valid: false, reason: isEn ? 'Invalid callback URL format.' : '回调地址格式无效' };
   }
   const scheme = parsedRedirect.protocol.toLowerCase();
   const host = parsedRedirect.hostname.toLowerCase();
@@ -51,13 +52,13 @@ export function parseWebOAuthQuery(searchParams) {
     parsedRedirect.hash ||
     !(scheme === 'https:' || (scheme === 'http:' && isLoopback))
   ) {
-    return { valid: false, reason: '回调地址不受支持' };
+    return { valid: false, reason: isEn ? 'Callback URL is not supported.' : '回调地址不受支持' };
   }
   if (codeChallengeMethod !== 'S256' || !CODE_CHALLENGE_REGEX.test(codeChallenge)) {
-    return { valid: false, reason: 'PKCE 校验参数无效' };
+    return { valid: false, reason: isEn ? 'Invalid PKCE challenge parameter.' : 'PKCE 校验参数无效' };
   }
   if (state.length > 256 || /[\u0000-\u001f\u007f]/.test(state)) {
-    return { valid: false, reason: '授权状态参数无效' };
+    return { valid: false, reason: isEn ? 'Invalid authorization state parameter.' : '授权状态参数无效' };
   }
   return {
     valid: true,
@@ -79,7 +80,7 @@ export function buildWebOAuthCallbackURL(payload) {
   return target.toString();
 }
 
-const COPY = {
+const COPY_ZH = {
   progress: {
     title: '正在确认登录状态',
     lead: '请稍候，正在核对这次 BeefTV 网页版授权请求。',
@@ -106,6 +107,33 @@ const COPY = {
   },
 };
 
+const COPY_EN = {
+  progress: {
+    title: 'Checking sign-in status',
+    lead: 'Please wait while we verify this BeefTV Web authorization request.',
+  },
+  confirm: {
+    title: 'Authorize BeefTV Web',
+    lead: 'Confirm to let BeefTV Web use your current account plan and credit balance.',
+  },
+  upgrade: {
+    title: 'Web access requires an upgrade',
+    lead: 'Upgrade to a Web-enabled plan to sync your cloud canvases and export in the browser.',
+  },
+  denied: {
+    title: 'Authorization cancelled',
+    lead: 'You were not signed in to BeefTV Web. Return to the app to try again.',
+  },
+  error: {
+    title: 'Invalid authorization request',
+    lead: 'Please return to BeefTV Web and start sign-in again.',
+  },
+  auth: {
+    title: 'Sign in to BeefTV',
+    lead: 'Sign in or create an account to continue to BeefTV Web.',
+  },
+};
+
 export function EnterpriseWebConsentBody({
   status,
   redirectHost,
@@ -118,6 +146,8 @@ export function EnterpriseWebConsentBody({
   from,
   t,
 }) {
+  const isEn = isBeefTVGlobalHost();
+  const currency = isEn ? 'USD' : 'CNY';
   if (status === 'auth') {
     return <EnterpriseAuthGuidance from={from} t={t} />;
   }
@@ -127,45 +157,56 @@ export function EnterpriseWebConsentBody({
       <>
         <dl className='enterprise-consent-facts'>
           <div>
-            <dt>{t('当前账号')}</dt>
+            <dt>{isEn ? 'Current account' : t('当前账号')}</dt>
             <dd>
               <AccountLines account={account} />
             </dd>
           </div>
           <div>
-            <dt>{t('可解锁网页版的方案')}</dt>
-            <dd>{t('升级后立即生效，个人与团队画布实时互通')}</dd>
+            <dt>{isEn ? 'Plans with Web access' : t('可解锁网页版的方案')}</dt>
+            <dd>{isEn ? 'Takes effect immediately across web and desktop.' : t('升级后立即生效，个人与团队画布实时互通')}</dd>
           </div>
         </dl>
         <div className='enterprise-web-upgrade-plans'>
           {planCards.length > 0 ? (
-            planCards.map((plan) => (
-              <div key={plan.code} className='enterprise-web-upgrade-plan-card'>
-                <div className='enterprise-web-upgrade-plan-top'>
-                  <strong>{plan.name}</strong>
-                  <span>
-                    {Number(plan.monthly_price_fen || 0) <= 0
-                      ? '免费'
-                      : `${formatFenCNY(plan.monthly_price_fen)}/月`}
-                  </span>
+            planCards.map((plan) => {
+              const monthlyMinor = isEn ? Number(plan.monthly_price_usd_cents || 0) : Number(plan.monthly_price_fen || 0);
+              return (
+                <div key={plan.code} className='enterprise-web-upgrade-plan-card'>
+                  <div className='enterprise-web-upgrade-plan-top'>
+                    <strong>{plan.name}</strong>
+                    <span>
+                      {monthlyMinor <= 0
+                        ? (isEn ? 'Free' : '免费')
+                        : `${formatMinorCurrency(monthlyMinor, currency)}${isEn ? '/mo' : '/月'}`}
+                    </span>
+                  </div>
+                  <p>
+                    {isEn
+                      ? `${formatBytes(plan.storage_limit_bytes)} cloud storage`
+                      : `${formatBytes(plan.storage_limit_bytes)} 云空间`}
+                    {Number(plan.monthly_cloud_export_minutes) > 0
+                      ? (isEn
+                        ? ` · ${plan.monthly_cloud_export_minutes} min/mo cloud media`
+                        : ` · ${plan.monthly_cloud_export_minutes} 分钟/月云处理`)
+                      : ''}
+                  </p>
                 </div>
-                <p>
-                  {formatBytes(plan.storage_limit_bytes)} 云空间
-                  {Number(plan.monthly_cloud_export_minutes) > 0
-                    ? ` · ${plan.monthly_cloud_export_minutes} 分钟/月云处理`
-                    : ''}
-                </p>
-              </div>
-            ))
+              );
+            })
           ) : (
             <div className='enterprise-web-upgrade-plan-card'>
-              <p>{eligiblePlans === null ? t('正在读取最新套餐权益…') : t('当前暂未开放可升级的网页版套餐，请联系管理员或使用桌面端。')}</p>
+              <p>
+                {eligiblePlans === null
+                  ? (isEn ? 'Loading plan details…' : t('正在读取最新套餐权益…'))
+                  : (isEn ? 'No upgradeable Web plans are currently available.' : t('当前暂未开放可升级的网页版套餐，请联系管理员或使用桌面端。'))}
+              </p>
             </div>
           )}
         </div>
         <div className='enterprise-consent-actions'>
           <Link className='global-button' to='/console/cloud-space'>
-            {t('前往查看云空间套餐')}
+            {isEn ? 'View Cloud Plans' : t('前往查看云空间套餐')}
           </Link>
           <Button
             theme='outline'
@@ -173,10 +214,10 @@ export function EnterpriseWebConsentBody({
             size='large'
             onClick={onCancel}
           >
-            {t('取消授权')}
+            {isEn ? 'Cancel' : t('取消授权')}
           </Button>
           <a className='enterprise-web-desktop-fallback' href='/#download'>
-            {t('暂不升级？免费下载桌面端继续本地创作')}
+            {isEn ? 'Or download BeefTV Desktop for free' : t('暂不升级？免费下载桌面端继续本地创作')}
           </a>
         </div>
       </>
@@ -186,8 +227,8 @@ export function EnterpriseWebConsentBody({
     return (
       <dl className='enterprise-consent-facts'>
         <div>
-          <dt>{t('原因')}</dt>
-          <dd>{t(errorDetail)}</dd>
+          <dt>{isEn ? 'Reason' : t('原因')}</dt>
+          <dd>{isEn ? errorDetail : t(errorDetail)}</dd>
         </div>
       </dl>
     );
@@ -199,18 +240,26 @@ export function EnterpriseWebConsentBody({
     <>
       <dl className='enterprise-consent-facts'>
         <div>
-          <dt>{t('当前账号')}</dt>
+          <dt>{isEn ? 'Current account' : t('当前账号')}</dt>
           <dd>
             <AccountLines account={account} />
           </dd>
         </div>
         <div>
-          <dt>{t('应用')}</dt>
-          <dd>{redirectHost ? `BeefTV 网页版 · ${redirectHost}` : 'BeefTV 网页版'}</dd>
+          <dt>{isEn ? 'Application' : t('应用')}</dt>
+          <dd>
+            {redirectHost
+              ? `${isEn ? 'BeefTV Web' : 'BeefTV 网页版'} · ${redirectHost}`
+              : (isEn ? 'BeefTV Web' : 'BeefTV 网页版')}
+          </dd>
         </div>
         <div>
-          <dt>{t('费用')}</dt>
-          <dd>{t('生成与云端剪辑费用从账号余额或会员额度扣除。')}</dd>
+          <dt>{isEn ? 'Billing' : t('费用')}</dt>
+          <dd>
+            {isEn
+              ? 'Generation and cloud media usage are billed from your account credit balance or plan allowance.'
+              : t('生成与云端剪辑费用从账号余额或会员额度扣除。')}
+          </dd>
         </div>
       </dl>
       <div className='enterprise-consent-actions'>
@@ -221,7 +270,7 @@ export function EnterpriseWebConsentBody({
           loading={approving}
           onClick={onApprove}
         >
-          {t('授权登录 BeefTV 网页版')}
+          {isEn ? 'Authorize BeefTV Web' : t('授权登录 BeefTV 网页版')}
         </Button>
         <Button
           theme='outline'
@@ -230,7 +279,7 @@ export function EnterpriseWebConsentBody({
           disabled={approving}
           onClick={onCancel}
         >
-          {t('取消')}
+          {isEn ? 'Cancel' : t('取消')}
         </Button>
       </div>
     </>
@@ -239,28 +288,27 @@ export function EnterpriseWebConsentBody({
 
 export default function EnterpriseWebAuth({ redirectTo = (url) => window.location.assign(url) }) {
   const { t } = useTranslation();
+  const isEn = isBeefTVGlobalHost();
+  const COPY = isEn ? COPY_EN : COPY_ZH;
+  const location = useLocation();
   const context = useContext(UserContext);
   const userDispatch = Array.isArray(context) ? context[1] : context?.dispatch;
   const dispatchRef = useRef(userDispatch);
   dispatchRef.current = userDispatch;
-
-  const location = useLocation();
   const [searchParams] = useSearchParams();
   const query = useMemo(() => parseWebOAuthQuery(searchParams), [searchParams]);
   const from = useMemo(
     () => ({
       pathname: '/oauth/web/authorize',
-      search: location.search || (searchParams.toString() ? `?${searchParams.toString()}` : ''),
-      hash: '',
+      search: location.search || '',
     }),
-    [location.search, searchParams],
+    [location.search],
   );
-
   const [status, setStatus] = useState(() => {
     if (!query.valid) return 'error';
     const cachedUser = readCachedUser();
-    if (!cachedUser && canProbeServerSession()) return 'progress';
-    return cachedUser ? 'progress' : 'auth';
+    if (cachedUser) return 'confirm';
+    return canProbeServerSession() ? 'progress' : 'auth';
   });
   const [account, setAccount] = useState(() => readCachedUser());
   const [errorDetail, setErrorDetail] = useState(() => (query.valid ? '' : query.reason));
@@ -322,7 +370,7 @@ export default function EnterpriseWebAuth({ redirectTo = (url) => window.locatio
       const payload = await response.json().catch(() => ({}));
       if (cancelled) return;
       if (!response.ok || payload?.success === false) {
-        setErrorDetail(payload?.message || '无法验证当前登录会话，请重试');
+        setErrorDetail(payload?.message || (isEn ? 'Unable to verify sign-in status. Please try again.' : '无法验证当前登录会话，请重试'));
         setStatus('error');
         return;
       }
@@ -343,22 +391,22 @@ export default function EnterpriseWebAuth({ redirectTo = (url) => window.locatio
     return () => {
       cancelled = true;
     };
-  }, [query.valid, query.reason, from.pathname, from.search]);
+  }, [from.pathname, from.search, isEn, query.reason, query.valid]);
 
   useEffect(() => {
     if (status !== 'upgrade') return undefined;
     let cancelled = false;
     setEligiblePlans(null);
     enterpriseFetch('/api/beeftv/membership', { expireOnUnauthorized: false })
-      .then((res) => res.json().catch(() => null))
-      .then((payload) => {
-        if (cancelled) return;
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const payload = await res.json().catch(() => null);
         const plans = payload?.data?.plans;
-        if (Array.isArray(plans)) {
-          setEligiblePlans(plans.filter((p) => p?.enabled !== false && Boolean(p?.web_access_enabled)));
-        } else {
-          setEligiblePlans([]);
-        }
+        if (!Array.isArray(plans)) return [];
+        return plans.filter((p) => p && p.web_access_enabled === true && p.enabled !== false);
+      })
+      .then((filtered) => {
+        if (!cancelled) setEligiblePlans(Array.isArray(filtered) ? filtered : []);
       })
       .catch(() => {
         if (!cancelled) setEligiblePlans([]);
@@ -368,12 +416,14 @@ export default function EnterpriseWebAuth({ redirectTo = (url) => window.locatio
     };
   }, [status]);
 
-  const approve = async () => {
+  const handleApprove = async () => {
     if (!query.valid || approving) return;
     setApproving(true);
+    setErrorDetail('');
     try {
       const response = await enterpriseFetch('/api/oauth/web/authorize', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           client_id: query.clientId,
           redirect_uri: query.redirectUri,
@@ -383,57 +433,58 @@ export default function EnterpriseWebAuth({ redirectTo = (url) => window.locatio
         }),
         expireOnUnauthorized: false,
       });
+      const payload = await response.json().catch(() => null);
       if (response.status === 401) {
         handleUnauthorized();
         return;
       }
-      const payload = await response.json().catch(() => ({}));
-      clearAuthReturnTo(globalThis.window?.sessionStorage);
       if (response.status === 403 && (payload?.code === 'web_membership_required' || payload?.error === 'web_membership_required')) {
-        setErrorDetail('');
         setStatus('upgrade');
         return;
       }
       if (!response.ok || !payload?.code || !payload?.redirect_uri) {
-        setErrorDetail(payload?.message || '');
+        setErrorDetail(payload?.message || (isEn ? 'Failed to generate authorization code. Please try again.' : '授权码生成失败，请重试'));
         setStatus('error');
         return;
       }
+      clearAuthReturnTo(globalThis.window?.sessionStorage);
       redirectTo(buildWebOAuthCallbackURL(payload));
     } catch {
-      clearAuthReturnTo(globalThis.window?.sessionStorage);
+      setErrorDetail(isEn ? 'Network error. Please try again.' : '网络异常，请重试');
       setStatus('error');
     } finally {
       setApproving(false);
     }
   };
 
-  const cancel = () => {
+  const handleCancel = () => {
     clearAuthReturnTo(globalThis.window?.sessionStorage);
     setStatus('denied');
   };
 
-  const copy = COPY[status] || COPY.error;
+  const frameCopy = COPY[status] || COPY.error;
 
   return (
     <GlobalAuthFrame
       mode={status === 'auth' ? 'auth' : 'consent'}
+      title={frameCopy.title}
+      body={frameCopy.lead}
       heroVariant='web'
-      title={t(isBeefTVSite() && status === 'auth' ? '先登录 BeefTV' : copy.title)}
-      body={t(copy.lead)}
     >
-      <EnterpriseWebConsentBody
-        status={status}
-        redirectHost={query.valid ? query.redirectHost : ''}
-        account={account}
-        errorDetail={errorDetail}
-        approving={approving}
-        onApprove={approve}
-        onCancel={cancel}
-        eligiblePlans={eligiblePlans}
-        from={from}
-        t={t}
-      />
+      <div className={`enterprise-consent-body${isBeefTVSite() ? ' is-beeftv' : ''}`}>
+        <EnterpriseWebConsentBody
+          status={status}
+          redirectHost={query.valid ? query.redirectHost : ''}
+          account={account}
+          errorDetail={errorDetail}
+          approving={approving}
+          onApprove={handleApprove}
+          onCancel={handleCancel}
+          eligiblePlans={eligiblePlans}
+          from={from}
+          t={t}
+        />
+      </div>
     </GlobalAuthFrame>
   );
 }

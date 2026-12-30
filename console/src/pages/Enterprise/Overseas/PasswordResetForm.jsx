@@ -37,6 +37,7 @@ import { IconMail } from '@douyinfe/semi-icons';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isGlobalSiteHost } from './site-context';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 import GlobalAuthFrame from './GlobalAuthFrame.jsx';
 import { extractAuthErrorMessage } from '../../../helpers/auth-error';
 
@@ -44,6 +45,7 @@ const { Text, Title } = Typography;
 
 const PasswordResetForm = () => {
   const globalSite = isGlobalSiteHost();
+  const isEn = isBeefTVGlobalHost();
   const { t, i18n } = useTranslation();
   const [statusState] = useContext(StatusContext);
   const [inputs, setInputs] = useState({
@@ -93,7 +95,7 @@ const PasswordResetForm = () => {
 
   async function handleSubmit(e) {
     if (!email) {
-      showError(t('请输入邮箱地址'));
+      showError(isEn ? 'Please enter your email address.' : t('请输入邮箱地址'));
       return;
     }
     setLoading(true);
@@ -123,7 +125,7 @@ const PasswordResetForm = () => {
       const { success, message } = outcome.res.data;
       if (success) {
         setDisableButton(true);
-        showSuccess(t('重置邮件发送成功，请检查邮箱！'));
+        showSuccess(isEn ? 'Reset link sent. Please check your inbox.' : t('重置邮件发送成功，请检查邮箱！'));
         setInputs({ ...inputs, email: '' });
       } else {
         showError(message);
@@ -132,7 +134,7 @@ const PasswordResetForm = () => {
       setDisableButton(false);
       showError(
         extractAuthErrorMessage(error, {
-          fallback: t('发送失败，请重试'),
+          fallback: isEn ? 'Failed to send reset link. Please try again.' : t('发送失败，请重试'),
         }),
       );
     } finally {
@@ -152,16 +154,20 @@ const PasswordResetForm = () => {
         <Card className='global-auth-card border-0 !rounded-2xl overflow-hidden'>
           <div className='global-auth-card-title flex justify-center pt-6 pb-2'>
             <Title heading={3} className='text-gray-800 dark:text-gray-200'>
-              {globalSite ? '重置密码' : t('密码重置')}
+              {isEn ? 'Reset password' : globalSite ? '重置密码' : t('密码重置')}
             </Title>
           </div>
           <div className='px-2 py-8'>
             <Form className='space-y-3'>
               <Form.Input
                 field='email'
-                label={globalSite ? '邮箱' : t('邮箱')}
+                label={isEn ? 'Email' : globalSite ? '邮箱' : t('邮箱')}
                 placeholder={
-                  globalSite ? '注册时使用的邮箱' : t('请输入您的邮箱地址')
+                  isEn
+                    ? 'Email address used for sign-up'
+                    : globalSite
+                      ? '注册时使用的邮箱'
+                      : t('请输入您的邮箱地址')
                 }
                 name='email'
                 value={email}
@@ -179,21 +185,23 @@ const PasswordResetForm = () => {
                   disabled={disableButton}
                 >
                   {disableButton
-                    ? `${globalSite ? '重试' : t('重试')} (${countdown})`
-                    : globalSite
-                      ? '发送重置链接'
-                      : t('提交')}
+                    ? `${isEn ? 'Retry' : globalSite ? '重试' : t('重试')} (${countdown})`
+                    : isEn
+                      ? 'Send reset link'
+                      : globalSite
+                        ? '发送重置链接'
+                        : t('提交')}
                 </Button>
               </div>
             </Form>
             <div className='mt-6 text-center text-sm'>
               <Text>
-                {globalSite ? '想起密码了？' : t('想起来了？')}{' '}
+                {isEn ? 'Remember your password?' : globalSite ? '想起密码了？' : t('想起来了？')}{' '}
                 <Link
                   to='/login'
                   className='text-blue-600 hover:text-blue-800 font-medium'
                 >
-                  {globalSite ? '登录' : t('登录')}
+                  {isEn ? 'Sign in' : globalSite ? '登录' : t('登录')}
                 </Link>
               </Text>
             </div>

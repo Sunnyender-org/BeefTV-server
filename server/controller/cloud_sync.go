@@ -69,6 +69,7 @@ func writeCloudSyncOK(c *gin.Context, data any) {
 }
 
 func writeCloudSyncError(c *gin.Context, err error) {
+	isGlobal := middleware.GetSiteContext(c).Market == service.SiteMarketGlobal
 	var syncErr *service.CloudSyncError
 	if errors.As(err, &syncErr) {
 		if syncErr.Code == "sync_quota_exceeded" ||
@@ -83,10 +84,14 @@ func writeCloudSyncError(c *gin.Context, err error) {
 			}
 			recordCloudSyncLimitLog(c.GetInt("id"), teamID, syncErr)
 		}
+		msg := syncErr.Message
+		if isGlobal {
+			msg = service.LocalizeCloudSyncErrorMessage(syncErr.Code, msg)
+		}
 		body := gin.H{
 			"success": false,
 			"code":    syncErr.Code,
-			"message": syncErr.Message,
+			"message": msg,
 		}
 		if syncErr.Data != nil {
 			body["data"] = syncErr.Data
@@ -97,10 +102,14 @@ func writeCloudSyncError(c *gin.Context, err error) {
 		c.JSON(syncErr.HTTPStatus, body)
 		return
 	}
+	fallbackMsg := "云同步请求处理失败"
+	if isGlobal {
+		fallbackMsg = "Cloud sync request failed."
+	}
 	c.JSON(http.StatusInternalServerError, gin.H{
 		"success": false,
 		"code":    "sync_internal_error",
-		"message": "云同步请求处理失败",
+		"message": fallbackMsg,
 	})
 }
 
@@ -153,7 +162,8 @@ func GetCloudSyncStatus(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := service.GetCloudSyncStatusForSpace(c.Request.Context(), c.GetInt("id"), teamID)
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.GetCloudSyncStatusForSpace(ctx, c.GetInt("id"), teamID)
 	if err != nil {
 		writeCloudSyncError(c, err)
 		return

@@ -9,6 +9,7 @@ import {
 } from 'react-router-dom';
 import { LocaleProvider } from '@douyinfe/semi-ui';
 import zh_CN from '@douyinfe/semi-ui/lib/es/locale/source/zh_CN';
+import en_US from '@douyinfe/semi-ui/lib/es/locale/source/en_US';
 import { ToastContainer } from 'react-toastify';
 import { Menu, X } from 'lucide-react';
 import { UserContext } from '../../context/User';
@@ -16,6 +17,7 @@ import { StatusContext } from '../../context/Status';
 import i18n from '../../i18n/i18n';
 import GlobalBrandMark, { BrandHomeLink } from './EnterpriseBrandMark';
 import {
+  isBeefTVGlobalHost,
   isBeefTVSite,
   siteBrand,
   beefTVRouteRedirect,
@@ -209,7 +211,9 @@ export default function EnterpriseApp() {
         });
     }
     document.body.classList.add('global-site-app', 'enterprise-site-app');
-    i18n.changeLanguage('zh');
+    const isGlobal = isBeefTVGlobalHost();
+    i18n.changeLanguage(isGlobal ? 'en' : 'zh');
+    document.documentElement.lang = isGlobal ? 'en' : 'zh-CN';
     API.get('/api/status')
       .then((r) => {
         const statusData = r.data?.data;
@@ -327,7 +331,7 @@ export default function EnterpriseApp() {
     location.pathname === '/oauth/web/authorize' ||
     location.pathname === '/desktop-auth';
   return (
-    <LocaleProvider locale={zh_CN}>
+    <LocaleProvider locale={isBeefTVGlobalHost() ? en_US : zh_CN}>
       <UserContext.Provider value={[userState, userDispatch]}>
         <StatusContext.Provider value={[statusState, statusDispatch]}>
           <div className='enterprise-app'>

@@ -31,6 +31,16 @@ export function isBeefTVCNHost(hostname = globalThis.window?.location?.hostname)
   return normalized === 'beeftv.cn' || normalized === 'www.beeftv.cn';
 }
 
+export function isBeefTVGlobalHost(hostname = globalThis.window?.location?.hostname) {
+  const normalized = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  return (
+    normalized === 'beeftv.ai' ||
+    normalized === 'www.beeftv.ai' ||
+    normalized === 'api.beeftv.ai' ||
+    normalized === 'app.beeftv.ai'
+  );
+}
+
 export function beefTVDocsOrigin(hostname = globalThis.window?.location?.hostname) {
   return isBeefTVCNHost(hostname)
     ? 'https://docs.beeftv.cn'
@@ -38,6 +48,7 @@ export function beefTVDocsOrigin(hostname = globalThis.window?.location?.hostnam
 }
 
 export function beefTVSiteOrigin(hostname = globalThis.window?.location?.hostname) {
+  if (isBeefTVGlobalHost(hostname)) return 'https://beeftv.ai';
   return isBeefTVCNHost(hostname)
     ? 'https://beeftv.cn'
     : 'https://beeftv.app';
@@ -54,12 +65,12 @@ export function siteBrand(hostname) {
     : { name: 'BeefAPI', title: 'BeefAPI 企业版', logo: '/logo.png' };
 }
 
-export function accountLabel(user) {
+export function accountLabel(user, hostname = globalThis.window?.location?.hostname) {
   return (
     user?.email?.trim() ||
     user?.display_name?.trim() ||
     user?.username?.trim() ||
-    '账号'
+    (isBeefTVGlobalHost(hostname) ? 'Account' : '账号')
   );
 }
 

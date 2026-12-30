@@ -426,8 +426,39 @@ func GetBeefTVMembership(c *gin.Context) {
 		return
 	}
 	orders, _ := model.ListUserBeefTVMembershipOrdersForCurrency(userID, 15, currency)
+	planViews := buildBeefTVPlanViews(plans)
+	orderViews := projectBeefTVMembershipOrders(orders)
+	if isGlobal {
+		if personal != nil {
+			personalCopy := *personal
+			personalCopy.PlanName = service.LocalizePlanNameForMarket(site.Market, personalCopy.PlanCode, personalCopy.PlanName)
+			personal = &personalCopy
+		}
+		for _, pv := range planViews {
+			code, _ := pv["code"].(string)
+			name, _ := pv["name"].(string)
+			desc, _ := pv["description"].(string)
+			pv["name"] = service.LocalizePlanNameForMarket(site.Market, code, name)
+			pv["description"] = service.LocalizePlanDescriptionForMarket(site.Market, code, desc)
+			if feats, ok := pv["features"].([]string); ok {
+				pv["features"] = service.LocalizePlanFeaturesForMarket(site.Market, code, feats)
+			}
+		}
+		for _, tv := range teams {
+			if eff, ok := tv["membership"].(*model.EffectiveBeefTVMembership); ok && eff != nil {
+				effCopy := *eff
+				effCopy.PlanName = service.LocalizePlanNameForMarket(site.Market, effCopy.PlanCode, effCopy.PlanName)
+				tv["membership"] = &effCopy
+			}
+		}
+		for _, ov := range orderViews {
+			code, _ := ov["plan_code"].(string)
+			name, _ := ov["plan_name"].(string)
+			ov["plan_name"] = service.LocalizePlanNameForMarket(site.Market, code, name)
+		}
+	}
 	common.ApiSuccess(c, gin.H{
-		"plans":               buildBeefTVPlanViews(plans),
+		"plans":               planViews,
 		"personal_membership": personal,
 		"cloud_sync":          service.GetPersonalCloudSyncSummaryForWeb(c.Request.Context(), userID),
 		"teams":               teams,
@@ -436,7 +467,7 @@ func GetBeefTVMembership(c *gin.Context) {
 		"currency":            currency,
 		"billing_month":       model.BeefTVBillingMonthCST(now),
 		"payment_methods":     availableBeefTVMembershipPaymentMethodsForSite(userID, site),
-		"membership_orders":   projectBeefTVMembershipOrders(orders),
+		"membership_orders":   orderViews,
 	})
 }
 

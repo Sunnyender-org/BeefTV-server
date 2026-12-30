@@ -12,7 +12,7 @@ import {
   readCachedUser,
 } from '../../helpers/user-session';
 import { clearAuthReturnTo, saveAuthReturnTo } from '../../helpers/auth-return-to';
-import { isBeefTVSite, accountLabel } from '../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite, accountLabel } from '../../helpers/site-brand';
 import {
   desktopAuthReturnLocation,
   resolveDesktopAuthLoad,
@@ -67,13 +67,14 @@ export function AccountLines({ account }) {
 }
 
 export function EnterpriseAuthGuidance({ from, t }) {
+  const isEn = isBeefTVGlobalHost();
   return (
     <div className='enterprise-consent-actions'>
       <Link className='global-button' to='/login' state={{ from }}>
-        {t('登录')}
+        {isEn ? 'Sign in' : t('登录')}
       </Link>
       <Link className='global-button secondary' to='/register' state={{ from }}>
-        {t('注册')}
+        {isEn ? 'Sign up' : t('注册')}
       </Link>
     </div>
   );

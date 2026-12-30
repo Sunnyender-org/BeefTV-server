@@ -462,6 +462,7 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 	if trashRetentionHours <= 0 {
 		trashRetentionHours = 1
 	}
+	market := CloudSyncMarketFromContext(ctx)
 	if !IsCloudSyncEnabled() || !cfg.IsUserAllowed(userID) {
 		return &CloudSyncStatusResponse{
 			Enabled:                   false,
@@ -469,10 +470,10 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 			Username:                  username,
 			SpaceType:                 CloudSyncSpaceTypePersonal,
 			TeamID:                    "",
-			SpaceName:                 "个人空间",
+			SpaceName:                 LocalizeSpaceNameForMarket(market, "个人空间"),
 			Role:                      model.BeefTVTeamRoleOwner,
 			PlanCode:                  model.BeefTVPlanFree,
-			PlanName:                  "Free 免费版",
+			PlanName:                  LocalizePlanNameForMarket(market, model.BeefTVPlanFree, "Free 免费版"),
 			PlanStatus:                model.BeefTVMembershipStatusActive,
 			WebAccessEnabled:          false,
 			MonthlyCloudExportMinutes: 0,
@@ -541,7 +542,7 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 	if spaces == nil {
 		spaces = []CloudSyncSpaceSummary{}
 	}
-	spaceName := "个人空间"
+	spaceName := LocalizeSpaceNameForMarket(market, "个人空间")
 	if space.TeamID > 0 {
 		spaceName = space.TeamName
 	}
@@ -554,7 +555,7 @@ func GetCloudSyncStatusForSpace(ctx context.Context, userID int, teamPublicID st
 		SpaceName:                 spaceName,
 		Role:                      space.Role,
 		PlanCode:                  space.PlanCode,
-		PlanName:                  space.PlanName,
+		PlanName:                  LocalizePlanNameForMarket(market, space.PlanCode, space.PlanName),
 		PlanStatus:                space.PlanStatus,
 		WebAccessEnabled:          space.WebAccessEnabled,
 		MonthlyCloudExportMinutes: space.MonthlyCloudExportMinutes,

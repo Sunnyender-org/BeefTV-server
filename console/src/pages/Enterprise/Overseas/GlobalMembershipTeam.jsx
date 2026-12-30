@@ -6,6 +6,7 @@ import { StatusContext } from '../../../context/Status';
 import { API, getQuotaPerUnit } from './runtime';
 import { showError, showSuccess } from '../../../helpers/utils.jsx';
 import { isGlobalSiteHost } from '../../../helpers/site-context';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import {
   resolveAllowedAlipayGatewayURL,
@@ -1168,23 +1169,24 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       )
     : 0;
 
+  const isEn = currency === 'USD' || isBeefTVGlobalHost();
   const showTeamActions = isDedicatedTeam && (loading || Boolean(loadError) || teams.length > 0);
   const pageClass = isDedicatedCloudSpace ? 'enterprise-cloud-page' : isDedicatedTeam ? 'enterprise-team-page' : '';
   const pageHeading = isDedicatedCloudSpace
-    ? '云空间同步'
+    ? (isEn ? 'Cloud Space' : '云空间同步')
     : isDedicatedTeam
-      ? '团队协作'
-      : '会员与团队';
+      ? (isEn ? 'Team' : '团队协作')
+      : (isEn ? 'Membership & Team' : '会员与团队');
 
   const billingCycleSelector = (
-    <div className='enterprise-membership-segmented' role='group' aria-label='计费周期'>
+    <div className='enterprise-membership-segmented' role='group' aria-label={isEn ? 'Billing cycle' : '计费周期'}>
       <button
         type='button'
         aria-pressed={billingCycle === 'monthly'}
         className={billingCycle === 'monthly' ? 'is-selected' : ''}
         onClick={() => setBillingCycle('monthly')}
       >
-        按月付
+        {isEn ? 'Monthly' : '按月付'}
       </button>
       <button
         type='button'
@@ -1192,7 +1194,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         className={billingCycle === 'yearly' ? 'is-selected' : ''}
         onClick={() => setBillingCycle('yearly')}
       >
-        按年付
+        {isEn ? 'Yearly' : '按年付'}
       </button>
     </div>
   );
@@ -1211,12 +1213,12 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                 <button
                   type='button'
                   className='global-button secondary'
-                  title='免费创建团队'
+                  title={isEn ? 'Create team for free' : '免费创建团队'}
                   disabled={busy}
                   onClick={openCreateTeamModal}
                 >
                   <Plus aria-hidden='true' />
-                  创建团队
+                  {isEn ? 'Create Team' : '创建团队'}
                 </button>
               )}
               {!isDedicatedCloudSpace && (!isDedicatedTeam || showTeamActions) && (
@@ -1231,18 +1233,20 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                   }}
                 >
                   <Ticket aria-hidden='true' />
-                  {isDedicatedTeam ? '加入团队' : '输入邀请码加入'}
+                  {isDedicatedTeam
+                    ? (isEn ? 'Join Team' : '加入团队')
+                    : (isEn ? 'Join with Invite Code' : '输入邀请码加入')}
                 </button>
               )}
               <button
                 type='button'
                 className='global-button secondary enterprise-membership-refresh'
-                aria-label='刷新'
+                aria-label={isEn ? 'Refresh' : '刷新'}
                 disabled={loading || busy}
                 onClick={refreshAll}
               >
                 <RefreshCw aria-hidden='true' />
-                <span>刷新</span>
+                <span>{isEn ? 'Refresh' : '刷新'}</span>
               </button>
             </div>
           </header>
@@ -1253,10 +1257,10 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                 kind='loading'
                 title={
                   isDedicatedCloudSpace
-                    ? '正在读取云空间信息…'
+                    ? (isEn ? 'Loading cloud space…' : '正在读取云空间信息…')
                     : isDedicatedTeam
-                      ? '正在读取团队信息…'
-                      : '正在读取会员与团队信息…'
+                      ? (isEn ? 'Loading team…' : '正在读取团队信息…')
+                      : (isEn ? 'Loading membership & team…' : '正在读取会员与团队信息…')
                 }
               />
             ) : loadError ? (
@@ -1276,7 +1280,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
 
                 {!isDedicatedTeam && !isDedicatedCloudSpace && (
                   <div className='enterprise-membership-tabs-bar'>
-                    <div className='enterprise-membership-segmented' role='tablist' aria-label='会员与团队视图'>
+                    <div className='enterprise-membership-segmented' role='tablist' aria-label={isEn ? 'Membership & Team views' : '会员与团队视图'}>
                       <button
                         type='button'
                         role='tab'
@@ -1287,7 +1291,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                           setActiveTab('plans');
                         }}
                       >
-                        云空间方案
+                        {isEn ? 'Cloud Plans' : '云空间方案'}
                       </button>
                       <button
                         type='button'
@@ -1299,7 +1303,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
                           setActiveTab('team');
                         }}
                       >
-                        团队与余额调控
+                        {isEn ? 'Team & Credits' : '团队与余额调控'}
                         {teams.length > 0 && (
                           <span className='enterprise-membership-tab-badge'>{teams.length}</span>
                         )}

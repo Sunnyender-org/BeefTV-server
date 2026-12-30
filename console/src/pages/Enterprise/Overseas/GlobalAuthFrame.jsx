@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import GlobalBrandMark, { BrandHomeLink } from '../EnterpriseBrandMark';
-import { isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
 import EnterpriseAuthHero from './EnterpriseAuthHero';
 import '../enterprise-auth.css';
 
@@ -26,6 +26,27 @@ const CONTENT = {
   },
 };
 
+const CONTENT_EN = {
+  confirm: { title: 'Reset password' },
+  login: { title: 'Sign in to BeefTV' },
+  register: {
+    title: 'Create your BeefTV account',
+    body: 'Sign in to sync your cloud canvas and create across web and desktop.',
+  },
+  reset: {
+    title: 'Reset your BeefTV password',
+    body: 'Use your account email to receive a password reset link.',
+  },
+  consent: {
+    title: 'Connect BeefTV',
+    body: 'Confirm to continue with your current BeefTV account.',
+  },
+  auth: {
+    title: 'Sign in to BeefTV first',
+    body: 'Sign in or create an account to confirm this connection.',
+  },
+};
+
 const GlobalAuthFrame = ({
   mode = 'login',
   title,
@@ -33,6 +54,7 @@ const GlobalAuthFrame = ({
   heroVariant = 'default',
   children,
 }) => {
+  const isEn = isBeefTVGlobalHost();
   const tvContent = {
     login: { title: '登录 BeefTV' },
     register: {
@@ -46,8 +68,9 @@ const GlobalAuthFrame = ({
       body: '确认后即可在桌面端使用当前账号创作。',
     },
   };
-  const content =
-    (isBeefTVSite() && tvContent[mode]) || CONTENT[mode] || CONTENT.login;
+  const content = isEn
+    ? CONTENT_EN[mode] || CONTENT_EN.login
+    : (isBeefTVSite() && tvContent[mode]) || CONTENT[mode] || CONTENT.login;
   const heading = title || content.title;
   const lead = body === undefined ? content.body : body;
 
@@ -65,7 +88,7 @@ const GlobalAuthFrame = ({
         <div className='enterprise-auth-panel-inner'>
           <BrandHomeLink
             className='enterprise-auth-home'
-            aria-label={`${siteBrand().name} 首页`}
+            aria-label={isEn ? `${siteBrand().name} Home` : `${siteBrand().name} 首页`}
           >
             <GlobalBrandMark />
           </BrandHomeLink>
@@ -78,7 +101,7 @@ const GlobalAuthFrame = ({
               target='_blank'
               rel='noopener noreferrer'
             >
-              服务端开源代码 (AGPL-3.0)
+              {isEn ? 'Server source (AGPL-3.0)' : '服务端开源代码 (AGPL-3.0)'}
             </a>
             {' · Based on '}
             <a

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { isBeefTVSite } from './site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite } from './site-brand';
 
 export const isGlobalSiteHost = (hostname = window.location.hostname) => {
   const normalized = String(hostname || '')
@@ -24,7 +24,9 @@ export const isGlobalSiteHost = (hostname = window.location.hostname) => {
     .toLowerCase()
     .replace(/\.$/, '');
   return (
-    normalized === 'global.beefapi.com' || normalized === 'global.localhost'
+    normalized === 'global.beefapi.com' ||
+    normalized === 'global.localhost' ||
+    isBeefTVGlobalHost(normalized)
   );
 };
 
