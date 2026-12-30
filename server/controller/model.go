@@ -294,6 +294,7 @@ func ListModels(c *gin.Context, modelType int) {
 			applyImageModelCapabilities(c, &userOpenAiModels[i], imageGroups)
 			applyDeclaredModelContextWindow(&userOpenAiModels[i])
 			applyDeclaredModelInputModalities(&userOpenAiModels[i])
+			applyDeclaredModelMediaReviewSupport(&userOpenAiModels[i])
 			applyDeclaredModelReasoningEfforts(&userOpenAiModels[i])
 			applyDeclaredModelType(&userOpenAiModels[i])
 		}
@@ -398,6 +399,7 @@ func ListPublicModels(c *gin.Context) {
 		applyImageModelCapabilities(c, &entry, []string{ratio_setting.GlobalUSDPricebookGroup})
 		applyDeclaredModelContextWindow(&entry)
 		applyDeclaredModelInputModalities(&entry)
+		applyDeclaredModelMediaReviewSupport(&entry)
 		applyDeclaredModelReasoningEfforts(&entry)
 		applyDeclaredModelType(&entry)
 		out = append(out, entry)
@@ -521,6 +523,28 @@ func applyDeclaredModelInputModalities(entry *dto.OpenAIModels) {
 		return
 	}
 	entry.InputModalities = append([]string(nil), modalities...)
+}
+
+// declaredModelSupportsMediaReview explicitly excludes multimodal models that
+// are usable for inline base64 assistant inspection but unsuitable for BeefTV's
+// URL-staged standalone media_review pipeline (e.g. Volcengine Ark rejects
+// https:// image/video URLs on kimi-k3.2-flash and lacks audio comprehension).
+func declaredModelSupportsMediaReview(modelName string) *bool {
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "kimi-k3.2-flash",
+		"kimi-k3-2-flash-261221":
+		disabled := false
+		return &disabled
+	default:
+		return nil
+	}
+}
+
+func applyDeclaredModelMediaReviewSupport(entry *dto.OpenAIModels) {
+	if entry == nil || entry.SupportsMediaReview != nil {
+		return
+	}
+	entry.SupportsMediaReview = declaredModelSupportsMediaReview(entry.Id)
 }
 
 var (
@@ -719,6 +743,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		}
 		applyDeclaredModelContextWindow(&aiModel)
 		applyDeclaredModelInputModalities(&aiModel)
+		applyDeclaredModelMediaReviewSupport(&aiModel)
 		applyDeclaredModelReasoningEfforts(&aiModel)
 		switch modelType {
 		case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeWeb:

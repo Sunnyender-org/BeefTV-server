@@ -15,6 +15,7 @@ type OpenAIModels struct {
 	ModelType                 string                         `json:"model_type,omitempty"`
 	SupportedEndpointTypes    []constant.EndpointType        `json:"supported_endpoint_types"`
 	InputModalities           []string                       `json:"input_modalities,omitempty"`
+	SupportsMediaReview       *bool                          `json:"supports_media_review,omitempty"`
 	VideoCapabilities         map[string]any                 `json:"video_capabilities,omitempty"`
 	VideoCapabilitiesVersion  string                         `json:"video_capabilities_version,omitempty"`
 	VideoPricing              map[string]any                 `json:"video_pricing,omitempty"`
