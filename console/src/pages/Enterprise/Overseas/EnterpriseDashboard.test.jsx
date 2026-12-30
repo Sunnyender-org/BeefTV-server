@@ -79,6 +79,24 @@ describe('enterprise dashboard', () => {
       else delete globalThis.window;
     }
   });
+
+  it('routes global beeftv.ai docs links to GitHub README and omits /help/videos/', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: { location: { hostname: 'beeftv.ai' } },
+    });
+    try {
+      const sidebarDocs = renderToStaticMarkup(<GlobalDocsLink />);
+      expect(sidebarDocs).toContain('https://github.com/glanderness/BeefTV#readme');
+      expect(sidebarDocs).not.toContain('https://docs.beeftv.app');
+      expect(sidebarDocs).not.toContain('/help/videos/');
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else delete globalThis.window;
+    }
+  });
   it('shows the BeefTV summary layout in local previews', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/console']}>

@@ -47,6 +47,13 @@ export function beefTVDocsOrigin(hostname = globalThis.window?.location?.hostnam
     : 'https://docs.beeftv.app';
 }
 
+export function beefTVDocsUrl(hostname = globalThis.window?.location?.hostname) {
+  if (isBeefTVGlobalHost(hostname)) {
+    return 'https://github.com/glanderness/BeefTV#readme';
+  }
+  return `${beefTVDocsOrigin(hostname)}/docs/overview/user-guide`;
+}
+
 export function beefTVSiteOrigin(hostname = globalThis.window?.location?.hostname) {
   if (isBeefTVGlobalHost(hostname)) return 'https://beeftv.ai';
   return isBeefTVCNHost(hostname)

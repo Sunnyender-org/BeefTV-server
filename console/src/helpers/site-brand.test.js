@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   accountLabel,
   beefTVDocsOrigin,
+  beefTVDocsUrl,
   beefTVRouteRedirect,
   beefTVSiteOrigin,
   isBeefTVCNHost,
@@ -44,6 +45,9 @@ describe('BeefTV site brand and navigation contract', () => {
     expect(beefTVDocsOrigin('beeftv.cn')).toBe('https://docs.beeftv.cn');
     expect(beefTVDocsOrigin('www.beeftv.cn')).toBe('https://docs.beeftv.cn');
     expect(beefTVDocsOrigin('beeftv.app')).toBe('https://docs.beeftv.app');
+    expect(beefTVDocsUrl('beeftv.cn')).toBe('https://docs.beeftv.cn/docs/overview/user-guide');
+    expect(beefTVDocsUrl('beeftv.ai')).toBe('https://github.com/glanderness/BeefTV#readme');
+    expect(beefTVDocsUrl('app.beeftv.ai')).toBe('https://github.com/glanderness/BeefTV#readme');
     expect(beefTVSiteOrigin('beeftv.cn')).toBe('https://beeftv.cn');
     expect(beefTVSiteOrigin('beeftv.app')).toBe('https://beeftv.app');
     expect(isBeefTVGlobalHost('beeftv.ai')).toBe(true);

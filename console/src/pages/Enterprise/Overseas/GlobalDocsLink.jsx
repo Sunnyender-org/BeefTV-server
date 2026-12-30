@@ -18,34 +18,39 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { BookOpen, CircleHelp } from 'lucide-react';
 import { enterpriseDocsOrigin } from './site-context';
-import { beefTVDocsOrigin, isBeefTVSite } from '../../../helpers/site-brand';
+import { beefTVDocsUrl, isBeefTVGlobalHost, isBeefTVSite } from '../../../helpers/site-brand';
 
 const COPY = { label: '开发文档' };
 
 export default function GlobalDocsLink({ onNavigate, hostname }) {
+  const { t } = useTranslation();
   if (isBeefTVSite(hostname)) {
+    const isGlobal = isBeefTVGlobalHost(hostname);
     return (
       <>
         <a
           className='global-sidebar-docs'
-          href={`${beefTVDocsOrigin(hostname)}/docs/overview/user-guide`}
+          href={beefTVDocsUrl(hostname)}
           target='_blank'
           rel='noopener noreferrer'
           onClick={onNavigate}
         >
           <BookOpen size={22} aria-hidden='true' />
-          <span>官方文档</span>
+          <span>{t('官方文档')}</span>
         </a>
-        <a
-          className='global-sidebar-docs'
-          href='/help/videos/'
-          onClick={onNavigate}
-        >
-          <CircleHelp size={22} aria-hidden='true' />
-          <span>使用教程</span>
-        </a>
+        {!isGlobal && (
+          <a
+            className='global-sidebar-docs'
+            href='/help/videos/'
+            onClick={onNavigate}
+          >
+            <CircleHelp size={22} aria-hidden='true' />
+            <span>{t('使用教程')}</span>
+          </a>
+        )}
       </>
     );
   }
