@@ -216,7 +216,11 @@ func googleRedirectURI(c *gin.Context) string {
 	if strings.HasPrefix(host, "global.localhost") || strings.HasPrefix(host, "enterprise.localhost") || strings.HasPrefix(host, "beeftv.localhost") {
 		return fmt.Sprintf("http://%s/oauth/google", host)
 	}
-	return fmt.Sprintf("%s/oauth/google", strings.TrimRight(site.AppOrigin, "/"))
+	origin := site.AppOrigin
+	if site.Brand == "beeftv" && site.Market == service.SiteMarketGlobal && strings.TrimSpace(site.PublicOrigin) != "" {
+		origin = site.PublicOrigin
+	}
+	return fmt.Sprintf("%s/oauth/google", strings.TrimRight(origin, "/"))
 }
 
 func (p *GoogleProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAuthUser, error) {

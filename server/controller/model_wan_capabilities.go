@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -49,6 +50,7 @@ func formatAliOmniPricingDisplayLines(modelID string, rates map[string]ratio_set
 }
 
 func formatAliOmniPricingDisplayLinesForCurrency(modelID string, rates map[string]ratio_setting.VideoRate, currency string) []string {
+	isUSD := strings.EqualFold(strings.TrimSpace(currency), "USD")
 	sym := currencySymbol(currency)
 	resolutions := sortedVideoPricingResolutions(rates)
 	lines := make([]string, 0, len(resolutions)+1)
@@ -57,16 +59,32 @@ func formatAliOmniPricingDisplayLinesForCurrency(modelID string, rates map[strin
 		rate := rates[res]
 		if splitInput {
 			if rate.HDR > 0 {
-				lines = append(lines, fmt.Sprintf("%s：SDR 输出 %s%s / 秒，HDR 输出 %s%s / 秒（HDR +%s%s / 秒），参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Output+rate.HDR), sym, trimFloat4(rate.HDR), sym, trimFloat4(rate.Input)))
+				if isUSD {
+					lines = append(lines, fmt.Sprintf("%s: SDR output %s%s/s, HDR output %s%s/s (HDR +%s%s/s), reference video input %s%s/s", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Output+rate.HDR), sym, trimFloat4(rate.HDR), sym, trimFloat4(rate.Input)))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s：SDR 输出 %s%s / 秒，HDR 输出 %s%s / 秒（HDR +%s%s / 秒），参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Output+rate.HDR), sym, trimFloat4(rate.HDR), sym, trimFloat4(rate.Input)))
+				}
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：输出 %s%s / 秒，参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+				if isUSD {
+					lines = append(lines, fmt.Sprintf("%s: output %s%s/s, reference video input %s%s/s", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s：输出 %s%s / 秒，参考视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+				}
 			}
 		} else {
-			lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
+			if isUSD {
+				lines = append(lines, fmt.Sprintf("%s: %s%s/s", res, sym, trimFloat4(rate.Output)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
+			}
 		}
 	}
 	if !splitInput {
-		lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+		if isUSD {
+			lines = append(lines, "Reference video input is billed at the output rate (combined seconds)")
+		} else {
+			lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+		}
 	}
 	return lines
 }

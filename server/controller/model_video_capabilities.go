@@ -210,15 +210,24 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 			maxImages = 30
 		}
 		entry.DisplayName = spec.Label
-		entry.VideoPricing = map[string]any{
-			"currency": currency,
-			"mode":     "previs_tokens_and_render",
-			"display_lines": []string{
-				fmt.Sprintf("规划推理：输入 %s%s / 缓存写 %s%s / 缓存命中 %s%s / 输出 %s%s（每百万 tokens）",
+		displayLines := []string{
+			fmt.Sprintf("规划推理：输入 %s%s / 缓存写 %s%s / 缓存命中 %s%s / 输出 %s%s（每百万 tokens）",
+				sym, trimFloat4(previsPricing.InputCNYPerM), sym, trimFloat4(previsPricing.CacheWritePerM),
+				sym, trimFloat4(previsPricing.CacheHitPerM), sym, trimFloat4(previsPricing.OutputCNYPerM)),
+			fmt.Sprintf("云端白模渲染：%s%s / 分钟（不足 1 分钟按秒折算）", sym, trimFloat4(previsPricing.RenderCNYPerMin)),
+		}
+		if isGlobal {
+			displayLines = []string{
+				fmt.Sprintf("Planning inference: input %s%s / cache write %s%s / cache hit %s%s / output %s%s per 1M tokens",
 					sym, trimFloat4(previsPricing.InputCNYPerM), sym, trimFloat4(previsPricing.CacheWritePerM),
 					sym, trimFloat4(previsPricing.CacheHitPerM), sym, trimFloat4(previsPricing.OutputCNYPerM)),
-				fmt.Sprintf("云端白模渲染：%s%s / 分钟（不足 1 分钟按秒折算）", sym, trimFloat4(previsPricing.RenderCNYPerMin)),
-			},
+				fmt.Sprintf("Cloud previs render: %s%s/min (prorated per second)", sym, trimFloat4(previsPricing.RenderCNYPerMin)),
+			}
+		}
+		entry.VideoPricing = map[string]any{
+			"currency":      currency,
+			"mode":          "previs_tokens_and_render",
+			"display_lines": displayLines,
 		}
 		if previsPricing.ReserveCNY > 0 {
 			if isGlobal {
@@ -1130,6 +1139,7 @@ func formatVideoPricingDisplayLines(pricing ratio_setting.VideoPricing) []string
 }
 
 func formatVideoPricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricing, currency string) []string {
+	isUSD := strings.EqualFold(strings.TrimSpace(currency), "USD")
 	sym := currencySymbol(currency)
 	lines := make([]string, 0, len(pricing.Rates)+2)
 	resolutions := sortedVideoPricingResolutions(pricing.Rates)
@@ -1137,17 +1147,31 @@ func formatVideoPricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricin
 	case "seconds":
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
-			if pricing.FalReference != nil {
+			if isUSD {
+				if pricing.FalReference != nil {
+					lines = append(lines, fmt.Sprintf("%s: standard %s%s/s", res, sym, trimFloat4(rate.Output)))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s: %s%s/s", res, sym, trimFloat4(rate.Output)))
+				}
+			} else if pricing.FalReference != nil {
 				lines = append(lines, fmt.Sprintf("%s：普通生成 %s%s / 秒", res, sym, trimFloat4(rate.Output)))
 			} else {
 				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
 			}
 		}
 		if pricing.ReferenceImage > 0 {
-			lines = append(lines, fmt.Sprintf("前 %d 张参考图免费，之后 %s%s / 张", pricing.FreeReferenceImages, sym, trimFloat4(pricing.ReferenceImage)))
+			if isUSD {
+				lines = append(lines, fmt.Sprintf("First %d reference images free, then %s%s/image", pricing.FreeReferenceImages, sym, trimFloat4(pricing.ReferenceImage)))
+			} else {
+				lines = append(lines, fmt.Sprintf("前 %d 张参考图免费，之后 %s%s / 张", pricing.FreeReferenceImages, sym, trimFloat4(pricing.ReferenceImage)))
+			}
 		}
 		if inv := pricing.FalReference; inv != nil {
-			lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
+			if isUSD {
+				lines = append(lines, fmt.Sprintf("Reference generation: actual USD bill × 1.5 (reserve $%s, settled on completion)", trimFloat4(inv.ReserveUSD*1.5)))
+			} else {
+				lines = append(lines, fmt.Sprintf("参考生成：实际美元账单 × %s × 1.5；预留 ¥%s，出账后结算", trimFloat4(inv.USDCNY), trimFloat4(inv.ReserveUSD*inv.USDCNY*1.5)))
+			}
 		}
 	case "combined_seconds":
 		sameRate := true
@@ -1159,33 +1183,64 @@ func formatVideoPricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricin
 			}
 			if math.Abs(referenceRate-rate.Output) > 1e-9 {
 				sameRate = false
-				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒，含参考视频按合计秒数 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(referenceRate)))
+				if isUSD {
+					lines = append(lines, fmt.Sprintf("%s: %s%s/s, with reference video %s%s/s combined", res, sym, trimFloat4(rate.Output), sym, trimFloat4(referenceRate)))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s：%s%s / 秒，含参考视频按合计秒数 %s%s / 秒", res, sym, trimFloat4(rate.Output), sym, trimFloat4(referenceRate)))
+				}
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
+				if isUSD {
+					lines = append(lines, fmt.Sprintf("%s: %s%s/s", res, sym, trimFloat4(rate.Output)))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output)))
+				}
 			}
 		}
 		if sameRate && len(resolutions) > 0 {
-			lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+			if isUSD {
+				lines = append(lines, "Reference video input is billed at the output rate (combined seconds)")
+			} else {
+				lines = append(lines, "参考视频输入与输出同价，按合计秒数结算")
+			}
 		}
 		if pricing.MinReferenceSeconds > 0 {
-			lines = append(lines, fmt.Sprintf("参考视频不足 %d 秒按 %d 秒计费", pricing.MinReferenceSeconds, pricing.MinReferenceSeconds))
+			if isUSD {
+				lines = append(lines, fmt.Sprintf("Reference video shorter than %ds is billed as %ds", pricing.MinReferenceSeconds, pricing.MinReferenceSeconds))
+			} else {
+				lines = append(lines, fmt.Sprintf("参考视频不足 %d 秒按 %d 秒计费", pricing.MinReferenceSeconds, pricing.MinReferenceSeconds))
+			}
 		}
 	case "kling_v4_seconds":
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
-			line := fmt.Sprintf("%s：无视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output))
-			if rate.Input > 0 {
-				line += fmt.Sprintf("，含视频输入 %s%s / 秒（按 max(输出×2, 输入+输出)）", sym, trimFloat4(rate.Input))
+			if isUSD {
+				line := fmt.Sprintf("%s: no video input %s%s/s", res, sym, trimFloat4(rate.Output))
+				if rate.Input > 0 {
+					line += fmt.Sprintf(", with video input %s%s/s (billed as max(out×2, in+out))", sym, trimFloat4(rate.Input))
+				}
+				if rate.HDR > 0 {
+					line += fmt.Sprintf(", HDR +%s%s/s", sym, trimFloat4(rate.HDR))
+				}
+				lines = append(lines, line)
+			} else {
+				line := fmt.Sprintf("%s：无视频输入 %s%s / 秒", res, sym, trimFloat4(rate.Output))
+				if rate.Input > 0 {
+					line += fmt.Sprintf("，含视频输入 %s%s / 秒（按 max(输出×2, 输入+输出)）", sym, trimFloat4(rate.Input))
+				}
+				if rate.HDR > 0 {
+					line += fmt.Sprintf("，HDR +%s%s / 秒", sym, trimFloat4(rate.HDR))
+				}
+				lines = append(lines, line)
 			}
-			if rate.HDR > 0 {
-				line += fmt.Sprintf("，HDR +%s%s / 秒", sym, trimFloat4(rate.HDR))
-			}
-			lines = append(lines, line)
 		}
 	case "tokens":
 		for _, res := range resolutions {
 			rate := pricing.Rates[res]
-			lines = append(lines, fmt.Sprintf("%s：无视频输入 %s%s，含视频输入 %s%s / 百万视频 Token", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+			if isUSD {
+				lines = append(lines, fmt.Sprintf("%s: no video input %s%s, with video input %s%s per 1M video tokens", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s：无视频输入 %s%s，含视频输入 %s%s / 百万视频 Token", res, sym, trimFloat4(rate.Output), sym, trimFloat4(rate.Input)))
+			}
 		}
 	}
 	return lines
@@ -1196,16 +1251,25 @@ func formatPixVerseV7PricingDisplayLines(pricing ratio_setting.VideoPricing) []s
 }
 
 func formatPixVerseV7PricingDisplayLinesForCurrency(pricing ratio_setting.VideoPricing, currency string) []string {
+	isUSD := strings.EqualFold(strings.TrimSpace(currency), "USD")
 	sym := currencySymbol(currency)
 	resolutions := sortedVideoPricingResolutions(pricing.Rates)
 	lines := make([]string, 0, len(resolutions))
 	for _, res := range resolutions {
 		rate := pricing.Rates[res]
-		line := fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output))
-		if rate.Input > 0 && math.Abs(rate.Input-rate.Output) > 1e-9 {
-			line += fmt.Sprintf("；参考视频输入 %s%s / 秒", sym, trimFloat4(rate.Input))
+		if isUSD {
+			line := fmt.Sprintf("%s: %s%s/s", res, sym, trimFloat4(rate.Output))
+			if rate.Input > 0 && math.Abs(rate.Input-rate.Output) > 1e-9 {
+				line += fmt.Sprintf("; reference video input %s%s/s", sym, trimFloat4(rate.Input))
+			}
+			lines = append(lines, line)
+		} else {
+			line := fmt.Sprintf("%s：%s%s / 秒", res, sym, trimFloat4(rate.Output))
+			if rate.Input > 0 && math.Abs(rate.Input-rate.Output) > 1e-9 {
+				line += fmt.Sprintf("；参考视频输入 %s%s / 秒", sym, trimFloat4(rate.Input))
+			}
+			lines = append(lines, line)
 		}
-		lines = append(lines, line)
 	}
 	return lines
 }

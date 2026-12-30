@@ -281,6 +281,8 @@ func globalUSDPricebookPricing(pricing []model.Pricing) []model.Pricing {
 		resolved, _ := ratio_setting.ResolveGlobalUSDModelPrice(item.ModelName)
 		item.EnableGroup = []string{ratio_setting.GlobalUSDPricebookGroup}
 		item.GroupImagePrices = nil
+		item.GroupVideoTokenPrices = nil
+		item.Description = localizeModelDescriptionForGlobal(item.Description)
 		if table := ratio_setting.ImagePrices(item.ModelName, ratio_setting.GlobalUSDPricebookID); table != nil {
 			item.GroupImagePrices = map[string]*types.ImagePriceTable{ratio_setting.GlobalUSDPricebookGroup: table}
 		}
@@ -413,19 +415,28 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
+	vendors := model.GetVendors()
+	autoGroups := service.GetUserAutoGroup(group)
+	videoPriceLadders := any(ratio_setting.GetVideoPriceLadderCopy())
+	if isGlobalPricebook {
+		vendors = localizeVendorsForGlobal(vendors)
+		autoGroups = []string{ratio_setting.GlobalUSDPricebookGroup}
+		videoPriceLadders = map[string]any{}
+	}
+
 	c.JSON(200, gin.H{
 		"success":            true,
 		"data":               pricing,
-		"vendors":            model.GetVendors(),
+		"vendors":            vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
-		"auto_groups":        service.GetUserAutoGroup(group),
+		"auto_groups":        autoGroups,
 		"official_model_prices": model.FilterOfficialModelPricesByPricing(
 			model.OfficialPricesForDisplay(),
 			pricing,
 		),
-		"video_price_ladders": ratio_setting.GetVideoPriceLadderCopy(),
+		"video_price_ladders": videoPriceLadders,
 		"pricing_version": func() string {
 			if isGlobalPricebook {
 				return ratio_setting.GlobalUSDPricebookVersion()

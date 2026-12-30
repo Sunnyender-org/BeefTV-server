@@ -284,6 +284,7 @@ func ListModels(c *gin.Context, modelType int) {
 				userOpenAiModels = filteredExternal
 			}
 		}
+		siteCtx := middleware.GetSiteContext(c)
 		for i := range userOpenAiModels {
 			entryGroup := catalogGroup
 			applyVideoModelCapabilities(&userOpenAiModels[i], entryGroup)
@@ -297,6 +298,9 @@ func ListModels(c *gin.Context, modelType int) {
 			applyDeclaredModelMediaReviewSupport(&userOpenAiModels[i])
 			applyDeclaredModelReasoningEfforts(&userOpenAiModels[i])
 			applyDeclaredModelType(&userOpenAiModels[i])
+			if siteCtx.Market == service.SiteMarketGlobal {
+				localizeOpenAIModelForGlobal(&userOpenAiModels[i], siteCtx.APIBase)
+			}
 		}
 	}
 
@@ -399,6 +403,7 @@ func ListPublicModels(c *gin.Context) {
 				entry.Created = oai.Created
 			}
 		}
+		siteCtx := middleware.GetSiteContext(c)
 		applyVideoModelCapabilities(&entry, ratio_setting.GlobalUSDPricebookGroup)
 		applyImageModelCapabilities(c, &entry, []string{ratio_setting.GlobalUSDPricebookGroup})
 		applyDeclaredModelContextWindow(&entry)
@@ -406,6 +411,13 @@ func ListPublicModels(c *gin.Context) {
 		applyDeclaredModelMediaReviewSupport(&entry)
 		applyDeclaredModelReasoningEfforts(&entry)
 		applyDeclaredModelType(&entry)
+		if siteCtx.Market == service.SiteMarketGlobal || service.ResolveSiteContext(c.Request.Host).Market == service.SiteMarketGlobal {
+			apiBase := siteCtx.APIBase
+			if apiBase == "" {
+				apiBase = service.ResolveSiteContext(c.Request.Host).APIBase
+			}
+			localizeOpenAIModelForGlobal(&entry, apiBase)
+		}
 		out = append(out, entry)
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -749,6 +761,9 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		applyDeclaredModelInputModalities(&aiModel)
 		applyDeclaredModelMediaReviewSupport(&aiModel)
 		applyDeclaredModelReasoningEfforts(&aiModel)
+		if siteCtx := middleware.GetSiteContext(c); siteCtx.Market == service.SiteMarketGlobal {
+			localizeOpenAIModelForGlobal(&aiModel, siteCtx.APIBase)
+		}
 		switch modelType {
 		case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeWeb:
 			c.JSON(200, toAnthropicModel(aiModel))
