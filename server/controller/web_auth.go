@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -67,6 +68,13 @@ type webAuthDirectLoginRequest struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	WeChatCode string `json:"wechat_code"`
+}
+
+func webAuthMsg(c *gin.Context, zh, en string) string {
+	if i18n.GetLangFromContext(c) == i18n.LangEn {
+		return en
+	}
+	return zh
 }
 
 func webAuthError(c *gin.Context, status int, code string, message string) {
@@ -123,12 +131,12 @@ func loadWebAuthAllowedRedirectURIs() (map[string]struct{}, error) {
 func verifyWebAuthClientSecret(c *gin.Context) bool {
 	expectedSecret, err := common.ReadRestrictedSingleLineSecretFile("BEEFTV_WEB_CLIENT_SECRET", "BEEFTV_WEB_CLIENT_SECRET_FILE")
 	if err != nil {
-		webAuthError(c, http.StatusServiceUnavailable, "server_configuration_error", "Web OAuth 服务尚未配置")
+		webAuthError(c, http.StatusServiceUnavailable, "server_configuration_error", webAuthMsg(c, "Web OAuth 服务尚未配置", "Web OAuth is not configured"))
 		return false
 	}
 	provided := c.GetHeader(webAuthClientSecretHeader)
 	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expectedSecret)) != 1 {
-		webAuthError(c, http.StatusUnauthorized, "invalid_client", "客户端密钥无效")
+		webAuthError(c, http.StatusUnauthorized, "invalid_client", webAuthMsg(c, "客户端密钥无效", "Invalid client secret"))
 		return false
 	}
 	return true
@@ -207,41 +215,41 @@ func AuthorizeWebOAuth(c *gin.Context) {
 
 	var req webAuthAuthorizeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "请求参数格式无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请求参数格式无效", "Invalid request parameters"))
 		return
 	}
 	if strings.TrimSpace(req.ClientID) != webAuthClientID {
-		webAuthError(c, http.StatusBadRequest, "invalid_client", "无效的 client_id")
+		webAuthError(c, http.StatusBadRequest, "invalid_client", webAuthMsg(c, "无效的 client_id", "Invalid client_id"))
 		return
 	}
 	allowedURIs, err := loadWebAuthAllowedRedirectURIs()
 	if err != nil {
-		webAuthError(c, http.StatusServiceUnavailable, "server_configuration_error", "Web OAuth 回调白名单尚未配置")
+		webAuthError(c, http.StatusServiceUnavailable, "server_configuration_error", webAuthMsg(c, "Web OAuth 回调白名单尚未配置", "Web OAuth redirect allowlist is not configured"))
 		return
 	}
 	redirectURI := strings.TrimSpace(req.RedirectURI)
 	if _, ok := allowedURIs[redirectURI]; !ok {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "redirect_uri 不在允许范围内")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "redirect_uri 不在允许范围内", "redirect_uri is not allowed"))
 		return
 	}
 	if strings.TrimSpace(req.CodeChallengeMethod) != model.WebAuthCodeChallengeS256 {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "code_challenge_method 必须为 S256")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "code_challenge_method 必须为 S256", "code_challenge_method must be S256"))
 		return
 	}
 	codeChallenge := strings.TrimSpace(req.CodeChallenge)
 	if !webAuthCodeChallengeRegex.MatchString(codeChallenge) {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "code_challenge 格式无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "code_challenge 格式无效", "Invalid code_challenge format"))
 		return
 	}
 	if !isValidWebAuthState(req.State) {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "state 参数无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "state 参数无效", "Invalid state parameter"))
 		return
 	}
 
 	userID := c.GetInt("id")
 	allowed, planCode, err := model.HasUserWebEditionAccess(c.Request.Context(), userID)
 	if err != nil {
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "校验会员权限失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "校验会员权限失败", "Failed to verify membership access"))
 		return
 	}
 	if !allowed {
@@ -249,7 +257,7 @@ func AuthorizeWebOAuth(c *gin.Context) {
 			"success":   false,
 			"code":      "web_membership_required",
 			"error":     "web_membership_required",
-			"message":   "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐",
+			"message":   webAuthMsg(c, "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐", "Your current plan does not include web edition access. Please upgrade to a plan with web access."),
 			"plan_code": planCode,
 		})
 		return
@@ -257,7 +265,7 @@ func AuthorizeWebOAuth(c *gin.Context) {
 
 	rawCode, err := common.GenerateRandomCharsKey(48)
 	if err != nil {
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "生成授权码失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "生成授权码失败", "Failed to generate authorization code"))
 		return
 	}
 	now := common.GetTimestamp()
@@ -273,7 +281,7 @@ func AuthorizeWebOAuth(c *gin.Context) {
 		ExpiresTime:         now + model.WebAuthCodeTTLSeconds,
 	}
 	if err := model.CreateWebAuthCode(entry); err != nil {
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "保存授权码失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "保存授权码失败", "Failed to save authorization code"))
 		return
 	}
 
@@ -293,18 +301,18 @@ func ExchangeWebOAuthToken(c *gin.Context) {
 
 	var req webAuthTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "请求参数格式无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请求参数格式无效", "Invalid request parameters"))
 		return
 	}
 	if strings.TrimSpace(req.ClientID) != webAuthClientID {
-		webAuthError(c, http.StatusBadRequest, "invalid_client", "无效的 client_id")
+		webAuthError(c, http.StatusBadRequest, "invalid_client", webAuthMsg(c, "无效的 client_id", "Invalid client_id"))
 		return
 	}
 	rawCode := strings.TrimSpace(req.Code)
 	redirectURI := strings.TrimSpace(req.RedirectURI)
 	codeVerifier := strings.TrimSpace(req.CodeVerifier)
 	if rawCode == "" || redirectURI == "" || !webAuthCodeVerifierRegex.MatchString(codeVerifier) {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "授权交换参数无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "授权交换参数无效", "Invalid token exchange parameters"))
 		return
 	}
 
@@ -330,18 +338,18 @@ func ExchangeWebOAuthToken(c *gin.Context) {
 				"success": false,
 				"code":    "web_membership_required",
 				"error":   "web_membership_required",
-				"message": "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐",
+				"message": webAuthMsg(c, "当前套餐暂未开通网页版权限，请升级已包含网页版权益的套餐", "Your current plan does not include web edition access. Please upgrade to a plan with web access."),
 			})
 		case errors.Is(err, model.ErrWebAuthUserDisabled):
-			webAuthError(c, http.StatusForbidden, "user_disabled", "用户已被禁用")
+			webAuthError(c, http.StatusForbidden, "user_disabled", webAuthMsg(c, "用户已被禁用", "This account has been disabled"))
 		case errors.Is(err, model.ErrWebAuthMaxTokensReached):
-			webAuthError(c, http.StatusBadRequest, "invalid_request", "用户令牌数量已达上限")
+			webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "用户令牌数量已达上限", "Token limit reached for this account"))
 		case errors.Is(err, model.ErrWebAuthInvalidGrant),
 			errors.Is(err, model.ErrWebAuthCodeExpired),
 			errors.Is(err, model.ErrWebAuthCodeUsed):
-			webAuthError(c, http.StatusBadRequest, "invalid_grant", "授权码无效、已过期或已使用")
+			webAuthError(c, http.StatusBadRequest, "invalid_grant", webAuthMsg(c, "授权码无效、已过期或已使用", "Authorization code is invalid, expired, or already used"))
 		default:
-			webAuthError(c, http.StatusInternalServerError, "internal_error", "交换访问令牌失败")
+			webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "交换访问令牌失败", "Failed to exchange access token"))
 		}
 		return
 	}
@@ -357,7 +365,7 @@ func respondWebAuthTokenSuccess(c *gin.Context, token *model.Token, user *model.
 		if revokeErr := token.Delete(); revokeErr != nil {
 			common.SysLog("failed to clean up orphaned web auth token: " + revokeErr.Error())
 		}
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "读取会员信息失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "读取会员信息失败", "Failed to load membership information"))
 		return
 	}
 	spaces, err := service.ListCloudSyncUserSpaces(c.Request.Context(), user.Id)
@@ -366,7 +374,7 @@ func respondWebAuthTokenSuccess(c *gin.Context, token *model.Token, user *model.
 		if revokeErr := token.Delete(); revokeErr != nil {
 			common.SysLog("failed to clean up orphaned web auth token: " + revokeErr.Error())
 		}
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "读取云同步空间失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "读取云同步空间失败", "Failed to load cloud sync spaces"))
 		return
 	}
 	if spaces == nil {
@@ -543,11 +551,11 @@ func DirectLoginWebOAuth(c *gin.Context) {
 
 	var req webAuthDirectLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "请求参数格式无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请求参数格式无效", "Invalid request parameters"))
 		return
 	}
 	if strings.TrimSpace(req.ClientID) != webAuthClientID {
-		webAuthError(c, http.StatusBadRequest, "invalid_client", "无效的 client_id")
+		webAuthError(c, http.StatusBadRequest, "invalid_client", webAuthMsg(c, "无效的 client_id", "Invalid client_id"))
 		return
 	}
 
@@ -560,17 +568,17 @@ func DirectLoginWebOAuth(c *gin.Context) {
 	switch method {
 	case "password":
 		if !common.PasswordLoginEnabled {
-			webAuthError(c, http.StatusBadRequest, "method_disabled", "管理员已关闭账号密码登录")
+			webAuthError(c, http.StatusBadRequest, "method_disabled", webAuthMsg(c, "管理员已关闭账号密码登录", "Password sign-in is disabled"))
 			return
 		}
 		username := strings.TrimSpace(req.Username)
 		password := req.Password
 		if username == "" || password == "" {
-			webAuthError(c, http.StatusBadRequest, "invalid_request", "请输入账号和密码")
+			webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请输入账号和密码", "Please enter your username and password"))
 			return
 		}
 		if isWebDirectLoginLocked(c.Request.Context(), username) {
-			webAuthError(c, http.StatusTooManyRequests, "too_many_requests", "登录尝试次数过多，请 15 分钟后再试")
+			webAuthError(c, http.StatusTooManyRequests, "too_many_requests", webAuthMsg(c, "登录尝试次数过多，请 15 分钟后再试", "Too many sign-in attempts. Please try again in 15 minutes."))
 			return
 		}
 		targetUser = model.User{
@@ -580,12 +588,12 @@ func DirectLoginWebOAuth(c *gin.Context) {
 		if err := targetUser.ValidateAndFill(); err != nil {
 			switch {
 			case errors.Is(err, model.ErrDatabase):
-				webAuthError(c, http.StatusInternalServerError, "internal_error", "登录校验失败")
+				webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "登录校验失败", "Sign-in verification failed"))
 			case errors.Is(err, model.ErrUserBanned):
-				webAuthError(c, http.StatusForbidden, "user_disabled", "当前账号已被禁用")
+				webAuthError(c, http.StatusForbidden, "user_disabled", webAuthMsg(c, "当前账号已被禁用", "This account has been disabled"))
 			default:
 				recordWebDirectLoginFailure(c.Request.Context(), username)
-				webAuthError(c, http.StatusUnauthorized, "invalid_credentials", "账号或密码错误")
+				webAuthError(c, http.StatusUnauthorized, "invalid_credentials", webAuthMsg(c, "账号或密码错误", "Invalid username or password"))
 			}
 			return
 		}
@@ -598,39 +606,39 @@ func DirectLoginWebOAuth(c *gin.Context) {
 		}
 	case "wechat":
 		if !common.WeChatAuthEnabled {
-			webAuthError(c, http.StatusBadRequest, "method_disabled", "管理员暂未开启微信登录")
+			webAuthError(c, http.StatusBadRequest, "method_disabled", webAuthMsg(c, "管理员暂未开启微信登录", "WeChat sign-in is not enabled"))
 			return
 		}
 		wechatCode := strings.TrimSpace(req.WeChatCode)
 		if wechatCode == "" {
-			webAuthError(c, http.StatusBadRequest, "invalid_request", "请输入微信验证码")
+			webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请输入微信验证码", "Please enter the WeChat verification code"))
 			return
 		}
 		wechatID, err := getWeChatIdByCode(wechatCode)
 		if err != nil {
-			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", "微信验证码无效或已过期")
+			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", webAuthMsg(c, "微信验证码无效或已过期", "WeChat verification code is invalid or expired"))
 			return
 		}
 		if !model.IsWeChatIdAlreadyTaken(wechatID) {
-			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", "该微信尚未绑定 BeefTV 账号，请前往官网注册并绑定")
+			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", webAuthMsg(c, "该微信尚未绑定 BeefTV 账号，请前往官网注册并绑定", "This WeChat account is not linked to a BeefTV account yet. Please register and link it on the official site."))
 			return
 		}
 		targetUser = model.User{WeChatId: wechatID}
 		if err := targetUser.FillUserByWeChatId(); err != nil || targetUser.Id == 0 {
-			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", "未找到对应的 BeefTV 账号")
+			webAuthError(c, http.StatusUnauthorized, "invalid_credentials", webAuthMsg(c, "未找到对应的 BeefTV 账号", "No matching BeefTV account found"))
 			return
 		}
 		if targetUser.Status != common.UserStatusEnabled {
-			webAuthError(c, http.StatusForbidden, "user_disabled", "当前账号已被禁用")
+			webAuthError(c, http.StatusForbidden, "user_disabled", webAuthMsg(c, "当前账号已被禁用", "This account has been disabled"))
 			return
 		}
 	default:
-		webAuthError(c, http.StatusBadRequest, "method_disabled", "暂不支持该登录方式")
+		webAuthError(c, http.StatusBadRequest, "method_disabled", webAuthMsg(c, "暂不支持该登录方式", "This sign-in method is not supported"))
 		return
 	}
 
 	if model.IsTwoFAEnabled(targetUser.Id) {
-		webAuthError(c, http.StatusForbidden, "two_fa_required", "当前账号已开启两步验证，请通过官网完成授权登录")
+		webAuthError(c, http.StatusForbidden, "two_fa_required", webAuthMsg(c, "当前账号已开启两步验证，请通过官网完成授权登录", "Two-factor authentication is enabled on this account. Please sign in via the official site."))
 		return
 	}
 
@@ -649,11 +657,11 @@ func DirectLoginWebOAuth(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrWebAuthUserDisabled):
-			webAuthError(c, http.StatusForbidden, "user_disabled", "当前账号已被禁用")
+			webAuthError(c, http.StatusForbidden, "user_disabled", webAuthMsg(c, "当前账号已被禁用", "This account has been disabled"))
 		case errors.Is(err, model.ErrWebAuthMaxTokensReached):
-			webAuthError(c, http.StatusBadRequest, "invalid_request", "用户令牌数量已达上限")
+			webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "用户令牌数量已达上限", "Token limit reached for this account"))
 		default:
-			webAuthError(c, http.StatusInternalServerError, "internal_error", "签发网页版会话失败")
+			webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "签发网页版会话失败", "Failed to issue web session"))
 		}
 		return
 	}
@@ -668,11 +676,11 @@ func RevokeWebOAuthToken(c *gin.Context) {
 
 	var req webAuthRevokeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "请求参数格式无效")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请求参数格式无效", "Invalid request parameters"))
 		return
 	}
 	if strings.TrimSpace(req.ClientID) != "" && strings.TrimSpace(req.ClientID) != webAuthClientID {
-		webAuthError(c, http.StatusBadRequest, "invalid_client", "无效的 client_id")
+		webAuthError(c, http.StatusBadRequest, "invalid_client", webAuthMsg(c, "无效的 client_id", "Invalid client_id"))
 		return
 	}
 	rawToken := strings.TrimSpace(req.AccessToken)
@@ -680,17 +688,17 @@ func RevokeWebOAuthToken(c *gin.Context) {
 		rawToken = strings.TrimSpace(req.Token)
 	}
 	if rawToken == "" && req.TokenID <= 0 {
-		webAuthError(c, http.StatusBadRequest, "invalid_request", "请提供 access_token 或 token_id")
+		webAuthError(c, http.StatusBadRequest, "invalid_request", webAuthMsg(c, "请提供 access_token 或 token_id", "Please provide access_token or token_id"))
 		return
 	}
 
 	revoked, err := model.RevokeBeefTVWebToken(c.Request.Context(), rawToken, req.TokenID, req.UserID)
 	if err != nil {
 		if errors.Is(err, model.ErrWebAuthTokenScopeMismatch) {
-			webAuthError(c, http.StatusForbidden, "invalid_request", "仅允许撤销 BeefTV Web 授权令牌")
+			webAuthError(c, http.StatusForbidden, "invalid_request", webAuthMsg(c, "仅允许撤销 BeefTV Web 授权令牌", "Only BeefTV Web authorization tokens can be revoked"))
 			return
 		}
-		webAuthError(c, http.StatusInternalServerError, "internal_error", "撤销令牌失败")
+		webAuthError(c, http.StatusInternalServerError, "internal_error", webAuthMsg(c, "撤销令牌失败", "Failed to revoke token"))
 		return
 	}
 

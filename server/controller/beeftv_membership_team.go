@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -60,6 +61,91 @@ func requireBeefTVMembershipSite(c *gin.Context) bool {
 	return false
 }
 
+func isBeefTVEnglishSite(c *gin.Context) bool {
+	site := middleware.GetSiteContext(c)
+	if site.Market == service.SiteMarketGlobal {
+		return true
+	}
+	if site.Market == service.SiteMarketEnterprise {
+		return false
+	}
+	return i18n.GetLangFromContext(c) == i18n.LangEn
+}
+
+func beefTVSiteMsg(c *gin.Context, zh, en string) string {
+	if isBeefTVEnglishSite(c) {
+		return en
+	}
+	return zh
+}
+
+func beefTVDomainErrorMessageEn(err error) (string, bool) {
+	switch {
+	case errors.Is(err, model.ErrBeefTVPlanNotFound):
+		return "Membership plan not found or not available.", true
+	case errors.Is(err, model.ErrBeefTVPlanNotPurchasable):
+		return "This plan does not require a purchase.", true
+	case errors.Is(err, model.ErrBeefTVInvalidBillingCycle):
+		return "Unsupported billing cycle. Please choose monthly or yearly.", true
+	case errors.Is(err, model.ErrBeefTVInvalidSeatCount):
+		return "Invalid seat count.", true
+	case errors.Is(err, model.ErrBeefTVInvalidInput):
+		return "Invalid request parameters.", true
+	case errors.Is(err, model.ErrBeefTVStudioRequired):
+		return "A Studio plan is required for this action.", true
+	case errors.Is(err, model.ErrBeefTVMembershipOrderNotFound):
+		return "Membership order not found.", true
+	case errors.Is(err, model.ErrBeefTVMembershipOrderStatusInvalid):
+		return "This membership order cannot be settled in its current status.", true
+	case errors.Is(err, model.ErrBeefTVMembershipOrderAmountMismatch):
+		return "Paid amount does not match the order total.", true
+	case errors.Is(err, model.ErrBeefTVMembershipOrderConflict):
+		return "This team already has a pending membership order. Please complete payment or wait for it to expire.", true
+	case errors.Is(err, model.ErrBeefTVTeamNotFound):
+		return "Team not found.", true
+	case errors.Is(err, model.ErrBeefTVTeamInactive):
+		return "This team is inactive.", true
+	case errors.Is(err, model.ErrBeefTVTeamPermissionDenied):
+		return "You do not have permission to perform this team action.", true
+	case errors.Is(err, model.ErrBeefTVTeamMemberNotFound):
+		return "You are not an active member of this team.", true
+	case errors.Is(err, model.ErrBeefTVTeamModelExcluded):
+		return "This model is not enabled for your team. Please contact your team admin.", true
+	case errors.Is(err, model.ErrBeefTVTeamMemberRevoked):
+		return "This member has been revoked from the team and cannot rejoin.", true
+	case errors.Is(err, model.ErrBeefTVTeamMemberFrozen):
+		return "Your team access is paused. Please contact your team admin.", true
+	case errors.Is(err, model.ErrBeefTVTeamQuotaInsufficient):
+		return "Team shared balance is insufficient. Please ask your team admin to top up.", true
+	case errors.Is(err, model.ErrBeefTVTeamMemberLimitExceeded):
+		return "You have reached your spend limit in this team. Please ask your team admin to increase it.", true
+	case errors.Is(err, model.ErrBeefTVTeamSeatFull):
+		return "No cloud sync seats remaining. Please free up a seat or add more seats.", true
+	case errors.Is(err, model.ErrBeefTVTeamCloudSyncRequired):
+		return "This team does not have an active Studio plan for cloud sync seats.", true
+	case errors.Is(err, model.ErrBeefTVTeamMemberCapReached):
+		return "This team has reached the maximum member limit (100).", true
+	case errors.Is(err, model.ErrBeefTVUserOwnedTeamCapReached):
+		return "Each account can create up to 5 teams.", true
+	case errors.Is(err, model.ErrBeefTVTeamAlreadyMember):
+		return "You are already a member of this team.", true
+	case errors.Is(err, model.ErrBeefTVTeamInviteInvalid):
+		return "This team invite link is invalid, revoked, or expired.", true
+	case errors.Is(err, model.ErrBeefTVTeamCannotModifyOwner):
+		return "You cannot remove, suspend, revoke, or demote the team owner.", true
+	case errors.Is(err, model.ErrBeefTVTeamInvalidName):
+		return "Team name must be between 1 and 60 characters.", true
+	case errors.Is(err, model.ErrBeefTVTeamInvalidLimit):
+		return "Invalid member spend limit.", true
+	case errors.Is(err, model.ErrBeefTVTeamInvalidTransfer):
+		return "Invalid transfer amount.", true
+	case errors.Is(err, model.ErrInsufficientWalletQuota):
+		return "Insufficient wallet balance.", true
+	default:
+		return "", false
+	}
+}
+
 func writeBeefTVDomainError(c *gin.Context, err error) {
 	if err == nil {
 		return
@@ -100,15 +186,33 @@ func writeBeefTVDomainError(c *gin.Context, err error) {
 	default:
 		status = http.StatusInternalServerError
 	}
+	msg := err.Error()
+	if isBeefTVEnglishSite(c) {
+		if en, ok := beefTVDomainErrorMessageEn(err); ok {
+			msg = en
+		} else if status == http.StatusInternalServerError {
+			msg = "Request failed. Please try again later."
+		}
+	}
 	c.JSON(status, gin.H{
 		"success": false,
-		"message": err.Error(),
+		"message": msg,
 	})
 }
 
-// parseCNYDecimalToQuota safely converts a JSON string or number representing CNY
+// parseCNYDecimalToQuota safely converts a JSON string or number representing currency
 // into integer quota units without float drift.
 func parseCNYDecimalToQuota(raw json.RawMessage, allowZero bool) (int64, bool, error) {
+	return parseDecimalToQuotaForSite(raw, allowZero, false)
+}
+
+func parseDecimalToQuotaForSite(raw json.RawMessage, allowZero bool, isEn bool) (int64, bool, error) {
+	msg := func(zh, en string) string {
+		if isEn {
+			return en
+		}
+		return zh
+	}
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return 0, false, nil
@@ -116,7 +220,7 @@ func parseCNYDecimalToQuota(raw json.RawMessage, allowZero bool) (int64, bool, e
 	if strings.HasPrefix(trimmed, "\"") {
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return 0, true, errors.New("金额格式不正确")
+			return 0, true, errors.New(msg("金额格式不正确", "Invalid amount format."))
 		}
 		trimmed = strings.TrimSpace(s)
 		if trimmed == "" {
@@ -125,16 +229,16 @@ func parseCNYDecimalToQuota(raw json.RawMessage, allowZero bool) (int64, bool, e
 	}
 	d, err := decimal.NewFromString(trimmed)
 	if err != nil {
-		return 0, true, errors.New("金额格式不正确，请输入有效数字")
+		return 0, true, errors.New(msg("金额格式不正确，请输入有效数字", "Invalid amount format. Please enter a valid number."))
 	}
 	if d.IsNegative() || (!allowZero && d.IsZero()) {
 		if allowZero {
-			return 0, true, errors.New("金额不能为负数")
+			return 0, true, errors.New(msg("金额不能为负数", "Amount cannot be negative."))
 		}
-		return 0, true, errors.New("金额必须大于 0")
+		return 0, true, errors.New(msg("金额必须大于 0", "Amount must be greater than 0."))
 	}
 	if d.Exponent() < -4 {
-		return 0, true, errors.New("金额最多支持 4 位小数")
+		return 0, true, errors.New(msg("金额最多支持 4 位小数", "Amount supports up to 4 decimal places."))
 	}
 	unit := common.QuotaPerUnit
 	if unit <= 0 {
@@ -142,11 +246,11 @@ func parseCNYDecimalToQuota(raw json.RawMessage, allowZero bool) (int64, bool, e
 	}
 	qDec := d.Mul(decimal.NewFromFloat(unit)).Round(0)
 	if !qDec.IsInteger() || qDec.GreaterThan(decimal.NewFromInt(model.BeefTVMaxSingleTransferQuota)) || qDec.GreaterThan(decimal.NewFromInt(math.MaxInt)) {
-		return 0, true, errors.New("金额超出允许范围")
+		return 0, true, errors.New(msg("金额超出允许范围", "Amount exceeds the allowed limit."))
 	}
 	q := qDec.IntPart()
 	if !allowZero && q <= 0 {
-		return 0, true, errors.New("金额过小，无法换算为有效额度")
+		return 0, true, errors.New(msg("金额过小，无法换算为有效额度", "Amount is too small to convert to valid credits."))
 	}
 	return q, true, nil
 }
@@ -375,7 +479,7 @@ func CreateBeefTVTeam(c *gin.Context) {
 	userID := c.GetInt("id")
 	var req beefTVCreateTeamRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	now := time.Now()
@@ -640,7 +744,7 @@ func UpdateBeefTVTeam(c *gin.Context) {
 	publicID := strings.TrimSpace(c.Param("public_id"))
 	var req beefTVUpdateTeamRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	team, err := model.UpdateBeefTVTeamName(publicID, userID, req.Name)
@@ -686,7 +790,7 @@ func TransferBeefTVTeamWallet(c *gin.Context) {
 		return
 	}
 	var amountQuota int64
-	if parsed, present, pErr := parseCNYDecimalToQuota(req.AmountCNY, false); pErr != nil {
+	if parsed, present, pErr := parseDecimalToQuotaForSite(req.AmountCNY, false, isBeefTVEnglishSite(c)); pErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": pErr.Error()})
 		return
 	} else if present {
@@ -816,11 +920,11 @@ func CreateBeefTVTeamInvite(c *gin.Context) {
 	publicID := strings.TrimSpace(c.Param("public_id"))
 	var req beefTVCreateInviteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	var limitQuota int64
-	if parsed, present, pErr := parseCNYDecimalToQuota(req.SpendLimitCNY, true); pErr != nil {
+	if parsed, present, pErr := parseDecimalToQuotaForSite(req.SpendLimitCNY, true, isBeefTVEnglishSite(c)); pErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": pErr.Error()})
 		return
 	} else if present {
@@ -899,7 +1003,7 @@ func RevokeBeefTVTeamInvite(c *gin.Context) {
 	publicID := strings.TrimSpace(c.Param("public_id"))
 	inviteID, err := strconv.Atoi(c.Param("invite_id"))
 	if err != nil || inviteID <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的邀请记录 ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "无效的邀请记录 ID", "Invalid invite ID.")})
 		return
 	}
 	if err := model.RevokeBeefTVTeamInvite(publicID, userID, inviteID); err != nil {
@@ -929,7 +1033,7 @@ func AcceptBeefTVTeamInvite(c *gin.Context) {
 	userID := c.GetInt("id")
 	var req beefTVAcceptInviteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	now := time.Now()
@@ -980,16 +1084,16 @@ func UpdateBeefTVTeamMember(c *gin.Context) {
 	publicID := strings.TrimSpace(c.Param("public_id"))
 	targetUserID, err := strconv.Atoi(c.Param("user_id"))
 	if err != nil || targetUserID <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的成员 ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "无效的成员 ID", "Invalid member ID.")})
 		return
 	}
 	var req beefTVUpdateMemberRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	spendLimitQuota := req.SpendLimitQuota
-	if parsed, present, pErr := parseCNYDecimalToQuota(req.SpendLimitCNY, true); pErr != nil {
+	if parsed, present, pErr := parseDecimalToQuotaForSite(req.SpendLimitCNY, true, isBeefTVEnglishSite(c)); pErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": pErr.Error()})
 		return
 	} else if present {
@@ -1041,7 +1145,7 @@ func RemoveBeefTVTeamMember(c *gin.Context) {
 	publicID := strings.TrimSpace(c.Param("public_id"))
 	targetUserID, err := strconv.Atoi(c.Param("user_id"))
 	if err != nil || targetUserID <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的成员 ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "无效的成员 ID", "Invalid member ID.")})
 		return
 	}
 	if err := model.RemoveBeefTVTeamMember(publicID, userID, targetUserID); err != nil {

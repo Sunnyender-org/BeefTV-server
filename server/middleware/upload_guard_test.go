@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -79,6 +80,40 @@ func TestMediaReferenceUploadEligibility(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyUserQuota, 0)
 		})
 		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("localizes error messages by site language", func(t *testing.T) {
+		i18n.SetSiteLangResolver(service.SiteLocaleForHost)
+		t.Cleanup(func() {
+			i18n.SetSiteLangResolver(nil)
+		})
+		runHost := func(host string, teamID int) *httptest.ResponseRecorder {
+			r := gin.New()
+			r.POST("/v1/media/uploads", func(c *gin.Context) {
+				c.Set("id", 10)
+				c.Set("token_id", 20)
+				c.Set("role", common.RoleCommonUser)
+				common.SetContextKey(c, constant.ContextKeyUserQuota, 0)
+				if teamID > 0 {
+					common.SetContextKey(c, constant.ContextKeyTeamId, teamID)
+				}
+				c.Next()
+			}, MediaReferenceUploadEligibility(), func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/media/uploads", nil)
+			req.Host = host
+			r.ServeHTTP(rec, req)
+			return rec
+		}
+		enPersonal := runHost("api.beeftv.ai", 0)
+		require.Equal(t, http.StatusPaymentRequired, enPersonal.Code)
+		require.Contains(t, enPersonal.Body.String(), "Insufficient account balance")
+		enTeam := runHost("api.beeftv.ai", 5)
+		require.Contains(t, enTeam.Body.String(), "Team shared balance is insufficient")
+		zhPersonal := runHost("beeftv.cn", 0)
+		require.Contains(t, zhPersonal.Body.String(), "账户余额不足")
 	})
 }
 

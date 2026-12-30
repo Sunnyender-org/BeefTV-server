@@ -38,7 +38,8 @@ import { useTranslation } from 'react-i18next';
 const { Title, Text, Paragraph } = Typography;
 
 const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isEn = isGlobalSiteHost() || String(i18n?.language || '').toLowerCase().startsWith('en');
   const [loading, setLoading] = useState(false);
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [verificationCode, setVerificationCode] = useState('');
@@ -49,19 +50,20 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
         eventKey: 'login_2fa',
         eventLabel: 'Submit sign-in verification',
       });
-    if (!verificationCode) {
+    const code = verificationCode.trim();
+    if (!code) {
       if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
-      showError('请输入验证码');
+      showError(isEn ? 'Please enter your verification code' : '请输入验证码');
       return;
     }
     // Validate code format
-    if (useBackupCode && verificationCode.length !== 8) {
+    if (useBackupCode && code.length !== 8) {
       if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
-      showError('备用码必须是8位');
+      showError(isEn ? 'Backup code must be 8 characters (no spaces)' : '备用码必须是8位');
       return;
-    } else if (!useBackupCode && !/^\d{6}$/.test(verificationCode)) {
+    } else if (!useBackupCode && !/^\d{6}$/.test(code)) {
       if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
-      showError('验证码必须是6位数字');
+      showError(isEn ? 'Verification code must be 6 digits' : '验证码必须是6位数字');
       return;
     }
 
@@ -70,13 +72,13 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
       const res = await API.post(
         '/api/user/login/2fa',
         {
-          code: verificationCode,
+          code,
         },
         { skipErrorHandler: true },
       );
 
       if (res.data.success) {
-        showSuccess('登录成功');
+        showSuccess(isEn ? 'Signed in successfully' : '登录成功');
         // 保存用户信息到本地存储
         localStorage.setItem('user', JSON.stringify(res.data.data));
         if (onSuccess) {
@@ -84,12 +86,16 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
         }
       } else {
         if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
-        showError(res.data.message);
+        const serverMsg = String(res.data.message || '').trim();
+        const safeMsg = isEn && (!serverMsg || /[\u4e00-\u9fff]/.test(serverMsg))
+          ? 'Verification failed. Please check the code and try again.'
+          : (serverMsg || '验证失败，请重试');
+        showError(safeMsg);
       }
     } catch (error) {
       if (isGlobalSiteHost()) trackAnalyticsActionFailure('login_start');
       showError(
-        extractAuthErrorMessage(error, { fallback: '验证失败，请重试' }),
+        extractAuthErrorMessage(error, { fallback: isEn ? 'Verification failed. Please try again.' : '验证失败，请重试' }),
       );
     } finally {
       setLoading(false);
@@ -106,14 +112,16 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
     return (
       <div className='space-y-4'>
         <Paragraph className='text-gray-600 dark:text-gray-300'>
-          {t('请输入认证器应用显示的验证码完成登录')}
+          {isEn
+            ? 'Enter the verification code from your authenticator app to sign in.'
+            : t('请输入认证器应用显示的验证码完成登录')}
         </Paragraph>
 
         <Form onSubmit={handleSubmit}>
           <Form.Input
             field='code'
-            label={useBackupCode ? '备用码' : '验证码'}
-            placeholder={useBackupCode ? '请输入8位备用码' : '请输入6位验证码'}
+            label={useBackupCode ? (isEn ? 'Backup code' : '备用码') : (isEn ? 'Verification code' : '验证码')}
+            placeholder={useBackupCode ? (isEn ? 'Enter 8-character backup code' : '请输入8位备用码') : (isEn ? 'Enter 6-digit verification code' : '请输入6位验证码')}
             value={verificationCode}
             onChange={setVerificationCode}
             onKeyPress={handleKeyPress}
@@ -130,7 +138,7 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
             size='large'
             style={{ marginBottom: 16 }}
           >
-            {t('验证并登录')}
+            {isEn ? 'Verify and sign in' : t('验证并登录')}
           </Button>
         </Form>
 
@@ -146,7 +154,9 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
             }}
             style={{ marginRight: 16, color: '#1890ff', padding: 0 }}
           >
-            {useBackupCode ? '使用认证器验证码' : '使用备用码'}
+            {useBackupCode
+              ? (isEn ? 'Use authenticator code' : '使用认证器验证码')
+              : (isEn ? 'Use backup code' : '使用备用码')}
           </Button>
 
           {onBack && (
@@ -156,20 +166,20 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
               onClick={onBack}
               style={{ color: '#1890ff', padding: 0 }}
             >
-              {t('返回登录')}
+              {isEn ? 'Back to sign in' : t('返回登录')}
             </Button>
           )}
         </div>
 
         <div className='bg-gray-50 dark:bg-gray-800 rounded-lg p-3'>
           <Text size='small' type='secondary'>
-            <strong>{t('提示：')}</strong>
+            <strong>{isEn ? 'Tips:' : t('提示：')}</strong>
             <br />
-            {t('• 验证码每30秒更新一次')}
+            {isEn ? '• Codes refresh every 30 seconds' : t('• 验证码每30秒更新一次')}
             <br />
-            {t('• 如果无法获取验证码，请使用备用码')}
+            {isEn ? '• Use a backup code if you cannot access your authenticator app' : t('• 如果无法获取验证码，请使用备用码')}
             <br />
-            {t('• 每个备用码只能使用一次')}
+            {isEn ? '• Each backup code can only be used once' : t('• 每个备用码只能使用一次')}
           </Text>
         </div>
       </div>
@@ -187,17 +197,19 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
     >
       <Card style={{ width: 400, padding: 24 }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <Title heading={3}>{t('两步验证')}</Title>
+          <Title heading={3}>{isEn ? 'Two-factor authentication' : t('两步验证')}</Title>
           <Paragraph type='secondary'>
-            {t('请输入认证器应用显示的验证码完成登录')}
+            {isEn
+              ? 'Enter the verification code from your authenticator app to sign in.'
+              : t('请输入认证器应用显示的验证码完成登录')}
           </Paragraph>
         </div>
 
         <Form onSubmit={handleSubmit}>
           <Form.Input
             field='code'
-            label={useBackupCode ? '备用码' : '验证码'}
-            placeholder={useBackupCode ? '请输入8位备用码' : '请输入6位验证码'}
+            label={useBackupCode ? (isEn ? 'Backup code' : '备用码') : (isEn ? 'Verification code' : '验证码')}
+            placeholder={useBackupCode ? (isEn ? 'Enter 8-character backup code' : '请输入8位备用码') : (isEn ? 'Enter 6-digit verification code' : '请输入6位验证码')}
             value={verificationCode}
             onChange={setVerificationCode}
             onKeyPress={handleKeyPress}
@@ -214,7 +226,7 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
             size='large'
             style={{ marginBottom: 16 }}
           >
-            {t('验证并登录')}
+            {isEn ? 'Verify and sign in' : t('验证并登录')}
           </Button>
         </Form>
 
@@ -230,7 +242,9 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
             }}
             style={{ marginRight: 16, color: '#1890ff', padding: 0 }}
           >
-            {useBackupCode ? '使用认证器验证码' : '使用备用码'}
+            {useBackupCode
+              ? (isEn ? 'Use authenticator code' : '使用认证器验证码')
+              : (isEn ? 'Use backup code' : '使用备用码')}
           </Button>
 
           {onBack && (
@@ -240,7 +254,7 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
               onClick={onBack}
               style={{ color: '#1890ff', padding: 0 }}
             >
-              {t('返回登录')}
+              {isEn ? 'Back to sign in' : t('返回登录')}
             </Button>
           )}
         </div>
@@ -254,13 +268,13 @@ const TwoFAVerification = ({ onSuccess, onBack, isModal = false }) => {
           }}
         >
           <Text size='small' type='secondary'>
-            <strong>{t('提示：')}</strong>
+            <strong>{isEn ? 'Tips:' : t('提示：')}</strong>
             <br />
-            {t('• 验证码每30秒更新一次')}
+            {isEn ? '• Codes refresh every 30 seconds' : t('• 验证码每30秒更新一次')}
             <br />
-            {t('• 如果无法获取验证码，请使用备用码')}
+            {isEn ? '• Use a backup code if you cannot access your authenticator app' : t('• 如果无法获取验证码，请使用备用码')}
             <br />
-            {t('• 每个备用码只能使用一次')}
+            {isEn ? '• Each backup code can only be used once' : t('• 每个备用码只能使用一次')}
           </Text>
         </div>
       </Card>

@@ -57,8 +57,8 @@ function formatCountdown(sec) {
 }
 
 function PaymentMethodPicker({ paymentMethods, value, disabled, onChange, currency = 'CNY' }) {
+  const isUSD = String(currency || 'CNY').toUpperCase() === 'USD';
   if (!paymentMethods || paymentMethods.length === 0) {
-    const isUSD = String(currency || 'CNY').toUpperCase() === 'USD';
     return (
       <p className='enterprise-membership-field-error' role='alert'>
         {isUSD
@@ -69,8 +69,8 @@ function PaymentMethodPicker({ paymentMethods, value, disabled, onChange, curren
   }
   return (
     <div className='enterprise-membership-field'>
-      <span className='enterprise-membership-field-label'>支付方式</span>
-      <div className='enterprise-pay-method-grid' role='radiogroup' aria-label='选择支付方式'>
+      <span className='enterprise-membership-field-label'>{isUSD ? 'Payment method' : '支付方式'}</span>
+      <div className='enterprise-pay-method-grid' role='radiogroup' aria-label={isUSD ? 'Select payment method' : '选择支付方式'}>
         {paymentMethods.map((m) => {
           const selected = value === m.type;
           const isWeChat = m.type === 'wechat_native';
@@ -133,13 +133,17 @@ export function MembershipCheckoutQRPanel({
     return (
       <div className='enterprise-checkout-result'>
         <CheckCircle2 className='enterprise-checkout-result-icon' aria-hidden='true' />
-        <h4>{isSeats ? '支付成功，团队席位已扩容' : '支付成功，会员已生效'}</h4>
+        <h4>
+          {isCard
+            ? (isSeats ? 'Payment complete. Team seats added.' : 'Payment complete. Membership active.')
+            : (isSeats ? '支付成功，团队席位已扩容' : '支付成功，会员已生效')}
+        </h4>
         <p>
-          {checkoutOrder.description} · 实付 {displayAmount}
+          {checkoutOrder.description} · {isCard ? 'Paid' : '实付'} {displayAmount}
         </p>
         <div className='enterprise-modal-actions'>
           <button type='button' className='global-button' onClick={onClose}>
-            完成
+            {isCard ? 'Done' : '完成'}
           </button>
         </div>
       </div>
@@ -160,7 +164,9 @@ export function MembershipCheckoutQRPanel({
           <div className='enterprise-checkout-qr-expired'>
             {qrExpired
               ? (isCard ? 'Checkout link expired. If you already paid, please check the order status first.' : '付款码已到期。如已支付，请先查询订单。')
-              : isExpired ? '订单已过期。' : '订单支付失败。'}
+              : isExpired
+                ? (isCard ? 'This order has expired.' : '订单已过期。')
+                : (isCard ? 'Payment failed. Please try again.' : '订单支付失败。')}
           </div>
         ) : isCard ? (
           <div className='enterprise-checkout-qr-expired'>
@@ -207,12 +213,14 @@ export function MembershipCheckoutQRPanel({
             : isWeChat
               ? '请使用微信扫一扫完成支付'
               : '请使用支付宝扫一扫完成支付'}
-        {countdownSec > 0 ? ` · 剩余 ${formatCountdown(countdownSec)}` : ''}
+        {countdownSec > 0 ? (isCard ? ` · ${formatCountdown(countdownSec)} left` : ` · 剩余 ${formatCountdown(countdownSec)}`) : ''}
       </p>}
       <p className='enterprise-checkout-qr-meta'>
-        订单号：{checkoutOrder.trade_no}
+        {isCard ? `Order ID: ${checkoutOrder.trade_no}` : `订单号：${checkoutOrder.trade_no}`}
         <br />
-        支付成功后自动开通，不扣减个人算力余额
+        {isCard
+          ? 'Activates automatically after payment. Your credit wallet will not be charged.'
+          : '支付成功后自动开通，不扣减个人算力余额'}
       </p>
 
       {modalError && (
@@ -228,7 +236,9 @@ export function MembershipCheckoutQRPanel({
           disabled={reconciling}
           onClick={onResetOrder}
         >
-          {canPay ? '更换支付方式' : '返回重新下单'}
+          {isCard
+            ? (canPay ? 'Close' : 'Start a new order')
+            : (canPay ? '更换支付方式' : '返回重新下单')}
         </button>
         {!isClosed && (
           <button
@@ -237,7 +247,9 @@ export function MembershipCheckoutQRPanel({
             disabled={reconciling}
             onClick={onManualReconcile}
           >
-            {reconciling ? '正在查询…' : '我已付款，立即查单'}
+            {isCard
+              ? (reconciling ? 'Checking…' : 'I have paid — check status')
+              : (reconciling ? '正在查询…' : '我已付款，立即查单')}
           </button>
         )}
       </div>
@@ -343,9 +355,11 @@ export default function MembershipModals({
         centered
         className='enterprise-membership-dialog'
         title={
-          subscribeModal?.plan?.scope === 'team'
-            ? '开通或续费 Studio'
-            : `开通 / 续费 ${subscribeModal?.plan?.name || '会员'}`
+          isUSD
+            ? (subscribeModal?.plan?.scope === 'team' ? 'Subscribe or renew Studio' : `Subscribe or renew ${subscribeModal?.plan?.name || 'plan'}`)
+            : (subscribeModal?.plan?.scope === 'team'
+              ? '开通或续费 Studio'
+              : `开通 / 续费 ${subscribeModal?.plan?.name || '会员'}`)
         }
         visible={!!subscribeModal}
         onCancel={() => !busy && onCloseCheckoutModal('subscribe')}
@@ -366,8 +380,8 @@ export default function MembershipModals({
         ) : subscribeModal ? (
           <form className='enterprise-membership-form' onSubmit={onSubmitSubscribe}>
             <div className='enterprise-membership-field'>
-              <span className='enterprise-membership-field-label'>计费周期</span>
-              <div className='enterprise-membership-segmented' role='group' aria-label='选择计费周期'>
+              <span className='enterprise-membership-field-label'>{isUSD ? 'Billing cycle' : '计费周期'}</span>
+              <div className='enterprise-membership-segmented' role='group' aria-label={isUSD ? 'Select billing cycle' : '选择计费周期'}>
                 <button
                   type='button'
                   aria-pressed={subscribeModal.billingCycle === 'monthly'}
@@ -377,7 +391,9 @@ export default function MembershipModals({
                     setSubscribeModal((prev) => ({ ...prev, billingCycle: 'monthly' }))
                   }
                 >
-                  按月付（{formatMinorCurrency(isUSD ? subscribeModal.plan.monthly_price_usd_cents : subscribeModal.plan.monthly_price_fen, currency)}/月）
+                  {isUSD
+                    ? `Monthly (${formatMinorCurrency(subscribeModal.plan.monthly_price_usd_cents, currency)}/mo)`
+                    : `按月付（${formatMinorCurrency(subscribeModal.plan.monthly_price_fen, currency)}/月）`}
                 </button>
                 <button
                   type='button'
@@ -388,7 +404,9 @@ export default function MembershipModals({
                     setSubscribeModal((prev) => ({ ...prev, billingCycle: 'yearly' }))
                   }
                 >
-                  按年付（{formatMinorCurrency(isUSD ? subscribeModal.plan.yearly_price_usd_cents : subscribeModal.plan.yearly_price_fen, currency)}/年）
+                  {isUSD
+                    ? `Yearly (${formatMinorCurrency(subscribeModal.plan.yearly_price_usd_cents, currency)}/yr)`
+                    : `按年付（${formatMinorCurrency(subscribeModal.plan.yearly_price_fen, currency)}/年）`}
                 </button>
               </div>
             </div>
@@ -486,11 +504,11 @@ export default function MembershipModals({
 
             <div className='enterprise-membership-price-box'>
               <div className='enterprise-membership-price-row is-total'>
-                <span>本次独立应付金额</span>
+                <span>{isUSD ? 'Amount due' : '本次独立应付金额'}</span>
                 <span className='tabular-nums'>{formatMinorCurrency(subscribeCostFen, currency)}</span>
               </div>
               <div className='enterprise-membership-price-row'>
-                <span>扣费方式</span>
+                <span>{isUSD ? 'Billing' : '扣费方式'}</span>
                 <span>{isUSD ? 'One-time card payment; does not deduct compute credit' : '单次扫码支付，不扣算力余额、无自动续费'}</span>
               </div>
             </div>
@@ -508,7 +526,7 @@ export default function MembershipModals({
                 disabled={busy}
                 onClick={() => onCloseCheckoutModal('subscribe')}
               >
-                取消
+                {isUSD ? 'Cancel' : '取消'}
               </button>
               <button
                 type='submit'
@@ -709,7 +727,7 @@ export default function MembershipModals({
       <Modal
         centered
         className='enterprise-membership-dialog'
-        title='增购团队席位'
+        title={isUSD ? 'Add team seats' : '增购团队席位'}
         visible={!!seatsModal}
         onCancel={() => !busy && onCloseCheckoutModal('seats')}
         footer={null}
@@ -729,7 +747,7 @@ export default function MembershipModals({
         ) : seatsModal ? (
           <form className='enterprise-membership-form' onSubmit={onSubmitAddSeats}>
             <div className='enterprise-membership-field'>
-              <label htmlFor='team-add-seats'>新增席位数量</label>
+              <label htmlFor='team-add-seats'>{isUSD ? 'Additional seats' : '新增席位数量'}</label>
               <input
                 id='team-add-seats'
                 type='number'
@@ -749,7 +767,9 @@ export default function MembershipModals({
                 }}
               />
               <p className='enterprise-membership-field-hint'>
-                按当前套餐剩余周期计费（每 30 天为一个月，年付套餐不超过单席位年付价格）。
+                {isUSD
+                  ? 'Prorated for the remaining billing cycle (every 30 days counts as 1 month, capped at the annual seat rate).'
+                  : '按当前套餐剩余周期计费（每 30 天为一个月，年付套餐不超过单席位年付价格）。'}
               </p>
             </div>
 
@@ -765,11 +785,11 @@ export default function MembershipModals({
 
             <div className='enterprise-membership-price-box'>
               <div className='enterprise-membership-price-row is-total'>
-                <span>本次独立应付金额</span>
+                <span>{isUSD ? 'Amount due' : '本次独立应付金额'}</span>
                 <span className='tabular-nums'>{formatMinorCurrency(seatExpansionCostFen, currency)}</span>
               </div>
               <div className='enterprise-membership-price-row'>
-                <span>扣费方式</span>
+                <span>{isUSD ? 'Billing' : '扣费方式'}</span>
                 <span>{isUSD ? 'One-time card payment; does not deduct compute credit' : '单次扫码支付，不扣算力余额'}</span>
               </div>
             </div>
@@ -785,7 +805,7 @@ export default function MembershipModals({
                 disabled={busy}
                 onClick={() => onCloseCheckoutModal('seats')}
               >
-                取消
+                {isUSD ? 'Cancel' : '取消'}
               </button>
               <button
                 type='submit'

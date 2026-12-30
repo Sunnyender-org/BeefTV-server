@@ -5,6 +5,7 @@ import { UserContext } from '../../../context/User';
 import { StatusContext } from '../../../context/Status';
 import { API, getQuotaPerUnit } from './runtime';
 import { showError, showSuccess } from '../../../helpers/utils.jsx';
+import { isGlobalSiteHost } from '../../../helpers/site-context';
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import {
   resolveAllowedAlipayGatewayURL,
@@ -201,7 +202,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       return data;
     } catch (err) {
       if (reqId === generationRef.current) {
-        setLoadError(err.message || '无法加载会员与团队信息，请稍后重试。');
+        setLoadError(err.message || (isGlobalSiteHost() ? 'Unable to load membership and team details. Please try again.' : '无法加载会员与团队信息，请稍后重试。'));
       }
       return null;
     } finally {
@@ -225,7 +226,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       setTeamDetail(res?.data?.data || null);
     } catch (err) {
       if (reqId === teamGenRef.current) {
-        setTeamError(err.message || '无法加载团队详情，请稍后重试。');
+        setTeamError(err.message || (isGlobalSiteHost() ? 'Unable to load team details. Please try again.' : '无法加载团队详情，请稍后重试。'));
       }
     } finally {
       if (reqId === teamGenRef.current) setTeamLoading(false);
@@ -390,13 +391,13 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
               : prev,
           );
           await loadOverview({ silent: true });
-          if (!inModal) reportVisibleError(d.status === 'expired' ? '订单已过期。' : '订单支付失败。');
+          if (!inModal) reportVisibleError(d.status === 'expired' ? (currency === 'USD' ? 'This order has expired.' : '订单已过期。') : (currency === 'USD' ? 'Payment failed. Please try again.' : '订单支付失败。'));
           return d;
         }
-        reportVisibleError(d.message || '暂未收到支付确认，请完成扫码后稍等几秒再点查单。');
+        reportVisibleError(d.message || (currency === 'USD' ? 'Payment is not confirmed yet. Please wait a few seconds after paying and check again.' : '暂未收到支付确认，请完成扫码后稍等几秒再点查单。'));
         return d;
       } catch (err) {
-        reportVisibleError(err?.message || '查单失败，请稍后重试。');
+        reportVisibleError(err?.message || (currency === 'USD' ? 'Unable to check order status. Please try again shortly.' : '查单失败，请稍后重试。'));
         return { _error: err };
       } finally {
         if (silent) {
@@ -408,7 +409,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
         }
       }
     },
-    [handleSettledMembershipOrder, loadOverview],
+    [currency, handleSettledMembershipOrder, loadOverview],
   );
 
   // Ref for stable access inside timers and one-shot return handler without re-triggering effects.
@@ -580,7 +581,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       });
       showSuccess(status === 'active' ? '已恢复该成员的团队权限' : '已暂停该成员的团队算力和云空间访问，可随时恢复');
     } catch (err) {
-      showError(err.message || '修改成员状态失败，请重试。');
+      showError(err.message || (currency === 'USD' ? 'Failed to update member status. Please try again.' : '修改成员状态失败，请重试。'));
     } finally {
       setBusy(false);
       requestAnimationFrame(() => document.getElementById(`member-status-${member.user_id}`)?.focus({ preventScroll: true }));
@@ -637,7 +638,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       setMemberModal(null);
       showSuccess('消耗上限已设为不限额');
     } catch (err) {
-      const message = err.message || '取消限额失败，请重试。';
+      const message = err.message || (currency === 'USD' ? 'Failed to remove spend limit. Please try again.' : '取消限额失败，请重试。');
       if (memberModal) setModalError(message);
       else showError(message);
     } finally {
@@ -677,7 +678,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     try {
       await fn();
     } catch (err) {
-      setModalError(err.message || '操作失败，请重试。');
+      setModalError(err.message || (currency === 'USD' ? 'Action failed. Please try again.' : '操作失败，请重试。'));
     } finally {
       setBusy(false);
     }
@@ -701,7 +702,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       );
       await refreshAll();
     } catch (err) {
-      setInlineError(err.message || '清理回收站失败，请重试。');
+      setInlineError(err.message || (currency === 'USD' ? 'Failed to clear trash. Please try again.' : '清理回收站失败，请重试。'));
     } finally {
       setBusy(false);
     }
@@ -823,7 +824,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       paymentMethod,
     } = subscribeModal;
     if (plan.scope === 'team' && teamMode === 'new' && !teamName.trim()) {
-      setModalError('请输入团队名称。');
+      setModalError(currency === 'USD' ? 'Please enter a team name.' : '请输入团队名称。');
       return;
     }
     if (!paymentMethod) {
@@ -858,7 +859,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     e.preventDefault();
     const name = createTeamName.trim();
     if (!name) {
-      setModalError('请输入团队名称。');
+      setModalError(currency === 'USD' ? 'Please enter a team name.' : '请输入团队名称。');
       return;
     }
     await runModalAction(async () => {
@@ -885,7 +886,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     e.preventDefault();
     const code = joinCode.trim();
     if (!code) {
-      setModalError('请输入团队邀请码。');
+      setModalError(currency === 'USD' ? 'Please enter an invite code.' : '请输入团队邀请码。');
       return;
     }
     await runModalAction(async () => {
@@ -937,11 +938,11 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     if (!seatsModal || !effectiveTeamId) return;
     const count = Math.floor(Number(seatsModal.addSeats) || 0);
     if (count <= 0) {
-      setModalError('增购席位数必须大于 0。');
+      setModalError(currency === 'USD' ? 'Number of seats to add must be greater than 0.' : '增购席位数必须大于 0。');
       return;
     }
     if (count > seatExpansionMaxAdd) {
-      setModalError(`本次最多可增购 ${seatExpansionMaxAdd} 个席位。`);
+      setModalError(currency === 'USD' ? `You can add up to ${seatExpansionMaxAdd} seats at a time.` : `本次最多可增购 ${seatExpansionMaxAdd} 个席位。`);
       return;
     }
     if (!seatsModal.paymentMethod) {
@@ -968,7 +969,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     if (!renameModal || !effectiveTeamId) return;
     const nextName = renameModal.name.trim();
     if (!nextName) {
-      setModalError('请输入新的团队名称。');
+      setModalError(currency === 'USD' ? 'Please enter a new team name.' : '请输入新的团队名称。');
       return;
     }
     await runModalAction(async () => {
@@ -1001,12 +1002,12 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
     }
     const maxUsesNum = Math.floor(Number(inviteModal.maxUses));
     if (!Number.isFinite(maxUsesNum) || maxUsesNum < 1 || maxUsesNum > 50) {
-      setModalError('最多可使用人数须在 1 到 50 人之间。');
+      setModalError(currency === 'USD' ? 'Max uses must be between 1 and 50.' : '最多可使用人数须在 1 到 50 人之间。');
       return;
     }
     const expiresDaysNum = Math.floor(Number(inviteModal.expiresInDays));
     if (!Number.isFinite(expiresDaysNum) || expiresDaysNum < 1 || expiresDaysNum > 30) {
-      setModalError('有效天数须在 1 到 30 天之间。');
+      setModalError(currency === 'USD' ? 'Validity must be between 1 and 30 days.' : '有效天数须在 1 到 30 天之间。');
       return;
     }
     await runModalAction(async () => {
@@ -1044,7 +1045,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       showSuccess('邀请码已撤销');
       await loadTeamDetail(effectiveTeamId);
     } catch (err) {
-      setInlineError(err.message || '撤销失败，请重试。');
+      setInlineError(err.message || (currency === 'USD' ? 'Failed to revoke invite. Please try again.' : '撤销失败，请重试。'));
     } finally {
       setBusy(false);
     }
@@ -1063,7 +1064,7 @@ export default function GlobalMembershipTeam({ initialData, pageMode = '' } = {}
       showSuccess(nextEnabled ? '已为该成员分配云同步席位' : '已回收该成员的云同步席位');
       await Promise.all([loadOverview({ silent: true }), loadTeamDetail(effectiveTeamId)]);
     } catch (err) {
-      setInlineError(err?.message || '调整云同步席位失败，请重试。');
+      setInlineError(err?.message || (currency === 'USD' ? 'Failed to update cloud sync seat. Please try again.' : '调整云同步席位失败，请重试。'));
     } finally {
       setBusy(false);
     }

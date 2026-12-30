@@ -208,7 +208,7 @@ func CreateBeefTVMembershipCheckout(c *gin.Context) {
 	userID := c.GetInt("id")
 	var req beefTVMembershipCheckoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "请求参数格式错误", "Invalid request parameters.")})
 		return
 	}
 	site := middleware.GetSiteContext(c)
@@ -579,7 +579,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 		TradeNo string `json:"trade_no"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.TradeNo) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "会员订单号不能为空"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单号不能为空", "Order ID is required.")})
 		return
 	}
 	tradeNo := strings.TrimSpace(req.TradeNo)
@@ -589,7 +589,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 		return
 	}
 	if order == nil || order.UserID != userID {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单不存在", "Membership order not found.")})
 		return
 	}
 	site := middleware.GetSiteContext(c)
@@ -599,7 +599,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 	}
 	if (site.Market == service.SiteMarketGlobal && orderCurrency != "USD") ||
 		(site.Market == service.SiteMarketEnterprise && orderCurrency == "USD") {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单不存在", "Membership order not found.")})
 		return
 	}
 	if order.Status == common.TopUpStatusSuccess {
@@ -900,7 +900,7 @@ func ReconcileBeefTVMembershipOrder(c *gin.Context) {
 			return
 		}
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "不支持的支付方式"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "不支持的支付方式", "Unsupported payment method.")})
 	}
 }
 
@@ -1206,17 +1206,17 @@ func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 	}
 	tradeNo := strings.TrimSpace(c.Query("trade_no"))
 	if tradeNo == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "会员订单号不能为空"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单号不能为空", "Order ID is required.")})
 		return
 	}
 	order, err := model.FindBeefTVMembershipOrderByTradeNo(tradeNo)
 	if err != nil {
 		log.Printf("beeftv desktop membership status query failed: trade_no=%s user_id=%d err=%v", tradeNo, user.Id, err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "查询会员订单状态暂不可用，请稍后重试"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": beefTVSiteMsg(c, "查询会员订单状态暂不可用，请稍后重试", "Unable to check order status right now. Please try again shortly.")})
 		return
 	}
 	if order == nil || order.UserID != user.Id {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单不存在", "Membership order not found.")})
 		return
 	}
 	site := middleware.GetSiteContext(c)
@@ -1226,7 +1226,7 @@ func GetDesktopBeefTVMembershipOrderStatus(c *gin.Context) {
 	}
 	if (site.Market == service.SiteMarketGlobal && orderCurrency != "USD") ||
 		(site.Market == service.SiteMarketEnterprise && orderCurrency == "USD") {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "会员订单不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": beefTVSiteMsg(c, "会员订单不存在", "Membership order not found.")})
 		return
 	}
 	common.ApiSuccess(c, gin.H{

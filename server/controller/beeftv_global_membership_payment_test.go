@@ -426,4 +426,19 @@ func TestBeefTVGlobalMembershipAnywayCheckoutWebhookReconcileAndIsolation(t *tes
 	wOrdersGlobal := doJSON("beeftv.ai", http.MethodGet, "/api/beeftv/membership/orders", "", owner.Id)
 	require.Equal(t, http.StatusOK, wOrdersGlobal.Code, wOrdersGlobal.Body.String())
 	require.Contains(t, wOrdersGlobal.Body.String(), "anyway_card")
+
+	// Global membership/team errors return English; domestic stays Chinese.
+	wBadJSONEn := doJSON("beeftv.ai", http.MethodPost, "/api/beeftv/membership/orders/checkout", `{bad`, owner.Id)
+	require.Equal(t, http.StatusBadRequest, wBadJSONEn.Code)
+	require.Contains(t, wBadJSONEn.Body.String(), "Invalid request parameters")
+	wBadJSONZh := doJSON("beeftv.cn", http.MethodPost, "/api/beeftv/membership/orders/checkout", `{bad`, owner.Id)
+	require.Equal(t, http.StatusBadRequest, wBadJSONZh.Code)
+	require.Contains(t, wBadJSONZh.Body.String(), "请求参数格式错误")
+
+	wMissingOrderEn := doJSON("beeftv.ai", http.MethodPost, "/api/beeftv/membership/orders/reconcile", `{"trade_no":"AWM_NOT_EXIST_00001"}`, owner.Id)
+	require.Equal(t, http.StatusNotFound, wMissingOrderEn.Code)
+	require.Contains(t, wMissingOrderEn.Body.String(), "Membership order not found")
+	wMissingOrderZh := doJSON("beeftv.cn", http.MethodPost, "/api/beeftv/membership/orders/reconcile", `{"trade_no":"WXM_NOT_EXIST_00001"}`, owner.Id)
+	require.Equal(t, http.StatusNotFound, wMissingOrderZh.Code)
+	require.Contains(t, wMissingOrderZh.Body.String(), "会员订单不存在")
 }
