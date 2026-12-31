@@ -600,11 +600,17 @@ func WriteDurableImagePending(c *gin.Context, task *model.Task) {
 		return
 	}
 	if task.Status == model.TaskStatusFailure {
-		if task.PrivateData.FailureErrorCode == "rate_limit_exceeded" {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"code": "rate_limit_exceeded", "message": task.FailReason, "task_id": task.TaskID}})
+		zh := callerUsesChinese(i18n.GetLangFromContext(c))
+		msg := strings.TrimSpace(task.PublicFailReasonForLang(zh))
+		if msg == "" {
+			msg = strings.TrimSpace(task.FailReason)
+		}
+		_, normCode := relaycommon.NormalizeTaskPublicErrorForLang(task.FailReason, task.PrivateData.FailureErrorCode, task.PrivateData.ReferenceMediaKinds, zh)
+		if task.PrivateData.FailureErrorCode == "rate_limit_exceeded" || normCode == string(types.ErrorCodeUpstreamCrowded) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"code": "rate_limit_exceeded", "message": msg, "task_id": task.TaskID}})
 			return
 		}
-		c.JSON(422, gin.H{"error": gin.H{"code": "image_generation_failed", "message": task.FailReason, "task_id": task.TaskID}})
+		c.JSON(422, gin.H{"error": gin.H{"code": "image_generation_failed", "message": msg, "task_id": task.TaskID}})
 		return
 	}
 	c.JSON(http.StatusConflict, gin.H{"error": gin.H{"code": "image_submission_pending", "message": "图片仍在处理，请查询原任务；不要重复生成。", "task_id": task.TaskID, "poll_url": "/v1/images/jobs/" + task.TaskID}})

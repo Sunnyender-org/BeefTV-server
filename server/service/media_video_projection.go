@@ -212,12 +212,12 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		}
 		if row.State == "rejected" {
 			out.Status = "failed"
-			category, reason, text, specific := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, row.ResponseBody)
+			category, reason, text, userMsg := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, row.ResponseBody)
 			msg := text
 			if msg == "" {
 				msg = "The original media request was rejected before a task was created."
 			}
-			out.Error = withMediaCause(mediaTaskError("media_submission_rejected", category, msg), caller, reason, causeText(text, specific), row.RequestID)
+			out.Error = withMediaCause(mediaTaskError("media_submission_rejected", category, msg), caller, reason, userMsg, row.RequestID)
 		} else {
 			out.Status = "unknown"
 			out.ReconcileDeadline = model.VideoReconcileDeadline(row.CreatedAt)
@@ -278,12 +278,20 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		out.Status = "in_progress"
 	case model.TaskStatusFailure:
 		out.Status = "failed"
-		text, code, specific := specificMediaTaskReasonForLang(&task, row.ResponseBody, callerUsesChinese(caller.Lang))
+		text, code, normCode, allowUserMsg := projectedVideoTaskFailure(caller, &task, row.ResponseBody)
 		msg := text
 		if msg == "" {
 			msg = "The original media task failed. Check its billing state before starting another attempt."
 		}
-		out.Error = withMediaCause(mediaTaskError("media_generation_failed", "upstream", msg), caller, code, causeText(text, specific), row.RequestID)
+		category := "upstream"
+		if normCode == string(types.ErrorCodeUpstreamCrowded) {
+			category = "rate_limit"
+		}
+		userMsg := ""
+		if allowUserMsg {
+			userMsg = text
+		}
+		out.Error = withMediaCause(mediaTaskError("media_generation_failed", category, msg), caller, code, userMsg, row.RequestID)
 	case model.TaskStatusSuccess:
 		out.Status = "in_progress"
 		out.Error = mediaTaskError("media_delivery_pending", "delivery", "The original result is being saved. Query the same task reference.")
@@ -504,15 +512,15 @@ var genericReasonCodes = map[string]bool{
 }
 
 // projectedRejection returns a stored non-2xx response's public category, its
-// original code, the sanitized text for message, and whether that text is a
-// specific cause (user_message) rather than a gateway template. Our own
+// original code, the sanitized text for message, and the authoritative localized
+// user_message (empty when redacted or raw internal passthrough). Our own
 // 402/403 quota rejection becomes quota_user; upstream-shaped 402/403 bodies
 // are redacted before they are stored, so their codes never reach this check.
-func projectedRejection(caller MediaTaskCaller, statusCategory string, status int, body string) (category, reason, text string, specific bool) {
+func projectedRejection(caller MediaTaskCaller, statusCategory string, status int, body string) (category, reason, text, userMsg string) {
 	codes := extractJSONErrorCodes(body, "error.code", "data.reason", "code")
 	for _, code := range codes {
 		if isInternalFailureCode(types.ErrorCode(code)) {
-			return "upstream", string(types.ErrorCodeUpstreamError), "", false
+			return "upstream", string(types.ErrorCodeUpstreamError), "", ""
 		}
 	}
 	if status == http.StatusPaymentRequired || status == http.StatusForbidden {
@@ -524,27 +532,82 @@ func projectedRejection(caller MediaTaskCaller, statusCategory string, status in
 			// old desktop clients; its amounts give the same wallet copy instead.
 			data := gjson.Get(body, "data")
 			if code == "wallet_quota_insufficient" && data.Get("available_quota").Exists() && data.Get("required_quota").Exists() {
-				return MediaErrorCategoryQuotaUser, code, i18n.Translate(caller.Lang, i18n.MsgBillingWalletInsufficientEstimate, map[string]any{
+				copy := i18n.Translate(caller.Lang, i18n.MsgBillingWalletInsufficientEstimate, map[string]any{
 					"Balance":  formatWalletQuota(caller.Market, int(data.Get("available_quota").Int())),
 					"Required": formatWalletQuota(caller.Market, int(data.Get("required_quota").Int())),
-				}), true
+				})
+				return MediaErrorCategoryQuotaUser, code, copy, copy
 			}
 			for _, path := range []string{"error.message", "message"} {
 				if text := sanitizeCallerQuotaMessage(gjson.Get(body, path).String()); text != "" {
-					return MediaErrorCategoryQuotaUser, code, text, true
+					return MediaErrorCategoryQuotaUser, code, text, text
 				}
 			}
-			return MediaErrorCategoryQuotaUser, code, "", false
+			return MediaErrorCategoryQuotaUser, code, "", ""
 		}
-	}
-	text, generic := projectedResponseReasonForLang(body, callerUsesChinese(caller.Lang))
-	for _, code := range codes {
-		generic = generic || genericReasonCodes[code]
 	}
 	if len(codes) > 0 {
 		reason = codes[0]
 	}
-	return statusCategory, reason, text, text != "" && !generic
+	text, normCode := projectedResponseReasonWithCodeForLang(body, reason, callerUsesChinese(caller.Lang))
+	if normCode == string(types.ErrorCodeUpstreamCrowded) {
+		statusCategory = "rate_limit"
+	}
+	if strings.EqualFold(reason, "invalid_request") && isSpecificNormalizedPolicyCode(normCode) {
+		reason = normCode
+	}
+	if allowProjectedUserMessage(text, reason, normCode) {
+		userMsg = text
+	}
+	return statusCategory, reason, text, userMsg
+}
+
+// allowProjectedUserMessage ensures raw un-normalized passthrough text under
+// generic gateway codes (upstream_error/unavailable/rejected) never bypasses
+// client fallbacks as an authoritative user_message, while recognized localized
+// gateway copy (and specific non-generic causes) always surfaces cleanly.
+func allowProjectedUserMessage(text, reason, normCode string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if !genericReasonCodes[reason] {
+		return true
+	}
+	if genericReasonCodes[normCode] && normCode != reason {
+		return true
+	}
+	if isSpecificNormalizedPolicyCode(normCode) {
+		return true
+	}
+	return isRecognizedGatewayUserCopy(text)
+}
+
+func isRecognizedGatewayUserCopy(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	switch trimmed {
+	case relaycommon.CrowdedTaskPublicMessage,
+		relaycommon.CrowdedTaskPublicMessageEN,
+		relaycommon.NeutralCrowdedTaskPublicMessage,
+		relaycommon.InternalTaskPublicMessage,
+		relaycommon.InternalTaskPublicMessageEN,
+		relaycommon.NeutralInternalTaskPublicMessage,
+		relaycommon.NeutralInternalTaskPublicMessageEN,
+		relaycommon.ManagedAudioInternalTaskPublicMessage,
+		relaycommon.ManagedAudioInternalTaskPublicMessageEN,
+		CrowdedChannelUserMessage,
+		"上游服务暂时异常，请稍后重试",
+		"模型服务暂时繁忙，本次请求未能完成，请稍后重试。":
+		return true
+	}
+	return strings.HasPrefix(trimmed, "上游服务暂时异常") ||
+		strings.HasPrefix(trimmed, "模型服务暂时繁忙") ||
+		strings.HasPrefix(trimmed, "当前模型不支持这次的设置或内容") ||
+		strings.HasPrefix(trimmed, "当前模型暂时无法处理这个请求") ||
+		strings.HasPrefix(trimmed, "The generation channel is currently busy") ||
+		strings.HasPrefix(trimmed, "Upstream generation service encountered an internal error") ||
+		strings.HasPrefix(trimmed, "Upstream service encountered an internal error") ||
+		strings.HasPrefix(trimmed, "This model rejected the current settings or content") ||
+		strings.HasPrefix(trimmed, "This model could not process the request right now")
 }
 
 var projectedSecretPattern = regexp.MustCompile(`(?i)(?:\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|password|token|secret|key)\b["']?\s*[=:：]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)|\bbearer\s+[^\s,;]+|\bsk-[A-Za-z0-9_.*-]+)`)
@@ -557,20 +620,33 @@ func sanitizeProjectedMediaErrorMessage(raw string) string {
 // projectedMediaReason sanitizes a stored reason and reports whether the
 // gateway's own normalization replaced it with a template.
 func projectedMediaReason(raw string) (string, bool) {
-	return projectedMediaReasonForLang(raw, true)
+	text, code := projectedMediaReasonWithCodeForLang(raw, "", true)
+	return text, genericReasonCodes[code]
 }
 
-func projectedMediaReasonForLang(raw string, zh bool) (string, bool) {
+func projectedMediaReasonWithCodeForLang(raw, fallbackCode string, zh bool) (string, string) {
 	text := strings.TrimSpace(raw)
-	if text == "" {
-		return "", false
+	if text == "" && strings.TrimSpace(fallbackCode) == "" {
+		return "", ""
 	}
-	text, code := relaycommon.NormalizeTaskPublicErrorForLang(text, "", nil, zh)
-	return cleanProjectedMediaErrorMessage(text), genericReasonCodes[code]
+	if text == "" && !relaycommon.ShouldNormalizeTaskPublicError(fallbackCode, "") {
+		return "", ""
+	}
+	text, code := relaycommon.NormalizeTaskPublicErrorForLang(text, fallbackCode, nil, zh)
+	return cleanProjectedMediaErrorMessage(text), code
+}
+
+func isSpecificNormalizedPolicyCode(code string) bool {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return false
+	}
+	return strings.EqualFold(trimmed, "content_moderation_rejected") || relaycommon.IsUpstreamMediaPolicyError(trimmed, "")
 }
 
 func callerUsesChinese(lang string) bool {
-	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
+	lower := strings.ToLower(strings.TrimSpace(lang))
+	return lower == "" || strings.HasPrefix(lower, "zh")
 }
 
 // Our quota copy says 请充值, which NormalizeTaskPublicError reads as a busy
@@ -591,7 +667,9 @@ func hasRawHTTPClientErrorPrefix(lower string) bool {
 func cleanProjectedMediaErrorMessage(text string) string {
 	text = strings.TrimSpace(text)
 	lower := strings.ToLower(text)
-	if strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host") || hasRawHTTPClientErrorPrefix(lower) {
+	if strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host") ||
+		strings.Contains(lower, "database is locked") || strings.Contains(lower, "sqlstate") || strings.HasPrefix(lower, "pq: ") ||
+		hasRawHTTPClientErrorPrefix(lower) {
 		return ""
 	}
 	text = common.MaskSensitiveInfo(text)
@@ -742,70 +820,79 @@ func publicProjectedTaskFailCause(task *model.Task) (text, code string, generic 
 }
 
 func publicProjectedTaskFailCauseForLang(task *model.Task, zh bool) (text, code string, generic bool) {
+	text, code, normCode := publicProjectedTaskFailCauseWithCodeForLang(task, zh)
+	return text, code, genericReasonCodes[normCode] || genericReasonCodes[code]
+}
+
+func publicProjectedTaskFailCauseWithCodeForLang(task *model.Task, zh bool) (text, code, normalized string) {
 	if task == nil {
-		return "", "", false
+		return "", "", ""
 	}
 	reason := strings.TrimSpace(task.PublicFailReasonForLang(zh))
 	if reason == "" {
-		return "", "", false
+		return "", "", ""
 	}
 	key := strings.TrimSpace(task.PrivateData.Key)
 	if key != "" && strings.Contains(reason, key) {
-		return "", "", false
+		return "", "", ""
 	}
 	saved := strings.TrimSpace(task.FailReason)
 	code = ResolvedTaskFailureCode(task, false)
-	// The normalized code only marks a template; reason stays the original code.
-	_, normalized := relaycommon.NormalizeTaskPublicErrorForLang(saved, code, task.PrivateData.ReferenceMediaKinds, zh)
-	text, generic = projectedMediaReasonForLang(reason, zh)
-	generic = generic || genericReasonCodes[normalized] || genericReasonCodes[code]
-	return text, code, generic
+	_, normalized = relaycommon.NormalizeTaskPublicErrorForLang(saved, code, task.PrivateData.ReferenceMediaKinds, zh)
+	text, textNormCode := projectedMediaReasonWithCodeForLang(reason, code, zh)
+	if normalized == "" || normalized == "failed" {
+		normalized = textNormCode
+	}
+	if strings.EqualFold(code, "invalid_request") && isSpecificNormalizedPolicyCode(normalized) {
+		code = normalized
+	}
+	return text, code, normalized
 }
 
-func projectedResponseReason(responseBody string) (string, bool) {
-	return projectedResponseReasonForLang(responseBody, true)
-}
-
-func projectedResponseReasonForLang(responseBody string, zh bool) (string, bool) {
+func projectedResponseReasonWithCodeForLang(responseBody, fallbackCode string, zh bool) (string, string) {
 	for _, path := range []string{"error.message", "message"} {
-		if text, generic := projectedMediaReasonForLang(gjson.Get(responseBody, path).String(), zh); text != "" {
-			return text, generic
+		if raw := strings.TrimSpace(gjson.Get(responseBody, path).String()); raw != "" {
+			if text, code := projectedMediaReasonWithCodeForLang(raw, fallbackCode, zh); text != "" {
+				return text, code
+			}
 		}
 	}
-	return "", false
-}
-
-// specificMediaTaskReason returns the failure text for message, the task's
-// original code, and whether the text is a specific cause for user_message.
-func specificMediaTaskReason(task *model.Task, responseBody string) (text, code string, specific bool) {
-	return specificMediaTaskReasonForLang(task, responseBody, true)
-}
-
-func specificMediaTaskReasonForLang(task *model.Task, responseBody string, zh bool) (text, code string, specific bool) {
-	text, code, generic := publicProjectedTaskFailCauseForLang(task, zh)
-	if text == "" {
-		text, generic = projectedResponseReasonForLang(responseBody, zh)
+	if strings.TrimSpace(fallbackCode) != "" {
+		return projectedMediaReasonWithCodeForLang("", fallbackCode, zh)
 	}
-	return text, code, text != "" && !generic
+	return "", ""
 }
 
-// withMediaCause keeps a specific cause as user_message only in the caller's
-// language: a zh caller needs Chinese and an en caller none. Otherwise the
-// client shows its own category copy, and message keeps the original reason.
+func projectedVideoTaskFailure(caller MediaTaskCaller, task *model.Task, responseBody string) (text, code, normCode string, allowUserMsg bool) {
+	zh := callerUsesChinese(caller.Lang)
+	text, code, normCode = publicProjectedTaskFailCauseWithCodeForLang(task, zh)
+	if text == "" {
+		codes := extractJSONErrorCodes(responseBody, "error.code", "data.reason", "code")
+		fallbackCode := ""
+		if len(codes) > 0 {
+			fallbackCode = codes[0]
+		}
+		text, normCode = projectedResponseReasonWithCodeForLang(responseBody, fallbackCode, zh)
+		if code == "" {
+			code = fallbackCode
+		}
+	}
+	return text, code, normCode, allowProjectedUserMessage(text, code, normCode)
+}
+
+// withMediaCause keeps user_message only in the caller's resolved language:
+// a zh caller needs Chinese and any non-zh caller (en, ja, etc.) needs non-Chinese.
+// Otherwise user_message is cleared so desktop clients fall back to local copy.
 func withMediaCause(e *dto.MediaTaskError, caller MediaTaskCaller, reason, userMessage, requestID string) *dto.MediaTaskError {
-	chinese := strings.ContainsFunc(userMessage, func(r rune) bool { return unicode.Is(unicode.Han, r) })
-	if (strings.HasPrefix(caller.Lang, "zh") && !chinese) || (strings.HasPrefix(caller.Lang, "en") && chinese) {
-		userMessage = ""
+	lang := strings.ToLower(strings.TrimSpace(caller.Lang))
+	if lang != "" && userMessage != "" {
+		chinese := strings.ContainsFunc(userMessage, func(r rune) bool { return unicode.Is(unicode.Han, r) })
+		wantZH := callerUsesChinese(lang)
+		if (wantZH && !chinese) || (!wantZH && chinese) {
+			userMessage = ""
+		}
 	}
 	return e.WithCause(reason, userMessage, requestID)
-}
-
-// causeText is the user_message for a reason that is a specific cause.
-func causeText(text string, specific bool) string {
-	if specific {
-		return text
-	}
-	return ""
 }
 
 func projectManagedMediaTaskUsage(ctx context.Context, task *model.Task) json.RawMessage {

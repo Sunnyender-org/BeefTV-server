@@ -434,11 +434,15 @@ func ReferenceAssetSlotLabel(kind string, ordinal int, zh bool) string {
 func asksForRequestID(msg string) bool { return requestIDAskPattern.MatchString(msg) }
 
 const (
-	CrowdedTaskPublicMessage              = "当前视频生成通道繁忙，本次未扣费，请稍后重试"
-	InternalTaskPublicMessage             = "上游生成服务内部异常，本次未扣费，请稍后重试"
-	ManagedAudioInternalTaskPublicMessage = "音频生成服务内部异常，本次未扣费，请稍后重试"
-	NeutralCrowdedTaskPublicMessage       = "当前服务通道繁忙，请稍后重试"
-	NeutralInternalTaskPublicMessage      = "上游服务内部异常，请稍后重试"
+	CrowdedTaskPublicMessage                = "当前视频生成通道繁忙，本次未扣费，请稍后重试"
+	CrowdedTaskPublicMessageEN              = "The generation channel is currently busy; no charge was incurred, please retry later"
+	InternalTaskPublicMessage               = "上游生成服务内部异常，本次未扣费，请稍后重试"
+	InternalTaskPublicMessageEN             = "Upstream generation service encountered an internal error; no charge was incurred, please retry later"
+	ManagedAudioInternalTaskPublicMessage   = "音频生成服务内部异常，本次未扣费，请稍后重试"
+	ManagedAudioInternalTaskPublicMessageEN = "Audio generation service encountered an internal error; no charge was incurred, please retry later"
+	NeutralCrowdedTaskPublicMessage         = "当前生成通道繁忙，本次未扣费，请稍后重试"
+	NeutralInternalTaskPublicMessage        = "上游服务内部异常，请稍后重试"
+	NeutralInternalTaskPublicMessageEN      = "Upstream service encountered an internal error; no charge was incurred, please retry later"
 )
 
 func isLikelyRequestIDToken(tok string) bool {
@@ -772,7 +776,8 @@ func isReferenceAssetDownloadError(rawLower string) bool {
 	return strings.Contains(rawLower, "downloadfailed") ||
 		strings.Contains(rawLower, "failed to download media") ||
 		strings.Contains(rawLower, "failed to download image") ||
-		strings.Contains(rawLower, "failed to download mask")
+		strings.Contains(rawLower, "failed to download mask") ||
+		strings.Contains(rawLower, "failed to download reference")
 }
 
 func isArkAssetQuotaOrRateLimitReason(lower string) bool {
@@ -1094,10 +1099,25 @@ func isBareSupplierFailureReason(lower string) bool {
 // supplier-specific failure, or parameter pattern handled by
 // NormalizeTaskPublicError. Keeping the gate next to NormalizeTaskPublicError
 // prevents model.Task.PublicFailReason from drifting behind new normalizations.
+func shouldNormalizeTaskErrorCodeOnly(errCode string) bool {
+	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
+	if lowerCode == "" {
+		return false
+	}
+	return IsCapacityErrorCode(lowerCode) ||
+		IsUpstreamMediaPolicyError(errCode, "") ||
+		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
+		strings.Contains(lowerCode, "downloadfailed") ||
+		lowerCode == "internalserviceerror" ||
+		lowerCode == "content_moderation_rejected" ||
+		lowerCode == "video_canceled" ||
+		lowerCode == UpstreamEmptyOutputErrorCode
+}
+
 func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 	trimmed := strings.TrimSpace(rawReason)
 	if trimmed == "" {
-		return false
+		return shouldNormalizeTaskErrorCodeOnly(errCode)
 	}
 	if ShouldNormalizeExtraTaskPublicError(errCode, trimmed) {
 		return true
@@ -1110,10 +1130,14 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		return true
 	}
 	if trimmed == CrowdedTaskPublicMessage ||
+		trimmed == CrowdedTaskPublicMessageEN ||
 		trimmed == InternalTaskPublicMessage ||
+		trimmed == InternalTaskPublicMessageEN ||
 		trimmed == ManagedAudioInternalTaskPublicMessage ||
+		trimmed == ManagedAudioInternalTaskPublicMessageEN ||
 		trimmed == NeutralCrowdedTaskPublicMessage ||
 		trimmed == NeutralInternalTaskPublicMessage ||
+		trimmed == NeutralInternalTaskPublicMessageEN ||
 		trimmed == UpstreamEmptyOutputPublicMessage {
 		return true
 	}
@@ -1128,8 +1152,6 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		return true
 	}
 	for _, needle := range []string{
-		"当前余额较低",
-		"请充值",
 		"copyright restrictions",
 		"contain sensitive information",
 		"timeout while downloading",
@@ -1141,21 +1163,10 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 		", body: {",
 		"unexpected internal error",
 		"internalserviceerror",
-		"cannot access application",
-		"not authorized to access application",
-		"exhausted balance",
-		"locked balance",
-		"account_queue_full",
-		"queue_full",
-		"queue for partition",
-		"not enough credits",
-		"insufficient credits",
-		"insufficientbalance",
-		"insufficient balance",
-		"ratelimitexceeded",
-		"reached the maximum concurrency",
-		"reached the account concurrency limit",
 		"request or generated output did not pass content moderation",
+		"failure to pass the risk control system",
+		"green net check rejected",
+		"check input text security failed",
 		"video generation request was canceled",
 		"first/last frame content cannot be mixed with reference media content",
 	} {
@@ -1163,24 +1174,94 @@ func ShouldNormalizeTaskPublicError(errCode, rawReason string) bool {
 			return true
 		}
 	}
-	if !isReferenceAssetDownloadError(lower) && isArkAssetQuotaOrRateLimitReason(lower) {
+	if !isReferenceAssetDownloadError(lower) && (IsCapacityErrorMessage(lower) || isArkAssetQuotaOrRateLimitReason(lower)) {
 		return true
 	}
-	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
+	return shouldNormalizeTaskErrorCodeOnly(errCode)
+}
+
+// IsCapacityErrorCode is the single source of truth for upstream rate-limit,
+// concurrency, queue-full, and supplier-balance error codes across canonical
+// classification and public task error normalization.
+func IsCapacityErrorCode(lowerCode string) bool {
+	if lowerCode == "" {
+		return false
+	}
+	switch lowerCode {
+	case "429005",
+		"rate_limit_exceeded",
+		"request_limit_exceeded",
+		"too_many_requests",
+		"throttling",
+		"credit_balance_exhausted",
+		"requestlimitexceeded",
+		"ratelimitexceeded",
+		"resource_exhausted",
+		"insufficientbalance",
+		"insufficient_balance",
+		"insufficient_credits",
+		"account_queue_full",
+		"queue_full",
+		"concurrent_requests_limit",
+		"resourceinsufficient",
+		"model_temporarily_unavailable":
+		return true
+	}
 	return strings.Contains(lowerCode, "requestlimitexceeded") ||
+		strings.Contains(lowerCode, "request_limit_exceeded") ||
 		strings.Contains(lowerCode, "ratelimitexceeded") ||
+		strings.Contains(lowerCode, "rate_limit_exceeded") ||
 		strings.Contains(lowerCode, "insufficientbalance") ||
-		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
-		strings.Contains(lowerCode, "downloadfailed") ||
-		lowerCode == "internalserviceerror" ||
-		lowerCode == "content_moderation_rejected" ||
-		lowerCode == "video_canceled" ||
-		lowerCode == UpstreamEmptyOutputErrorCode ||
-		lowerCode == "queue_full"
+		strings.Contains(lowerCode, "insufficient_balance") ||
+		strings.HasPrefix(lowerCode, "limitexceeded")
+}
+
+// IsCapacityErrorMessage is the single source of truth for upstream rate-limit,
+// concurrency, queue-full, and supplier-balance message needles.
+func IsCapacityErrorMessage(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"当前余额较低",
+		"请充值",
+		"cannot access application",
+		"not authorized to access application",
+		"exhausted balance",
+		"locked balance",
+		"account_queue_full",
+		"queue_full",
+		"not enough credits",
+		"insufficient credits",
+		"insufficientbalance",
+		"insufficient_balance",
+		"insufficient balance",
+		"account balance not enough",
+		"balance not enough",
+		"credit_balance_exhausted",
+		"ratelimitexceeded",
+		"rate_limit_exceeded",
+		"rate limit exceeded",
+		"requestlimitexceeded",
+		"request_limit_exceeded",
+		"request limit exceeded",
+		"too_many_requests",
+		"too many requests",
+		"concurrency limit reached",
+		"concurrent_requests_limit",
+		"resource_exhausted",
+		"reached the maximum concurrency",
+		"reached the account concurrency limit",
+	} {
+		if strings.Contains(lowerMsg, needle) {
+			return true
+		}
+	}
+	return strings.Contains(lowerMsg, "queue for partition") && strings.Contains(lowerMsg, "is full")
 }
 
 func isPlaceholderTaskErrorCode(code string) bool {
-	return code == "" || code == "0" || code == "failed" || code == "video_generation_failed"
+	return code == "" || code == "0" || code == "failed" || code == "video_generation_failed" || code == "image_generation_failed"
 }
 
 // NormalizeTaskPublicError unwraps JSON error envelopes, translates common
@@ -1210,66 +1291,58 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 	if isPlaceholderTaskErrorCode(code) && wrapperCode != "" {
 		code = wrapperCode
 	}
-	if code == "" && envelopeCode != "" {
+	if isPlaceholderTaskErrorCode(code) && envelopeCode != "" {
 		code = envelopeCode
 	} else if strings.EqualFold(envelopeCode, "InternalServiceError") {
 		code = envelopeCode
 	}
 	lowerMsg := strings.ToLower(msg)
 	lowerCode := strings.ToLower(code)
-	if msg == NeutralCrowdedTaskPublicMessage {
+	if msg == NeutralCrowdedTaskPublicMessage || msg == "当前服务通道繁忙，请稍后重试" {
+		if !zh {
+			return CrowdedTaskPublicMessageEN, "upstream_crowded"
+		}
 		return NeutralCrowdedTaskPublicMessage, "upstream_crowded"
 	}
-	if msg == NeutralInternalTaskPublicMessage {
+	if msg == NeutralInternalTaskPublicMessage || msg == NeutralInternalTaskPublicMessageEN {
+		if !zh {
+			return NeutralInternalTaskPublicMessageEN, "upstream_error"
+		}
 		return NeutralInternalTaskPublicMessage, "upstream_error"
 	}
 	if policyDetail, ok := ParseTokenHubBusinessPolicy(rawReason); ok {
 		k := mediaPolicyKey{direction: policyDetail.Direction, media: policyDetail.Media, cause: policyDetail.Cause}
 		return formatMediaPolicyMessage(k, zh), canonicalMediaPolicyCode(k)
 	}
-	if msg == CrowdedTaskPublicMessage || strings.Contains(msg, "当前余额较低") || strings.Contains(msg, "请充值") ||
-		strings.Contains(lowerCode, "requestlimitexceeded") ||
-		strings.Contains(lowerCode, "ratelimitexceeded") ||
-		strings.Contains(lowerCode, "insufficientbalance") ||
-		isArkAssetQuotaOrRateLimitReason(lowerCode) ||
-		(!isReferenceAssetDownloadError(lowerMsg) && isArkAssetQuotaOrRateLimitReason(lowerMsg)) ||
-		strings.Contains(lowerMsg, "ratelimitexceeded") ||
-		strings.Contains(lowerMsg, "insufficientbalance") ||
-		strings.Contains(lowerMsg, "insufficient balance") ||
-		strings.Contains(lowerMsg, "reached the maximum concurrency") ||
-		strings.Contains(lowerMsg, "reached the account concurrency limit") ||
-		strings.Contains(lowerMsg, "account_queue_full") ||
-		strings.Contains(lowerMsg, "queue_full") ||
-		strings.EqualFold(code, "queue_full") ||
-		strings.EqualFold(envelopeCode, "queue_full") ||
-		(strings.Contains(lowerMsg, "queue for partition") && strings.Contains(lowerMsg, "is full")) ||
-		strings.Contains(lowerMsg, "not enough credits") ||
-		strings.Contains(lowerMsg, "insufficient credits") ||
-		strings.Contains(lowerMsg, "cannot access application") ||
-		strings.Contains(lowerMsg, "not authorized to access application") ||
-		strings.Contains(lowerMsg, "exhausted balance") ||
-		strings.Contains(lowerMsg, "locked balance") {
+	isRefDownload := isReferenceAssetDownloadError(lowerMsg)
+	if msg == CrowdedTaskPublicMessage || msg == CrowdedTaskPublicMessageEN ||
+		(!isRefDownload && (IsCapacityErrorCode(lowerCode) ||
+			IsCapacityErrorCode(strings.ToLower(envelopeCode)) ||
+			isArkAssetQuotaOrRateLimitReason(lowerCode) ||
+			IsCapacityErrorMessage(lowerMsg) ||
+			isArkAssetQuotaOrRateLimitReason(lowerMsg))) {
 		if !zh {
-			return "The video generation channel is currently busy; no charge was incurred, please retry later", "upstream_crowded"
+			return CrowdedTaskPublicMessageEN, "upstream_crowded"
 		}
 		return CrowdedTaskPublicMessage, "upstream_crowded"
 	}
-	if msg == InternalTaskPublicMessage || isBareSupplierFailureReason(lowerMsg) {
+	if msg == InternalTaskPublicMessage || msg == InternalTaskPublicMessageEN || isBareSupplierFailureReason(lowerMsg) {
 		if !zh {
-			return "Upstream generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+			return InternalTaskPublicMessageEN, "upstream_error"
 		}
 		return InternalTaskPublicMessage, "upstream_error"
 	}
-	if msg == ManagedAudioInternalTaskPublicMessage ||
+	if msg == ManagedAudioInternalTaskPublicMessage || msg == ManagedAudioInternalTaskPublicMessageEN ||
 		(strings.Contains(lowerMsg, "seedaudi") && (strings.Contains(lowerMsg, "api status 5") || strings.Contains(lowerMsg, "internal server error"))) ||
 		(strings.HasPrefix(msg, "音频服务拒绝了这次请求") && (strings.Contains(lowerMsg, "api status 5") || strings.Contains(lowerMsg, ", body: {") || strings.Contains(lowerMsg, "internal server error"))) {
 		if !zh {
-			return "Audio generation service encountered an internal error; no charge was incurred, please retry later", "upstream_error"
+			return ManagedAudioInternalTaskPublicMessageEN, "upstream_error"
 		}
 		return ManagedAudioInternalTaskPublicMessage, "upstream_error"
 	}
 	if strings.EqualFold(code, "content_moderation_rejected") ||
-		strings.Contains(lowerMsg, "request or generated output did not pass content moderation") {
+		strings.Contains(lowerMsg, "request or generated output did not pass content moderation") ||
+		strings.Contains(lowerMsg, "failure to pass the risk control system") {
 		return formatContentModerationPublicError(msg, zh), "content_moderation_rejected"
 	}
 	if strings.EqualFold(code, "video_canceled") ||
@@ -1291,14 +1364,17 @@ func NormalizeTaskPublicErrorForLang(rawReason, fallbackCode string, mediaKinds 
 		policyInputCode = envelopeCode
 	}
 	if policyMsg, policyCode, ok := TranslateUpstreamMediaPolicyErrorWithCode(policyInputCode, msg, zh); ok {
-		if isPlaceholderTaskErrorCode(code) {
-			if !isPlaceholderTaskErrorCode(policyInputCode) {
+		if isPlaceholderTaskErrorCode(code) || strings.EqualFold(code, "invalid_request") {
+			if !isPlaceholderTaskErrorCode(policyInputCode) && !strings.EqualFold(policyInputCode, "invalid_request") {
 				code = policyInputCode
 			} else {
 				code = policyCode
 			}
 		}
 		return policyMsg, code
+	}
+	if strings.Contains(lowerMsg, "green net check rejected") {
+		return formatContentModerationPublicError(msg, zh), "content_moderation_rejected"
 	}
 	if hadStatusWrapper && msg == "" {
 		if !zh {

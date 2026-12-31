@@ -114,9 +114,9 @@ func TestLegacyVideoResultNeverExposesServerCredential(t *testing.T) {
 			Platform:   nonVideoPlatform,
 			FailReason: `{"detail":"User \"guiruofei\" cannot access application 'fal-ai/topaz/upscale/video'"}`,
 		}
-		require.Equal(t, "当前服务通道繁忙，请稍后重试", other.PublicFailReason())
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", other.PublicFailReason())
 		other.FailReason = "当前视频生成通道繁忙，本次未扣费，请稍后重试"
-		require.Equal(t, "当前服务通道繁忙，请稍后重试", other.PublicFailReason())
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", other.PublicFailReason())
 		other.FailReason = `{"detail":"InternalServiceError (request id: 021794558290935)"}`
 		require.Equal(t, "上游服务内部异常，请稍后重试", other.PublicFailReason())
 	}

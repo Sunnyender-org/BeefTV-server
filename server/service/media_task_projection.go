@@ -18,7 +18,9 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
@@ -313,12 +315,20 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 			out.Status = "in_progress"
 		case model.TaskStatusFailure:
 			out.Status = "failed"
-			text, code, generic := publicProjectedTaskFailCauseForLang(task, callerUsesChinese(caller.Lang))
+			text, code, normCode := publicProjectedTaskFailCauseWithCodeForLang(task, callerUsesChinese(caller.Lang))
 			msg := "The original media task failed."
 			if text != "" {
 				msg = text
 			}
-			out.Error = withMediaCause(mediaTaskError("media_generation_failed", "upstream", msg), caller, code, causeText(text, !generic), row.RequestID)
+			category := "upstream"
+			if normCode == string(types.ErrorCodeUpstreamCrowded) {
+				category = "rate_limit"
+			}
+			userMsg := ""
+			if allowProjectedUserMessage(text, code, normCode) {
+				userMsg = text
+			}
+			out.Error = withMediaCause(mediaTaskError("media_generation_failed", category, msg), caller, code, userMsg, row.RequestID)
 		}
 	}
 	if out.Status != "failed" && expiry <= time.Now().Unix() {
@@ -409,21 +419,35 @@ func ResolveManagedImageTask(ctx context.Context, caller MediaTaskCaller, ref st
 		}
 		if out.Status != "unknown" {
 			out.Status = "failed"
-			category, reason, text, specific := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, body)
-			// A sync image task saves only the presented text of the same
-			// response, so a template receipt keeps the task text a template.
-			receiptTemplate := text != "" && !specific
-			if taskText, taskCode, generic := publicProjectedTaskFailCauseForLang(task, callerUsesChinese(caller.Lang)); taskText != "" {
-				text, specific = taskText, !generic && !receiptTemplate
-				if taskCode != "" {
-					reason = taskCode
+			category, reason, text, userMsg := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, body)
+			internalRedacted := text == "" && reason == string(types.ErrorCodeUpstreamError) && category == "upstream"
+			if !internalRedacted && category != MediaErrorCategoryQuotaUser {
+				if taskText, taskCode, taskNormCode := publicProjectedTaskFailCauseWithCodeForLang(task, callerUsesChinese(caller.Lang)); taskText != "" {
+					text = taskText
+					if taskCode != "" {
+						reason = taskCode
+					}
+					if taskNormCode == string(types.ErrorCodeUpstreamCrowded) {
+						category = "rate_limit"
+					}
+					if allowProjectedUserMessage(taskText, reason, taskNormCode) {
+						userMsg = taskText
+					} else {
+						userMsg = ""
+					}
+				}
+			}
+			if text == relaycommon.CrowdedTaskPublicMessage {
+				text = relaycommon.NeutralCrowdedTaskPublicMessage
+				if userMsg == relaycommon.CrowdedTaskPublicMessage {
+					userMsg = relaycommon.NeutralCrowdedTaskPublicMessage
 				}
 			}
 			msg := text
 			if msg == "" {
 				msg = "The original media request did not return a completed result."
 			}
-			out.Error = withMediaCause(mediaTaskError("media_generation_failed", category, msg), caller, reason, causeText(text, specific), row.RequestID)
+			out.Error = withMediaCause(mediaTaskError("media_generation_failed", category, msg), caller, reason, userMsg, row.RequestID)
 		}
 		return out, nil
 	}

@@ -180,6 +180,6 @@ func TestArkSeedAudioInternalServiceErrorRefundsAndSanitizesProjection(t *testin
 	require.NotNil(t, proj.Error)
 	require.Equal(t, "InternalServiceError", proj.Error.Reason)
 	require.Equal(t, "上游生成服务内部异常，本次未扣费，请稍后重试", proj.Error.Message)
-	require.Empty(t, proj.Error.UserMessage)
+	require.Equal(t, "上游生成服务内部异常，本次未扣费，请稍后重试", proj.Error.UserMessage)
 	require.NotContains(t, proj.Error.Message, "021798101430005139663acfcb9459f67ee30b34f6b9765d9ec52")
 }

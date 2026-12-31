@@ -381,7 +381,10 @@ func hasGenericContentPolicySignal(lower string) bool {
 		strings.Contains(lower, "sensitive content") ||
 		strings.Contains(lower, "sensitive_content") ||
 		strings.Contains(lower, "content safety") ||
-		strings.Contains(lower, "safety policy")
+		strings.Contains(lower, "safety policy") ||
+		strings.Contains(lower, "risk control system") ||
+		strings.Contains(lower, "green net check rejected") ||
+		strings.Contains(lower, "check input text security failed")
 }
 
 // ClassifyCanonicalError runs Stage 1 normalization: unwrap envelopes, enforce
@@ -700,12 +703,10 @@ func isCanonicalCapacitySignal(provider string, status int, lowerCode, lowerSub,
 		return true
 	}
 	for _, c := range []string{lowerCode, lowerSub} {
-		switch c {
-		case "429005", "rate_limit_exceeded", "credit_balance_exhausted",
-			"requestlimitexceeded", "resource_exhausted", "insufficientbalance",
-			"insufficient_credits", "account_queue_full", "queue_full",
-			"concurrent_requests_limit", "resourceinsufficient", "model_temporarily_unavailable":
+		if IsCapacityErrorCode(c) {
 			return true
+		}
+		switch c {
 		case "1002", "1008", "1045":
 			if isMiniMaxProvider(provider) {
 				return true
@@ -715,28 +716,8 @@ func isCanonicalCapacitySignal(provider string, status int, lowerCode, lowerSub,
 				return true
 			}
 		}
-		if strings.HasPrefix(c, "requestlimitexceeded.") || strings.HasPrefix(c, "limitexceeded") {
-			return true
-		}
 	}
-	for _, needle := range []string{
-		"concurrency limit reached",
-		"rate limit exceeded",
-		"reached the maximum concurrency",
-		"reached the account concurrency limit",
-		"account_queue_full",
-		"queue_full",
-		"insufficient balance",
-		"insufficient credits",
-		"credit_balance_exhausted",
-		"concurrent_requests_limit",
-		"resource_exhausted",
-	} {
-		if strings.Contains(lowerMsg, needle) || strings.Contains(lowerRaw, needle) {
-			return true
-		}
-	}
-	return false
+	return IsCapacityErrorMessage(lowerMsg) || IsCapacityErrorMessage(lowerRaw)
 }
 
 func isCanonicalAuthSignal(provider string, status int, lowerCode, lowerSub, lowerMsg string) bool {

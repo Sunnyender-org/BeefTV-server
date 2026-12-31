@@ -235,24 +235,26 @@ func TestManagedVideoProjectionSurfacesSanitizedFailureAndRejectionMessages(t *t
 	require.NoError(t, err)
 	require.Equal(t, "upstream_unavailable", out.Error.Reason)
 	require.Equal(t, "上游服务暂时异常，请稍后重试", out.Error.Message)
-	require.Empty(t, out.Error.UserMessage, "a gateway template is not a specific cause")
+	require.Equal(t, "上游服务暂时异常，请稍后重试", out.Error.UserMessage)
 	// Polling may save the already rewritten copy as plain text; it has no code.
 	task.FailReason = "当前视频生成通道繁忙，本次未扣费，请稍后重试"
 	require.NoError(t, task.Update())
 	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
 	require.NoError(t, err)
 	require.Empty(t, out.Error.Reason)
+	require.Equal(t, "rate_limit", out.Error.Category)
 	require.Equal(t, task.FailReason, out.Error.Message)
-	require.Empty(t, out.Error.UserMessage, "a saved rewrite is still a template")
-	// A supplier code the gateway rewrites to a template stays the original
-	// reason, and its text is never a user_message.
+	require.Equal(t, task.FailReason, out.Error.UserMessage)
+	// A supplier rate-limit code normalizes cleanly to localized crowded copy
+	// with rate_limit category while preserving the original reason code.
 	task.FailReason = `{"Response":{"Error":{"Code":"RequestLimitExceeded","Message":"request limit exceeded"}}}`
 	require.NoError(t, task.Update())
 	out, err = ResolveManagedVideoTask(context.Background(), caller, "video/attempt")
 	require.NoError(t, err)
+	require.Equal(t, "rate_limit", out.Error.Category)
 	require.Equal(t, "RequestLimitExceeded", out.Error.Reason)
-	require.Equal(t, "request limit exceeded", out.Error.Message)
-	require.Empty(t, out.Error.UserMessage)
+	require.Equal(t, "当前视频生成通道繁忙，本次未扣费，请稍后重试", out.Error.Message)
+	require.Equal(t, "当前视频生成通道繁忙，本次未扣费，请稍后重试", out.Error.UserMessage)
 
 	task.PrivateData.Key = "sk-secret-upstream-key"
 	task.FailReason = "upstream failed with key sk-secret-upstream-key"
@@ -313,10 +315,11 @@ func TestManagedVideoProjectionSurfacesSanitizedFailureAndRejectionMessages(t *t
 		{402, `{"code":"video_reservation_failed","message":"insufficient balance for this video request","data":{"reason":"token_quota_insufficient","funding_source":"token","required_quota":1500000}}`, MediaErrorCategoryQuotaUser, "insufficient balance for this video request", "", "token_quota_insufficient", ""},
 		{403, `{"code":"access_denied","message":"该令牌无权使用此模型","data":null}`, "authorization", "该令牌无权使用此模型", "该令牌无权使用此模型", "access_denied", "video-rejected-authorization"},
 		{503, `{"code":"insufficient_user_quota","message":"cannot reserve original image task","data":null}`, "upstream", "cannot reserve original image task", "", "insufficient_user_quota", ""},
-		// Gateway templates stay in message but are never a user_message.
-		{400, `{"code":"upstream_rejected","message":"当前余额较低，任务过多，请充值","data":null}`, "input", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "", "upstream_rejected", ""},
-		{400, `{"code":"invalid_parameter","message":"当前余额较低，任务过多，请充值","data":null}`, "input", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "", "invalid_parameter", ""},
-		{503, `{"code":"upstream_unavailable","message":"上游服务暂时异常，请稍后重试","data":null}`, "upstream", "上游服务暂时异常，请稍后重试", "", "upstream_unavailable", ""},
+		// Normalized gateway errors surface authoritative localized user_message,
+		// and supplier capacity rejections upgrade category to rate_limit.
+		{400, `{"code":"upstream_rejected","message":"当前余额较低，任务过多，请充值","data":null}`, "rate_limit", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "upstream_rejected", ""},
+		{400, `{"code":"invalid_parameter","message":"当前余额较低，任务过多，请充值","data":null}`, "rate_limit", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "当前视频生成通道繁忙，本次未扣费，请稍后重试", "invalid_parameter", ""},
+		{503, `{"code":"upstream_unavailable","message":"上游服务暂时异常，请稍后重试","data":null}`, "upstream", "上游服务暂时异常，请稍后重试", "上游服务暂时异常，请稍后重试", "upstream_unavailable", ""},
 	} {
 		require.NoError(t, model.DB.Model(row).Updates(map[string]any{"state": "rejected", "response_code": tc.status, "response_body": tc.body}).Error)
 		out, err = ResolveManagedVideoTask(context.Background(), zhCaller, "video/attempt")

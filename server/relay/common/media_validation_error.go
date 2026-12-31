@@ -15,8 +15,10 @@ var (
 	happyWanInspectMediaIndexPattern = regexp.MustCompile(`(?i)\bunable\s+to\s+inspect\s+media\[(\d+)\]`)
 	happyWanMediaDimensionsPattern   = regexp.MustCompile(`(?i)\bmedia\s+dimensions\s+are\s+outside\s+the\s+supported\s+range\b`)
 	happyWanAspectRatioPattern       = regexp.MustCompile(`(?i)\bmedia\s+aspect\s+ratio\s+exceeds\s+([0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)?)`)
-	happyWanDurationRangePattern     = regexp.MustCompile(`(?i)\b(audio|video)\s+duration\s+must\s+be\s+([0-9]+(?:\.[0-9]+)?)\s+to\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
-	happyWanFileTypePattern          = regexp.MustCompile(`(?i)\bcannot\s+determine\s+media\s+file\s+type(?:\s+from\s+file\s+header)?\b`)
+	happyWanDurationRangePattern        = regexp.MustCompile(`(?i)\b(audio|video)\s+duration\s+must\s+be\s+([0-9]+(?:\.[0-9]+)?)\s+to\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b`)
+	happyWanVideoFPSRangePattern        = regexp.MustCompile(`(?i)\b(?:input\s+)?video\s+(?:average\s+)?fps\s+must\s+be\s+([0-9]+(?:\.[0-9]+)?)\s+to\s+([0-9]+(?:\.[0-9]+)?)\b`)
+	wan3TotalAudioDurationAtMostPattern = regexp.MustCompile(`(?i)\btotal\s+audio\s+duration\s+must\s+not\s+exceed\s+([0-9]+(?:\.[0-9]+)?)\s*seconds?\b`)
+	happyWanFileTypePattern             = regexp.MustCompile(`(?i)\bcannot\s+determine\s+media\s+file\s+type(?:\s+from\s+file\s+header)?\b`)
 	wan3DurationAtMostPattern        = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+most\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
 	wan3DurationAtLeastPattern       = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+at\s+least\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
 	wan3DurationBetweenPattern       = regexp.MustCompile(`(?i)\bduration\s+should\s+be\s+between\s+([0-9]+(?:\.[0-9]+)?)\s*s\s+and\s+([0-9]+(?:\.[0-9]+)?)\s*s\s*,\s*got\s+([0-9]+(?:\.[0-9]+)?)\s*s\b`)
@@ -367,6 +369,14 @@ func NormalizeWan3MediaError(raw, code string, mediaKinds []string, zh bool) (st
 		return fmt.Sprintf("%s duration is outside the allowed range (current %ss, required %s–%ss); no charge was incurred, please adjust and retry", subject, gotSec, minSec, maxSec), "InvalidParameter", true
 	}
 
+	if m := wan3TotalAudioDurationAtMostPattern.FindStringSubmatch(msg); len(m) == 2 {
+		maxSec := formatCompactSeconds(m[1])
+		if zh {
+			return fmt.Sprintf("参考音频总时长超出上限（最多 %s 秒），本次未扣费，请裁剪或减少参考音频后重试", maxSec), "InvalidParameter", true
+		}
+		return fmt.Sprintf("Total reference audio duration exceeds the limit (max %ss); no charge was incurred, please trim or reduce the reference audio and retry", maxSec), "InvalidParameter", true
+	}
+
 	if m := wan3ImageResAtLeastPattern.FindStringSubmatch(msg); len(m) == 5 {
 		subject := ResolveMediaSlotLabel(mediaKinds, mediaIdx, "image", zh)
 		if zh {
@@ -456,6 +466,16 @@ func NormalizeWan3MediaError(raw, code string, mediaKinds []string, zh bool) (st
 			}
 			return fmt.Sprintf("%s duration must stay within %s–%s seconds; no charge was incurred, please trim or replace it and retry", subject, minSec, maxSec), "InvalidParameter", true
 		}
+	}
+
+	if m := happyWanVideoFPSRangePattern.FindStringSubmatch(hwBody); len(m) == 3 {
+		minFPS := formatCompactSeconds(m[1])
+		maxFPS := formatCompactSeconds(m[2])
+		subject := ResolveMediaSlotLabel(mediaKinds, hwOneBased, "video", zh)
+		if zh {
+			return fmt.Sprintf("%s帧率不符合模型要求（需在 %s–%s fps 之间），本次未扣费，请转换该视频帧率后重试", subject, minFPS, maxFPS), "invalid_reference_media", true
+		}
+		return fmt.Sprintf("%s frame rate is outside the supported range (must be %s–%s fps); no charge was incurred, please convert the video frame rate and retry", subject, minFPS, maxFPS), "invalid_reference_media", true
 	}
 
 	if happyWanFileTypePattern.MatchString(hwBody) {
@@ -589,6 +609,13 @@ func NormalizeImageConstraintUpstreamError(raw, code, slotLabel string, zh bool)
 		return fmt.Sprintf("%s could not be processed for layer decomposition; no charge was incurred, please try another image with clearer subjects", subject), "InvalidParameter", true
 	}
 
+	if strings.Contains(lower, "too complex to decompose into layers") {
+		if zh {
+			return fmt.Sprintf("%s画面结构过于复杂，无法进行图层拆分，本次未扣费，请更换主体更清晰的参考图后重试", subject), "InvalidParameter", true
+		}
+		return fmt.Sprintf("%s is too complex to decompose into layers; no charge was incurred, please try another image with clearer subjects", subject), "InvalidParameter", true
+	}
+
 	if strings.Contains(lower, "generated image hit security rule") {
 		if zh {
 			return "生成图片未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试", "content_policy_violation", true
@@ -715,6 +742,7 @@ func HasExplicitImageConstraintError(raw string) bool {
 	for _, marker := range []string{
 		"transparent background requires a png input",
 		"could not be processed for layer decomposition",
+		"too complex to decompose into layers",
 		"generated image hit security rule",
 	} {
 		if strings.Contains(lower, marker) {
@@ -1118,10 +1146,12 @@ func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
 	if wan3DurationAtMostPattern.MatchString(trimmed) ||
 		wan3DurationAtLeastPattern.MatchString(trimmed) ||
 		wan3DurationBetweenPattern.MatchString(trimmed) ||
+		wan3TotalAudioDurationAtMostPattern.MatchString(trimmed) ||
 		wan3ImageResAtLeastPattern.MatchString(trimmed) ||
 		wan3ImageResAtMostPattern.MatchString(trimmed) ||
 		wan3MediaFormatPattern.MatchString(trimmed) ||
 		happyWanAspectRatioPattern.MatchString(trimmed) ||
+		happyWanVideoFPSRangePattern.MatchString(trimmed) ||
 		happyWanFileTypePattern.MatchString(trimmed) ||
 		happyWanInspectMediaIndexPattern.MatchString(trimmed) {
 		return true
@@ -1148,6 +1178,7 @@ func ShouldNormalizeExtraTaskPublicError(errCode, rawReason string) bool {
 	for _, needle := range []string{
 		"transparent background requires a png input",
 		"could not be processed for layer decomposition",
+		"too complex to decompose into layers",
 		"generated image hit security rule",
 		"voice id not exist",
 		"voice_id not exist",

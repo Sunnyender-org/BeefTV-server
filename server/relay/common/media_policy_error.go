@@ -15,6 +15,7 @@ var (
 	policyGenericSubjectPattern   = regexp.MustCompile(`(?i)\b(?:the\s+)?(input|output)\s+(?:content\s+)?(?:may\s+(?:contain|be\s+related\s+to)|includes\s+sensitive\s+content|violat(?:es?|ed|ing|ion)\s+(?:the\s+)?(?:content\s+)?(?:safety\s+)?(?:moderation|policy))`)
 	policyAmbiguousSubjectPattern = regexp.MustCompile(`(?i)(?:prompt\s+or\s+(?:reference|input)\s+|(?:input|request)\s+or\s+(?:generated\s+)?output\b)`)
 	policyAuditBlockPattern       = regexp.MustCompile(`(?i)\baudit\s+block(?:\s+([a-z][a-z0-9_-]*))?(?:\s*[:：]\s*(.*))?`)
+	policyGreenNetPattern         = regexp.MustCompile(`(?i)\bgreen\s+net\s+check\s+rejected(?:\s+(text|prompt|image|video|audio|media))?(?:\s*\(\s*(input|output)\s*\))?`)
 	policyCopyrightLabelPattern   = regexp.MustCompile(`(?i)\b(?:copyright|infringement|ip_?infringement|intellectual[_\s]+property)\b`)
 	policyPrivacyLabelPattern     = regexp.MustCompile(`(?i)\b(?:privacy|real[_\s]+person|portrait)\b`)
 	policyDeepFakeLabelPattern    = regexp.MustCompile(`(?i)\bdeep[_\s-]?fake\b`)
@@ -141,6 +142,8 @@ func parseMediaPolicyCode(code string) (mediaPolicyKey, bool) {
 		return mediaPolicyKey{direction: "", media: "media", cause: ""}, true
 	case "ipinfringementsuspect":
 		return mediaPolicyKey{direction: "", media: "media", cause: "policyviolation"}, true
+	case "facedetectionsuspect":
+		return mediaPolicyKey{direction: "input", media: "media", cause: "privacyinformation"}, true
 	}
 	return mediaPolicyKey{}, false
 }
@@ -204,6 +207,27 @@ func parseMediaPolicyMessage(raw string) (mediaPolicyKey, bool) {
 	lower := strings.ToLower(trimmed)
 	if k, ok := parseAuditBlockMessage(lower); ok {
 		return k, true
+	}
+	if m := policyGreenNetPattern.FindStringSubmatch(lower); len(m) == 3 && (m[1] != "" || m[2] != "") {
+		media := m[1]
+		if media == "prompt" {
+			media = "text"
+		}
+		if media == "" {
+			media = "media"
+		}
+		direction := m[2]
+		if direction == "" {
+			if media == "text" {
+				direction = "input"
+			} else {
+				direction = "output"
+			}
+		}
+		return mediaPolicyKey{direction: direction, media: media}, true
+	}
+	if strings.Contains(lower, "check input text security failed") {
+		return mediaPolicyKey{direction: "input", media: "text"}, true
 	}
 	var cause string
 	switch {

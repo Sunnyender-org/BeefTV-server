@@ -661,3 +661,149 @@ func TestIsDeliverableHTTPSMediaURL(t *testing.T) {
 		require.False(t, IsDeliverableHTTPSMediaURL(bad), bad)
 	}
 }
+
+func TestNormalizeTaskPublicErrorProdAuditPatterns(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		code     string
+		kinds    []string
+		wantZH   string
+		wantEN   string
+		wantCode string
+	}{
+		{
+			name:     "qwen_image_rate_limit_exceeded",
+			raw:      "Requests rate limit exceeded, please try again later. For details, see",
+			code:     "rate_limit_exceeded",
+			wantZH:   CrowdedTaskPublicMessage,
+			wantEN:   "The generation channel is currently busy; no charge was incurred, please retry later",
+			wantCode: "upstream_crowded",
+		},
+		{
+			name:     "supplier_account_balance_not_enough",
+			raw:      "Account balance not enough, please recharge",
+			code:     "invalid_request",
+			wantZH:   CrowdedTaskPublicMessage,
+			wantEN:   "The generation channel is currently busy; no charge was incurred, please retry later",
+			wantCode: "upstream_crowded",
+		},
+		{
+			name:     "risk_control_system_rejection",
+			raw:      "Failure to pass the risk control system",
+			code:     "invalid_request",
+			wantZH:   "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试",
+			wantEN:   "Input or generated output did not pass content moderation; no charge was incurred, please adjust your prompt or reference media and retry",
+			wantCode: "content_moderation_rejected",
+		},
+		{
+			name:     "green_net_text_input",
+			raw:      "Green net check rejected text (input)",
+			code:     "invalid_request",
+			wantZH:   "输入文本未通过内容安全审核。请调整提示词后重新生成。",
+			wantEN:   "Input text did not pass content safety review. Please adjust the prompt and try again",
+			wantCode: "InputTextSensitiveContentDetected",
+		},
+		{
+			name:     "green_net_image_input",
+			raw:      "Green net check rejected image (input)",
+			code:     "invalid_request",
+			wantZH:   "参考图片未通过内容安全审核。请检查并更换参考图片后重新生成。",
+			wantEN:   "Reference image did not pass content safety review. Please replace the reference image and try again",
+			wantCode: "InputImageSensitiveContentDetected",
+		},
+		{
+			name:     "green_net_video_output",
+			raw:      "Green net check rejected video (output)",
+			code:     "video_generation_failed",
+			wantZH:   "生成视频未通过内容安全审核。请调整提示词；如使用了参考素材，请检查并更换后重新生成。",
+			wantEN:   "Generated video did not pass content safety review. Please adjust the prompt or replace any reference assets and try again",
+			wantCode: "OutputVideoSensitiveContentDetected",
+		},
+		{
+			name:     "check_input_text_security_failed",
+			raw:      "check input text security failed",
+			code:     "invalid_request",
+			wantZH:   "输入文本未通过内容安全审核。请调整提示词后重新生成。",
+			wantEN:   "Input text did not pass content safety review. Please adjust the prompt and try again",
+			wantCode: "InputTextSensitiveContentDetected",
+		},
+		{
+			name:     "wan_face_detection_suspect",
+			raw:      "detected real person face",
+			code:     "FaceDetectionSuspect",
+			wantZH:   "参考素材疑似包含真人形象，该模型拒绝生成。请检查并更换参考素材后重新生成。",
+			wantEN:   "Reference media may contain a real person's likeness and was rejected by this model. Please replace the asset and try again",
+			wantCode: "FaceDetectionSuspect",
+		},
+		{
+			name:     "wan_total_audio_duration_exceeded",
+			raw:      "Total audio duration must not exceed 45 seconds",
+			code:     "InvalidParameter",
+			wantZH:   "参考音频总时长超出上限（最多 45 秒），本次未扣费，请裁剪或减少参考音频后重试",
+			wantEN:   "Total reference audio duration exceeds the limit (max 45s); no charge was incurred, please trim or reduce the reference audio and retry",
+			wantCode: "InvalidParameter",
+		},
+		{
+			name:     "happywan_video_fps_range",
+			raw:      "media[1]: Input video average fps must be 24 to 60",
+			code:     "InvalidParameter",
+			kinds:    []string{"image", "video"},
+			wantZH:   "第 1 个参考视频（@视频1）帧率不符合模型要求（需在 24–60 fps 之间），本次未扣费，请转换该视频帧率后重试",
+			wantEN:   "Reference video #1 (@video1) frame rate is outside the supported range (must be 24–60 fps); no charge was incurred, please convert the video frame rate and retry",
+			wantCode: "invalid_reference_media",
+		},
+		{
+			name:     "seedream_layer_too_complex",
+			raw:      "The image is too complex to decompose into layers.",
+			code:     "InvalidParameter",
+			wantZH:   "参考图画面结构过于复杂，无法进行图层拆分，本次未扣费，请更换主体更清晰的参考图后重试",
+			wantEN:   "Reference image is too complex to decompose into layers; no charge was incurred, please try another image with clearer subjects",
+			wantCode: "InvalidParameter",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, ShouldNormalizeTaskPublicError(tc.code, tc.raw))
+			gotZH, gotCode := NormalizeTaskPublicErrorForLang(tc.raw, tc.code, tc.kinds, true)
+			require.Equal(t, tc.wantZH, gotZH)
+			require.Equal(t, tc.wantCode, gotCode)
+			gotEN, gotENCode := NormalizeTaskPublicErrorForLang(tc.raw, tc.code, tc.kinds, false)
+			require.Equal(t, tc.wantEN, gotEN)
+			require.Equal(t, tc.wantCode, gotENCode)
+		})
+	}
+
+	t.Run("reference_download_429_never_masked_as_crowded", func(t *testing.T) {
+		raw := "InvalidParameter.DownloadFailed: [Failed to download media from the provided URL.] status 429 Too Many Requests"
+		gotZH, gotCode := NormalizeTaskPublicErrorForLang(raw, "InvalidParameter.DownloadFailed", nil, true)
+		require.Equal(t, "media_download_failed", gotCode)
+		require.NotEqual(t, CrowdedTaskPublicMessage, gotZH)
+		require.Contains(t, gotZH, "参考素材")
+
+		h3Raw := "Failed to download reference image (HTTP 429): Too Many Requests"
+		h3ZH, h3Code := NormalizeTaskPublicErrorForLang(h3Raw, "", nil, true)
+		require.NotEqual(t, "upstream_crowded", h3Code)
+		require.NotEqual(t, CrowdedTaskPublicMessage, h3ZH)
+		require.Contains(t, h3ZH, "参考图")
+	})
+
+	t.Run("en_and_neutral_capacity_internal_copy_idempotent_with_code", func(t *testing.T) {
+		gotEN, codeEN := NormalizeTaskPublicErrorForLang(CrowdedTaskPublicMessageEN, "", nil, false)
+		require.Equal(t, CrowdedTaskPublicMessageEN, gotEN)
+		require.Equal(t, "upstream_crowded", codeEN)
+
+		neutralToEN, neutralCode := NormalizeTaskPublicErrorForLang(NeutralCrowdedTaskPublicMessage, "", nil, false)
+		require.Equal(t, CrowdedTaskPublicMessageEN, neutralToEN)
+		require.Equal(t, "upstream_crowded", neutralCode)
+
+		errEN, errCode := NormalizeTaskPublicErrorForLang(InternalTaskPublicMessageEN, "", nil, false)
+		require.Equal(t, InternalTaskPublicMessageEN, errEN)
+		require.Equal(t, "upstream_error", errCode)
+
+		neutralErrToEN, neutralErrCode := NormalizeTaskPublicErrorForLang(NeutralInternalTaskPublicMessage, "", nil, false)
+		require.Equal(t, NeutralInternalTaskPublicMessageEN, neutralErrToEN)
+		require.Equal(t, "upstream_error", neutralErrCode)
+	})
+}

@@ -157,8 +157,9 @@ func TestManagedSyncImageFailureKeepsReceiptTemplateFlag(t *testing.T) {
 	for _, tc := range []struct {
 		failReason, receipt, userMessage string
 	}{
-		// The task saved only the presented template text, without its code.
-		{"上游服务暂时异常，请稍后重试", `{"error":{"message":"上游服务暂时异常，请稍后重试","type":"new_api_error","code":"upstream_unavailable"}}`, ""},
+		// Localized gateway messages are authoritative user_message values so
+		// desktop clients render them directly instead of guessing from raw text.
+		{"上游服务暂时异常，请稍后重试", `{"error":{"message":"上游服务暂时异常，请稍后重试","type":"new_api_error","code":"upstream_unavailable"}}`, "上游服务暂时异常，请稍后重试"},
 		{"图片尺寸不符合要求，请使用 1:1 或 16:9 比例", `{"error":{"message":"图片尺寸不符合要求，请使用 1:1 或 16:9 比例","code":"invalid_parameter"}}`, "图片尺寸不符合要求，请使用 1:1 或 16:9 比例"},
 	} {
 		task.FailReason = tc.failReason
@@ -311,11 +312,11 @@ func TestManagedImageFailureProjectsSavedReasonAndCallerQuota(t *testing.T) {
 	require.Equal(t, "upstream", reserved.Error.Category)
 	template := project(502, `{"error":{"message":"上游服务暂时异常，请稍后重试","type":"new_api_error","code":"upstream_unavailable"}}`)
 	require.Equal(t, "上游服务暂时异常，请稍后重试", template.Error.Message)
-	require.Empty(t, template.Error.UserMessage, "a gateway template is not a specific cause")
+	require.Equal(t, "上游服务暂时异常，请稍后重试", template.Error.UserMessage)
 	rateLimited := project(429, `{"error":{"message":"模型服务暂时繁忙，本次请求未能完成，请稍后重试。","type":"new_api_error","code":"upstream_crowded"}}`)
 	require.Equal(t, "rate_limit", rateLimited.Error.Category)
 	require.Equal(t, "upstream_crowded", rateLimited.Error.Reason)
-	require.Empty(t, rateLimited.Error.UserMessage)
+	require.Equal(t, "模型服务暂时繁忙，本次请求未能完成，请稍后重试。", rateLimited.Error.UserMessage)
 	input := project(400, `{"error":{"message":"size is not supported: https://internal.example.invalid/v1/images","code":"invalid_request"}}`)
 	require.Equal(t, "input", input.Error.Category)
 	require.Equal(t, "invalid_request", input.Error.Reason)
@@ -653,5 +654,110 @@ func TestManagedMediaProjectionDirectDeliveryAndAntiSpoofing(t *testing.T) {
 		require.Len(t, got.Outputs, 1)
 		require.Contains(t, got.Outputs[0].URL, "/v1/images/proxy?t=")
 		require.NotContains(t, got.Metadata, "delivery")
+	})
+}
+
+func TestManagedSyncImageProjectionProdRateLimitAndPolicyNormalization(t *testing.T) {
+	f, task, row, caller := managedProjectionFixture(t, ManagedMediaProtocolV1)
+	zhCaller := caller
+	zhCaller.Lang = "zh-CN"
+	enCaller := caller
+	enCaller.Lang = "en-US"
+
+	t.Run("qwen_image_429_rate_limit_emits_localized_user_message", func(t *testing.T) {
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 429, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = "rate_limit_exceeded"
+		task.FailReason = "Requests rate limit exceeded, please try again later. For details, see"
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"rate_limit_exceeded","message":"Requests rate limit exceeded, please try again later. For details, see"}}`))
+
+		gotZH, err := ResolveManagedImageTask(context.Background(), zhCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "failed", gotZH.Status)
+		require.Equal(t, "rate_limit", gotZH.Error.Category)
+		require.Equal(t, "rate_limit_exceeded", gotZH.Error.Reason)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotZH.Error.Message)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotZH.Error.UserMessage)
+
+		gotEN, err := ResolveManagedImageTask(context.Background(), enCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "rate_limit", gotEN.Error.Category)
+		require.Equal(t, "The generation channel is currently busy; no charge was incurred, please retry later", gotEN.Error.Message)
+		require.Equal(t, gotEN.Error.Message, gotEN.Error.UserMessage)
+	})
+
+	t.Run("risk_control_under_invalid_request_upgrades_reason_and_user_message", func(t *testing.T) {
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 400, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = "invalid_request"
+		task.FailReason = "Failure to pass the risk control system"
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"invalid_request","message":"Failure to pass the risk control system"}}`))
+
+		gotZH, err := ResolveManagedImageTask(context.Background(), zhCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "content_moderation_rejected", gotZH.Error.Reason)
+		require.Equal(t, "输入内容或生成结果未通过内容安全审核，本次未扣费，请调整提示词或参考素材后重试", gotZH.Error.UserMessage)
+	})
+
+	t.Run("supplier_balance_not_enough_upgrades_to_rate_limit_without_leaking_balance", func(t *testing.T) {
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 400, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = "invalid_request"
+		task.FailReason = "Account balance not enough"
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"invalid_request","message":"Account balance not enough"}}`))
+
+		gotZH, err := ResolveManagedImageTask(context.Background(), zhCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "rate_limit", gotZH.Error.Category)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotZH.Error.UserMessage)
+		require.NotContains(t, strings.ToLower(gotZH.Error.Message), "balance")
+	})
+
+	t.Run("code_only_rate_limit_receipt_normalizes_and_uses_neutral_image_copy", func(t *testing.T) {
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 400, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = ""
+		task.FailReason = ""
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"rate_limit_exceeded","message":"Please try again later"}}`))
+
+		gotZH, err := ResolveManagedImageTask(context.Background(), zhCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "rate_limit", gotZH.Error.Category)
+		require.Equal(t, "rate_limit_exceeded", gotZH.Error.Reason)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotZH.Error.UserMessage)
+		require.NotContains(t, gotZH.Error.UserMessage, "视频")
+
+		// Non-zh/en callers (e.g. ja) and uppercase EN-US never receive Chinese user_message.
+		jaCaller := caller
+		jaCaller.Lang = "ja"
+		gotJA, err := ResolveManagedImageTask(context.Background(), jaCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "The generation channel is currently busy; no charge was incurred, please retry later", gotJA.Error.UserMessage)
+
+		// True message-less code-only receipt also normalizes cleanly.
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"rate_limit_exceeded"}}`))
+		gotCodeOnly, err := ResolveManagedImageTask(context.Background(), zhCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "rate_limit", gotCodeOnly.Error.Category)
+		require.Equal(t, "rate_limit_exceeded", gotCodeOnly.Error.Reason)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotCodeOnly.Error.UserMessage)
+	})
+
+	t.Run("raw_db_error_under_upstream_error_never_leaks_to_user_message", func(t *testing.T) {
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 500, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = ""
+		task.FailReason = ""
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"upstream_error","message":"database is locked"}}`))
+
+		gotEN, err := ResolveManagedImageTask(context.Background(), enCaller, "persisted-attempt")
+		require.NoError(t, err)
+		require.Empty(t, gotEN.Error.UserMessage)
+		require.NotContains(t, gotEN.Error.Message, "database is locked")
 	})
 }
