@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import { isBeefTVGlobalHost } from '../../helpers/site-brand';
 import './usage-trend-chart.css';
 
 // Horizontal tangents keep each segment within its two measured daily values.
@@ -20,13 +21,19 @@ function niceMaximum(value) {
 export default function UsageTrendChart({
   series,
   quotaPerUnit = 500000,
-  formatSpend = (quota) => `¥${(Number(quota || 0) / quotaPerUnit).toFixed(2)}`,
-  countTitle = '调用',
-  countLabel = (count) => `${count} 次调用`,
+  currencySymbol,
+  formatSpend,
+  countTitle,
+  countLabel,
   description,
   title,
   initialActive = null,
 }) {
+  const en = isBeefTVGlobalHost();
+  const sym = currencySymbol ?? (en ? '$' : '¥');
+  const resolveSpend = formatSpend ?? ((quota) => `${sym}${(Number(quota || 0) / quotaPerUnit).toFixed(2)}`);
+  const resolvedCountTitle = countTitle ?? (en ? 'Requests' : '调用');
+  const resolveCountLabel = countLabel ?? ((count) => (en ? `${count} request${count === 1 ? '' : 's'}` : `${count} 次调用`));
   const [active, setActive] = useState(initialActive);
   const gradient = `usage-gradient-${useId().replace(/:/g, '')}`;
   const days = series?.days || [];
@@ -44,8 +51,8 @@ export default function UsageTrendChart({
   const current = active === null ? null : points[active];
   const tickPrecision = Math.min(12, Math.max(2, 2 - Math.floor(Math.log10(maximum))));
   const tickLabel = value => {
-    const amount = value.toLocaleString('zh-CN', { maximumFractionDigits: tickPrecision });
-    return `¥${amount}`;
+    const amount = value.toLocaleString(en ? 'en-US' : 'zh-CN', { maximumFractionDigits: tickPrecision });
+    return `${sym}${amount}`;
   };
   const ticks = [1, .75, .5, .25, 0].map(fraction => ({
     fraction,
@@ -84,7 +91,7 @@ export default function UsageTrendChart({
           {current && <span className='workspace-trend-dot' aria-hidden='true' style={{ left: `${current.x / width * 100}%`, top: `${current.y / height * 100}%` }} />}
           <div className='workspace-trend-targets'>
             {points.map((day, index) => <button key={day.key} type='button'
-              className='workspace-trend-target' aria-label={`${day.key}，${formatSpend(day.quota)}，${countLabel(day.count)}`}
+              className='workspace-trend-target' aria-label={`${day.key}${en ? ', ' : '，'}${resolveSpend(day.quota)}${en ? ', ' : '，'}${resolveCountLabel(day.count)}`}
               onPointerEnter={() => setActive(index)} onFocus={() => setActive(index)}
               onBlur={() => setActive(null)} onClick={() => setActive(index)}
               onKeyDown={event => {
@@ -97,8 +104,8 @@ export default function UsageTrendChart({
           {current && <div className='workspace-trend-tooltip' role='status'
             style={{ '--tip-left': `${current.x / width * 100}%` }}>
             <strong>{current.key}</strong>
-            <span><i aria-hidden='true' />消耗 <b>{formatSpend(current.quota)}</b></span>
-            <span>{countTitle} <b>{String(countLabel(current.count)).replace(/\s*次调用$/, ' 次')}</b></span>
+            <span><i aria-hidden='true' />{en ? 'Spend' : '消耗'} <b>{resolveSpend(current.quota)}</b></span>
+            <span>{resolvedCountTitle} <b>{en ? String(resolveCountLabel(current.count)).replace(/\s*requests?$/i, '') : String(resolveCountLabel(current.count)).replace(/\s*次调用$/, ' 次')}</b></span>
           </div>}
         </div>
         <div className='workspace-trend-x' aria-hidden='true'>
