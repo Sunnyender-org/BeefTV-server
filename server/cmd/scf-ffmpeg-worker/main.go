@@ -75,8 +75,9 @@ type jobParams struct {
 	Width     int           `json:"width,omitempty"`
 	Height    int           `json:"height,omitempty"`
 	Fps       float64       `json:"fps,omitempty"`
-	Segments  []trimSegment `json:"segments,omitempty"`
-	Clips     []mergeClip   `json:"clips,omitempty"`
+	Segments  []trimSegment  `json:"segments,omitempty"`
+	Clips     []mergeClip    `json:"clips,omitempty"`
+	Inspect   *inspectParams `json:"inspect,omitempty"`
 }
 
 type trimSegment struct {
@@ -96,8 +97,9 @@ type receiptPayload struct {
 	RequestSHA256   string          `json:"request_sha256"`
 	Status          string          `json:"status"`
 	DurationSeconds float64         `json:"duration_seconds"`
-	Outputs         []receiptOutput `json:"outputs,omitempty"`
-	ErrorCode       string          `json:"error_code,omitempty"`
+	Outputs         []receiptOutput       `json:"outputs,omitempty"`
+	Inspect         *inspectResultPayload `json:"inspect,omitempty"`
+	ErrorCode       string                `json:"error_code,omitempty"`
 	ErrorMessage    string          `json:"error_message,omitempty"`
 	CompletedAt     int64           `json:"completed_at"`
 }
@@ -235,7 +237,7 @@ func sweepStaleJobDirs(tmpRoot string) {
 		return
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "scf-job-") {
+		if entry.IsDir() && (strings.HasPrefix(entry.Name(), "scf-job-") || strings.HasPrefix(entry.Name(), "scf-inspect-")) {
 			_ = os.RemoveAll(filepath.Join(tmpRoot, entry.Name()))
 		}
 	}
@@ -266,6 +268,43 @@ func processSignedJob(ctx context.Context, cfg workerConfig, rawEnv []byte) (rec
 	}
 	if strings.TrimSpace(req.JobID) == "" || len(req.JobID) > 64 {
 		return receiptPayload{}, errors.New("invalid job_id")
+	}
+	if req.Op == "media_inspect" {
+		if len(req.Inputs) != 1 || strings.TrimSpace(req.Inputs[0].Key) == "" {
+			return receiptPayload{}, errors.New("media_inspect requires 1 input")
+		}
+		if err := validateCOSURL(req.Inputs[0].GetURL, cfg, "/sync/"); err != nil {
+			return receiptPayload{}, fmt.Errorf("invalid input get_url: %w", err)
+		}
+		reqSum := sha256.Sum256(payloadBytes)
+		reqSHA := hex.EncodeToString(reqSum[:])
+		tmpRoot := cfg.tmpRoot
+		if tmpRoot == "" {
+			tmpRoot = os.TempDir()
+		}
+		jobDir, err := os.MkdirTemp(tmpRoot, "scf-inspect-"+req.Nonce[:12]+"-*")
+		if err != nil {
+			return receiptPayload{}, fmt.Errorf("create temp dir: %w", err)
+		}
+		defer os.RemoveAll(jobDir)
+		receipt := receiptPayload{
+			JobID:         req.JobID,
+			RequestSHA256: reqSHA,
+			Status:        "failed",
+			CompletedAt:   cfg.nowTime().Unix(),
+		}
+		inspectRes, execErr := executeInspectJob(ctx, cfg, req, jobDir)
+		if execErr != nil {
+			receipt.ErrorCode = "scf_inspect_error"
+			receipt.ErrorMessage = truncateMsg(execErr.Error(), 480)
+			receipt.CompletedAt = cfg.nowTime().Unix()
+			return receipt, nil
+		}
+		receipt.Status = "succeeded"
+		receipt.Inspect = inspectRes
+		receipt.DurationSeconds = math.Round(float64(inspectRes.DurationMs)) / 1000.0
+		receipt.CompletedAt = cfg.nowTime().Unix()
+		return receipt, nil
 	}
 	if err := validateCOSURL(req.ReceiptPutURL, cfg, "/sync/mps-out/v1/"); err != nil {
 		return receiptPayload{}, fmt.Errorf("invalid receipt_put_url: %w", err)
@@ -994,6 +1033,30 @@ func runSCFRuntimeLoop(ctx context.Context, cfg workerConfig) error {
 		if procErr != nil {
 			errJSON, _ := json.Marshal(map[string]any{"job_id": receipt.JobID, "status": "failed", "error": truncateMsg(procErr.Error(), 320)})
 			postRuntime(ctx, hc, base+"/runtime/invocation/error", reqID, errJSON)
+			continue
+		}
+		if receipt.Inspect != nil || receipt.ErrorCode == "scf_inspect_error" {
+			payloadBytes, _ := json.Marshal(receipt)
+			envJSON, _ := json.Marshal(signedEnvelope{
+				PayloadB64: base64.StdEncoding.EncodeToString(payloadBytes),
+				Signature:  signMAC(cfg.hmacSecret, receiptHMACDomain, payloadBytes),
+			})
+			if len(envJSON) > 6<<20 {
+				failRec := receiptPayload{
+					JobID:         receipt.JobID,
+					RequestSHA256: receipt.RequestSHA256,
+					Status:        "failed",
+					ErrorCode:     "scf_inspect_error",
+					ErrorMessage:  "media evidence exceeded sync response budget",
+					CompletedAt:   cfg.nowTime().Unix(),
+				}
+				payloadBytes, _ = json.Marshal(failRec)
+				envJSON, _ = json.Marshal(signedEnvelope{
+					PayloadB64: base64.StdEncoding.EncodeToString(payloadBytes),
+					Signature:  signMAC(cfg.hmacSecret, receiptHMACDomain, payloadBytes),
+				})
+			}
+			postRuntime(ctx, hc, base+"/runtime/invocation/response", reqID, envJSON)
 			continue
 		}
 		okJSON, _ := json.Marshal(receipt)

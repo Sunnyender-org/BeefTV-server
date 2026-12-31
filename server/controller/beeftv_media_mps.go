@@ -180,3 +180,25 @@ func GetBeefTVMediaQuota(c *gin.Context) {
 	}
 	writeCloudSyncOK(c, resp)
 }
+
+func InspectBeefTVMedia(c *gin.Context) {
+	teamID, ok := resolveCloudSyncTeamID(c)
+	if !ok {
+		return
+	}
+	var req service.BeefTVMediaInspectRequest
+	if !decodeBeefTVMediaJSON(c, &req) {
+		return
+	}
+	teamID, ok = mergeBeefTVMediaTeamID(c, teamID, req.TeamID)
+	if !ok {
+		return
+	}
+	ctx := service.WithCloudSyncMarket(c.Request.Context(), middleware.GetSiteContext(c).Market)
+	resp, err := service.InspectBeefTVMedia(ctx, c.GetInt("id"), teamID, req)
+	if err != nil {
+		writeCloudSyncError(c, err)
+		return
+	}
+	writeCloudSyncOK(c, resp)
+}

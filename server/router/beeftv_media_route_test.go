@@ -27,6 +27,7 @@ func TestBeefTVMediaRoutesPassEnterpriseBoundaryAndRequireAuth(t *testing.T) {
 		{http.MethodPost, "/v1/beeftv/media/compose"},
 		{http.MethodPost, "/v1/beeftv/media/edit"},
 		{http.MethodPost, "/v1/beeftv/media/transcribe"},
+		{http.MethodPost, "/v1/beeftv/media/inspect"},
 		{http.MethodGet, "/v1/beeftv/media/jobs/mjob_123456"},
 		{http.MethodGet, "/v1/beeftv/media/quota"},
 	} {

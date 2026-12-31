@@ -279,7 +279,7 @@ func enterpriseBeefTVMediaRoute(method, path string) bool {
 	}
 	rest := strings.TrimPrefix(path, "/v1/beeftv/media/")
 	switch rest {
-	case "compose", "edit", "transcribe":
+	case "compose", "edit", "transcribe", "inspect":
 		return method == http.MethodPost || method == http.MethodOptions
 	case "quota":
 		return method == http.MethodGet || method == http.MethodOptions

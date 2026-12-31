@@ -157,10 +157,11 @@ func parseUserIDAllowlistCSV(raw string) (map[int]struct{}, error) {
 }
 
 // CloudSyncPresignGetOptions controls client download disposition and optional
-// Tencent Cloud Infinite (CI) image processing on presigned GET URLs.
+// Tencent Cloud Infinite (CI) image/video processing on presigned GET URLs.
 type CloudSyncPresignGetOptions struct {
 	Disposition  string
 	ImageProcess string
+	VideoPoster  bool
 }
 
 // CloudSyncBlobStore abstracts dedicated object storage operations for cloud
@@ -1093,6 +1094,10 @@ func (s *COSCloudSyncStore) PresignGetWithOptions(ctx context.Context, objectKey
 			imageProcess = ""
 		}
 	}
+	ciQuery := imageProcess
+	if ciQuery == "" && opts.VideoPoster && s.ciEnabled {
+		ciQuery = cloudSyncVideoPosterProcess
+	}
 
 	// Keep attachment downloads on direct COS SigV4 so response-content-disposition
 	// is enforced by COS without conflicting with CDN query-param stripping.
@@ -1102,8 +1107,8 @@ func (s *COSCloudSyncStore) PresignGetWithOptions(ctx context.Context, objectKey
 			if err != nil {
 				return "", classifyObjectStoreError(err)
 			}
-			if imageProcess != "" {
-				return cdnURL + "&" + imageProcess, nil
+			if ciQuery != "" {
+				return cdnURL + "&" + ciQuery, nil
 			}
 			return cdnURL, nil
 		}
@@ -1118,15 +1123,15 @@ func (s *COSCloudSyncStore) PresignGetWithOptions(ctx context.Context, objectKey
 	}
 	req, err := s.presigner.PresignGetObject(ctx, input, func(o *s3.PresignOptions) {
 		o.Expires = ttl
-		if imageProcess != "" {
+		if ciQuery != "" {
 			o.ClientOptions = append(o.ClientOptions, func(options *s3.Options) {
 				options.APIOptions = append(options.APIOptions, func(stack *awsmiddleware.Stack) error {
 					return stack.Build.Add(awsmiddleware.BuildMiddlewareFunc("COSImageProcessQuery", func(ctx context.Context, in awsmiddleware.BuildInput, next awsmiddleware.BuildHandler) (awsmiddleware.BuildOutput, awsmiddleware.Metadata, error) {
 						httpReq := in.Request.(*smithyhttp.Request)
 						if httpReq.URL.RawQuery == "" {
-							httpReq.URL.RawQuery = imageProcess
+							httpReq.URL.RawQuery = ciQuery
 						} else {
-							httpReq.URL.RawQuery = httpReq.URL.RawQuery + "&" + imageProcess
+							httpReq.URL.RawQuery = httpReq.URL.RawQuery + "&" + ciQuery
 						}
 						return next.HandleBuild(ctx, in)
 					}), awsmiddleware.After)

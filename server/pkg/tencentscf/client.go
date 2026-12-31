@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	DefaultEndpoint = "https://scf.tencentcloudapi.com"
-	DefaultRegion   = "ap-guangzhou"
-	DefaultNS       = "default"
-	APIVersion      = "2018-04-16"
-	maxResponseSize = 1 << 20
+	DefaultEndpoint     = "https://scf.tencentcloudapi.com"
+	DefaultRegion       = "ap-guangzhou"
+	DefaultNS           = "default"
+	APIVersion          = "2018-04-16"
+	maxResponseSize     = 1 << 20
+	maxSyncResponseSize = 8 << 20
+	syncInvokeTimeout   = 120 * time.Second
 )
 
 // Config holds minimal-privilege SCF invocation credentials and target identity.
@@ -189,7 +191,66 @@ func GetAsyncEventStatus(ctx context.Context, cfg Config, invokeRequestID string
 	}, nil
 }
 
+// InvokeSync dispatches a synchronous RequestResponse invocation to SCF and
+// returns the raw RetMsg payload produced by the runtime.
+func InvokeSync(ctx context.Context, cfg Config, clientContextJSON []byte) ([]byte, error) {
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{
+			Timeout: syncInvokeTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	ncfg, err := cfg.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if len(clientContextJSON) == 0 {
+		return nil, errors.New("SCF ClientContext payload is required")
+	}
+	payload := map[string]any{
+		"FunctionName":   ncfg.FunctionName,
+		"Namespace":      ncfg.Namespace,
+		"InvocationType": "RequestResponse",
+		"ClientContext":  string(clientContextJSON),
+	}
+	raw, err := callTC3WithLimit(ctx, ncfg, "Invoke", payload, maxSyncResponseSize)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Response struct {
+			Result *struct {
+				FunctionRequestId string `json:"FunctionRequestId"`
+				InvokeResult      int    `json:"InvokeResult"`
+				ErrMsg            string `json:"ErrMsg"`
+				RetMsg            string `json:"RetMsg"`
+			} `json:"Result"`
+			RequestId string    `json:"RequestId"`
+			Error     *apiError `json:"Error"`
+		} `json:"Response"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("invalid SCF InvokeSync response: %w", err)
+	}
+	if env.Response.Error != nil {
+		return nil, fmt.Errorf("SCF InvokeSync rejected (%s): %s", env.Response.Error.Code, env.Response.Error.Message)
+	}
+	if env.Response.Result == nil {
+		return nil, errors.New("SCF InvokeSync returned empty Result")
+	}
+	if env.Response.Result.InvokeResult != 0 {
+		return nil, fmt.Errorf("SCF InvokeSync failed (code=%d): %s", env.Response.Result.InvokeResult, env.Response.Result.ErrMsg)
+	}
+	return []byte(env.Response.Result.RetMsg), nil
+}
+
 func callTC3(ctx context.Context, cfg Config, action string, payload any) ([]byte, error) {
+	return callTC3WithLimit(ctx, cfg, action, payload, maxResponseSize)
+}
+
+func callTC3WithLimit(ctx context.Context, cfg Config, action string, payload any, respLimit int64) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -233,8 +294,8 @@ func callTC3(ctx context.Context, cfg Config, action string, payload any) ([]byt
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
-	if readErr != nil || len(data) > maxResponseSize {
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, respLimit+1))
+	if readErr != nil || int64(len(data)) > respLimit {
 		return nil, errors.New("SCF response exceeded limit or failed to read")
 	}
 	if resp.StatusCode != http.StatusOK {

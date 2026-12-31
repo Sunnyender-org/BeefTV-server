@@ -678,6 +678,7 @@ func ConfirmCloudSyncBlobsForSpace(ctx context.Context, userID int, teamPublicID
 }
 
 const cloudSyncPreviewImageProcess = "imageMogr2/thumbnail/1280x>/format/webp/quality/82"
+const cloudSyncVideoPosterProcess = "ci-process=snapshot&format=jpg&time=0.1&width=720"
 
 func isCloudSyncPreviewRasterMimeType(raw string) bool {
 	mediaType := strings.ToLower(strings.TrimSpace(raw))
@@ -707,13 +708,16 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
-	case "", "attachment", "inline", "preview":
+	case "", "attachment", "inline", "preview", "poster":
 	default:
-		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "mode 仅支持 attachment、inline 或 preview")
+		return nil, newCloudSyncError(http.StatusBadRequest, "invalid_request", "mode 仅支持 attachment、inline、preview 或 poster")
 	}
 	globalCOS := GetGlobalCloudSyncCOSStore()
 	if mode == "preview" && (store == nil || !store.CIEnabled()) && (globalCOS == nil || !globalCOS.CIEnabled()) && GetGlobalCloudSyncR2Store() == nil {
 		return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
+	}
+	if mode == "poster" && (store == nil || !store.CIEnabled()) && (globalCOS == nil || !globalCOS.CIEnabled()) {
+		return nil, newCloudSyncError(http.StatusBadRequest, "poster_not_supported", "当前存储未开启视频封面截帧服务")
 	}
 	shas, err := normalizeCloudSyncSHA256List(req.SHA256s)
 	if err != nil {
@@ -739,7 +743,7 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 	missing := make([]string, 0)
 	items := make([]CloudSyncBlobPresignDownloadItemResponse, 0, len(rows))
 	var batchBytes int64
-	countQuota := mode != "preview"
+	countQuota := mode != "preview" && mode != "poster"
 
 	readyRows := make([]model.CloudSyncBlob, 0, len(shas))
 	for _, sha := range shas {
@@ -754,6 +758,9 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 		if mode == "preview" && !isCloudSyncPreviewRasterMimeType(row.MimeType) {
 			return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "仅支持常见光栅图片使用 preview 预览模式")
 		}
+		if mode == "poster" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(row.MimeType)), "video/") {
+			return nil, newCloudSyncError(http.StatusBadRequest, "poster_not_supported", "仅支持视频素材使用 poster 封面模式")
+		}
 		readyRows = append(readyRows, row)
 	}
 
@@ -765,6 +772,9 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 		if mode == "preview" && !rowStore.CIEnabled() {
 			return nil, newCloudSyncError(http.StatusBadRequest, "preview_not_supported", "当前存储未开启图片预览缩放服务，请使用 inline 或 attachment 模式")
 		}
+		if mode == "poster" && !rowStore.CIEnabled() {
+			return nil, newCloudSyncError(http.StatusBadRequest, "poster_not_supported", "当前存储未开启视频封面截帧服务")
+		}
 		opts := CloudSyncPresignGetOptions{
 			Disposition: "attachment",
 		}
@@ -773,6 +783,9 @@ func PresignCloudSyncBlobDownloadForSpace(ctx context.Context, userID int, teamP
 		} else if mode == "preview" {
 			opts.Disposition = "inline"
 			opts.ImageProcess = cloudSyncPreviewImageProcess
+		} else if mode == "poster" {
+			opts.Disposition = "inline"
+			opts.VideoPoster = true
 		}
 		downloadURL, signErr := rowStore.PresignGetWithOptions(ctx, row.ObjectKey, cloudSyncDefaultPresignTTL, opts)
 		if signErr != nil {

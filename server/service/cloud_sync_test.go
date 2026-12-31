@@ -1187,6 +1187,27 @@ func TestCloudSyncPresignDownloadModesQuotaAndWebEntitlement(t *testing.T) {
 	require.Equal(t, "inline", calls[3].Disposition)
 	require.Equal(t, cloudSyncPreviewImageProcess, calls[3].ImageProcess)
 
+	// 5b. mode="poster" succeeds for videos without charging quota and rejects images.
+	_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{imgSHA},
+		Mode:    "poster",
+	})
+	require.ErrorAs(t, err, &syncErr)
+	require.Equal(t, http.StatusBadRequest, syncErr.HTTPStatus)
+	require.Equal(t, "poster_not_supported", syncErr.Code)
+
+	dlPoster, err := PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{
+		SHA256s: []string{vidSHA},
+		Mode:    "poster",
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), dlPoster.MonthlyDownloadUsedBytes)
+	calls = mockStore.PresignCalls()
+	require.Len(t, calls, 5)
+	require.Equal(t, "inline", calls[4].Disposition)
+	require.True(t, calls[4].VideoPoster)
+	require.Empty(t, calls[4].ImageProcess)
+
 	// 6. Grant Pro -> status exposes web_access_enabled=true and monthly_cloud_export_minutes=60.
 	_, err = model.AdminGrantBeefTVMembership(model.BeefTVAdminGrantParams{
 		OwnerType:    model.BeefTVMembershipOwnerUser,

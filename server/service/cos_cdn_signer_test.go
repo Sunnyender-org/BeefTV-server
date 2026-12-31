@@ -608,6 +608,36 @@ func TestSyncCOSCDNEnvValidationAndDualTrackPresignWithCI(t *testing.T) {
 	require.NotEmpty(t, parsedDisabled.Query().Get("X-Amz-Signature"))
 	require.False(t, parsedDisabled.Query().Has(cloudSyncPreviewImageProcess))
 	require.NotContains(t, directCIDisabledURL, "imageMogr2")
+	// 5f) VideoPoster with ciEnabled=true appends snapshot query cleanly on CDN and signs inside SigV4 on direct COS.
+	store.cdn = cdnSigner
+	store.ciEnabled = true
+	cdnPosterURL, err := store.PresignGetWithOptions(context.Background(), matchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "inline",
+		VideoPoster: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, baseCDNOnly+"&"+cloudSyncVideoPosterProcess, cdnPosterURL)
+
+	directPosterURL, err := store.PresignGetWithOptions(context.Background(), unmatchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "inline",
+		VideoPoster: true,
+	})
+	require.NoError(t, err)
+	parsedPoster, err := url.Parse(directPosterURL)
+	require.NoError(t, err)
+	require.Equal(t, "snapshot", parsedPoster.Query().Get("ci-process"))
+	require.Equal(t, "jpg", parsedPoster.Query().Get("format"))
+	require.Equal(t, "720", parsedPoster.Query().Get("width"))
+	require.NotEqual(t, parsedDirectNoCIParam.Query().Get("X-Amz-Signature"), parsedPoster.Query().Get("X-Amz-Signature"))
+
+	store.cdn = nil
+	store.ciEnabled = false
+	directPosterDisabledURL, err := store.PresignGetWithOptions(context.Background(), unmatchedKey, 15*time.Minute, CloudSyncPresignGetOptions{
+		Disposition: "inline",
+		VideoPoster: true,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, directPosterDisabledURL, "ci-process")
 }
 
 func TestCOSCDNSignerVerify(t *testing.T) {

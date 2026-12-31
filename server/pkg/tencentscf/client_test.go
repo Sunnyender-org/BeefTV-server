@@ -66,6 +66,38 @@ func TestInvokeAsyncAndGetStatus(t *testing.T) {
 	}
 }
 
+func TestInvokeSync(t *testing.T) {
+	var gotType string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotType, _ = body["InvocationType"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Response":{"Result":{"FunctionRequestId":"sync-1","InvokeResult":0,"ErrMsg":"","RetMsg":"{\"ok\":true}"},"RequestId":"r-sync"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Endpoint:     srv.URL,
+		Region:       "na-siliconvalley",
+		Namespace:    "default",
+		FunctionName: "beeftv-ffmpeg-worker",
+		SecretID:     "test-id",
+		SecretKey:    "test-key",
+		Now:          func() time.Time { return time.Unix(1700000000, 0) },
+	}
+	ret, err := InvokeSync(context.Background(), cfg, []byte(`{"op":"media_inspect"}`))
+	if err != nil {
+		t.Fatalf("InvokeSync error: %v", err)
+	}
+	if gotType != "RequestResponse" {
+		t.Fatalf("got InvocationType=%q want RequestResponse", gotType)
+	}
+	if string(ret) != `{"ok":true}` {
+		t.Fatalf("got ret=%q", string(ret))
+	}
+}
+
 func TestConfigRejectsNonHTTPSNonLoopback(t *testing.T) {
 	_, err := InvokeAsync(context.Background(), Config{
 		Endpoint:     "http://example.com",

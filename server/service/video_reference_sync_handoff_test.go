@@ -452,3 +452,73 @@ func TestCreateVideoReferenceFromSyncBlobNilSyncStoreMapsToHandoffUnavailable(t 
 	require.Equal(t, http.StatusServiceUnavailable, status)
 	require.Equal(t, "sync_handoff_unavailable", code)
 }
+
+func TestCreateVideoReferenceFromSyncBlobGlobalCrossRegionTransfer(t *testing.T) {
+	fx := setupSyncHandoffFixture(t)
+	globalStore := &COSCloudSyncStore{
+		bucket:      "beeftv-sync-global-1234567890",
+		region:      "na-siliconvalley",
+		isGlobalCOS: true,
+	}
+	t.Cleanup(SetGlobalCloudSyncCOSStoreForTest(globalStore))
+
+	pngBytes := tinyPNG(t)
+	sum := sha256.Sum256(pngBytes)
+	sha := hex.EncodeToString(sum[:])
+	key, err := BuildCloudSyncBlobObjectKey(fx.userA.Id, sha)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.CloudSyncBlob{
+		TeamID:         0,
+		UserID:         fx.userA.Id,
+		SHA256:         sha,
+		ObjectKey:      key,
+		SizeBytes:      int64(len(pngBytes)),
+		MimeType:       "image/png",
+		StorageBackend: model.CloudSyncStorageBackendCOSGlobal,
+		Status:         model.CloudSyncBlobStatusReady,
+	}).Error)
+
+	req := VideoReferenceFromSyncBlobRequest{Kind: "image", Bytes: int64(len(pngBytes)), SHA256: sha, Mime: "image/png"}
+
+	// Without overseas transfer worker configured, cross-region cos_global fails closed with 503.
+	prevDelivery := imageDelivery
+	keyring := getImageDelivery().keyring
+	noWorker := &ImageDelivery{keyring: keyring}
+	imageDelivery = noWorker
+	t.Cleanup(func() { imageDelivery = prevDelivery })
+
+	_, err = CreateVideoReferenceFromSyncBlob(WithMediaReferencePublicOrigin(context.Background(), "https://api.beeftv.ai"), fx.userA.Id, 77, "", req)
+	require.ErrorIs(t, err, errVideoReferenceSyncHandoffUnavailable)
+	require.Zero(t, fx.api.externalCopyCount())
+
+	// With overseas transfer worker configured, cross-region cos_global transfers via hook + remote validator without CopyFromExternalBucket.
+	withWorker := &ImageDelivery{keyring: keyring, deliveryBaseURL: "https://media.beeftv.app"}
+	imageDelivery = withWorker
+
+	var transferredKey string
+	prevTransfer := syncBlobTransferCrossRegion
+	prevValidate := syncBlobValidateRemote
+	t.Cleanup(func() {
+		syncBlobTransferCrossRegion = prevTransfer
+		syncBlobValidateRemote = prevValidate
+	})
+	syncBlobTransferCrossRegion = func(_ context.Context, srcStore CloudSyncBlobStore, srcObjKey string, dst *COSObjectStore, candidateKey string, tk videoReferenceTicket) error {
+		require.Equal(t, globalStore, srcStore)
+		require.Equal(t, key, srcObjKey)
+		require.Equal(t, "image", tk.Kind)
+		transferredKey = candidateKey
+		_, putErr := dst.Put(context.Background(), candidateKey, strings.NewReader(string(pngBytes)), "image/png")
+		return putErr
+	}
+	syncBlobValidateRemote = func(_ context.Context, _ referenceObjectStore, k string, _ videoReferenceTicket, _ string) (string, error) {
+		require.Equal(t, transferredKey, k)
+		return "image/png", nil
+	}
+
+	res, err := CreateVideoReferenceFromSyncBlob(WithMediaReferencePublicOrigin(context.Background(), "https://api.beeftv.ai"), fx.userA.Id, 77, "", req)
+	require.NoError(t, err)
+	require.Equal(t, "image", res.Kind)
+	require.Equal(t, "image/png", res.Mime)
+	require.NotEmpty(t, transferredKey)
+	require.Zero(t, fx.api.externalCopyCount())
+}

@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"gorm.io/gorm"
 )
 
@@ -42,7 +45,85 @@ var (
 	// syncBlobValidateRemote enforces remote isolated validation so media bytes
 	// never traverse the Go API process on the cloud-sync handoff fast path.
 	syncBlobValidateRemote = validateRemoteVideoReference
+	// syncBlobTransferCrossRegion transfers an overseas global COS sync blob into
+	// the reference object store via the external worker control plane so media
+	// bytes never pass through BWH or the Guangzhou API process.
+	syncBlobTransferCrossRegion = defaultSyncBlobCrossRegionTransfer
 )
+
+const syncBlobCrossRegionTTL = 3 * time.Minute
+
+func hasOverseasSyncTransferWorker() bool {
+	d := getImageDelivery()
+	return d != nil && d.keyring != nil && strings.TrimSpace(d.deliveryBaseURL) != ""
+}
+
+func defaultSyncBlobCrossRegionTransfer(
+	ctx context.Context,
+	srcStore CloudSyncBlobStore,
+	srcObjectKey string,
+	dstStore *COSObjectStore,
+	candidateKey string,
+	ticket videoReferenceTicket,
+) error {
+	d := getImageDelivery()
+	if d == nil || d.keyring == nil || strings.TrimSpace(d.deliveryBaseURL) == "" || dstStore == nil {
+		return errVideoReferenceSyncHandoffUnavailable
+	}
+	var path, domain string
+	control := map[string]any{
+		"object_key": candidateKey,
+		"expires_at": time.Now().Unix() + 90,
+	}
+	switch ticket.Kind {
+	case "image":
+		path, domain = "/internal/cos-image-transfer", "cos-image-transfer-v1"
+	case "video":
+		path, domain = "/internal/cos-video-transfer", "cos-video-transfer-v1"
+		control["max_bytes"] = ticket.Bytes
+	case "audio":
+		path, domain = "/internal/cos-video-transfer", "cos-video-transfer-v1"
+		control["media_type"] = "audio"
+		control["max_bytes"] = ticket.Bytes
+	default:
+		return errVideoReferenceSyncHandoffUnavailable
+	}
+	targetTTL := syncBlobCrossRegionTTL
+	switch ticket.Kind {
+	case "video":
+		targetTTL = mediaTransferVideoPutTTL
+	case "audio":
+		targetTTL = mediaTransferAudioPutTTL
+	}
+	sourceURL, err := presignMediaDirectInputGet(ctx, srcStore, srcObjectKey, targetTTL)
+	if err != nil {
+		return err
+	}
+	targetURL, err := presignCOSPutWithExpiry(ctx, dstStore.getPresigner, &s3.PutObjectInput{
+		Bucket: aws.String(dstStore.bucket),
+		Key:    aws.String(candidateKey),
+	}, targetTTL)
+	if err != nil {
+		return err
+	}
+	overseasTarget, accelErr := dstStore.presignOverseasTransferPut(ctx, d, candidateKey)
+	if accelErr != nil {
+		if ctx.Err() != nil {
+			return accelErr
+		}
+		overseasTarget = ""
+	}
+	control["source_url"] = sourceURL
+	control["target_url"] = targetURL
+	size, err := transferCOSMediaControlWithOverseasTarget(ctx, d, path, domain, control, overseasTarget)
+	if err != nil {
+		return err
+	}
+	if size != ticket.Bytes {
+		return errVideoReferenceUploadMismatch
+	}
+	return nil
+}
 
 // CreateVideoReferenceFromSyncBlob promotes an owned cloud-sync blob directly
 // into the reference object store via same-region server-side COS CopyObject,
@@ -99,8 +180,14 @@ func CreateVideoReferenceFromSyncBlob(ctx context.Context, userID, tokenID int, 
 	srcBucket := strings.TrimSpace(syncSrc.Bucket())
 	srcRegion := strings.TrimSpace(syncSrc.Region())
 	dstRegion := strings.TrimSpace(cosObjectStore.Region())
-	if !cosVideoBucket.MatchString(srcBucket) || srcRegion == "" || dstRegion == "" || !strings.EqualFold(srcRegion, dstRegion) {
+	if !cosVideoBucket.MatchString(srcBucket) || srcRegion == "" || dstRegion == "" {
 		return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+	}
+	crossRegionGlobal := !strings.EqualFold(srcRegion, dstRegion)
+	if crossRegionGlobal {
+		if rowBackend != model.CloudSyncStorageBackendCOSGlobal || kind == "subtitle" || !hasOverseasSyncTransferWorker() {
+			return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+		}
 	}
 	if blob.SizeBytes != size {
 		return VideoReferenceCompleteResult{}, errVideoReferenceUploadMismatch
@@ -167,7 +254,15 @@ func CreateVideoReferenceFromSyncBlob(ctx context.Context, userID, tokenID int, 
 	}
 	defer cleanupVideoReferenceKeys(cosObjectStore, []string{candidateKey})
 
-	if err := cosObjectStore.CopyFromExternalBucket(ctx, srcBucket, blob.ObjectKey, candidateKey, declaredMime); err != nil {
+	if crossRegionGlobal {
+		if err := syncBlobTransferCrossRegion(ctx, rowStore, blob.ObjectKey, cosObjectStore, candidateKey, ticket); err != nil {
+			if errors.Is(err, errVideoReferenceUploadMismatch) {
+				return VideoReferenceCompleteResult{}, err
+			}
+			common.SysError("video reference global cross-region sync blob transfer failed")
+			return VideoReferenceCompleteResult{}, errVideoReferenceSyncHandoffUnavailable
+		}
+	} else if err := cosObjectStore.CopyFromExternalBucket(ctx, srcBucket, blob.ObjectKey, candidateKey, declaredMime); err != nil {
 		if errors.Is(err, errVideoReferenceSyncBlobNotFound) {
 			return VideoReferenceCompleteResult{}, errVideoReferenceSyncBlobNotFound
 		}

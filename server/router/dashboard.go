@@ -87,6 +87,7 @@ func SetDashboardRouter(router *gin.Engine) {
 		mediaRouter.POST("/compose", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaComposeJob)
 		mediaRouter.POST("/edit", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaEditJob)
 		mediaRouter.POST("/transcribe", middleware.BeefTVCloudSyncWriteRateLimit(), controller.CreateBeefTVMediaTranscribeJob)
+		mediaRouter.POST("/inspect", middleware.BeefTVCloudSyncReadRateLimit(), controller.InspectBeefTVMedia)
 		mediaRouter.GET("/jobs/:job_id", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaJob)
 		mediaRouter.GET("/quota", middleware.BeefTVCloudSyncReadRateLimit(), controller.GetBeefTVMediaQuota)
 	}
