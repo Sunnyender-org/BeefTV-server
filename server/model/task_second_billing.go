@@ -46,7 +46,7 @@ func PublicTaskPlatform(platform constant.TaskPlatform) string {
 		return "media_upscale"
 	case p == string(constant.TaskPlatformArkSeedAudio):
 		return "managed_audio"
-	case p == string(constant.TaskPlatformTokenHub3D):
+	case constant.Is3DTaskPlatform(platform):
 		return "3d"
 	case strings.HasPrefix(p, "mps_"):
 		return "media_processing"

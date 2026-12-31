@@ -62,7 +62,7 @@ func isEnterpriseVideoOnlyModel(modelName string) bool {
 }
 
 func enterpriseModelEndpointTypes(modelName string) ([]constant.EndpointType, bool) {
-	if _, isHy3D := ratio_setting.Hy3DForModel(modelName); isHy3D {
+	if ratio_setting.IsAny3DModel(modelName) {
 		return []constant.EndpointType{"3d"}, true
 	}
 	if isEnterpriseVideoOnlyModel(modelName) {

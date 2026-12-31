@@ -45,7 +45,7 @@ func modelHasConfiguredPriceForGroup(modelName, group string, acceptUnset bool) 
 	if ratio_setting.IsSelfHostedVideoDepthModel(modelName) && ratio_setting.IsCNYPricebookGroup(group) {
 		return true
 	}
-	if _, ok := ratio_setting.Hy3DForModel(modelName); ok && group == ratio_setting.EnterpriseBillingGroup {
+	if ratio_setting.IsAny3DModel(modelName) && group == ratio_setting.EnterpriseBillingGroup {
 		return true
 	}
 	if _, ok := ratio_setting.TokenHubPrevisPricingFor(modelName); ok && group == ratio_setting.EnterpriseBillingGroup {

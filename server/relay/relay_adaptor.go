@@ -131,7 +131,7 @@ func GetAdaptor(apiType int) channel.Adaptor {
 }
 
 func GetTaskPlatform(c *gin.Context) constant.TaskPlatform {
-	if p := constant.TaskPlatform(c.GetString("platform")); constant.IsMediaUpscalePlatform(p) || constant.IsMPSTaskPlatform(p) || p == constant.TaskPlatformArkSeedAudio || p == constant.TaskPlatformTokenHub3D {
+	if p := constant.TaskPlatform(c.GetString("platform")); constant.IsMediaUpscalePlatform(p) || constant.IsMPSTaskPlatform(p) || p == constant.TaskPlatformArkSeedAudio || constant.Is3DTaskPlatform(p) {
 		return p
 	}
 	channelType := c.GetInt("channel_type")
@@ -153,6 +153,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 		return &taskmps.TaskAdaptor{}
 	case constant.TaskPlatformTokenHub3D:
 		return &tasktokenhub.Hy3DTaskAdaptor{}
+	case constant.TaskPlatformArkSeed3D:
+		return &taskdoubao.Seed3DAdaptor{}
 	//case constant.APITypeAIProxyLibrary:
 	//	return &aiproxy.Adaptor{}
 	case constant.TaskPlatformSuno:

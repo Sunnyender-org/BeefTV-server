@@ -21,6 +21,7 @@ const videoSubmitDeferredDispatchKey = "video_submit_deferred_dispatch"
 func isVideoReferenceAttributionPlatform(platform constant.TaskPlatform) bool {
 	switch platform {
 	case constant.TaskPlatformFalUpscale, constant.TaskPlatformArkSeedAudio, constant.TaskPlatformManagedAudio,
+		constant.TaskPlatformTokenHub3D, constant.TaskPlatformArkSeed3D,
 		constant.TaskPlatformSuno, constant.TaskPlatformMidjourney,
 		constant.TaskPlatformGptImage, constant.TaskPlatformPresentation,
 		constant.TaskPlatformOnlineImage, constant.TaskPlatformSyncImage:

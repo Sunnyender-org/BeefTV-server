@@ -483,6 +483,28 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 		c.Set("pricing_version", "1")
 		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
 	}
+	if c.GetString("platform") == string(constant.TaskPlatformArkSeed3D) {
+		if (info.ChannelType != constant.ChannelTypeVolcEngine && info.ChannelType != constant.ChannelTypeDoubaoVideo) ||
+			(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) {
+			return types.PriceData{}, fmt.Errorf("豆包 Seed3D 3.0 仅支持企业或海外火山方舟算力通道")
+		}
+		if _, ok := ratio_setting.ArkSeed3DForModel(info.OriginModelName); !ok {
+			return types.PriceData{}, fmt.Errorf("不支持的 3D 模型 %q", info.OriginModelName)
+		}
+		if info.WalletMarket == model.WalletMarketGlobal {
+			if _, ok := ratio_setting.ArkSeed3DTokenPricePerKForMarket(info.OriginModelName, info.WalletMarket); !ok {
+				return types.PriceData{}, globalUSDPriceNotConfiguredError(c, info.OriginModelName)
+			}
+			c.Set("billing_currency", "USD")
+			c.Set("pricebook_id", ratio_setting.GlobalUSDPricebookID)
+			c.Set("pricing_version", ratio_setting.GlobalUSDPricebookVersion())
+		} else {
+			c.Set("billing_currency", "CNY")
+			c.Set("pricebook_id", "ark_seed3d_cny")
+			c.Set("pricing_version", "1")
+		}
+		return types.PriceData{ModelPrice: 1, UsePrice: true, Quota: common.QuotaFromFloat(common.QuotaPerUnit), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}}, nil
+	}
 	if c.GetString("platform") == string(constant.TaskPlatformTokenHub3D) {
 		if info.ChannelType != constant.ChannelTypeTencent ||
 			(info.WalletMarket != model.WalletMarketEnterprise && info.WalletMarket != model.WalletMarketGlobal) ||

@@ -8892,12 +8892,99 @@
           }
         }
       },
+      "Seed3DModelSpec": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "price_per_k_cny",
+          "price_per_m_cny",
+          "geometry_qualities",
+          "texture_resolutions",
+          "file_formats",
+          "max_images",
+          "min_reserve_cny",
+          "max_reserve_cny"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "doubao-seed3d-3.0"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "price_per_k_cny": {
+            "type": "number",
+            "example": 0.08
+          },
+          "price_per_m_cny": {
+            "type": "number",
+            "example": 80
+          },
+          "geometry_qualities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "ultra"
+              ]
+            }
+          },
+          "texture_resolutions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "4k",
+                "8k"
+              ]
+            }
+          },
+          "file_formats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "glb",
+                "obj",
+                "usd",
+                "usdz",
+                "fbx",
+                "stl",
+                "3mf"
+              ]
+            }
+          },
+          "max_images": {
+            "type": "integer",
+            "example": 6
+          },
+          "min_reserve_cny": {
+            "type": "number",
+            "example": 1.28
+          },
+          "max_reserve_cny": {
+            "type": "number",
+            "example": 19.52
+          }
+        }
+      },
       "ThreeDCapabilitiesResponse": {
         "type": "object",
         "required": [
           "supported_models",
+          "seed3d_models",
           "credit_price_cny",
+          "token_price_cny_k",
           "generate_types",
+          "geometry_quality",
           "output_formats",
           "tex_res",
           "polygon_types",
@@ -8913,9 +9000,19 @@
               "$ref": "#/components/schemas/ThreeDModelSpec"
             }
           },
+          "seed3d_models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Seed3DModelSpec"
+            }
+          },
           "credit_price_cny": {
             "type": "number",
             "example": 0.12
+          },
+          "token_price_cny_k": {
+            "type": "number",
+            "example": 0.08
           },
           "generate_types": {
             "type": "array",
@@ -8924,6 +9021,19 @@
               "enum": [
                 "Normal",
                 "Geometry"
+              ]
+            }
+          },
+          "geometry_quality": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "ultra"
               ]
             }
           },
@@ -8936,7 +9046,10 @@
                 "obj",
                 "fbx",
                 "stl",
+                "usd",
                 "usdz",
+                "3mf",
+                "zip",
                 "preview"
               ]
             }
@@ -9047,9 +9160,10 @@
             "type": "string",
             "enum": [
               "hy-3d-3.6-flash",
-              "hy-3d-3.6"
+              "hy-3d-3.6",
+              "doubao-seed3d-3.0"
             ],
-            "description": "3D 模型 ID：`hy-3d-3.6-flash`（高速低成本，10–30 积分，预留 ¥3.60）或 `hy-3d-3.6`（旗舰高精度，25–75 积分，预留 ¥9.00）。"
+            "description": "3D 模型 ID：`hy-3d-3.6-flash`（混元高速版，10–30 积分，预留 ¥3.60）、`hy-3d-3.6`（混元旗舰版，25–75 积分，预留 ¥9.00）或 `doubao-seed3d-3.0`（豆包图生 3D 专精，1–6 视图，¥0.08/千 Token，支持白模解耦）。"
           },
           "prompt": {
             "type": "string",
@@ -9125,6 +9239,46 @@
             ],
             "description": "可选网格拓扑类型：`triangle`（三角面，适合实时渲染与游戏）或 `quadrilateral`（四边面，适合 Blender/Maya 细分编辑）。"
           },
+          "geometry_quality": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "ultra"
+            ],
+            "default": "low",
+            "description": "`doubao-seed3d-3.0` 专用几何精细度档位（`low` 约 30 万面，`high` 约 150 万面）。"
+          },
+          "texture": {
+            "type": "boolean",
+            "default": true,
+            "description": "`doubao-seed3d-3.0` 专用贴图开关；设为 `false` 仅生成纯白模几何网格（也兼容传 `enable_pbr: false` 或 `generate_type: \"Geometry\"`）。"
+          },
+          "texture_resolution": {
+            "type": "string",
+            "enum": [
+              "4k",
+              "8k"
+            ],
+            "default": "4k",
+            "description": "`doubao-seed3d-3.0` 专用 PBR 贴图分辨率（仅支持 `4k` 或 `8k`，别名 `tex_res`）。"
+          },
+          "file_format": {
+            "type": "string",
+            "enum": [
+              "glb",
+              "obj",
+              "usd",
+              "usdz",
+              "fbx",
+              "stl",
+              "3mf"
+            ],
+            "default": "glb",
+            "description": "`doubao-seed3d-3.0` 专用网格导出格式（别名 `result_format`；`stl` 仅支持白模模式 `texture: false`）。"
+          },
           "clientOperationId": {
             "type": "string",
             "minLength": 1,
@@ -9147,7 +9301,9 @@
               "obj",
               "fbx",
               "stl",
+              "usd",
               "usdz",
+              "3mf",
               "mtl",
               "zip"
             ]
@@ -9193,7 +9349,8 @@
             "type": "string",
             "enum": [
               "hy-3d-3.6-flash",
-              "hy-3d-3.6"
+              "hy-3d-3.6",
+              "doubao-seed3d-3.0"
             ]
           },
           "status": {
@@ -9230,7 +9387,9 @@
                 "obj",
                 "fbx",
                 "stl",
+                "usd",
                 "usdz",
+                "3mf",
                 "mtl",
                 "zip"
               ]
@@ -9242,15 +9401,72 @@
               "$ref": "#/components/schemas/ThreeDArtifact"
             }
           },
+          "geometry_quality": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "ultra"
+            ],
+            "description": "`doubao-seed3d-3.0` 几何精细度档位。"
+          },
+          "texture_resolution": {
+            "type": "string",
+            "enum": [
+              "4k",
+              "8k"
+            ],
+            "description": "`doubao-seed3d-3.0` PBR 贴图分辨率（开启贴图时返回）。"
+          },
+          "geometry_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`doubao-seed3d-3.0` 几何阶段消耗 Token 数。"
+          },
+          "texture_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`doubao-seed3d-3.0` 贴图阶段消耗 Token 数（白模为 0）。"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`doubao-seed3d-3.0` 总计计费 Token 数。"
+          },
+          "token_price_per_k_cny": {
+            "type": "number",
+            "minimum": 0,
+            "description": "提交时冻结的每千 Token 人民币单价。"
+          },
+          "token_price_per_k_usd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "海外账本提交时冻结的每千 Token 美元单价。"
+          },
           "credits_consumed": {
             "type": "integer",
             "minimum": 0,
-            "description": "上游实际消耗积分。"
+            "description": "混元 3D 上游实际消耗积分。"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "CNY",
+              "USD"
+            ],
+            "description": "账本结算币种。"
           },
           "cost_cny": {
             "type": "number",
             "minimum": 0,
-            "description": "任务回执展示的人民币参考金额（按提交时冻结积分单价计算；企业正式财务对账请以 `GET /v1/usage/requests?request_id=...` 为准）。"
+            "description": "任务回执展示的人民币参考金额（按提交时冻结单价计算；企业正式财务对账请以 `GET /v1/usage/requests?request_id=...` 为准）。"
+          },
+          "cost_usd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "海外账本任务回执展示的美元参考金额。"
           },
           "billing_status": {
             "type": "string",

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -161,7 +162,7 @@ func classifyExternalAPIModelCategory(modelID string) string {
 	switch {
 	case service.IsSelfHostedQwen3TTSModel(lower) || strings.Contains(lower, "tts") || strings.Contains(lower, "audio") || strings.Contains(lower, "music") || strings.Contains(lower, "suno"):
 		return "audio"
-	case strings.Contains(lower, "tripo") || strings.Contains(lower, "hunyuan-3d") || strings.Contains(lower, "wand-previs") || strings.Contains(lower, "previs") || strings.Contains(lower, "-3d"):
+	case ratio_setting.IsAny3DModel(lower) || strings.Contains(lower, "tripo") || strings.Contains(lower, "hunyuan-3d") || strings.Contains(lower, "wand-previs") || strings.Contains(lower, "previs") || strings.Contains(lower, "-3d"):
 		return "3d"
 	case common.IsVideoOnlyModel(lower) || strings.Contains(lower, "video") || strings.Contains(lower, "seedance") || strings.Contains(lower, "kling") || strings.Contains(lower, "wan") || strings.Contains(lower, "sora") || strings.Contains(lower, "minimax-h3") || strings.Contains(lower, "flashvsr"):
 		return "video"

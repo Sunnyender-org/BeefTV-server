@@ -199,6 +199,8 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 			row.Unit = "credit"
 			v := row.PerRequestUSD
 			row.CreditPriceUSD = &v
+		} else if _, isSeed3D := ratio_setting.ArkSeed3DForModel(name); isSeed3D {
+			row.Unit = "million_tokens"
 		} else if _, isSeedAudio := ratio_setting.SeedAudioForModel(name); isSeedAudio {
 			row.Unit = "minute"
 		} else if _, isMPSUpscale := ratio_setting.MPSUpscaleForModel(name); isMPSUpscale || ratio_setting.IsMPSSubtitleEraseModel(name) {

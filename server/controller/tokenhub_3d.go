@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -29,25 +32,29 @@ func TokenHub3DCapabilities(c *gin.Context) {
 		return
 	}
 	models := ratio_setting.AllHy3DModels()
+	seed3dModels := ratio_setting.AllArkSeed3DModels()
 	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{
-		"supported_models": models,
-		"credit_price_cny": ratio_setting.Hy3DCreditPriceCNY,
-		"generate_types":   []string{"Normal", "Geometry"},
-		"output_formats":   []string{"glb", "obj", "fbx", "stl", "usdz", "preview"},
-		"tex_res":          []string{"2k", "4k", "8k"},
-		"polygon_types":    []string{"triangle", "quadrilateral"},
-		"face_count":       gin.H{"min": 1000, "max": 2000000},
-		"multi_view_types": []string{"front", "left", "right", "back", "top", "bottom", "left_back", "right_back"},
-		"billing":          "credit_cny",
-		"billing_summary":  "按混元 3D 官方实际消耗积分结算（1 积分 = ¥0.12），多扣预留退回",
+		"supported_models":  models,
+		"seed3d_models":     seed3dModels,
+		"credit_price_cny":  ratio_setting.Hy3DCreditPriceCNY,
+		"token_price_cny_k": ratio_setting.ArkSeed3DTokenPricePerKCNY,
+		"generate_types":    []string{"Normal", "Geometry"},
+		"geometry_quality":  []string{"low", "medium", "high", "xhigh", "ultra"},
+		"output_formats":    []string{"glb", "obj", "fbx", "stl", "usd", "usdz", "3mf", "zip", "preview"},
+		"tex_res":           []string{"2k", "4k", "8k"},
+		"polygon_types":     []string{"triangle", "quadrilateral"},
+		"face_count":        gin.H{"min": 1000, "max": 2000000},
+		"multi_view_types":  []string{"front", "left", "right", "back", "top", "bottom", "left_back", "right_back"},
+		"billing":           "credit_cny",
+		"billing_summary":   "混元 3D 按实际积分结算（1 积分 = ¥0.12）；豆包 Seed3D 3.0 按实际几何与贴图 Token 结算（¥0.08 / 千 Token，即 ¥80 / 百万 Token），提交预留上限并在完成后退回差额",
 	})
 }
 
 func ownedTokenHub3DTask(c *gin.Context) *model.Task {
 	caller := service.MediaTaskCallerFromContext(c)
 	task, exists, err := service.GetOwnedTaskForCaller(caller, c.Param("task_id"))
-	if err != nil || !exists || task.Platform != constant.TaskPlatformTokenHub3D || task.ResultHidden() || !model.TaskMatchesEnterpriseBoundary(task, service.ResolveSiteContext(c.Request.Host).Market) || (caller.ModelLimited && !caller.AllowedModels[task.Properties.OriginModelName]) {
+	if err != nil || !exists || !constant.Is3DTaskPlatform(task.Platform) || task.ResultHidden() || !model.TaskMatchesEnterpriseBoundary(task, service.ResolveSiteContext(c.Request.Host).Market) || (caller.ModelLimited && !caller.AllowedModels[task.Properties.OriginModelName]) {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "task_not_found", "message": "3D generation task not found."}})
 		return nil
 	}
@@ -101,11 +108,24 @@ func writeTokenHub3DContentFromResponse(c *gin.Context, task *model.Task, resolv
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"code": "artifact_too_large", "message": "3D artifact exceeds 128 MB limit."}})
 		return
 	}
+	rawCT := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	isZipURL := false
+	if u, parseErr := url.Parse(strings.TrimSpace(targetURL)); parseErr == nil {
+		isZipURL = strings.HasSuffix(strings.ToLower(u.Path), ".zip")
+	}
+	// Only auto-extract self-contained single-file mesh formats from Seed3D ZIP
+	// archives. Multi-file formats (obj, fbx, usd) carry sidecar .mtl/textures
+	// inside the ZIP, so serving the intact .zip archive preserves all assets.
+	canExtractSingleMesh := resolvedFormat == "glb" || resolvedFormat == "stl" || resolvedFormat == "3mf" || resolvedFormat == "usdz"
+	needsZipExtract := task != nil && task.Platform == constant.TaskPlatformArkSeed3D && canExtractSingleMesh &&
+		(isZipURL || rawCT == "application/zip" || rawCT == "application/x-zip-compressed" || rawCT == "application/octet-stream" || rawCT == "")
+
 	var src io.Reader = resp.Body
 	contentLength := resp.ContentLength
-	if contentLength < 0 {
-		// Chunked or unknown-length upstream response: spool before committing 200
-		// so an oversize mesh returns 413 instead of a silently truncated 200.
+	if contentLength < 0 || needsZipExtract {
+		// Spool before committing 200 so an oversize mesh returns 413 instead of a
+		// silently truncated 200, and so Seed3D ZIP archives can be safely unpacked
+		// and CRC-verified before writing response headers.
 		tmp, err := os.CreateTemp("", "beeftv-3d-*")
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "3d_delivery_unavailable", "message": "Failed to buffer 3D artifact."}})
@@ -126,21 +146,45 @@ func writeTokenHub3DContentFromResponse(c *gin.Context, task *model.Task, resolv
 			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "3d_delivery_unavailable", "message": "Failed preparing 3D artifact."}})
 			return
 		}
-		contentLength = written
-		src = tmp
-	}
-	rawCT := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	isZipURL := false
-	if u, parseErr := url.Parse(strings.TrimSpace(targetURL)); parseErr == nil {
-		isZipURL = strings.HasSuffix(strings.ToLower(u.Path), ".zip")
+		if needsZipExtract && looksLikeZipFile(tmp) {
+			extractedFile, extLen, extStatus, extCode, extErr := extractMeshFromSeed3DZip(tmp, written, resolvedFormat, maxBytes)
+			if extErr != nil {
+				c.JSON(extStatus, gin.H{"error": gin.H{"code": extCode, "message": extErr.Error()}})
+				return
+			}
+			if extractedFile != nil {
+				defer os.Remove(extractedFile.Name())
+				defer extractedFile.Close()
+				src = extractedFile
+				contentLength = extLen
+				isZipURL = false
+				rawCT = ""
+			} else {
+				// Direct USDZ container (itself a ZIP without nested .usdz): serve intact.
+				if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "3d_delivery_unavailable", "message": "Failed preparing 3D artifact."}})
+					return
+				}
+				contentLength = written
+				src = tmp
+			}
+		} else {
+			if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+				c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "3d_delivery_unavailable", "message": "Failed preparing 3D artifact."}})
+				return
+			}
+			contentLength = written
+			src = tmp
+		}
 	}
 	contentType := "application/octet-stream"
+	isZipPayload := isZipURL || rawCT == "application/zip" || rawCT == "application/x-zip-compressed"
 	switch resolvedFormat {
 	case "glb":
 		contentType = "model/gltf-binary"
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.glb"`, task.TaskID))
 	case "obj":
-		if isZipURL || rawCT == "application/zip" || rawCT == "application/x-zip-compressed" {
+		if isZipPayload {
 			contentType = "application/zip"
 			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-obj.zip"`, task.TaskID))
 		} else {
@@ -154,11 +198,27 @@ func writeTokenHub3DContentFromResponse(c *gin.Context, task *model.Task, resolv
 		contentType = "application/zip"
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.zip"`, task.TaskID))
 	case "fbx":
-		contentType = "application/octet-stream"
-		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.fbx"`, task.TaskID))
+		if isZipPayload {
+			contentType = "application/zip"
+			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-fbx.zip"`, task.TaskID))
+		} else {
+			contentType = "application/octet-stream"
+			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.fbx"`, task.TaskID))
+		}
 	case "stl":
 		contentType = "model/stl"
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.stl"`, task.TaskID))
+	case "3mf":
+		contentType = "model/3mf"
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.3mf"`, task.TaskID))
+	case "usd":
+		if isZipPayload {
+			contentType = "application/zip"
+			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-usd.zip"`, task.TaskID))
+		} else {
+			contentType = "application/octet-stream"
+			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.usd"`, task.TaskID))
+		}
 	case "usdz":
 		contentType = "model/vnd.usdz+zip"
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.usdz"`, task.TaskID))
@@ -179,4 +239,78 @@ func writeTokenHub3DContentFromResponse(c *gin.Context, task *model.Task, resolv
 	if _, err := io.Copy(c.Writer, src); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed streaming 3D artifact for %s: %v", task.TaskID, err))
 	}
+}
+
+func looksLikeZipFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	var magic [4]byte
+	n, err := f.ReadAt(magic[:], 0)
+	if err != nil || n < 4 {
+		return false
+	}
+	return bytes.Equal(magic[:], []byte{'P', 'K', 0x03, 0x04})
+}
+
+// extractMeshFromSeed3DZip decompresses the target single-file mesh from a Seed3D
+// ZIP into a temporary file, enforcing actual decompressed byte limits (preventing
+// zip-bomb/lying-header truncation) and verifying CRC32 before HTTP 200 is sent.
+// For wantFormat=="usdz", if the ZIP has no nested .usdz entry (meaning the file
+// itself is already a USDZ archive), it returns (nil, 0, 0, "", nil) so the caller
+// streams the original archive directly.
+func extractMeshFromSeed3DZip(f *os.File, zipSize int64, wantFormat string, maxBytes int64) (*os.File, int64, int, string, error) {
+	zr, err := zip.NewReader(f, zipSize)
+	if err != nil {
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("Failed reading 3D zip archive.")
+	}
+	wantFmt := strings.ToLower(strings.TrimSpace(wantFormat))
+	wantExt := "." + wantFmt
+	var chosen *zip.File
+	for _, entry := range zr.File {
+		if entry.FileInfo().IsDir() || !entry.Mode().IsRegular() {
+			continue
+		}
+		cleanName := path.Clean("/" + strings.ReplaceAll(entry.Name, "\\", "/"))
+		if strings.Contains(cleanName, "/__MACOSX/") || strings.HasPrefix(path.Base(cleanName), "._") {
+			continue
+		}
+		if strings.EqualFold(path.Ext(cleanName), wantExt) {
+			chosen = entry
+			break
+		}
+	}
+	if chosen == nil {
+		if wantFmt == "usdz" {
+			return nil, 0, 0, "", nil
+		}
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("3D archive does not contain a %s file.", wantExt)
+	}
+	rc, err := chosen.Open()
+	if err != nil {
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("Failed opening extracted 3D artifact.")
+	}
+	outTmp, err := os.CreateTemp("", "beeftv-3d-extract-*")
+	if err != nil {
+		_ = rc.Close()
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("Failed buffering extracted 3D artifact.")
+	}
+	written, copyErr := io.Copy(outTmp, io.LimitReader(rc, maxBytes+1))
+	closeErr := rc.Close()
+	if written > maxBytes {
+		_ = outTmp.Close()
+		_ = os.Remove(outTmp.Name())
+		return nil, 0, http.StatusRequestEntityTooLarge, "artifact_too_large", fmt.Errorf("Extracted 3D artifact exceeds 128 MB limit.")
+	}
+	if copyErr != nil || closeErr != nil {
+		_ = outTmp.Close()
+		_ = os.Remove(outTmp.Name())
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("Extracted 3D artifact is corrupted.")
+	}
+	if _, seekErr := outTmp.Seek(0, io.SeekStart); seekErr != nil {
+		_ = outTmp.Close()
+		_ = os.Remove(outTmp.Name())
+		return nil, 0, http.StatusBadGateway, "3d_delivery_unavailable", fmt.Errorf("Failed preparing extracted 3D artifact.")
+	}
+	return outTmp, written, http.StatusOK, "", nil
 }

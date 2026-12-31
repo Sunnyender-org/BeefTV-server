@@ -801,11 +801,12 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 	isTokenHubMagi := ratio_setting.IsTokenHubMagiRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
 	isTokenHubPrevis := ratio_setting.IsTokenHubPrevisRoute(info.ChannelType, info.ApiKey, info.UsingGroup, info.OriginModelName, info.UpstreamModelName)
 	isTokenHub3D := platform == constant.TaskPlatformTokenHub3D
+	isArkSeed3D := platform == constant.TaskPlatformArkSeed3D
 	if resp != nil && resp.StatusCode != http.StatusOK &&
 		info.ChannelType != constant.ChannelTypeKlingV4 &&
 		!(info.ChannelType == constant.ChannelTypeSora && info.ChannelSetting.LaoliVideo != nil && resp.StatusCode == http.StatusAccepted) &&
 		!(platform == constant.TaskPlatformFalUpscale && resp.StatusCode == http.StatusAccepted) &&
-		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi || isTokenHubPrevis || isTokenHub3D) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
+		!((info.ChannelType == constant.ChannelTypeHiggsfield || info.ChannelType == constant.ChannelTypeSandAI || isTokenHubMagi || isTokenHubPrevis || isTokenHub3D || isArkSeed3D) && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted)) {
 		if service.IsDefiniteVideoCreateRejection(resp.StatusCode) {
 			c.Set("video_submission_rejected", true)
 		}
@@ -859,6 +860,32 @@ func sendDispatchedVideoTaskBody(c *gin.Context, info *relaycommon.RelayInfo, ad
 		}
 		if info.WalletMarket == model.WalletMarketEnterprise && relaycommon.WandVideoVersion(info.OriginModelName, info.UpstreamModelName) != "" {
 			return nil, service.TaskErrorWrapper(errors.New("Video request could not be completed. Contact support with the task ID."), "video_provider_error", resp.StatusCode)
+		}
+		if isArkSeed3D {
+			var parsed struct {
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			_ = common.Unmarshal(responseBody, &parsed)
+			msg := ""
+			if parsed.Error != nil {
+				msg = strings.TrimSpace(common.MaskSensitiveInfo(relaycommon.StripUpstreamRequestID(parsed.Error.Message)))
+			}
+			callerStatus := resp.StatusCode
+			code := "seed3d_rejected"
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode >= http.StatusInternalServerError {
+				code = "seed3d_upstream_error"
+				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+					callerStatus = http.StatusBadGateway
+				}
+				if msg == "" {
+					msg = "Seed3D 3.0 upstream service is temporarily unavailable."
+				}
+			} else if msg == "" {
+				msg = "Invalid Doubao Seed3D 3.0 generation parameters."
+			}
+			return nil, service.TaskErrorWrapper(errors.New(msg), code, callerStatus)
 		}
 		if isTokenHubMagi || isTokenHubPrevis || isTokenHub3D {
 			modality := "magi"

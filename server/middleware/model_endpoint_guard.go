@@ -496,8 +496,7 @@ func isSingleKnownImageCapableModel(modelName string) bool {
 
 func isHy3DModel(baseModel, mappedModel string) bool {
 	return anyModelMatches(baseModel, mappedModel, func(name string) bool {
-		_, ok := ratio_setting.Hy3DForModel(name)
-		return ok
+		return ratio_setting.IsAny3DModel(name) || ratio_setting.IsArkSeed3DUpstreamModel(name)
 	})
 }
 

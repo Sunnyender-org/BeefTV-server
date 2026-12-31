@@ -205,7 +205,10 @@ func VideoOnlyTaskRoute(modelName string) (string, bool) {
 	case "wan3.0-video", "wan3.0-video-prime", "happywan", "happywan-prime", "magi-2", "kling-4.0", "kling-4.0-flash", "kling-4.5-preview", "pixverse-v7", "happywan-lite", "sora-2", "video-depth-anything-small-beeftv",
 		"wand-vega-previs-1.0-pro", "wand-vega-previs-1.0-flash", "wand-vega-previs-1.0-lite":
 		return "/v1/videos", true
-	case "hy-3d-3.6", "hy-3d-3.6-flash":
+	case "hy-3d-3.6", "hy-3d-3.6-flash", "doubao-seed3d-3.0":
+		return "/v1/3d/tasks", true
+	}
+	if strings.HasPrefix(name, "doubao-seed3d-3-0") {
 		return "/v1/3d/tasks", true
 	}
 	if strings.HasPrefix(name, "vod/wan/") ||

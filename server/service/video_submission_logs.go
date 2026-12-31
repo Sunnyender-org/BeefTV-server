@@ -15,7 +15,7 @@ import (
 // retried without more money movement or duplicate history; no second financial
 // ledger is introduced.
 func writeVideoSubmissionLog(row *model.VideoSubmission, task *model.Task, key, content string, kind, quota int) error {
-	if task.Platform == constant.TaskPlatformTokenHub3D {
+	if constant.Is3DTaskPlatform(task.Platform) {
 		content = strings.Replace(content, "视频任务", "3D生成任务", 1)
 	} else if constant.IsMediaUpscalePlatform(task.Platform) {
 		content = strings.Replace(content, "视频任务", "超分任务", 1)
@@ -38,6 +38,8 @@ func writeVideoSubmissionLog(row *model.VideoSubmission, task *model.Task, key, 
 			content += "（按 Token 计费）"
 		case TokenHub3DBillingMode:
 			content += "（按积分计费）"
+		case ArkSeed3DBillingMode:
+			content += "（按 Token 计费）"
 		case TokenHubPrevisBillingMode:
 			content += "（按 Token 与渲染计费）"
 		case SelfHostedUpscaleBillingMode:

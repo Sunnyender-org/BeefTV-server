@@ -72,7 +72,7 @@ func VideoProxy(c *gin.Context) {
 	}
 	// Legacy video-content routes must not reopen an upscale media proxy,
 	// including explicit delivery=proxy. Keep the original task/key scope.
-	if constant.IsMediaUpscalePlatform(task.Platform) || task.Platform == constant.TaskPlatformMPSSubtitleErase || task.Platform == constant.TaskPlatformTokenHub3D {
+	if constant.IsMediaUpscalePlatform(task.Platform) || task.Platform == constant.TaskPlatformMPSSubtitleErase || constant.Is3DTaskPlatform(task.Platform) {
 		if caller.TokenID > 0 {
 			allowed, checkErr := service.ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
 			if checkErr != nil {
@@ -89,7 +89,7 @@ func VideoProxy(c *gin.Context) {
 			videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 			return
 		}
-		if task.Platform == constant.TaskPlatformTokenHub3D {
+		if constant.Is3DTaskPlatform(task.Platform) {
 			writeTokenHub3DContent(c, task)
 		} else if task.Platform == constant.TaskPlatformMPSSubtitleErase {
 			writeMPSSubtitleEraseContent(c, task)

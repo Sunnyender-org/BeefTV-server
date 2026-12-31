@@ -21,8 +21,59 @@ import (
 
 const (
 	TokenHub3DBillingMode     = "tokenhub_3d_credit"
+	ArkSeed3DBillingMode      = "ark_seed3d_tokens"
 	TokenHubPrevisBillingMode = "tokenhub_previs_tokens_render"
 )
+
+type ArkSeed3DStoredResponse struct {
+	ID      string `json:"id,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Content struct {
+		FileURL string `json:"file_url,omitempty"`
+	} `json:"content,omitempty"`
+	FileFormat        string `json:"file_format,omitempty"`
+	GeometryQuality   string `json:"geometry_quality,omitempty"`
+	TextureResolution string `json:"texture_resolution,omitempty"`
+	Usage             *struct {
+		CompletionTokens        int `json:"completion_tokens,omitempty"`
+		TotalTokens             int `json:"total_tokens,omitempty"`
+		CompletionTokensDetails *struct {
+			GeometryTokens int `json:"geometry_tokens,omitempty"`
+			TextureTokens  int `json:"texture_tokens,omitempty"`
+		} `json:"completion_tokens_details,omitempty"`
+	} `json:"usage,omitempty"`
+	Error *struct {
+		Code    string `json:"code,omitempty"`
+		Message string `json:"message,omitempty"`
+	} `json:"error,omitempty"`
+}
+
+func (r ArkSeed3DStoredResponse) BillableTokens() int {
+	if r.Usage == nil {
+		return 0
+	}
+	if r.Usage.TotalTokens < 0 || r.Usage.CompletionTokens < 0 {
+		return -1
+	}
+	detailsSum := 0
+	if d := r.Usage.CompletionTokensDetails; d != nil {
+		if d.GeometryTokens < 0 || d.TextureTokens < 0 {
+			return -1
+		}
+		detailsSum = d.GeometryTokens + d.TextureTokens
+	}
+	if detailsSum > 0 && r.Usage.TotalTokens > 0 && detailsSum != r.Usage.TotalTokens {
+		return -1
+	}
+	if detailsSum > 0 {
+		return detailsSum
+	}
+	if r.Usage.TotalTokens > 0 {
+		return r.Usage.TotalTokens
+	}
+	return r.Usage.CompletionTokens
+}
 
 type TokenHub3DArtifact struct {
 	Type            string `json:"type"`
@@ -227,6 +278,76 @@ func TokenHub3DReceipt(task *model.Task) map[string]any {
 		out["status"] = "queued"
 	}
 	if task.Status == model.TaskStatusSuccess && !task.ResultHidden() {
+		if task.Platform == constant.TaskPlatformArkSeed3D {
+			var q ArkSeed3DStoredResponse
+			_ = common.Unmarshal(task.Data, &q)
+			primaryFmt := strings.ToLower(strings.TrimSpace(q.FileFormat))
+			if primaryFmt == "" {
+				if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoSecondBilling != nil {
+					if savedFmt, ok := bc.VideoSecondBilling["file_format"].(string); ok && strings.TrimSpace(savedFmt) != "" {
+						primaryFmt = strings.ToLower(strings.TrimSpace(savedFmt))
+					}
+				}
+			}
+			if primaryFmt == "" {
+				primaryFmt = "glb"
+			}
+			out["status"] = "completed"
+			out["content_url"] = "/v1/3d/tasks/" + task.TaskID + "/content"
+			if isValidTokenHubHTTPSURL(q.Content.FileURL) {
+				formats := []string{primaryFmt}
+				artifacts := []map[string]string{
+					{
+						"type": primaryFmt,
+						"url":  "/v1/3d/tasks/" + task.TaskID + "/content?format=" + url.QueryEscape(primaryFmt),
+					},
+				}
+				if primaryFmt != "zip" {
+					formats = append(formats, "zip")
+					artifacts = append(artifacts, map[string]string{
+						"type": "zip",
+						"url":  "/v1/3d/tasks/" + task.TaskID + "/content?format=zip",
+					})
+				}
+				out["formats"] = formats
+				out["artifacts"] = artifacts
+			}
+			if gq := strings.ToLower(strings.TrimSpace(q.GeometryQuality)); gq != "" {
+				out["geometry_quality"] = gq
+			}
+			if tr := strings.ToLower(strings.TrimSpace(q.TextureResolution)); tr != "" {
+				out["texture_resolution"] = tr
+			}
+			if q.Usage != nil && q.Usage.CompletionTokensDetails != nil {
+				out["geometry_tokens"] = q.Usage.CompletionTokensDetails.GeometryTokens
+				out["texture_tokens"] = q.Usage.CompletionTokensDetails.TextureTokens
+			}
+			if tokens := q.BillableTokens(); tokens > 0 {
+				out["total_tokens"] = tokens
+				currency := "CNY"
+				if task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.BillingCurrency == "USD" {
+					currency = "USD"
+				}
+				out["currency"] = currency
+				if currency == "USD" {
+					if frozenPrice, ok := billingFloat(task.PrivateData.BillingContext.VideoSecondBilling, "token_price_per_k_usd"); ok && frozenPrice > 0 {
+						out["token_price_per_k_usd"] = frozenPrice
+						out["cost_usd"] = ratio_setting.ArkSeed3DTokenCost(tokens, frozenPrice)
+					}
+				} else {
+					pricePerK := ratio_setting.ArkSeed3DTokenPricePerKCNY
+					if task.PrivateData.BillingContext != nil {
+						if frozenPrice, ok := billingFloat(task.PrivateData.BillingContext.VideoSecondBilling, "token_price_per_k_cny"); ok && frozenPrice > 0 {
+							pricePerK = frozenPrice
+						}
+					}
+					out["token_price_per_k_cny"] = pricePerK
+					out["cost_cny"] = ratio_setting.ArkSeed3DTokenCost(tokens, pricePerK)
+				}
+			}
+			out["billing_status"] = tokenHub3DPublicBillingStatus(task.PrivateData.BillingState)
+			return out
+		}
 		var q tokenHub3DStoredResponse
 		_ = common.Unmarshal(task.Data, &q)
 		artifacts := make([]map[string]string, 0, len(q.Data))
@@ -300,10 +421,42 @@ func TokenHub3DReceipt(task *model.Task) map[string]any {
 }
 
 // ResolveTokenHub3DUpstreamContentURL returns the upstream HTTPS asset URL for
-// the requested format ("glb", "obj", "fbx", "stl", "usdz", "preview", or empty for primary mesh).
+// the requested format ("glb", "obj", "fbx", "stl", "usdz", "usd", "zip", "preview", or empty for primary mesh).
 func ResolveTokenHub3DUpstreamContentURL(task *model.Task, format string) (string, string, error) {
-	if task == nil || task.Platform != constant.TaskPlatformTokenHub3D || task.Status != model.TaskStatusSuccess {
+	if task == nil || !constant.Is3DTaskPlatform(task.Platform) || task.Status != model.TaskStatusSuccess {
 		return "", "", errors.New("3D task result is unavailable")
+	}
+	if task.Platform == constant.TaskPlatformArkSeed3D {
+		var q ArkSeed3DStoredResponse
+		if err := common.Unmarshal(task.Data, &q); err != nil {
+			return "", "", errors.New("3D task payload is unreadable")
+		}
+		fileURL := strings.TrimSpace(q.Content.FileURL)
+		if !isValidTokenHubHTTPSURL(fileURL) {
+			return "", "", errors.New("3D task artifact is unavailable")
+		}
+		primaryFmt := strings.ToLower(strings.TrimSpace(q.FileFormat))
+		if primaryFmt == "" {
+			if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoSecondBilling != nil {
+				if savedFmt, ok := bc.VideoSecondBilling["file_format"].(string); ok && strings.TrimSpace(savedFmt) != "" {
+					primaryFmt = strings.ToLower(strings.TrimSpace(savedFmt))
+				}
+			}
+		}
+		if primaryFmt == "" {
+			primaryFmt = "glb"
+		}
+		pref := strings.ToLower(strings.TrimSpace(format))
+		switch {
+		case pref == "" || pref == primaryFmt:
+			return fileURL, primaryFmt, nil
+		case pref == "zip":
+			return fileURL, "zip", nil
+		case pref == "preview":
+			return "", "", errors.New("3D task preview is unavailable")
+		default:
+			return "", "", errors.New("requested 3D artifact format is unavailable")
+		}
 	}
 	var q tokenHub3DStoredResponse
 	if err := common.Unmarshal(task.Data, &q); err != nil {
@@ -394,9 +547,60 @@ func isTokenHub3DTask(task *model.Task) bool {
 	return task != nil && task.Platform == constant.TaskPlatformTokenHub3D
 }
 
+func isArkSeed3DTask(task *model.Task) bool {
+	return task != nil && task.Platform == constant.TaskPlatformArkSeed3D
+}
+
 // TokenHub3DFinalQuota is the single billing owner for Hunyuan 3D final credit settlement.
 func TokenHub3DFinalQuota(task *model.Task) (int, error) {
 	return tokenHub3DFinalQuota(task)
+}
+
+// ArkSeed3DFinalQuota is the single billing owner for Doubao Seed3D 3.0 final token settlement.
+func ArkSeed3DFinalQuota(task *model.Task) (int, error) {
+	return arkSeed3DFinalQuota(task)
+}
+
+func arkSeed3DFinalQuota(task *model.Task) (int, error) {
+	if task == nil || !isArkSeed3DTask(task) {
+		return 0, errors.New("3D task is missing")
+	}
+	bc := task.PrivateData.BillingContext
+	if bc == nil || (bc.BillingCurrency != "CNY" && bc.BillingCurrency != "USD") || bc.VideoSecondBilling == nil || bc.VideoSecondBilling["billing_mode"] != ArkSeed3DBillingMode {
+		return 0, errors.New("Ark Seed3D task is missing its frozen billing snapshot")
+	}
+	var pricePerK float64
+	var ok bool
+	priceKey := "output_price_cny"
+	if bc.BillingCurrency == "USD" {
+		priceKey = "output_price_usd"
+		pricePerK, ok = billingFloat(bc.VideoSecondBilling, "token_price_per_k_usd")
+	} else {
+		pricePerK, ok = billingFloat(bc.VideoSecondBilling, "token_price_per_k_cny")
+	}
+	if !ok || pricePerK <= 0 {
+		return 0, errors.New("Ark Seed3D task billing snapshot has invalid token unit price")
+	}
+	var q ArkSeed3DStoredResponse
+	if err := common.Unmarshal(task.Data, &q); err != nil {
+		return 0, fmt.Errorf("ark seed3d response unreadable: %w", err)
+	}
+	tokens := q.BillableTokens()
+	if tokens <= 0 {
+		return 0, errors.New("successful Ark Seed3D task is missing billable token usage")
+	}
+	cost := ratio_setting.ArkSeed3DTokenCost(tokens, pricePerK)
+	quota := common.QuotaFromFloat(cost * common.QuotaPerUnit)
+	if cost > 0 && quota < 1 {
+		quota = 1
+	}
+	if q.Usage != nil && q.Usage.CompletionTokensDetails != nil {
+		bc.VideoSecondBilling["geometry_tokens"] = q.Usage.CompletionTokensDetails.GeometryTokens
+		bc.VideoSecondBilling["texture_tokens"] = q.Usage.CompletionTokensDetails.TextureTokens
+	}
+	bc.VideoSecondBilling["total_tokens"] = tokens
+	bc.VideoSecondBilling[priceKey] = cost
+	return quota, nil
 }
 
 // TokenHubPrevisFinalQuota is the single billing owner for WAND Previs token+render settlement.

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -248,4 +249,110 @@ func TestWriteTokenHub3DContentGuardsAndChunkedLimit(t *testing.T) {
 	require.Equal(t, http.StatusOK, recObjZip.Code)
 	require.Equal(t, "application/zip", recObjZip.Header().Get("Content-Type"))
 	require.Equal(t, `attachment; filename="t5-obj.zip"`, recObjZip.Header().Get("Content-Disposition"))
+
+	// 7) Ark Seed3D 3.0 transparently unpacks model.glb from upstream .zip when format=glb,
+	//    and streams the raw .zip archive when format=zip.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	fw, zwErr := zw.Create("nested/model.glb")
+	require.NoError(t, zwErr)
+	glbBytes := []byte("glTF\x02\x00\x00\x00seed3d-mesh-data")
+	_, zwErr = fw.Write(glbBytes)
+	require.NoError(t, zwErr)
+	require.NoError(t, zw.Close())
+
+	seedTask := &model.Task{TaskID: "t6", Platform: constant.TaskPlatformArkSeed3D}
+	recSeedGLB := httptest.NewRecorder()
+	cSeedGLB, _ := gin.CreateTestContext(recSeedGLB)
+	cSeedGLB.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t6/content?format=glb", nil)
+	seedZipResp := &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(zipBuf.Len()),
+		Header:        http.Header{"Content-Type": []string{"application/zip"}},
+		Body:          io.NopCloser(bytes.NewReader(zipBuf.Bytes())),
+	}
+	writeTokenHub3DContentFromResponse(cSeedGLB, seedTask, "glb", "https://tos.example.com/seed3d.zip", seedZipResp, 4096)
+	require.Equal(t, http.StatusOK, recSeedGLB.Code)
+	require.Equal(t, "model/gltf-binary", recSeedGLB.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="t6.glb"`, recSeedGLB.Header().Get("Content-Disposition"))
+	require.Equal(t, glbBytes, recSeedGLB.Body.Bytes())
+
+	recSeedZip := httptest.NewRecorder()
+	cSeedZip, _ := gin.CreateTestContext(recSeedZip)
+	cSeedZip.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t6/content?format=zip", nil)
+	seedZipResp2 := &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(zipBuf.Len()),
+		Header:        http.Header{"Content-Type": []string{"application/zip"}},
+		Body:          io.NopCloser(bytes.NewReader(zipBuf.Bytes())),
+	}
+	writeTokenHub3DContentFromResponse(cSeedZip, seedTask, "zip", "https://tos.example.com/seed3d.zip", seedZipResp2, 4096)
+	require.Equal(t, http.StatusOK, recSeedZip.Code)
+	require.Equal(t, "application/zip", recSeedZip.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="t6.zip"`, recSeedZip.Header().Get("Content-Disposition"))
+	require.Equal(t, zipBuf.Bytes(), recSeedZip.Body.Bytes())
+
+	// 8) Ark Seed3D 3.0 preserves full .zip for multi-file formats like obj (so .mtl/textures are not dropped).
+	var objZipBuf bytes.Buffer
+	ozw := zip.NewWriter(&objZipBuf)
+	ofw, oErr := ozw.Create("model.obj")
+	require.NoError(t, oErr)
+	_, _ = ofw.Write([]byte("v 0 0 0\n"))
+	mfw, mErr := ozw.Create("model.mtl")
+	require.NoError(t, mErr)
+	_, _ = mfw.Write([]byte("newmtl mat0\n"))
+	require.NoError(t, ozw.Close())
+
+	recSeedObj := httptest.NewRecorder()
+	cSeedObj, _ := gin.CreateTestContext(recSeedObj)
+	cSeedObj.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t7/content?format=obj", nil)
+	writeTokenHub3DContentFromResponse(cSeedObj, &model.Task{TaskID: "t7", Platform: constant.TaskPlatformArkSeed3D}, "obj", "https://tos.example.com/model_obj.zip", &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(objZipBuf.Len()),
+		Header:        http.Header{"Content-Type": []string{"application/zip"}},
+		Body:          io.NopCloser(bytes.NewReader(objZipBuf.Bytes())),
+	}, 4096)
+	require.Equal(t, http.StatusOK, recSeedObj.Code)
+	require.Equal(t, "application/zip", recSeedObj.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="t7-obj.zip"`, recSeedObj.Header().Get("Content-Disposition"))
+	require.Equal(t, objZipBuf.Bytes(), recSeedObj.Body.Bytes())
+
+	// 9) Ark Seed3D 3.0 rejects zip-bomb (small compressed size expanding past maxBytes) with 413 before 200 OK.
+	var bombZipBuf bytes.Buffer
+	bzw := zip.NewWriter(&bombZipBuf)
+	bfw, bErr := bzw.Create("model.glb")
+	require.NoError(t, bErr)
+	_, _ = bfw.Write(bytes.Repeat([]byte{0x00}, 8192))
+	require.NoError(t, bzw.Close())
+	require.Less(t, bombZipBuf.Len(), 1024)
+
+	recBomb := httptest.NewRecorder()
+	cBomb, _ := gin.CreateTestContext(recBomb)
+	cBomb.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t8/content?format=glb", nil)
+	writeTokenHub3DContentFromResponse(cBomb, &model.Task{TaskID: "t8", Platform: constant.TaskPlatformArkSeed3D}, "glb", "https://tos.example.com/bomb.zip", &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(bombZipBuf.Len()),
+		Header:        http.Header{"Content-Type": []string{"application/zip"}},
+		Body:          io.NopCloser(bytes.NewReader(bombZipBuf.Bytes())),
+	}, 1024)
+	require.Equal(t, http.StatusRequestEntityTooLarge, recBomb.Code)
+
+	// 10) Ark Seed3D 3.0 rejects corrupted CRC entry inside zip with 502 before 200 OK.
+	corruptZip := append([]byte(nil), zipBuf.Bytes()...)
+	// Flip a byte inside the stored/compressed payload of nested/model.glb to break CRC32.
+	if idx := bytes.Index(corruptZip, []byte("seed3d-mesh")); idx >= 0 {
+		corruptZip[idx] ^= 0xff
+	} else {
+		corruptZip[len(corruptZip)/3] ^= 0xff
+	}
+	recCorrupt := httptest.NewRecorder()
+	cCorrupt, _ := gin.CreateTestContext(recCorrupt)
+	cCorrupt.Request = httptest.NewRequest(http.MethodGet, "/v1/3d/tasks/t9/content?format=glb", nil)
+	writeTokenHub3DContentFromResponse(cCorrupt, &model.Task{TaskID: "t9", Platform: constant.TaskPlatformArkSeed3D}, "glb", "https://tos.example.com/corrupt.zip", &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: int64(len(corruptZip)),
+		Header:        http.Header{"Content-Type": []string{"application/zip"}},
+		Body:          io.NopCloser(bytes.NewReader(corruptZip)),
+	}, 4096)
+	require.Equal(t, http.StatusBadGateway, recCorrupt.Code)
 }

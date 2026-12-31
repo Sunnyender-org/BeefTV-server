@@ -66,10 +66,15 @@ func TokenHub3DSubmission() gin.HandlerFunc {
 		}
 		modelName, _ := raw["model"].(string)
 		if strings.TrimSpace(modelName) == "" {
-			videoSubmitError(c, 400, "invalid_model", "model is required (hy-3d-3.6 or hy-3d-3.6-flash).")
+			videoSubmitError(c, 400, "invalid_model", "model is required (hy-3d-3.6, hy-3d-3.6-flash, or doubao-seed3d-3.0).")
 			return
 		}
-		if _, ok := ratio_setting.Hy3DForModel(modelName); !ok {
+		var platform constant.TaskPlatform
+		if _, ok := ratio_setting.Hy3DForModel(modelName); ok {
+			platform = constant.TaskPlatformTokenHub3D
+		} else if _, ok := ratio_setting.ArkSeed3DForModel(modelName); ok {
+			platform = constant.TaskPlatformArkSeed3D
+		} else {
 			videoSubmitError(c, 400, "invalid_model", fmt.Sprintf("Unsupported 3D model %q.", modelName))
 			return
 		}
@@ -89,7 +94,7 @@ func TokenHub3DSubmission() gin.HandlerFunc {
 		c.Set(common.KeyBodyStorage, storage)
 		c.Request.Body = io.NopCloser(storage)
 		c.Request.Header.Set("Idempotency-Key", key)
-		c.Set("platform", string(constant.TaskPlatformTokenHub3D))
+		c.Set("platform", string(platform))
 		c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
 		c.Next()
 	}

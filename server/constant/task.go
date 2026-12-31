@@ -10,6 +10,7 @@ const (
 	TaskPlatformMPSUpscale         TaskPlatform = "mps_upscale"
 	TaskPlatformMPSSubtitleErase   TaskPlatform = "mps_subtitle_erase"
 	TaskPlatformTokenHub3D         TaskPlatform = "tokenhub_3d"
+	TaskPlatformArkSeed3D          TaskPlatform = "ark_seed3d"
 	TaskPlatformMidjourney                      = "mj"
 	TaskPlatformGptImage                        = "gpt_image"
 	TaskPlatformPresentation                    = "presentation"
@@ -21,6 +22,11 @@ const (
 	TaskPlatformSyncImage TaskPlatform = "sync_image"
 )
 
+// Is3DTaskPlatform reports whether a task platform serves /v1/3d/tasks.
+func Is3DTaskPlatform(platform TaskPlatform) bool {
+	return platform == TaskPlatformTokenHub3D || platform == TaskPlatformArkSeed3D
+}
+
 // SupportsDirectMediaTaskPlatform reports whether a task platform yields a
 // single external upstream media URL eligible for direct delivery (bypassing
 // managed COS output storage). Multi-artifact or COS-owned platforms always
@@ -29,7 +35,7 @@ func SupportsDirectMediaTaskPlatform(platform TaskPlatform) bool {
 	if IsMPSTaskPlatform(platform) ||
 		platform == TaskPlatformArkSeedAudio ||
 		platform == TaskPlatformFalUpscale ||
-		platform == TaskPlatformTokenHub3D {
+		Is3DTaskPlatform(platform) {
 		return false
 	}
 	return true

@@ -25,6 +25,50 @@ func projectHy3DModelCapabilities(entry *dto.OpenAIModels) bool {
 }
 
 func projectHy3DModelCapabilitiesForGroup(entry *dto.OpenAIModels, group string) bool {
+	if seed3dSpec, ok := ratio_setting.ArkSeed3DForModel(entry.Id); ok {
+		isGlobal := group == ratio_setting.GlobalUSDPricebookGroup
+		currency := "CNY"
+		mode := "token_cny"
+		pricePerK := seed3dSpec.PricePerKCNY
+		if isGlobal {
+			priceUSD, priced := ratio_setting.ArkSeed3DTokenPricePerKForMarket(seed3dSpec.ID, model.WalletMarketGlobal)
+			if !priced {
+				return false
+			}
+			currency = "USD"
+			mode = "token_usd"
+			pricePerK = priceUSD
+		}
+		entry.DisplayName = seed3dSpec.Label
+		vp := map[string]any{
+			"currency": currency,
+			"mode":     mode,
+		}
+		capMap := map[string]any{
+			"endpoint":           "/v1/3d/tasks",
+			"operations":         []string{"image_to_3d", "multi_view_to_3d"},
+			"formats":            seed3dSpec.FileFormats,
+			"generateTypes":      []string{"Normal", "Geometry"},
+			"geometryQualities":  seed3dSpec.GeometryQualities,
+			"defaultGeometry":    "low",
+			"enablePbr":          map[string]any{"supported": true, "default": true},
+			"textureResolutions": seed3dSpec.TextureResolutions,
+			"texRes":             seed3dSpec.TextureResolutions,
+			"multiViewImages":    map[string]any{"supported": true, "maxViews": seed3dSpec.MaxImages, "viewTypes": []string{"front", "back", "left", "right", "top", "bottom"}},
+		}
+		if isGlobal {
+			vp["token_price_per_k_usd"] = pricePerK
+			vp["token_price_per_m_usd"] = math.Round(pricePerK*1000*10000) / 10000
+			capMap["tokenPricePerKUsd"] = pricePerK
+		} else {
+			vp["token_price_per_k_cny"] = pricePerK
+			vp["token_price_per_m_cny"] = seed3dSpec.PricePerMCNY
+			capMap["tokenPricePerKCny"] = pricePerK
+		}
+		entry.VideoPricing = vp
+		setVideoModelCapabilities(entry, capMap)
+		return true
+	}
 	hy3dSpec, ok := ratio_setting.Hy3DForModel(entry.Id)
 	if !ok {
 		return false

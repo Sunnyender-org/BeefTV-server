@@ -248,3 +248,62 @@ func TestGlobalUSDVideoEmptyPricebookFailsClosed(t *testing.T) {
 	_, ok = ratio_setting.ResolveGlobalUSDModelPrice("deepseek-v4-pro")
 	require.False(t, ok)
 }
+
+func TestArkSeed3DGlobalUSDPricingAndFinalQuota(t *testing.T) {
+	prevQuota := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = prevQuota })
+
+	prevPB := ratio_setting.GlobalUSDPricebook2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGlobalUSDPricebookByJSONString(prevPB)) })
+	// GlobalUSDPricebook stores USD per 1M tokens (unit="million_tokens"), e.g. $12 / 1M tokens -> $0.012 / 1K tokens.
+	require.NoError(t, ratio_setting.UpdateGlobalUSDPricebookByJSONString(`{
+		"doubao-seed3d-3.0": {"mode": "per_request", "per_request_usd": 12.0}
+	}`))
+
+	perK, ok := ratio_setting.ArkSeed3DTokenPricePerKForMarket(ratio_setting.ArkSeed3DModel, model.WalletMarketGlobal)
+	require.True(t, ok)
+	require.InDelta(t, 0.012, perK, 1e-9)
+
+	taskUSD := &model.Task{
+		TaskID:   "task_seed3d_usd",
+		Platform: constant.TaskPlatformArkSeed3D,
+		Status:   model.TaskStatusSuccess,
+		Data:     []byte(`{"id":"cgt_usd","status":"succeeded","content":{"file_url":"https://tos.example.com/a.zip"},"usage":{"total_tokens":58000,"completion_tokens_details":{"geometry_tokens":34000,"texture_tokens":24000}}}`),
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				BillingCurrency: "USD",
+				VideoSecondBilling: map[string]any{
+					"billing_mode":          ArkSeed3DBillingMode,
+					"token_price_per_k_usd": perK,
+				},
+			},
+		},
+	}
+	q, err := ArkSeed3DFinalQuota(taskUSD)
+	require.NoError(t, err)
+	// 58k tokens * $0.012 / 1k = $0.696
+	require.Equal(t, common.QuotaFromFloat(0.696*500000), q)
+	require.InDelta(t, 0.696, taskUSD.PrivateData.BillingContext.VideoSecondBilling["output_price_usd"], 1e-6)
+	_, hasCNY := taskUSD.PrivateData.BillingContext.VideoSecondBilling["output_price_cny"]
+	require.False(t, hasCNY)
+
+	// Missing token_price_per_k_usd must fail closed (never fall back to CNY).
+	badUSD := &model.Task{
+		TaskID:   "task_seed3d_usd_bad",
+		Platform: constant.TaskPlatformArkSeed3D,
+		Status:   model.TaskStatusSuccess,
+		Data:     taskUSD.Data,
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				BillingCurrency: "USD",
+				VideoSecondBilling: map[string]any{
+					"billing_mode":          ArkSeed3DBillingMode,
+					"token_price_per_k_cny": 0.08,
+				},
+			},
+		},
+	}
+	_, err = ArkSeed3DFinalQuota(badUSD)
+	require.Error(t, err)
+}

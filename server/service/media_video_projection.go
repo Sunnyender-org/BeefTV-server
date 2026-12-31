@@ -247,7 +247,7 @@ func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, k
 		return out, checkErr
 	}
 	if !allowed || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
-		task.Platform == constant.TaskPlatformTokenHub3D ||
+		constant.Is3DTaskPlatform(task.Platform) ||
 		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || isAudioTask != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
 		(row.TaskID > 0 && task.ID != row.TaskID) || (task.PrivateData.VideoSubmissionID != "" && task.PrivateData.VideoSubmissionID != row.ID) ||
 		!modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(&task)) {

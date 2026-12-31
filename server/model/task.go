@@ -230,7 +230,7 @@ func (t *Task) GetResultURL() string {
 	if t.ResultHidden() {
 		return ""
 	}
-	if t.Platform == constant.TaskPlatformTokenHub3D {
+	if constant.Is3DTaskPlatform(t.Platform) {
 		if t.Status != TaskStatusSuccess || (t.PrivateData.BillingState != "" && t.PrivateData.BillingState != TaskBillingSettled) {
 			return ""
 		}

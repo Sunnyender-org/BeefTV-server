@@ -463,6 +463,7 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		tencentMPSSource      = "https://cloud.tencent.com/document/product/862/34173"
 		minimaxSource         = "https://platform.minimaxi.com/document/Price"
 		byteplusSource        = "https://docs.byteplus.com/en/docs/ModelArk/model-pricing"
+		volcSource            = "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh"
 		sandaiSource          = "https://platform.sandai.cn/docs/model-pricing/"
 	)
 
@@ -571,6 +572,12 @@ func DefaultOfficialDisplayPrices() map[string]OfficialModelPrice {
 		out[hy3d.ID] = OfficialModelPrice{
 			PerRequest: ratio_setting.Hy3DCreditPriceCNY,
 			Source:     tencentTokenHubSource,
+		}
+	}
+	for _, seed3d := range ratio_setting.AllArkSeed3DModels() {
+		out[seed3d.ID] = OfficialModelPrice{
+			PerRequest: seed3d.PricePerMCNY,
+			Source:     volcSource,
 		}
 	}
 	out[ratio_setting.HappyWanVideoModel] = OfficialModelPrice{

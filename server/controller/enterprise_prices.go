@@ -139,9 +139,9 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 		if len(enterprisePrices) > 0 {
 			price, ok := ratio_setting.EnterpriseCNYModelPriceFor(p.ModelName)
 			if !ok {
-				_, isHy3D := ratio_setting.Hy3DForModel(p.ModelName)
+				is3D := ratio_setting.IsAny3DModel(p.ModelName)
 				_, isPrevis := ratio_setting.TokenHubPrevisPricingFor(p.ModelName)
-				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); (!isSelf || !spec.SelfHosted) && !ratio_setting.IsSelfHostedVideoDepthModel(p.ModelName) && !isHy3D && !isPrevis {
+				if spec, isSelf := ratio_setting.FalUpscaleForModel(p.ModelName); (!isSelf || !spec.SelfHosted) && !ratio_setting.IsSelfHostedVideoDepthModel(p.ModelName) && !is3D && !isPrevis {
 					continue
 				}
 			}
@@ -209,6 +209,11 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 				row.Unit = "credit"
 				row.PerRequest = ptr(ratio_setting.Hy3DCreditPriceCNY)
 				row.Note = fmt.Sprintf("混元 3D 官方原价按积分结算（1 积分 = ¥%.2f），单次约 %d–%d 积分（¥%.2f–¥%.2f），提交先预留上限并在完成后退还多余预扣。", ratio_setting.Hy3DCreditPriceCNY, spec.MinCredits, spec.MaxCredits, ratio_setting.Hy3DCreditCostCNY(spec.MinCredits), spec.ReserveCNY)
+			} else if spec, ok := ratio_setting.ArkSeed3DForModel(p.ModelName); ok {
+				row.Mode = "per_request"
+				row.Unit = "million_tokens"
+				row.PerRequest = ptr(spec.PricePerMCNY)
+				row.Note = fmt.Sprintf("火山方舟豆包 Seed3D 3.0 官方原价按实际几何与贴图 Token 结算（¥%.2f / 千 Token，即 ¥%.0f / 百万 Token）；仅支持 1–6 张参考图生 3D。Low 档仅白模约 ¥1.12、Low+4K PBR 约 ¥3.04、High+4K PBR 约 ¥4.64，提交按档位预留并在完成后退回多余预扣。", spec.PricePerKCNY, spec.PricePerMCNY)
 			} else if spec, ok := ratio_setting.TokenHubPrevisPricingFor(p.ModelName); ok {
 				row.Mode = "tokens"
 				row.Input = ptr(spec.InputCNYPerM)
@@ -681,7 +686,7 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if ratio_setting.IsSelfHostedVideoDepthModel(lower) {
 		return "media_processing"
 	}
-	if _, ok := ratio_setting.Hy3DForModel(lower); ok {
+	if ratio_setting.IsAny3DModel(lower) {
 		return "3d"
 	}
 	if _, ok := ratio_setting.TokenHubPrevisPricingFor(lower); ok {
@@ -742,6 +747,8 @@ func officialPerRequestRatioLabel(row *enterpriseModelPrice) string {
 	switch strings.ToLower(strings.TrimSpace(row.Unit)) {
 	case "credit":
 		return "每积分"
+	case "million_tokens":
+		return "每百万 Token"
 	case "second":
 		return "每秒"
 	case "minute":

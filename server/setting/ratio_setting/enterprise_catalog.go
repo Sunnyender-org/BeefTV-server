@@ -63,7 +63,7 @@ func EnterprisePricedModelSourceGroup(model string) (string, bool) {
 		if IsSelfHostedVideoDepthModel(model) {
 			return EnterpriseBillingGroup, true
 		}
-		if _, ok := Hy3DForModel(model); ok {
+		if IsAny3DModel(model) {
 			return EnterpriseBillingGroup, true
 		}
 		if _, ok := TokenHubPrevisPricingFor(model); ok {

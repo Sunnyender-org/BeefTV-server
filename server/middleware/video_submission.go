@@ -224,7 +224,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 				}
 				if task.Status == model.TaskStatusFailure {
 					locPrefix := "/v1/videos/"
-					if task.Platform == constant.TaskPlatformTokenHub3D {
+					if constant.Is3DTaskPlatform(task.Platform) {
 						locPrefix = "/v1/3d/tasks/"
 					}
 					c.Header("Location", locPrefix+task.TaskID)
@@ -232,7 +232,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					return
 				}
 				if task.Status != model.TaskStatusSubmitting && task.Status != model.TaskStatusReconciling {
-					if task.Platform == constant.TaskPlatformTokenHub3D {
+					if constant.Is3DTaskPlatform(task.Platform) {
 						c.JSON(http.StatusOK, service.TokenHub3DReceipt(&task))
 						c.Abort()
 						return
@@ -268,7 +268,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 					c.Abort()
 					return
 				}
-				if task.Platform == constant.TaskPlatformTokenHub3D {
+				if constant.Is3DTaskPlatform(task.Platform) {
 					c.Header("Location", "/v1/3d/tasks/"+task.TaskID)
 				} else {
 					c.Header("Location", "/v1/videos/"+task.TaskID)
@@ -326,7 +326,7 @@ func VideoSubmissionGuard() gin.HandlerFunc {
 			buffered.header.Set("Content-Type", "application/json")
 			payload, _ := common.Marshal(gin.H{"error": gin.H{"code": "video_submission_unknown", "message": "Submission requires reconciliation. Do not resubmit with a different Idempotency-Key.", "task_id": row.PublicTaskID, "request_id": row.RequestID}})
 			_, _ = buffered.body.Write(payload)
-			if c.GetString("platform") == string(constant.TaskPlatformTokenHub3D) {
+			if constant.Is3DTaskPlatform(constant.TaskPlatform(c.GetString("platform"))) {
 				buffered.header.Set("Location", "/v1/3d/tasks/"+row.PublicTaskID)
 			} else {
 				buffered.header.Set("Location", "/v1/videos/"+row.PublicTaskID)

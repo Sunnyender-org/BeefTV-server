@@ -434,7 +434,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		ch.Type == constant.ChannelTypeKlingV4 ||
 		ratio_setting.IsTokenHubMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		ratio_setting.IsTokenHubPrevisRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
-		task.Platform == constant.TaskPlatformTokenHub3D ||
+		constant.Is3DTaskPlatform(task.Platform) ||
 		ratio_setting.IsVODMagiRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		ratio_setting.IsVODKlingRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
 		ratio_setting.IsVODPixVerseRoute(ch.Type, ch.Key, task.Group, task.Properties.OriginModelName, task.Properties.UpstreamModelName) ||
@@ -972,6 +972,13 @@ func FinalizePolledTaskBilling(ctx context.Context, adaptor TaskPollingAdaptor, 
 				return false, err
 			}
 			return FinalizeTaskBilling(ctx, task, fromStatus, q, "腾讯云混元 3D 按实际积分官方原价结算")
+		}
+		if isArkSeed3DTask(task) {
+			q, err := arkSeed3DFinalQuota(task)
+			if err != nil {
+				return false, err
+			}
+			return FinalizeTaskBilling(ctx, task, fromStatus, q, "火山方舟豆包 Seed3D 3.0 按实际 Token 官方原价结算")
 		}
 		if isTokenHubPrevisTask(task) {
 			q, err := tokenHubPrevisFinalQuota(task, taskResult)
