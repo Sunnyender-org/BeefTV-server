@@ -417,7 +417,9 @@ func TestVODOGToVega20ProRouting(t *testing.T) {
 		{"auto size stays OG", "image2.6_flare_medium", "1K", "auto", 1, 0, "", "", false, ""},
 		{"gif stays OG", "image2.6_flare_low", "1K", "", 0, 0, "gif", "", false, ""},
 		{"svg stays OG", "image2.6_flare_low", "1K", "", 0, 0, "svg", "", false, ""},
-		{"complexity stays OG", "image2.6_flare_medium", "1K", "", 0, 0, "png", "high", false, ""},
+		{"default complexity medium routes", "image2.6_flare_medium", "1K", "", 0, 0, "png", "medium", true, "2.0-pro-fast-medium"},
+		{"explicit complexity high stays OG", "image2.6_flare_medium", "1K", "", 0, 0, "png", "high", false, ""},
+		{"explicit complexity low stays OG", "image2.6_flare_medium", "1K", "", 0, 0, "png", "low", false, ""},
 		{"legacy image2 stays OG", "image2_medium", "1K", "", 1, 0, "", "", false, ""},
 	}
 	for _, tc := range cases {
@@ -452,6 +454,16 @@ func TestVODOGToVega20ProRouting(t *testing.T) {
 	var ext struct{ AdditionalParameters string }
 	require.NoError(t, common.UnmarshalJsonStr(wireVega["ExtInfo"].(string), &ext))
 	require.JSONEq(t, `{"background":"transparent"}`, ext.AdditionalParameters)
+
+	// Default complexity="medium" injected by desktop clients still routes on OG 2.6.
+	rawDefaultCx, err := (&VODImageAdaptor{}).ConvertImageRequest(c, infoVega, dto.ImageRequest{Prompt: "cat", Complexity: []byte(`"medium"`)})
+	require.NoError(t, err)
+	wireDefaultCx := rawDefaultCx.(map[string]any)
+	require.Equal(t, "wand-vega-image", wireDefaultCx["ModelName"])
+	require.Equal(t, "2.0-pro-fast-medium", wireDefaultCx["ModelVersion"])
+	var extCx struct{ AdditionalParameters string }
+	require.NoError(t, common.UnmarshalJsonStr(wireDefaultCx["ExtInfo"].(string), &extCx))
+	require.JSONEq(t, `{"complexity":"medium"}`, extCx.AdditionalParameters)
 
 	// Kill switch disables routing cleanly without deploy.
 	t.Setenv("VOD_OG_TO_VEGA20PRO", "false")

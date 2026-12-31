@@ -739,7 +739,10 @@ func vodOGToVega20ProEnabled(info *relaycommon.RelayInfo) bool {
 // vodOGToVega20ProVersion routes eligible domestic VOD OG 2.5/2.6 requests to
 // Tencent's bundled wand-vega-image 2.0-pro model whenever list cost is strictly lower.
 func vodOGToVega20ProVersion(ogVersion, resolution, customSize string, fileCount, maskCount int, outputFormat, complexity string) (string, bool) {
-	if maskCount > 0 || fileCount > 6 || complexity != "" {
+	// Desktop clients inject the catalog default complexity="medium" on OG 2.6 calls;
+	// live-verified wand-vega-image 2.0-pro accepts complexity="medium"/"high" (ErrCode=0).
+	// Keep explicit non-default complexity overrides ("low"/"high") on OG 2.6.
+	if maskCount > 0 || fileCount > 6 || (complexity != "" && complexity != "medium") {
 		return "", false
 	}
 	if outputFormat != "" && outputFormat != "png" && outputFormat != "jpeg" {
