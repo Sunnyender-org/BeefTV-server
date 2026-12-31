@@ -1,6 +1,7 @@
 import FeedbackState from '../../../components/workspace/FeedbackState';
 import { formatCNY } from './runtime';
-import { beefTVDocsOrigin, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import { beefTVDocsOrigin, isBeefTVGlobalHost, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import GlobalUSDPricingView from './GlobalUSDPricingView';
 import {
   seedanceDisplayName,
   visibleSeedanceModels,
@@ -2518,6 +2519,9 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
       .then((response) => {
         const models = response?.data?.models;
         if (!Array.isArray(models)) throw new Error('bad payload');
+        if (isBeefTVGlobalHost() && response?.data?.currency && response.data.currency !== 'USD') {
+          throw new Error('Billing currency mismatch');
+        }
         setRows(models);
         const caps = response?.data?.capabilities;
         setCapabilities(caps && typeof caps === 'object' ? caps : {});
@@ -2607,8 +2611,9 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
   }, []);
 
   useEffect(() => {
-    document.title = `模型与价格 | ${siteBrand().title}`;
-    document.documentElement.lang = 'zh-CN';
+    const isEn = isBeefTVGlobalHost();
+    document.title = `${isEn ? 'Models & Pricing' : '模型与价格'} | ${siteBrand().title}`;
+    document.documentElement.lang = isEn ? 'en' : 'zh-CN';
     load();
   }, [load]);
 
@@ -2967,6 +2972,17 @@ const GlobalPricing = ({ allowAdminEdit = false } = {}) => {
       unpriced: adminState.unpriced,
     });
   }, [canEdit, editMode, adminState.loaded, adminState.prices, adminState.grouped, adminState.unpriced, rows]);
+
+  if (isBeefTVGlobalHost()) {
+    return (
+      <GlobalUSDPricingView
+        loading={loading}
+        error={error}
+        rows={rows}
+        onRetry={() => load({ force: true })}
+      />
+    );
+  }
 
   return (
     <>

@@ -512,3 +512,79 @@ func TestParseDescribeTaskDetailOfficialArrayAndVTT(t *testing.T) {
 		t.Fatalf("unexpected WEBVTT single-newline parse: %+v", trVTT)
 	}
 }
+
+func TestBuildEditMediaComposeRequestDefaultProportionalScale(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	imgSha := strings.Repeat("b", 64)
+
+	// Landscape 16:9 canvas: omitted Width/Height defaults to Width="100%" so MPS scales proportionally.
+	landReq, _, err := BuildEditMediaComposeRequest(ComposeSpec{
+		Region:           "na-siliconvalley",
+		Bucket:           "sync-bucket-1250000000",
+		OutputObjectPath: "/sync/mps-out/v1/u1/mjob_land/out.mp4",
+		Width:            1920,
+		Height:           1080,
+		Tracks: []ComposeInputTrack{{
+			Type: "video",
+			Items: []ComposeInputItem{
+				{Type: "video", ObjectKey: "sync/blobs/v1/u1/aa/" + sha, Duration: 5},
+				{Type: "image", ObjectKey: "sync/blobs/v1/u1/bb/" + imgSha, Duration: 2},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("landscape build failed: %v", err)
+	}
+	v0 := landReq.ComposeConfig.Tracks[0].Items[0].Video
+	if v0.Width != "100%" || v0.Height != "" {
+		t.Fatalf("expected landscape video Width=100%% Height='', got Width=%q Height=%q", v0.Width, v0.Height)
+	}
+	i1 := landReq.ComposeConfig.Tracks[0].Items[1].Image
+	if i1.Width != "100%" || i1.Height != "" {
+		t.Fatalf("expected landscape image Width=100%% Height='', got Width=%q Height=%q", i1.Width, i1.Height)
+	}
+
+	// Portrait 9:16 canvas: omitted Width/Height defaults to Height="100%".
+	portReq, _, err := BuildEditMediaComposeRequest(ComposeSpec{
+		Region:           "na-siliconvalley",
+		Bucket:           "sync-bucket-1250000000",
+		OutputObjectPath: "/sync/mps-out/v1/u1/mjob_port/out.mp4",
+		Width:            1080,
+		Height:           1920,
+		Tracks: []ComposeInputTrack{{
+			Type: "video",
+			Items: []ComposeInputItem{
+				{Type: "video", ObjectKey: "sync/blobs/v1/u1/aa/" + sha, Duration: 5},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("portrait build failed: %v", err)
+	}
+	pv0 := portReq.ComposeConfig.Tracks[0].Items[0].Video
+	if pv0.Width != "" || pv0.Height != "100%" {
+		t.Fatalf("expected portrait video Width='' Height=100%%, got Width=%q Height=%q", pv0.Width, pv0.Height)
+	}
+
+	// Explicit caller Width/Height must remain untouched.
+	customReq, _, err := BuildEditMediaComposeRequest(ComposeSpec{
+		Region:           "na-siliconvalley",
+		Bucket:           "sync-bucket-1250000000",
+		OutputObjectPath: "/sync/mps-out/v1/u1/mjob_custom/out.mp4",
+		Width:            1920,
+		Height:           1080,
+		Tracks: []ComposeInputTrack{{
+			Type: "video",
+			Items: []ComposeInputItem{
+				{Type: "video", ObjectKey: "sync/blobs/v1/u1/aa/" + sha, Duration: 5, Width: "640px", Height: "360px"},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("custom build failed: %v", err)
+	}
+	cv0 := customReq.ComposeConfig.Tracks[0].Items[0].Video
+	if cv0.Width != "640px" || cv0.Height != "360px" {
+		t.Fatalf("expected explicit 640px/360px preserved, got Width=%q Height=%q", cv0.Width, cv0.Height)
+	}
+}

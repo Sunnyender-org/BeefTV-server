@@ -24,6 +24,7 @@ For commercial licensing, please contact support@quantumnous.com
 import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { API, formatEnterpriseQuota, getQuotaPerUnit } from './runtime';
+import { isBeefTVGlobalHost } from '../../../helpers/site-brand';
 import { copy, showSuccess } from '../../../helpers/utils.jsx';
 import { normalizePageItems } from './global-console-state.js';
 import {
@@ -45,7 +46,63 @@ import TaskImagePreview from '../../../components/table/task-logs/TaskImagePrevi
 import '../../GlobalConsole/global-console.css';
 import './enterprise-interactions.css';
 
-const COPY = {
+const IS_GLOBAL_EN = isBeefTVGlobalHost();
+
+const COPY = IS_GLOBAL_EN ? {
+  title: 'Task Logs',
+  refresh: 'Refresh tasks',
+  apply: 'Search',
+  reset: 'Reset',
+  loading: 'Loading tasks…',
+  emptyTitle: 'No task records yet',
+  empty: 'Video and image tasks will appear here with progress and billing.',
+  time: 'Time',
+  model: 'Model',
+  status: 'Status',
+  cost: 'Cost',
+  result: 'Result',
+  none: 'None',
+  reserved: 'Held',
+  refunded: 'Refunded',
+  awaiting: 'Pending',
+  pendingNote: 'Generating · Pending settlement',
+  failedNote: 'Failed · Hold refunded',
+  resolution: 'Resolution',
+  unitPrice: 'Unit price',
+  outputDuration: 'Output duration',
+  referenceDuration: 'Reference video',
+  totalDuration: 'Total billed',
+  billedDuration: 'Billed duration',
+  billedTokens: 'Billed tokens',
+  formula: 'Formula',
+  reserve: 'Hold',
+  extra: 'Additional charge',
+  return: 'Refund',
+  final: 'Final cost',
+  duration: 'Total time',
+  queueDuration: 'Queue time',
+  runDuration: 'Run time',
+  taskId: 'Task ID',
+  apiKey: 'API Key',
+  reason: 'Failure reason',
+  preview: 'View result',
+  copy: 'Copy',
+  pagination: 'Task pagination',
+  previous: 'Previous',
+  next: 'Next',
+  show: 'Show details',
+  hide: 'Hide details',
+  loadError: 'Failed to load tasks. Please refresh and try again.',
+  summaryAria: 'Task spend summary',
+  summaryCharged: 'Actual spend',
+  summaryPending: 'In-progress hold',
+  summaryTotal: 'Total tasks',
+  summaryError: 'Summary unavailable',
+  defaultRangeLabel: 'Last 30 days',
+  filteredRangeLabel: 'Filtered',
+  pageLabel: (total, page, pages) =>
+    `${total} total · Page ${page} / ${pages}`,
+} : {
   title: '任务日志',
   refresh: '刷新任务',
   apply: '查询',
@@ -101,7 +158,16 @@ const COPY = {
     `共 ${total} 条 · 第 ${page} / ${pages} 页`,
 };
 
-const STATUS_LABEL = {
+const STATUS_LABEL = IS_GLOBAL_EN ? {
+  SUCCESS: 'Succeeded',
+  FAILURE: 'Failed',
+  IN_PROGRESS: 'Running',
+  QUEUED: 'Queued',
+  SUBMITTED: 'Queued',
+  SUBMITTING: 'Submitting',
+  RECONCILING: 'Reconciling',
+  NOT_START: 'Not started',
+} : {
   SUCCESS: '成功',
   FAILURE: '失败',
   IN_PROGRESS: '进行中',
@@ -116,15 +182,15 @@ export const formatEnterpriseTaskCost = (quota) => formatEnterpriseQuota(quota);
 
 const formatTime = (unix) => {
   const n = Number(unix || 0);
-  if (!n) return '暂无';
-  return new Date(n * 1000).toLocaleString('zh-CN');
+  if (!n) return IS_GLOBAL_EN ? '—' : '暂无';
+  return new Date(n * 1000).toLocaleString(IS_GLOBAL_EN ? 'en-US' : 'zh-CN');
 };
 
-const statusLabel = (status) => STATUS_LABEL[status] || status || '未知';
+const statusLabel = (status) => STATUS_LABEL[status] || status || (IS_GLOBAL_EN ? 'Unknown' : '未知');
 
 const progressLabel = (progress) => {
   const text = String(progress || '').trim();
-  return text || '暂无';
+  return text || (IS_GLOBAL_EN ? '—' : '暂无');
 };
 
 const costLabel = (usage) => {
@@ -148,7 +214,20 @@ const shouldToggleFromRowClick = (event) => {
 
 export const GlobalTaskReceipt = ({ record, id, nowUnix }) => {
   const usage = taskLogUsageFromRecord(record);
-  const timingItems = buildTaskLogTimingItems(record, { nowUnix });
+  const timingItems = buildTaskLogTimingItems(record, {
+    nowUnix,
+    en: IS_GLOBAL_EN,
+    t: IS_GLOBAL_EN
+      ? (key) =>
+          ({
+            已排队: 'Queued',
+            已用时: 'Elapsed',
+            总用时: 'Total time',
+            排队时长: 'Queue time',
+            执行时长: 'Run time',
+          }[key] || key)
+      : undefined,
+  });
   const secondBilling =
     usage.state === TASK_USAGE_FAILED
       ? null
@@ -165,7 +244,7 @@ export const GlobalTaskReceipt = ({ record, id, nowUnix }) => {
     <section className='global-usage-receipt workspace-task-detail' id={id}>
       <div className='workspace-task-detail-grid'>
         <div className='workspace-task-detail-group workspace-task-detail-billing'>
-          <h3>费用明细</h3>
+          <h3>{IS_GLOBAL_EN ? 'Cost breakdown' : '费用明细'}</h3>
           {usage.state !== TASK_USAGE_COMPLETED && (
             <p className='workspace-task-detail-note'>
               {usage.state === TASK_USAGE_PENDING ? COPY.pendingNote : COPY.failedNote}
@@ -257,13 +336,13 @@ export const GlobalTaskReceipt = ({ record, id, nowUnix }) => {
           </dl>
         </div>
         <div className='workspace-task-detail-group'>
-          <h3>任务信息</h3>
+          <h3>{IS_GLOBAL_EN ? 'Task details' : '任务信息'}</h3>
           <dl className='workspace-task-detail-fields'>
             <div>
               <dt>{COPY.taskId}</dt>
               <dd className='workspace-task-detail-id'>
                 <code>{taskId || COPY.none}</code>
-                {taskId && <button type='button' className='global-row-action' aria-label={`复制${COPY.taskId}`} onClick={async () => { if (await copy(taskId)) showSuccess('任务编号已复制'); }}>{COPY.copy}</button>}
+                {taskId && <button type='button' className='global-row-action' aria-label={IS_GLOBAL_EN ? `Copy ${COPY.taskId}` : `复制${COPY.taskId}`} onClick={async () => { if (await copy(taskId)) showSuccess(IS_GLOBAL_EN ? 'Task ID copied' : '任务编号已复制'); }}>{COPY.copy}</button>}
               </dd>
             </div>
             {tokenName && (
@@ -364,7 +443,7 @@ export const GlobalTaskView = ({
             !isSummaryLoading && summaryError
               ? COPY.summaryError
               : !isSummaryLoading && completedCount > 0
-                ? `已结算 ${completedCount.toLocaleString('zh-CN')} 条`
+                ? IS_GLOBAL_EN ? `${completedCount.toLocaleString('en-US')} settled` : `已结算 ${completedCount.toLocaleString('zh-CN')} 条`
                 : '',
           primary: true,
           error: !isSummaryLoading && summaryError,
@@ -378,7 +457,7 @@ export const GlobalTaskView = ({
               : formatEnterpriseTaskCost(summary.pending_reserved_quota),
           detail:
             !isSummaryLoading && !summaryError && pendingCount > 0
-              ? `${pendingCount.toLocaleString('zh-CN')} 条待结算`
+              ? IS_GLOBAL_EN ? `${pendingCount.toLocaleString('en-US')} pending` : `${pendingCount.toLocaleString('zh-CN')} 条待结算`
               : '',
         },
         {
@@ -387,10 +466,10 @@ export const GlobalTaskView = ({
           value:
             loading && isSummaryLoading
               ? '—'
-              : `${totalCount.toLocaleString('zh-CN')} 条`,
+              : IS_GLOBAL_EN ? `${totalCount.toLocaleString('en-US')}` : `${totalCount.toLocaleString('zh-CN')} 条`,
           detail:
             !isSummaryLoading && !summaryError && failedCount > 0
-              ? `${scopeText} · 失败退回 ${failedCount.toLocaleString('zh-CN')} 条`
+              ? IS_GLOBAL_EN ? `${scopeText} · ${failedCount.toLocaleString('en-US')} refunded` : `${scopeText} · 失败退回 ${failedCount.toLocaleString('zh-CN')} 条`
               : scopeText,
         },
       ]
@@ -417,7 +496,7 @@ export const GlobalTaskView = ({
                   aria-hidden='true'
                   className={loading ? 'global-refresh-icon--spinning' : ''}
                 />
-                <span>{loading ? '正在刷新…' : '刷新'}</span>
+                <span>{loading ? (IS_GLOBAL_EN ? 'Refreshing…' : '正在刷新…') : (IS_GLOBAL_EN ? 'Refresh' : '刷新')}</span>
               </button>
             </div>
           </header>
@@ -434,8 +513,8 @@ export const GlobalTaskView = ({
                   <input
                     value={taskId}
                     onChange={(event) => onTaskIdChange?.(event.target.value)}
-                    placeholder='任务编号'
-                    aria-label='任务编号'
+                    placeholder={COPY.taskId}
+                    aria-label={COPY.taskId}
                   />
                 </label>
                 <div className='global-usage-filter-actions'>
@@ -484,15 +563,15 @@ export const GlobalTaskView = ({
                     const isOpen = expanded.has(record.id);
                     const receiptId = `task-receipt-${record.id}`;
                     const statusSubline = timing.isQueued && timing.queueSeconds != null
-                      ? `已排队 ${formatTaskDuration(timing.queueSeconds)}`
+                      ? IS_GLOBAL_EN ? `Queued ${formatTaskDuration(timing.queueSeconds, { en: true })}` : `已排队 ${formatTaskDuration(timing.queueSeconds)}`
                       : timing.isInFlight && record.status === 'IN_PROGRESS'
                         ? [
                             record.progress ? progressLabel(record.progress) : '',
                             timing.queueSeconds != null && timing.queueSeconds > 0
-                              ? `曾排队 ${formatTaskDuration(timing.queueSeconds)}`
+                              ? IS_GLOBAL_EN ? `Waited ${formatTaskDuration(timing.queueSeconds, { en: true })}` : `曾排队 ${formatTaskDuration(timing.queueSeconds)}`
                               : '',
                             timing.runSeconds != null
-                              ? `已执行 ${formatTaskDuration(timing.runSeconds)}`
+                              ? IS_GLOBAL_EN ? `Ran ${formatTaskDuration(timing.runSeconds, { en: true })}` : `已执行 ${formatTaskDuration(timing.runSeconds)}`
                               : '',
                           ]
                             .filter(Boolean)
@@ -510,11 +589,11 @@ export const GlobalTaskView = ({
                               toggle(record.id);
                           }}
                         >
-                          <span data-label='时间'>
+                          <span data-label={COPY.time}>
                             {formatTime(record.submit_time)}
                           </span>
                           <span
-                            data-label='模型'
+                            data-label={COPY.model}
                             className='global-task-identity'
                           >
                             <span className='global-task-model'>
@@ -527,7 +606,7 @@ export const GlobalTaskView = ({
                               </small>
                             ) : null}
                           </span>
-                          <strong data-label='状态'>
+                          <strong data-label={COPY.status}>
                             {statusLabel(record.status)}
                             {statusSubline ? (
                               <small className='global-task-kind tabular-nums'>
@@ -535,8 +614,8 @@ export const GlobalTaskView = ({
                               </small>
                             ) : null}
                           </strong>
-                          <b data-label='费用'>{costLabel(usage)}</b>
-                          <span data-label='结果'>
+                          <b data-label={COPY.cost}>{costLabel(usage)}</b>
+                          <span data-label={COPY.result}>
                             {taskLogResultUrl(record) &&
                             record.result_media_type === 'image' ? (
                               <TaskImagePreview

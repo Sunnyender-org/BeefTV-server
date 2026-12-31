@@ -517,6 +517,7 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 				if err != nil {
 					return nil, 0, fmt.Errorf("track %d item %d: %w", tIdx, iIdx, err)
 				}
+				itemW, itemH := defaultComposeScale(item.Width, item.Height, spec.Width, spec.Height)
 				compiledItems = append(compiledItems, ComposeTrackItem{
 					Type: "Video",
 					Video: &ComposeVideoItem{
@@ -524,8 +525,8 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 						TrackTime:       buildTrackTime(item.TrackStartTime, start, dur),
 						XPos:            item.XPos,
 						YPos:            item.YPos,
-						Width:           item.Width,
-						Height:          item.Height,
+						Width:           itemW,
+						Height:          itemH,
 						AudioOperations: audioOps,
 					},
 				})
@@ -553,6 +554,7 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 				if err != nil {
 					return nil, 0, fmt.Errorf("track %d item %d: %w", tIdx, iIdx, err)
 				}
+				itemW, itemH := defaultComposeScale(item.Width, item.Height, spec.Width, spec.Height)
 				compiledItems = append(compiledItems, ComposeTrackItem{
 					Type: "Image",
 					Image: &ComposeImageItem{
@@ -560,8 +562,8 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 						TrackTime:   buildTrackTime(item.TrackStartTime, start, dur),
 						XPos:        item.XPos,
 						YPos:        item.YPos,
-						Width:       item.Width,
-						Height:      item.Height,
+						Width:       itemW,
+						Height:      itemH,
 					},
 				})
 				cursor = nextCursor
@@ -763,6 +765,18 @@ func buildItemSourceAndTimeline(
 		return nil, 0, 0, cursor, fmt.Errorf("timeline exceeds maximum output duration of %d seconds", int(MaxOutputDurationSeconds))
 	}
 	return src, start, dur, end, nil
+}
+
+func defaultComposeScale(itemWidth, itemHeight string, canvasWidth, canvasHeight int64) (string, string) {
+	w := strings.TrimSpace(itemWidth)
+	h := strings.TrimSpace(itemHeight)
+	if w != "" || h != "" || canvasWidth <= 0 || canvasHeight <= 0 {
+		return w, h
+	}
+	if canvasWidth >= canvasHeight {
+		return "100%", ""
+	}
+	return "", "100%"
 }
 
 func buildTrackTime(explicitStart, effectiveStart, dur float64) *ComposeTrackTime {

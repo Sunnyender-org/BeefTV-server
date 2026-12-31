@@ -128,8 +128,31 @@ func enterpriseCatalogCapabilities(models []dto.OpenAIModels) map[string]enterpr
 	return out
 }
 
+const globalPriceETagPrefix = `W/"beeftv-global-prices-v1-`
+
 func GetEnterpriseCatalog(c *gin.Context) {
-	if middleware.GetSiteContext(c).Market != service.SiteMarketEnterprise {
+	market := middleware.GetSiteContext(c).Market
+	if market == service.SiteMarketGlobal {
+		pricebook := BuildGlobalUSDPublicPricebook()
+		body := gin.H{
+			"models":          pricebook.Rows,
+			"currency":        "USD",
+			"pricebook_id":    pricebook.ID,
+			"pricing_version": pricebook.Version,
+		}
+		etag := computeWeakCatalogETag(globalPriceETagPrefix, body)
+		c.Header("Cache-Control", "private, no-cache")
+		appendVaryHeaders(c, "Accept-Encoding")
+		if etag != "" {
+			c.Header("ETag", etag)
+			if writeNotModifiedIfETagMatches(c, etag) {
+				return
+			}
+		}
+		common.ApiSuccess(c, body)
+		return
+	}
+	if market != service.SiteMarketEnterprise {
 		c.Status(http.StatusNotFound)
 		return
 	}

@@ -57,9 +57,16 @@ const QUEUED_TASK_STATUSES = new Set([
   'NOT_START',
 ]);
 
-export const formatTaskDuration = (seconds) => {
+export const formatTaskDuration = (seconds, { en = false } = {}) => {
   const total = Math.max(0, Math.floor(Number(seconds)));
   if (!Number.isFinite(total)) return '';
+  if (en) {
+    if (total < 60) return `${total}s`;
+    const pad = (n) => String(n).padStart(2, '0');
+    const minutes = Math.floor(total / 60);
+    if (minutes < 60) return `${minutes}m ${pad(total % 60)}s`;
+    return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
+  }
   if (total < 60) return `${total}秒`;
   const pad = (n) => String(n).padStart(2, '0');
   const minutes = Math.floor(total / 60);
@@ -163,7 +170,7 @@ const label = (t, key) => (typeof t === 'function' ? t(key) : key);
 
 export const buildTaskLogTimingItems = (
   record,
-  { t, nowUnix } = {},
+  { t, nowUnix, en = false } = {},
 ) => {
   const timing = taskLogTimingBreakdown(record, nowUnix);
   const items = [];
@@ -173,19 +180,19 @@ export const buildTaskLogTimingItems = (
         t,
         timing.isInFlight ? (timing.isQueued ? '已排队' : '已用时') : '总用时',
       ),
-      value: formatTaskDuration(timing.totalSeconds),
+      value: formatTaskDuration(timing.totalSeconds, { en }),
     });
   }
   if (!timing.isQueued && timing.queueSeconds != null && timing.queueSeconds > 0) {
     items.push({
       key: label(t, '排队时长'),
-      value: formatTaskDuration(timing.queueSeconds),
+      value: formatTaskDuration(timing.queueSeconds, { en }),
     });
   }
   if (timing.runSeconds != null && timing.queueSeconds != null && timing.queueSeconds > 0) {
     items.push({
       key: label(t, '执行时长'),
-      value: formatTaskDuration(timing.runSeconds),
+      value: formatTaskDuration(timing.runSeconds, { en }),
     });
   }
   return items;

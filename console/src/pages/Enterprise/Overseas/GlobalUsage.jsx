@@ -28,7 +28,7 @@ import { useTranslation } from 'react-i18next';
 import { globalDocsOrigin } from './site-context';
 import { RefreshCw } from 'lucide-react';
 import { API } from './runtime';
-import { isBeefTVSite } from '../../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite } from '../../../helpers/site-brand';
 import { formatEnterpriseQuota, getQuotaPerUnit, renderQuota } from './runtime';
 import { copy, showError, showSuccess } from '../../../helpers/utils.jsx';
 import { loadAllApiKeys } from './api-key-list.mjs';
@@ -50,7 +50,98 @@ import { normalizePageItems } from './global-console-state.js';
 import '../../GlobalConsole/global-console.css';
 import './enterprise-interactions.css';
 
-const COPY = {
+const IS_GLOBAL_EN = isBeefTVGlobalHost();
+
+const COPY = IS_GLOBAL_EN ? {
+  refunded: 'Refunded to wallet',
+  refundAmount: 'Refunded amount',
+  copyRequest: 'Copy request ID',
+  copy: 'Copy',
+  pagination: 'Usage pagination',
+  previous: 'Previous',
+  next: 'Next',
+  pageLabel: (total, page, pages) =>
+    `${total} total · Page ${page} / ${pages}`,
+  failedCharge: 'Request failed · Charge unconfirmed',
+  failedChargeHint: 'An API error does not mean you were charged or refunded.',
+  apiExample: 'Example request',
+  spendError: 'Failed to load spend. Please refresh and try again.',
+  taskReserved: 'Held',
+  taskId: 'Task ID:',
+  previousMonth: 'Previous month',
+  nextMonth: 'Next month',
+  clear: 'Clear',
+  today: 'Today',
+  refresh: 'Refresh usage',
+  apply: 'Apply',
+  reset: 'Reset',
+  summaryAria: 'Filtered spend summary',
+  summaryTotalSpend: 'Total spend',
+  summaryRecordCount: 'Records',
+  summaryScope: 'Range',
+  summaryError: 'Summary unavailable',
+  defaultRangeLabel: 'Last 30 days',
+  title: 'Usage',
+  time: 'Time',
+  request: 'Request',
+  model: 'Model',
+  tokenLabel: 'Tokens',
+  cost: 'Cost',
+  emptyTitle: 'No usage records yet',
+  loading: 'Loading usage…',
+  empty: 'No usage records in the last 30 days. Usage appears here after your first request.',
+  tokens: 'tokens',
+  estimated: 'Estimated usage',
+  unknownToken: '—',
+  quickstartCta: 'View docs',
+  chartTitle: 'Daily spend',
+  chartSubtitle: 'Last 14 days',
+  requests: (count) => {
+    const value = Number(count || 0);
+    return `${value} ${value === 1 ? 'request' : 'requests'}`;
+  },
+  breakdownShow: 'Show breakdown',
+  breakdownHide: 'Hide breakdown',
+  breakdownTitle: 'Cost breakdown',
+  breakdownTotal: 'Actual charge',
+  breakdownEstimated: 'Settled from estimated usage; line items unavailable.',
+  breakdownUnavailable: 'No line-item breakdown for this request. Amount shown is the actual charge.',
+  turnMultiCall: 'Includes all model calls in this turn.',
+  turnAbandoned: 'Turn interrupted; settled from estimated hold.',
+  estimatedDetail: {
+    estimated: 'Estimated usage',
+    output: 'Output tokens',
+    completedSearches: 'Completed searches',
+    searchRequests: 'Search requests',
+  },
+  lineLabels: {
+    input: 'Input',
+    cache_read: 'Cache read',
+    cache_write: 'Cache write',
+    cache_write_5m: 'Cache write (5m)',
+    cache_write_1h: 'Cache write (1h)',
+    image_input: 'Image input',
+    audio_input: 'Audio input',
+    output: 'Output',
+    per_request: 'Per request',
+    web_search: 'Web search',
+    file_search: 'File search',
+    image_generation: 'Image generation',
+    adjustment: 'Adjustment',
+  },
+  rateUnits: {
+    [RATE_PER_MILLION_TOKENS]: '/ 1M tokens',
+    [RATE_PER_REQUEST]: '/ request',
+    [RATE_PER_THOUSAND_CALLS]: '/ 1K calls',
+  },
+  quantityUnits: {
+    tokens: (n) => (n === 1 ? 'token' : 'tokens'),
+    requests: (n) => (n === 1 ? 'request' : 'requests'),
+    calls: (n) => (n === 1 ? 'call' : 'calls'),
+  },
+  surcharge: (surcharge) =>
+    `Long-context pricing: ${formatCount(surcharge.contextTokens)} tokens (over ${formatCount(surcharge.thresholdTokens)} threshold). Multipliers: input ${surcharge.inputRatio}, cache ${surcharge.cacheRatio}, output ${surcharge.outputRatio}.`,
+} : {
   refunded: '费用已退回钱包',
   refundAmount: '退回金额',
   copyRequest: '复制请求编号',
@@ -141,12 +232,12 @@ const COPY = {
     `长上下文计价：上下文 ${formatCount(surcharge.contextTokens)} Tokens，超过 ${formatCount(surcharge.thresholdTokens)} 阈值。输入、缓存和输出倍率分别为 ${surcharge.inputRatio}、${surcharge.cacheRatio}、${surcharge.outputRatio}。`,
 };
 
-const formatCount = (value) => Number(value || 0).toLocaleString('zh-CN');
+const formatCount = (value) => Number(value || 0).toLocaleString(IS_GLOBAL_EN ? 'en-US' : 'zh-CN');
 
 export const formatUsdAmount = (usd) => {
   const value = Number(usd || 0);
   const sign = value < 0 ? '-' : '';
-  return `${sign}¥${Math.abs(value).toFixed(6)}`;
+  return `${sign}${IS_GLOBAL_EN ? '$' : '¥'}${Math.abs(value).toFixed(6)}`;
 };
 
 // Unit prices keep at least two decimals and drop noise beyond what the
@@ -155,23 +246,12 @@ export const formatUsdRate = (usd) => {
   const value = Number(usd || 0);
   const fixed = Math.abs(value).toFixed(6);
   const trimmed = fixed.replace(/(\.\d{2}\d*?)0+$/, '$1');
-  return `${value < 0 ? '-' : ''}¥${trimmed}`;
+  return `${value < 0 ? '-' : ''}${IS_GLOBAL_EN ? '$' : '¥'}${trimmed}`;
 };
 
-const MONTHS = [
-  '1月',
-  '2月',
-  '3月',
-  '4月',
-  '5月',
-  '6月',
-  '7月',
-  '8月',
-  '9月',
-  '10月',
-  '11月',
-  '12月',
-];
+const MONTHS = IS_GLOBAL_EN
+  ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  : ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
 
 export const DAILY_USAGE_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -260,7 +340,9 @@ export const describeDailyUsageChart = (series, countLabel = COPY.requests) => {
   }
   const first = series.days[0].label;
   const last = series.days[series.days.length - 1].label;
-  return `从 ${first} 到 ${last}，总消耗 ${formatGlobalUsageSpend(series.totalQuota)}，${countLabel(series.totalCount)}。`;
+  return IS_GLOBAL_EN
+    ? `From ${first} to ${last}, total spend ${formatGlobalUsageSpend(series.totalQuota)}, ${countLabel(series.totalCount)}.`
+    : `从 ${first} 到 ${last}，总消耗 ${formatGlobalUsageSpend(series.totalQuota)}，${countLabel(series.totalCount)}。`;
 };
 
 export function GlobalDailyUsageChart({ series, recordCounts = false }) {
@@ -271,7 +353,7 @@ export function GlobalDailyUsageChart({ series, recordCounts = false }) {
   return <UsageTrendChart series={series} quotaPerUnit={getQuotaPerUnit()}
     formatSpend={formatGlobalUsageSpend} countLabel={countLabel}
     description={describeDailyUsageChart(series, countLabel)}
-    title={recordCounts ? '已结算费用' : COPY.chartTitle} />;
+    title={recordCounts ? (IS_GLOBAL_EN ? 'Settled spend' : '已结算费用') : COPY.chartTitle} />;
 }
 
 const describeLineQuantity = (line) => {
@@ -302,7 +384,7 @@ export function GlobalUsageReceipt({ log, receipt, id }) {
       <section
         className='global-usage-receipt'
         id={id}
-        aria-label={`失败请求 ${log.request_id || log.id}`}
+        aria-label={IS_GLOBAL_EN ? `Failed request ${log.request_id || log.id}` : `失败请求 ${log.request_id || log.id}`}
       >
         <p className='global-usage-receipt-note'>{COPY.failedCharge}</p>
         <p className='global-usage-receipt-note'>{COPY.failedChargeHint}</p>
@@ -326,12 +408,12 @@ export function GlobalUsageReceipt({ log, receipt, id }) {
       <>
         <p className='global-usage-receipt-note'>
           {pending
-            ? '生成中 · 等待结算'
+            ? (IS_GLOBAL_EN ? 'Generating · Pending settlement' : '生成中 · 等待结算')
             : task.task_usage_state === 'failed'
-              ? '失败 · 预扣已退回'
+              ? (IS_GLOBAL_EN ? 'Failed · Hold refunded' : '失败 · 预扣已退回')
               : task.task_delivery_state === 'failed'
-                ? '生成完成 · 文件保存失败'
-                : '已结算'}
+                ? (IS_GLOBAL_EN ? 'Generated · File save failed' : '生成完成 · 文件保存失败')
+                : (IS_GLOBAL_EN ? 'Settled' : '已结算')}
         </p>
         {secondBilling && (
           <p className='global-usage-receipt-note'>{secondBilling}</p>
@@ -344,7 +426,7 @@ export function GlobalUsageReceipt({ log, receipt, id }) {
           </li>
           {!pending && delta !== 0 && (
             <li className='global-usage-receipt-line'>
-              <span>{delta > 0 ? '补扣' : '退回'}</span>
+              <span>{delta > 0 ? (IS_GLOBAL_EN ? 'Additional charge' : '补扣') : (IS_GLOBAL_EN ? 'Refund' : '退回')}</span>
               <span />
               <b>{formatGlobalUsageCost(Math.abs(delta))}</b>
             </li>
@@ -411,14 +493,14 @@ export function GlobalUsageReceipt({ log, receipt, id }) {
     <section
       className='global-usage-receipt'
       id={id}
-      aria-label={`${COPY.breakdownTitle}，请求 ${log.request_id || log.id}`}
+      aria-label={IS_GLOBAL_EN ? `${COPY.breakdownTitle}, request ${log.request_id || log.id}` : `${COPY.breakdownTitle}，请求 ${log.request_id || log.id}`}
     >
       {receipt.turnNote ? (
         <p className='global-usage-receipt-note'>{receipt.turnNote}</p>
       ) : null}
       {body}
       <p className='global-usage-receipt-total'>
-        <span>{pending ? '已预扣' : COPY.breakdownTotal}</span>
+        <span>{pending ? COPY.taskReserved : COPY.breakdownTotal}</span>
         <b>{total}</b>
       </p>
     </section>
@@ -442,7 +524,7 @@ const MONTH_NAMES = [
   'February',
   'March',
   'April',
-  '5月',
+  'May',
   'June',
   'July',
   'August',
@@ -604,17 +686,17 @@ const formatUsageScope = (appliedFilters = {}) => {
   const end = String(appliedFilters?.end || '').trim();
   const rangeLabel =
     start && end
-      ? `${start} 至 ${end}`
+      ? IS_GLOBAL_EN ? `${start} to ${end}` : `${start} 至 ${end}`
       : start
-        ? `${start} 起`
+        ? IS_GLOBAL_EN ? `From ${start}` : `${start} 起`
         : end
-          ? `截至 ${end}（前 30 天）`
+          ? IS_GLOBAL_EN ? `Up to ${end} (prior 30d)` : `截至 ${end}（前 30 天）`
           : COPY.defaultRangeLabel;
   const parts = [];
   const model = String(appliedFilters?.model || '').trim();
   const requestId = String(appliedFilters?.requestId || '').trim();
-  if (model) parts.push(`模型 ${model}`);
-  if (requestId) parts.push(`请求 ${requestId}`);
+  if (model) parts.push(IS_GLOBAL_EN ? `Model ${model}` : `模型 ${model}`);
+  if (requestId) parts.push(IS_GLOBAL_EN ? `Request ${requestId}` : `请求 ${requestId}`);
   return {
     rangeLabel,
     detail: parts.join(' · '),
@@ -678,10 +760,10 @@ export function GlobalUsageView({
         {
           key: 'count',
           label: COPY.summaryRecordCount,
-          value: loading ? '—' : `${formatCount(total)} 条`,
+          value: loading ? '—' : IS_GLOBAL_EN ? `${formatCount(total)}` : `${formatCount(total)} 条`,
           detail:
             !loading && Number(total || 0) > pageSize
-              ? `共 ${formatCount(totalPages)} 页`
+              ? IS_GLOBAL_EN ? `${formatCount(totalPages)} pages` : `共 ${formatCount(totalPages)} 页`
               : '',
         },
         {
@@ -722,7 +804,7 @@ export function GlobalUsageView({
                   aria-hidden='true'
                   className={loading ? 'global-refresh-icon--spinning' : ''}
                 />
-                <span>{loading ? '正在刷新…' : '刷新'}</span>
+                <span>{loading ? (IS_GLOBAL_EN ? 'Refreshing…' : '正在刷新…') : (IS_GLOBAL_EN ? 'Refresh' : '刷新')}</span>
               </button>
             </div>
           </header>
@@ -782,8 +864,8 @@ export function GlobalUsageView({
                     onChange={(event) =>
                       setFilters({ ...filters, model: event.target.value })
                     }
-                    aria-label='模型'
-                    placeholder='模型'
+                    aria-label={COPY.model}
+                    placeholder={COPY.model}
                     list='global-usage-models'
                   />
                   <datalist id='global-usage-models'>
@@ -799,8 +881,8 @@ export function GlobalUsageView({
                       onChange={(value) =>
                         setFilters({ ...filters, start: value })
                       }
-                      placeholder='开始日期'
-                      ariaLabel='开始日期'
+                      placeholder={IS_GLOBAL_EN ? 'Start date' : '开始日期'}
+                      ariaLabel={IS_GLOBAL_EN ? 'Start date' : '开始日期'}
                       open={openDateField === 'start'}
                       onOpenChange={(nextOpen) =>
                         setOpenDateField(nextOpen ? 'start' : null)
@@ -812,8 +894,8 @@ export function GlobalUsageView({
                       onChange={(value) =>
                         setFilters({ ...filters, end: value })
                       }
-                      placeholder='结束日期'
-                      ariaLabel='结束日期'
+                      placeholder={IS_GLOBAL_EN ? 'End date' : '结束日期'}
+                      ariaLabel={IS_GLOBAL_EN ? 'End date' : '结束日期'}
                       open={openDateField === 'end'}
                       onOpenChange={(nextOpen) =>
                         setOpenDateField(nextOpen ? 'end' : null)
@@ -827,7 +909,7 @@ export function GlobalUsageView({
                     onChange={(event) =>
                       setFilters({ ...filters, requestId: event.target.value })
                     }
-                    placeholder='请求编号'
+                    placeholder={IS_GLOBAL_EN ? 'Request ID' : '请求编号'}
                   />
                 </label>
                 <div className='global-usage-filter-actions'>
@@ -875,7 +957,7 @@ export function GlobalUsageView({
               {loading ? (
                 <FeedbackState kind='loading' title={COPY.loading} />
               ) : recordsError ? (
-                <FeedbackState kind='error' title={typeof recordsError === 'string' ? recordsError : '读取用量记录失败，请重试。'} onRetry={onRefresh} />
+                <FeedbackState kind='error' title={typeof recordsError === 'string' ? recordsError : (IS_GLOBAL_EN ? 'Failed to load usage records. Please try again.' : '读取用量记录失败，请重试。')} onRetry={onRefresh} />
               ) : logs.length === 0 ? (
                 <FeedbackState title={COPY.emptyTitle}>
                   <span>{COPY.empty}</span>
@@ -923,16 +1005,16 @@ export function GlobalUsageView({
                             if (shouldToggleFromRowClick(event)) toggle(log.id);
                           }}
                         >
-                          <span data-label='时间'>
+                          <span data-label={COPY.time}>
                             {new Date(
                               Number(log.created_at || 0) * 1000,
-                            ).toLocaleString('zh-CN')}
+                            ).toLocaleString(IS_GLOBAL_EN ? 'en-US' : 'zh-CN')}
                           </span>
                           <span
-                            data-label='请求'
+                            data-label={COPY.request}
                             className='enterprise-request-id'
                           >
-                            <code>{log.request_id || '无请求编号'}</code>
+                            <code>{log.request_id || (IS_GLOBAL_EN ? 'No request ID' : '无请求编号')}</code>
                             {log.request_id && (
                               <button
                                 type='button'
@@ -941,15 +1023,15 @@ export function GlobalUsageView({
                                 onClick={async (event) => {
                                   event.stopPropagation();
                                   if (await copy(log.request_id))
-                                    showSuccess('请求编号已复制');
+                                    showSuccess(IS_GLOBAL_EN ? 'Request ID copied' : '请求编号已复制');
                                 }}
                               >
                                 {COPY.copy}
                               </button>
                             )}
                           </span>
-                          <strong data-label='模型'>
-                            {log.model_name || '模型请求'}
+                          <strong data-label={COPY.model}>
+                            {log.model_name || (IS_GLOBAL_EN ? 'Model request' : '模型请求')}
                           </strong>
                           <span
                             data-label='Tokens'
@@ -960,37 +1042,37 @@ export function GlobalUsageView({
                             }
                             aria-label={
                               tokenSummary.includes(COPY.unknownToken)
-                                ? `输入用量未知，${tokenSummary}`
+                                ? (IS_GLOBAL_EN ? `Input usage unknown, ${tokenSummary}` : `输入用量未知，${tokenSummary}`)
                                 : tokenSummary
                             }
                           >
                             {tokenSummary}
                           </span>
                           <b
-                            data-label='费用'
+                            data-label={COPY.cost}
                             tabIndex={estimatedLabel ? 0 : undefined}
                             aria-label={
                               failed
-                                ? '费用尚未确认'
+                                ? (IS_GLOBAL_EN ? 'Charge unconfirmed' : '费用尚未确认')
                                 : reserved
-                                  ? `已预扣 ${formatGlobalUsageCost(log.quota)}`
+                                  ? `${COPY.taskReserved} ${formatGlobalUsageCost(log.quota)}`
                                   : estimatedLabel
-                                    ? `${formatGlobalUsageCost(log.quota)}. 实际扣费，按估算用量结算`
+                                    ? (IS_GLOBAL_EN ? `${formatGlobalUsageCost(log.quota)}. Settled from estimated usage` : `${formatGlobalUsageCost(log.quota)}. 实际扣费，按估算用量结算`)
                                     : formatGlobalUsageCost(log.quota)
                             }
                             title={estimatedLabel || undefined}
                           >
                             {failed
-                              ? '失败 · '
+                              ? (IS_GLOBAL_EN ? 'Failed · ' : '失败 · ')
                               : reserved
-                                ? '已预扣 '
+                                ? `${COPY.taskReserved} `
                                 : other?.task_usage_state === 'failed'
-                                  ? '失败 · '
+                                  ? (IS_GLOBAL_EN ? 'Failed · ' : '失败 · ')
                                   : ''}
                             {failed
-                              ? '尚未确认'
+                              ? (IS_GLOBAL_EN ? 'Unconfirmed' : '尚未确认')
                               : log.type === 6
-                                ? `退回 ${formatGlobalUsageCost(log.quota)}`
+                                ? (IS_GLOBAL_EN ? `Refund ${formatGlobalUsageCost(log.quota)}` : `退回 ${formatGlobalUsageCost(log.quota)}`)
                                 : formatGlobalUsageCost(log.quota)}
                             {!failed && !reserved && estimatedLabel
                               ? ` ${estimatedLabel}`
@@ -1106,7 +1188,7 @@ const GlobalUsage = () => {
       requestId: String(filters?.requestId || '').trim(),
     };
     if (normalized.start && normalized.end && normalized.start > normalized.end) {
-      showError('开始日期不能晚于结束日期');
+      showError(IS_GLOBAL_EN ? 'Start date cannot be later than end date.' : '开始日期不能晚于结束日期');
       return;
     }
     const version = ++loadVersion.current;
@@ -1145,7 +1227,7 @@ const GlobalUsage = () => {
     try {
       const response = await API.get(`/api/log/self/?${params.toString()}`);
       if (!response.data?.success)
-        throw new Error(response.data?.message || '无法读取用量');
+        throw new Error(response.data?.message || (IS_GLOBAL_EN ? 'Unable to load usage' : '无法读取用量'));
       const dataResponse = await dataPromise;
       if (version !== loadVersion.current) return;
       setLogs(normalizePageItems(response.data.data));
@@ -1170,7 +1252,7 @@ const GlobalUsage = () => {
       setSummary(null);
       setSummaryLoading(false);
       setSummaryError(false);
-      setRecordsError(error?.message || '读取用量记录失败，请重试。');
+      setRecordsError(error?.message || (IS_GLOBAL_EN ? 'Failed to load usage records. Please try again.' : '读取用量记录失败，请重试。'));
       setChartError(true);
 
     } finally {
@@ -1194,7 +1276,7 @@ const GlobalUsage = () => {
       } catch (error) {
         if (active) {
           setKeysError(true);
-          showError('读取密钥失败，请刷新重试。');
+          showError(IS_GLOBAL_EN ? 'Failed to load API keys. Please refresh and try again.' : '读取密钥失败，请刷新重试。');
         }
       } finally {
         if (active) setKeysLoading(false);
