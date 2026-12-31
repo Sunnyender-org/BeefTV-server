@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -371,7 +372,9 @@ func ModelBlockedByExternalAPIPolicy(c *gin.Context, usingGroup, modelName strin
 // when an external manual API key is blocked by global or per-channel policy.
 func ExternalAPIBlockedMessage(c *gin.Context, globalDisabled bool) string {
 	isGlobalEnglish := false
-	if c != nil && c.Request != nil {
+	if explicit := i18n.ExplicitLocaleFromContext(c); explicit != "" {
+		isGlobalEnglish = explicit == i18n.LangEn
+	} else if c != nil && c.Request != nil {
 		site := ResolveSiteContext(c.Request.Host)
 		isGlobalEnglish = site.Market == SiteMarketGlobal && site.Brand != "beeftv"
 	}
@@ -391,7 +394,13 @@ func ExternalAPIBlockedMessage(c *gin.Context, globalDisabled bool) string {
 // concurrency ceiling was hit without revealing the configured number (limits
 // are tuned per customer).
 func ExternalAPIConcurrencyLimitMessage(c *gin.Context) string {
-	if c != nil && c.Request != nil && ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+	isEnglish := false
+	if explicit := i18n.ExplicitLocaleFromContext(c); explicit != "" {
+		isEnglish = explicit == i18n.LangEn
+	} else if c != nil && c.Request != nil && ResolveSiteContext(c.Request.Host).SiteVariant == "global" {
+		isEnglish = true
+	}
+	if isEnglish {
 		return "External API key concurrency limit reached. Retry shortly or contact support to raise it."
 	}
 	return "外部 API Key 已达到并发上限，请稍后重试，或联系客服调整并发"

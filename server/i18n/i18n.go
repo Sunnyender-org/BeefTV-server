@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	LangZhCN    = "zh-CN"
-	LangZhTW    = "zh-TW"
-	LangEn      = "en"
-	DefaultLang = LangEn // Fallback to English if language not supported
+	LangZhCN             = "zh-CN"
+	LangZhTW             = "zh-TW"
+	LangEn               = "en"
+	DefaultLang          = LangEn // Fallback to English if language not supported
+	ExplicitLocaleHeader = "X-BeefTV-Locale"
 )
 
 //go:embed locales/*.yaml
@@ -180,6 +181,66 @@ func PinnedLangFromContext(c *gin.Context) string {
 	return ""
 }
 
+// ParseExplicitLocale validates an explicit UI locale token (such as from
+// X-BeefTV-Locale) into a supported server language, returning "" for empty,
+// unknown, or malformed tags so callers fall back to host-pinned defaults.
+func ParseExplicitLocale(raw string) string {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "" {
+		return ""
+	}
+	normalized = strings.ReplaceAll(normalized, "_", "-")
+	parts := strings.Split(normalized, "-")
+	for _, part := range parts {
+		if part == "" {
+			return ""
+		}
+		for i := 0; i < len(part); i++ {
+			ch := part[i]
+			if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+				return ""
+			}
+		}
+	}
+	switch parts[0] {
+	case "zh":
+		if len(parts) == 1 {
+			return LangZhCN
+		}
+		for _, sub := range parts[1:] {
+			switch sub {
+			case "tw", "hk", "mo", "hant":
+				return LangZhTW
+			case "cn", "sg", "hans":
+				return LangZhCN
+			default:
+				return ""
+			}
+		}
+		return LangZhCN
+	case "en":
+		if len(parts) == 1 {
+			return LangEn
+		}
+		if len(parts) == 2 && (len(parts[1]) == 2 || len(parts[1]) == 3) {
+			return LangEn
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+// ExplicitLocaleFromContext returns a validated supported locale explicitly
+// requested by a BeefTV desktop/web client via X-BeefTV-Locale, or "" when
+// absent or unrecognized so callers fall back to host-pinned site defaults.
+func ExplicitLocaleFromContext(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	return ParseExplicitLocale(c.GetHeader(ExplicitLocaleHeader))
+}
+
 // SiteLangFromContext returns the locale pinned by the request Host, or "".
 func SiteLangFromContext(c *gin.Context) string {
 	if c == nil || c.Request == nil || siteLangResolverFunc == nil {
@@ -197,7 +258,8 @@ func SiteLangFromContext(c *gin.Context) string {
 
 // GetLangFromContext extracts the language setting from gin context
 // It checks multiple sources in priority order:
-//  0. Locale pinned for a rebuilt context (PinLang), or by the request Host
+//  0. Locale pinned for a rebuilt context (PinLang), explicit UI locale header
+//     (X-BeefTV-Locale), or site default pinned by the request Host
 //     (domestic site => zh-CN, global site => en)
 //  1. User settings (ContextKeyUserSetting) - if already loaded (e.g., by TokenAuth)
 //  2. Lazy load user language from cache/DB using user ID
@@ -208,12 +270,15 @@ func GetLangFromContext(c *gin.Context) string {
 		return DefaultLang
 	}
 
-	// 0. The public entry host decides the language. A user browsing the
-	// global site must never receive Chinese just because their profile or
-	// browser prefers it, and vice versa for the domestic site. A context
-	// rebuilt without that Host carries the same decision as a pin, which must
-	// rank here rather than below the user profile.
+	// 0. A context pin (rebuilt async context) wins first, followed by an
+	// explicit UI locale header (X-BeefTV-Locale) from BeefTV desktop/web
+	// clients, then the public entry host default (domestic => zh-CN,
+	// global => en). Generic browser Accept-Language still ranks below the
+	// host default so domestic users on English-OS browsers stay in Chinese.
 	if lang := PinnedLangFromContext(c); lang != "" {
+		return lang
+	}
+	if lang := ExplicitLocaleFromContext(c); lang != "" {
 		return lang
 	}
 	if lang := SiteLangFromContext(c); lang != "" {

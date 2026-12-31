@@ -44,17 +44,42 @@ function applyIdentityHeader(config, userId) {
   return config;
 }
 
+function applyLocaleHeader(config, locale) {
+  if (!locale) return config;
+  const headers = config.headers || {};
+  const hasExplicit =
+    typeof headers.has === 'function'
+      ? headers.has('X-BeefTV-Locale')
+      : Boolean(headers['X-BeefTV-Locale'] || headers['x-beeftv-locale']);
+  if (!hasExplicit) {
+    if (typeof headers.set === 'function') {
+      headers.set('X-BeefTV-Locale', locale);
+    } else {
+      headers['X-BeefTV-Locale'] = locale;
+    }
+  }
+  config.headers = headers;
+  return config;
+}
+
 export function configureAPIInstance(
   instance,
-  { getUserScope, onResponseError, getIdentityHeader },
+  { getUserScope, onResponseError, getIdentityHeader, getLocaleHeader },
 ) {
   if (
-    typeof getIdentityHeader === 'function' &&
+    (typeof getIdentityHeader === 'function' ||
+      typeof getLocaleHeader === 'function') &&
     instance.interceptors?.request?.use
   ) {
-    instance.interceptors.request.use((config) =>
-      applyIdentityHeader(config, getIdentityHeader()),
-    );
+    instance.interceptors.request.use((config) => {
+      if (typeof getIdentityHeader === 'function') {
+        applyIdentityHeader(config, getIdentityHeader());
+      }
+      if (typeof getLocaleHeader === 'function') {
+        applyLocaleHeader(config, getLocaleHeader());
+      }
+      return config;
+    });
   }
   const requestCache = createGetRequestCache({
     request: instance.get.bind(instance),

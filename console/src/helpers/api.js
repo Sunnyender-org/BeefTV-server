@@ -25,6 +25,7 @@ import {
 } from './utils';
 import { buildOAuthStatePath, readStoredAffCode } from './affiliate-capture';
 import axios from 'axios';
+import i18next from 'i18next';
 import { MESSAGE_ROLES } from '../constants/playground.constants';
 import { modelSupportsReasoning } from './model-capabilities';
 import { bindAPIRefresh, configureAPIInstance } from './api-instance';
@@ -56,6 +57,17 @@ function createAPIInstance() {
     getUserScope: requestUserScope,
     onResponseError: showError,
     getIdentityHeader: getUserIdFromLocalStorage,
+    getLocaleHeader: () => {
+      const lang = String(i18next?.language || '').trim();
+      if (!lang) return '';
+      const lower = lang.toLowerCase();
+      if (lower.startsWith('en')) return 'en';
+      if (lower === 'zh-tw' || lower.startsWith('zh-tw-') || lower === 'zh-hk' || lower.startsWith('zh-hant')) {
+        return 'zh-TW';
+      }
+      if (lower.startsWith('zh')) return 'zh-CN';
+      return '';
+    },
   });
   invalidateCurrentGetCache = configured.invalidate;
   return instance;

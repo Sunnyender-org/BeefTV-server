@@ -72,8 +72,15 @@ func isBeefTVEnglishSite(c *gin.Context) bool {
 	return i18n.GetLangFromContext(c) == i18n.LangEn
 }
 
+func isBeefTVEnglishCopy(c *gin.Context) bool {
+	if explicit := i18n.ExplicitLocaleFromContext(c); explicit != "" {
+		return explicit == i18n.LangEn
+	}
+	return isBeefTVEnglishSite(c)
+}
+
 func beefTVSiteMsg(c *gin.Context, zh, en string) string {
-	if isBeefTVEnglishSite(c) {
+	if isBeefTVEnglishCopy(c) {
 		return en
 	}
 	return zh
@@ -187,7 +194,7 @@ func writeBeefTVDomainError(c *gin.Context, err error) {
 		status = http.StatusInternalServerError
 	}
 	msg := err.Error()
-	if isBeefTVEnglishSite(c) {
+	if isBeefTVEnglishCopy(c) {
 		if en, ok := beefTVDomainErrorMessageEn(err); ok {
 			msg = en
 		} else if status == http.StatusInternalServerError {

@@ -747,6 +747,65 @@ func TestManagedSyncImageProjectionProdRateLimitAndPolicyNormalization(t *testin
 		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotCodeOnly.Error.UserMessage)
 	})
 
+	t.Run("explicit_locale_header_overrides_site_default_for_cross_locale_ui", func(t *testing.T) {
+		i18n.SetSiteLangResolver(SiteLocaleForHost)
+		t.Cleanup(func() { i18n.SetSiteLangResolver(nil) })
+
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 429, "response_type": "application/json"}).Error)
+		task.Status = model.TaskStatusFailure
+		task.PrivateData.FailureErrorCode = "rate_limit_exceeded"
+		task.FailReason = "Requests rate limit exceeded, please try again later. For details, see"
+		require.NoError(t, task.Update())
+		putProjectionReceipt(t, f, row, []byte(`{"error":{"code":"rate_limit_exceeded","message":"Requests rate limit exceeded, please try again later. For details, see"}}`))
+
+		gin.SetMode(gin.TestMode)
+
+		// Without explicit header, Host pinning still wins over Accept-Language.
+		wDefault := httptest.NewRecorder()
+		cDefault, _ := gin.CreateTestContext(wDefault)
+		cDefault.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/media/tasks/persisted-attempt", nil)
+		cDefault.Request.Host = "beeftv.cn"
+		cDefault.Request.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		cDefault.Set("id", caller.UserID)
+		cDefault.Set("token_id", caller.TokenID)
+		cDefault.Set("token_site_scope", caller.Market)
+		require.Equal(t, i18n.LangZhCN, MediaTaskCallerFromContext(cDefault).Lang)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.cn/v1/media/tasks/persisted-attempt", nil)
+		c.Request.Host = "beeftv.cn"
+		c.Request.Header.Set(i18n.ExplicitLocaleHeader, "en")
+		c.Set("id", caller.UserID)
+		c.Set("token_id", caller.TokenID)
+		c.Set("token_site_scope", caller.Market)
+		enOnDomestic := MediaTaskCallerFromContext(c)
+		require.Equal(t, i18n.LangEn, enOnDomestic.Lang)
+		require.Contains(t, ExternalAPIBlockedMessage(c, false), "restricted to BeefTV")
+		require.Contains(t, ExternalAPIConcurrencyLimitMessage(c), "concurrency limit")
+
+		gotEN, err := ResolveManagedImageTask(context.Background(), enOnDomestic, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "The generation channel is currently busy; no charge was incurred, please retry later", gotEN.Error.UserMessage)
+
+		w2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(w2)
+		c2.Request = httptest.NewRequest(http.MethodGet, "https://beeftv.ai/v1/media/tasks/persisted-attempt", nil)
+		c2.Request.Host = "beeftv.ai"
+		c2.Request.Header.Set(i18n.ExplicitLocaleHeader, "zh-CN")
+		c2.Set("id", caller.UserID)
+		c2.Set("token_id", caller.TokenID)
+		c2.Set("token_site_scope", caller.Market)
+		zhOnGlobal := MediaTaskCallerFromContext(c2)
+		require.Equal(t, i18n.LangZhCN, zhOnGlobal.Lang)
+		require.Contains(t, ExternalAPIBlockedMessage(c2, false), "暂不支持外部 API Key")
+		require.Contains(t, ExternalAPIConcurrencyLimitMessage(c2), "外部 API Key 已达到并发上限")
+
+		gotZH, err := ResolveManagedImageTask(context.Background(), zhOnGlobal, "persisted-attempt")
+		require.NoError(t, err)
+		require.Equal(t, "当前生成通道繁忙，本次未扣费，请稍后重试", gotZH.Error.UserMessage)
+	})
+
 	t.Run("raw_db_error_under_upstream_error_never_leaks_to_user_message", func(t *testing.T) {
 		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{"response_code": 500, "response_type": "application/json"}).Error)
 		task.Status = model.TaskStatusFailure

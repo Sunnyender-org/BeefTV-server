@@ -384,6 +384,19 @@ func ReferenceAssetUsesChinese(c *gin.Context, info *RelayInfo) bool {
 	if lang := i18n.PinnedLangFromContext(c); lang != "" {
 		return strings.HasPrefix(strings.ToLower(lang), "zh")
 	}
+	if lang := i18n.ExplicitLocaleFromContext(c); lang != "" {
+		return strings.HasPrefix(strings.ToLower(lang), "zh")
+	}
+	if info != nil && len(info.RequestHeaders) > 0 {
+		for k, v := range info.RequestHeaders {
+			if strings.EqualFold(strings.TrimSpace(k), i18n.ExplicitLocaleHeader) {
+				if lang := i18n.ParseExplicitLocale(v); lang != "" {
+					return strings.HasPrefix(strings.ToLower(lang), "zh")
+				}
+				break
+			}
+		}
+	}
 	if lang := i18n.SiteLangFromContext(c); lang != "" {
 		return strings.HasPrefix(strings.ToLower(lang), "zh")
 	}

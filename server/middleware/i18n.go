@@ -19,9 +19,14 @@ func I18n() gin.HandlerFunc {
 }
 
 // detectLanguage determines the language preference for the request
-// Priority: 0. Locale pinned by the request Host -> 1. User setting (if logged in) -> 2. Accept-Language header -> 3. Default language
+// Priority: 0a. Explicit X-BeefTV-Locale header -> 0b. Locale pinned by the request Host -> 1. User setting (if logged in) -> 2. Accept-Language header -> 3. Default language
 func detectLanguage(c *gin.Context) string {
-	// 0. The public entry host is authoritative (domestic => zh-CN, global => en)
+	// 0a. Explicit UI locale header from BeefTV desktop/web clients
+	if lang := i18n.ExplicitLocaleFromContext(c); lang != "" {
+		return lang
+	}
+
+	// 0b. The public entry host is authoritative (domestic => zh-CN, global => en)
 	if lang := i18n.SiteLangFromContext(c); lang != "" {
 		return lang
 	}
