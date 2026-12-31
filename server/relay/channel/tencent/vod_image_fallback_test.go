@@ -22,17 +22,17 @@ import (
 )
 
 func TestVODGPTFallbackPreservesRetailPriceAndRequestedTier(t *testing.T) {
-	for _, tc := range []struct{ alias, family, quality, size, version, resolution, pixels string }{
-		{"gpt-image-2", "image2", "auto", "auto", "image2_medium", "1K", "1024x1024"},
-		{"gpt-image-2", "image2", "low", "1536x1024", "image2_low", "1K", "1536x1024"},
-		{"gpt-image-2.5", "image2.5_flare", "medium", "auto", "image2.5_flare_medium", "1K", "auto"},
-		{"gpt-image-2.5", "image2.5_flare", "high", "2048x2048", "image2.5_flare_high", "2K", "2048x2048"},
-		{"gpt-image-2.5-flare", "image2.5_flare", "medium", "3840x2160", "image2.5_flare_medium", "4K", "3840x2160"},
-		{"gpt-image-2.5-sunburst", "image2.5_sunburst", "high", "1024x1536", "image2.5_sunburst_high", "1K", "1024x1536"},
-		{"gpt-image-2.6", "image2.6_flare", "low", "auto", "image2.6_flare_low", "1K", "auto"},
-		{"gpt-image-2.6", "image2.6_flare", "xhigh", "2048x2048", "image2.6_flare_xhigh", "2K", "2048x2048"},
-		{"gpt-image-2.6-flare", "image2.6_flare", "max", "3840x2160", "image2.6_flare_max", "4K", "3840x2160"},
-		{"gpt-image-2.6-sunburst", "image2.6_sunburst", "high", "1024x1536", "image2.6_sunburst_high", "1K", "1024x1536"},
+	for _, tc := range []struct{ alias, family, quality, size, version, resolution, pixels, wantModel, wantVersion string }{
+		{"gpt-image-2", "image2", "auto", "auto", "image2_medium", "1K", "1024x1024", "OG", "image2_medium"},
+		{"gpt-image-2", "image2", "low", "1536x1024", "image2_low", "1K", "1536x1024", "OG", "image2_low"},
+		{"gpt-image-2.5", "image2.5_flare", "medium", "auto", "image2.5_flare_medium", "1K", "auto", "OG", "image2.5_flare_medium"},
+		{"gpt-image-2.5", "image2.5_flare", "high", "2048x2048", "image2.5_flare_high", "2K", "2048x2048", "wand-vega-image", "2.0-pro-fast-high"},
+		{"gpt-image-2.5-flare", "image2.5_flare", "medium", "3840x2160", "image2.5_flare_medium", "4K", "3840x2160", "wand-vega-image", "2.0-pro-fast-medium"},
+		{"gpt-image-2.5-sunburst", "image2.5_sunburst", "high", "1024x1536", "image2.5_sunburst_high", "1K", "1024x1536", "wand-vega-image", "2.0-pro-precise-high"},
+		{"gpt-image-2.6", "image2.6_flare", "low", "auto", "image2.6_flare_low", "1K", "auto", "OG", "image2.6_flare_low"},
+		{"gpt-image-2.6", "image2.6_flare", "xhigh", "2048x2048", "image2.6_flare_xhigh", "2K", "2048x2048", "wand-vega-image", "2.0-pro-fast-xhigh"},
+		{"gpt-image-2.6-flare", "image2.6_flare", "max", "3840x2160", "image2.6_flare_max", "4K", "3840x2160", "wand-vega-image", "2.0-pro-fast-max"},
+		{"gpt-image-2.6-sunburst", "image2.6_sunburst", "high", "1024x1536", "image2.6_sunburst_high", "1K", "1024x1536", "wand-vega-image", "2.0-pro-precise-high"},
 	} {
 		t.Run(tc.alias+"/"+tc.quality, func(t *testing.T) {
 			info := vodTestInfo(vodImageBaseURL)
@@ -42,7 +42,8 @@ func TestVODGPTFallbackPreservesRetailPriceAndRequestedTier(t *testing.T) {
 			wire, err := (&VODImageAdaptor{}).ConvertImageRequest(nil, info, r)
 			require.NoError(t, err)
 			body := decodeJSONMap(t, wire)
-			require.Equal(t, tc.version, body["ModelVersion"])
+			require.Equal(t, tc.wantModel, body["ModelName"])
+			require.Equal(t, tc.wantVersion, body["ModelVersion"])
 			require.Equal(t, tc.resolution, body["OutputConfig"].(map[string]any)["Resolution"])
 			require.Equal(t, float64(2), body["OutputConfig"].(map[string]any)["OutputImageCount"])
 			require.Len(t, body["FileInfos"], 1)

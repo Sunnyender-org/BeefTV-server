@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -275,7 +277,15 @@ func (a *VODImageAdaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.
 			parameters["background"] = background
 		}
 	}
-	body := map[string]any{"SubAppId": id, "ModelName": "OG", "ModelVersion": version, "Prompt": request.Prompt, "OutputConfig": out}
+	a.modelName = "OG"
+	if vodOGToVega20ProEnabled(info) {
+		if vegaVersion, ok := vodOGToVega20ProVersion(version, resolution, a.customSize, len(files), masks, opts.OutputFormat, opts.Complexity); ok {
+			a.modelName = "wand-vega-image"
+			a.modelVersion = vegaVersion
+			common.SysLog("vod_image route model=" + info.OriginModelName + " og=" + version + "/" + resolution + " -> wand-vega-image/" + vegaVersion + " refs=" + strconv.Itoa(len(files)))
+		}
+	}
+	body := map[string]any{"SubAppId": id, "ModelName": a.modelName, "ModelVersion": a.modelVersion, "Prompt": request.Prompt, "OutputConfig": out}
 	if len(parameters) > 0 {
 		encodedParameters, err := common.Marshal(parameters)
 		if err != nil {
@@ -686,4 +696,96 @@ func (a *VODImageAdaptor) NormalizeImageResponse(c *gin.Context, resp *http.Resp
 
 func transientVODQueryError(code string) bool {
 	return code == "InternalError" || strings.HasPrefix(code, "InternalError.") || code == "RequestLimitExceeded" || strings.HasPrefix(code, "RequestLimitExceeded.") || code == "ServiceUnavailable" || code == "ResourceUnavailable"
+}
+
+// Domestic VOD list prices (CNY/image), source: Tencent VOD docs (2026-12-30).
+// Live-verified against domestic VOD (2026-12-31):
+// - Text-to-image bills Vega2.0pro_inputtext once per task (0.5 input image = ¥0.045); OG 2.5/2.6 does not.
+// - Image-to-image bills Vega2.0pro_inputimage (¥0.09/ref vs OG ¥0.10/ref) and NO inputtext.
+// - Rejects AdditionalParameters.size="auto" (ErrCode 70000).
+// - Verified OutputImageCount=2, jpeg, custom size 1536x1024 / 1024x1024, and transparent RGBA PNG.
+const (
+	vodVega20ProRelativePrice = 0.9
+	vodOGInputImageCNY        = 0.10
+	vodVegaInputImageCNY      = 0.09
+	vodVegaInputTextCNY       = 0.045
+)
+
+var (
+	vodResolutionIndex = map[string]int{"1K": 0, "2K": 1, "4K": 2}
+	vodOG25ListPrices  = map[string][3]float64{
+		"low":    {0.036, 0.080, 0.100},
+		"medium": {0.078, 0.182, 0.227},
+		"high":   {0.316, 0.710, 0.890},
+		"xhigh":  {0.561, 1.263, 1.584},
+		"max":    {1.249, 2.839, 3.561},
+	}
+	vodOG26PriceOverrides = map[string][3]float64{
+		"low":    {0.151, 0.336, 0.420},
+		"medium": {0.257, 0.601, 0.749},
+	}
+)
+
+func vodOGToVega20ProEnabled(info *relaycommon.RelayInfo) bool {
+	if raw := strings.TrimSpace(os.Getenv("VOD_OG_TO_VEGA20PRO")); raw == "0" || strings.EqualFold(raw, "false") {
+		return false
+	}
+	if info != nil && info.WalletMarket == model.WalletMarketGlobal {
+		return false
+	}
+	return true
+}
+
+// vodOGToVega20ProVersion routes eligible domestic VOD OG 2.5/2.6 requests to
+// Tencent's bundled wand-vega-image 2.0-pro model whenever list cost is strictly lower.
+func vodOGToVega20ProVersion(ogVersion, resolution, customSize string, fileCount, maskCount int, outputFormat, complexity string) (string, bool) {
+	if maskCount > 0 || fileCount > 6 || complexity != "" {
+		return "", false
+	}
+	if outputFormat != "" && outputFormat != "png" && outputFormat != "jpeg" {
+		return "", false
+	}
+	if strings.EqualFold(strings.TrimSpace(customSize), "auto") {
+		return "", false
+	}
+	var variant, quality string
+	var is26 bool
+	switch {
+	case strings.HasPrefix(ogVersion, "image2.5_flare_"):
+		variant, quality = "fast", strings.TrimPrefix(ogVersion, "image2.5_flare_")
+	case strings.HasPrefix(ogVersion, "image2.5_sunburst_"):
+		variant, quality = "precise", strings.TrimPrefix(ogVersion, "image2.5_sunburst_")
+	case strings.HasPrefix(ogVersion, "image2.6_flare_"):
+		variant, quality, is26 = "fast", strings.TrimPrefix(ogVersion, "image2.6_flare_"), true
+	case strings.HasPrefix(ogVersion, "image2.6_sunburst_"):
+		variant, quality, is26 = "precise", strings.TrimPrefix(ogVersion, "image2.6_sunburst_"), true
+	default:
+		return "", false
+	}
+	tier, ok := vodResolutionIndex[resolution]
+	if !ok {
+		return "", false
+	}
+	og25Out, ok := vodOG25ListPrices[quality]
+	if !ok {
+		return "", false
+	}
+	ogOut := og25Out
+	if is26 {
+		if override, hasOverride := vodOG26PriceOverrides[quality]; hasOverride {
+			ogOut = override
+		}
+	}
+	// Unified per-image cost check: for t2i (fileCount==0) include Vega2.0pro_inputtext
+	// (live-verified charged once per task; conservative for n>1). For i2i, live logs
+	// confirmed inputtext is not charged and Vega input image is ¥0.09 vs OG ¥0.10.
+	ogCost := ogOut[tier] + float64(fileCount)*vodOGInputImageCNY
+	vegaCost := og25Out[tier]*vodVega20ProRelativePrice + float64(fileCount)*vodVegaInputImageCNY
+	if fileCount == 0 {
+		vegaCost += vodVegaInputTextCNY
+	}
+	if vegaCost < ogCost {
+		return "2.0-pro-" + variant + "-" + quality, true
+	}
+	return "", false
 }

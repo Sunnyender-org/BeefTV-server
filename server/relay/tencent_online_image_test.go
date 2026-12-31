@@ -106,7 +106,9 @@ func TestTencentImageOnlineExecutorUsesFrozenTiersAndPersistsOriginalTask(t *tes
 					if provider == "vod" {
 						if r.Header.Get("X-TC-Action") == "CreateAigcImageTask" {
 							submits++
-							require.Equal(t, "image2.5_flare_max", body["ModelVersion"])
+							// 2K max (both t2i and 2-ref i2i) routes to wand-vega-image 2.0-pro-fast-max.
+							require.Equal(t, "wand-vega-image", body["ModelName"])
+							require.Equal(t, "2.0-pro-fast-max", body["ModelVersion"])
 							require.Equal(t, "2K", body["OutputConfig"].(map[string]any)["Resolution"])
 							if edit {
 								require.Len(t, body["FileInfos"], 2)

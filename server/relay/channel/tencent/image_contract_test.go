@@ -121,7 +121,20 @@ func TestTencentImageAllTiersConvertToExactProviderParameters(t *testing.T) {
 						body, err := a.ConvertImageRequest(ctx, info, r)
 						require.NoError(t, err)
 						wire := body.(map[string]any)
-						require.Equal(t, tc.family+"_"+q, wire["ModelVersion"])
+						// Independent expectation table (never calls helper under test).
+						wantModel, wantVersion := "OG", tc.family+"_"+q
+						if tc.family != "image2" && mode != "mask" {
+							variant := "fast"
+							if strings.Contains(tc.family, "sunburst") {
+								variant = "precise"
+							}
+							t2iCheaper := (q == "high" && resolution != "1K") || q == "xhigh" || q == "max"
+							if mode == "reference" || t2iCheaper {
+								wantModel, wantVersion = "wand-vega-image", "2.0-pro-"+variant+"-"+q
+							}
+						}
+						require.Equal(t, wantModel, wire["ModelName"])
+						require.Equal(t, wantVersion, wire["ModelVersion"])
 						require.Equal(t, resolution, wire["OutputConfig"].(map[string]any)["Resolution"])
 						require.Equal(t, r.N, wire["OutputConfig"].(map[string]any)["OutputImageCount"])
 						if mode == "text" {

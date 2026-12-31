@@ -9,9 +9,9 @@ import (
 )
 
 func TestVODFallbackUsesPublicModelTierSnapshotWithoutRepricing(t *testing.T) {
-	for _, tc := range []struct{ model, family, requested, effective string }{
-		{"gpt-image-2", "image2", "low", "low"},
-		{"gpt-image-2.5-flare", "image2.5_flare", "auto", "medium"},
+	for _, tc := range []struct{ model, family, requested, effective, wantModel, wantVersion string }{
+		{"gpt-image-2", "image2", "low", "low", "OG", "image2_low"},
+		{"gpt-image-2.5-flare", "image2.5_flare", "auto", "medium", "wand-vega-image", "2.0-pro-fast-medium"},
 	} {
 		info := vodTestInfo(vodImageBaseURL)
 		info.OriginModelName, info.UpstreamModelName = tc.model, "vod/OG/"+tc.family
@@ -21,7 +21,8 @@ func TestVODFallbackUsesPublicModelTierSnapshotWithoutRepricing(t *testing.T) {
 		wire, err := (&VODImageAdaptor{}).ConvertImageRequest(nil, info, r)
 		require.NoError(t, err)
 		body := decodeJSONMap(t, wire)
-		require.Equal(t, tc.family+"_"+tc.effective, body["ModelVersion"])
+		require.Equal(t, tc.wantModel, body["ModelName"])
+		require.Equal(t, tc.wantVersion, body["ModelVersion"])
 		require.Same(t, p, info.PriceData.ImagePricing)
 		require.Equal(t, tc.model, info.OriginModelName)
 		p.Quality = "high"

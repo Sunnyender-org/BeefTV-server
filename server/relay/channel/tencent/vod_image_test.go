@@ -385,3 +385,111 @@ func TestVODImage26GIFAndSVGAndComplexityWire(t *testing.T) {
 		require.Error(t, err, bad)
 	}
 }
+
+func TestVODOGToVega20ProRouting(t *testing.T) {
+	cases := []struct {
+		name         string
+		ogVersion    string
+		res          string
+		customSize   string
+		files, masks int
+		format       string
+		complexity   string
+		wantOK       bool
+		wantVersion  string
+	}{
+		{"2.6 low 1K t2i routes", "image2.6_flare_low", "1K", "", 0, 0, "", "", true, "2.0-pro-fast-low"},
+		{"2.6 med 1K t2i routes", "image2.6_flare_medium", "1K", "", 0, 0, "", "", true, "2.0-pro-fast-medium"},
+		{"2.6 med 2K sunburst routes", "image2.6_sunburst_medium", "2K", "", 0, 0, "", "", true, "2.0-pro-precise-medium"},
+		{"2.5 low 1K t2i stays OG", "image2.5_flare_low", "1K", "", 0, 0, "", "", false, ""},
+		{"2.5 med 1K t2i stays OG", "image2.5_flare_medium", "1K", "", 0, 0, "", "", false, ""},
+		{"2.5 med 2K t2i stays OG", "image2.5_flare_medium", "2K", "", 0, 0, "", "", false, ""},
+		{"2.5 high 1K t2i stays OG", "image2.5_flare_high", "1K", "", 0, 0, "", "", false, ""},
+		{"2.6 high 1K t2i stays OG", "image2.6_flare_high", "1K", "", 0, 0, "", "", false, ""},
+		{"2.5 high 2K t2i routes", "image2.5_flare_high", "2K", "", 0, 0, "", "", true, "2.0-pro-fast-high"},
+		{"2.6 high 4K t2i routes", "image2.6_sunburst_high", "4K", "", 0, 0, "", "", true, "2.0-pro-precise-high"},
+		{"2.5 xhigh 1K t2i routes", "image2.5_flare_xhigh", "1K", "", 0, 0, "", "", true, "2.0-pro-fast-xhigh"},
+		{"2.5 max 1K t2i routes", "image2.5_flare_max", "1K", "", 0, 0, "", "", true, "2.0-pro-fast-max"},
+		{"2.5 low 1K i2i routes", "image2.5_flare_low", "1K", "", 1, 0, "", "", true, "2.0-pro-fast-low"},
+		{"2.5 med 1K 6 refs routes", "image2.5_sunburst_medium", "1K", "", 6, 0, "", "", true, "2.0-pro-precise-medium"},
+		{"7 refs stays OG", "image2.6_flare_medium", "2K", "", 7, 0, "", "", false, ""},
+		{"mask stays OG", "image2.6_flare_medium", "2K", "", 2, 1, "", "", false, ""},
+		{"auto size stays OG", "image2.6_flare_medium", "1K", "auto", 1, 0, "", "", false, ""},
+		{"gif stays OG", "image2.6_flare_low", "1K", "", 0, 0, "gif", "", false, ""},
+		{"svg stays OG", "image2.6_flare_low", "1K", "", 0, 0, "svg", "", false, ""},
+		{"complexity stays OG", "image2.6_flare_medium", "1K", "", 0, 0, "png", "high", false, ""},
+		{"legacy image2 stays OG", "image2_medium", "1K", "", 1, 0, "", "", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := vodOGToVega20ProVersion(tc.ogVersion, tc.res, tc.customSize, tc.files, tc.masks, tc.format, tc.complexity)
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.wantVersion, got)
+		})
+	}
+
+	// End-to-end ConvertImageRequest checks: non-routed call without Init() still sets ModelName="OG",
+	// and transparent background routes to wand-vega-image with png + background=transparent.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+
+	infoOG := vodTestInfo(vodImageBaseURL)
+	infoOG.UpstreamModelName = "vod/OG/image2.5_flare_low/1K"
+	rawOG, err := (&VODImageAdaptor{}).ConvertImageRequest(c, infoOG, dto.ImageRequest{Prompt: "cat"})
+	require.NoError(t, err)
+	wireOG := rawOG.(map[string]any)
+	require.Equal(t, "OG", wireOG["ModelName"])
+	require.Equal(t, "image2.5_flare_low", wireOG["ModelVersion"])
+
+	infoVega := vodTestInfo(vodImageBaseURL)
+	infoVega.UpstreamModelName = "vod/OG/image2.6_flare_medium/1K"
+	rawVega, err := (&VODImageAdaptor{}).ConvertImageRequest(c, infoVega, dto.ImageRequest{Prompt: "cat", Background: []byte(`"transparent"`)})
+	require.NoError(t, err)
+	wireVega := rawVega.(map[string]any)
+	require.Equal(t, "wand-vega-image", wireVega["ModelName"])
+	require.Equal(t, "2.0-pro-fast-medium", wireVega["ModelVersion"])
+	require.Equal(t, "png", wireVega["OutputConfig"].(map[string]any)["OutputFormat"])
+	var ext struct{ AdditionalParameters string }
+	require.NoError(t, common.UnmarshalJsonStr(wireVega["ExtInfo"].(string), &ext))
+	require.JSONEq(t, `{"background":"transparent"}`, ext.AdditionalParameters)
+
+	// Kill switch disables routing cleanly without deploy.
+	t.Setenv("VOD_OG_TO_VEGA20PRO", "false")
+	rawOff, err := (&VODImageAdaptor{}).ConvertImageRequest(c, infoVega, dto.ImageRequest{Prompt: "cat"})
+	require.NoError(t, err)
+	require.Equal(t, "OG", rawOff.(map[string]any)["ModelName"])
+	require.Equal(t, "image2.6_flare_medium", rawOff.(map[string]any)["ModelVersion"])
+	t.Setenv("VOD_OG_TO_VEGA20PRO", "")
+
+	// Global market never uses domestic CNY cost table routing.
+	infoGlobal := vodTestInfo(vodImageBaseURL)
+	infoGlobal.UpstreamModelName = "vod/OG/image2.6_flare_medium/1K"
+	infoGlobal.WalletMarket = "global"
+	rawGlobal, err := (&VODImageAdaptor{}).ConvertImageRequest(c, infoGlobal, dto.ImageRequest{Prompt: "cat"})
+	require.NoError(t, err)
+	require.Equal(t, "OG", rawGlobal.(map[string]any)["ModelName"])
+	require.Equal(t, "image2.6_flare_medium", rawGlobal.(map[string]any)["ModelVersion"])
+
+	// Exhaustive cost invariant: every routed combo must be strictly cheaper than OG list cost.
+	for _, fam := range []string{"image2.5_flare", "image2.5_sunburst", "image2.6_flare", "image2.6_sunburst"} {
+		for _, q := range []string{"low", "medium", "high", "xhigh", "max"} {
+			for res, idx := range map[string]int{"1K": 0, "2K": 1, "4K": 2} {
+				for _, refs := range []int{0, 1, 6} {
+					ogBase := vodOG25ListPrices[q][idx]
+					if strings.HasPrefix(fam, "image2.6_") {
+						if ov, ok := vodOG26PriceOverrides[q]; ok {
+							ogBase = ov[idx]
+						}
+					}
+					ogTotal := ogBase + float64(refs)*vodOGInputImageCNY
+					vegaTotal := vodOG25ListPrices[q][idx]*vodVega20ProRelativePrice + float64(refs)*vodVegaInputImageCNY
+					if refs == 0 {
+						vegaTotal += vodVegaInputTextCNY
+					}
+					_, routed := vodOGToVega20ProVersion(fam+"_"+q, res, "", refs, 0, "", "")
+					require.Equal(t, vegaTotal < ogTotal, routed, "%s_%s/%s refs=%d", fam, q, res, refs)
+				}
+			}
+		}
+	}
+}
