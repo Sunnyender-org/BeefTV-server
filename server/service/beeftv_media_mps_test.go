@@ -829,7 +829,7 @@ func TestBeefTVMediaLabelComposeStartTimeAndStaleQueuedRecovery(t *testing.T) {
 	require.NotNil(t, labelCC)
 	labelTracks, _ := labelCC["Tracks"].([]any)
 	require.Len(t, labelTracks, 2)
-	titleTrack, _ := labelTracks[1].(map[string]any)
+	titleTrack, _ := labelTracks[0].(map[string]any)
 	require.Equal(t, "Title", titleTrack["Type"])
 
 	// 3. Stale queued job (> 120s without MPSTaskID) recovers via failAndRefund on poll, and cancelled ctx settles cleanly via WithoutCancel

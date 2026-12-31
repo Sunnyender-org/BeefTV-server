@@ -2063,16 +2063,6 @@ func buildLabelComposeSpec(
 		Container:        "mp4",
 		Tracks: []tencentmps.ComposeInputTrack{
 			{
-				Type: "video",
-				Items: []tencentmps.ComposeInputItem{{
-					Type:            "video",
-					ObjectKey:       objectKey,
-					SourceStartTime: srcStart,
-					SourceDuration:  srcDur,
-					Duration:        estSeconds,
-				}},
-			},
-			{
 				Type: "title",
 				Items: []tencentmps.ComposeInputItem{{
 					Type:      "subtitle",
@@ -2080,6 +2070,16 @@ func buildLabelComposeSpec(
 					Duration:  estSeconds,
 					FontSize:  36,
 					FontColor: "#FFFFFFFF",
+				}},
+			},
+			{
+				Type: "video",
+				Items: []tencentmps.ComposeInputItem{{
+					Type:            "video",
+					ObjectKey:       objectKey,
+					SourceStartTime: srcStart,
+					SourceDuration:  srcDur,
+					Duration:        estSeconds,
 				}},
 			},
 		},

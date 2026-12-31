@@ -120,3 +120,14 @@ func TestWan3GlobalPublicPriceTiers(t *testing.T) {
 	require.InDelta(t, .85, row.OfficialPriceRatios["Per second"], 1e-9)
 	require.Contains(t, row.PricingNote, "reference video seconds")
 }
+
+func TestHappyWanGlobalPublicPriceMode(t *testing.T) {
+	row := buildGlobalUSDPublicPriceRow("happywan", ratio_setting.GlobalUSDModelPrice{Mode: "per_request", PerRequestUSD: 0.05})
+	require.Equal(t, "second", row.Unit)
+	require.Equal(t, "combined_seconds", row.VideoPricingMode)
+
+	prime := buildGlobalUSDPublicPriceRow("happywan-prime", ratio_setting.GlobalUSDModelPrice{Mode: "per_request", PerRequestUSD: 0.1})
+	require.Equal(t, "second", prime.Unit)
+	require.Equal(t, "seconds", prime.VideoPricingMode)
+	require.NotEmpty(t, prime.VideoInputPerSecondUSD)
+}

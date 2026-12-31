@@ -166,6 +166,12 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 		row.Unit = publicPriceUnitRequest
 		if ratio_setting.IsAliOmniVideoModel(name) {
 			row.Unit = publicPriceUnitSecond
+			inputRatio := ratio_setting.AliOmniInputVideoRatio(name)
+			if inputRatio > 0 && math.Abs(inputRatio-1.0) > 1e-9 {
+				row.VideoPricingMode = "seconds"
+			} else {
+				row.VideoPricingMode = "combined_seconds"
+			}
 			if shape, ok := ratio_setting.ResolveVideoUSDShape(name); ok && price.PerRequestUSD > 0 && len(shape.ResolutionMultipliers) > 0 {
 				row.PerSecondUSD = make(map[string]float64, len(shape.ResolutionMultipliers))
 				if shape.InputVideoSecondRatio > 0 && math.Abs(shape.InputVideoSecondRatio-1.0) > 1e-9 {

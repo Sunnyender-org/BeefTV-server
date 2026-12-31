@@ -175,10 +175,16 @@ type ComposeStyles struct {
 	Subtitle *ComposeSubtitleStyle `json:"Subtitle,omitempty"`
 }
 
-// ComposeSubtitleStyle configures subtitle font size and RGBA hex color.
+// ComposeSubtitleStyle configures subtitle typography, layout, and outline styling.
 type ComposeSubtitleStyle struct {
-	FontSize  string `json:"FontSize,omitempty"`
-	FontColor string `json:"FontColor,omitempty"`
+	FontType     string `json:"FontType,omitempty"`
+	FontSize     string `json:"FontSize,omitempty"`
+	FontColor    string `json:"FontColor,omitempty"`
+	FontAlign    string `json:"FontAlign,omitempty"`
+	MarginBottom string `json:"MarginBottom,omitempty"`
+	Height       string `json:"Height,omitempty"`
+	BorderWidth  string `json:"BorderWidth,omitempty"`
+	BorderColor  string `json:"BorderColor,omitempty"`
 }
 
 // ComposeTrack represents one official MPS track ("Video", "Audio", or "Title").
@@ -447,8 +453,14 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 			Id:   id,
 			Type: "Subtitle",
 			Subtitle: &ComposeSubtitleStyle{
-				FontSize:  sizeStr,
-				FontColor: normColor,
+				FontType:     "SimHei",
+				FontSize:     sizeStr,
+				FontColor:    normColor,
+				FontAlign:    "Center",
+				MarginBottom: "6%",
+				Height:       "16%",
+				BorderWidth:  "2px",
+				BorderColor:  "#000000FF",
 			},
 		})
 		return id, nil
@@ -703,6 +715,20 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 		return nil, 0, errors.New("compose requires at least one media input file")
 	}
 
+	// Per Tencent Cloud MPS EditMedia contract, earlier-indexed tracks render ON TOP of later-indexed tracks.
+	// Place Title (subtitle) tracks before Video/Audio tracks so full-frame video never occludes burned-in subtitles.
+	orderedTracks := make([]ComposeTrack, 0, len(compiledTracks))
+	for _, tr := range compiledTracks {
+		if tr.Type == "Title" {
+			orderedTracks = append(orderedTracks, tr)
+		}
+	}
+	for _, tr := range compiledTracks {
+		if tr.Type != "Title" {
+			orderedTracks = append(orderedTracks, tr)
+		}
+	}
+
 	return &EditMediaRequest{
 		FileInfos: fileInfos,
 		OutputStorage: &TaskOutputStorage{
@@ -718,7 +744,7 @@ func BuildEditMediaComposeRequest(spec ComposeSpec) (*EditMediaRequest, float64,
 			TargetInfo: target,
 			Canvas:     canvas,
 			Styles:     styles,
-			Tracks:     compiledTracks,
+			Tracks:     orderedTracks,
 		},
 		SessionId: strings.TrimSpace(spec.SessionID),
 	}, math.Round(maxEnd*1e6) / 1e6, nil

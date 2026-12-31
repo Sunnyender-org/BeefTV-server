@@ -94,6 +94,10 @@ func TestBuildEditMediaComposeRequestOfficialWireContract(t *testing.T) {
 	if len(req.ComposeConfig.Styles) != 1 || req.ComposeConfig.Styles[0].Subtitle.FontColor != "#FFFFFFFF" {
 		t.Fatalf("unexpected Styles: %+v", req.ComposeConfig.Styles)
 	}
+	subStyle := req.ComposeConfig.Styles[0].Subtitle
+	if subStyle.FontType != "SimHei" || subStyle.FontAlign != "Center" || subStyle.MarginBottom == "" || subStyle.Height == "" || subStyle.BorderWidth == "" || subStyle.BorderColor == "" {
+		t.Fatalf("expected full subtitle layout/outline style fields, got %+v", subStyle)
+	}
 
 	raw, _ := json.Marshal(req)
 	var wire map[string]any
@@ -105,13 +109,13 @@ func TestBuildEditMediaComposeRequestOfficialWireContract(t *testing.T) {
 	}
 	cc := wire["ComposeConfig"].(map[string]any)
 	tracks := cc["Tracks"].([]any)
-	// Subtitle track mapped to "Title"
-	titleTrack := tracks[2].(map[string]any)
+	// Subtitle track mapped to "Title" and placed BEFORE Video so video never occludes subtitles (MPS Z-order: earlier = on top).
+	titleTrack := tracks[0].(map[string]any)
 	if titleTrack["Type"] != "Title" {
-		t.Fatalf("expected subtitle track mapped to Title, got %v", titleTrack["Type"])
+		t.Fatalf("expected Title track at index 0 for MPS Z-order, got %v", titleTrack["Type"])
 	}
 	// Check official item keys ("Video", "Transition", "Image", "Empty")
-	vTrack := tracks[0].(map[string]any)
+	vTrack := tracks[1].(map[string]any)
 	vItems := vTrack["Items"].([]any)
 	firstItem := vItems[0].(map[string]any)
 	vBody := firstItem["Video"].(map[string]any)
