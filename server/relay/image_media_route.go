@@ -18,14 +18,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func isSelfHostedBiRefNetRoute(info *relaycommon.RelayInfo, adaptor channel.Adaptor) bool {
+func selfHostedUtilityImageModelForRoute(info *relaycommon.RelayInfo, adaptor channel.Adaptor) string {
 	if info == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeOpenAI {
-		return false
+		return ""
 	}
 	if _, ok := adaptor.(*openai.Adaptor); !ok {
-		return false
+		return ""
 	}
-	return service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName) == service.SelfHostedBiRefNetModel
+	resolved := service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName)
+	if service.IsSelfHostedUtilityImageModel(resolved) {
+		return resolved
+	}
+	return ""
+}
+
+func isSelfHostedBiRefNetRoute(info *relaycommon.RelayInfo, adaptor channel.Adaptor) bool {
+	return selfHostedUtilityImageModelForRoute(info, adaptor) != ""
 }
 
 // Called after model mapping and adapter initialization on every attempt. A
@@ -37,14 +45,21 @@ func prepareDirectImageRoute(c *gin.Context, info *relaycommon.RelayInfo, adapto
 	if err := service.ValidateImageDeliveryPreference(c); err != nil {
 		return directImageRequestError(err)
 	}
-	selfHostedBiRefNet := isSelfHostedBiRefNetRoute(info, adaptor)
+	selfHostedUtilityModel := selfHostedUtilityImageModelForRoute(info, adaptor)
+	selfHostedBiRefNet := selfHostedUtilityModel != ""
 	if selfHostedBiRefNet {
 		if err := service.ValidateSelfHostedOpenAIBaseURL(info.ChannelBaseUrl); err != nil {
 			return types.NewErrorWithStatusCode(&service.OnlineExperienceSafeChannelRetryError{Cause: err}, types.ErrorCodeConvertRequestFailed, http.StatusServiceUnavailable)
 		}
 		isMultipart := strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
-		if err := service.ValidateSelfHostedBiRefNetRequest(info.RelayMode == relayconstant.RelayModeImagesEdits, isMultipart, request); err != nil {
-			return directImageRequestError(err)
+		var valErr error
+		if selfHostedUtilityModel == service.SelfHostedScene3DModel {
+			valErr = service.ValidateSelfHostedScene3DRequest(info.RelayMode == relayconstant.RelayModeImagesEdits, isMultipart, request)
+		} else {
+			valErr = service.ValidateSelfHostedBiRefNetRequest(info.RelayMode == relayconstant.RelayModeImagesEdits, isMultipart, request)
+		}
+		if valErr != nil {
+			return directImageRequestError(valErr)
 		}
 	}
 	info.ImageMediaProtocol = c.GetHeader(service.MediaProtocolHeader)
@@ -140,8 +155,44 @@ func convertImageForRoute(c *gin.Context, info *relaycommon.RelayInfo, adaptor c
 		request.Watermark = &watermark
 	}
 	isMultipart := strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
-	selfHostedJSONEdit := isSelfHostedBiRefNetRoute(info, adaptor) && info.RelayMode == relayconstant.RelayModeImagesEdits && !isMultipart
-	if info.ImageMediaProtocol == service.ManagedMediaProtocolV1 || selfHostedJSONEdit {
+	selfHostedUtilityModel := selfHostedUtilityImageModelForRoute(info, adaptor)
+	selfHostedJSONEdit := selfHostedUtilityModel != "" && info.RelayMode == relayconstant.RelayModeImagesEdits && !isMultipart
+	if selfHostedJSONEdit {
+		editDesc := "image edit/matting"
+		if selfHostedUtilityModel == service.SelfHostedScene3DModel {
+			editDesc = "single-image 3D reconstruction"
+		}
+		validatedURL, err := service.ExtractSelfHostedSingleImageEditRef(selfHostedUtilityModel, editDesc, true, false, &request)
+		if err != nil {
+			return nil, err
+		}
+		// Rebuild a strict allowlisted JSON wire payload so dual-key objects or extra fields cannot bypass SSRF checks.
+		modelRaw, err := common.Marshal(request.Model)
+		if err != nil {
+			return nil, err
+		}
+		imageRaw, err := common.Marshal([]string{validatedURL})
+		if err != nil {
+			return nil, err
+		}
+		promptRaw, err := common.Marshal(request.Prompt)
+		if err != nil {
+			return nil, err
+		}
+		fields := map[string]json.RawMessage{
+			"model":  modelRaw,
+			"image":  imageRaw,
+			"prompt": promptRaw,
+			"n":      json.RawMessage(`1`),
+		}
+		if rf := strings.TrimSpace(request.ResponseFormat); rf != "" {
+			if rfRaw, rfErr := common.Marshal(rf); rfErr == nil {
+				fields["response_format"] = rfRaw
+			}
+		}
+		return fields, nil
+	}
+	if info.ImageMediaProtocol == service.ManagedMediaProtocolV1 {
 		// Verified ordinary OpenAI JSON edits must not enter the legacy converter,
 		// which downloads URL references and constructs multipart media in the API.
 		if _, ok := adaptor.(*openai.Adaptor); ok {

@@ -108,7 +108,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if (info.PriceData.ImagePricing != nil || managedImageRoute) && c.Request.MultipartForm != nil && request.Size != "" {
 		c.Request.MultipartForm.Value["size"] = []string{request.Size}
 	}
-	requiresConversion := info.ImageMediaProtocol == service.ManagedMediaProtocolV1
+	requiresConversion := info.ImageMediaProtocol == service.ManagedMediaProtocolV1 || isSelfHostedBiRefNetRoute(info, adaptor)
 	if extension, ok := adaptor.(interface {
 		RequiresImageRequestConversion(*relaycommon.RelayInfo) bool
 	}); ok {
@@ -395,7 +395,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 					if waitErr := imageWaitWithContext(c.Request.Context(), delay); waitErr != nil {
 						break
 					}
-					common.SysLog(fmt.Sprintf("self-hosted birefnet 429 retry channel=%d model=%s attempt=%d delay=%s", info.ChannelId, info.OriginModelName, attempt+1, delay))
+					common.SysLog(fmt.Sprintf("self-hosted utility image 429 retry channel=%d model=%s attempt=%d delay=%s", info.ChannelId, info.OriginModelName, attempt+1, delay))
 					capture = &syncImageCapture{}
 					retryResp, retryErr := adaptor.DoRequest(c, info, bytes.NewReader(jsonPayload))
 					if retryErr != nil {

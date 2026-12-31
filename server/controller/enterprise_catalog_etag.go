@@ -164,6 +164,7 @@ var enterpriseModelDisplayNames = map[string]string{
 	"flashvsr-plus-beeftv":              "短视频超分",
 	"seedvr2-beeftv":                    "高清图片超分",
 	"birefnet-beeftv":                   "BiRefNet 图片抠图",
+	"scene-3d-beeftv":                   "单图 3D 场景重建",
 	"video-depth-anything-small-beeftv": "Video Depth Anything Small",
 	"beeftv-web-search":                 "联网搜索",
 	"beeftv-web-fetch":                  "网页读取",

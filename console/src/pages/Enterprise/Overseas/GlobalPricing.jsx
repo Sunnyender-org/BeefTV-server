@@ -309,6 +309,12 @@ const MEDIA_PROCESSING_FEATURES = {
     project: '视频深度动作捕捉',
     showModelId: true,
   },
+  'scene-3d-beeftv': {
+    order: 11,
+    featureName: '单图 3D 场景重建',
+    project: '3D 导演片场重建',
+    showModelId: true,
+  },
 };
 
 export function mediaProcessingSpec(row) {

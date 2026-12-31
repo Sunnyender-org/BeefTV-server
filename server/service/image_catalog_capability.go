@@ -44,7 +44,11 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 			continue
 		}
 		if explicit, ok := settings.ImageCapabilities[row.Model]; ok {
-			if IsSelfHostedBiRefNetModel(row.Model) && !SelfHostedOpenAIChannelReady(row.ChannelId) {
+			mappedUpstream, mapErr := resolveOnlineExperienceMappedModel(row.Model, row.ChannelModelMapping)
+			if mapErr != nil {
+				continue
+			}
+			if IsSelfHostedUtilityImageModel(ResolveSelfHostedUtilityOpenAIModel(row.Model, mappedUpstream)) && !SelfHostedOpenAIChannelReady(row.ChannelId) {
 				continue
 			}
 			if validImageCatalogCapability(explicit) {
@@ -61,7 +65,7 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 		}
 		if routes, managed := settings.ImageRoutes[row.Model]; managed {
 			for _, route := range routes {
-				if ResolveSelfHostedUtilityOpenAIModel(row.Model, route.UpstreamModel) == SelfHostedBiRefNetModel && !SelfHostedOpenAIChannelReady(row.ChannelId) {
+				if IsSelfHostedUtilityImageModel(ResolveSelfHostedUtilityOpenAIModel(row.Model, route.UpstreamModel)) && !SelfHostedOpenAIChannelReady(row.ChannelId) {
 					continue
 				}
 				c := nativeImageCatalogCapabilityForRoute(row.ChannelType, row.Model, route.UpstreamModel)
@@ -117,7 +121,7 @@ func ResolveImageCatalogCapabilities(groups []string) (map[string]*dto.ImageCapa
 		if e != nil {
 			continue
 		}
-		if ResolveSelfHostedUtilityOpenAIModel(row.Model, upstream) == SelfHostedBiRefNetModel && !SelfHostedOpenAIChannelReady(row.ChannelId) {
+		if IsSelfHostedUtilityImageModel(ResolveSelfHostedUtilityOpenAIModel(row.Model, upstream)) && !SelfHostedOpenAIChannelReady(row.ChannelId) {
 			continue
 		}
 		if constant.IsAliDashScopeAsyncImageProtocol(row.ChannelType, row.Model, upstream, settings.AliImageProtocol) {
@@ -199,8 +203,10 @@ func aliAsyncImageCatalogCapability() *dto.ImageCapabilityConfig {
 }
 
 func nativeImageCatalogCapabilityForRoute(channelType int, publicModel, upstream string) *dto.ImageCapabilityConfig {
-	if channelType == constant.ChannelTypeOpenAI && ResolveSelfHostedUtilityOpenAIModel(publicModel, upstream) == SelfHostedBiRefNetModel {
-		return nativeImageCatalogCapability(channelType, SelfHostedBiRefNetModel)
+	if channelType == constant.ChannelTypeOpenAI {
+		if utilModel := ResolveSelfHostedUtilityOpenAIModel(publicModel, upstream); IsSelfHostedUtilityImageModel(utilModel) {
+			return nativeImageCatalogCapability(channelType, utilModel)
+		}
 	}
 	if channelType == constant.ChannelTypeVolcEngine && dto.SeedreamFamily(publicModel) != "" {
 		if _, ok := dto.SeedreamRouteFamily(publicModel, upstream); !ok {
@@ -217,6 +223,12 @@ func nativeImageCatalogCapability(channelType int, upstream string) *dto.ImageCa
 		c.References.MaxImages = 1
 		c.Size = dto.ImageSizeConfig{Parameter: "none"}
 		c.TransparentBackground.Supported = true
+		c.MaxOutputs = 1
+		return c
+	}
+	if channelType == constant.ChannelTypeOpenAI && IsSelfHostedScene3DModel(upstream) {
+		c.References.MaxImages = 1
+		c.Size = dto.ImageSizeConfig{Parameter: "none"}
 		c.MaxOutputs = 1
 		return c
 	}

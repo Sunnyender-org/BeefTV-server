@@ -18,6 +18,7 @@ var (
 		"flux.1-",
 		"moss-image-",
 		"birefnet-beeftv",
+		"scene-3d-beeftv",
 	}
 	OpenAITextModels = []string{
 		"gpt-",

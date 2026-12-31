@@ -563,10 +563,17 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 			mf = c.Request.MultipartForm
 		}
 
-		// 写入所有非文件字段
+		selfHostedUtilityImage := service.IsSelfHostedUtilityImageModel(
+			service.ResolveSelfHostedUtilityOpenAIModel(info.OriginModelName, info.UpstreamModelName),
+		)
+
+		// 写入非文件字段：自部署工具模型（birefnet / scene-3d）严格白名单，防止透传恶意 URL 字段绕过 SSRF 校验
 		if mf != nil {
 			for key, values := range mf.Value {
 				if key == "model" {
+					continue
+				}
+				if selfHostedUtilityImage && key != "response_format" {
 					continue
 				}
 				for _, value := range values {
@@ -600,6 +607,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 						return nil, errors.New("image is required")
 					}
 				}
+			}
+			if selfHostedUtilityImage && len(imageFiles) != 1 {
+				return nil, fmt.Errorf("%s requires exactly 1 uploaded image file", request.Model)
 			}
 
 			// Process all image files

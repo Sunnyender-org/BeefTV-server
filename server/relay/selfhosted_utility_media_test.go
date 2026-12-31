@@ -26,6 +26,133 @@ func TestSelfHostedBiRefNetAndQwen3TTSEndpointsAndGuards(t *testing.T) {
 	t.Run("endpoint discovery exposes media-only endpoints (never chat)", func(t *testing.T) {
 		require.Equal(t, []constant.EndpointType{constant.EndpointTypeAudioSpeech}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, service.SelfHostedQwen3TTSModel))
 		require.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, service.SelfHostedBiRefNetModel))
+		require.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, service.SelfHostedScene3DModel))
+	})
+
+	t.Run("scene-3d-beeftv supports multipart and JSON edits, preserves scene_3d metadata, and enforces constraints", func(t *testing.T) {
+		one := uint(1)
+		two := uint(2)
+		adaptor := &openai.Adaptor{}
+
+		makeEditCtx := func(path, contentType string, managed bool) (*gin.Context, *relaycommon.RelayInfo) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			c.Request.Header.Set("Content-Type", contentType)
+			if managed {
+				c.Request.Header.Set(service.MediaProtocolHeader, service.ManagedMediaProtocolV1)
+			}
+			mode := relayconstant.RelayModeImagesEdits
+			if strings.HasSuffix(path, "/generations") {
+				mode = relayconstant.RelayModeImagesGenerations
+			}
+			info := &relaycommon.RelayInfo{
+				RelayMode:       mode,
+				OriginModelName: service.SelfHostedScene3DModel,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType:       constant.ChannelTypeOpenAI,
+					ChannelBaseUrl:    "https://203.0.113.10",
+					UpstreamModelName: service.SelfHostedScene3DModel,
+				},
+			}
+			return c, info
+		}
+
+		// Valid multipart /v1/images/edits without prompt (desktop Director Stage V2 default request)
+		cMp, infoMp := makeEditCtx("/v1/images/edits", "multipart/form-data; boundary=test", false)
+		reqMp := &dto.ImageRequest{
+			Model:  service.SelfHostedScene3DModel,
+			Prompt: "",
+			N:      &one,
+			Image:  []byte(`"data:image/png;base64,iVBORw0KGgo="`),
+		}
+		require.Nil(t, prepareDirectImageRoute(cMp, infoMp, adaptor, reqMp))
+
+		// Valid JSON /v1/images/edits with HTTPS URL converts directly to JSON map
+		cJson, infoJson := makeEditCtx("/v1/images/edits", "application/json", true)
+		reqJson := &dto.ImageRequest{
+			Model:  service.SelfHostedScene3DModel,
+			Prompt: "",
+			N:      &one,
+			Image:  []byte(`["https://media.example.com/motel.png"]`),
+		}
+		require.Nil(t, prepareDirectImageRoute(cJson, infoJson, adaptor, reqJson))
+		converted, err := convertImageForRoute(cJson, infoJson, adaptor, *reqJson)
+		require.NoError(t, err)
+		fields, ok := converted.(map[string]json.RawMessage)
+		require.True(t, ok)
+		require.Equal(t, `"scene-3d-beeftv"`, string(fields["model"]))
+
+		// Rejects /v1/images/generations, n > 1, mask, >1 images, and private-IP SSRF URLs
+		cGen, infoGen := makeEditCtx("/v1/images/generations", "application/json", true)
+		genErr := prepareDirectImageRoute(cGen, infoGen, adaptor, &dto.ImageRequest{Model: service.SelfHostedScene3DModel, N: &one})
+		require.NotNil(t, genErr)
+		require.Equal(t, http.StatusBadRequest, genErr.StatusCode)
+
+		for _, bad := range []*dto.ImageRequest{
+			{Model: service.SelfHostedScene3DModel, N: &two, Image: []byte(`["https://media.example.com/a.png"]`)},
+			{Model: service.SelfHostedScene3DModel, N: &one, Image: []byte(`["https://media.example.com/a.png"]`), Mask: []byte(`"https://media.example.com/m.png"`)},
+			{Model: service.SelfHostedScene3DModel, N: &one, Image: []byte(`["https://media.example.com/a.png","https://media.example.com/b.png"]`)},
+			{Model: service.SelfHostedScene3DModel, N: &one, Image: []byte(`["http://127.0.0.1/private.png"]`)},
+		} {
+			cBad, infoBad := makeEditCtx("/v1/images/edits", "application/json", true)
+			badErr := prepareDirectImageRoute(cBad, infoBad, adaptor, bad)
+			require.NotNil(t, badErr)
+			require.Equal(t, http.StatusBadRequest, badErr.StatusCode)
+		}
+
+		// Rejects multipart text private-IP SSRF and extra_fields smuggling
+		cMpBad, infoMpBad := makeEditCtx("/v1/images/edits", "multipart/form-data; boundary=test", false)
+		mpBadErr := prepareDirectImageRoute(cMpBad, infoMpBad, adaptor, &dto.ImageRequest{
+			Model: service.SelfHostedScene3DModel,
+			N:     &one,
+			Image: []byte(`"http://127.0.0.1:8080/internal.png"`),
+		})
+		require.NotNil(t, mpBadErr)
+		require.Equal(t, http.StatusBadRequest, mpBadErr.StatusCode)
+
+		// Dual-key JSON object with sibling private-IP "url" is sanitized to allowlisted [validatedURL]
+		cDual, infoDual := makeEditCtx("/v1/images/edits", "application/json", false)
+		reqDual := &dto.ImageRequest{
+			Model: service.SelfHostedScene3DModel,
+			N:     &one,
+			Image: []byte(`{"image_url":"https://media.example.com/motel.png","url":"http://127.0.0.1:8080/internal"}`),
+		}
+		require.Nil(t, prepareDirectImageRoute(cDual, infoDual, adaptor, reqDual))
+		dualConverted, err := convertImageForRoute(cDual, infoDual, adaptor, *reqDual)
+		require.NoError(t, err)
+		dualFields, ok := dualConverted.(map[string]json.RawMessage)
+		require.True(t, ok)
+		require.Equal(t, `["https://media.example.com/motel.png"]`, string(dualFields["image"]))
+		require.NotContains(t, string(dualFields["image"]), "127.0.0.1")
+
+		// Rejects extra_fields smuggling
+		cExtra, infoExtra := makeEditCtx("/v1/images/edits", "application/json", false)
+		extraErr := prepareDirectImageRoute(cExtra, infoExtra, adaptor, &dto.ImageRequest{
+			Model:       service.SelfHostedScene3DModel,
+			N:           &one,
+			Image:       []byte(`["https://media.example.com/motel.png"]`),
+			ExtraFields: json.RawMessage(`{"image_url":"http://127.0.0.1/internal"}`),
+		})
+		require.NotNil(t, extraErr)
+		require.Equal(t, http.StatusBadRequest, extraErr.StatusCode)
+
+		// Rejects official api.openai.com base_url
+		cOff, infoOff := makeEditCtx("/v1/images/edits", "application/json", true)
+		infoOff.ChannelBaseUrl = "https://api.openai.com"
+		offErr := prepareDirectImageRoute(cOff, infoOff, adaptor, reqJson)
+		require.NotNil(t, offErr)
+		require.Equal(t, http.StatusServiceUnavailable, offErr.StatusCode)
+
+		// ImageResponse JSON round-trip preserves scene_3d metadata
+		rawResp := `{"created":1735689600,"data":[{"b64_json":"AAAA"}],"scene_3d":{"encoding":"da3_metric_rgba16_v1","depth_min_m":0.35,"depth_max_m":18.5,"fov_y_deg":37.5,"width":504,"height":280}}`
+		var parsed dto.ImageResponse
+		require.NoError(t, common.Unmarshal([]byte(rawResp), &parsed))
+		require.NotEmpty(t, parsed.Scene3D)
+		remarshaled, err := common.Marshal(parsed)
+		require.NoError(t, err)
+		require.Contains(t, string(remarshaled), `"da3_metric_rgba16_v1"`)
+		require.Contains(t, string(remarshaled), `"fov_y_deg":37.5`)
 	})
 
 	t.Run("birefnet-beeftv supports managed-media-v1 and direct JSON edits while enforcing constraints", func(t *testing.T) {

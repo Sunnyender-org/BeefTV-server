@@ -167,6 +167,7 @@ func TestGetEnterprisePricebookIncludesAuthoritativeModelMeta(t *testing.T) {
 		"seed-audio-1.5": {"fixed_cny": 1.0, "input_cny": 0, "output_cny": 0},
 		"minimax-music-v3.0": {"fixed_cny": 1.0, "input_cny": 0, "output_cny": 0},
 		"birefnet-beeftv": {"fixed_cny": 0.02, "input_cny": 0, "output_cny": 0},
+		"scene-3d-beeftv": {"fixed_cny": 0.02, "input_cny": 0, "output_cny": 0},
 		"hy-image-v3": {"fixed_cny": 0.2, "input_cny": 0, "output_cny": 0},
 		"seedvr2-beeftv": {"fixed_cny": 0.08, "input_cny": 0, "output_cny": 0},
 		"tencent-video-enhance-real": {"fixed_cny": 1.399, "input_cny": 0, "output_cny": 0},
@@ -219,6 +220,7 @@ func TestGetEnterprisePricebookIncludesAuthoritativeModelMeta(t *testing.T) {
 	require.Equal(t, "minute", resp.Data.ModelMeta["seed-audio-1.5"].Unit)
 	require.Equal(t, "song", resp.Data.ModelMeta["minimax-music-v3.0"].Unit)
 	require.Equal(t, "image", resp.Data.ModelMeta["birefnet-beeftv"].Unit)
+	require.Equal(t, "image", resp.Data.ModelMeta["scene-3d-beeftv"].Unit)
 	require.Equal(t, "image", resp.Data.ModelMeta["hy-image-v3"].Unit)
 	require.Equal(t, "image", resp.Data.ModelMeta["seedvr2-beeftv"].Unit)
 	require.Contains(t, resp.Data.ModelMeta["tencent-video-enhance-real"].Note, "MPS")

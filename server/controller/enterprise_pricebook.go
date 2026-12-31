@@ -196,7 +196,7 @@ func enterprisePricebookModelMetaFor(
 			item.FieldLabel = "每首"
 			return item, true
 		}
-		if strings.EqualFold(strings.TrimSpace(name), service.SelfHostedBiRefNetModel) ||
+		if service.IsSelfHostedUtilityImageModel(name) ||
 			common.IsImageGenerationModel(name) ||
 			strings.Contains(lower, "image") {
 			item.Unit = "image"

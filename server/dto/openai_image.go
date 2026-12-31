@@ -217,6 +217,7 @@ type ImageResponse struct {
 	Data     []ImageData     `json:"data"`
 	Created  int64           `json:"created"`
 	Metadata json.RawMessage `json:"metadata,omitempty"`
+	Scene3D  json.RawMessage `json:"scene_3d,omitempty"`
 }
 type ImageData struct {
 	Url           string `json:"url"`

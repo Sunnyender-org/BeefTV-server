@@ -16,6 +16,7 @@ import (
 const (
 	SelfHostedQwen3TTSModel = "qwen3-tts-beeftv"
 	SelfHostedBiRefNetModel = "birefnet-beeftv"
+	SelfHostedScene3DModel  = "scene-3d-beeftv"
 )
 
 var qwen3TTSVoiceOptions = []mediaLabeledOption{
@@ -64,8 +65,16 @@ func IsSelfHostedBiRefNetModel(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), SelfHostedBiRefNetModel)
 }
 
+func IsSelfHostedScene3DModel(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), SelfHostedScene3DModel)
+}
+
+func IsSelfHostedUtilityImageModel(name string) bool {
+	return IsSelfHostedBiRefNetModel(name) || IsSelfHostedScene3DModel(name)
+}
+
 func IsSelfHostedUtilityOpenAIModel(name string) bool {
-	return IsSelfHostedQwen3TTSModel(name) || IsSelfHostedBiRefNetModel(name)
+	return IsSelfHostedQwen3TTSModel(name) || IsSelfHostedUtilityImageModel(name)
 }
 
 func ResolveSelfHostedUtilityOpenAIModel(names ...string) string {
@@ -75,6 +84,9 @@ func ResolveSelfHostedUtilityOpenAIModel(names ...string) string {
 		}
 		if IsSelfHostedBiRefNetModel(name) {
 			return SelfHostedBiRefNetModel
+		}
+		if IsSelfHostedScene3DModel(name) {
+			return SelfHostedScene3DModel
 		}
 	}
 	return ""
@@ -216,18 +228,21 @@ func ValidateSelfHostedQwen3TTSRequest(req dto.AudioRequest) (input string, voic
 	return input, voice, refAudioURL, charCount, nil
 }
 
-func ValidateSelfHostedBiRefNetRequest(isEdit bool, isMultipart bool, request *dto.ImageRequest) error {
+func ExtractSelfHostedSingleImageEditRef(modelName, editDesc string, isEdit bool, isMultipart bool, request *dto.ImageRequest) (string, error) {
 	if !isEdit {
-		return fmt.Errorf("birefnet-beeftv only supports image edit/matting (/v1/images/edits or operation=edit)")
+		return "", fmt.Errorf("%s only supports %s (/v1/images/edits or operation=edit)", modelName, editDesc)
 	}
 	if request == nil {
-		return fmt.Errorf("image request is required")
+		return "", fmt.Errorf("image request is required")
 	}
 	if request.N != nil && *request.N != 1 {
-		return fmt.Errorf("birefnet-beeftv supports n=1 only")
+		return "", fmt.Errorf("%s supports n=1 only", modelName)
 	}
 	if (len(request.Mask) > 0 && string(request.Mask) != "null") || (len(request.MaskImageURL) > 0 && string(request.MaskImageURL) != "null") {
-		return fmt.Errorf("birefnet-beeftv does not accept a mask image")
+		return "", fmt.Errorf("%s does not accept a mask image", modelName)
+	}
+	if len(request.ExtraFields) > 0 && string(request.ExtraFields) != "null" && string(request.ExtraFields) != "{}" {
+		return "", fmt.Errorf("%s does not accept extra_fields", modelName)
 	}
 	var refs []string
 	for _, raw := range [][]byte{request.Image, request.Images, request.ReferenceImages, request.RefAssets} {
@@ -236,17 +251,38 @@ func ValidateSelfHostedBiRefNetRequest(isEdit bool, isMultipart bool, request *d
 		}
 		urls, err := dto.ImageReferenceURLs(raw)
 		if err != nil {
-			return fmt.Errorf("invalid image reference for birefnet-beeftv")
+			return "", fmt.Errorf("invalid image reference for %s", modelName)
 		}
 		refs = append(refs, urls...)
 	}
 	if len(refs) != 1 {
-		return fmt.Errorf("birefnet-beeftv requires exactly 1 input image")
+		return "", fmt.Errorf("%s requires exactly 1 input image", modelName)
 	}
-	if !isMultipart && !IsDirectImageHTTPS(strings.TrimSpace(refs[0])) {
-		return fmt.Errorf("birefnet-beeftv JSON requests require a public HTTPS image URL")
+	ref := strings.TrimSpace(refs[0])
+	if isMultipart {
+		lower := strings.ToLower(ref)
+		if !strings.HasPrefix(lower, "data:image/") && !IsDirectImageHTTPS(ref) {
+			return "", fmt.Errorf("%s multipart requests require an uploaded image file or public HTTPS image URL", modelName)
+		}
+		return ref, nil
 	}
-	return nil
+	if !IsDirectImageHTTPS(ref) {
+		return "", fmt.Errorf("%s JSON requests require a public HTTPS image URL", modelName)
+	}
+	return ref, nil
+}
+
+func validateSelfHostedSingleImageEditRequest(modelName, editDesc string, isEdit bool, isMultipart bool, request *dto.ImageRequest) error {
+	_, err := ExtractSelfHostedSingleImageEditRef(modelName, editDesc, isEdit, isMultipart, request)
+	return err
+}
+
+func ValidateSelfHostedBiRefNetRequest(isEdit bool, isMultipart bool, request *dto.ImageRequest) error {
+	return validateSelfHostedSingleImageEditRequest(SelfHostedBiRefNetModel, "image edit/matting", isEdit, isMultipart, request)
+}
+
+func ValidateSelfHostedScene3DRequest(isEdit bool, isMultipart bool, request *dto.ImageRequest) error {
+	return validateSelfHostedSingleImageEditRequest(SelfHostedScene3DModel, "single-image 3D reconstruction", isEdit, isMultipart, request)
 }
 
 func ManagedAudioCapabilityForRoute(channelType int, publicModel, upstream string) *dto.MediaTaskCapability {

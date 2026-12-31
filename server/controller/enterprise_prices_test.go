@@ -245,6 +245,7 @@ func TestEnterprisePricesOfficialComparisonsClassificationAndAdminOverrides(t *t
 		"kling-video-v3":{"video_pricing":{"mode":"seconds","rates":{"720p":{"output":0.90}}}},
 		"wan3.0-video":{"fixed_cny":0.405},
 		"birefnet-beeftv":{"fixed_cny":0.02},
+		"scene-3d-beeftv":{"fixed_cny":0.02},
 		"hy-image-v3":{"fixed_cny":0.20},
 		"qwen3-tts-beeftv":{"input_cny":20,"output_cny":0,"cache_read_cny":0,"cache_write_cny":0}
 	}`))
@@ -257,6 +258,7 @@ func TestEnterprisePricesOfficialComparisonsClassificationAndAdminOverrides(t *t
 		{ModelName: "flashvsr-plus-beeftv"},
 		{ModelName: "seedvr2-beeftv"},
 		{ModelName: "birefnet-beeftv"},
+		{ModelName: "scene-3d-beeftv"},
 		{ModelName: "hy-image-v3"},
 		{ModelName: "qwen3-tts-beeftv"},
 	})
@@ -301,6 +303,8 @@ func TestEnterprisePricesOfficialComparisonsClassificationAndAdminOverrides(t *t
 	require.Equal(t, "image", byName["seedvr2-beeftv"].Unit)
 	require.Equal(t, "media_processing", byName["birefnet-beeftv"].DisplayKind)
 	require.Equal(t, "image", byName["birefnet-beeftv"].Unit)
+	require.Equal(t, "media_processing", byName["scene-3d-beeftv"].DisplayKind)
+	require.Equal(t, "image", byName["scene-3d-beeftv"].Unit)
 	// Hy-Image v3 (1.0x) and Qwen3-TTS (0.25x)
 	require.InDelta(t, 1.0, byName["hy-image-v3"].OfficialPriceRatios["每张图像"], 1e-6)
 	require.InDelta(t, 0.25, byName["qwen3-tts-beeftv"].OfficialPriceRatios["输入"], 1e-6)

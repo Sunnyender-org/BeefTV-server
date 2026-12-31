@@ -316,7 +316,7 @@ func enterprisePriceRows(catalog []model.Pricing) []enterpriseModelPrice {
 			} else if price.FixedCNY != nil {
 				row.Mode = "per_request"
 				row.PerRequest = price.FixedCNY
-				if strings.EqualFold(strings.TrimSpace(p.ModelName), service.SelfHostedBiRefNetModel) {
+				if service.IsSelfHostedUtilityImageModel(p.ModelName) {
 					row.Unit = "image"
 				}
 				if table := row.ImagePriceTable; table != nil {
@@ -591,7 +591,7 @@ func buildGroupPriceRow(p model.Pricing, group string, officialPrices map[string
 	if includeEnterpriseNotes && p.LongContextTier != nil {
 		row.Note = "基础价格；长上下文按分档计费"
 	}
-	if strings.EqualFold(strings.TrimSpace(p.ModelName), service.SelfHostedBiRefNetModel) && row.Unit == "" {
+	if service.IsSelfHostedUtilityImageModel(p.ModelName) && row.Unit == "" {
 		row.Unit = "image"
 	}
 	applyAudioTokenPricingUnit(p.ModelName, &row)
@@ -689,7 +689,7 @@ func enterpriseDisplayKind(name string, row enterpriseModelPrice) string {
 	if _, ok := ratio_setting.MPSUpscaleForModel(lower); ok {
 		return "media_processing"
 	}
-	if lower == strings.ToLower(service.SelfHostedBiRefNetModel) {
+	if service.IsSelfHostedUtilityImageModel(lower) {
 		return "media_processing"
 	}
 	if ratio_setting.IsSelfHostedVideoDepthModel(lower) {

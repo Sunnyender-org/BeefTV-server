@@ -41,7 +41,7 @@ function formatDiscountBadge(ratios) {
 export function classifyGlobalUSDModel(row) {
   const name = String(row?.model_name || '').toLowerCase();
   const mode = String(row?.mode || '').toLowerCase();
-  if (name.includes('flashvsr') || name.includes('upscale') || name.includes('erase') || name.includes('birefnet') || name.includes('depth') || name.includes('enhance') || name.includes('restore') || name.includes('seedvr')) {
+  if (name.includes('flashvsr') || name.includes('upscale') || name.includes('erase') || name.includes('birefnet') || name.includes('scene-3d') || name.includes('depth') || name.includes('enhance') || name.includes('restore') || name.includes('seedvr')) {
     return 'media';
   }
   if (name.includes('hy3d') || name.includes('hunyuan3d') || name.includes('seed3d') || row?.unit === 'credit') {

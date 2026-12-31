@@ -397,7 +397,21 @@ func collectMultipartImageRefs(form *multipart.Form, values map[string][]string)
 	if form == nil {
 		return refs, nil
 	}
-	for _, key := range []string{"image", "image[]", "images", "images[]"} {
+	seenKeys := make(map[string]struct{}, 4)
+	fileKeys := []string{"image", "image[]", "images", "images[]"}
+	for _, key := range fileKeys {
+		seenKeys[key] = struct{}{}
+	}
+	for key := range form.File {
+		if _, exists := seenKeys[key]; exists {
+			continue
+		}
+		if strings.HasPrefix(key, "image[") || strings.HasPrefix(key, "images[") {
+			fileKeys = append(fileKeys, key)
+			seenKeys[key] = struct{}{}
+		}
+	}
+	for _, key := range fileKeys {
 		for _, fh := range form.File[key] {
 			file, err := fh.Open()
 			if err != nil {

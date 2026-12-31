@@ -539,6 +539,8 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 	_, err = DecreaseTeamQuotaStrict(team.ID, extra.Id, 20*500000, now)
 	require.NoError(t, err)
 	require.NoError(t, RemoveBeefTVTeamMember(team.PublicID, extra.Id, extra.Id))
+	// Pin updated_at to the deterministic test timeline so month-rollover assertions stay stable across calendar months.
+	require.NoError(t, DB.Model(&BeefTVTeamMember{}).Where("team_id = ? AND user_id = ?", team.ID, extra.Id).UpdateColumn("updated_at", now.Add(time.Second).Unix()).Error)
 	_, freshCode, err := CreateBeefTVTeamInvite(BeefTVCreateInviteParams{
 		TeamPublicID:    team.PublicID,
 		ActorUserID:     admin.Id,
@@ -547,9 +549,9 @@ func TestBeefTVTeamWalletTransferInvitesAndMemberGovernance(t *testing.T) {
 		SpendLimitQuota: 30 * 500000,
 		MaxUses:         1,
 		ExpiresHours:    24,
-	}, time.Now().Add(2*time.Second))
+	}, now.Add(2*time.Second))
 	require.NoError(t, err)
-	_, rejoined, err := AcceptBeefTVTeamInvite(freshCode, extra.Id, time.Now().Add(3*time.Second))
+	_, rejoined, err := AcceptBeefTVTeamInvite(freshCode, extra.Id, now.Add(3*time.Second))
 	require.NoError(t, err)
 	require.EqualValues(t, 20*500000, rejoined.TotalUsedQuota)
 	require.EqualValues(t, 20*500000, rejoined.MonthUsedQuota)
