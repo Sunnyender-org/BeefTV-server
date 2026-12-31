@@ -19,12 +19,19 @@ import (
 func TestBuildTokenHubMurekaMusicRequestModes(t *testing.T) {
 	info := tokenHubAudioTestInfo("mureka-music-v9.5", relayconstant.RelayModeAudioSpeech)
 
-	t.Run("remix requires prompt and maps upload_audio_url", func(t *testing.T) {
+	t.Run("remix requires prompt and lyrics and maps upload_audio_url", func(t *testing.T) {
 		_, _, err := buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
 			Model:    "mureka-music-v9.5",
 			Metadata: json.RawMessage(`{"lyrics":"[Verse]\nhello","references":[{"audio_url":"https://media.example.com/src.mp3"}]}`),
 		})
 		require.ErrorContains(t, err, "prompt")
+
+		_, _, err = buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
+			Model:    "mureka-music-v9.5",
+			Input:    "mandarin pop ballad, warm male vocal",
+			Metadata: json.RawMessage(`{"references":[{"audio_url":"https://media.example.com/src.mp3"}]}`),
+		})
+		require.ErrorContains(t, err, "新歌词")
 
 		path, body, err := buildTokenHubMurekaMusicRequest(info, dto.AudioRequest{
 			Model:    "mureka-music-v9.5",

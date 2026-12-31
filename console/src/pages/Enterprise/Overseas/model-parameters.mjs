@@ -72,6 +72,14 @@ function formatVisibleWhen(visibleWhen) {
   return `仅当 ${text} 时生效`;
 }
 
+function formatRequiredWhen(requiredWhen) {
+  if (!requiredWhen || typeof requiredWhen !== 'object') return '';
+  const pairs = Object.entries(requiredWhen);
+  if (pairs.length === 0) return '';
+  const text = pairs.map(([k, v]) => `${k} = ${formatPrimitive(v)}`).join(' 且 ');
+  return `仅当 ${text} 时必填`;
+}
+
 function formatControlValues(control) {
   if (!control || typeof control !== 'object') return '—';
   const parts = [];
@@ -568,6 +576,8 @@ function buildImageSpecs(modelId, cap) {
     }
     const condition = formatVisibleWhen(ctrl?.visible_when);
     if (condition) notes.push(condition);
+    const requiredCondition = formatRequiredWhen(ctrl?.required_when);
+    if (requiredCondition) notes.push(requiredCondition);
     rows.push({
       field: key,
       values: formatControlValues(ctrl),
@@ -800,6 +810,8 @@ function buildMediaSpecs(modelId, mediaCapabilities) {
       if (CONTROL_LABELS[key]) notes.push(CONTROL_LABELS[key]);
       const condition = formatVisibleWhen(ctrl?.visible_when);
       if (condition) notes.push(condition);
+      const requiredCondition = formatRequiredWhen(ctrl?.required_when);
+      if (requiredCondition) notes.push(requiredCondition);
       rows.push({
         field: `${prefix}options.${key}`,
         values: formatControlValues(ctrl),

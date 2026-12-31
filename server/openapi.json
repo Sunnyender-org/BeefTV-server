@@ -6359,7 +6359,7 @@
               "lyrics": {
                 "type": "string",
                 "maxLength": 5000,
-                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字，用于歌词生曲或歌曲混音/改词重唱；`mureka-music-v8` 必填且最长 3,500 字）。"
+                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字：歌曲混音/改词重唱模式必填，也用于歌词生曲；`mureka-music-v8` 必填且最长 3,500 字）。"
               },
               "is_instrumental": {
                 "type": "boolean",
@@ -8633,7 +8633,7 @@
               "lyrics": {
                 "type": "string",
                 "maxLength": 5000,
-                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字，用于歌词生曲或混音改词；`mureka-music-v8` 必填且最长 3,500 字）。"
+                "description": "音乐生成歌词（`mureka-music-v9.5` 最长 5,000 字：混音改词重唱模式必填，也用于歌词生曲；`mureka-music-v8` 必填且最长 3,500 字）。"
               },
               "is_instrumental": {
                 "type": "boolean",

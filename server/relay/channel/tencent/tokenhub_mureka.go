@@ -206,14 +206,15 @@ func buildTokenHubMurekaMusicRequest(info *relaycommon.RelayInfo, request dto.Au
 		if len([]rune(prompt)) > 1024 {
 			return "", nil, errors.New("混音风格提示词（prompt）不能超过 1024 个字符")
 		}
+		if lyrics == "" {
+			return "", nil, errors.New("歌曲混音/改词重唱模式必须填写新歌词（lyrics）。若使用旧版 BeefTV 客户端，请更新至最新版本后在「新歌词」栏填入完整歌词再提交")
+		}
 		if len([]rune(lyrics)) > 5000 {
 			return "", nil, errors.New("歌词（lyrics）不能超过 5000 个字符")
 		}
 		payload["upload_audio_url"] = refAudioURL
 		payload["prompt"] = prompt
-		if lyrics != "" {
-			payload["lyrics"] = lyrics
-		}
+		payload["lyrics"] = lyrics
 		return wandMurekaRemixPath, payload, nil
 
 	case refImageURL != "" || refVideoURL != "":

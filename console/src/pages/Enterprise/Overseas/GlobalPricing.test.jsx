@@ -1857,4 +1857,23 @@ describe('GlobalPricing', () => {
     expect(doc.querySelector('[aria-label="音频模型价格"]').textContent).toContain('音频分轨');
     expect(doc.querySelector('[aria-label="音频模型价格"]').textContent).toContain('MP3/WAV');
   });
+
+  test('renders required_when condition notes for conditional controls', () => {
+    const specs = buildModelParameterSpecs('mureka-music-v9.5', {
+      media_capabilities: {
+        audio: {
+          operations: ['generate'],
+          reference_kinds: ['audio', 'image', 'video'],
+          prompt_max_chars: 2000,
+          output_formats: ['mp3'],
+          controls: {
+            lyrics: { type: 'string', max_chars: 5000, required_when: { reference_kind: 'audio' } },
+          },
+        },
+      },
+    });
+    const lyricsRow = specs.rows.find((row) => row.field.endsWith('options.lyrics'));
+    expect(lyricsRow).toBeTruthy();
+    expect(lyricsRow.note).toContain('仅当 reference_kind = audio 时必填');
+  });
 });

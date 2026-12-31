@@ -471,10 +471,10 @@ func managedAudioCapabilityWithAPIBase(channelType int, upstream, apiBase string
 		capability.ReferenceKinds = []string{"audio", "image", "video"}
 		capability.PromptMaxChars = 2000
 		capability.Controls = map[string]dto.MediaTaskControl{
-			"lyrics":          {Type: "string", MaxChars: 5000},
+			"lyrics":          {Type: "string", MaxChars: 5000, RequiredWhen: map[string]any{"reference_kind": "audio"}},
 			"is_instrumental": boolean(),
-			"gender":          labeledStringControl([]mediaLabeledOption{{Value: "female", Label: "女声"}, {Value: "male", Label: "男声"}}, "", false),
-			"styles":          {Type: "array", Enum: styleEnum},
+			"gender":          {Type: "string", Enum: []any{"female", "male"}, Labels: map[string]string{"female": "女声", "male": "男声"}, VisibleWhen: map[string]any{"is_instrumental": false}},
+			"styles":          {Type: "array", Enum: styleEnum, VisibleWhen: map[string]any{"is_instrumental": false}},
 			"duration":        {Type: "number", Min: &durMin, Max: &durMax},
 			"audio_start":     {Type: "number", Min: &msMin, Max: &msMax},
 			"audio_end":       {Type: "number", Min: &msEndMin, Max: &msMax},

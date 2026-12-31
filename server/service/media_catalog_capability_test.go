@@ -67,6 +67,12 @@ func TestManagedMediaCatalogUsesMappedRoutesAndAdmissionFlags(t *testing.T) {
 	require.Equal(t, "自动（全能参考）", seed10.Controls["voice"].Labels["auto"])
 	require.Equal(t, "灿灿女声", seed10.Controls["voice"].Labels["zh_female_cancan_uranus_bigtts"])
 
+	mureka := ManagedAudioCapability(constant.ChannelTypeTencent, "mureka-music-v9.5")
+	require.NotNil(t, mureka)
+	require.Equal(t, map[string]any{"reference_kind": "audio"}, mureka.Controls["lyrics"].RequiredWhen)
+	require.Equal(t, map[string]any{"is_instrumental": false}, mureka.Controls["gender"].VisibleWhen)
+	require.Equal(t, map[string]any{"is_instrumental": false}, mureka.Controls["styles"].VisibleWhen)
+
 	transSpec, ok := ratio_setting.SeedAudioForModel(ratio_setting.SeedAudio15VideoTranslation)
 	require.True(t, ok)
 	transCap := ManagedSeedAudioCapability(transSpec)
