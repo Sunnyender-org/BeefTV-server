@@ -6354,7 +6354,7 @@
               },
               "watermark": {
                 "type": "boolean",
-                "description": "是否同时生成含水印版本（默认 `false`；仅用于视频/图片任务）。注：音频 `mureka-music-v9.5` 不接受 `watermark` 参数（传入会报 `400`），且输出 MP3 尾部约 5 秒官方 AI 水印语音播报无法关闭。"
+                "description": "是否同时生成含水印版本（默认 `false`；仅用于视频/图片任务）。注：音频 `mureka-music-v9.5` 不接受 `watermark` 参数（传入会报 `400`），且输出 MP3 尾部强制附加约 3.9 秒静音 + 约 1.8 秒「当前内容由 AI 生成」语音播报（无法关闭，裁尾约 5.7 秒可去掉）。"
               },
               "lyrics": {
                 "type": "string",

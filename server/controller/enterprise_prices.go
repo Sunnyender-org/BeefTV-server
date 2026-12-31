@@ -606,7 +606,7 @@ func applyEnterpriseAudioPriceNote(modelName string, row *enterpriseModelPrice, 
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(modelName), "mureka-music-v9.5") {
-		row.Note = "按上游音频 Token 精确结算（官方 2 倍，¥20/百万音频 tokens）：歌词生曲/纯音乐参考价 ¥2.00/首，画面配乐参考价 ¥1.90/首，提示词生曲/歌曲混音换词参考价 ¥6.00/首；单次预扣 300,000 tokens 完成后自动退差；尾部默认含约 5 秒官方 AI 水印播报。"
+		row.Note = "按上游音频 Token 精确结算（官方 2 倍，¥20/百万音频 tokens，参考 ¥1.90–¥6.00/首）：画面配乐参考价 ¥1.90/首，歌词生曲/纯音乐/改词翻唱实测约 ¥2.00/首（100k tokens），提示词生曲预扣上限 ¥6.00/首（按实际消耗退差）；单次受理预扣 300,000 tokens 完成后自动退差；短旋律在改词模式下会扩编为整首；尾部强制附加约 3.9 秒静音 + 1.8 秒「当前内容由 AI 生成」播报（裁尾约 5.7 秒可去掉）。"
 	}
 }
 
