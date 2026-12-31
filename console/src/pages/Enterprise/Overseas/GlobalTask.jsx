@@ -598,11 +598,11 @@ export const GlobalTaskView = ({
                           >
                             <span className='global-task-model'>
                               {taskLogModelName(record) ||
-                                taskLogTypeLabel(record)}
+                                taskLogTypeLabel(record, { en: IS_GLOBAL_EN })}
                             </span>
                             {taskLogModelName(record) ? (
                               <small className='global-task-kind'>
-                                {taskLogTypeLabel(record)}
+                                {taskLogTypeLabel(record, { en: IS_GLOBAL_EN })}
                               </small>
                             ) : null}
                           </span>
@@ -631,7 +631,7 @@ export const GlobalTaskView = ({
                                 {COPY.preview}
                               </a>
                             ) : (
-                              taskLogResultLabel(record)
+                              taskLogResultLabel(record, { en: IS_GLOBAL_EN })
                             )}
                           </span>
                           <button

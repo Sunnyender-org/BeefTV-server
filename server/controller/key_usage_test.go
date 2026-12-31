@@ -129,6 +129,7 @@ func TestEnterpriseAccountUsageIncludesOwnedKeysOnly(t *testing.T) {
 		{UserId: 1, TokenId: 2, Market: model.WalletMarketEnterprise, CreatedAt: 1000, Type: model.LogTypeConsume, Quota: 70},
 		{UserId: 2, TokenId: 3, Market: model.WalletMarketEnterprise, CreatedAt: 1000, Type: model.LogTypeConsume, Quota: 900},
 		{UserId: 1, TokenId: 4, Market: model.WalletMarketGlobal, CreatedAt: 1000, Type: model.LogTypeConsume, Quota: 900},
+		{UserId: 2, TokenId: 5, Market: model.WalletMarketGlobal, CreatedAt: 1000, Type: model.LogTypeConsume, Quota: 1200},
 	} {
 		require.NoError(t, db.Create(&row).Error)
 	}
@@ -145,10 +146,24 @@ func TestEnterpriseAccountUsageIncludesOwnedKeysOnly(t *testing.T) {
 	require.Equal(t, "CNY", summary.Currency)
 	require.Equal(t, 2, summary.Records)
 	require.Equal(t, "0.000240", summary.SettledAmount)
-	for _, host := range []string{"global.localhost", "beefapi.com"} {
+	for _, host := range []string{"global.localhost", "beeftv.ai"} {
 		req.Host = host
 		w = httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		require.Equal(t, 400, w.Code)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var globalSummary model.KeyUsageSummary
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &globalSummary))
+		require.Equal(t, "USD", globalSummary.Currency)
+		require.Equal(t, 1, globalSummary.Records)
 	}
+	// Domestic host still requires an explicit token_id (400).
+	req.Host = "beefapi.com"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 400, w.Code)
+	// Disallowed host is rejected by SiteContext middleware (421).
+	req.Host = "other.localhost"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 421, w.Code)
 }

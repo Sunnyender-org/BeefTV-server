@@ -296,11 +296,42 @@ const VIDEO_TYPE_LABELS = {
 // row has no result_media_type, so the platform decides.
 const IMAGE_TASK_PLATFORMS = ['online_image', 'sync_image'];
 
-const mediaProcessingModelLabel = (record) => {
+const MEDIA_PROCESSING_MODEL_LABELS_EN = {
+  'video-subtitle-erase': 'Subtitle erase',
+  'video-subtitle-erase-mega': 'Subtitle erase',
+  'video-watermark-erase': 'Watermark erase',
+  'video-privacy-protect': 'Privacy blur',
+  'tencent-video-enhance-real': 'Video enhancement',
+  'tencent-video-enhance-anime': 'Video enhancement',
+  'tencent-video-enhance-seedance2': 'Video enhancement',
+  'tencent-video-restore': 'Video restoration',
+  'video-depth-anything-small-beeftv': 'Depth motion capture',
+};
+
+const VIDEO_TYPE_LABELS_EN = {
+  text2video: 'Text to video',
+  image2video: 'Image to video',
+  textGenerate: 'Text to video',
+  firstTailGenerate: 'First & last frame video',
+  referenceGenerate: 'Reference to video',
+  remixGenerate: 'Video remix',
+  generate: 'Video generation',
+  upscale_video: 'Video upscale',
+  subtitle_erase: 'Subtitle erase',
+  watermark_erase: 'Watermark erase',
+  privacy_protect: 'Privacy blur',
+  video_enhance: 'Video enhancement',
+  video_restore: 'Video restoration',
+  depth_capture: 'Depth motion capture',
+};
+
+const mediaProcessingModelLabel = (record, options = {}) => {
   const key = String(record?.model_name || record?.model || '')
     .trim()
     .toLowerCase();
-  return MEDIA_PROCESSING_MODEL_LABELS[key] || '';
+  return options?.en
+    ? MEDIA_PROCESSING_MODEL_LABELS_EN[key] || ''
+    : MEDIA_PROCESSING_MODEL_LABELS[key] || '';
 };
 
 export const taskLogIsVideo = (record) => {
@@ -318,31 +349,35 @@ export const taskLogIsVideo = (record) => {
 };
 
 // Operations belong to the online product; action remains the legacy relay field.
-export const taskLogTypeLabel = (record) => {
-  const mediaLabel = mediaProcessingModelLabel(record);
+export const taskLogTypeLabel = (record, options = {}) => {
+  const en = Boolean(options?.en);
+  const mediaLabel = mediaProcessingModelLabel(record, options);
   if (mediaLabel) return mediaLabel;
   const operation = record?.operation || record?.action;
-  if (operation === 'upscale_image') return '图像超分';
-  if (operation === 'upscale_video') return '视频超分';
-  if (operation === 'subtitle_erase') return '视频擦除';
-  if (operation === 'watermark_erase') return '水印擦除';
-  if (operation === 'privacy_protect') return '隐私打码';
-  if (operation === 'video_enhance') return '画质增强';
-  if (operation === 'video_restore') return '画质修复';
-  if (operation === 'depth_capture') return '视频深度动作捕捉';
-  if (operation === 'audio_synthesize') return '语音合成';
-  if (operation === 'audio_generate') return '生成音乐';
+  if (operation === 'upscale_image') return en ? 'Image upscale' : '图像超分';
+  if (operation === 'upscale_video') return en ? 'Video upscale' : '视频超分';
+  if (operation === 'subtitle_erase') return en ? 'Subtitle erase' : '视频擦除';
+  if (operation === 'watermark_erase') return en ? 'Watermark erase' : '水印擦除';
+  if (operation === 'privacy_protect') return en ? 'Privacy blur' : '隐私打码';
+  if (operation === 'video_enhance') return en ? 'Video enhancement' : '画质增强';
+  if (operation === 'video_restore') return en ? 'Video restoration' : '画质修复';
+  if (operation === 'depth_capture') return en ? 'Depth motion capture' : '视频深度动作捕捉';
+  if (operation === 'audio_synthesize') return en ? 'Speech synthesis' : '语音合成';
+  if (operation === 'audio_generate') return en ? 'Music generation' : '生成音乐';
   if (
     record?.result_media_type === 'image' ||
     IMAGE_TASK_PLATFORMS.includes(record?.platform)
   ) {
-    return operation === 'edit' ? '编辑图片' : '生成图片';
+    return operation === 'edit'
+      ? (en ? 'Image edit' : '编辑图片')
+      : (en ? 'Image generation' : '生成图片');
   }
-  if (record?.platform === 'presentation') return '生成 PPT';
-  const label = { MUSIC: '生成音乐', LYRICS: '生成歌词', ...VIDEO_TYPE_LABELS }[
-    operation
-  ];
-  return typeof label === 'string' ? label : '未知';
+  if (record?.platform === 'presentation') return en ? 'Slides generation' : '生成 PPT';
+  const labels = en
+    ? { MUSIC: 'Music generation', LYRICS: 'Lyrics generation', ...VIDEO_TYPE_LABELS_EN }
+    : { MUSIC: '生成音乐', LYRICS: '生成歌词', ...VIDEO_TYPE_LABELS };
+  const label = Object.hasOwn(labels, operation) ? labels[operation] : undefined;
+  return typeof label === 'string' ? label : (en ? 'Unknown' : '未知');
 };
 
 const MANAGED_MEDIA_ORIGINS = [
@@ -376,12 +411,13 @@ export const taskLogResultUrl = (record) => {
     : '';
 };
 
-export const taskLogResultLabel = (record) => {
-  if (record?.result_status === 'deleted') return '作品已删除';
-  if (record?.result_status === 'ready') return '作品已保存';
-  if (record?.result_status === 'uploading') return '作品保存中';
-  if (record?.result_status === 'failed') return '作品保存失败';
-  return '无';
+export const taskLogResultLabel = (record, options = {}) => {
+  const en = Boolean(options?.en);
+  if (record?.result_status === 'deleted') return en ? 'Deleted' : '作品已删除';
+  if (record?.result_status === 'ready') return en ? 'Saved' : '作品已保存';
+  if (record?.result_status === 'uploading') return en ? 'Saving…' : '作品保存中';
+  if (record?.result_status === 'failed') return en ? 'Save failed' : '作品保存失败';
+  return en ? '—' : '无';
 };
 
 const DEFAULT_QUOTA_PER_UNIT = 500000;

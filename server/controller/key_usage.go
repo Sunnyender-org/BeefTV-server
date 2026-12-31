@@ -108,7 +108,8 @@ func GetKeyUsageRequests(c *gin.Context) {
 // Console access selects an owned key by ID, without revealing its secret.
 func GetSelfKeyUsage(c *gin.Context) {
 	// The account chart includes revoked keys and shares the same receipt projection.
-	if c.Query("scope") == "account" && c.Query("token_id") == "" && middleware.GetSiteContext(c).Market == model.WalletMarketEnterprise {
+	market := middleware.GetSiteContext(c).Market
+	if c.Query("scope") == "account" && c.Query("token_id") == "" && (market == model.WalletMarketEnterprise || market == model.WalletMarketGlobal) {
 		c.Set("token_id", 0)
 		GetKeyUsage(c)
 		return

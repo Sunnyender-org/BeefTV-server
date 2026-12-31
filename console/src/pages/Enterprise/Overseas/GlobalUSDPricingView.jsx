@@ -119,26 +119,33 @@ export default function GlobalUSDPricingView({ loading, error, rows = [], onRetr
   }, [filtered]);
 
   return (
-    <section className='global-console-page' aria-label='Models & Pricing'>
-      <header className='global-console-header'>
-        <div>
-          <h1>Models &amp; Pricing</h1>
-          <p className='global-console-subtitle'>
-            All prices are billed in USD from your BeefTV Global balance.
-          </p>
-        </div>
-        <div className='global-console-actions'>
-          <button
-            type='button'
-            className='global-console-button'
-            disabled={loading}
-            onClick={() => onRetry?.()}
-          >
-            <RefreshCw size={14} aria-hidden='true' />
-            <span>{loading ? 'Refreshing…' : 'Refresh'}</span>
-          </button>
-        </div>
-      </header>
+    <main className='global-console-page'>
+      <div className='global-console-shell global-console-shell--compact'>
+        <section className='global-workspace' aria-label='Models & Pricing'>
+          <header className='global-workspace-header'>
+            <div className='global-workspace-title'>
+              <h1>Models &amp; Pricing</h1>
+              <p className='global-console-subtitle'>
+                All prices are billed in USD from your BeefTV Global balance.
+              </p>
+            </div>
+            <div className='global-workspace-actions'>
+              <button
+                type='button'
+                className='global-button global-refresh-button'
+                disabled={loading}
+                onClick={() => onRetry?.()}
+              >
+                <RefreshCw
+                  size={14}
+                  aria-hidden='true'
+                  className={loading ? 'global-refresh-icon--spinning' : ''}
+                />
+                <span>{loading ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
+            </div>
+          </header>
+          <div className='global-workspace-content'>
 
       <div className='global-console-toolbar' style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 20 }}>
         <label style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
@@ -252,6 +259,9 @@ export default function GlobalUSDPricingView({ loading, error, rows = [], onRetr
           ))}
         </div>
       )}
-    </section>
+          </div>
+        </section>
+      </div>
+    </main>
   );
 }
