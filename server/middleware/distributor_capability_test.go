@@ -81,3 +81,20 @@ func TestSetupContextForModelAcceptsPinnedChannelInGroup(t *testing.T) {
 	require.NotNil(t, channel)
 	require.Equal(t, 6404, channel.Id)
 }
+
+func TestDistributeUnconfiguredEnterpriseMarketModelAvoidsEnterpriseWording(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(`{"model":"scene-3d-beeftv-unconfigured-test"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("token_site_scope", model.WalletMarketEnterprise)
+
+	Distribute()(c)
+
+	require.True(t, c.IsAborted())
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, "当前服务暂未开放该模型")
+	require.NotContains(t, body, "企业版")
+}

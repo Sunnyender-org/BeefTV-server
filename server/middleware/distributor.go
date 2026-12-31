@@ -163,7 +163,7 @@ func Distribute() func(c *gin.Context) {
 		if c.GetString("token_site_scope") == model.WalletMarketEnterprise && shouldSelectChannel {
 			source, configured := ratio_setting.EnterprisePricedModelSourceGroup(modelRequest.Model)
 			if !configured || !ratio_setting.ContainsGroupRatio(source) {
-				abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, "该模型尚未在企业版开放", types.ErrorCodeModelNotFound)
+				abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, "当前服务暂未开放该模型", types.ErrorCodeModelNotFound)
 				return
 			}
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, source)
@@ -339,7 +339,7 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		if c.GetString("token_site_scope") == model.WalletMarketEnterprise && shouldSelectChannel && channel != nil && !model.IsChannelEnabledForGroupModel(billedGroup, modelRequest.Model, channel.Id) {
-			abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, "该模型渠道不可用于企业请求", types.ErrorCodeModelNotFound)
+			abortWithOpenAIInvalidRequestMessage(c, http.StatusNotFound, "当前服务暂未开放该模型", types.ErrorCodeModelNotFound)
 			return
 		}
 		if shouldSelectChannel && channel != nil {
