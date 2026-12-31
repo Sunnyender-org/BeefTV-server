@@ -877,10 +877,10 @@ func estimateAudioSpeechPreConsumeTokens(c *gin.Context, info *relaycommon.Relay
 	// never enters this helper.
 	if isMusicAudioModel(info.OriginModelName) || isMusicAudioModel(upstreamModel) {
 		reserve := musicAudioTokenModeReserveTokens
-		if strings.EqualFold(strings.TrimSpace(info.OriginModelName), "mureka-music-v9.5") || strings.EqualFold(strings.TrimSpace(upstreamModel), "mureka-music-v9.5") {
+		if strings.EqualFold(strings.TrimSpace(info.OriginModelName), ratio_setting.MurekaMusicV95Model) || strings.EqualFold(strings.TrimSpace(upstreamModel), ratio_setting.MurekaMusicV95Model) {
 			// easy-generation and remix-generation consume 300,000 tokens per song;
 			// lower-cost modes (lyrics/instrumental 100k, soundtrack 95k) refund unused reserve on settlement.
-			reserve = 300000.0
+			reserve = ratio_setting.MurekaMusicV95ReserveTokens
 		}
 		if float64(promptTokens) > reserve {
 			reserve = float64(promptTokens)

@@ -605,8 +605,17 @@ func applyEnterpriseAudioPriceNote(modelName string, row *enterpriseModelPrice, 
 	if row == nil || !includeEnterpriseNotes {
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(modelName), "mureka-music-v9.5") {
-		row.Note = "按上游音频 Token 精确结算（官方 2 倍，¥20/百万音频 tokens，参考 ¥1.90–¥6.00/首）：画面配乐参考价 ¥1.90/首，歌词生曲/纯音乐/改词翻唱实测约 ¥2.00/首（100k tokens），提示词生曲预扣上限 ¥6.00/首（按实际消耗退差）；单次受理预扣 300,000 tokens 完成后自动退差；短旋律在改词模式下会扩编为整首；尾部强制附加约 3.9 秒静音 + 1.8 秒「当前内容由 AI 生成」播报（裁尾约 5.7 秒可去掉）。"
+	if strings.EqualFold(strings.TrimSpace(modelName), ratio_setting.MurekaMusicV95Model) {
+		rateNote := "按上游音频 Token 精确结算"
+		if row.Input != nil && *row.Input > 0 {
+			reserveCNY := (*row.Input / 1e6) * ratio_setting.MurekaMusicV95ReserveTokens
+			rateNote = fmt.Sprintf(
+				"按上游音频 Token 精确结算（官方 2 倍，%s/百万音频 tokens，提交时预扣 %s/首并按实际用量退差）",
+				pricingYuan(*row.Input),
+				pricingTotal(reserveCNY),
+			)
+		}
+		row.Note = fmt.Sprintf("%s：单次受理预扣 %.0f tokens 完成后自动退差；画面配乐/歌词生曲/纯音乐/改词翻唱实际按生成音频 Token 计费；短旋律在改词模式下会扩编为整首；尾部强制附加约 3.9 秒静音 + 1.8 秒「当前内容由 AI 生成」播报（裁尾约 5.7 秒可去掉）。", rateNote, ratio_setting.MurekaMusicV95ReserveTokens)
 	}
 }
 
@@ -614,7 +623,7 @@ func applyAudioTokenPricingUnit(modelName string, row *enterpriseModelPrice) {
 	if row == nil || row.Mode != "tokens" || row.Unit != "" {
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(modelName), "seed-audio-1.0") || strings.EqualFold(strings.TrimSpace(modelName), "mureka-music-v9.5") {
+	if ratio_setting.IsAudioTokenModel(modelName) {
 		row.Unit = "audio_tokens"
 	}
 }

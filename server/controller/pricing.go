@@ -231,6 +231,9 @@ func buildGlobalUSDPublicPriceRow(name string, price ratio_setting.GlobalUSDMode
 		}
 		return row
 	}
+	if price.Mode == "token" && ratio_setting.IsAudioTokenModel(name) {
+		row.Unit = "audio_tokens"
+	}
 	if !hasReference || price.Mode != "token" {
 		return row
 	}

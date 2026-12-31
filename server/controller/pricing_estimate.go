@@ -173,6 +173,9 @@ func applyBizCreditsPricingEstimate(resp *PricingEstimateResponse, creditsPerCNY
 			item.Text = fmt.Sprintf("%s（%s）", item.Label, item.Basis)
 		case item.Reserve != nil:
 			item.Label = "先扣 " + formatBizCreditsAmount(*item.Reserve, creditsPerCNY)
+			if item.Variable {
+				item.Label += " · 多退"
+			}
 			item.Text = replaceYuanTokensWithBizCredits(item.Text, creditsPerCNY)
 		default:
 			item.Label = replaceYuanTokensWithBizCredits(item.Label, creditsPerCNY)

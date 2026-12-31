@@ -557,10 +557,26 @@ func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, c
 	if table.Mode == "tokens" && table.InputPerMillion != nil && *table.InputPerMillion > 0 {
 		per := *table.InputPerMillion
 		if table.Unit == "audio_tokens" {
-			return pricingVariableUnknown(
+			item := pricingVariableUnknown(
 				fmt.Sprintf("%s/百万 Token", pricingYuan(per)),
 				fmt.Sprintf("按实际音频 Token 结算（%s/百万 Token）", pricingYuan(per)),
 			)
+			if strings.EqualFold(strings.TrimSpace(target.Model), ratio_setting.MurekaMusicV95Model) {
+				reserve := pricingRound((per / 1e6) * ratio_setting.MurekaMusicV95ReserveTokens * float64(count))
+				if pricingFinite(reserve) && reserve > 0 {
+					item.Reserve = &reserve
+					item.Label = fmt.Sprintf("先扣 %s · 多退", pricingTotal(reserve))
+					reserveNote := fmt.Sprintf(
+						"提交时先扣 %s（需余额 ≥ %s），完成后按实际用量自动退差（按 %s/百万音频 Token）",
+						pricingTotal(reserve),
+						pricingTotal(reserve),
+						pricingYuan(per),
+					)
+					item.Basis = reserveNote
+					item.Text = reserveNote
+				}
+			}
+			return item
 		}
 		isMiniMaxSpeech := strings.HasPrefix(strings.ToLower(strings.TrimSpace(target.Model)), "minimax-speech")
 		billedChars := target.Characters

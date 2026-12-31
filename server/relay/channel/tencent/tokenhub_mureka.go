@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 	wandMurekaSoundtrackPath     = "/v1/wand/mureka-music/soundtrack-generation"
 	wandMurekaRemixPath          = "/v1/wand/mureka-music/remix-generation"
 
-	murekaMusicV95Model = "mureka-music-v9.5"
+	murekaMusicV95Model = ratio_setting.MurekaMusicV95Model
 )
 
 var murekaAllowedStyles = map[string]bool{

@@ -897,9 +897,53 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.True(t, ok)
 		saEst := quotePricingTarget(saTable, PricingEstimateTarget{Model: "seed-audio-1.0", Kind: "audio", Characters: 6})
 		require.Nil(t, saEst.Amount)
+		require.Nil(t, saEst.Reserve)
 		require.True(t, saEst.Variable)
 		require.Equal(t, "¥20/百万 Token", saEst.Label)
 		require.Contains(t, saEst.Text, "音频 Token")
+
+		murekaPerM := 20.0
+		murekaTable := &pricingQuoteTable{Mode: "tokens", Kind: "audio", Unit: "audio_tokens", InputPerMillion: &murekaPerM}
+		murekaEst := quotePricingTarget(murekaTable, PricingEstimateTarget{Model: ratio_setting.MurekaMusicV95Model, Kind: "audio", Count: 1})
+		require.True(t, murekaEst.Variable)
+		require.Nil(t, murekaEst.Amount)
+		require.NotNil(t, murekaEst.Reserve)
+		require.InDelta(t, 6.0, *murekaEst.Reserve, 1e-9)
+		require.Equal(t, "先扣 ¥6 · 多退", murekaEst.Label)
+		require.Contains(t, murekaEst.Basis, "需余额 ≥ ¥6")
+		require.Contains(t, murekaEst.Text, "自动退差")
+		require.Contains(t, murekaEst.Text, "¥20/百万音频 Token")
+		murekaZero := quotePricingTarget(murekaTable, PricingEstimateTarget{Model: ratio_setting.MurekaMusicV95Model, Kind: "audio", Count: 0})
+		require.NotNil(t, murekaZero.Reserve)
+		require.InDelta(t, 6.0, *murekaZero.Reserve, 1e-9)
+		murekaTwo := quotePricingTarget(murekaTable, PricingEstimateTarget{Model: ratio_setting.MurekaMusicV95Model, Kind: "audio", Count: 2})
+		require.NotNil(t, murekaTwo.Reserve)
+		require.InDelta(t, 12.0, *murekaTwo.Reserve, 1e-9)
+		require.Equal(t, "先扣 ¥12 · 多退", murekaTwo.Label)
+
+		// Global USD row must also carry audio_tokens unit and convert ¥ -> $.
+		usdRow := buildGlobalUSDPublicPriceRow(ratio_setting.MurekaMusicV95Model, ratio_setting.GlobalUSDModelPrice{
+			Mode: "token", InputUSD: 20.0, OutputUSD: 0,
+		})
+		require.Equal(t, "audio_tokens", usdRow.Unit)
+		usdResp := PricingEstimateResponse{
+			Items:   []PricingEstimateItem{murekaEst},
+			Summary: summarizePricingEstimates([]PricingEstimateItem{murekaEst}),
+		}
+		applyUSDPricingEstimate(&usdResp)
+		require.Equal(t, "USD", usdResp.Currency)
+		require.Equal(t, "先扣 $6 · 多退", usdResp.Items[0].Label)
+		require.NotContains(t, usdResp.Items[0].Text, "¥")
+		require.Contains(t, usdResp.Items[0].Text, "$6")
+
+		// Biz credits mode preserves "· 多退" on variable reserve labels.
+		creditsResp := PricingEstimateResponse{
+			Items:   []PricingEstimateItem{murekaEst},
+			Summary: summarizePricingEstimates([]PricingEstimateItem{murekaEst}),
+		}
+		applyBizCreditsPricingEstimate(&creditsResp, 100)
+		require.Equal(t, "先扣 600 积分 · 多退", creditsResp.Items[0].Label)
+		require.Contains(t, creditsResp.Items[0].Text, "600 积分")
 
 		mmTable, ok := pricingTableFromEnterpriseRow(byName["minimax-speech-2.8-hd"])
 		require.True(t, ok)

@@ -56,6 +56,7 @@ func TestAudioSpeechPreConsumeReserveAccuracy(t *testing.T) {
 		"seed-audio-1.0":          {"mode":"token","input_usd":2,"output_usd":2},
 		"volcengine-tts":          {"mode":"token","input_usd":2,"output_usd":2},
 		"minimax-music-v3.0":      {"mode":"token","input_usd":2,"output_usd":2},
+		"mureka-music-v9.5":       {"mode":"token","input_usd":2,"output_usd":2},
 		"gpt-4o-mini-tts":         {"mode":"token","input_usd":2,"output_usd":2}
 	}`))
 
@@ -219,5 +220,21 @@ func TestAudioSpeechPreConsumeReserveAccuracy(t *testing.T) {
 		p, err := ModelPriceHelper(c, info, 5, req.GetTokenCountMeta())
 		require.NoError(t, err)
 		require.Equal(t, 100000, p.QuotaToPreConsume)
+	})
+
+	t.Run("mureka-music-v9.5 reserves 300k tokens from shared ratio_setting constant", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := &dto.AudioRequest{Model: ratio_setting.MurekaMusicV95Model, Input: "acoustic ballad"}
+		info := &relaycommon.RelayInfo{
+			UserId:          1,
+			UserGroup:       "global",
+			UsingGroup:      "global",
+			OriginModelName: ratio_setting.MurekaMusicV95Model,
+			RelayMode:       relayconstant.RelayModeAudioSpeech,
+			Request:         req,
+		}
+		p, err := ModelPriceHelper(c, info, 5, req.GetTokenCountMeta())
+		require.NoError(t, err)
+		require.Equal(t, int(ratio_setting.MurekaMusicV95ReserveTokens), p.QuotaToPreConsume)
 	})
 }
