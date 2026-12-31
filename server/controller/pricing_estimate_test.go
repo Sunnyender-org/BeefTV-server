@@ -435,7 +435,7 @@ func TestBeefTVPricingEstimateEndpointEnterpriseAndGroupFlows(t *testing.T) {
 		require.Equal(t, 9, resp.Summary.Unknown)
 		require.True(t, resp.Summary.Approx)
 		require.Equal(t, 42.8263, resp.Summary.Amount)
-		require.Equal(t, "预计费用：已知部分约 ¥42.83，另有 9 项暂无价格", resp.Summary.Text)
+		require.Equal(t, "预计费用：已知部分约 ¥42.83，另有 4 项按实际用量结算、5 项暂无价格", resp.Summary.Text)
 	})
 
 	t.Run("midjourney tiered-only 1K/2K and flat-only 2K fail-closed estimates", func(t *testing.T) {
@@ -592,11 +592,16 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		exact := PricingEstimateItem{Amount: &exactAmt, Label: "预计 ¥0.35"}
 		approx := PricingEstimateItem{Amount: &approxAmt, Approx: true, Label: "约 ¥4.97"}
 		missing := pricingUnknown("暂无价格")
+		variable := pricingVariableUnknown("¥20/百万 Token", "按实际音频 Token 结算（¥20/百万 Token）")
 
 		require.Equal(t, "预计费用：¥0.35", summarizePricingEstimates([]PricingEstimateItem{exact}).Text)
 		require.Equal(t, "预计费用：约 ¥5.32", summarizePricingEstimates([]PricingEstimateItem{approx, exact}).Text)
 		require.Equal(t, "预计费用：已知部分约 ¥5.32，另有 1 项暂无价格", summarizePricingEstimates([]PricingEstimateItem{approx, exact, missing}).Text)
 		require.Equal(t, "预计费用：暂无价格，按所选渠道实际计费", summarizePricingEstimates([]PricingEstimateItem{missing}).Text)
+		require.Equal(t, "预计费用：按实际用量结算（详见各项单价说明）", summarizePricingEstimates([]PricingEstimateItem{variable}).Text)
+		require.Equal(t, "预计费用：1 项按实际用量结算，另有 1 项暂无价格", summarizePricingEstimates([]PricingEstimateItem{variable, missing}).Text)
+		require.Equal(t, "预计费用：已知部分¥0.35，另有 1 项按实际用量结算", summarizePricingEstimates([]PricingEstimateItem{exact, variable}).Text)
+		require.Equal(t, "预计费用：已知部分¥0.35，另有 1 项按实际用量结算、1 项暂无价格", summarizePricingEstimates([]PricingEstimateItem{exact, variable, missing}).Text)
 	})
 
 	t.Run("video resolution missing and token without conversion", func(t *testing.T) {
