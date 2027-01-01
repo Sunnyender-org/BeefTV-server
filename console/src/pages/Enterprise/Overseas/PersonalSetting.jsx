@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React, { useContext, useEffect, useState } from 'react';
-import { isBeefTVSite, accountLabel } from '../../../helpers/site-brand';
+import { isBeefTVGlobalHost, isBeefTVSite, accountLabel } from '../../../helpers/site-brand';
 import { useNavigate } from 'react-router-dom';
 import { copy } from '../../../helpers/utils';
 import { showError } from '../../../helpers/utils';
@@ -602,7 +602,7 @@ const PersonalSetting = () => {
           {globalSite && (
             <header className='global-workspace-header global-account-header'>
               <div className='global-workspace-title'>
-                <h1>{GLOBAL_ACCOUNT_COPY.title}</h1>
+                <h1>{t(GLOBAL_ACCOUNT_COPY.title)}</h1>
                 {isBeefTVSite() && (
                   <p className='beeftv-account-label'>
                     {accountLabel(userState?.user)}
@@ -668,7 +668,7 @@ const PersonalSetting = () => {
                   <BalanceAlertCard
                     t={t}
                     userEmail={userState?.user?.email}
-                    currencySymbol='¥'
+                    currencySymbol={isBeefTVGlobalHost() ? '$' : '¥'}
                     quotaPerUnit={status?.quota_per_unit || 500000}
                     defaultThresholdQuota={
                       status?.quota_remind_threshold || 10000000

@@ -420,7 +420,17 @@ const GlobalConsole = () => {
                           {t(COPY.retry)}
                         </button>
                       ) : beefTV ? (
-                        <a href='/help'>{t('连接 BeefTV')}</a>
+                        globalSite ? (
+                          <a
+                            href={beefTVDocsUrl()}
+                            target='_blank'
+                            rel='noopener noreferrer'
+                          >
+                            {t('连接 BeefTV')}
+                          </a>
+                        ) : (
+                          <a href='/help'>{t('连接 BeefTV')}</a>
+                        )
                       ) : (
                         <Link to='/console/token'>{t(COPY.createKey)}</Link>
                       ))}
@@ -510,9 +520,11 @@ export function BeefTVGettingStarted() {
         </li>
       </ol>
       <div className='beeftv-connection-links'>
-        <a className='beeftv-connection-guide' href='/help'>
-          {t('查看连接指南')}
-        </a>
+        {!isBeefTVGlobalHost() && (
+          <a className='beeftv-connection-guide' href='/help'>
+            {t('查看连接指南')}
+          </a>
+        )}
         <a
           className='beeftv-connection-guide'
           href={beefTVDocsUrl()}

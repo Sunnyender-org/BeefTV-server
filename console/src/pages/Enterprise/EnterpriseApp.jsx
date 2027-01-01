@@ -20,6 +20,7 @@ import {
   isBeefTVGlobalHost,
   isBeefTVSite,
   siteBrand,
+  beefTVDocsUrl,
   beefTVRouteRedirect,
 } from '../../helpers/site-brand';
 import { seoPolicyForPath } from '../../helpers/seo-policy';
@@ -579,9 +580,20 @@ export default function EnterpriseApp() {
                             {t('返回首页')}
                           </Link>
                           {isBeefTVSite() ? (
-                            <a className='global-button secondary' href='/help'>
-                              {t('使用帮助')}
-                            </a>
+                            isBeefTVGlobalHost() ? (
+                              <a
+                                className='global-button secondary'
+                                href={beefTVDocsUrl()}
+                                target='_blank'
+                                rel='noopener noreferrer'
+                              >
+                                {t('用户使用指南')}
+                              </a>
+                            ) : (
+                              <a className='global-button secondary' href='/help'>
+                                {t('使用帮助')}
+                              </a>
+                            )
                           ) : (
                             <Link
                               className='global-button secondary'

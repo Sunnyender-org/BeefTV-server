@@ -425,13 +425,15 @@ body.beeftv-site-app:has(.global-dashboard-page) { overflow: hidden; }
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 .beeftv-site-app .global-dashboard-page .global-workspace-header,
 .beeftv-site-app .global-dashboard-metrics { flex-shrink: 0; }
 .beeftv-site-app .global-dashboard-main {
   flex: 1;
   min-height: 0;
-  grid-template-rows: minmax(0, 380px);
+  grid-template-rows: minmax(380px, auto);
   align-items: stretch;
   margin-bottom: 0;
 }

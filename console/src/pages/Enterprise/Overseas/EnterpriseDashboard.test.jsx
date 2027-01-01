@@ -103,6 +103,7 @@ describe('enterprise dashboard', () => {
       expect(dashboard).toContain('https://github.com/glanderness/BeefTV#readme');
       expect(dashboard).not.toContain('https://web.beeftv.cn');
       expect(dashboard).not.toContain('https://docs.beeftv.app');
+      expect(dashboard).not.toContain('href="/help"');
     } finally {
       if (previous) Object.defineProperty(globalThis, 'window', previous);
       else delete globalThis.window;

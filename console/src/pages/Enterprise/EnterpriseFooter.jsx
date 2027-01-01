@@ -22,7 +22,7 @@ import EnterpriseContact from './EnterpriseContact';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import GlobalBrandMark, { BrandHomeLink } from './EnterpriseBrandMark';
-import { beefTVDocsUrl, isBeefTVCNHost, isBeefTVSite, siteBrand } from '../../helpers/site-brand';
+import { beefTVDocsUrl, isBeefTVCNHost, isBeefTVGlobalHost, isBeefTVSite, siteBrand } from '../../helpers/site-brand';
 import './enterprise-footer.css';
 import { enterpriseDocsOrigin } from './Overseas/site-context';
 
@@ -55,14 +55,16 @@ export default function EnterpriseFooter() {
                     to: beefTVDocsUrl(),
                     label: '用户指南',
                   },
-                  { to: '/help', label: '使用帮助' },
+                  ...(!isBeefTVGlobalHost()
+                    ? [{ to: '/help', label: '使用帮助' }]
+                    : []),
                   { to: '/console', label: '我的账号' },
                 ]
               : NAV
             ).map((item) =>
               item.to === '/help' ? (
                 <a key={item.to} href={item.to}>
-                  {item.label}
+                  {t(item.label)}
                 </a>
               ) : item.to.startsWith('https://') ? (
                 <a
@@ -71,7 +73,7 @@ export default function EnterpriseFooter() {
                   target='_blank'
                   rel='noopener noreferrer'
                 >
-                  {item.label}
+                  {t(item.label)}
                 </a>
               ) : item.to.startsWith('/docs') ? (
                 <a

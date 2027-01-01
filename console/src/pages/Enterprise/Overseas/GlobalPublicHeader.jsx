@@ -24,7 +24,7 @@ import { Menu, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './enterprise-public-header.css';
 import GlobalBrandMark, { BrandHomeLink } from '../EnterpriseBrandMark.jsx';
-import { beefTVDocsUrl, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
+import { beefTVDocsUrl, isBeefTVGlobalHost, isBeefTVSite, siteBrand } from '../../../helpers/site-brand';
 import '../../../components/layout/GlobalPublicHeader.css';
 
 export const GLOBAL_PUBLIC_HEADER_COPY = {
@@ -89,7 +89,11 @@ export default function GlobalPublicHeader({ pathname = '' }) {
     <header className='global-public-header enterprise-public-header'>
       <BrandHomeLink
         className='global-public-header-brand'
-        aria-label={`${siteBrand().name} 首页`}
+        aria-label={
+          isBeefTVGlobalHost()
+            ? `${siteBrand().name} Home`
+            : `${siteBrand().name} 首页`
+        }
       >
         <GlobalBrandMark />
         <span>{siteBrand().name}</span>
@@ -108,7 +112,7 @@ export default function GlobalPublicHeader({ pathname = '' }) {
       <nav
         id='enterprise-public-links'
         className={'global-public-header-links' + (open ? ' is-open' : '')}
-        aria-label={GLOBAL_PUBLIC_HEADER_COPY.primaryNavigation}
+        aria-label={t(GLOBAL_PUBLIC_HEADER_COPY.primaryNavigation)}
       >
         {(isBeefTVSite()
           ? [
@@ -118,7 +122,9 @@ export default function GlobalPublicHeader({ pathname = '' }) {
                 href: beefTVDocsUrl(),
                 label: '用户指南',
               },
-              { key: 'help', href: '/help', label: '使用帮助' },
+              ...(!isBeefTVGlobalHost()
+                ? [{ key: 'help', href: '/help', label: '使用帮助' }]
+                : []),
             ]
           : NAV_ITEMS
         ).map((item) => {
@@ -138,13 +144,13 @@ export default function GlobalPublicHeader({ pathname = '' }) {
                   })}
               aria-current={active === item.key ? 'page' : undefined}
             >
-              {item.label}
+              {t(item.label)}
             </NavLink>
           );
         })}
       </nav>
       <Link className='global-public-header-cta' to='/console'>
-        {isBeefTVSite() ? '我的账号' : GLOBAL_PUBLIC_HEADER_COPY.getStarted}
+        {isBeefTVSite() ? t('我的账号') : t(GLOBAL_PUBLIC_HEADER_COPY.getStarted)}
       </Link>
     </header>
   );
