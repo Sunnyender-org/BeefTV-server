@@ -452,7 +452,7 @@ func normalizedMediaType(raw string) string {
 }
 
 func pendingQueueResponse(q queueResponse, id string) bool {
-	return q.RequestID == id && q.Error == "" && (q.Status == "IN_QUEUE" || q.Status == "IN_PROGRESS")
+	return q.RequestID == id && q.Error == "" && (q.Status == "IN_QUEUE" || q.Status == "IN_PROGRESS" || q.Status == "CANCELLATION_REQUESTED")
 }
 
 func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error) {
@@ -471,8 +471,13 @@ func (a *TaskAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, error
 			pos := *q.QueuePosition
 			info.QueuePosition = &pos
 		}
-	case "IN_PROGRESS":
+	case "IN_PROGRESS", "CANCELLATION_REQUESTED":
 		info.Status, info.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
+	case "CANCELLED":
+		info.Status, info.Progress, info.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, q.Error
+		if info.Reason == "" {
+			info.Reason = "video task cancelled"
+		}
 	case "ERROR":
 		info.Status, info.Progress, info.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, q.Error
 		if info.Reason == "" {
@@ -530,4 +535,100 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		v.Error = &dto.OpenAIVideoError{Code: code, Message: msg}
 	}
 	return common.Marshal(v)
+}
+
+// CancelTask requests upstream cancellation on a FAL queue (self-hosted H3/depth
+// or official fal.ai) and immediately checks the status endpoint once so queued
+// tasks that terminate synchronously (such as self-hosted h3_gateway.py) can be
+// refunded without waiting for the next background poll tick.
+func CancelTask(ctx context.Context, base, key, id, proxy, originModel, upstreamModel string) (confirmedCancelled bool, alreadyCompleted bool, notCancellable bool, err error) {
+	if !validID(id) {
+		return false, false, false, fmt.Errorf("invalid fal request ID")
+	}
+	modelName := strings.TrimSpace(upstreamModel)
+	if modelName == "" {
+		modelName = strings.TrimSpace(originModel)
+	}
+	if strings.TrimSpace(base) == "" {
+		base = constant.ChannelBaseURLs[constant.ChannelTypeFal]
+	}
+	if err := validateFalH3ChannelBaseURL(originModel, modelName, base); err != nil {
+		return false, false, false, err
+	}
+	endpointPath, err := modelEndpoint(modelName)
+	if err != nil {
+		return false, false, false, err
+	}
+	if _, ok := ratio_setting.FalH3StyleForModel(modelName); ok {
+		endpointPath = "minimax/h3-max"
+	}
+	client, err := service.GetHttpClientWithProxy(proxy)
+	if err != nil {
+		return false, false, false, fmt.Errorf("fal cancellation unavailable")
+	}
+	reqRoot := strings.TrimRight(base, "/") + "/" + endpointPath + "/requests/" + url.PathEscape(id)
+	return cancelFalQueueRequest(ctx, client, reqRoot, key, id)
+}
+
+func cancelFalQueueRequest(ctx context.Context, client *http.Client, reqRoot, key, id string) (confirmedCancelled bool, alreadyCompleted bool, notCancellable bool, err error) {
+	data, status, err := upscaleQuery(ctx, client, http.MethodPut, reqRoot+"/cancel", key)
+	if err != nil {
+		return false, false, false, fmt.Errorf("fal cancellation could not be confirmed")
+	}
+	if status == http.StatusBadRequest || status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		statusData, statusCode, statusErr := upscaleQuery(ctx, client, http.MethodGet, reqRoot+"/status", key)
+		if statusErr == nil && (statusCode == http.StatusOK || statusCode == http.StatusAccepted) {
+			var q queueResponse
+			if common.Unmarshal(statusData, &q) == nil && (q.RequestID == "" || q.RequestID == id) {
+				switch strings.ToUpper(strings.TrimSpace(q.Status)) {
+				case "CANCELLED":
+					return true, false, false, nil
+				case "COMPLETED":
+					return false, true, false, nil
+				case "IN_QUEUE", "IN_PROGRESS", "CANCELLATION_REQUESTED":
+					return false, false, true, nil
+				}
+			}
+		}
+		return false, false, false, fmt.Errorf("fal cancellation could not be confirmed")
+	}
+	if status != http.StatusOK && status != http.StatusAccepted {
+		return false, false, false, fmt.Errorf("fal cancellation could not be confirmed")
+	}
+	var ack struct {
+		Status    string `json:"status"`
+		Success   bool   `json:"success"`
+		RequestID string `json:"request_id"`
+	}
+	if common.Unmarshal(data, &ack) != nil || (ack.RequestID != "" && ack.RequestID != id) {
+		return false, false, false, fmt.Errorf("fal cancellation acknowledgement is invalid")
+	}
+	switch strings.ToUpper(strings.TrimSpace(ack.Status)) {
+	case "COMPLETED":
+		return false, true, false, nil
+	case "CANCELLED":
+		return true, false, false, nil
+	}
+	if !ack.Success && !strings.EqualFold(strings.TrimSpace(ack.Status), "CANCELLATION_REQUESTED") {
+		return false, false, false, fmt.Errorf("fal cancellation acknowledgement is invalid")
+	}
+	// Self-hosted h3_gateway marks queued jobs CANCELLED synchronously while
+	// returning CANCELLATION_REQUESTED in the cancel ACK for FAL compatibility.
+	// Confirm once via status GET before ever triggering a refund.
+	statusData, statusCode, statusErr := upscaleQuery(ctx, client, http.MethodGet, reqRoot+"/status", key)
+	if statusErr != nil || (statusCode != http.StatusOK && statusCode != http.StatusAccepted) {
+		return false, false, false, nil
+	}
+	var q queueResponse
+	if common.Unmarshal(statusData, &q) != nil || (q.RequestID != "" && q.RequestID != id) {
+		return false, false, false, nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(q.Status)) {
+	case "CANCELLED":
+		return true, false, false, nil
+	case "COMPLETED":
+		return false, true, false, nil
+	default:
+		return false, false, false, nil
+	}
 }

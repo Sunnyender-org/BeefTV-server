@@ -343,6 +343,7 @@ func SetRelayRouter(router *gin.Engine) {
 		controller.Relay(c, types.RelayFormatOpenAIImage)
 	})
 	mediaRouter.GET("/tasks/*task_ref", middleware.TokenAuth(), controller.GetMediaTask)
+	mediaRouter.POST("/tasks/*task_ref", middleware.TokenAuth(), controller.CancelMediaTask)
 	mediaRouter.GET("/refs/*ref", controller.RejectPublicMediaReference)
 	mediaRouter.HEAD("/refs/*ref", controller.RejectPublicMediaReference)
 	mediaRouter.POST("/uploads", middleware.TokenAuth(), middleware.BlockExternalAPIWhenGloballyDisabled(), middleware.MediaReferenceUploadEligibility(), controller.CreateVideoReferenceUpload)

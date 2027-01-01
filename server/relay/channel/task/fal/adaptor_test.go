@@ -313,4 +313,18 @@ func TestFalParseTaskResultNormalizesContentTypeAndClassifiesMissingURL(t *testi
 	res, err := ua.ParseTaskResult([]byte(`{"request_id":"req-fmt","status":"COMPLETED","video":{"url":"https://cdn.example.com/out.mp4","content_type":"text/html"}}`))
 	require.Nil(t, res)
 	require.ErrorIs(t, err, relaycommon.ErrTerminalSuccessMissingOutput)
+
+	// CANCELLED and CANCELLATION_REQUESTED must map to terminal failure and in-progress respectively.
+	cancelRes, err := a.ParseTaskResult([]byte(`{"request_id":"req-cancel","status":"CANCELLED","error":"Cancelled by caller while queued"}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusFailure, cancelRes.Status)
+	require.Equal(t, "Cancelled by caller while queued", cancelRes.Reason)
+
+	pendingCancelRes, err := a.ParseTaskResult([]byte(`{"request_id":"req-cancelling","status":"CANCELLATION_REQUESTED"}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusInProgress, pendingCancelRes.Status)
+
+	upCancelRes, err := ua.ParseTaskResult([]byte(`{"request_id":"req-up-cancel","status":"CANCELLED"}`))
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusFailure, upCancelRes.Status)
 }

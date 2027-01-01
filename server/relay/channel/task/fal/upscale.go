@@ -592,6 +592,9 @@ func (a *UpscaleAdaptor) ParseTaskResult(data []byte) (*relaycommon.TaskInfo, er
 		}
 	case "IN_PROGRESS", "CANCELLATION_REQUESTED":
 		result.Status, result.Progress = model.TaskStatusInProgress, taskcommon.ProgressInProgress
+	case "CANCELLED":
+		result.Status, result.Progress, result.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, sanitizeUpscaleFailureReason(q.Error, "Upscaling cancelled")
+		return result, nil
 	case "ERROR", "FAILED":
 		result.Status, result.Progress, result.Reason = model.TaskStatusFailure, taskcommon.ProgressComplete, sanitizeUpscaleFailureReason(q.Error, "Upscaling failed")
 		return result, nil
@@ -664,8 +667,40 @@ func CancelUpscale(ctx context.Context, base, key, id, proxy string, modelName .
 		Success   bool   `json:"success"`
 		RequestID string `json:"request_id"`
 	}
-	if common.Unmarshal(data, &ack) != nil || (!ack.Success && ack.Status != "CANCELLATION_REQUESTED") || (ack.RequestID != "" && ack.RequestID != id) {
+	if common.Unmarshal(data, &ack) != nil || (!ack.Success && ack.Status != "CANCELLATION_REQUESTED" && ack.Status != "CANCELLED") || (ack.RequestID != "" && ack.RequestID != id) {
 		return fmt.Errorf("fal cancellation acknowledgement is invalid")
 	}
 	return nil
+}
+
+// CancelUpscaleWithConfirm sends PUT .../cancel and performs one follow-up
+// status GET so queued self-hosted upscale tasks that cancel synchronously can
+// be finalized and refunded immediately.
+func CancelUpscaleWithConfirm(ctx context.Context, base, key, id, proxy string, modelName ...string) (confirmedCancelled bool, alreadyCompleted bool, notCancellable bool, err error) {
+	if !validID(id) {
+		return false, false, false, fmt.Errorf("invalid upscale request ID")
+	}
+	pollRoot := "topaz/upscale/requests/"
+	if len(modelName) > 0 {
+		name := strings.TrimSpace(modelName[0])
+		spec, ok := ratio_setting.FalUpscaleForModel(name)
+		if !ok {
+			return false, false, false, fmt.Errorf("unknown upscale model for cancellation")
+		}
+		if spec.SelfHosted {
+			if err := ratio_setting.ValidateSelfHostedFalBaseURL(base); err != nil {
+				return false, false, false, err
+			}
+		}
+		pollRoot = spec.EffectivePollRoot()
+	}
+	if strings.TrimSpace(base) == "" {
+		base = constant.ChannelBaseURLs[constant.ChannelTypeFal]
+	}
+	client, err := service.GetHttpClientWithProxy(proxy)
+	if err != nil {
+		return false, false, false, fmt.Errorf("fal cancellation unavailable")
+	}
+	reqRoot := strings.TrimRight(base, "/") + "/" + pollRoot + url.PathEscape(id)
+	return cancelFalQueueRequest(ctx, client, reqRoot, key, id)
 }

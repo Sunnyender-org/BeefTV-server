@@ -983,6 +983,297 @@
         }
       }
     },
+    "/v1/media/tasks/{task_ref}/cancel": {
+      "post": {
+        "operationId": "cancelMediaTask",
+        "tags": [
+          "统一媒体任务"
+        ],
+        "summary": "取消排队中的统一媒体任务",
+        "description": "对仍在排队中的单条异步媒体任务（视频、超分、擦除、音频）发起取消，确认取消后即时全额退回预扣额度；无需请求体（空 body 或 `{}` 均可）。\n\n- **适用范围**：仍在平台排队中的视频、超分、擦除、音频任务均可直接取消退费；已派发至上游队列的任务中，自部署模型（MiniMax H3、Depth、SeedVR2）、支持队列取消的第三方异步视频模型与腾讯 MPS（视频增强/智能擦除）支持排队期取消；图片任务、批量任务以及已开始执行或上游不支持取消的模型会返回 `409`。\n- **必须使用提交任务时的同一个 API Key**：同账号不同 API Key 严格隔离；账号或 Key 额度为 `0` 时仍可调用以取消自身排队中的任务。\n- **防重复扣费红线**：仅在返回 `200` 或后续 `GET /v1/media/tasks/{task_ref}` 明确返回 `status: \"failed\"` 且 `billing_state: \"refunded\"` 时才表示退款完成、可换新 `task_ref` 重提；收到 `202` 时上游仍可能恰好先完成并正常扣费（`completed` + `settled`），切勿提前重提。\n- **幂等与终态行为**：对已取消或已自然失败的任务重复调用会安全返回 `200`（不会重复退款）；对尚未确认受理（`unknown`）的任务返回 `409 media_task_not_cancellable`。\n- **Webhook 联动**：若提交时配置了 `webhook`，`200` 同步取消与 `202` 异步到达终态均会推送对应的终态回调（`media.task.failed` 或 `media.task.completed`）。",
+        "parameters": [
+          {
+            "name": "task_ref",
+            "in": "path",
+            "required": true,
+            "description": "提交 `POST /v1/media/tasks` 时传入或服务端返回的 `task_ref`（也兼容直接传 `task_...`）。拼接到中间路径段前请对值做 URL 编码，并建议生产环境仅使用 `[A-Za-z0-9._-]`。",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "example": "shot-01-video"
+          },
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "description": "可选任务大类；默认无需传（服务端自动识别视频/超分/擦除/音频任务）。图片任务不支持取消（传入 `image` 将返回 `409 media_task_not_cancellable`）。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "video",
+                "upscale",
+                "audio"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已确认取消并即时全额退回预扣额度（与 `GET /v1/media/tasks/{task_ref}` 返回格式相同；重复调用或对已失败任务调用也会安全返回 `200`，不会重复退款）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaTaskProjection"
+                },
+                "example": {
+                  "task_ref": "shot-01-video",
+                  "task_id": "task_01JEXAMPLECANCEL01",
+                  "media_type": "video",
+                  "status": "failed",
+                  "outputs": [],
+                  "billing_state": "refunded",
+                  "quota": 0,
+                  "reserved_quota": 250000,
+                  "charged_quota": 0,
+                  "adjustment_quota": -250000,
+                  "usage_state": "failed",
+                  "error": {
+                    "code": "media_generation_failed",
+                    "category": "upstream",
+                    "message": "video task cancelled"
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "已向上游发起取消请求，尚未最终确认；请继续轮询 `GET /v1/media/tasks/{task_ref}` 或等待 Webhook，未看到 `billing_state: \"refunded\"` 前切勿重提新任务（上游仍可能恰好先完成并正常扣费）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaTaskProjection"
+                },
+                "example": {
+                  "task_ref": "shot-01-video",
+                  "task_id": "task_01JEXAMPLECANCEL02",
+                  "media_type": "video",
+                  "status": "in_progress",
+                  "outputs": [],
+                  "quota": 250000,
+                  "reserved_quota": 250000,
+                  "charged_quota": 250000,
+                  "adjustment_quota": 0,
+                  "usage_state": "pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数 `media_type` 取值不合法（非 `image` / `video` / `upscale` / `audio`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "unsupported_media_type",
+                    "category": "input",
+                    "message": "This media task type is not supported."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少 API Key、密钥无效、已停用或已过期。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "",
+                    "message": "无效的令牌 (request id: 202611260438035879074858268d9d6YwUKKwoU)"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API Key 无权访问该分组、模型或来源 IP 不在白名单。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "new_api_error",
+                    "code": "model_not_allowed",
+                    "message": "当前 API Key 无权调用该模型或来源 IP 不在白名单。"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "当前 API Key 下未查到该 `task_ref` 或 `task_id`（同账号不同 Key 严格隔离，可在控制台「任务日志」核对发起该任务的 API Key 名称；非法 `task_ref` 同样返回 `404`）。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "media_task_not_found",
+                    "category": "unknown",
+                    "message": "Task not found under this API key. Make sure you use the same API key that submitted the task and pass its task_ref or task_id. Keep its reference; do not resubmit."
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "任务已完成（`media_task_already_completed`）或当前不可取消（`media_task_not_cancellable`，如已开始执行、图片/批量任务或上游不支持取消）。请勿换新键重提。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "already_completed": {
+                    "summary": "取消前已生成完成（直接 GET 取成片）",
+                    "value": {
+                      "error": {
+                        "code": "media_task_already_completed",
+                        "category": "input",
+                        "message": "This task has already completed and cannot be cancelled."
+                      }
+                    }
+                  },
+                  "not_cancellable": {
+                    "summary": "任务已开始执行或不支持取消（继续 GET 轮询）",
+                    "value": {
+                      "error": {
+                        "code": "media_task_not_cancellable",
+                        "category": "input",
+                        "message": "This task is already running on the provider and cannot be cancelled."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发频率限制，请按 `Retry-After`（如有）等待后重试。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "type": "rate_limit_error",
+                    "code": "rate_limit_exceeded",
+                    "message": "请求过于频繁，请稍后重试。"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "上游取消状态未能确认（`media_cancel_unknown`），请继续轮询 `GET /v1/media/tasks/{task_ref}`，切勿重提新任务。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "media_cancel_unknown",
+                    "category": "upstream",
+                    "message": "Cancellation could not be confirmed. Keep checking the original task."
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "取消通道或结算服务暂时不可用（`media_cancel_unavailable`），可稍后退避重试取消或继续轮询 `GET /v1/media/tasks/{task_ref}`，切勿重提新任务。",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "media_cancel_unavailable",
+                    "category": "unknown",
+                    "message": "Cancellation channel is currently unavailable. Keep checking the original task."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/media/uploads": {
       "post": {
         "operationId": "createMediaUpload",

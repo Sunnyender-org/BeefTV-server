@@ -173,85 +173,43 @@ func FindManagedVideoSubmissionByTaskID(ctx context.Context, caller MediaTaskCal
 
 func resolveManagedVideoTask(ctx context.Context, caller MediaTaskCaller, ref, kind string) (dto.MediaTaskProjection, error) {
 	out := dto.MediaTaskProjection{TaskRef: ref, MediaType: kind, Status: "queued", Outputs: []dto.MediaTaskOutput{}}
-	if caller.UserID <= 0 || caller.TokenID <= 0 || !ValidMediaTaskRef(ref) || model.DB == nil {
-		return out, ErrMediaTaskNotFound
-	}
-	db := model.DB.WithContext(ctx)
-	foundRow, _, err := FindManagedVideoSubmission(ctx, caller, ref)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		foundRow, err = FindManagedVideoSubmissionByTaskID(ctx, caller, ref)
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return out, ErrMediaTaskNotFound
-	}
+	foundRow, foundTask, resolvedKind, err := loadOwnedManagedVideoTask(ctx, caller, ref, kind)
 	if err != nil {
-		return out, err
-	}
-	row := *foundRow
-	// Batch claims point to their first task too. Never silently return one video
-	// and report the entire batch as completed.
-	var batches int64
-	if err := db.Model(&model.VideoBatch{}).Where("submission_id = ?", row.ID).Count(&batches).Error; err != nil {
-		return out, err
-	}
-	if row.RequestedCount > 1 || batches > 0 {
-		if out.MediaType == "" {
-			out.MediaType = "video"
-		}
-		out.Status = "unknown"
-		out.Error = mediaTaskError("media_batch_query_required", "input", "This original attempt is a batch. Use its original batch query; do not resubmit.")
-		return out, nil
-	}
-	var task model.Task
-	// Data may contain historical inline Base64 video. Do not load it into API
-	// memory merely to project state; only the owned object locator is needed.
-	err = db.Omit("data").Where("task_id = ? AND user_id = ?", row.PublicTaskID, caller.UserID).First(&task).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if out.MediaType == "" {
-			out.MediaType = "video"
-		}
-		if row.State == "rejected" {
-			out.Status = "failed"
-			category, reason, text, userMsg := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, row.ResponseBody)
-			msg := text
-			if msg == "" {
-				msg = "The original media request was rejected before a task was created."
-			}
-			out.Error = withMediaCause(mediaTaskError("media_submission_rejected", category, msg), caller, reason, userMsg, row.RequestID)
-		} else {
-			out.Status = "unknown"
-			out.ReconcileDeadline = model.VideoReconcileDeadline(row.CreatedAt)
-			out.ReconcilePending = true
-			out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission is unconfirmed. Query the same task reference; do not resubmit.")
-		}
-		return out, nil
-	}
-	if err != nil {
-		return out, err
-	}
-	isAudioTask := task.Platform == constant.TaskPlatformManagedAudio || (task.Platform == constant.TaskPlatformArkSeedAudio && task.Action != "video_translation")
-	resolvedKind := kind
-	if resolvedKind == "" {
 		switch {
-		case constant.IsMediaUpscalePlatform(task.Platform):
-			resolvedKind = "upscale"
-		case isAudioTask:
-			resolvedKind = "audio"
+		case errors.Is(err, ErrMediaTaskBatchCancelUnsupported):
+			if out.MediaType == "" {
+				out.MediaType = "video"
+			}
+			out.Status = "unknown"
+			out.Error = mediaTaskError("media_batch_query_required", "input", "This original attempt is a batch. Use its original batch query; do not resubmit.")
+			return out, nil
+		case errors.Is(err, ErrMediaTaskSubmissionNotReady) && foundRow != nil:
+			row := *foundRow
+			if out.MediaType == "" {
+				out.MediaType = "video"
+			}
+			if row.State == "rejected" {
+				out.Status = "failed"
+				category, reason, text, userMsg := projectedRejection(caller, MediaErrorCategory(row.ResponseCode), row.ResponseCode, row.ResponseBody)
+				msg := text
+				if msg == "" {
+					msg = "The original media request was rejected before a task was created."
+				}
+				out.Error = withMediaCause(mediaTaskError("media_submission_rejected", category, msg), caller, reason, userMsg, row.RequestID)
+			} else {
+				out.Status = "unknown"
+				out.ReconcileDeadline = model.VideoReconcileDeadline(row.CreatedAt)
+				out.ReconcilePending = true
+				out.Error = mediaTaskError("media_result_unknown", "unknown", "The original submission is unconfirmed. Query the same task reference; do not resubmit.")
+			}
+			return out, nil
 		default:
-			resolvedKind = "video"
+			return out, err
 		}
+	}
+	row, task := *foundRow, *foundTask
+	if out.MediaType == "" {
 		out.MediaType = resolvedKind
-	}
-	allowed, checkErr := ManagedTaskTokenAllowed(caller, task.PrivateData.TokenId)
-	if checkErr != nil {
-		return out, checkErr
-	}
-	if !allowed || task.PrivateData.WalletMarket != caller.Market || task.ResultHidden() ||
-		constant.Is3DTaskPlatform(task.Platform) ||
-		!model.IsVideoTaskPlatform(task.Platform) || constant.IsMediaUpscalePlatform(task.Platform) != (resolvedKind == "upscale") || isAudioTask != (resolvedKind == "audio") || task.PrivateData.ImageRecovery != nil ||
-		(row.TaskID > 0 && task.ID != row.TaskID) || (task.PrivateData.VideoSubmissionID != "" && task.PrivateData.VideoSubmissionID != row.ID) ||
-		!modelAllowedByToken(caller.ModelLimited, caller.AllowedModels, seedanceTaskModelName(&task)) {
-		return out, ErrMediaTaskNotFound
 	}
 	out.TaskID = task.TaskID
 	out.BillingState = task.PrivateData.BillingState

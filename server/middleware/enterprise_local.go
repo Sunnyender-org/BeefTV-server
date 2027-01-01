@@ -333,6 +333,9 @@ func enterpriseHTTPRelayRoute(method, path string) bool {
 		return write
 	}
 	if strings.HasPrefix(path, "/v1/media/tasks/") && len(path) > len("/v1/media/tasks/") {
+		if (method == http.MethodPost || method == http.MethodOptions) && strings.HasSuffix(path, "/cancel") && len(path) > len("/v1/media/tasks/")+len("/cancel") {
+			return write
+		}
 		return read
 	}
 	if strings.HasPrefix(path, "/v1/media/refs/") && len(path) > len("/v1/media/refs/") {

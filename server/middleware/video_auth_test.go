@@ -111,7 +111,7 @@ func TestExhaustedTokenAllowsManagedMediaReadByServerTaskIDNotPostReplay(t *test
 	}
 	require.NoError(t, model.DB.Create(&vidTask).Error)
 	require.NoError(t, model.DB.Create(&model.VideoSubmission{
-		ID: service.VideoSubmissionIdentity(owner, "mtask_exhausted_vid_01"),
+		ID:     service.VideoSubmissionIdentity(owner, "mtask_exhausted_vid_01"),
 		UserID: owner.UserID, TokenID: owner.TokenID, Market: owner.Market,
 		TaskID: vidTask.ID, PublicTaskID: vidTask.TaskID, State: "accepted", RequestedCount: 1,
 	}).Error)
@@ -127,7 +127,7 @@ func TestExhaustedTokenAllowsManagedMediaReadByServerTaskIDNotPostReplay(t *test
 	}
 	require.NoError(t, model.DB.Create(&imgTask).Error)
 	require.NoError(t, model.DB.Create(&model.ImageSubmission{
-		ID: service.ImageSubmissionIdentity(owner, "mtask_exhausted_img_01"),
+		ID:            service.ImageSubmissionIdentity(owner, "mtask_exhausted_img_01"),
 		MediaProtocol: service.ManagedMediaProtocolV1, TaskID: imgTask.TaskID,
 		RequestID: "req_exhausted_img_01", CreatedAt: time.Now().Unix(),
 	}).Error)
@@ -139,9 +139,17 @@ func TestExhaustedTokenAllowsManagedMediaReadByServerTaskIDNotPostReplay(t *test
 		return c
 	}
 
-	// Owner exhausted key can poll both video & image via server task_id.
+	// Owner exhausted key can poll both video & image via server task_id, and cancel owned video tasks.
 	require.True(t, videoQuotaReadAllowed(makeGet("/v1/media/tasks/task_exhausted_vid_01", "task_exhausted_vid_01"), token))
 	require.True(t, videoQuotaReadAllowed(makeGet("/v1/media/tasks/task_exhausted_vid_01?media_type=video", "task_exhausted_vid_01"), token))
+	makeCancel := func(path, ref string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+		c.Params = gin.Params{{Key: "task_ref", Value: "/" + ref + "/cancel"}}
+		return c
+	}
+	require.True(t, videoQuotaReadAllowed(makeCancel("/v1/media/tasks/task_exhausted_vid_01/cancel?media_type=video", "task_exhausted_vid_01"), token))
+	require.False(t, videoQuotaReadAllowed(makeCancel("/v1/media/tasks/task_exhausted_vid_01/cancel?media_type=video", "task_exhausted_vid_01"), otherToken))
 	require.True(t, imageQuotaReplayAllowed(makeGet("/v1/media/tasks/task_exhausted_img_01", "task_exhausted_img_01"), token))
 	require.True(t, imageQuotaReplayAllowed(makeGet("/v1/media/tasks/task_exhausted_img_01?media_type=image", "task_exhausted_img_01"), token))
 

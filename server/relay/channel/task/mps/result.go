@@ -537,6 +537,87 @@ func CancelTask(ctx context.Context, base, key, upstreamTaskID, proxy string) er
 	return nil
 }
 
+// CancelTaskWithConfirm sends ManageTask(OperationType="Abort") to Tencent MPS
+// and confirms the post-abort status via DescribeTaskDetail so confirmed
+// terminal failures can be refunded while already-processing/completed tasks
+// map cleanly to 409 conflicts.
+func CancelTaskWithConfirm(ctx context.Context, base, key, upstreamTaskID, proxy string) (confirmedCancelled bool, alreadyCompleted bool, notCancellable bool, err error) {
+	if !validMPSTaskID(upstreamTaskID) {
+		return false, false, false, errors.New("invalid MPS task ID")
+	}
+	cosRegion, _, _, _, err := tencentmps.ParseStorage(key)
+	if err != nil {
+		return false, false, false, err
+	}
+	endpoint := tencentmps.ResolveEndpoint(base)
+	abortPayload, err := common.Marshal(map[string]string{
+		"OperationType": "Abort",
+		"TaskId":        upstreamTaskID,
+	})
+	if err != nil {
+		return false, false, false, err
+	}
+	raw, code, abortErr := mpsJSONAction(ctx, endpoint, key, cosRegion, "ManageTask", abortPayload, proxy)
+	abortRejected := false
+	if abortErr != nil || code != http.StatusOK {
+		return false, false, false, errors.New("MPS cancellation could not be confirmed")
+	}
+	var env struct {
+		Response struct {
+			Error *mpsAPIError `json:"Error,omitempty"`
+		} `json:"Response"`
+	}
+	if common.Unmarshal(raw, &env) != nil {
+		return false, false, false, errors.New("MPS cancellation response is invalid")
+	}
+	if env.Response.Error != nil {
+		abortRejected = true
+	}
+
+	descPayload, err := common.Marshal(map[string]string{"TaskId": upstreamTaskID})
+	if err != nil {
+		if abortRejected {
+			return false, false, false, errors.New("MPS cancellation was rejected by upstream")
+		}
+		return false, false, false, nil
+	}
+	descRaw, descCode, descErr := mpsJSONAction(ctx, endpoint, key, cosRegion, "DescribeTaskDetail", descPayload, proxy)
+	if descErr != nil || descCode != http.StatusOK {
+		if abortRejected {
+			return false, false, false, errors.New("MPS cancellation was rejected by upstream")
+		}
+		return false, false, false, nil
+	}
+	snap, snapErr := decodeDescribeTaskDetail(descRaw, upstreamTaskID, "")
+	if snapErr != nil || snap == nil {
+		if abortRejected {
+			return false, false, false, errors.New("MPS cancellation was rejected by upstream")
+		}
+		return false, false, false, nil
+	}
+	switch snap.Status {
+	case "SUCCESS":
+		return false, true, false, nil
+	case "FAIL":
+		return true, false, false, nil
+	case "PROCESSING":
+		if abortRejected {
+			return false, false, true, nil
+		}
+		return false, false, false, nil
+	case "WAITING":
+		if abortRejected {
+			return false, false, false, errors.New("MPS cancellation was rejected by upstream")
+		}
+		return false, false, false, nil
+	default:
+		if abortRejected {
+			return false, false, false, errors.New("MPS cancellation was rejected by upstream")
+		}
+		return false, false, false, nil
+	}
+}
+
 func mpsJSONAction(ctx context.Context, endpoint, key, cosRegion, action string, payload []byte, proxy string) ([]byte, int, error) {
 	client, err := service.GetHttpClientWithProxy(proxy)
 	if err != nil {

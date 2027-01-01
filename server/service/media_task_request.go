@@ -59,6 +59,21 @@ func MediaTaskRefFromContext(c *gin.Context) string {
 	return strings.TrimPrefix(c.Param("task_ref"), "/")
 }
 
+// MediaTaskCancelRefFromContext extracts the task_ref from
+// POST /v1/media/tasks/{task_ref}/cancel while preserving encoded slashes
+// inside task_ref itself.
+func MediaTaskCancelRefFromContext(c *gin.Context) (string, bool) {
+	raw := strings.TrimPrefix(c.Param("task_ref"), "/")
+	if !strings.HasSuffix(raw, "/cancel") {
+		return "", false
+	}
+	ref := strings.TrimSuffix(raw, "/cancel")
+	if !ValidMediaTaskRef(ref) {
+		return "", false
+	}
+	return ref, true
+}
+
 func ValidMediaTaskRef(ref string) bool {
 	if len(ref) == 0 || len(ref) > 255 {
 		return false

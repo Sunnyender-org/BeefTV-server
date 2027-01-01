@@ -146,6 +146,7 @@ func UndispatchedVideoSubmitTaskIDs(ctx context.Context, limit int) ([]int64, er
 //   - slice 0: non-batch-tool models without explicit submit_priority="low"
 //   - slice 1: batch-tool models without explicit submit_priority="low"
 //   - slice 2: explicitly downgraded submit_priority="low"
+//
 // Within each slice, rows are partitioned by (channel_id, user_id, token_id) so
 // a user's desktop/web token is never hidden behind their own external API batch.
 func UndispatchedVideoSubmitPlans(ctx context.Context, perUserLimit, maxRows int, batchToolModels []string) ([]VideoSubmitPlanSummary, error) {
@@ -369,4 +370,48 @@ func PruneTerminalVideoSubmitPlanPayloads(ctx context.Context, cutoff int64, lim
 		Where("task_id IN ? AND payload IS NOT NULL", taskIDs).
 		Update("payload", nil)
 	return res.RowsAffected, res.Error
+}
+
+// CancelQueuedVideoSubmitPlan atomically cancels and refunds a video task that
+// is still parked in the durable Postgres reservoir (SUBMITTING, undispatched,
+// no upstream task ID). It locks the task row FOR UPDATE just like
+// ClaimVideoSubmitPlan so dispatch and cancel cannot both win.
+func CancelQueuedVideoSubmitPlan(ctx context.Context, taskID int64, reason string) (Task, TaskBillingResult, error) {
+	var task Task
+	var result TaskBillingResult
+	if taskID <= 0 || DB == nil {
+		return task, result, nil
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "video task cancelled"
+	}
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: DB.Logger.LogMode(gormlogger.Silent)}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, taskID).Error; err != nil {
+			return err
+		}
+		if task.Status != TaskStatusSubmitting || task.PrivateData.VideoDispatchStarted || TaskHasRecoverableUpstreamIdentity(&task) || task.PrivateData.VideoFaceRejection != "" {
+			return nil
+		}
+		del := tx.Where("task_id = ? AND dispatched_at = 0 AND attempt = ?", taskID, task.PrivateData.VideoSubmitAttempt).Delete(&VideoSubmitPlan{})
+		if del.Error != nil {
+			return del.Error
+		}
+		if del.RowsAffected != 1 {
+			return nil
+		}
+		now := time.Now().Unix()
+		task.Status = TaskStatusFailure
+		task.Progress = "100%"
+		task.FinishTime = now
+		task.FailReason = reason
+		var billErr error
+		result, billErr = CompleteTaskBillingWithDB(tx, &task, TaskStatusSubmitting, 0, true)
+		return billErr
+	})
+	if err != nil || !result.Won {
+		return task, result, err
+	}
+	PublishTaskBillingCommit(&task, result)
+	return task, result, nil
 }

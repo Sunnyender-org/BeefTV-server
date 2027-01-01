@@ -29,18 +29,26 @@ func videoQuotaReadAllowed(c *gin.Context, token *model.Token) bool {
 	path := c.Request.URL.Path
 	mediaType := c.Query("media_type")
 	managedRead := c.Request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/media/tasks/") && (mediaType == "" || service.IsManagedAsyncMedia(mediaType))
+	managedCancel := c.Request.Method == http.MethodPost && strings.HasPrefix(path, "/v1/media/tasks/") && strings.HasSuffix(path, "/cancel") && (mediaType == "" || service.IsManagedAsyncMedia(mediaType))
 	managedCreate := c.Request.Method == http.MethodPost && path == "/v1/media/tasks" && service.IsManagedAsyncMedia(c.GetString(service.MediaTaskTypeContextKey))
-	if managedRead || managedCreate {
+	if managedRead || managedCancel || managedCreate {
 		key, err := videoIdempotencyKey(c)
 		if managedRead {
 			key, err = service.MediaTaskRefFromContext(c), nil
+		} else if managedCancel {
+			var ok bool
+			key, ok = service.MediaTaskCancelRefFromContext(c)
+			if !ok {
+				return false
+			}
+			err = nil
 		}
 		if err != nil || !service.ValidMediaTaskRef(key) || model.DB == nil {
 			return false
 		}
-		caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative}
+		caller := service.MediaTaskCaller{UserID: token.UserId, TokenID: token.Id, Market: token.EffectiveSiteScope(), DesktopManaged: authoritative || token.BeefTVWebManaged}
 		_, _, err = service.FindManagedVideoSubmission(c.Request.Context(), caller, key)
-		if err != nil && managedRead && errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil && (managedRead || managedCancel) && errors.Is(err, gorm.ErrRecordNotFound) {
 			_, err = service.FindManagedVideoSubmissionByTaskID(c.Request.Context(), caller, key)
 		}
 		if err != nil {

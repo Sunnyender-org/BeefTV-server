@@ -44,6 +44,8 @@ func TestEnterpriseManagedMediaRoutesReachValidationAndTokenAuth(t *testing.T) {
 				{"GET", "/v1/media/tasks", "", 503},
 				{"DELETE", "/v1/media/tasks/attempt", "", 503},
 				{"POST", "/v1/media/tasks/attempt/recover", `{}`, 503},
+				{"GET", "/v1/media/tasks/foo%2Fcancel", "", 401},
+				{"POST", "/v1/media/tasks/attempt/cancel", `{}`, 401},
 				{"POST", "/v1/media/admin", `{}`, 503},
 				{"GET", "/v1/video-subtitle-erase/capabilities", "", 401},
 				{"POST", "/v1/video-subtitle-erase/estimate", `{"video_url":"https://media.example.invalid/a.mp4"}`, 401},
