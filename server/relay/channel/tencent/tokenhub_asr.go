@@ -215,13 +215,14 @@ func handleTokenHubASRResponse(
 	case "text":
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(upstream.Output.Text))
 	case "verbose_json":
+		sentences := effectiveTokenHubASRSentences(upstream.Output.Sentences, upstream.Output.Text, upstream.Output.DurationMS)
 		rendered := dto.WhisperVerboseJSONResponse{
 			Task:     "transcribe",
 			Language: upstream.Output.Source,
 			Duration: float64(upstream.Output.DurationMS) / 1000,
 			Text:     upstream.Output.Text,
 		}
-		for index, sentence := range upstream.Output.Sentences {
+		for index, sentence := range sentences {
 			rendered.Segments = append(rendered.Segments, dto.Segment{
 				Id:    index,
 				Start: float64(sentence.BeginMS) / 1000,
@@ -235,7 +236,8 @@ func handleTokenHubASRResponse(
 		}
 		c.Data(http.StatusOK, "application/json", payload)
 	case "srt", "vtt":
-		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(renderTokenHubSubtitles(upstream.Output.Sentences, format)))
+		sentences := effectiveTokenHubASRSentences(upstream.Output.Sentences, upstream.Output.Text, upstream.Output.DurationMS)
+		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(renderTokenHubSubtitles(sentences, format)))
 	default:
 		payload, marshalErr := common.Marshal(dto.AudioResponse{Text: upstream.Output.Text})
 		if marshalErr != nil {
@@ -256,6 +258,25 @@ func handleTokenHubASRResponse(
 		usage.PromptTokens = usage.TotalTokens
 	}
 	return usage, nil
+}
+
+func effectiveTokenHubASRSentences(sentences []tokenHubASRSentence, text string, durationMS int64) []tokenHubASRSentence {
+	if len(sentences) > 0 {
+		return sentences
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return nil
+	}
+	endMS := durationMS
+	if endMS <= 0 {
+		endMS = 1000
+	}
+	return []tokenHubASRSentence{{
+		BeginMS: 0,
+		EndMS:   endMS,
+		Text:    trimmed,
+	}}
 }
 
 func renderTokenHubSubtitles(sentences []tokenHubASRSentence, format string) string {

@@ -98,6 +98,8 @@ func EstimatePricing(c *gin.Context) {
 	}
 
 	tables := resolvePricingEstimateTables(c)
+	site := middleware.GetSiteContext(c)
+	isGlobalUSD := site.Market == service.SiteMarketGlobal
 	items := make([]PricingEstimateItem, 0, len(req.Targets))
 	for _, target := range req.Targets {
 		modelName := strings.TrimSpace(target.Model)
@@ -105,16 +107,15 @@ func EstimatePricing(c *gin.Context) {
 		if modelName != "" {
 			table = tables[modelName]
 		}
-		items = append(items, quotePricingTarget(table, target))
+		items = append(items, quotePricingTargetForCurrency(table, target, isGlobalUSD))
 	}
 
 	resp := PricingEstimateResponse{
 		Items:   items,
-		Summary: summarizePricingEstimates(items),
+		Summary: summarizePricingEstimatesForCurrency(items, isGlobalUSD),
 	}
-	site := middleware.GetSiteContext(c)
-	if site.Market == service.SiteMarketGlobal {
-		applyUSDPricingEstimate(&resp)
+	if isGlobalUSD {
+		resp.Currency = "USD"
 	} else if site.Market == service.SiteMarketEnterprise && common.IsBizCreditsEnabled() {
 		applyBizCreditsPricingEstimate(&resp, common.BizCreditsPerCNY())
 	}
@@ -256,13 +257,6 @@ func applyUSDPricingEstimate(resp *PricingEstimateResponse) {
 		return
 	}
 	resp.Currency = "USD"
-	for i := range resp.Items {
-		item := &resp.Items[i]
-		item.Label = strings.ReplaceAll(item.Label, "¥", "$")
-		item.Basis = strings.ReplaceAll(item.Basis, "¥", "$")
-		item.Text = strings.ReplaceAll(item.Text, "¥", "$")
-	}
-	resp.Summary.Text = strings.ReplaceAll(resp.Summary.Text, "¥", "$")
 }
 
 func resolveGlobalUSDPricingEstimateTables(limited bool, allow map[string]bool) map[string]*pricingQuoteTable {

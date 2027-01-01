@@ -921,20 +921,26 @@ func TestBeefTVPricingEstimateHelperEdgeCases(t *testing.T) {
 		require.InDelta(t, 12.0, *murekaTwo.Reserve, 1e-9)
 		require.Equal(t, "先扣 ¥12 · 多退", murekaTwo.Label)
 
-		// Global USD row must also carry audio_tokens unit and convert ¥ -> $.
+		// Global USD row must also carry audio_tokens unit and render English USD copy.
 		usdRow := buildGlobalUSDPublicPriceRow(ratio_setting.MurekaMusicV95Model, ratio_setting.GlobalUSDModelPrice{
 			Mode: "token", InputUSD: 20.0, OutputUSD: 0,
 		})
 		require.Equal(t, "audio_tokens", usdRow.Unit)
+		usdTable, ok := pricingTableFromGlobalUSD(ratio_setting.MurekaMusicV95Model, ratio_setting.GlobalUSDModelPrice{
+			Mode: "token", InputUSD: 20.0, OutputUSD: 0,
+		})
+		require.True(t, ok)
+		usdItem := quotePricingTargetForCurrency(usdTable, PricingEstimateTarget{Model: ratio_setting.MurekaMusicV95Model, Kind: "audio", Count: 1}, true)
 		usdResp := PricingEstimateResponse{
-			Items:   []PricingEstimateItem{murekaEst},
-			Summary: summarizePricingEstimates([]PricingEstimateItem{murekaEst}),
+			Currency: "USD",
+			Items:    []PricingEstimateItem{usdItem},
+			Summary:  summarizePricingEstimatesForCurrency([]PricingEstimateItem{usdItem}, true),
 		}
-		applyUSDPricingEstimate(&usdResp)
 		require.Equal(t, "USD", usdResp.Currency)
-		require.Equal(t, "先扣 $6 · 多退", usdResp.Items[0].Label)
+		require.Equal(t, "Hold $6 · refund excess", usdResp.Items[0].Label)
 		require.NotContains(t, usdResp.Items[0].Text, "¥")
 		require.Contains(t, usdResp.Items[0].Text, "$6")
+		require.NotContains(t, usdResp.Summary.Text, "¥")
 
 		// Biz credits mode preserves "· 多退" on variable reserve labels.
 		creditsResp := PricingEstimateResponse{

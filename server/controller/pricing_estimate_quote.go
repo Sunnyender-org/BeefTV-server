@@ -223,32 +223,41 @@ func normalizeResolutionPrices(values map[string]float64) (map[string]float64, b
 }
 
 func quotePricingTarget(table *pricingQuoteTable, target PricingEstimateTarget) PricingEstimateItem {
+	return quotePricingTargetForCurrency(table, target, false)
+}
+
+func quotePricingTargetForCurrency(table *pricingQuoteTable, target PricingEstimateTarget, usd bool) PricingEstimateItem {
 	if table == nil {
-		return pricingUnknown("暂无价格")
+		return pricingUnknown(ptext(usd, "暂无价格", "Pricing unavailable"))
 	}
 	count := max(target.Count, 1)
 	if table.Invoice != nil {
 		reserve := pricingRound(table.Invoice.Reservation * float64(count))
 		if !pricingFinite(reserve) {
-			return pricingUnknown("参数超出范围，暂无价格")
+			return pricingUnknown(ptext(usd, "参数超出范围，暂无价格", "Parameters out of range; pricing unavailable"))
 		}
-		return pricingReserved(reserve, fmt.Sprintf("先扣 %s，账单核对后按实际结算", pricingTotal(reserve)))
+		basis := fmt.Sprintf(ptext(usd, "先扣 %s，账单核对后按实际结算", "Reserve %s upfront, settled against actual invoice"), pricingTotalMoney(reserve, usd))
+		return pricingReservedForCurrency(reserve, basis, usd)
 	}
 	if table.Unit == "minute" && table.PerRequest != nil && *table.PerRequest > 0 {
-		return quotePricingPerMinute(table, target, count)
+		return quotePricingPerMinuteForCurrency(table, target, count, usd)
 	}
 	switch target.Kind {
 	case "image":
-		return quotePricingImage(table, target, count)
+		return quotePricingImageForCurrency(table, target, count, usd)
 	case "video":
-		return quotePricingVideo(table, target, count)
+		return quotePricingVideoForCurrency(table, target, count, usd)
 	case "audio":
-		return quotePricingAudio(table, target, count)
+		return quotePricingAudioForCurrency(table, target, count, usd)
 	}
-	return pricingUnknown("暂无价格")
+	return pricingUnknown(ptext(usd, "暂无价格", "Pricing unavailable"))
 }
 
 func summarizePricingEstimates(items []PricingEstimateItem) PricingEstimateSummary {
+	return summarizePricingEstimatesForCurrency(items, false)
+}
+
+func summarizePricingEstimatesForCurrency(items []PricingEstimateItem, usd bool) PricingEstimateSummary {
 	var summary PricingEstimateSummary
 	variableCount := 0
 	for _, item := range items {
@@ -266,56 +275,56 @@ func summarizePricingEstimates(items []PricingEstimateItem) PricingEstimateSumma
 	summary.Amount = pricingRound(summary.Amount)
 	label := ""
 	if summary.Approx {
-		label = "约 "
+		label = ptext(usd, "约 ", "~")
 	}
 	trulyUnknown := summary.Unknown - variableCount
 	switch {
 	case summary.Priced == 0 && variableCount > 0 && trulyUnknown == 0:
-		summary.Text = "预计费用：按实际用量结算（详见各项单价说明）"
+		summary.Text = ptext(usd, "预计费用：按实际用量结算（详见各项单价说明）", "Est. cost: billed by actual usage (see item rates)")
 	case summary.Priced == 0 && variableCount > 0:
-		summary.Text = fmt.Sprintf("预计费用：%d 项按实际用量结算，另有 %d 项暂无价格", variableCount, trulyUnknown)
+		summary.Text = fmt.Sprintf(ptext(usd, "预计费用：%d 项按实际用量结算，另有 %d 项暂无价格", "Est. cost: %d billed by usage, %d unavailable"), variableCount, trulyUnknown)
 	case summary.Priced == 0:
-		summary.Text = "预计费用：暂无价格，按所选渠道实际计费"
+		summary.Text = ptext(usd, "预计费用：暂无价格，按所选渠道实际计费", "Est. cost: unavailable; billed by selected provider")
 	case summary.Unknown == 0:
-		summary.Text = "预计费用：" + label + pricingTotal(summary.Amount)
+		summary.Text = ptext(usd, "预计费用：", "Est. cost: ") + label + pricingTotalMoney(summary.Amount, usd)
 	case trulyUnknown == 0:
-		summary.Text = fmt.Sprintf("预计费用：已知部分%s%s，另有 %d 项按实际用量结算", label, pricingTotal(summary.Amount), summary.Unknown)
+		summary.Text = fmt.Sprintf(ptext(usd, "预计费用：已知部分%s%s，另有 %d 项按实际用量结算", "Est. cost: %s%s known, plus %d billed by usage"), label, pricingTotalMoney(summary.Amount, usd), summary.Unknown)
 	case variableCount > 0:
-		summary.Text = fmt.Sprintf("预计费用：已知部分%s%s，另有 %d 项按实际用量结算、%d 项暂无价格", label, pricingTotal(summary.Amount), variableCount, trulyUnknown)
+		summary.Text = fmt.Sprintf(ptext(usd, "预计费用：已知部分%s%s，另有 %d 项按实际用量结算、%d 项暂无价格", "Est. cost: %s%s known, plus %d billed by usage and %d unavailable"), label, pricingTotalMoney(summary.Amount, usd), variableCount, trulyUnknown)
 	default:
-		summary.Text = fmt.Sprintf("预计费用：已知部分%s%s，另有 %d 项暂无价格", label, pricingTotal(summary.Amount), summary.Unknown)
+		summary.Text = fmt.Sprintf(ptext(usd, "预计费用：已知部分%s%s，另有 %d 项暂无价格", "Est. cost: %s%s known, plus %d unavailable"), label, pricingTotalMoney(summary.Amount, usd), summary.Unknown)
 	}
 	return summary
 }
 
-func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+func quotePricingImageForCurrency(table *pricingQuoteTable, target PricingEstimateTarget, count int, usd bool) PricingEstimateItem {
 	if strings.TrimSpace(target.Model) == constant.MidjourneyV82Model {
 		mjCount := target.Count
 		if mjCount == 0 {
 			mjCount = 4
 		}
 		if mjCount < 0 || mjCount%4 != 0 {
-			return pricingUnknown("Midjourney 每次固定生成 4 张，请按 4 的倍数估算")
+			return pricingUnknown(ptext(usd, "Midjourney 每次固定生成 4 张，请按 4 的倍数估算", "Midjourney generates 4 images per run; estimate in multiples of 4"))
 		}
 		selection, err := dto.NormalizeMidjourneyV82("estimate", target.Size, target.Quality)
 		if err != nil {
-			return pricingUnknown("不支持的分辨率或质量参数")
+			return pricingUnknown(ptext(usd, "不支持的分辨率或质量参数", "Unsupported resolution or quality"))
 		}
 		if image := table.Image; image != nil {
 			price, ok := image.Output["standard"][selection.Tier]
 			if !ok {
-				return pricingUnknown(selection.Tier + " 暂无价格")
+				return pricingUnknown(selection.Tier + ptext(usd, " 暂无价格", " pricing unavailable"))
 			}
-			basis := fmt.Sprintf("%s %s/张 × %d 张", selection.Tier, pricingYuan(price), mjCount)
-			return pricingKnown(price*float64(mjCount), false, basis)
+			basis := fmt.Sprintf(ptext(usd, "%s %s/张 × %d 张", "%s %s/img × %d"), selection.Tier, pricingMoney(price, usd), mjCount)
+			return pricingKnownForCurrency(price*float64(mjCount), false, basis, usd)
 		}
 		if selection.Tier == "2K" {
-			return pricingUnknown("2K 暂无价格")
+			return pricingUnknown(ptext(usd, "2K 暂无价格", "2K pricing unavailable"))
 		}
 		if table.PerRequest != nil && *table.PerRequest > 0 {
-			return pricingKnown(*table.PerRequest*float64(mjCount), false, fmt.Sprintf("%s/张 × %d 张", pricingYuan(*table.PerRequest), mjCount))
+			return pricingKnownForCurrency(*table.PerRequest*float64(mjCount), false, fmt.Sprintf(ptext(usd, "%s/张 × %d 张", "%s/img × %d"), pricingMoney(*table.PerRequest, usd), mjCount), usd)
 		}
-		return pricingUnknown("暂无价格")
+		return pricingUnknown(ptext(usd, "暂无价格", "Pricing unavailable"))
 	}
 	if image := table.Image; image != nil {
 		seedream := pricingImageIsSeedream(image)
@@ -333,37 +342,37 @@ func quotePricingImage(table *pricingQuoteTable, target PricingEstimateTarget, c
 		}
 		if target.Layers {
 			if price, ok := image.Output["layers"][tier]; ok {
-				basis := fmt.Sprintf("图层拆分按实际拆出的图层数计费，每层 %s", pricingYuan(price))
+				basis := fmt.Sprintf(ptext(usd, "图层拆分按实际拆出的图层数计费，每层 %s", "Layer split billed per output layer at %s/layer"), pricingMoney(price, usd))
 				if refs > 0 && refPrice > 0 {
-					basis += fmt.Sprintf(" + 参考图 %d 张 × %s", refs, pricingYuan(refPrice))
+					basis += fmt.Sprintf(ptext(usd, " + 参考图 %d 张 × %s", " + %d ref img × %s"), refs, pricingMoney(refPrice, usd))
 				}
-				return pricingVariableUnknown("每层 "+pricingYuan(price), basis)
+				return pricingVariableUnknown(fmt.Sprintf(ptext(usd, "每层 %s", "%s/layer"), pricingMoney(price, usd)), basis)
 			}
-			return pricingUnknown("图层拆分暂无价格")
+			return pricingUnknown(ptext(usd, "图层拆分暂无价格", "Layer split pricing unavailable"))
 		}
 		quality := pricingImageQuality(image, target.Quality)
 		price, ok := image.Output[quality][tier]
 		if !ok {
-			return pricingUnknown(strings.TrimSpace(tier+" "+pricingQualityLabel(quality)) + " 暂无价格")
+			return pricingUnknown(strings.TrimSpace(tier+" "+pricingQualityLabelForCurrency(quality, usd)) + ptext(usd, " 暂无价格", " pricing unavailable"))
 		}
 		outputCount := count
 		isNanoBanana3SVG := constant.IsNanoBanana3Model(target.Model) && strings.EqualFold(strings.TrimSpace(target.OutputFormat), "svg")
 		if isNanoBanana3SVG {
 			outputCount = count * 2
 		}
-		basis := fmt.Sprintf("%s %s/张 × %d 张", strings.TrimSpace(tier+" "+pricingQualityLabel(quality)), pricingYuan(price), outputCount)
+		basis := fmt.Sprintf(ptext(usd, "%s %s/张 × %d 张", "%s %s/img × %d"), strings.TrimSpace(tier+" "+pricingQualityLabelForCurrency(quality, usd)), pricingMoney(price, usd), outputCount)
 		if isNanoBanana3SVG {
-			basis += "（分层 SVG 含预览图）"
+			basis += ptext(usd, "（分层 SVG 含预览图）", " (layered SVG incl. preview)")
 		}
 		if refs > 0 && refPrice > 0 {
-			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", refs, pricingYuan(refPrice))
+			basis += fmt.Sprintf(ptext(usd, " + 参考图 %d 张 × %s", " + %d ref img × %s"), refs, pricingMoney(refPrice, usd))
 		}
-		return pricingKnown(price*float64(outputCount)+refPrice*float64(refs), false, basis)
+		return pricingKnownForCurrency(price*float64(outputCount)+refPrice*float64(refs), false, basis, usd)
 	}
 	if table.PerRequest != nil && *table.PerRequest > 0 {
-		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/张 × %d 张", pricingYuan(*table.PerRequest), count))
+		return pricingKnownForCurrency(*table.PerRequest*float64(count), false, fmt.Sprintf(ptext(usd, "%s/张 × %d 张", "%s/img × %d"), pricingMoney(*table.PerRequest, usd), count), usd)
 	}
-	return pricingUnknown("暂无价格")
+	return pricingUnknown(ptext(usd, "暂无价格", "Pricing unavailable"))
 }
 
 func pricingVideoSeconds(target PricingEstimateTarget) (float64, bool) {
@@ -376,50 +385,58 @@ func pricingVideoSeconds(target PricingEstimateTarget) (float64, bool) {
 	return 0, false
 }
 
-func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+func quotePricingVideoForCurrency(table *pricingQuoteTable, target PricingEstimateTarget, count int, usd bool) PricingEstimateItem {
 	isHDR := strings.EqualFold(strings.TrimSpace(target.DynamicRange), "hdr")
 	if table.Unit == "second" && table.PerRequest != nil && *table.PerRequest > 0 {
 		if isHDR {
-			return pricingUnknown("当前模型不支持 HDR")
+			return pricingUnknown(ptext(usd, "当前模型不支持 HDR", "HDR is not supported by this model"))
 		}
 		rate := *table.PerRequest
 		isDepth := ratio_setting.IsSelfHostedVideoDepthModel(target.Model)
 		seconds, fromSource := pricingVideoSeconds(target)
 		if !(seconds > 0) {
 			if isDepth {
-				return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒，单次最低 %s，最长 %d 秒）", pricingYuan(rate), pricingYuan(ratio_setting.VideoDepthMinChargeCNY), int(ratio_setting.VideoDepthMaxSeconds)))
+				minCharge := ratio_setting.VideoDepthMinChargeCNY
+				if usd {
+					minCharge = ratio_setting.VideoDepthMinChargeUSD
+				}
+				return pricingVariableUnknown(ptext(usd, "按秒结算", "Per second"), fmt.Sprintf(ptext(usd, "按输入视频时长结算（%s/秒，单次最低 %s，最长 %d 秒）", "Billed by input duration (%s/s, min %s, max %ds)"), pricingMoney(rate, usd), pricingMoney(minCharge, usd), int(ratio_setting.VideoDepthMaxSeconds)))
 			}
-			return pricingVariableUnknown("按秒结算", fmt.Sprintf("按输入视频时长结算（%s/秒）", pricingYuan(rate)))
+			return pricingVariableUnknown(ptext(usd, "按秒结算", "Per second"), fmt.Sprintf(ptext(usd, "按输入视频时长结算（%s/秒）", "Billed by input duration (%s/s)"), pricingMoney(rate, usd)))
 		}
 		if isDepth && seconds > ratio_setting.VideoDepthMaxSeconds+ratio_setting.VideoDepthMaxDurationTolerance {
-			return pricingUnknown(fmt.Sprintf("视频最长支持 %d 秒", int(ratio_setting.VideoDepthMaxSeconds)))
+			return pricingUnknown(fmt.Sprintf(ptext(usd, "视频最长支持 %d 秒", "Max video duration is %ds"), int(ratio_setting.VideoDepthMaxSeconds)))
 		}
 		unitAmount := pricingRound(rate * seconds)
-		basis := fmt.Sprintf("%s/秒 × %s 秒", pricingYuan(rate), pricingNumber(seconds))
+		basis := fmt.Sprintf(ptext(usd, "%s/秒 × %s 秒", "%s/s × %ss"), pricingMoney(rate, usd), pricingNumber(seconds))
 		if fromSource {
-			basis += "（生成时长随原视频估算）"
+			basis += ptext(usd, "（生成时长随原视频估算）", " (estimated from source duration)")
 		}
-		if isDepth && unitAmount < ratio_setting.VideoDepthMinChargeCNY {
-			unitAmount = ratio_setting.VideoDepthMinChargeCNY
-			basis += fmt.Sprintf("（最低 %s）", pricingYuan(ratio_setting.VideoDepthMinChargeCNY))
+		minCharge := ratio_setting.VideoDepthMinChargeCNY
+		if usd {
+			minCharge = ratio_setting.VideoDepthMinChargeUSD
 		}
-		return pricingKnown(unitAmount*float64(count), fromSource, pricingWithCount(basis, count))
+		if isDepth && unitAmount < minCharge {
+			unitAmount = minCharge
+			basis += fmt.Sprintf(ptext(usd, "（最低 %s）", " (min %s)"), pricingMoney(minCharge, usd))
+		}
+		return pricingKnownForCurrency(unitAmount*float64(count), fromSource, pricingWithCountForCurrency(basis, count, usd), usd)
 	}
 	resolution := normalizeVideoResolution(target.Resolution)
 	if resolution == "" {
-		return pricingUnknown("分辨率未定，暂无价格")
+		return pricingUnknown(ptext(usd, "分辨率未定，暂无价格", "Resolution unset; pricing unavailable"))
 	}
 	if rate, ok := table.PerSecond[resolution]; ok {
 		hdrSurcharge := 0.0
 		if isHDR {
 			hdrSurcharge = table.HDRPerSecond[resolution]
 			if hdrSurcharge <= 0 {
-				return pricingUnknown(resolution + " 不支持 HDR")
+				return pricingUnknown(resolution + ptext(usd, " 不支持 HDR", " does not support HDR"))
 			}
 		}
 		seconds, fromSource := pricingVideoSeconds(target)
 		if !(seconds > 0) {
-			return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
+			return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), ptext(usd, "时长由模型决定，按实际时长结算", "Duration set by model; billed by actual length"))
 		}
 		effectiveRate := rate + hdrSurcharge
 		resLabel := resolution
@@ -438,9 +455,9 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 			if !declared || input > 0 {
 				if !declared || target.ReferenceVideoSeconds <= 0 {
 					if declared && input > 0 && math.Abs(input-effectiveRate) > 1e-9 {
-						return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", resLabel, pricingYuan(effectiveRate), pricingYuan(input)))
+						return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), fmt.Sprintf(ptext(usd, "含参考视频，按生成（%s %s/秒）和参考视频（%s/秒）的实际秒数结算", "With reference video: billed by actual output (%s %s/s) and ref (%s/s) seconds"), resLabel, pricingMoney(effectiveRate, usd), pricingMoney(input, usd)))
 					}
-					return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", resLabel, pricingYuan(effectiveRate)))
+					return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), fmt.Sprintf(ptext(usd, "含参考视频，按生成和参考视频的实际秒数结算（%s %s/秒）", "With reference video: billed by actual output + ref seconds (%s %s/s)"), resLabel, pricingMoney(effectiveRate, usd)))
 				}
 				refSeconds := target.ReferenceVideoSeconds
 				approximate = true
@@ -452,68 +469,74 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 					}
 					outputCost = input*seconds + hdrSurcharge*seconds
 					refCost = input * billedRef
-					refBasis = fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）", resLabel, pricingYuan(input), pricingNumber(pricingRound(seconds+billedRef)), pricingNumber(seconds), pricingNumber(billedRef))
+					refBasis = fmt.Sprintf(ptext(usd, "%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）", "%s %s/s × %ss (%ss out + %ss ref)"), resLabel, pricingMoney(input, usd), pricingNumber(pricingRound(seconds+billedRef)), pricingNumber(seconds), pricingNumber(billedRef))
 					if hdrSurcharge > 0 {
-						refBasis += fmt.Sprintf(" + HDR %s/秒 × %s 秒", pricingYuan(hdrSurcharge), pricingNumber(seconds))
+						refBasis += fmt.Sprintf(ptext(usd, " + HDR %s/秒 × %s 秒", " + HDR %s/s × %ss"), pricingMoney(hdrSurcharge, usd), pricingNumber(seconds))
 					}
 				case "kling_v4_seconds":
 					totalSeconds := math.Max(seconds*2, seconds+refSeconds)
 					outputCost = input*totalSeconds + hdrSurcharge*seconds
 					refCost = 0
-					refBasis = fmt.Sprintf("%s 含视频输入 %s/秒：max(生成 %s 秒 × 2, 生成 %s 秒 + 参考视频 %s 秒) = %s 秒",
-						resLabel, pricingYuan(input), pricingNumber(seconds), pricingNumber(seconds), pricingNumber(refSeconds), pricingNumber(totalSeconds))
+					refBasis = fmt.Sprintf(ptext(usd, "%s 含视频输入 %s/秒：max(生成 %s 秒 × 2, 生成 %s 秒 + 参考视频 %s 秒) = %s 秒", "%s w/ video input %s/s: max(%ss × 2, %ss + %ss ref) = %ss"),
+						resLabel, pricingMoney(input, usd), pricingNumber(seconds), pricingNumber(seconds), pricingNumber(refSeconds), pricingNumber(totalSeconds))
 					if hdrSurcharge > 0 {
-						refBasis += fmt.Sprintf(" + HDR %s/秒 × %s 秒", pricingYuan(hdrSurcharge), pricingNumber(seconds))
+						refBasis += fmt.Sprintf(ptext(usd, " + HDR %s/秒 × %s 秒", " + HDR %s/s × %ss"), pricingMoney(hdrSurcharge, usd), pricingNumber(seconds))
 					}
 				default:
 					refCost = input * refSeconds
 					if math.Abs(input-effectiveRate) <= 1e-9 {
-						refBasis = fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）",
-							resLabel, pricingYuan(effectiveRate), pricingNumber(pricingRound(seconds+refSeconds)), pricingNumber(seconds), pricingNumber(refSeconds))
+						refBasis = fmt.Sprintf(ptext(usd, "%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）", "%s %s/s × %ss (%ss out + %ss ref)"),
+							resLabel, pricingMoney(effectiveRate, usd), pricingNumber(pricingRound(seconds+refSeconds)), pricingNumber(seconds), pricingNumber(refSeconds))
 					} else {
-						refBasis = fmt.Sprintf("%s 生成 %s/秒 × %s 秒 + 参考视频 %s 秒 × %s/秒",
-							resLabel, pricingYuan(effectiveRate), pricingNumber(seconds), pricingNumber(refSeconds), pricingYuan(input))
+						refBasis = fmt.Sprintf(ptext(usd, "%s 生成 %s/秒 × %s 秒 + 参考视频 %s 秒 × %s/秒", "%s out %s/s × %ss + ref %ss × %s/s"),
+							resLabel, pricingMoney(effectiveRate, usd), pricingNumber(seconds), pricingNumber(refSeconds), pricingMoney(input, usd))
 					}
 				}
 			}
 		}
 		if invoice := table.ReferenceInvoice; invoice != nil && (target.ReferenceImages > 0 || target.ReferenceVideos > 0) {
+			if usd {
+				reserve := pricingRound(invoice.ReserveUSD * 1.5 * float64(count))
+				if !pricingFinite(reserve) {
+					return pricingUnknown("Parameters out of range; pricing unavailable")
+				}
+				basis := fmt.Sprintf("Reserve %s upfront, settled at actual USD invoice × 1.5", pricingTotalMoney(reserve, true))
+				return pricingReservedForCurrency(reserve, basis, true)
+			}
 			reserve := pricingRound(invoice.ReserveUSD * invoice.USDCNY * 1.5 * float64(count))
 			if !pricingFinite(reserve) {
 				return pricingUnknown("参数超出范围，暂无价格")
 			}
-			return pricingReserved(reserve, fmt.Sprintf("参考生成先扣 %s，出账后按实际美元账单 × %s × 1.5 结算", pricingTotal(reserve), pricingNumber(invoice.USDCNY)))
+			basis := fmt.Sprintf("参考生成先扣 %s，出账后按实际美元账单 × %s × 1.5 结算", pricingTotalMoney(reserve, false), pricingNumber(invoice.USDCNY))
+			return pricingReservedForCurrency(reserve, basis, false)
 		}
 		paid, refPrice := 0, 0.0
 		if table.ReferenceImage != nil && *table.ReferenceImage > 0 {
 			paid, refPrice = max(target.ReferenceImages-table.FreeReferenceImages, 0), *table.ReferenceImage
 		}
-		basis := fmt.Sprintf("%s %s/秒 × %s 秒", resLabel, pricingYuan(effectiveRate), pricingNumber(seconds))
+		basis := fmt.Sprintf(ptext(usd, "%s %s/秒 × %s 秒", "%s %s/s × %ss"), resLabel, pricingMoney(effectiveRate, usd), pricingNumber(seconds))
 		if refBasis != "" {
 			basis = refBasis
 		}
 		if fromSource {
-			basis += "（生成时长随原视频估算）"
+			basis += ptext(usd, "（生成时长随原视频估算）", " (estimated from source duration)")
 		}
 		if paid > 0 {
-			basis += fmt.Sprintf(" + 参考图 %d 张 × %s", paid, pricingYuan(refPrice))
+			basis += fmt.Sprintf(ptext(usd, " + 参考图 %d 张 × %s", " + %d ref img × %s"), paid, pricingMoney(refPrice, usd))
 		}
-		return pricingKnown((outputCost+refCost+refPrice*float64(paid))*float64(count), approximate, pricingWithCount(basis, count))
+		return pricingKnownForCurrency((outputCost+refCost+refPrice*float64(paid))*float64(count), approximate, pricingWithCountForCurrency(basis, count, usd), usd)
 	}
 	if isHDR {
-		return pricingUnknown(resolution + " 不支持 HDR")
+		return pricingUnknown(resolution + ptext(usd, " 不支持 HDR", " does not support HDR"))
 	}
 	seconds, fromSource := pricingVideoSeconds(target)
 	if !(seconds > 0) {
-		return pricingVariableUnknown("按量结算", "时长由模型决定，按实际时长结算")
+		return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), ptext(usd, "时长由模型决定，按实际时长结算", "Duration set by model; billed by actual length"))
 	}
 	tokens := pricingTokenRate(table, resolution)
 	if target.ReferenceVideos > 0 {
 		if target.ReferenceVideoSeconds > 0 {
 			if rate := pricingSecondRate(table, resolution); rate != nil && rate.Input > 0 {
-				// Upstream Ark/BytePlus Seedance enforces an anti-arbitrage minimum token floor
-				// (~output * 5/3) on short reference videos so total cost never undercuts
-				// no-reference generation; match that floor in pre-submit estimates.
 				unitCost := rate.Input * (seconds + target.ReferenceVideoSeconds)
 				floored := false
 				if rate.Output > 0 {
@@ -522,55 +545,55 @@ func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, c
 						floored = true
 					}
 				}
-				basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）",
-					resolution, pricingYuan(rate.Input),
+				basis := pricingWithCountForCurrency(fmt.Sprintf(ptext(usd, "%s %s/秒 × %s 秒（生成 %s 秒 + 参考视频 %s 秒）", "%s %s/s × %ss (%ss out + %ss ref)"),
+					resolution, pricingMoney(rate.Input, usd),
 					pricingNumber(pricingRound(seconds+target.ReferenceVideoSeconds)),
-					pricingNumber(seconds), pricingNumber(target.ReferenceVideoSeconds)), count) + "，按 Token 折算"
+					pricingNumber(seconds), pricingNumber(target.ReferenceVideoSeconds)), count, usd) + ptext(usd, "，按 Token 折算", " (token-equivalent)")
 				if floored {
-					basis += "（不低于无参考视频保底）"
+					basis += ptext(usd, "（不低于无参考视频保底）", " (no-ref floor)")
 				}
 				if fromSource {
-					basis += "（生成时长随原视频估算）"
+					basis += ptext(usd, "（生成时长随原视频估算）", " (estimated from source duration)")
 				}
-				return pricingKnown(unitCost*float64(count), true, basis)
+				return pricingKnownForCurrency(unitCost*float64(count), true, basis, usd)
 			}
 		}
 		if tokens != nil {
-			return pricingVariableUnknown("按量结算", fmt.Sprintf("含参考视频，生成与参考视频合并按实际视频 Token 结算（%s %s/百万 Token）；参考视频较短时按最低时长保底，总价不低于无参考视频", resolution, pricingYuan(tokens.Input)))
+			return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), fmt.Sprintf(ptext(usd, "含参考视频，生成与参考视频合并按实际视频 Token 结算（%s %s/百万 Token）；参考视频较短时按最低时长保底，总价不低于无参考视频", "With reference video: billed by combined actual video tokens (%s %s/1M tokens); minimum floor equals no-ref generation"), resolution, pricingMoney(tokens.Input, usd)))
 		}
-		return pricingVariableUnknown("按量结算", "含参考视频，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频")
+		return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), ptext(usd, "含参考视频，生成与参考视频合并按实际视频 Token 结算；参考视频较短时按最低时长保底，总价不低于无参考视频", "With reference video: billed by combined actual video tokens; minimum floor equals no-ref generation"))
 	}
 	if rate := pricingSecondRate(table, resolution); rate != nil {
-		basis := pricingWithCount(fmt.Sprintf("%s %s/秒 × %s 秒", resolution, pricingYuan(rate.Output), pricingNumber(seconds)), count) + "，按 Token 折算"
+		basis := pricingWithCountForCurrency(fmt.Sprintf(ptext(usd, "%s %s/秒 × %s 秒", "%s %s/s × %ss"), resolution, pricingMoney(rate.Output, usd), pricingNumber(seconds)), count, usd) + ptext(usd, "，按 Token 折算", " (token-equivalent)")
 		if fromSource {
-			basis += "（生成时长随原视频估算）"
+			basis += ptext(usd, "（生成时长随原视频估算）", " (estimated from source duration)")
 		}
-		return pricingKnown(rate.Output*seconds*float64(count), true, basis)
+		return pricingKnownForCurrency(rate.Output*seconds*float64(count), true, basis, usd)
 	}
 	if tokens != nil {
-		return pricingVariableUnknown("按量结算", fmt.Sprintf("%s 按实际视频 Token 结算（%s/百万 Token）", resolution, pricingYuan(tokens.Output)))
+		return pricingVariableUnknown(ptext(usd, "按量结算", "Usage-based"), fmt.Sprintf(ptext(usd, "%s 按实际视频 Token 结算（%s/百万 Token）", "%s billed by actual video tokens (%s/1M tokens)"), resolution, pricingMoney(tokens.Output, usd)))
 	}
-	return pricingUnknown(resolution + " 暂无价格")
+	return pricingUnknown(resolution + ptext(usd, " 暂无价格", " pricing unavailable"))
 }
 
-func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+func quotePricingAudioForCurrency(table *pricingQuoteTable, target PricingEstimateTarget, count int, usd bool) PricingEstimateItem {
 	if table.Mode == "tokens" && table.InputPerMillion != nil && *table.InputPerMillion > 0 {
 		per := *table.InputPerMillion
 		if table.Unit == "audio_tokens" {
 			item := pricingVariableUnknown(
-				fmt.Sprintf("%s/百万 Token", pricingYuan(per)),
-				fmt.Sprintf("按实际音频 Token 结算（%s/百万 Token）", pricingYuan(per)),
+				fmt.Sprintf(ptext(usd, "%s/百万 Token", "%s/1M tokens"), pricingMoney(per, usd)),
+				fmt.Sprintf(ptext(usd, "按实际音频 Token 结算（%s/百万 Token）", "Billed by actual audio tokens (%s/1M tokens)"), pricingMoney(per, usd)),
 			)
 			if strings.EqualFold(strings.TrimSpace(target.Model), ratio_setting.MurekaMusicV95Model) {
 				reserve := pricingRound((per / 1e6) * ratio_setting.MurekaMusicV95ReserveTokens * float64(count))
 				if pricingFinite(reserve) && reserve > 0 {
 					item.Reserve = &reserve
-					item.Label = fmt.Sprintf("先扣 %s · 多退", pricingTotal(reserve))
+					item.Label = fmt.Sprintf(ptext(usd, "先扣 %s · 多退", "Hold %s · refund excess"), pricingTotalMoney(reserve, usd))
 					reserveNote := fmt.Sprintf(
-						"提交时先扣 %s（需余额 ≥ %s），完成后按实际用量自动退差（按 %s/百万音频 Token）",
-						pricingTotal(reserve),
-						pricingTotal(reserve),
-						pricingYuan(per),
+						ptext(usd, "提交时先扣 %s（需余额 ≥ %s），完成后按实际用量自动退差（按 %s/百万音频 Token）", "Hold %s upfront (balance ≥ %s), excess refunded after completion (%s/1M audio tokens)"),
+						pricingTotalMoney(reserve, usd),
+						pricingTotalMoney(reserve, usd),
+						pricingMoney(per, usd),
 					)
 					item.Basis = reserveNote
 					item.Text = reserveNote
@@ -584,22 +607,22 @@ func quotePricingAudio(table *pricingQuoteTable, target PricingEstimateTarget, c
 			billedChars = target.WeightedCharacters
 		}
 		if billedChars <= 0 {
-			return pricingUnknown("台词为空，暂无价格")
+			return pricingUnknown(ptext(usd, "台词为空，暂无价格", "Script is empty; pricing unavailable"))
 		}
 		if isMiniMaxSpeech && target.WeightedCharacters > target.Characters {
-			basis := pricingWithCount(fmt.Sprintf("%d 计费字符（中文按 2 字符计）× %s/百万字符", billedChars, pricingYuan(per)), count)
-			return pricingKnown(per/1e6*float64(billedChars)*float64(count), true, basis)
+			basis := pricingWithCountForCurrency(fmt.Sprintf(ptext(usd, "%d 计费字符（中文按 2 字符计）× %s/百万字符", "%d billed chars (CJK counts as 2) × %s/1M chars"), billedChars, pricingMoney(per, usd)), count, usd)
+			return pricingKnownForCurrency(per/1e6*float64(billedChars)*float64(count), true, basis, usd)
 		}
-		basis := pricingWithCount(fmt.Sprintf("%d 字 × %s/百万字", billedChars, pricingYuan(per)), count)
-		return pricingKnown(per/1e6*float64(billedChars)*float64(count), true, basis)
+		basis := pricingWithCountForCurrency(fmt.Sprintf(ptext(usd, "%d 字 × %s/百万字", "%d chars × %s/1M chars"), billedChars, pricingMoney(per, usd)), count, usd)
+		return pricingKnownForCurrency(per/1e6*float64(billedChars)*float64(count), true, basis, usd)
 	}
 	if table.PerRequest != nil && *table.PerRequest > 0 {
-		return pricingKnown(*table.PerRequest*float64(count), false, fmt.Sprintf("%s/次 × %d 次", pricingYuan(*table.PerRequest), count))
+		return pricingKnownForCurrency(*table.PerRequest*float64(count), false, fmt.Sprintf(ptext(usd, "%s/次 × %d 次", "%s/run × %d"), pricingMoney(*table.PerRequest, usd), count), usd)
 	}
-	return pricingUnknown("暂无价格")
+	return pricingUnknown(ptext(usd, "暂无价格", "Pricing unavailable"))
 }
 
-func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+func quotePricingPerMinuteForCurrency(table *pricingQuoteTable, target PricingEstimateTarget, count int, usd bool) PricingEstimateItem {
 	rate := *table.PerRequest
 	modelName := strings.TrimSpace(target.Model)
 	spec, isSeedAudio := ratio_setting.SeedAudioForModel(modelName)
@@ -607,7 +630,11 @@ func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarge
 		if !isSeedAudio {
 			return item
 		}
-		reservePerCall, err := ratio_setting.EstimateSeedAudioReserveCNYForInput(spec.ID, rate, ratio_setting.SeedAudioReserveInput{
+		market := "enterprise"
+		if usd {
+			market = "global"
+		}
+		reservePerCall, err := ratio_setting.EstimateSeedAudioReserveForMarket(spec.ID, market, rate, ratio_setting.SeedAudioReserveInput{
 			MediaDurationSeconds: target.Seconds,
 		})
 		if err != nil || reservePerCall <= 0 {
@@ -618,34 +645,34 @@ func quotePricingPerMinute(table *pricingQuoteTable, target PricingEstimateTarge
 			return item
 		}
 		item.Reserve = &reserve
-		reserveNote := fmt.Sprintf("提交时预冻结上限 %s（按实际时长结算，多退少不补）", pricingTotal(reserve))
+		reserveNote := fmt.Sprintf(ptext(usd, "提交时预冻结上限 %s（按实际时长结算，多退少不补）", "Hold up to %s upfront (settled by actual duration; excess refunded)"), pricingTotalMoney(reserve, usd))
 		if item.Basis != "" {
-			item.Basis += "；" + reserveNote
+			item.Basis += ptext(usd, "；", "; ") + reserveNote
 		}
 		if item.Text != "" {
-			item.Text += "；" + reserveNote
+			item.Text += ptext(usd, "；", "; ") + reserveNote
 		}
 		return item
 	}
 	if isSeedAudio && spec.ID == ratio_setting.SeedAudio15StemSeparation {
-		label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
+		label := fmt.Sprintf(ptext(usd, "%s/分钟", "%s/min"), pricingTotalMoney(rate, usd))
 		if target.Seconds > 0 {
 			perTrack := pricingRound(rate * (target.Seconds / 60.0))
 			if !pricingFinite(perTrack) {
-				return pricingUnknown("参数超出范围，暂无价格")
+				return pricingUnknown(ptext(usd, "参数超出范围，暂无价格", "Parameters out of range; pricing unavailable"))
 			}
-			reason := fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟；当前素材 %s 秒，每条音轨约 %s）", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds)), pricingTotal(perTrack))
+			reason := fmt.Sprintf(ptext(usd, "按实际输出全部分轨总时长结算（%s/分钟；当前素材 %s 秒，每条音轨约 %s）", "Billed by total output stem duration (%s/min; %ss source, ~%s per stem)"), pricingMoney(rate, usd), pricingNumber(pricingRound(target.Seconds)), pricingTotalMoney(perTrack, usd))
 			return attachSeedAudioReserve(pricingVariableUnknown(label, reason))
 		}
-		return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf("按实际输出全部分轨总时长结算（%s/分钟）", pricingYuan(rate))))
+		return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf(ptext(usd, "按实际输出全部分轨总时长结算（%s/分钟）", "Billed by total output stem duration (%s/min)"), pricingMoney(rate, usd))))
 	}
 	if target.Seconds > 0 {
 		amount := rate * (target.Seconds / 60.0) * float64(count)
-		basis := pricingWithCount(fmt.Sprintf("%s/分钟 × %s 秒，按实际输出时长结算", pricingYuan(rate), pricingNumber(pricingRound(target.Seconds))), count)
-		return attachSeedAudioReserve(pricingKnown(amount, true, basis))
+		basis := pricingWithCountForCurrency(fmt.Sprintf(ptext(usd, "%s/分钟 × %s 秒，按实际输出时长结算", "%s/min × %ss, billed by actual output"), pricingMoney(rate, usd), pricingNumber(pricingRound(target.Seconds))), count, usd)
+		return attachSeedAudioReserve(pricingKnownForCurrency(amount, true, basis, usd))
 	}
-	label := fmt.Sprintf("%s/分钟", pricingTotal(rate))
-	return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf("按实际输出时长结算（%s/分钟）", pricingYuan(rate))))
+	label := fmt.Sprintf(ptext(usd, "%s/分钟", "%s/min"), pricingTotalMoney(rate, usd))
+	return attachSeedAudioReserve(pricingVariableUnknown(label, fmt.Sprintf(ptext(usd, "按实际输出时长结算（%s/分钟）", "Billed by actual output duration (%s/min)"), pricingMoney(rate, usd))))
 }
 
 func pricingImageQuality(image *pricingImageTable, quality string) string {
@@ -761,30 +788,37 @@ func pricingImagePixels(size string) (int, int, bool) {
 	return width, height, true
 }
 
-func pricingQualityLabel(quality string) string {
+func pricingQualityLabelForCurrency(quality string, usd bool) string {
 	switch quality {
 	case "low":
-		return "低质量"
+		return ptext(usd, "低质量", "low")
 	case "medium":
-		return "中质量"
+		return ptext(usd, "中质量", "medium")
 	case "high":
-		return "高质量"
+		return ptext(usd, "高质量", "high")
 	case "xhigh":
-		return "超高质量"
+		return ptext(usd, "超高质量", "xhigh")
 	case "max":
-		return "最高质量"
+		return ptext(usd, "最高质量", "max")
 	case "webpage":
-		return "网页设计"
+		return ptext(usd, "网页设计", "webpage")
 	case "ecommerce_short":
-		return "电商·短"
+		return ptext(usd, "电商·短", "e-commerce short")
 	case "ecommerce_medium":
-		return "电商·中"
+		return ptext(usd, "电商·中", "e-commerce medium")
 	case "ecommerce_long":
-		return "电商·长"
+		return ptext(usd, "电商·长", "e-commerce long")
 	case "standard", "":
 		return ""
 	}
 	return quality
+}
+
+func ptext(usd bool, zh, en string) string {
+	if usd {
+		return en
+	}
+	return zh
 }
 
 func normalizeVideoResolution(value string) string {
@@ -824,45 +858,49 @@ func pricingVariableUnknown(label, reason string) PricingEstimateItem {
 	return PricingEstimateItem{Label: label, Variable: true, Basis: reason, Text: reason}
 }
 
-func pricingKnown(amount float64, approx bool, basis string) PricingEstimateItem {
+func pricingKnownForCurrency(amount float64, approx bool, basis string, usd bool) PricingEstimateItem {
 	if !pricingFinite(amount) {
-		return pricingUnknown("参数超出范围，暂无价格")
+		return pricingUnknown(ptext(usd, "参数超出范围，暂无价格", "Parameters out of range; pricing unavailable"))
 	}
 	amount = pricingRound(amount)
 	if !pricingFinite(amount) {
-		return pricingUnknown("参数超出范围，暂无价格")
+		return pricingUnknown(ptext(usd, "参数超出范围，暂无价格", "Parameters out of range; pricing unavailable"))
 	}
-	prefix := "预计 "
+	prefix := ptext(usd, "预计 ", "Est. ")
 	if approx {
-		prefix = "约 "
+		prefix = ptext(usd, "约 ", "~")
 	}
-	label := prefix + pricingTotal(amount)
+	label := prefix + pricingTotalMoney(amount, usd)
+	text := fmt.Sprintf("%s（%s）", label, basis)
+	if usd {
+		text = fmt.Sprintf("%s (%s)", label, basis)
+	}
 	return PricingEstimateItem{
 		Amount: &amount,
 		Approx: approx,
 		Label:  label,
 		Basis:  basis,
-		Text:   fmt.Sprintf("%s（%s）", label, basis),
+		Text:   text,
 	}
 }
 
-func pricingReserved(reserve float64, basis string) PricingEstimateItem {
+func pricingReservedForCurrency(reserve float64, basis string, usd bool) PricingEstimateItem {
 	if !pricingFinite(reserve) {
-		return pricingUnknown("参数超出范围，暂无价格")
+		return pricingUnknown(ptext(usd, "参数超出范围，暂无价格", "Parameters out of range; pricing unavailable"))
 	}
 	return PricingEstimateItem{
 		Reserve: &reserve,
-		Label:   "先扣 " + pricingTotal(reserve),
+		Label:   ptext(usd, "先扣 ", "Hold ") + pricingTotalMoney(reserve, usd),
 		Basis:   basis,
 		Text:    basis,
 	}
 }
 
-func pricingWithCount(basis string, count int) string {
+func pricingWithCountForCurrency(basis string, count int, usd bool) string {
 	if count <= 1 {
 		return basis
 	}
-	return fmt.Sprintf("每个 %s，共 %d 个", basis, count)
+	return fmt.Sprintf(ptext(usd, "每个 %s，共 %d 个", "%s each × %d"), basis, count)
 }
 
 func pricingRound(value float64) float64 {
@@ -873,19 +911,47 @@ func pricingRound(value float64) float64 {
 	return rounded
 }
 
-func pricingYuan(value float64) string {
-	return "¥" + pricingNumber(pricingRound(value))
+func pricingMoney(value float64, usd bool) string {
+	symbol := "¥"
+	if usd {
+		symbol = "$"
+	}
+	return symbol + pricingNumber(pricingRound(value))
 }
 
-func pricingTotal(value float64) string {
+func pricingTotalMoney(value float64, usd bool) string {
 	if value < 1 {
-		return pricingYuan(value)
+		return pricingMoney(value, usd)
 	}
 	rounded := math.Round(value*100) / 100
 	if rounded == 0 {
 		rounded = 0
 	}
-	return "¥" + pricingNumber(rounded)
+	symbol := "¥"
+	if usd {
+		symbol = "$"
+	}
+	return symbol + pricingNumber(rounded)
+}
+
+func pricingYuan(value float64) string {
+	return pricingMoney(value, false)
+}
+
+func pricingTotal(value float64) string {
+	return pricingTotalMoney(value, false)
+}
+
+func quotePricingVideo(table *pricingQuoteTable, target PricingEstimateTarget, count int) PricingEstimateItem {
+	return quotePricingVideoForCurrency(table, target, count, false)
+}
+
+func pricingKnown(amount float64, approx bool, basis string) PricingEstimateItem {
+	return pricingKnownForCurrency(amount, approx, basis, false)
+}
+
+func pricingReserved(reserve float64, basis string) PricingEstimateItem {
+	return pricingReservedForCurrency(reserve, basis, false)
 }
 
 func pricingNumber(value float64) string {
