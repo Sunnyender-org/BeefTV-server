@@ -356,7 +356,7 @@ func (p *vegaPlan) buildH3(c *gin.Context, info *rc.RelayInfo) error {
 	// VOD exposes prompt expansion as EnhancePrompt on/off only, so the fal
 	// mode selects a documented value instead of changing the supplier. Prompt
 	// length is the supplier's call: VOD documents none for this call.
-	if plan.InvoicePricing != nil || len(r.ReferenceConditions) > 0 || r.TargetAudioURL != "" ||
+	if plan.VideoEdit != nil || plan.InvoicePricing != nil || len(r.ReferenceConditions) > 0 || r.TargetAudioURL != "" ||
 		r.MiddleImageURL != "" || r.Seed != nil || (r.EnableSafetyChecker != nil && !*r.EnableSafetyChecker) || (r.SyncMode != nil && *r.SyncMode) {
 		return fmt.Errorf("video options require another compatible route")
 	}

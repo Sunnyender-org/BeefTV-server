@@ -6592,8 +6592,8 @@
                 "description": "画幅比例别名（与 `ratio` 等价）。"
               },
               "duration": {
-                "type": "integer",
-                "description": "目标时长秒数（与 `seconds` 互为别名）。视频支持智能时长的模型（如 `happywan`/`happywan-prime`、`kling-4.5-preview`）可传 `-1`（按最大秒数 45s 预占并按实际输出秒数结算）。音乐模型 `mureka-music-v9.5`（歌词生曲/提示词生曲/纯音乐）支持 `120`–`300` 秒整数（留空由模型自动决定时长）。"
+                "type": "number",
+                "description": "目标时长秒数（与 `seconds` 互为别名）。视频支持智能时长的模型（如 `happywan`/`happywan-prime`、`kling-4.5-preview`）可传 `-1`；`minimax-h3-beeftv` 局部精修（`inpaint`/`replace_element`）建议省略或传 `-1`，始终按源视频实测 1–15 秒（可含小数秒）完整处理与计费；`mureka-music-v9.5` 支持 `120`–`300` 秒整数。"
               },
               "generate_audio": {
                 "type": "boolean",
@@ -6697,6 +6697,53 @@
                 "minimum": 1,
                 "maximum": 2147483647,
                 "description": "画面配乐截取参考素材结束时间（整数毫秒，须大于 `audio_start`，仅 `mureka-music-v9.5` 画面配乐支持）。"
+              },
+              "edit_mode": {
+                "type": "string",
+                "enum": ["auto", "remove", "look", "replace", "move"],
+                "description": "仅自部署 `minimax-h3-beeftv` 局部修改（`inpaint`/`replace_element`）可选：编辑方式（默认 `auto` 自动识别；`remove`=擦除、`look`=改色换材质、`replace`=替换物体、`move`=移动物体）。"
+              },
+              "target_query": {
+                "type": "string",
+                "description": "仅 `minimax-h3-beeftv` 局部修改可选：英文目标物体名称（如 `\"dark blue teapot\"`），省略时由服务端自动从中文 prompt 提取。"
+              },
+              "edit_box": {
+                "type": "array",
+                "items": { "type": "number", "minimum": 0, "maximum": 1 },
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "仅 `minimax-h3-beeftv` 局部修改可选：首帧归一化框选 `[x0, y0, x1, y1]`（左上角原点，`x0 < x1` 且 `y0 < y1`，优先级高于 `edit_point` 和 `target_query`）。"
+              },
+              "edit_point": {
+                "type": "array",
+                "items": { "type": "number", "minimum": 0, "maximum": 1 },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "仅 `minimax-h3-beeftv` 局部修改可选：首帧归一化点选 `[x, y]`（左上角原点）。"
+              },
+              "edit_dx": {
+                "type": "number",
+                "minimum": -0.5,
+                "maximum": 0.5,
+                "description": "仅 `minimax-h3-beeftv` `move` 模式可选：水平平移画面宽度比例（正数向右，负数向左）。"
+              },
+              "edit_dy": {
+                "type": "number",
+                "minimum": -0.5,
+                "maximum": 0.5,
+                "description": "仅 `minimax-h3-beeftv` `move` 模式可选：垂直平移画面高度比例（正数向下，负数向上）。"
+              },
+              "target_rgb": {
+                "type": "array",
+                "items": { "type": "number", "minimum": 0, "maximum": 255 },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "仅 `minimax-h3-beeftv` `look` 改色模式可选：目标 RGB 颜色（支持 `0.0–1.0` 小数或 `0–255` 整数）。"
+              },
+              "preserve_audio": {
+                "type": "boolean",
+                "default": true,
+                "description": "仅 `minimax-h3-beeftv` 局部修改可选：`true` 原样保留源视频原声，`false` 输出静音无音轨成片。"
               }
             },
             "description": "型号业务参数（如生图的 `size`/`output_format`/`background`/`seed`，视频的 `duration`/`resolution`/`dynamic_range`/`ratio`/`aspect_ratio`/`output_format`/`draft`/`draft_task_id`/`prompt_mode`/`generate_audio`/`return_last_frame`/`reference_task_type`/`watermark`/`seed`，超分的 `upscale_factor`，音频的 `voice`/`speed`/`lyrics`/`is_instrumental`/`gender`/`styles`/`duration`/`audio_start`/`audio_end`）。完整清单见模型参数对照表与 `GET /v1/models`。"
@@ -8549,15 +8596,15 @@
               "replace_element",
               "style_transfer"
             ],
-            "description": "可选显式操作类型（`happywan`/`happywan-prime` 支持文生、图生、多参考、`extend`、`inpaint`/`replace_element`/`style_transfer`；`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`；WAND-Vega-Previs 多轮修改支持 `edit`）。"
+            "description": "可选显式操作类型（`minimax-h3-beeftv` 支持文生、图生、多参考、音频驱动及 `inpaint`/`replace_element` 局部精修；`happywan`/`happywan-prime` 支持文生、图生、多参考、`extend`、`inpaint`/`replace_element`/`style_transfer`；`kling-4.5-preview` 支持 `text_to_video`、`image_to_video`、`draft_to_final`；WAND-Vega-Previs 多轮修改支持 `edit`）。"
           },
           "seconds": {
             "type": "string",
             "description": "兼容字符串时长字段（如 `\"5\"`，部分型号生效）。"
           },
           "duration": {
-            "type": "integer",
-            "description": "视频时长秒数（如 `kling-4.5-preview` 为 `3–45` 或 `-1` 智能时长，`magi-2` 为 `4–30`，具体范围以 `GET /v1/models` 的 `video_capabilities.duration` 为准）。"
+            "type": "number",
+            "description": "视频时长秒数（如 `kling-4.5-preview` 为 `3–45` 或 `-1` 智能时长，`magi-2` 为 `4–30`，`minimax-h3-beeftv` 局部精修按源片实测 `1–15` 秒含小数自动结算，具体范围以 `GET /v1/models` 的 `video_capabilities.duration` / `controls.videoEdit` 为准）。"
           },
           "resolution": {
             "type": "string",
@@ -8663,10 +8710,79 @@
             "type": "string",
             "description": "WAND-Vega-Previs 多轮编辑专用：上一轮已完成同 Key 任务的 `task_id` 或 `task_ref`（也可放在 `metadata.previous_task_id`）。"
           },
+          "video_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "`minimax-h3-beeftv` 视频局部精修（`inpaint` / `replace_element`）源视频公网 HTTPS 地址（MP4/MOV，1–15 秒，≤50 MB；也可放在 `content` 中 `type: \"video_url\"`）。"
+          },
+          "edit_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "remove",
+              "look",
+              "replace",
+              "move"
+            ],
+            "description": "`minimax-h3-beeftv` 视频局部精修模式（也可放在 `metadata.edit_mode`，默认 `auto`）。"
+          },
+          "target_query": {
+            "type": "string",
+            "description": "`minimax-h3-beeftv` 局部精修英文目标短语（可选，也可放在 `metadata.target_query`）。"
+          },
+          "edit_box": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "`minimax-h3-beeftv` 首帧归一化框选坐标 `[x0, y0, x1, y1]`（`0–1`，`x0 < x1` 且 `y0 < y1`，原点左上角）。"
+          },
+          "edit_point": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "`minimax-h3-beeftv` 首帧归一化点击坐标 `[x, y]`（`0–1`，原点左上角）。"
+          },
+          "edit_dx": {
+            "type": "number",
+            "minimum": -0.5,
+            "maximum": 0.5,
+            "description": "`minimax-h3-beeftv` `move` 模式水平偏移比例（右正左负）。"
+          },
+          "edit_dy": {
+            "type": "number",
+            "minimum": -0.5,
+            "maximum": 0.5,
+            "description": "`minimax-h3-beeftv` `move` 模式垂直偏移比例（下正上负）。"
+          },
+          "target_rgb": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "`minimax-h3-beeftv` `look` 改色目标色 `[r, g, b]`（支持 `0–1` 小数或 `0–255` 整数）。"
+          },
+          "preserve_audio": {
+            "type": "boolean",
+            "description": "`minimax-h3-beeftv` 局部精修是否保留原视频音轨（默认 `true`，`false` 输出静音成片）。"
+          },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
-            "description": "扩展参数对象（`resolution`、`ratio`、`dynamic_range`、`output_format`、`generate_audio`、`return_last_frame`、`reference_task_type`、`blender_url`、`previous_task_id` 等；同名字段优先取顶层参数）。"
+            "description": "扩展参数对象（`resolution`、`ratio`、`dynamic_range`、`output_format`、`generate_audio`、`return_last_frame`、`reference_task_type`、`blender_url`、`previous_task_id` 以及 `minimax-h3-beeftv` 的 `edit_mode`/`target_query`/`edit_box`/`edit_point`/`edit_dx`/`edit_dy`/`target_rgb`/`preserve_audio` 等；同名字段优先取顶层参数）。"
           }
         }
       },

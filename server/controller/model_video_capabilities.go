@@ -330,6 +330,11 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		operationReferences := map[string]any{
 			"image_to_video": map[string]any{"maxImages": 2, "maxVideos": 0, "maxAudios": 1},
 		}
+		if spec.ID == ratio_setting.FalH3BeefTVModel {
+			operations = append(operations, "inpaint", "replace_element")
+			operationReferences["inpaint"] = map[string]any{"maxImages": 0, "maxVideos": 1, "maxAudios": 0}
+			operationReferences["replace_element"] = map[string]any{"maxImages": 0, "maxVideos": 1, "maxAudios": 0}
+		}
 		controls := map[string]any{"seed": true}
 		if isStyle {
 			operations = []string{"text_to_video", "image_to_video"}
@@ -378,6 +383,18 @@ func projectVideoModelCapabilitiesForGroup(entry *dto.OpenAIModels, spec ratio_s
 		}
 		if spec.ID == ratio_setting.FalH3BeefTVModel {
 			capability["scenePresets"] = ratio_setting.FalH3BeefTVScenePresets()
+			controls["videoEdit"] = map[string]any{
+				"durationMinSeconds":    1,
+				"durationMaxSeconds":    min(15, spec.Seconds.Max),
+				"followsSourceDuration": true,
+				"preserveAudio":         true,
+				"editModes":             []string{"auto", "remove", "look", "replace", "move"},
+				"supportsTargetQuery":   true,
+				"supportsEditBox":       true,
+				"supportsEditPoint":     true,
+				"supportsEditMove":      true,
+				"supportsTargetRGB":     true,
+			}
 		}
 		setVideoModelCapabilities(entry, capability)
 		return

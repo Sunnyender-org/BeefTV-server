@@ -49,6 +49,7 @@ const TASK_MODE_LABELS = {
   fl2va: '首尾帧',
   i2v: '首帧图生',
   t2va: '文生音画',
+  video_edit: '视频局部精修',
   upscale: '视频超分',
   image_upscale: '图片超分',
   video_depth: '深度动作捕捉',

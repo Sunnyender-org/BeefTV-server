@@ -94,6 +94,11 @@ func TestBeefTVFalH3DeclarativeCapabilitiesAndDisplayLines(t *testing.T) {
 		cap := entry.VideoCapabilities
 		require.Equal(t, "MiniMax H3 BeefTV", entry.DisplayName)
 		require.Contains(t, cap["operations"], "reference_to_video")
+		require.Contains(t, cap["operations"], "inpaint")
+		require.Contains(t, cap["operations"], "replace_element")
+		opRefs := cap["operationReferences"].(map[string]any)
+		require.Equal(t, map[string]any{"maxImages": 0, "maxVideos": 1, "maxAudios": 0}, opRefs["inpaint"])
+		require.Equal(t, map[string]any{"maxImages": 0, "maxVideos": 1, "maxAudios": 0}, opRefs["replace_element"])
 		require.Equal(t, false, cap["middleFrame"])
 		require.Equal(t, false, cap["referenceOrder"])
 		require.Equal(t, false, cap["frameRatioAdaptive"])

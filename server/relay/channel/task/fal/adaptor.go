@@ -103,6 +103,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 	p, err := buildPlan(c, info)
 	if err != nil {
+		if service.IsUpscaleSourceUnavailable(err) {
+			return service.TaskErrorWrapperLocal(err, "video_source_unavailable", http.StatusServiceUnavailable)
+		}
 		var refPrep *relaycommon.ReferenceAssetPrepError
 		if errors.As(err, &refPrep) {
 			msg := relaycommon.FormatReferenceAssetPrepError(c, info, refPrep)
@@ -151,7 +154,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return "", err
 	}
 	var target string
-	if (a.plan != nil && (a.plan.Style != nil || a.plan.VideoDepth != nil)) || ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
+	if (a.plan != nil && (a.plan.Style != nil || a.plan.VideoDepth != nil || a.plan.VideoEdit != nil)) || ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
 		target = a.baseURL + "/" + endpoint
 	} else {
 		target = a.baseURL + "/" + endpoint + "/" + mode
@@ -206,6 +209,8 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	var request any = a.plan.Request
 	if a.plan.VideoDepth != nil {
 		request = a.plan.VideoDepth
+	} else if a.plan.VideoEdit != nil {
+		request = a.plan.VideoEdit
 	} else if a.plan.Style != nil {
 		request = a.plan.Style
 	}

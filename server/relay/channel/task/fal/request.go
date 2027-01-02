@@ -67,6 +67,7 @@ type submitPlan struct {
 	ModelName      string
 	Style          *styleRequest
 	VideoDepth     *videoDepthRequest
+	VideoEdit      *videoEditRequest
 	Request        videoRequest
 	Resolution     string
 	Duration       float64
@@ -133,11 +134,51 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 	if err := relaycommon.UnmarshalVideoRequest(c, &raw); err != nil {
 		return nil, err
 	}
+	meta, _ := raw["metadata"].(map[string]any)
+	// Resolve operation early so minimax-h3-beeftv video editing (inpaint / replace_element)
+	// bypasses normalizeH3Content (which only handles generation operations and rejects edit ops).
+	var requestedEditOp string
+	var seenOp string
+	for _, src := range []map[string]any{raw, meta} {
+		if src == nil {
+			continue
+		}
+		if v, ok := src["resolution"].(string); ok {
+			if alias := map[string]string{"768": "768p", "1440": "2k", "2160": "4k"}[v]; alias != "" {
+				src["resolution"] = alias
+			}
+		}
+		for _, key := range []string{"operation", "videoEditOperation"} {
+			if v, present := src[key]; present && v != nil {
+				s, ok := v.(string)
+				if !ok {
+					return nil, fmt.Errorf("unsupported fal H3 operation")
+				}
+				norm := strings.ToLower(strings.TrimSpace(s))
+				allowedOps := []string{"text_to_video", "image_to_video", "audio_to_video", "reference_to_video"}
+				if modelName == ratio_setting.FalH3BeefTVModel {
+					allowedOps = append(allowedOps, "inpaint", "replace_element")
+				}
+				if !common.StringsContains(allowedOps, norm) {
+					return nil, fmt.Errorf("unsupported fal H3 operation")
+				}
+				if seenOp != "" && seenOp != norm {
+					return nil, fmt.Errorf("conflicting fal H3 operation values")
+				}
+				seenOp = norm
+				if isH3VideoEditOperation(norm) {
+					requestedEditOp = norm
+				}
+			}
+		}
+	}
+	if requestedEditOp != "" && modelName == ratio_setting.FalH3BeefTVModel {
+		return buildH3VideoEditPlan(c, info, raw, meta, spec, requestedEditOp)
+	}
 	orderedImages := relaycommon.OrderedVideoReferenceImages(raw)
 	if err := normalizeH3Content(raw, spec); err != nil {
 		return nil, err
 	}
-	meta, _ := raw["metadata"].(map[string]any)
 	if style, ok := ratio_setting.FalH3StyleForModel(modelName); ok {
 		return buildStylePlan(raw, meta, spec, style)
 	}
@@ -146,14 +187,6 @@ func buildPlanWithMute(c *gin.Context, info *relaycommon.RelayInfo, allowMute bo
 			return v
 		}
 		return meta[key]
-	}
-	for _, key := range []string{"operation", "videoEditOperation"} {
-		if v := value(key); v != nil {
-			s, ok := v.(string)
-			if !ok || !common.StringsContains([]string{"text_to_video", "image_to_video", "audio_to_video", "reference_to_video"}, s) {
-				return nil, fmt.Errorf("unsupported fal H3 operation")
-			}
-		}
 	}
 	p := &submitPlan{Duration: float64(spec.Seconds.Default), Resolution: spec.DefaultResolution(), Endpoint: endpoint}
 	for _, key := range []string{"duration", "seconds"} {

@@ -102,6 +102,7 @@ describe('GlobalComputeView', () => {
     expect(formatComputeTaskMode('upscale')).toBe('视频超分');
     expect(formatComputeTaskMode('image_upscale')).toBe('图片超分');
     expect(formatComputeTaskMode('video_depth')).toBe('深度动作捕捉');
+    expect(formatComputeTaskMode('video_edit')).toBe('视频局部精修');
     expect(formatComputeTaskMode('matting')).toBe('图片抠图');
     expect(formatComputeTaskMode('tts')).toBe('语音合成');
     expect(formatComputeTaskMode('')).toBe('集群任务');

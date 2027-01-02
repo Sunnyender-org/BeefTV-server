@@ -61,6 +61,10 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 			if !isManagedSeedanceVideoModel(req.Model) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
 			}
+		case "edit_mode", "target_query", "edit_box", "edit_point", "edit_dx", "edit_dy", "target_rgb", "preserve_audio":
+			if req.Model != ratio_setting.FalH3BeefTVModel || (req.Operation != "inpaint" && req.Operation != "replace_element") {
+				return fail(fmt.Sprintf("unsupported video option %s", key))
+			}
 		case "target_language", "dialogue_enhancement", "glossaries", "subtitle_url", "output_format", "sample_rate":
 			if req.Operation != "video_translation" && !(key == "output_format" && (req.Operation == "depth_capture" || ratio_setting.IsHappyWanVideoModel(req.Model) || isManagedVideoOutputFormatSupported(req.Model))) {
 				return fail(fmt.Sprintf("unsupported video option %s", key))
@@ -224,6 +228,8 @@ func decodeManagedVideoRequest(req dto.MediaTaskRequest, input map[string]json.R
 		}
 		if isKlingV4 && ref.Kind == "video" && (role == "base_video" || role == "source" || role == "edit_video") {
 			role = "base_video"
+		} else if req.Model == ratio_setting.FalH3BeefTVModel && (req.Operation == "inpaint" || req.Operation == "replace_element") && ref.Kind == "video" && (role == "" || role == "video" || role == "source" || role == "edit_video") {
+			role = "reference_video"
 		} else if role != "reference_"+ref.Kind {
 			if ref.Kind != "image" || (role != "first_frame" && role != "last_frame" && role != "middle_frame") {
 				return fail("video reference kind and role disagree")
