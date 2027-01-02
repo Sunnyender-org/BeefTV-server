@@ -290,6 +290,7 @@ const VIDEO_TYPE_LABELS = {
   video_enhance: '画质增强',
   video_restore: '画质修复',
   depth_capture: '视频深度动作捕捉',
+  video_edit: '视频局部精修',
 };
 
 // Platforms whose results are images, whatever the operation is named. A failed
@@ -323,6 +324,7 @@ const VIDEO_TYPE_LABELS_EN = {
   video_enhance: 'Video enhancement',
   video_restore: 'Video restoration',
   depth_capture: 'Depth motion capture',
+  video_edit: 'Video edit',
 };
 
 const mediaProcessingModelLabel = (record, options = {}) => {
@@ -362,6 +364,7 @@ export const taskLogTypeLabel = (record, options = {}) => {
   if (operation === 'video_enhance') return en ? 'Video enhancement' : '画质增强';
   if (operation === 'video_restore') return en ? 'Video restoration' : '画质修复';
   if (operation === 'depth_capture') return en ? 'Depth motion capture' : '视频深度动作捕捉';
+  if (operation === 'video_edit') return en ? 'Video edit' : '视频局部精修';
   if (operation === 'audio_synthesize') return en ? 'Speech synthesis' : '语音合成';
   if (operation === 'audio_generate') return en ? 'Music generation' : '生成音乐';
   if (

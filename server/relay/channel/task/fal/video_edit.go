@@ -346,13 +346,12 @@ func buildH3VideoEditPlan(
 		return nil, fmt.Errorf("fal H3 price is not configured")
 	}
 	return &submitPlan{
-		ModelName:     spec.ID,
-		Endpoint:      "minimax/h3/video-edit",
-		Resolution:    resolution,
-		Duration:      dur,
-		Cost:          cost,
-		ReferenceMode: true,
-		VideoEdit:     req,
+		ModelName:  spec.ID,
+		Endpoint:   "minimax/h3/video-edit",
+		Resolution: resolution,
+		Duration:   dur,
+		Cost:       cost,
+		VideoEdit:  req,
 		Request: videoRequest{
 			Prompt:     prompt,
 			Duration:   &dur,

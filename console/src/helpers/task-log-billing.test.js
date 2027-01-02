@@ -450,4 +450,11 @@ describe('task-log-billing video billing helpers', () => {
       '按秒计费 · 4k HDR · 生成视频 5 s × ¥3.4/s + 参考视频 5 s × ¥1.77/s = ¥25.85',
     );
   });
+
+  test('recognizes video_edit action as video with localized task-log labels', () => {
+    const rec = { action: 'video_edit', model_name: 'minimax-h3-beeftv', platform: '66' };
+    expect(taskLogIsVideo(rec)).toBe(true);
+    expect(taskLogTypeLabel(rec)).toBe('视频局部精修');
+    expect(taskLogTypeLabel(rec, { en: true })).toBe('Video edit');
+  });
 });

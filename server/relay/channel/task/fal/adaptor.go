@@ -25,6 +25,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const taskActionVideoEdit = "video_edit"
+
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
 	baseURL, apiKey string
@@ -124,7 +126,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 	a.plan = p
 	action := constant.TaskActionText2Video
-	if p.ReferenceMode {
+	if p.VideoEdit != nil {
+		action = taskActionVideoEdit
+	} else if p.ReferenceMode {
 		action = constant.TaskActionReferenceGenerate
 	} else if p.imageMode() {
 		action = constant.TaskActionImage2Video
@@ -132,35 +136,60 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	return relaycommon.ValidateDecodedTaskRequest(c, info, action, relaycommon.TaskSubmitReq{Model: info.OriginModelName, Prompt: p.Request.Prompt, Duration: int(math.Ceil(p.Duration))})
 }
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	mode := "text-to-video"
-	if a.plan != nil && a.plan.imageMode() || info.Action == constant.TaskActionImage2Video {
-		mode = "image-to-video"
+	if info == nil {
+		return "", fmt.Errorf("missing relay info")
 	}
-	if (a.plan != nil && a.plan.ReferenceMode) || info.Action == constant.TaskActionReferenceGenerate {
-		mode = "reference-to-video"
+	action := ""
+	publicTaskID := ""
+	if info.TaskRelayInfo != nil {
+		action = info.Action
+		publicTaskID = info.PublicTaskID
 	}
-	if err := validateFalH3ChannelBaseURL(info.OriginModelName, info.UpstreamModelName, a.baseURL); err != nil {
+	upstreamModel := ""
+	if info.ChannelMeta != nil {
+		upstreamModel = info.UpstreamModelName
+	}
+	originModel := info.OriginModelName
+	if err := validateFalH3ChannelBaseURL(originModel, upstreamModel, a.baseURL); err != nil {
 		return "", err
 	}
-	effectiveModel := info.UpstreamModelName
+	effectiveModel := upstreamModel
 	if effectiveModel == "" {
-		effectiveModel = info.OriginModelName
+		effectiveModel = originModel
+	}
+	isVideoEdit := false
+	if a.plan != nil {
+		isVideoEdit = a.plan.VideoEdit != nil
+	} else {
+		isVideoEdit = action == taskActionVideoEdit
+	}
+	if isVideoEdit && effectiveModel != ratio_setting.FalH3BeefTVModel {
+		return "", fmt.Errorf("video_edit is only supported by %s", ratio_setting.FalH3BeefTVModel)
+	}
+	mode := "text-to-video"
+	if (a.plan != nil && a.plan.imageMode()) || (a.plan == nil && action == constant.TaskActionImage2Video) {
+		mode = "image-to-video"
+	}
+	if (a.plan != nil && a.plan.ReferenceMode) || (a.plan == nil && action == constant.TaskActionReferenceGenerate) {
+		mode = "reference-to-video"
 	}
 	endpoint, err := modelEndpoint(effectiveModel)
 	if a.plan != nil {
 		endpoint = a.plan.Endpoint
+	} else if isVideoEdit {
+		endpoint = "minimax/h3/video-edit"
 	}
 	if err != nil {
 		return "", err
 	}
 	var target string
-	if (a.plan != nil && (a.plan.Style != nil || a.plan.VideoDepth != nil || a.plan.VideoEdit != nil)) || ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
+	if (a.plan != nil && (a.plan.Style != nil || a.plan.VideoDepth != nil)) || isVideoEdit || ratio_setting.IsSelfHostedVideoDepthModel(effectiveModel) {
 		target = a.baseURL + "/" + endpoint
 	} else {
 		target = a.baseURL + "/" + endpoint + "/" + mode
 	}
-	if info != nil && info.TaskRelayInfo != nil && info.PublicTaskID != "" {
-		if cb := service.VideoCallbackURL(info.PublicTaskID); cb != "" {
+	if publicTaskID != "" {
+		if cb := service.VideoCallbackURL(publicTaskID); cb != "" {
 			target += "?fal_webhook=" + url.QueryEscape(cb)
 		}
 	}

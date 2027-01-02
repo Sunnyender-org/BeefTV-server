@@ -91,9 +91,56 @@ func TestH3BeefTVVideoEditPlanAndURL(t *testing.T) {
 	require.Equal(t, "768P", a.plan.VideoEdit.Resolution)
 	require.InDelta(t, 5.17, a.plan.Duration, 1e-6)
 
+	require.Equal(t, "video_edit", info.Action)
 	reqURL, err := a.BuildRequestURL(info)
 	require.NoError(t, err)
 	require.Equal(t, "https://h3-gw.internal.test/minimax/h3/video-edit", reqURL)
+
+	// 1b. Deferred/batch dispatch replays frozen payload against a fresh TaskAdaptor (a.plan == nil)
+	// carrying only persisted info.Action == "video_edit". Must STILL route to /minimax/h3/video-edit!
+	freshAdaptor := &TaskAdaptor{}
+	freshInfo := testH3VideoEditInfo()
+	freshInfo.Action = info.Action
+	freshAdaptor.Init(freshInfo)
+	freshURL, err := freshAdaptor.BuildRequestURL(freshInfo)
+	require.NoError(t, err)
+	require.Equal(t, "https://h3-gw.internal.test/minimax/h3/video-edit", freshURL)
+
+	// 1c. Negative & nil-safety guards on BuildRequestURL
+	_, err = freshAdaptor.BuildRequestURL(nil)
+	require.Error(t, err)
+	// Missing TaskRelayInfo or ChannelMeta must not panic
+	partialInfo := &relaycommon.RelayInfo{OriginModelName: ratio_setting.FalH3BeefTVModel}
+	partialURL, err := freshAdaptor.BuildRequestURL(partialInfo)
+	require.NoError(t, err)
+	require.Equal(t, "https://h3-gw.internal.test/minimax/h3/text-to-video", partialURL)
+	// Non-minimax-h3-beeftv models with stale action="video_edit" must fail closed
+	for _, badModel := range []string{ratio_setting.FalH3BaseModel, ratio_setting.FalH3MaxModel, ""} {
+		badInfo := &relaycommon.RelayInfo{
+			OriginModelName: badModel,
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: taskActionVideoEdit},
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: badModel, ChannelBaseUrl: "https://queue.fal.run"},
+		}
+		badAdaptor := &TaskAdaptor{baseURL: "https://queue.fal.run"}
+		_, err := badAdaptor.BuildRequestURL(badInfo)
+		require.Error(t, err, "model %q must reject action=video_edit", badModel)
+	}
+	// Official fal.ai host must still be rejected for minimax-h3-beeftv with action="video_edit"
+	officialHostAdaptor := &TaskAdaptor{baseURL: "https://queue.fal.run"}
+	officialHostInfo := testH3VideoEditInfo()
+	officialHostInfo.Action = taskActionVideoEdit
+	_, err = officialHostAdaptor.BuildRequestURL(officialHostInfo)
+	require.Error(t, err)
+	// In-memory non-edit plan stays authoritative even if info.Action was stale
+	inMemNonEdit := &TaskAdaptor{
+		baseURL: "https://h3-gw.internal.test",
+		plan:    &submitPlan{ModelName: ratio_setting.FalH3BeefTVModel, Endpoint: "minimax/h3"},
+	}
+	staleInfo := testH3VideoEditInfo()
+	staleInfo.Action = taskActionVideoEdit
+	inMemURL, err := inMemNonEdit.BuildRequestURL(staleInfo)
+	require.NoError(t, err)
+	require.Equal(t, "https://h3-gw.internal.test/minimax/h3/text-to-video", inMemURL)
 
 	reqBodyReader, err := a.BuildRequestBody(c, info)
 	require.NoError(t, err)
@@ -115,8 +162,10 @@ func TestH3BeefTVVideoEditPlanAndURL(t *testing.T) {
 	cCanvas.Request.Header.Set("Content-Type", "application/json")
 
 	aCanvas := &TaskAdaptor{baseURL: "https://h3-gw.internal.test", apiKey: "secret"}
-	taskErrCanvas := aCanvas.ValidateRequestAndSetAction(cCanvas, testH3VideoEditInfo())
+	infoCanvas := testH3VideoEditInfo()
+	taskErrCanvas := aCanvas.ValidateRequestAndSetAction(cCanvas, infoCanvas)
 	require.Nil(t, taskErrCanvas)
+	require.Equal(t, taskActionVideoEdit, infoCanvas.Action)
 	require.NotNil(t, aCanvas.plan.VideoEdit)
 	require.InDelta(t, 12.5, aCanvas.plan.Duration, 1e-6)
 	require.InDelta(t, 12.5*0.30, aCanvas.plan.Cost, 1e-6)
