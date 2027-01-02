@@ -135,8 +135,8 @@ func GetStatus(c *gin.Context) {
 		"passkey_user_verification":   passkeySetting.UserVerification,
 		"passkey_attachment":          passkeySetting.AttachmentPreference,
 		"setup":                       constant.Setup,
-		"user_agreement_enabled":      strings.TrimSpace(legalSetting.UserAgreementForBrand(site.Brand)) != "",
-		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
+		"user_agreement_enabled":      strings.TrimSpace(legalSetting.UserAgreementForSite(site.Brand, site.SiteVariant)) != "",
+		"privacy_policy_enabled":      strings.TrimSpace(legalSetting.PrivacyPolicyForSite(site.Brand, site.SiteVariant)) != "",
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
 		"site_context":                site,
 		"dedicated_beeftv":            common.IsDedicatedBeefTVServer(),
@@ -181,6 +181,8 @@ func GetStatus(c *gin.Context) {
 		if site.Brand == "beeftv" {
 			data["logo"] = "/account-ui/beeftv/favicon.svg"
 			data["docs_link"] = "https://github.com/glanderness/BeefTV#readme"
+			data["user_agreement_enabled"] = strings.TrimSpace(legalSetting.UserAgreementForSite(site.Brand, site.SiteVariant)) != ""
+			data["privacy_policy_enabled"] = strings.TrimSpace(legalSetting.PrivacyPolicyForSite(site.Brand, site.SiteVariant)) != ""
 		}
 	}
 
@@ -326,7 +328,7 @@ func GetAbout(c *gin.Context) {
 func GetUserAgreement(c *gin.Context) {
 	site := middleware.GetSiteContext(c)
 	common.OptionMapRWMutex.RLock()
-	agreement := system_setting.GetLegalSettings().UserAgreementForBrand(site.Brand)
+	agreement := system_setting.GetLegalSettings().UserAgreementForSite(site.Brand, site.SiteVariant)
 	common.OptionMapRWMutex.RUnlock()
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -337,8 +339,9 @@ func GetUserAgreement(c *gin.Context) {
 }
 
 func GetPrivacyPolicy(c *gin.Context) {
+	site := middleware.GetSiteContext(c)
 	common.OptionMapRWMutex.RLock()
-	policy := system_setting.GetLegalSettings().PrivacyPolicy
+	policy := system_setting.GetLegalSettings().PrivacyPolicyForSite(site.Brand, site.SiteVariant)
 	common.OptionMapRWMutex.RUnlock()
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

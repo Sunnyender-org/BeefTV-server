@@ -1101,11 +1101,27 @@ func TestCloudSyncPresignDownloadModesQuotaAndWebEntitlement(t *testing.T) {
 	_, err = ConfirmCloudSyncBlobs(context.Background(), 1, CloudSyncBlobConfirmRequest{SHA256s: []string{imgSHA, vidSHA, svgSHA}})
 	require.NoError(t, err)
 
-	// 1. Free user status exposes web_access_enabled=false and monthly_cloud_export_minutes=0.
+	// 1. Free user status exposes web_access_enabled=false and monthly_cloud_export_minutes=0
+	// while web access is disabled, and exposes the 10-minute default once Free web access is enabled.
 	stFree, err := GetCloudSyncStatus(context.Background(), 1)
 	require.NoError(t, err)
 	require.False(t, stFree.WebAccessEnabled)
 	require.Zero(t, stFree.MonthlyCloudExportMinutes)
+
+	enableFreeWeb := true
+	_, err = model.UpdateBeefTVMembershipPlan(model.BeefTVPlanFree, model.BeefTVPlanUpdateInput{
+		WebAccessEnabled: &enableFreeWeb,
+	})
+	require.NoError(t, err)
+	stFreeWeb, err := GetCloudSyncStatus(context.Background(), 1)
+	require.NoError(t, err)
+	require.True(t, stFreeWeb.WebAccessEnabled)
+	require.Equal(t, 10, stFreeWeb.MonthlyCloudExportMinutes)
+	disableFreeWeb := false
+	_, err = model.UpdateBeefTVMembershipPlan(model.BeefTVPlanFree, model.BeefTVPlanUpdateInput{
+		WebAccessEnabled: &disableFreeWeb,
+	})
+	require.NoError(t, err)
 
 	// 2. Invalid mode returns 400 invalid_request.
 	_, err = PresignCloudSyncBlobDownload(context.Background(), 1, CloudSyncBlobPresignDownloadRequest{

@@ -1048,11 +1048,11 @@ func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
 	setupBeefTVTeamTestTables(t)
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
 
-	// 1. Seeded plan defaults: free(false,0), pro(true,60), studio(true,300).
+	// 1. Seeded plan defaults: free(false,10), pro(true,60), studio(true,300).
 	freePlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
 	require.NoError(t, err)
 	require.False(t, freePlan.WebAccessEnabled)
-	require.Zero(t, freePlan.MonthlyCloudExportMinutes)
+	require.Equal(t, 10, freePlan.MonthlyCloudExportMinutes)
 
 	proPlan, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanPro)
 	require.NoError(t, err)
@@ -1085,6 +1085,36 @@ func TestBeefTVMembershipWebAccessEntitlementAndBackfill(t *testing.T) {
 	var backfillOpt Option
 	require.NoError(t, DB.Where(&Option{Key: beefTVWebEntitlementBackfillOptionKey}).First(&backfillOpt).Error)
 	require.Equal(t, "true", backfillOpt.Value)
+
+	// 2b. One-time Free 10-minute cloud export backfill upgrades legacy 0 -> 10 once
+	// and preserves subsequent operator edits.
+	require.NoError(t, DB.Where(&Option{Key: beefTVFreeCloudExport10mV1OptionKey}).Delete(&Option{}).Error)
+	require.NoError(t, DB.Model(&BeefTVMembershipPlan{}).
+		Where("code = ?", BeefTVPlanFree).
+		Update("monthly_cloud_export_minutes", 0).Error)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+	freeBackfilled, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
+	require.NoError(t, err)
+	require.Equal(t, 10, freeBackfilled.MonthlyCloudExportMinutes)
+	var freeExportOpt Option
+	require.NoError(t, DB.Where(&Option{Key: beefTVFreeCloudExport10mV1OptionKey}).First(&freeExportOpt).Error)
+	require.Equal(t, "true", freeExportOpt.Value)
+
+	// Operator override setting Free export minutes back to 0 must survive subsequent restarts.
+	zeroFreeAfterBackfill := 0
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanFree, BeefTVPlanUpdateInput{
+		MonthlyCloudExportMinutes: &zeroFreeAfterBackfill,
+	})
+	require.NoError(t, err)
+	require.NoError(t, EnsureDefaultBeefTVMembershipPlans())
+	freeCustomZero, err := GetBeefTVMembershipPlanByCodeWithDB(DB, BeefTVPlanFree)
+	require.NoError(t, err)
+	require.Zero(t, freeCustomZero.MonthlyCloudExportMinutes)
+	restoreFreeTen := 10
+	_, err = UpdateBeefTVMembershipPlan(BeefTVPlanFree, BeefTVPlanUpdateInput{
+		MonthlyCloudExportMinutes: &restoreFreeTen,
+	})
+	require.NoError(t, err)
 
 	// 3. Intentionally setting Pro to (false, 0) (or any admin customization) MUST survive restarts / re-seeding.
 	customWeb := false

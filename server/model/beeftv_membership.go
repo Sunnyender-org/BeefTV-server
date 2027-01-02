@@ -192,7 +192,7 @@ func DefaultBeefTVMembershipPlanSpec(planCode string) BeefTVMembershipPlanSpec {
 	default:
 		return BeefTVMembershipPlanSpec{
 			WebAccessEnabled:          false,
-			MonthlyCloudExportMinutes: 0,
+			MonthlyCloudExportMinutes: 10,
 		}
 	}
 }
@@ -358,7 +358,46 @@ func ensureDefaultBeefTVMembershipPlansWithDB(tx *gorm.DB) error {
 	if err := backfillBeefTVWebCopyOnce(tx, plans); err != nil {
 		return err
 	}
-	return backfillBeefTVUSDPricesOnce(tx, plans)
+	if err := backfillBeefTVUSDPricesOnce(tx, plans); err != nil {
+		return err
+	}
+	return backfillBeefTVFreeCloudExportMinutesOnce(tx, plans)
+}
+
+const beefTVFreeCloudExport10mV1OptionKey = "beeftv_free_cloud_export_10m_v1"
+
+// backfillBeefTVFreeCloudExportMinutesOnce upgrades existing Free plan rows
+// still at 0 monthly cloud export minutes to the new 10-minute default once,
+// while preserving any subsequent operator customization.
+func backfillBeefTVFreeCloudExportMinutesOnce(tx *gorm.DB, plans []BeefTVMembershipPlan) error {
+	if tx == nil || !tx.Migrator().HasTable(&Option{}) {
+		return nil
+	}
+	var done Option
+	err := tx.Where(&Option{Key: beefTVFreeCloudExport10mV1OptionKey}).First(&done).Error
+	if err == nil && done.Value == "true" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.Code != BeefTVPlanFree || plan.MonthlyCloudExportMinutes <= 0 {
+			continue
+		}
+		if err := tx.Model(&BeefTVMembershipPlan{}).
+			Where("code = ? AND monthly_cloud_export_minutes = ?", BeefTVPlanFree, 0).
+			Updates(map[string]any{
+				"monthly_cloud_export_minutes": plan.MonthlyCloudExportMinutes,
+				"updated_at":                   plan.UpdatedAt,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Save(&Option{
+		Key:   beefTVFreeCloudExport10mV1OptionKey,
+		Value: "true",
+	}).Error
 }
 
 const beefTVUSDPricesV1OptionKey = "beeftv_usd_prices_v1"

@@ -68,9 +68,58 @@ func TestBeefTVUserAgreementBrandIsolation(t *testing.T) {
 	if got := fetchAgreement("beeftv.app"); got != "beeftv-agreement" {
 		t.Fatalf("expected dedicated agreement on beeftv.app, got %q", got)
 	}
+	for _, host := range []string{"beeftv.ai", "api.beeftv.ai"} {
+		if got := fetchAgreement(host); got != system_setting.DefaultBeefTVGlobalUserAgreementEN {
+			t.Fatalf("expected English global agreement on %s, got %q", host, got)
+		}
+	}
 	for _, host := range []string{"beefapi.com", "enterprise.beefapi.com", "global.beefapi.com"} {
 		if got := fetchAgreement(host); got != "beefapi-agreement" {
 			t.Fatalf("expected default agreement on %s, got %q", host, got)
+		}
+	}
+}
+
+func TestBeefTVGlobalPrivacyPolicyEnglishDefault(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	common.OptionMapRWMutex.Lock()
+	previousLegal := *system_setting.GetLegalSettings()
+	*system_setting.GetLegalSettings() = system_setting.LegalSettings{
+		PrivacyPolicy: "cn-privacy-policy",
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		*system_setting.GetLegalSettings() = previousLegal
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	fetchPrivacy := func(host string) string {
+		recorder := httptest.NewRecorder()
+		engine := gin.New()
+		engine.Use(middleware.SiteContext())
+		engine.GET("/api/privacy-policy", GetPrivacyPolicy)
+		req := httptest.NewRequest("GET", "https://"+host+"/api/privacy-policy", nil)
+		req.Host = host
+		engine.ServeHTTP(recorder, req)
+		if recorder.Code != 200 {
+			t.Fatalf("GET /api/privacy-policy on %s returned %d", host, recorder.Code)
+		}
+		var envelope struct {
+			Data string `json:"data"`
+		}
+		if err := common.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("unmarshal privacy policy on %s: %v", host, err)
+		}
+		return envelope.Data
+	}
+
+	if got := fetchPrivacy("beeftv.cn"); got != "cn-privacy-policy" {
+		t.Fatalf("expected cn privacy policy on beeftv.cn, got %q", got)
+	}
+	for _, host := range []string{"beeftv.ai", "api.beeftv.ai"} {
+		if got := fetchPrivacy(host); got != system_setting.DefaultBeefTVGlobalPrivacyPolicyEN {
+			t.Fatalf("expected English global privacy policy on %s, got %q", host, got)
 		}
 	}
 }
@@ -112,6 +161,15 @@ func TestBeefTVGetStatusUserAgreementEnabled(t *testing.T) {
 
 	if got := callStatus("beeftv.app")["user_agreement_enabled"]; got != true {
 		t.Fatalf("expected user_agreement_enabled=true on beeftv.app, got %#v", got)
+	}
+	for _, host := range []string{"beeftv.ai", "api.beeftv.ai"} {
+		st := callStatus(host)
+		if st["user_agreement_enabled"] != true || st["privacy_policy_enabled"] != true {
+			t.Fatalf("expected legal flags enabled on %s, got user_agreement_enabled=%#v privacy_policy_enabled=%#v", host, st["user_agreement_enabled"], st["privacy_policy_enabled"])
+		}
+	}
+	if got := callStatus("global.beefapi.com")["user_agreement_enabled"]; got != false {
+		t.Fatalf("expected user_agreement_enabled=false on global.beefapi.com, got %#v", got)
 	}
 	if got := callStatus("enterprise.beefapi.com")["user_agreement_enabled"]; got != false {
 		t.Fatalf("expected user_agreement_enabled=false on enterprise.beefapi.com, got %#v", got)
