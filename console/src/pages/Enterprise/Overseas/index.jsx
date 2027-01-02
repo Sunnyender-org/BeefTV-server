@@ -481,6 +481,7 @@ export default GlobalConsole;
 
 export function BeefTVGettingStarted() {
   const { t } = useTranslation();
+  const showWebEntry = isBeefTVGlobalHost();
   return (
     <div className='beeftv-getting-started'>
       <h2><Monitor size={20} strokeWidth={1.6} aria-hidden='true' />{t('连接 BeefTV')}</h2>
@@ -488,17 +489,22 @@ export function BeefTVGettingStarted() {
         <li>
           <span className='beeftv-connection-step-number' aria-hidden='true'>01</span>
           <div className='beeftv-connection-step-content'>
-            <h3>{t('打开网页版或下载客户端')}</h3>
+            <h3>{showWebEntry ? t('打开网页版或下载客户端') : t('下载 BeefTV')}</h3>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              {showWebEntry && (
+                <a
+                  className='global-button beeftv-connection-primary'
+                  href={beefTVWebOrigin()}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                >
+                  {t('打开网页版')}
+                </a>
+              )}
               <a
-                className='global-button beeftv-connection-primary'
-                href={beefTVWebOrigin()}
-                target='_blank'
-                rel='noopener noreferrer'
+                className={showWebEntry ? 'global-button secondary' : 'global-button beeftv-connection-primary'}
+                href='/#download'
               >
-                {t('打开网页版')}
-              </a>
-              <a className='global-button secondary' href='/#download'>
                 {t('下载 BeefTV')}
               </a>
             </div>

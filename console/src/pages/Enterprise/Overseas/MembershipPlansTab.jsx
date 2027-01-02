@@ -42,7 +42,8 @@ export default function MembershipPlansTab({
   onRecheckOrder,
 }) {
   const isUSD = String(currency || 'CNY').trim().toUpperCase() === 'USD';
-  const isEn = isUSD || isBeefTVGlobalHost();
+  const isGlobal = isBeefTVGlobalHost();
+  const isEn = isUSD || isGlobal;
   return (
     <section aria-label={isEn ? 'Membership Plans' : '会员方案'}>
       <div className='enterprise-plans-grid'>
@@ -133,27 +134,21 @@ export default function MembershipPlansTab({
                         : '个人独立云空间'}
                   </span>
                 </li>
-                {plan.web_access_enabled && (
+                {isGlobal && plan.web_access_enabled && (
                   <li>
                     <Check aria-hidden='true' />
                     <span>
                       {isStudio
-                        ? isEn
-                          ? 'BeefTV Web access for seated members'
-                          : '有席位的成员可使用 BeefTV 网页版'
-                        : isEn
-                          ? 'Includes BeefTV Web Studio'
-                          : '支持 BeefTV 网页版'}
+                        ? 'BeefTV Web Studio access for seated members'
+                        : 'Includes BeefTV Web Studio'}
                     </span>
                   </li>
                 )}
-                {Number(plan.monthly_cloud_export_minutes) > 0 && (
+                {isGlobal && Number(plan.monthly_cloud_export_minutes) > 0 && (
                   <li>
                     <Check aria-hidden='true' />
                     <span>
-                      {isEn
-                        ? `${plan.monthly_cloud_export_minutes} min/mo cloud media processing`
-                        : `每月赠送 ${plan.monthly_cloud_export_minutes} 分钟云端影音处理`}
+                      {`${plan.monthly_cloud_export_minutes} min/mo cloud media processing`}
                     </span>
                   </li>
                 )}
